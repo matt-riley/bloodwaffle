@@ -35,6 +35,90 @@ test("Git review compares a mixed worktree with HEAD and shows committed patches
   );
 });
 
+test("Git review confines committed and working changes to a nested project", async (t) => {
+  const { call, folder } = await agent(t);
+  const git = await repository(folder);
+  for (const name of ["app", "app-2"]) {
+    await mkdir(join(folder, name));
+    await writeFile(join(folder, name, "readme"), "initial " + name + "\n");
+  }
+  git("add", "app", "app-2");
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-m",
+    "Two projects",
+  );
+  for (const name of ["app", "app-2"])
+    await writeFile(join(folder, name, "readme"), "updated " + name + "\n");
+  await call("defaults", { id: 2, folder: join(folder, "app") });
+  const work = await call("changes", { id: 2, text: "readme" });
+  assert.deepEqual(
+    work.history.map((h) => h.subject),
+    ["Two projects"],
+  );
+  assert.deepEqual(
+    work.files.map((f) => f.path),
+    ["readme"],
+  );
+  assert.match(work.patch, /\+updated app\n/);
+  const hash = work.history[0].oid;
+  const committed = await call("changes", {
+    id: 2,
+    name: hash,
+    text: "readme",
+  });
+  assert.deepEqual(
+    committed.files.map((f) => f.path),
+    ["readme"],
+  );
+  assert.match(committed.patch, /\+initial app\n/);
+  for (const name of ["", hash])
+    for (const text of ["note.txt", "app-2/readme", "../app-2/readme"])
+      assert.equal((await call("changes", { id: 2, name, text })).patch, "");
+});
+
+test("Git review marks a truncated commit list and still serves a requested patch", async (t) => {
+  const { call, folder } = await agent(t);
+  const git = await repository(folder);
+  // Use the index so this large commit needs only one blob on disk.
+  const oid = git("hash-object", "-w", "note.txt").toString().trim();
+  const lines = Array.from(
+    { length: 2001 },
+    (_, i) => "100644 " + oid + "\titem" + String(i).padStart(4, "0") + "\n",
+  ).join("");
+  execFileSync("git", ["update-index", "--index-info"], {
+    cwd: folder,
+    input: lines,
+    env: {
+      PATH: process.env.PATH,
+      HOME: folder,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    },
+  });
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-m",
+    "Many items",
+  );
+  const name = git("rev-parse", "HEAD").toString().trim();
+  const list = await call("changes", { id: 2, name, text: "item2000" });
+  assert.equal(list.files.length, 2000);
+  assert.equal(list.truncated, true);
+  assert.match(list.patch, /\+New line/);
+  const work = await call("changes", { id: 2 });
+  assert.equal(work.files.length, 2000);
+  assert.equal(work.truncated, true);
+});
+
 test("HTTP sign-in, shared places, edits, permission changes and restart", async (t) => {
   const { link, api, dir, folder, start, stop } = await setup(t);
   await api("", { op: "state" }, 401);

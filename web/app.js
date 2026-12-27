@@ -1932,7 +1932,7 @@ async function changes(commit = "", path = "") {
             "</button>",
         )
         .join("") || '<p class="blank">No changes</p>') +
-      (r.files.length === 2000
+      (r.truncated
         ? '<p class="blank">Showing the first 2,000 paths.</p>'
         : "") +
       (commit || !r.history.length

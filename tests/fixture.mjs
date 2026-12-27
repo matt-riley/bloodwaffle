@@ -35,6 +35,7 @@ export async function repository(folder) {
   git("add", "note.txt");
   await writeFile(join(folder, "note.txt"), "New line\nAnother\n");
   await writeFile(join(folder, "extra.txt"), "Untracked\n");
+  return git;
 }
 
 // A minimal PATH and an empty HOME isolate the fixture. Only the model is
