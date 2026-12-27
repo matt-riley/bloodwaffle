@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.2](https://github.com/matt-riley/bloodwaffle/compare/v0.1.1...v0.1.2) (2026-12-27)
+
+
+### Features
+
+* add opt-in Developer ID signing and notarisation for Mac releases ([b050e72](https://github.com/matt-riley/bloodwaffle/commit/b050e725abf2064eec14af73f88d96436120ba91))
+* redesign the workspace and simplify setup, search and sharing ([2505896](https://github.com/matt-riley/bloodwaffle/commit/2505896ee4f490359ca3d4ca5144b91faa0bef11))
+
 ## [0.1.1](https://github.com/matt-riley/bloodwaffle/compare/v0.1.0...v0.1.1) (2026-12-27)
 
 
