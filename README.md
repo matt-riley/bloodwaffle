@@ -2,13 +2,13 @@
 
 [![CI and release](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml/badge.svg)](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml)
 
-Bloodwaffle is a self-hosted coding workspace for small, trusted teams. Share a project, give the agent a task, inspect the changes and invite someone into just one conversation.
+Bloodwaffle is a self-hosted coding workspace for small, trusted teams. Ask the agent to explore a project, edit its plan together and review the resulting diff. You can invite a teammate into a single session without giving them a shell.
 
-The server and coding agent run in **[Blood](https://github.com/anomalyco/blood)**. The agent talks directly to a model endpoint, streams replies, runs tools, and saves conversations. The standalone executable embeds the browser client. All you need at runtime is the binary, its system libraries and a model endpoint for coding.
+One executable bundles the **[Blood](https://github.com/anomalyco/blood)** server, coding agent and browser client. Bring a local or hosted model for coding. Chat, shared documents and live HTML widgets work without one.
 
 ![Bloodwaffle workspace with a session composer and shared spaces](docs/workspace.png)
 
-> **Early software.** Run it under a dedicated account or in a container with expendable projects first. A machine access grant gives someone a shell with the server account’s authority. Ordinary invitations do not grant that access. See [permissions and hosting](docs/hosting.md) before sharing.
+> **Early software.** Start with a disposable project in a container or under a dedicated account. Granting **machine access** lets someone run commands with the server account’s full permissions, including outside the project folder. Read [permissions and hosting](docs/hosting.md) before sharing.
 
 ## Run with Docker Compose
 
@@ -54,13 +54,13 @@ The macOS archives also include **Bloodwaffle.app**. It attaches to the local se
 
 ## Start working
 
-1. Open **Settings → Model providers → Add provider**. Choose OpenAI-compatible chat, OpenAI Responses or Anthropic Messages. Enter a base URL, the provider's model IDs and a key or `$VARIABLE`. [Model setup](docs/hosting.md#model-providers) includes a local endpoint example. You can use documents and chat without a configured model.
-2. In **Settings → Coding tools**, choose the agent’s permissions. **Read files and search code** includes project maps, text search, definitions and references, even with Bash off. Enable **Ask before writes, edits and commands** to review every change.
-3. Ask a question in **Workspace** or choose **Plan** for read-only exploration. Edit the draft with your team, then approve the exact revision to start coding. Attach documents, files or images with **+**. During a run you can steer the agent, queue a follow-up or stop it.
-4. Use **Share** on a space, session, document or widget. A Participant can chat, edit documents and request an agent run. Review the prompt before approving it. People with read access can see the answer.
-5. Open the **…** menu to add a space, document or live HTML widget. Pin frequently used items or use `⌘K` / `Ctrl+K` to find a message or document.
+1. **Connect a model.** As the owner, choose **Add provider** in a new workspace or open **Settings → Model providers**. Choose OpenAI-compatible chat, OpenAI Responses or Anthropic Messages. Enter the base URL and model IDs. If a key is required, use a variable set on the server, such as `$MODEL_API_KEY`. See [model setup](docs/hosting.md#model-providers) for a local example.
+2. **Choose what the agent can do.** File access and Bash are on by default. In **Settings → Coding tools**, enable **Ask before writes, edits and commands** to review each proposed change or command. You can disable Bash and still search the code.
+3. **Start with a plan.** In **Workspace**, choose **Plan** and ask “How could we make this project easier to set up?” Use the paperclip to attach notes, files or images. The agent drafts a plan without changing files.
+4. **Invite a teammate.** Open **Share** in the session to share just that conversation. A Participant can chat, edit the plan and request an agent run. Review the prompt before approving it. Everyone with access to the session can read prompts and replies.
+5. **Review and implement.** Choose **Review plan**, edit the draft together and approve the revision you want the agent to implement. During a run, you can steer the agent, queue a follow-up or stop it. Afterwards, open **Files → Changes** to inspect the Git diff and check **Verification** for test results and gaps.
 
-Bloodwaffle checks risky operations locally, refuses stale file replacements and records interrupted tools without replaying them. After code changes, the session shows relevant checks and anything still unverified. These behaviours are built into the Blood agent. See the [feature guide](docs/features.md#coding) for usage and limits.
+Use the **…** menu to add a space, document or widget. Press `⌘K` or `Ctrl+K` to find a message or document. The [feature guide](docs/features.md#coding) covers code search, tool approvals, interrupted runs and verification limits.
 
 ## Build from source
 
