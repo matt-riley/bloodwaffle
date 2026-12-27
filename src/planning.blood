@@ -21,26 +21,34 @@ struct AgentAction {
 
 fn has_verification(text: str) -> bool {
     let fence = ""
-    let inside = false
+    let section: u64 = 0
     for raw in text.lines() {
         let line = raw.trim()
-        if line.starts_with("\u{60}\u{60}\u{60}") || line.starts_with("~~~") {
-            let marker = line[0..3]
-            if fence.is_empty() { fence = marker.clone() }
-            else if fence == marker { fence = "" }
+        let bytes: [u8] = line
+        if line.starts_with("```") || line.starts_with("~~~") {
+            let size: u64 = 3
+            while size < bytes.len && bytes[size] == bytes[0] { size += 1 }
+            if fence.is_empty() { fence = line[0..size].clone() }
+            else if line.starts_with(fence) && size == line.len() { fence = "" }
             continue
         }
         if !fence.is_empty() {
-            if inside && !line.is_empty() { return true }
+            if section != 0 && !line.is_empty() { return true }
             continue
         }
-        if line.starts_with("#") {
-            let hash: u64 = 0
-            while hash < line.len() && line[hash..].starts_with("#") { hash += 1 }
-            let title = std.text.lower(line[hash..].trim())
-            inside = hash <= 6 && (title == "verification" || title == "testing" || title == "validation" ||
-                title == "verification plan" || title == "test plan" || title == "how to verify")
-        } else if inside && !line.is_empty() { return true }
+        if !line.starts_with("#") {
+            if section != 0 && !line.is_empty() { return true }
+            continue
+        }
+        let depth: u64 = 0
+        while depth < bytes.len && bytes[depth] == 35 { depth += 1 }
+        if depth > 6 || (depth < bytes.len && !std.text.is_ascii_space(bytes[depth])) { continue }
+        if section != 0 && depth > section { continue }
+        let title = std.text.lower(line[depth..].trim())
+        section = match title {
+            "verification" | "testing" | "validation" | "verification plan" | "test plan" | "how to verify" => depth
+            _ => 0
+        }
     }
     false
 }
@@ -170,6 +178,11 @@ fn prompt_action(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) ->
 
 test "verification must be a real nonempty section" {
     assert has_verification("# Plan\n\n## Verification\n- Run tests")
+    assert has_verification("## Verification\n### Unit tests\n- blood test")
+    assert !has_verification("## Verification\n### Unit tests\n## Notes\nAn explanation")
+    assert !has_verification("~~~~example\n~~~\n## Verification\nExample\n~~~~")
+    assert !has_verification("````md\n```\n## Verification\nExample\n````")
+    assert has_verification("~~~md\nExample\n~~~~\n## Verification\n```sh\nnpm test\n```")
     assert !has_verification("~~~\n# Verification\nfalse\n~~~")
     assert !has_verification("# Test plan\n\n# Notes\ntext")
 }

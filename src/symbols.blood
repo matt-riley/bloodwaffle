@@ -3,7 +3,11 @@ namespace bloodwaffle
 // Source navigation is deliberately lexical. It works on incomplete code,
 // does not load compiler plugins and never needs to execute a project.
 @derive(Copy)
-struct SourceLex { block: u8 = 0, lua: bool = false, rust: bool = false }
+struct SourceLex { block: u8 = 0, lua: bool = false, rust: bool = false, python: bool = false }
+
+fn source_lexer(lang: str) -> SourceLex {
+    SourceLex { lua: lang == "Lua", rust: lang == "Rust", python: lang == "Python" }
+}
 struct SourceRow {
     words: Vec<str> = []
     kind: str = ""
@@ -23,6 +27,17 @@ fn lex_source(mut state: SourceLex, line: str) -> SourceRow {
     while i < b.len {
         let ch = b[i]
         let next = if i+1 < b.len { b[i+1] } else { 0u8 }
+        if state.python {
+            let triple = (ch == 34 || ch == 39) && next == ch && i+2 < b.len && b[i+2] == ch
+            if state.block != 0 {
+                if triple && state.block == ch { state.block = 0; i += 3 }
+                else if ch == 92 && i+1 < b.len { i += 2 }
+                else { i += 1 }
+                continue
+            }
+            if ch == 35 { break }
+            if triple { state.block = ch; i += 3; continue }
+        }
         if state.block != 0 {
             if (state.block == 1 && ch == 42 && next == 47) || (state.block == 2 && ch == 93 && next == 93) {
                 state.block = 0; i += 2
@@ -30,8 +45,8 @@ fn lex_source(mut state: SourceLex, line: str) -> SourceRow {
             else { i += 1 }
             continue
         }
-        if !state.lua && ch == 47 && next == 47 { break }
-        if !state.lua && ch == 47 && next == 42 { state.block = 1; i += 2; continue }
+        if !state.lua && !state.python && ch == 47 && next == 47 { break }
+        if !state.lua && !state.python && ch == 47 && next == 42 { state.block = 1; i += 2; continue }
         if state.lua && ch == 45 && next == 45 {
             if i+3 >= b.len || b[i+2] != 91 || b[i+3] != 91 { break }
             i += 2
@@ -39,7 +54,7 @@ fn lex_source(mut state: SourceLex, line: str) -> SourceRow {
         }
         if state.lua && ch == 91 && next == 91 { state.block = 2; i += 2; continue }
         if ch == 39 && state.rust && word_byte(next) && (i+2 >= b.len || b[i+2] != 39) { i += 1; continue }
-        if ch == 34 || ch == 39 || ch == 96 {
+        if ch == 34 || ch == 39 || (ch == 96 && !state.python) {
             i += 1
             let start = i
             while i < b.len && b[i] != ch {
@@ -175,7 +190,7 @@ struct SymbolQuery {
 
 fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>) {
     let lang = language(file)
-    let parser = SourceParser { lexer: SourceLex { lua: lang == "Lua", rust: lang == "Rust" } }
+    let parser = SourceParser { lexer: source_lexer(lang) }
     let line_number: u64 = 0
     let alias = query.symbol.clone()
     let refs = query.tool == "find_references"
@@ -260,4 +275,37 @@ fn navigate_symbol(tool: str, n: std.json.DocNode, opts: Settings, dir: str, c: 
     if count == 0 { text.push("No matching source symbols.\n") }
     if cut { text.push("[Partial results.]") }
     text
+}
+
+test "local exports end before the next declaration and multiline re-exports resolve" {
+    let source = "export {\n  foo\n}\n// note\nexport function baz() {}\nbaz()\nexport {\n baz as qux\n}\nfrom './other'"
+    let query = SymbolQuery { tool: "file_outline", symbol: "baz", target: "", kind: "", from: "", limit: 20 }
+    for file in ["app.js", "app.ts"] {
+        let hits: Vec<str> = []
+        query.tool = "file_outline"
+        symbol_rows(query, file, source, mut hits)
+        assert hits.len() == 2 && hits[0].starts_with("$file:5 [function]")
+        assert hits[1].starts_with("$file:10 [import]")
+        hits.clear()
+        query.tool = "find_definition"
+        symbol_rows(query, file, source, mut hits)
+        assert hits.len() == 1 && hits[0].starts_with("$file:5 ")
+        hits.clear()
+        query.tool = "find_references"
+        symbol_rows(query, file, source, mut hits)
+        assert hits.len() == 2 && hits[0].starts_with("$file:6 [use]")
+    }
+}
+
+test "Python navigation ignores hash comments and triple strings but keeps floor division" {
+    let body = "def size():\n  '''docs\n  def phantom():\n  size()\n  '''\n  value = 10 // size() # count\n  # size()\n  x = \"\"\"more\n  size()\n  \"\"\"; size()\n"
+    let query = SymbolQuery { tool: "file_outline", symbol: "size", target: "", kind: "", from: "", limit: 20 }
+    let hits: Vec<str> = []
+    symbol_rows(query, "math.py", body, mut hits)
+    assert hits.len() == 1 && hits[0].starts_with("math.py:1 [function]")
+    hits.clear()
+    query.tool = "find_references"
+    symbol_rows(query, "math.py", body, mut hits)
+    assert hits.len() == 2
+    assert hits[0].starts_with("math.py:6 ") && hits[1].starts_with("math.py:10 ")
 }
