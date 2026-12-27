@@ -44,29 +44,51 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     b = await page(390, 844);
   try {
     await a.goto(base + "/#owner=" + link);
-    await a.getByText("What do you want to do?").waitFor();
+    await a.getByText("What shall we build?").waitFor();
     assert.equal(await a.title(), "Workspace · Bloodwaffle");
     assert.equal(a.url(), base + "/#2");
     await snap(a, "desktop");
+    const draft = a.locator("#prompt");
+    for (const [label, phrase] of [
+      ["Explore code", /tour/],
+      ["Review changes", /uncommitted/],
+      ["Find tests", /test suite|full suite/],
+    ]) {
+      await click(a, label);
+      assert.match(await draft.inputValue(), phrase);
+      assert(await draft.evaluate((el) => document.activeElement === el));
+      assert.equal(await btn(a, label).isVisible(), false);
+      await draft.fill("");
+    }
+    assert.equal(requests.length, 0, "Suggestions only fill the draft");
     await a.setViewportSize({ width: 390, height: 844 });
     await snap(a, "mobile");
     await a.setViewportSize({ width: 320, height: 640 });
     await snap(a, "compact");
     await a.setViewportSize({ width: 1280, height: 800 });
     await click(a, "Share");
+    const permissions = a.getByRole("dialog").locator("#roleDescription");
+    await permissions.waitFor();
+    assert.match(await permissions.innerText(), /read shared items/);
     await a.getByLabel("Invitation role").selectOption("2");
+    assert.match(await permissions.innerText(), /request agent runs/);
+    await snap(a, "sharing");
     await click(a, "Create invitation link");
     const invitation = await a.getByLabel("Invitation link").inputValue();
     await click(a, "Close");
     await b.goto(invitation);
     await b.getByLabel("Your name").fill("Lee");
+    await snap(b, "invite");
     await click(b, "Accept invitation");
-    await b.getByText("What do you want to do?").waitFor();
+    await b.getByText("Start a conversation").waitFor();
+    assert.equal(await btn(b, "Explore code").count(), 0);
+    assert.equal(await btn(b, "Add provider").count(), 0);
     assert.equal(await btn(b, "Terminal").count(), 0);
+    await snap(b, "participant-start");
     await b.locator("#prompt").fill("Please check this project");
     await click(b, "Send");
     await b.locator("article.entry.message").waitFor();
-    await click(b, "Attach or change message mode");
+    await click(b, "Message");
     await click(b, "Request a run");
     await b.locator("#prompt").fill("Create a short note in proof.txt.");
     await click(b, "Send");
@@ -144,7 +166,7 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await a.getByText("from Bloodwaffle", { exact: true }).waitFor();
     await a.keyboard.press("Control+k");
     await a
-      .getByRole("textbox", { name: "Search", exact: true })
+      .getByRole("combobox", { name: "Search", exact: true })
       .fill("Changed notes");
     await a
       .locator("#results button")
@@ -231,14 +253,43 @@ test("blank server setup, project prompts, machine tool approval and device mana
   p.setDefaultTimeout(6200);
   try {
     await p.goto(base + "/#owner=" + link);
-    await click(p, "Settings");
-    await click(p, "Model providers");
+    await btn(p, "Add provider").waitFor();
+    assert.equal(await p.getByText("Agent ready").count(), 0);
+    assert.equal(await btn(p, "Plan").count(), 0);
+    await snap(p, "setup");
+    for (const width of [320, 1586]) {
+      await p.setViewportSize({ width, height: 900 });
+      assert(
+        await p
+          .locator("#actions .setup .ellipsis")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+        "Provider button fits at " + width + "px",
+      );
+    }
+    await p.setViewportSize({ width: 1320, height: 868 });
+    await p.locator("#prompt").fill("Keep this while connecting");
+    await p.keyboard.press("Enter");
+    await p.getByRole("dialog").waitFor();
+    assert.equal(
+      await p.locator("#dialogTitle").textContent(),
+      "Add model provider",
+    );
+    await p.keyboard.press("Escape");
     await click(p, "Add provider");
     await p.getByLabel("Provider name").fill("localtest");
     await p.getByLabel("Base URL").fill(providerBase);
     await p.getByLabel("Model IDs").fill("test-model");
     await click(p, "Save provider");
     await p.getByText("Provider added").waitFor();
+    await p.getByText("Agent ready").waitFor();
+    assert.equal(
+      await p.locator("#prompt").inputValue(),
+      "Keep this while connecting",
+    );
+    await click(p, "Settings");
+    await click(p, "Model providers");
+    await p.getByText("localtest/test-model", { exact: true }).waitFor();
+    await click(p, "Close");
     await click(p, "Workspace options");
     await click(p.locator("#modal"), "Settings");
     await p.getByLabel("Load project instructions").check();
@@ -274,14 +325,14 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Settings");
     await click(p, "Devices and links");
     await click(p, "Sign in on another device");
-    const login = await p.getByLabel("Invitation link").inputValue();
+    const login = await p.getByLabel("Device sign-in link").inputValue();
     await click(p, "Close");
     const mobile = await browser.newPage({
       viewport: { width: 375, height: 812 },
     });
     await mobile.goto(login);
     await click(mobile, "Sign in on this device");
-    await mobile.getByText("What do you want to do?").waitFor();
+    await mobile.getByText("What shall we build?").waitFor();
     await click(p, "Settings");
     await click(p, "Devices and links");
     await click(p, "Sign out");
@@ -332,7 +383,7 @@ test("a person can plan, review, revise and approve from the workspace", async (
   page.setDefaultTimeout(7500);
   try {
     await page.goto(base + "/#owner=" + link);
-    await page.getByText("What do you want to do?").waitFor();
+    await page.getByText("What shall we build?").waitFor();
     await click(page, "Plan");
     const prompt = page.locator("#prompt");
     assert.equal(await prompt.inputValue(), "/plan ");
@@ -341,7 +392,24 @@ test("a person can plan, review, revise and approve from the workspace", async (
     await btn(page, "Review plan").waitFor();
     await snap(page, "planning");
     await click(page, "Review plan");
+    await page.setViewportSize({ width: 320, height: 640 });
     await click(page, "Edit");
+    await snap(page, "mobile-editor");
+    assert(
+      await page
+        .locator("#document")
+        .evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth &&
+            el.querySelector('[data-act="save-doc"]').getBoundingClientRect()
+              .right <= el.getBoundingClientRect().right,
+        ),
+      "Editor toolbar, including Save, fits the narrowest screen",
+    );
+    assert.equal(
+      await page.locator("#editor").evaluate((el) => el.scrollTop),
+      0,
+    );
     assert.equal(await btn(page, "Approve v1 and implement").count(), 0);
     await page
       .getByLabel("Edit document")
@@ -380,8 +448,187 @@ test("a person can plan, review, revise and approve from the workspace", async (
       ),
       "Session controls should fit on one line",
     );
+    assert(
+      await footer
+        .locator(":scope > .ellipsis")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      "Workspace name should fit beside the session controls",
+    );
+    await page.waitForFunction(() => {
+      const log = document.querySelector("#transcript");
+      return log.scrollHeight - log.clientHeight - log.scrollTop < 4;
+    });
     await snap(page, "verified");
     assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("search keeps drafts safe and opens only the selected current result", async (t) => {
+  const { base, link } = await setup(t);
+  const browser = await pw[browserName].launch({ headless: true });
+  const p = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  const errors = [];
+  p.on("console", (m) => {
+    if (["error", "warning"].includes(m.type())) errors.push(m.text());
+  });
+  p.on("pageerror", (e) => errors.push(e.message));
+  p.setDefaultTimeout(6500);
+  try {
+    await p.goto(base + "/#owner=" + link);
+    const prompt = p.locator("#prompt");
+    await prompt.fill("Keep this draft");
+    assert.equal(p.url(), base + "/#2");
+    assert.equal(await p.title(), "Workspace · Bloodwaffle");
+    await p.keyboard.press("Control+k");
+    const query = p.getByRole("combobox", { name: "Search", exact: true });
+    const selected = p.getByRole("option", { selected: true });
+    await selected.waitFor();
+    assert(await query.evaluate((el) => document.activeElement === el));
+    await p.keyboard.press("ArrowUp");
+    assert.match(await selected.innerText(), /Welcome/);
+    await snap(p, "search");
+    assert.equal(
+      await query.getAttribute("aria-activedescendant"),
+      await selected.getAttribute("id"),
+    );
+    await p.keyboard.press("ArrowDown");
+    assert.doesNotMatch(await selected.innerText(), /Welcome/);
+    await p.keyboard.press("Escape");
+    assert(await prompt.evaluate((el) => document.activeElement === el));
+    assert.equal(await prompt.inputValue(), "Keep this draft");
+
+    await p.getByRole("button", { name: "Settings", exact: true }).click();
+    const name = p.getByLabel("Display name");
+    await name.fill("Unsaved");
+    await p.keyboard.press("Control+k");
+    assert.equal(await name.inputValue(), "Unsaved");
+    await p.keyboard.press("Escape");
+
+    await p.setViewportSize({ width: 360, height: 690 });
+    await p.keyboard.press("Meta+k");
+    await selected.waitFor();
+    const delay = Promise.withResolvers();
+    await p.route("**/api", async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.op === "search" && body.text === "no-match") await delay.promise;
+      await route.continue();
+    });
+    try {
+      const pending = p.waitForRequest(
+        (r) =>
+          r.url() === base + "/api" && r.postDataJSON()?.text === "no-match",
+      );
+      await query.fill("no-match");
+      await pending;
+      await query.press("Enter");
+      assert.equal(await selected.count(), 0);
+    } finally {
+      delay.resolve();
+    }
+    await p.getByText(/No results/).waitFor();
+    await query.fill("Welcome");
+    await query.press("Enter");
+    await p.locator("#document h1").waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("mobile navigation, prompt ideas and draft audience survive resizing", async (t) => {
+  const { base, link, requests } = await setup(t);
+  const browser = await pw[browserName].launch({ headless: true });
+  const p = await browser.newPage({ viewport: { width: 320, height: 640 } });
+  p.setDefaultTimeout(5000);
+  try {
+    await p.setViewportSize({ width: 320, height: 460 });
+    await p.goto(base);
+    const signIn = p.getByLabel("Sign-in or invitation link");
+    await signIn.waitFor();
+    await snap(p, "login");
+    assert(
+      await p
+        .locator("#gate")
+        .evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth &&
+            el.scrollHeight <= el.clientHeight,
+        ),
+      "The sign-in form and owner instructions fit a small window",
+    );
+    await signIn.fill(base + "/#owner=" + link);
+    await click(p, "Sign in");
+    await btn(p, "Explore code").waitFor();
+    for (const [width, height] of [
+      [320, 640],
+      [380, 460],
+      [768, 768],
+      [1220, 800],
+    ]) {
+      await p.setViewportSize({ width, height });
+      const clipped = await p
+        .locator("#starters .ellipsis, #actions .ellipsis, #where > .ellipsis")
+        .evaluateAll((els) =>
+          els
+            .filter(
+              (el) =>
+                el.scrollWidth > el.clientWidth + 1 ||
+                el.clientHeight >
+                  parseFloat(getComputedStyle(el).lineHeight) + 1,
+            )
+            .map((el) => el.innerText),
+        );
+      assert.deepEqual(clipped, [], "Labels fit at " + width + "px");
+    }
+    await p.setViewportSize({ width: 375, height: 812 });
+    await click(p, "Show sidebar");
+    assert(await p.locator("#work").evaluate((el) => el.inert));
+    await p.keyboard.press("Escape");
+    assert(
+      await btn(p, "Show sidebar").evaluate(
+        (el) => el === document.activeElement,
+      ),
+    );
+    await btn(p, "Files").focus();
+    await p.keyboard.press("Enter");
+    await btn(p, "Close panel").waitFor();
+    assert(await p.locator("#room").evaluate((el) => el.inert));
+    assert(
+      await p
+        .locator("#panel")
+        .evaluate((el) => el.contains(document.activeElement)),
+    );
+    await p.keyboard.press("Escape");
+    assert(
+      await btn(p, "Files").evaluate((el) => el === document.activeElement),
+    );
+    await p.setViewportSize({ width: 320, height: 320 });
+    await p.locator("#prompt").fill("@Wel");
+    const pick = p.getByRole("option", { name: /Welcome/ });
+    await pick.waitFor();
+    await p.waitForFunction(
+      () =>
+        document.querySelector("#mentions").getBoundingClientRect().top >=
+        document.querySelector("#bar").getBoundingClientRect().bottom,
+    );
+    await p.keyboard.press("Escape");
+    await p.setViewportSize({ width: 375, height: 812 });
+    await click(p, "Attach or change message mode");
+    await click(p, "Message people");
+    const draft = p.locator("#prompt");
+    await draft.fill("A question for the team");
+    await click(p, "Show sidebar");
+    await click(p, "Welcome");
+    await p.locator("#document h1").waitFor();
+    await click(p, "Show sidebar");
+    await click(p, "Workspace");
+    await p.getByText("Start a conversation").waitFor();
+    assert.equal(await draft.inputValue(), "A question for the team");
+    await click(p, "Send");
+    await p.locator("article.entry.message").waitFor();
+    assert.equal(requests.length, 0);
   } finally {
     await browser.close();
   }

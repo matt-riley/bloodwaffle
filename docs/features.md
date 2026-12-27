@@ -6,11 +6,15 @@ A space holds conversations, other spaces, Markdown documents and HTML widgets. 
 
 <img src="participant.png" width="300" alt="A participant on a phone requests a file change and sees the approved response">
 
-**Message** sends text to other people. **Request a run** queues a prompt for a person with machine access to review. **Ask agent** starts a model turn. Approving a request records the approval in the transcript. Use the menu beside the prompt for steering and follow-ups while a turn is running. A stop request cancels ongoing work but cannot undo completed commands.
+Choose **Message people** to chat with your team. In a session, participants without machine access can open the **Message** menu and choose **Request a run**. A person with machine access reviews the prompt before the agent runs. The session records their approval.
 
-The sidebar supports nested navigation, pins, archive and restore. Search results respect the caller’s access. Documents keep version history and check for concurrent edits when saving. A conflict opens a comparison and keeps your draft for manual merging. Presence identifies other people looking at the same item.
+Press `⌘K` or `Ctrl+K` to search the spaces, sessions, messages and documents you can access. Use the arrow keys to select a result, Enter to open it or Escape to return to your draft. The sidebar lets you pin, archive and restore items.
+
+Documents keep a version history. If someone changes a document while you’re editing, saving opens a comparison and keeps your draft so you can merge the changes.
 
 ## Coding
+
+With a model configured and machine access, choose **Explore code**, **Review changes** or **Find tests** to draft a prompt. Edit it before sending. Use the paperclip to attach files or switch to a team message. During a run, open the menu beside the prompt to steer the agent or queue a follow-up. Stopping a run leaves completed changes in place.
 
 The owner configures model defaults, thinking levels, instructions, project folders and coding tools. A space or session can inherit or override its parent’s settings. The service sends the chosen model a system prompt, the session’s model history and the currently enabled tool definitions.
 

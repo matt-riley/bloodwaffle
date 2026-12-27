@@ -17,6 +17,11 @@ const icons = {
   collapse: "M12 5l-7 7 7 7M20 5l-7 7 7 7",
   expand: "M4 5l7 7-7 7M12 5l7 7-7 7",
   plus: "M12 3v18M3 12h18",
+  clip: "M20 12.5 11.5 21a6 6 0 0 1-8.5-8.5l10-10a4 4 0 0 1 5.7 5.7L9 17.9a2 2 0 0 1-2.8-2.8L15 6.3",
+  list: "M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1",
+  code: "M6 7l-5 5 5 5M18 7l5 5-5 5M15 3 9 21",
+  flask:
+    "M9 3h6M10 3v7L3.5 19a1.25 1.25 0 0 0 1 2h15a1.25 1.25 0 0 0 1-2L14 10V3M7 14h10",
   close: "M5 5l14 14M19 5 5 19",
   up: "M12 21V3M4 11l8-8 8 8",
   down: "M5 9l7 7 7-7",
@@ -71,7 +76,14 @@ const button = (act, text, glyph = "", id = "", cls = "row") =>
   esc(id) +
   '" class="' +
   cls +
-  '">' +
+  '"' +
+  (act === "open"
+    ? ' title="' +
+      esc(text) +
+      '"' +
+      (id === selected ? ' aria-current="page"' : "")
+    : "") +
+  ">" +
   icon(glyph) +
   ell(text) +
   "</button>";
@@ -213,8 +225,9 @@ function dialog(title, html, onSubmit = null, wide = false) {
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
   (
-    modal.querySelector("input:not([type=checkbox]),textarea") ||
-    modal.querySelector("button")
+    modal.querySelector(
+      "input:not([type=checkbox]):enabled,textarea,select:enabled",
+    ) || modal.querySelector("button")
   )?.focus();
 }
 modal.addEventListener("submit", (e) => {
@@ -312,18 +325,20 @@ function login(message = "", link = null) {
     '<section class="login"><img src="/icon.svg" alt="" width="42" height="42"><h1>Bloodwaffle</h1>' +
     (message ? '<p class="error">' + esc(message) + "</p>" : "") +
     (link?.kind === "login"
-      ? "<p>Sign in on this device. Only continue with a link that you or your host created for your account.</p><form>" +
+      ? "<p>Only continue if you or the owner created this link for your account. It works once and expires after 15 minutes.</p><form>" +
         submit("Sign in on this device") +
         "</form>"
       : invite
-        ? "<p>Join this shared space with a one-use invitation.</p><form>" +
-          (auth ? "<p>Use your signed-in account.</p>" : input("Your name")) +
+        ? (auth
+            ? "<p>Accept this invitation with the account you’re signed in to.</p><form>"
+            : "<p>Choose the name your teammates will see.</p><form>" +
+              input("Your name")) +
           submit("Accept invitation") +
           "</form>"
-        : "<p>Open the owner link from your server, or use the invitation your host sent you.</p><code>bloodwaffle login</code><form>" +
-          input("Or paste a sign-in link", "link") +
+        : "<p>Open the link you received or paste it below.</p><form>" +
+          input("Sign-in or invitation link", "link") +
           submit("Sign in") +
-          "</form>") +
+          "</form><p>Hosting Bloodwaffle? Run this on the server for a private owner link.</p><code>bloodwaffle login</code>") +
     (auth ? button("return", "Back to workspace", "back") : "") +
     "</section>";
   $("#gate form").onsubmit = (e) => {
@@ -337,7 +352,9 @@ function login(message = "", link = null) {
           throw new Error();
         run(() => boot(url.hash));
       } catch {
-        login("Use a link for this server.");
+        login(
+          "Paste the full link for this server, including everything after #.",
+        );
       }
     }
   };
@@ -395,6 +412,7 @@ async function refresh(force = false) {
     if (seq !== sequence || !auth) return;
     if (!connected) {
       connected = true;
+      app.classList.remove("offline");
       $("#warning").hidden = true;
     }
     if (!next) return;
@@ -435,7 +453,7 @@ async function refresh(force = false) {
     if (!old || old.id !== p?.id) {
       model = state.model;
       level = state.thinking;
-      mode = worker(p) ? "prompt" : "message";
+      mode = drafts.get(selected)?.mode || (worker(p) ? "prompt" : "message");
     }
     if (!worker(p) && panel) closePanel();
     if (edit && (!p || p.id !== edit.id || p.role < 2 || !p.active))
@@ -446,6 +464,7 @@ async function refresh(force = false) {
   } catch (e) {
     if (seq !== sequence || !auth) return;
     connected = false;
+    app.classList.add("offline");
     if (app.hidden) login(e.message);
     else {
       $("#warning").textContent = "Connection interrupted. Retrying…";
@@ -466,8 +485,12 @@ async function navigate(id, replace = false) {
   closePanel();
   stopWidget();
   clearSuggestions();
-  app.classList.remove("open");
-  if (selected) drafts.set(selected, { text: prompt.value, attachments });
+  setDrawer(false);
+  if (selected) {
+    if (prompt.value || attachments.length)
+      drafts.set(selected, { text: prompt.value, attachments, mode });
+    else drafts.delete(selected);
+  }
   selected = Number(id);
   edit = null;
   const draft = drafts.get(selected);
@@ -480,6 +503,7 @@ async function navigate(id, replace = false) {
     selected ? "/#" + selected : "/",
   );
   await refresh(true);
+  sizePrompt();
   $("#transcript").scrollTop = $("#transcript").scrollHeight;
 }
 window.addEventListener("popstate", () =>
@@ -497,15 +521,28 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state) run(() => refresh(true));
 });
 function sizePrompt() {
+  if (!prompt.value) {
+    prompt.style.height = "";
+    return;
+  }
   prompt.style.height = "auto";
   prompt.style.height =
     Math.min(prompt.scrollHeight, window.innerHeight * 0.25) + "px";
 }
 prompt.addEventListener("input", sizePrompt);
+function setDrawer(open) {
+  app.classList.toggle("open", open);
+  $("#work").inert = open;
+  if (open) $("#rail [data-act=rail]").focus();
+  else if (small.matches && $("#rail").contains(document.activeElement))
+    $("#bar .collapse")?.focus();
+}
+small.addEventListener("change", () => setDrawer(false));
 
 function branch(p, depth = 0) {
   return (
     '<div class="branch ' +
+    (depth ? "nested " : "") +
     (p.id === selected ? "selected" : "") +
     '" style="--level:' +
     depth +
@@ -550,9 +587,11 @@ function renderRail() {
     )
       ? button("new", "New session", "plus", "", "row primary")
       : "") +
-      '<button class="row outline" data-act="search">' +
+      '<button class="row" data-act="search" aria-label="Search" aria-keyshortcuts="Meta+k Control+k">' +
       icon("search") +
-      'Search<kbd class="end">⌘K</kbd></button>' +
+      'Search<kbd class="end">' +
+      (/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K") +
+      "</kbd></button>" +
       (pending ? button("inbox", "Inbox", "inbox") : ""),
   );
   const nav =
@@ -605,7 +644,6 @@ function renderBar(p) {
         "",
         ["files", "changes"].includes(panel) ? "on" : "",
       ) +
-      '<span class="rule"></span>' +
       ib(
         "terminal",
         "Terminal",
@@ -635,7 +673,7 @@ const actionButton = (a) =>
   button(
     "agent-action",
     a.label,
-    "",
+    a.op === "compose" ? "list" : "",
     JSON.stringify(a),
     a.version ? "primary small" : "outline small",
   );
@@ -654,6 +692,7 @@ function render() {
     strip.hidden
       ? ""
       : "<strong>" +
+          icon("list") +
           esc(state.status) +
           "</strong>" +
           state.actions.map(actionButton).join(""),
@@ -687,7 +726,9 @@ function render() {
     setHTML(
       $("#readOnly"),
       p.active
-        ? "View only · Choose a session or document in the sidebar."
+        ? start
+          ? "View only · Open a session or document from the sidebar."
+          : "View only · Ask an admin for permission to reply."
         : "Archived · " +
             (p.archived && p.role >= 3
               ? button("restore", "Restore", "archive", p.id, "outline")
@@ -698,12 +739,70 @@ function render() {
   if (p.kind === "session") renderChat(p);
   if (!doc && !applet && canWrite) renderComposer(p);
 }
+const starters = [
+  {
+    label: "Explore code",
+    icon: "code",
+    text: "Give me a tour of this project. Where does it start, and how do the main pieces fit together?",
+  },
+  {
+    label: "Review changes",
+    icon: "git",
+    text: "Review the uncommitted changes for bugs and missing tests. Point to the relevant files and lines without editing anything.",
+  },
+  {
+    label: "Find tests",
+    icon: "flask",
+    text: "Where are the tests for this project? Show me how to run a single test and the full suite.",
+  },
+];
+function renderWelcome(canRun, setup) {
+  const chat = mode === "message";
+  $("#welcome h1").textContent = chat
+    ? "Start a conversation"
+    : setup
+      ? "Set up your workspace"
+      : "What shall we build?";
+  const hint = $("#welcome p");
+  hint.textContent = !canRun
+    ? "Send a message to start a session. From there, you can request an agent run."
+    : setup
+      ? owner()
+        ? "Connect a model to start coding, or message your team without one."
+        : "Ask the owner to connect a model. You can still message your team."
+      : "";
+  hint.hidden = !hint.textContent;
+}
+function composerStatus(p) {
+  if (p.running) return '<span class="status busy"></span>Working…';
+  if (!worker(p)) return names[p.role];
+  if (mode === "message") return "Team chat";
+  if (!state.models.length)
+    return (
+      '<span class="status off"></span>' +
+      button("model", "No model", "", "", "small")
+    );
+  if (model && !state.models.includes(model))
+    return '<span class="status off"></span>Choose a model';
+  return '<span class="status"></span>Agent ready';
+}
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
-  if (!canRun && mode === "prompt") mode = "message";
+  if (!canRun && mode !== "request") mode = "message";
   if (!isRoom && mode === "request") mode = "message";
   if (!p.running && (mode === "steer" || mode === "follow_up")) mode = "prompt";
+  const setup = mode === "prompt" && !p.running && !state.models.length;
+  if (!isRoom) renderWelcome(canRun, setup);
+  const ideas = $("#starters");
+  ideas.hidden = isRoom || mode !== "prompt" || setup;
+  if (!ideas.hidden)
+    setHTML(
+      ideas,
+      starters
+        .map((s, i) => button("starter", s.label, s.icon, i, "outline"))
+        .join(""),
+    );
   const labels = {
     message: "Message",
     request: "Request a run",
@@ -712,9 +811,13 @@ function renderComposer(p) {
     prompt: "Ask agent",
   };
   prompt.placeholder = {
-    message: "Write to everyone in this session…",
+    message: isRoom
+      ? "Write to everyone in this session…"
+      : "Write a message to your team…",
     request: "Ask the host to run this prompt…",
-    prompt: "Describe a task or ask a question…",
+    prompt: setup
+      ? "Draft a task to send after setup…"
+      : "Describe a change or ask about your code…",
     steer: "Guide the next step…",
     follow_up: "Queue a follow-up…",
   }[mode];
@@ -724,22 +827,35 @@ function renderComposer(p) {
       icon("down") + "</button>",
     );
   const rule = '<span class="rule"></span>';
-  let actions =
-    ib("compose-menu", "Attach or change message mode", "plus") + rule;
-  if (mode === "prompt" && !p.running)
+  let actions = "";
+  if (setup)
+    actions = button("mode", "Message people", "chat", "message", "choice");
+  else if (mode === "prompt" && !p.running)
     actions +=
+      ib("compose-menu", "Attach or change message mode", "clip") +
+      rule +
       choice("model", model.split("/").at(-1) || "Default model") +
       rule +
       choice("thinking", level || "Thinking");
-  else
+  else if (canRun || isRoom)
     actions += choice(
       "compose-menu",
       p.running && mode === "prompt" ? "Running…" : labels[mode],
     );
+  else actions = icon("chat") + "Message";
   actions += '<span class="end"></span>';
   if (p.running && canRun)
     actions += ib("abort", "Stop agent", "stop", "", "danger");
-  if (!p.running || mode !== "prompt")
+  if (setup) {
+    if (owner())
+      actions += button(
+        "add-provider",
+        "Add provider",
+        "plus",
+        "",
+        "primary setup",
+      );
+  } else if (!p.running || mode !== "prompt")
     actions +=
       '<button class="primary" type="submit" aria-label="Send" title="Send" ' +
       (busy ? "disabled" : "") +
@@ -773,22 +889,15 @@ function renderComposer(p) {
       esc(folder) +
       '</span><span class="end"></span>' +
       state.actions
-        .filter((a) => a.op === "compose")
+        .filter((a) => a.op === "compose" && mode === "prompt" && !setup)
         .map(actionButton)
         .join("") +
-      (isRoom
-        ? button(
-            "compose-menu",
-            p.running ? "Working…" : labels[mode],
-            "",
-            "",
-            "small",
-          )
+      (isRoom && mode === "prompt" && !p.running && !setup
+        ? button("compose-menu", labels[mode], "", "", "small")
         : "") +
-      '<span class="status ' +
-      (p.running ? "busy" : "") +
-      '"></span>' +
-      (canRun ? "This device" : names[p.role]),
+      '<span class="agent-state">' +
+      composerStatus(p) +
+      "</span>",
   );
 }
 const timeString = (e) =>
@@ -854,6 +963,18 @@ function eventHTML(e, p) {
     "</article>"
   );
 }
+// Keep the newest reply visible across resizes without pulling readers
+// back to the bottom while they are reviewing an earlier message.
+const transcript = $("#transcript");
+let followTail = true;
+transcript.addEventListener("scroll", () => {
+  followTail =
+    transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <
+    90;
+});
+new ResizeObserver(() => {
+  if (followTail) transcript.scrollTop = transcript.scrollHeight;
+}).observe(transcript);
 function renderChat(p) {
   const el = $("#transcript"),
     live = state.live;
@@ -931,6 +1052,7 @@ function renderDocument(p) {
   if (edit) {
     const editor = $("#editor");
     editor.value = edit.text;
+    editor.setSelectionRange(0, 0);
     editor.focus();
     editor.oninput = () => {
       edit.text = editor.value;
@@ -982,7 +1104,7 @@ async function send() {
     text = prompt.value.trim();
   if (!p || busy || !text) return;
   if (mode === "prompt" && !p.running && !state.models.length) {
-    if (owner()) await providers();
+    if (owner()) addProvider();
     else toast("Ask the owner to configure a model provider.");
     return;
   }
@@ -1153,6 +1275,7 @@ async function copy(text) {
   }
 }
 function inviteLink(key, kind = "invite") {
+  const device = kind === "login";
   const url =
     (state.publicHost ? "https://" + state.publicHost : location.origin) +
     "/#" +
@@ -1160,14 +1283,16 @@ function inviteLink(key, kind = "invite") {
     "=" +
     key;
   dialog(
-    "One-use link",
-    "<p>Send this privately. It expires in " +
-      (kind === "login" ? "15 minutes" : "24 hours") +
-      " and works once.</p>" +
+    device ? "Sign in on another device" : "Invite a teammate",
+    (device
+      ? "<p>Anyone with this link can sign in as the account holder. Keep it private. It works once and expires in 15 minutes.</p>"
+      : "<p>Send this link privately. Anyone with it can accept the invitation. It works once and expires in 24 hours.</p>") +
       (state.publicHost
         ? ""
-        : "<p>This address only works on this machine. Configure an HTTPS host to use it on other devices.</p>") +
-      '<input aria-label="Invitation link" readonly id="link" value="' +
+        : "<p><strong>Local link.</strong> This address only works on this machine. Set up an HTTPS host before sharing across devices.</p>") +
+      '<input aria-label="' +
+      (device ? "Device sign-in link" : "Invitation link") +
+      '" readonly id="link" value="' +
       esc(url) +
       '">' +
       button("copy-link", "Copy link", "copy", "", "primary"),
@@ -1180,12 +1305,14 @@ async function devices() {
       (d) =>
         '<div class="member"><div class="user"><strong>' +
         esc(
-          (d.pending ? "Link for " : "") +
+          (d.pending ? "Unused sign-in link for " : "") +
             (d.name || "Browser") +
             (d.current ? " · This device" : ""),
         ) +
         "</strong><small>" +
-        (d.created ? esc(new Date(d.created).toLocaleString()) + " · " : "") +
+        (d.created
+          ? "Signed in " + esc(new Date(d.created).toLocaleString()) + " · "
+          : "") +
         "Expires " +
         esc(new Date(d.expires).toLocaleString()) +
         "</small></div>" +
@@ -1223,6 +1350,13 @@ async function devices() {
     true,
   );
 }
+const roleDescriptions = [
+  "",
+  "Viewers can read shared items and use widgets.",
+  "Participants can read, chat, start sessions, request agent runs, use widgets and edit documents and widget HTML.",
+  "Editors have all Participant permissions. They can also create spaces, documents and widgets, rename items and archive them.",
+  "Admins have all Editor permissions. They can manage sharing and keep access to private items inside this one.",
+];
 async function sharing(id) {
   const data = await api("share", { id });
   const members = data.rows
@@ -1238,7 +1372,7 @@ async function sharing(id) {
         '">' +
         opt(
           -1,
-          "Inherit" + (r.isGroup ? "" : " · " + names[r.role]),
+          "Inherit" + (r.isGroup || r.direct ? "" : " · " + names[r.role]),
           r.direct ? r.assigned : -1,
         ) +
         roleSelect(r.direct ? r.assigned : -1, true) +
@@ -1262,7 +1396,7 @@ async function sharing(id) {
       (t) =>
         '<div class="member"><span class="user">' +
         (t.person ? "Device link" : names[t.role]) +
-        " · " +
+        " · Expires " +
         new Date(t.expires).toLocaleString() +
         "</span>" +
         ib("withdraw", "Revoke link", "close", id + "-" + t.id) +
@@ -1271,12 +1405,18 @@ async function sharing(id) {
     .join("");
   dialog(
     "Share " + row(id).name,
-    "<p>Viewers can read and interact with widgets. Participants can edit documents and widget HTML, chat and request an agent run. Editors can create spaces, documents and widgets. Admins manage sharing and retain access to private items below them.</p>" +
-      '<label>Invitation role<select name="role">' +
+    '<label>Invitation role<select name="role" aria-describedby="roleDescription">' +
       roleSelect(1) +
       "</select></label>" +
+      '<p id="roleDescription" aria-live="polite">' +
+      roleDescriptions[1] +
+      "</p>" +
+      '<p class="dim">Everyone with access to a session can read prompts and replies. Invitations never grant machine access.</p>' +
       submit("Create invitation link") +
-      '<p class="dim">Machine access is separate. People who can read a session can see the agent’s replies.</p><hr><h3>Access</h3>' +
+      "<hr><h3>Access</h3>" +
+      (data.rows.some((r) => r.id !== 1 && r.id !== state.who)
+        ? '<p class="dim">Changes take effect immediately. Choose <strong>Inherit</strong> to remove a role set here.</p>'
+        : "") +
       members +
       (invites ? "<hr><h3>Pending links</h3>" + invites : ""),
     async (d) => {
@@ -1285,6 +1425,10 @@ async function sharing(id) {
     },
     true,
   );
+  const role = modal.querySelector('[name="role"]');
+  role.onchange = () => {
+    $("#roleDescription").textContent = roleDescriptions[role.value];
+  };
 }
 async function people() {
   const data = await api("share", { id: 1 });
@@ -1300,12 +1444,19 @@ async function people() {
           ? ""
           : button(
               r.work ? "no-work" : "work",
-              r.work ? "Revoke machine" : "Grant machine",
+              r.work ? "Revoke machine access" : "Grant machine access",
               "terminal",
               r.id,
               "outline",
             )) +
-        (r.blocked ? "" : ib("login-link", "New device link", "link", r.id)) +
+        (r.blocked
+          ? ""
+          : ib(
+              "login-link",
+              "Create sign-in link for " + r.name,
+              "link",
+              r.id,
+            )) +
         button(
           r.blocked ? "unblock" : "block",
           r.blocked ? "Unblock" : "Block",
@@ -1341,10 +1492,10 @@ async function people() {
     .join("");
   dialog(
     "People and groups",
-    "<p>Machine access allows commands, project files and coding tools wherever this person is a Participant or higher. It grants the full authority of your OS account.</p>" +
+    "<p><strong>Machine access applies across the workspace.</strong> Wherever someone is a Participant or higher, they can run the agent and open a terminal with the server account’s full access, including files outside the project.</p>" +
       (rows ||
         '<p class="dim">People appear here after they accept an invitation.</p>') +
-      "<hr><h3>Groups</h3>" +
+      '<hr><h3>Groups</h3><p class="dim">Create a group, add people, then use Share to give the group a role.</p>' +
       teams +
       input("New group") +
       submit("Create group"),
@@ -1413,7 +1564,7 @@ async function defaults(p) {
       (p.kind === "project"
         ? '<label class="line"><input type="checkbox" name="trust" ' +
           (data.trusted ? "checked" : "") +
-          ">Load project instructions, skills and templates</label><p>Only enable for a folder you trust. These files can guide the agent’s actions.</p>"
+          ">Load project instructions, skills and templates</label><p>Review these files first. They can tell the agent what to do. Changing the folder turns this off.</p>"
         : "") +
       input("Default model (provider/model)", "model", data.model, false) +
       '<label>Thinking<select name="thinking">' +
@@ -1422,7 +1573,9 @@ async function defaults(p) {
       '<label>Instructions<textarea name="text" rows="7">' +
       esc(data.instructions) +
       "</textarea></label>" +
-      '<p class="dim">Blank settings inherit from above. Instructions are appended to the system prompt on the next turn.</p>' +
+      (p.id === 1
+        ? '<p class="dim">These defaults apply across the workspace. Spaces and sessions can override them or add instructions.</p>'
+        : '<p class="dim">Leave fields blank to inherit the defaults. The agent uses these instructions alongside inherited ones on its next turn.</p>') +
       submit("Save settings"),
     (d) => update("defaults", { ...d, id: p.id, flag: !!d.trust }),
     true,
@@ -1433,43 +1586,111 @@ async function defaults(p) {
       modal.querySelector('[name="trust"]').checked = false;
     };
 }
+function searchResult(r, index) {
+  const kind =
+      r.kind === "project"
+        ? "space"
+        : r.kind === "global"
+          ? "all spaces"
+          : r.kind,
+    snippet =
+      r.kind === "document" ? r.snippet?.replace(/^#{1,6}\s+/, "") : r.snippet;
+  return (
+    '<button type="button" class="row" role="option" tabindex="-1" aria-selected="false" id="result' +
+    index +
+    '" data-act="hit" data-id="' +
+    r.id +
+    "-" +
+    (r.event || 0) +
+    '">' +
+    icon(r.kind === "message" ? "chat" : itemIcon(r)) +
+    '<span class="user">' +
+    ell(r.name) +
+    '<small class="ellipsis">' +
+    esc(kind[0].toUpperCase() + kind.slice(1)) +
+    (snippet ? " · " + esc(snippet) : "") +
+    "</small></span></button>"
+  );
+}
 function search() {
   dialog(
     "Search",
-    '<input aria-label="Search" id="query" placeholder="Find spaces, documents or messages…" autocomplete="off"><div class="menu" id="results"></div>',
+    '<input id="query" role="combobox" aria-label="Search" aria-controls="results" aria-autocomplete="list" aria-expanded="false" placeholder="Find spaces, documents or messages…" autocomplete="off">' +
+      '<div id="results" class="menu" role="listbox" aria-label="Search results" hidden></div>' +
+      '<div id="searchHint" class="small dim" role="status"></div>',
   );
   const query = $("#query"),
-    results = $("#results");
-  const querySearch = async () => {
-    const text = query.value;
-    const rows = await api("search", { text });
-    if (query.value !== text) return;
-    results.innerHTML =
-      rows
-        .map(
-          (r) =>
-            '<button type="button" data-act="hit" data-id="' +
-            r.id +
-            "-" +
-            (r.event || 0) +
-            '" class="row">' +
-            icon(r.kind === "message" ? "chat" : itemIcon(r)) +
-            '<span class="user">' +
-            ell(r.name) +
-            '<small class="ellipsis">' +
-            esc(r.snippet || r.kind) +
-            "</small></span></button>",
-        )
-        .join("") || '<p class="blank">No results</p>';
-  };
-  query.oninput = () => run(querySearch);
+    results = $("#results"),
+    hint = $("#searchHint");
+  let request = 0,
+    active,
+    openFirst = false,
+    timer;
+  function select(option) {
+    active?.classList.remove("chosen");
+    active?.setAttribute("aria-selected", "false");
+    active = option;
+    active.classList.add("chosen");
+    active.setAttribute("aria-selected", "true");
+    query.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
+  }
+  function updateResults() {
+    const text = query.value.trim(),
+      id = ++request;
+    const current = () => id === request && modal.open && query.isConnected;
+    clearTimeout(timer);
+    active = null;
+    openFirst = false;
+    query.removeAttribute("aria-activedescendant");
+    query.setAttribute("aria-expanded", "false");
+    results.hidden = true;
+    results.replaceChildren();
+    hint.textContent = "Searching…";
+    timer = setTimeout(load, text ? 100 : 0);
+    async function load() {
+      if (!current()) return;
+      let rows;
+      try {
+        rows = await api("search", { text });
+      } catch (error) {
+        if (current()) hint.textContent = error.message;
+        return;
+      }
+      if (!current()) return;
+      if (!rows.length) {
+        hint.textContent = "No results. Try a shorter search.";
+        return;
+      }
+      results.innerHTML = rows.map(searchResult).join("");
+      results.hidden = false;
+      query.setAttribute("aria-expanded", "true");
+      select(results.firstElementChild);
+      const count = rows.length;
+      hint.textContent =
+        (count === 100 ? "First 100" : count) +
+        (count === 1 ? " result" : " results") +
+        " · ↑ ↓ to select · Enter to open";
+      if (openFirst && document.activeElement === query) active.click();
+    }
+  }
+  query.oninput = updateResults;
   query.onkeydown = (e) => {
+    if (e.isComposing) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      results.querySelector("button")?.click();
+      if (active) active.click();
+      else openFirst = true;
+    } else if (active && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      select(
+        e.key === "ArrowDown"
+          ? active.nextElementSibling || results.firstElementChild
+          : active.previousElementSibling || results.lastElementChild,
+      );
     }
   };
-  run(querySearch);
+  updateResults();
 }
 function choices() {
   const p = item(),
@@ -1509,13 +1730,15 @@ async function models() {
   dialog(
     "Choose a model",
     '<div class="menu">' +
-      button(
-        "pick-model",
-        "Default model",
-        "terminal",
-        "",
-        "row " + (!model ? "chosen" : ""),
-      ) +
+      (state.models.length
+        ? button(
+            "pick-model",
+            "Default model",
+            "terminal",
+            "",
+            "row " + (!model ? "chosen" : ""),
+          )
+        : "") +
       state.models
         .map((m) =>
           button(
@@ -1530,8 +1753,9 @@ async function models() {
       (!state.models.length
         ? '<p class="dim">' +
           esc(
-            state.modelError ||
-              "No configured models found. Configure a provider in Settings.",
+            owner()
+              ? state.modelError || "Add a provider to run the agent."
+              : "Ask the owner to connect a model. You can still message your team.",
           ) +
           "</p>"
         : "") +
@@ -1587,7 +1811,17 @@ function agentDialog(id) {
 
 let shell,
   folderPath = "";
+function syncPanel() {
+  const overlay =
+    !!panel && getComputedStyle($("#panel")).position === "absolute";
+  $("#room").inert = overlay;
+  if (overlay && $("#room").contains(document.activeElement))
+    $("#panel [data-act=panel-close]")?.focus();
+}
+new ResizeObserver(syncPanel).observe($("#work"));
 function closePanel() {
+  const restore = panel === "terminal" ? "terminal" : "files";
+  const returnFocus = $("#panel").contains(document.activeElement);
   if (shell) {
     const s = shell;
     shell = null;
@@ -1597,8 +1831,10 @@ function closePanel() {
   }
   panel = "";
   $("#panel").hidden = true;
+  syncPanel();
   $("#panel").replaceChildren();
   if (state) renderBar(item());
+  if (returnFocus) $('#bar [data-act="' + restore + '"]')?.focus();
 }
 function panelBase(kind, title, back = false) {
   panel = kind;
@@ -1620,6 +1856,8 @@ function panelBase(kind, title, back = false) {
     (kind === "terminal" ? "" : ib("reload-panel", "Refresh", "refresh")) +
     ib("panel-close", "Close panel", "close") +
     '</div><div id="panelbody"></div>';
+  syncPanel();
+  $("#panel [data-act=panel-close]").focus();
   return $("#panelbody");
 }
 let reviewCommit = "",
@@ -1828,9 +2066,14 @@ async function act(key, value) {
       modal.close();
       break;
     case "rail":
-      if (small.matches) app.classList.toggle("open");
+      if (small.matches) setDrawer(!app.classList.contains("open"));
       else {
         app.classList.toggle("collapsed");
+        $(
+          app.classList.contains("collapsed")
+            ? "#bar .collapse"
+            : "#rail [data-act=rail]",
+        ).focus();
         localStorage.setItem(
           "collapsed",
           app.classList.contains("collapsed") ? "1" : "0",
@@ -2053,6 +2296,15 @@ async function act(key, value) {
     case "compose-menu":
       choices();
       break;
+    case "starter": {
+      const starter = starters[id];
+      if (starter && !$("#starters").hidden && !prompt.value) {
+        prompt.value = starter.text;
+        sizePrompt();
+        prompt.focus();
+      }
+      break;
+    }
     case "mode":
       mode = value;
       modal.close();
@@ -2198,10 +2450,11 @@ document.addEventListener("click", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (!state || app.hidden) return;
+  if (!state || app.hidden || e.defaultPrevented || e.isComposing) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
-    search();
+    if (!modal.open) search();
+    else $("#query")?.select();
   }
   if (
     (e.metaKey || e.ctrlKey) &&
@@ -2213,8 +2466,10 @@ document.addEventListener("keydown", (e) => {
     run(saveDoc);
   }
   if (e.key === "Escape" && !modal.open) {
-    app.classList.remove("open");
-    if (panel) closePanel();
+    if (app.classList.contains("open")) {
+      setDrawer(false);
+      $("#bar .collapse").focus();
+    } else if (panel) closePanel();
   }
 });
 for (const elem of document.querySelectorAll("[data-icon]"))
@@ -2490,11 +2745,11 @@ async function codingTools(p) {
       fields
         .map(([key, label]) => toggle(key, label, effective[key]))
         .join("") +
-      "<p>Some risky actions always require review or are blocked. Bash and the interactive terminal can access files outside this project, even when file tools are disabled.</p>" +
-      '<label>Output lines<input name="maxLines" type="number" min="100" max="100000" value="' +
+      "<p>These settings apply only to the agent. Bash and the interactive terminal can reach files outside the project. Some agent actions always need approval or are blocked.</p>" +
+      '<label>Maximum output lines<input name="maxLines" type="number" min="100" max="100000" value="' +
       effective.maxLines +
       '" required></label>' +
-      '<label>Output limit in bytes<input name="maxBytes" type="number" min="4096" max="10485760" value="' +
+      '<label>Maximum output bytes<input name="maxBytes" type="number" min="4096" max="10485760" value="' +
       effective.maxBytes +
       '" required></label></fieldset>' +
       submit("Save tools"),
@@ -2541,11 +2796,13 @@ async function providers() {
   );
   dialog(
     "Model providers",
-    "<p>Bloodwaffle sends prompts, attachments and tool results to the selected provider. Choose an endpoint you trust with your project.</p>" +
+    "<p>Choose a provider you trust with your project. It receives prompts, attachments and tool results. Switching providers can also send earlier session history to the new one.</p>" +
       (state.models.length
-        ? "<p>Default model · <strong>" + esc(state.models[0]) + "</strong></p>"
+        ? "<p>Server default · <strong>" +
+          esc(state.models[0]) +
+          "</strong></p>"
         : '<p class="dim">' +
-          esc(state.modelError || "Connect a model to start coding.") +
+          esc(state.modelError || "Add a provider to run the agent.") +
           "</p>") +
       (provisioned.length
         ? "<div><h3>From models.json</h3><p>" +
@@ -2577,10 +2834,12 @@ function addProvider() {
         .join("") +
       "</select></label>" +
       input("Base URL", "folder", formats[0][2]) +
+      '<p class="dim">Use the base URL without the endpoint path. For local chat, try <code>http://127.0.0.1:1234/v1</code>.</p>' +
       input("Model IDs, separated by commas", "model") +
+      '<p class="dim">Use the exact IDs from your provider. Choose models that support streaming and tool calls.</p>' +
+      '<label class="line"><input type="checkbox" name="reasoning">These models support thinking levels</label>' +
       '<label>API key or $VARIABLE (optional)<input name="text" type="password" autocomplete="new-password"></label>' +
-      '<p class="dim">A literal key is saved as plain text in the server’s private providers.json. Use an environment variable to keep the key out of that file.</p>' +
-      '<label class="line"><input type="checkbox" name="reasoning">Model accepts a thinking level</label>' +
+      '<p class="dim">Enter a variable set on the server, such as <code>$MODEL_API_KEY</code>. Pasted keys are stored in plain text in <code>providers.json</code>.</p>' +
       submit("Save provider"),
     async (d) => {
       await api("add-provider", { ...d, flag: !!d.reasoning });
