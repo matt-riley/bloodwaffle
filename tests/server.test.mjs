@@ -797,6 +797,16 @@ test("Anthropic Messages combines parallel tool results and streams text after i
             });
           event("content_block_stop", { index });
         }
+        event("content_block_start", {
+          index: 2,
+          content_block: {
+            type: "tool_use",
+            name: "repo_map",
+            id: "toolu_map",
+            input: {},
+          },
+        });
+        event("content_block_stop", { index: 2 });
       } else {
         event("content_block_start", {
           index: 0,
@@ -846,13 +856,20 @@ test("Anthropic Messages combines parallel tool results and streams text after i
   );
   const last = seen[1].body.messages.at(-1);
   assert.equal(last.role, "user");
+  assert.equal(last.content.length, 3);
   assert.deepEqual(
-    last.content.map((c) => [c.type, c.tool_use_id, c.content]),
+    last.content.slice(0, 2).map((c) => [c.type, c.tool_use_id, c.content]),
     [
       ["tool_result", "toolu_0", "value0"],
       ["tool_result", "toolu_1", "value1"],
     ],
   );
+  const map = last.content[2];
+  assert.equal(map.type, "tool_result");
+  assert.equal(map.tool_use_id, "toolu_map");
+  assert.equal(map.is_error, false);
+  assert.match(map.content, /file0\.txt/);
+  assert.deepEqual(seen[1].body.messages.at(-2).content.at(-1).input, {});
 });
 
 test("project trust loads only that folder's instructions, skills and parameterized templates", async (t) => {

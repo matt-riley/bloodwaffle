@@ -48,41 +48,153 @@ fn anthropic_body(model: Model, opts: Settings, history: Vec<Message>) -> str {
     body
 }
 
+// Messages indexes content blocks (including text), not just tool calls.
+// Keep the provider's index alongside each call until the stream finishes.
+@derive(Copy)
+struct ToolInput { index: u64, closed: bool = false }
+
+fn tool_input(f: Flow, index: u64) -> Option<u64> {
+    for i in 0..f.inputs.len() {
+        if f.inputs[i].index == index { return .Some(i) }
+    }
+    .None
+}
+
 fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
-    match field(n, "type") {
+    if !f.error.is_empty() { return }
+    let kind = field(n, "type")
+    if !f.finish.is_empty() && (kind.starts_with("content_block_") || kind.starts_with("message_")) {
+        f.error = "Unexpected data after the end of the message."
+        return
+    }
+    let index: u64 = 0
+    if kind.starts_with("content_block_") {
+        let .Some(value) = n.get("index") else { f.error = "Missing content block index."; return }
+        let .Some(at) = value.as_u64() else { f.error = "Invalid content block index."; return }
+        index = at
+    }
+    match kind {
         "content_block_start" => {
-            let .Some(block) = n.get("content_block") else { return }
+            let .Some(block) = n.get("content_block") else { f.error = "Missing content block."; return }
+            if tool_input(f, index).is_some() { f.error = "Duplicate tool block index."; return }
             if field(block, "type") == "tool_use" {
-                let args = ""
-                if block.get("input") is .Some(input) {
-                    if input.is_object() && input.len() > 0 { args = input.encode() }
-                }
+                let .Some(input) = block.get("input") else { f.error = "Missing tool input."; return }
+                if !input.is_object() { f.error = "Invalid tool input."; return }
+                let args = if input.len() > 0 { input.encode() } else { "" }
+                f.inputs.push(ToolInput { index })
                 call_delta(mut f, f.calls.len(), field(block, "id"), field(block, "name"), args)
             } else if field(block, "type") == "text" { f.partial.push(field(block, "text")) }
         }
         "content_block_delta" => {
-            let .Some(delta) = n.get("delta") else { return }
-            match field(delta, "type") {
-                "text_delta" => f.partial.push(field(delta, "text"))
-                "input_json_delta" => {
-                    if f.calls.is_empty() { f.error = "Unexpected tool arguments."; return }
-                    let index = f.calls.len() - 1
-                    f.calls[index].args.push(field(delta, "partial_json"))
-                }
-                _ => {}
-            }
+            let .Some(delta) = n.get("delta") else { f.error = "Missing content block delta."; return }
+            let change = field(delta, "type")
+            if tool_input(f, index) is .Some(i) {
+                if f.inputs[i].closed { f.error = "Tool input already closed."; return }
+                if change != "input_json_delta" { f.error = "Invalid tool input delta."; return }
+                let .Some(part) = delta.get("partial_json") else { f.error = "Missing tool arguments."; return }
+                let .Some(text) = part.as_str() else { f.error = "Invalid tool arguments."; return }
+                f.calls[i].args.push(text)
+            } else if change == "input_json_delta" { f.error = "Unexpected tool arguments." }
+            else if change == "text_delta" { f.partial.push(field(delta, "text")) }
+        }
+        "content_block_stop" => {
+            let .Some(i) = tool_input(f, index) else { return }
+            if f.inputs[i].closed { f.error = "Tool input already closed."; return }
+            f.inputs[i].closed = true
+            if f.calls[i].args.is_empty() { f.calls[i].args = "{}"; return }
+            let .Ok(doc) = try std.json.Doc.parse(f.calls[i].args) else { f.error = "Malformed tool arguments."; return }
+            if !doc.root().is_object() { f.error = "Expected a tool input object." }
         }
         "message_delta" => {
-            if n.get("delta") is .Some(delta) { f.finish = field(delta, "stop_reason") }
+            // Only message_stop can complete a response. A provider's raw
+            // stop reason must never be treated as a normalized finish.
+            if n.get("delta") is .Some(delta) { f.stopReason = field(delta, "stop_reason") }
         }
         "message_stop" => {
-            f.finish = match f.finish {
-                "end_turn" | "stop_sequence" => "stop"
-                "tool_use" => "tool_calls"
+            for input in f.inputs {
+                if !input.closed { f.error = "Incomplete tool input."; return }
+            }
+            f.finish = match f.stopReason {
+                "end_turn" | "stop_sequence" if f.calls.is_empty() => "stop"
+                "tool_use" if !f.calls.is_empty() => "tool_calls"
                 _ => "incomplete"
             }
         }
         "error" => f.error = "The Messages request did not complete."
         _ => {}
     }
+}
+
+test "Messages completes an empty input only when its tool block closes" {
+    let api = "anthropic-messages"
+    let f = Flow {}
+    stream_line(mut f, api, r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"repo_map","id":"map","input":{}}}"#)
+    stream_line(mut f, api, r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":""}}"#)
+    assert f.calls.len() == 1 && f.calls[0].args.is_empty()
+    stream_line(mut f, api, r#"{"type":"content_block_stop","index":1}"#)
+    assert f.calls[0].args == "{}"
+    stream_line(mut f, api, r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","name":"read","id":"read","input":{}}}"#)
+    stream_line(mut f, api, r#"{"type":"content_block_start","index":3,"content_block":{"type":"tool_use","name":"repo_map","id":"other","input":{}}}"#)
+    stream_line(mut f, api, r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}"#)
+    stream_line(mut f, api, r#"{"type":"content_block_stop","index":3}"#)
+    stream_line(mut f, api, r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"notes\"}"}}"#)
+    stream_line(mut f, api, r#"{"type":"content_block_stop","index":2}"#)
+    stream_line(mut f, api, r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#)
+    stream_line(mut f, api, r#"{"type":"message_stop"}"#)
+    assert f.error.is_empty() && f.finish == "tool_calls"
+    assert f.calls.len() == 3
+    assert f.calls[1].args == r#"{"path":"notes"}"# && f.calls[2].args == "{}"
+}
+
+test "Messages keeps inline tool inputs and rejects bad or missing block deltas" {
+    let api = "anthropic-messages"
+    let f = Flow {}
+    stream_line(mut f, api, r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"repo_map","id":"map","input":{"depth":2}}}"#)
+    stream_line(mut f, api, r#"{"type":"content_block_stop","index":0}"#)
+    assert f.error.is_empty() && f.calls.len() == 1 && f.calls[0].args == r#"{"depth":2}"#
+
+    for chunk in [
+        r#"{"type":"content_block_delta","index":0}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"unexpected"}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":false}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"[]"}}"#,
+    ] {
+        let bad = Flow {}
+        stream_line(mut bad, api, r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"repo_map","id":"map","input":{}}}"#)
+        stream_line(mut bad, api, chunk)
+        stream_line(mut bad, api, r#"{"type":"content_block_stop","index":0}"#)
+        assert !bad.error.is_empty()
+    }
+}
+
+test "Messages rejects malformed or unfinished inputs instead of defaulting them" {
+    let api = "anthropic-messages"
+    for invalid in ["unclosed", "malformed", "wrong block", "missing delta"] {
+        let f = Flow {}
+        stream_line(mut f, api, r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"repo_map","id":"map","input":{}}}"#)
+        if invalid == "malformed" {
+            stream_line(mut f, api, r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}"#)
+        }
+        if invalid == "wrong block" {
+            stream_line(mut f, api, r#"{"type":"content_block_delta","index":9,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#)
+        }
+        if invalid == "missing delta" {
+            stream_line(mut f, api, r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta"}}"#)
+        }
+        if invalid != "unclosed" { stream_line(mut f, api, r#"{"type":"content_block_stop","index":0}"#) }
+        stream_line(mut f, api, r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#)
+        stream_line(mut f, api, r#"{"type":"message_stop"}"#)
+        assert !f.error.is_empty()
+    }
+}
+
+test "Messages never accepts a stop reason as a completed message" {
+    let api = "anthropic-messages"
+    let f = Flow {}
+    stream_line(mut f, api, r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"repo_map","id":"map","input":{}}}"#)
+    stream_line(mut f, api, r#"{"type":"content_block_stop","index":0}"#)
+    stream_line(mut f, api, r#"{"type":"message_delta","delta":{"stop_reason":"tool_calls"}}"#)
+    assert f.finish.is_empty()
+    stream_line(mut f, api, r#"{"type":"message_stop"}"#)
+    assert f.finish == "incomplete"
 }
