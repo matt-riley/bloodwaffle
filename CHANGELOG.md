@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/matt-riley/bloodwaffle/compare/v0.1.0...v0.1.1) (2026-12-27)
+
+
+### Features
+
+* add code search, plan approval and agent safeguards in Blood ([c5ceb7e](https://github.com/matt-riley/bloodwaffle/commit/c5ceb7e186e876985f2a02df4d9fd7402996ca46))
+* publish the CLI and Mac app to Homebrew after releases ([681f6b0](https://github.com/matt-riley/bloodwaffle/commit/681f6b0a4ec67b736642e6d81d6546824accd8b6))
+
 ## 0.1.0 (2026-12-27)
 
 
