@@ -90,6 +90,45 @@ test("HTTP sign-in, shared places, edits, permission changes and restart", async
   await api(guest, { op: "state" }, 401);
 });
 
+test("Share and grant use the same directory, and privacy does not outlive group Admin", async (t) => {
+  const { call, api, stop, start } = await agent(t);
+  const joinItem = async (id, name) => {
+    const { token } = await call("invite", { id, role: 1 });
+    return api("", { op: "join", name, token });
+  };
+  const admin = await joinItem(2, "Team member");
+  const other = await joinItem(3, "Guest on child only");
+  const team = await call("group", { name: "Admins" });
+  const hidden = await call("group", { name: "Unrelated team" });
+  await call("member", { id: team.id, subject: admin.id, flag: true });
+  await call("grant", { id: 2, subject: team.id, role: 4 });
+  const share = () => api(admin.token, { op: "share", id: 2 });
+  const directory = (await share()).rows;
+  assert.deepEqual(
+    directory.map((r) => r.id),
+    [1, admin.id, team.id],
+  );
+  for (const subject of [other.id, hidden.id, 99999]) {
+    for (const op of ["grant", "inherit"])
+      await api(admin.token, { op, id: 2, subject, role: 0 }, 404);
+  }
+  assert.deepEqual((await share()).rows, directory);
+  await api(admin.token, { op: "privacy", id: 2, flag: true });
+  assert.equal((await share()).rows.find((r) => r.id === admin.id).assigned, 1);
+  await stop();
+  await start();
+  await call("member", { id: team.id, subject: admin.id, flag: false });
+  await api(admin.token, { op: "share", id: 2 }, 403);
+  const s = await api(admin.token, { op: "state", id: 2 });
+  assert.deepEqual(
+    s.rows.map((r) => [r.id, r.role]),
+    [
+      [2, 1],
+      [3, 1],
+    ],
+  );
+});
+
 test("Blood agent lists models, writes a file, resumes after restart, streams and aborts in a clean environment", async (t) => {
   const { link, api, folder, requests, start, stop } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
