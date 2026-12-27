@@ -347,6 +347,51 @@ test("blank server setup, project prompts, machine tool approval and device mana
   }
 });
 
+test("resend restores unsent text for review without sending or losing a new draft", async (t) => {
+  const { base, link, requests } = await setup(t, {
+    respond: (_, turn) =>
+      turn === 1 ? { text: "Waiting", hold: true } : { text: "Received." },
+  });
+  const browser = await pw[browserName].launch({ headless: true });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 375, height: 760 },
+    });
+    page.setDefaultTimeout(6000);
+    await page.goto(base + "/#owner=" + link);
+    const prompt = page.locator("#prompt");
+    await prompt.fill("Start");
+    await click(page, "Send");
+    await page.getByText("Waiting", { exact: true }).waitFor();
+    await click(page, "Running…");
+    await click(page, "Queue follow-up");
+    await prompt.fill("Review the patch");
+    await click(page, "Send");
+    const entry = page.locator(".entry.follow_up");
+    await entry.waitFor();
+    assert.match(await entry.innerText(), /queued/i);
+    await click(page, "Stop agent");
+    await btn(entry, "Edit and resend").waitFor();
+    assert.match(await entry.innerText(), /unsent/i);
+    await page.reload();
+    await prompt.fill("Keep my draft");
+    await click(entry, "Edit and resend");
+    assert.equal(await prompt.inputValue(), "Keep my draft");
+    await prompt.fill("");
+    await click(entry, "Edit and resend");
+    assert.equal(await prompt.inputValue(), "Review the patch");
+    assert.equal(requests.length, 1);
+    await prompt.fill("Review the patch carefully");
+    await click(page, "Send");
+    await page.getByText("Received.", { exact: true }).waitFor();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].at(-1).content, "Review the patch carefully");
+    assert(!requests[1].some((m) => m.content === "Review the patch"));
+  } finally {
+    await browser.close();
+  }
+});
+
 test("a person can plan, review, revise and approve from the workspace", async (t) => {
   const { base, link, folder } = await setup(t, {
     respond: (_, turn) => {

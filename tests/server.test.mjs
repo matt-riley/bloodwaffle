@@ -180,6 +180,213 @@ test("Blood agent lists models, writes a file, resumes after restart, streams an
   assert.equal((await done()).events.at(-1).kind, "notice");
 });
 
+for (const outcome of ["stop", "provider error", "crash"]) {
+  test("queued input stays visibly unsent after " + outcome, async (t) => {
+    let release;
+    const wait = new Promise((resolve) => (release = resolve));
+    t.after(release);
+    const { call, requests, done, crash, start, stop } = await agent(t, {
+      respond: async (_, turn) => {
+        if (turn === 1) {
+          await wait;
+          return { status: 503 };
+        }
+        return { text: "Continue." };
+      },
+    });
+    const { id } = await call("prompt", { id: 2, text: "Start" });
+    await until(() => requests.length === 1);
+    await call("steer", { id, text: "Change direction" });
+    await call("follow_up", { id, text: "Read the notes" });
+    if (outcome === "stop") await call("abort", { id });
+    if (outcome === "crash") {
+      await crash();
+      await start();
+    }
+    release();
+    const check = (state) =>
+      assert.deepEqual(
+        state.events
+          .filter((e) => ["steer", "follow_up"].includes(e.kind))
+          .map((e) => [e.text, e.delivery]),
+        [
+          ["Change direction", "unsent"],
+          ["Read the notes", "unsent"],
+        ],
+      );
+    check(await done(id));
+    await stop();
+    await start();
+    check(await call("state", { id }));
+    await call("prompt", { id, text: "New task" });
+    await done(id);
+    assert.equal(requests.length, 2);
+    assert.doesNotMatch(
+      JSON.stringify(requests[1]),
+      /Change direction|Read the notes/,
+    );
+  });
+}
+
+test("a collaborator's queued instructions stay unsent if their machine access is revoked", async (t) => {
+  let release;
+  const wait = new Promise((resolve) => (release = resolve));
+  t.after(release);
+  const { api, call, requests, done } = await agent(t, {
+    respond: async () => {
+      await wait;
+      return { text: "Finished." };
+    },
+  });
+  const { token } = await call("invite", { id: 2, role: 2 });
+  const guest = await api("", { op: "join", name: "Collaborator", token });
+  await call("work", { subject: guest.id, flag: true });
+  const { id } = await call("prompt", { id: 2, text: "Begin" });
+  await until(() => requests.length === 1);
+  await api(guest.token, { op: "follow_up", id, text: "Next task" });
+  await api(guest.token, { op: "steer", id, text: "Change direction" });
+  await call("work", { subject: guest.id, flag: false });
+  release();
+  const state = await done(id);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(
+    state.events.filter((e) => e.delivery).map((e) => e.delivery),
+    ["unsent", "unsent"],
+  );
+  assert.equal(state.events.at(-1).text, "Finished.");
+});
+
+test("steering finishes the running call, skips unstarted calls and delivers before follow-ups", async (t) => {
+  const { call, done, requests, folder } = await agent(t, {
+    respond: (_, turn) => {
+      if (turn === 1)
+        return {
+          calls: [
+            {
+              name: "bash",
+              args: {
+                command:
+                  "printf started; while [ ! -f resume ]; do sleep 0.05; done; printf finished",
+                timeout: 15,
+              },
+            },
+            {
+              name: "write",
+              args: { path: "skipped.txt", content: "skipped" },
+            },
+            { name: "read", args: { path: "skipped.txt" } },
+          ],
+        };
+      return { text: turn === 2 ? "Changed course." : "Finished." };
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Begin" });
+  const decision = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: decision.id, flag: true });
+  await until(
+    async () => (await call("state", { id })).live.progress === "started",
+  );
+  await call("follow_up", { id, text: "Later" });
+  await call("steer", { id, text: "Now" });
+  await writeFile(join(folder, "resume"), "");
+  const state = await done(id);
+  await assert.rejects(stat(join(folder, "skipped.txt")), { code: "ENOENT" });
+  assert.equal(requests.length, 3);
+  const calls = requests[1].filter((m) => m.role === "tool");
+  assert.deepEqual(
+    calls.map((m) => m.tool_call_id),
+    ["call_1_0", "call_1_1", "call_1_2"],
+  );
+  assert.match(calls[0].content, /startedfinished/);
+  assert.match(calls[1].content, /skipped.*steer/i);
+  assert.match(calls[2].content, /skipped.*steer/i);
+  assert.equal(requests[1].at(-1).content, "Now");
+  assert(!requests[1].some((m) => m.content === "Later"));
+  assert.deepEqual(
+    requests[2].filter((m) => m.role === "user").map((m) => m.content),
+    ["Begin", "Now", "Later"],
+  );
+  for (const kind of ["steer", "follow_up"])
+    assert.equal(state.events.find((e) => e.kind === kind).delivery, "sent");
+});
+
+test("steering cancels a pending approval and a stale dialog cannot start the tool", async (t) => {
+  const { call, api, token, folder, done, requests } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "write", args: { path: "pending.txt", content: "new" } },
+            ],
+          }
+        : { text: "Changed course." },
+  });
+  await call("coding", { id: 2, coding: { own: true, confirm: true } });
+  const { id } = await call("prompt", { id: 2, text: "Start" });
+  const dialog = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("steer", { id, text: "Don't change that file" });
+  const result = await done(id);
+  assert.equal(result.live.dialogs.length, 0);
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].at(-2).content, /skipped.*steer/i);
+  assert.equal(requests[1].at(-1).content, "Don't change that file");
+  await api(token, { op: "dialog", id, name: dialog.id, flag: true }, 409);
+  await assert.rejects(stat(join(folder, "pending.txt")), { code: "ENOENT" });
+});
+
+for (const interruption of ["provider error", "crash"]) {
+  test(
+    "a follow-up interrupted in flight stays unconfirmed after " + interruption,
+    async (t) => {
+      const { call, done, requests, crash, start } = await agent(t, {
+        respond: (_, turn) => {
+          if (turn === 1)
+            return {
+              calls: [
+                { name: "write", args: { path: "test.txt", content: "new" } },
+              ],
+            };
+          if (turn === 3)
+            return interruption === "crash"
+              ? { text: "Still processing.", hold: true }
+              : { status: 503 };
+          return { text: "All done." };
+        },
+      });
+      await call("coding", { id: 2, coding: { own: true, confirm: true } });
+      const { id } = await call("prompt", { id: 2, text: "Start" });
+      const dialog = await until(
+        async () => (await call("state", { id })).live.dialogs[0],
+      );
+      await call("follow_up", { id, text: "A later request" });
+      await call("dialog", { id, name: dialog.id, flag: false });
+      if (interruption === "crash") {
+        await until(() => requests.length === 3);
+        const sending = await call("state", { id });
+        assert.equal(
+          sending.events.find((e) => e.kind === "follow_up").delivery,
+          "sending",
+        );
+        await crash();
+        await start();
+      }
+      const state = await done(id);
+      assert.equal(requests[2].at(-1).content, "A later request");
+      assert.equal(
+        state.events.find((e) => e.kind === "follow_up").delivery,
+        "unconfirmed",
+      );
+      await call("prompt", { id, text: "New request" });
+      await done(id);
+      assert(!requests[3].some((m) => m.content === "A later request"));
+    },
+  );
+}
+
 test("PTY is scoped to a person and closes on machine revocation", async (t) => {
   const { link, api } = await setup(t);
   const { token: owner } = await api("", {
@@ -1522,11 +1729,17 @@ test("verification counts a successful check of the final edit and nudges privat
   const s = await done(id);
   assert.equal(requests.length, 4);
   const reminder = requests[2].at(-1);
+  assert.equal(requests[2].at(-2).role, "assistant");
+  assert.equal(requests[2].at(-2).content, "All done before checking.");
   assert.equal(reminder.role, "user");
   assert.match(reminder.content, /verification reminder/i);
   assert.match(reminder.content, /bash -n build\.sh/);
   assert(!JSON.stringify(s.events).includes("All done before checking"));
   assert(!JSON.stringify(s.events).includes("Verification reminder"));
+  assert.deepEqual(
+    s.events.filter((e) => e.kind === "assistant").map((e) => e.text),
+    ["The syntax check passed."],
+  );
   const report = s.events.find((e) => e.kind === "verification").text;
   assert.match(report, /passed.*bash -n build\.sh/i);
   assert.doesNotMatch(report, /other\.sh|pwd|unverified/i);
@@ -1542,7 +1755,82 @@ test("verification counts a successful check of the final edit and nudges privat
       await api(guest.token, { op: "search", text: "bash -n build.sh" }),
     ).includes("build.sh"),
   );
+  await call("prompt", { id, text: "What changed?" });
+  await done(id);
+  assert.equal(requests.length, 5);
+  assert.doesNotMatch(
+    JSON.stringify(requests[4]),
+    /All done before checking|Verification reminder/,
+  );
+  assert.equal(
+    requests[4].filter((m) => m.content === "The syntax check passed.").length,
+    1,
+  );
 });
+
+for (const outcome of ["HTTP 503", "blank reply", "stop", "crash"]) {
+  test(
+    "verification preserves the completed answer once after " + outcome,
+    async (t) => {
+      const answer = "I wrote check.sh. It still needs testing.";
+      const { call, done, requests, stop, start, crash } = await agent(t, {
+        respond: (_, turn) => {
+          if (turn === 1)
+            return {
+              calls: [
+                {
+                  name: "write",
+                  args: { path: "check.sh", content: "echo OK" },
+                },
+              ],
+            };
+          if (turn === 2) return { text: answer };
+          if (turn === 3 && outcome === "blank reply") return { text: " \n" };
+          if (turn === 3)
+            return outcome === "HTTP 503"
+              ? { status: 503 }
+              : { text: "Partial replacement", hold: true };
+          return { text: "Continuing." };
+        },
+      });
+      const { id } = await call("prompt", { id: 2, text: "Create the script" });
+      if (outcome === "stop" || outcome === "crash") {
+        await until(
+          async () =>
+            (await call("state", { id })).live.partial ===
+            "Partial replacement",
+        );
+        if (outcome === "crash") {
+          await crash();
+          await start();
+        } else await call("abort", { id });
+      }
+      const check = (state) => {
+        assert.deepEqual(
+          state.events.filter((e) => e.kind === "assistant").map((e) => e.text),
+          [answer],
+        );
+        assert(!JSON.stringify(state).includes("Verification reminder"));
+      };
+      const result = await done(id);
+      check(result);
+      if (outcome === "HTTP 503")
+        assert.match(result.events.at(-1).text, /503/);
+      assert.equal(requests[2].at(-2).content, answer);
+      await stop();
+      await start();
+      check(await call("state", { id }));
+      await call("prompt", { id, text: "Continue" });
+      await done(id);
+      assert.equal(requests.length, 4);
+      assert.equal(requests[3].filter((m) => m.content === answer).length, 1);
+      assert.doesNotMatch(
+        JSON.stringify(requests[3]),
+        /Verification reminder|Partial replacement/,
+      );
+    },
+  );
+}
 
 test("verification invalidates an earlier pass, reports a real failure, and bounds reminders", async (t) => {
   const { call, requests, done } = await agent(t, {

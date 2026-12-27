@@ -16,6 +16,10 @@ Documents keep a version history. If someone changes a document while you’re e
 
 With a model configured and machine access, choose **Explore code**, **Review changes** or **Find tests** to draft a prompt. Edit it before sending. Use the paperclip to attach files or switch to a team message. During a run, open the menu beside the prompt to steer the agent or queue a follow-up. Stopping a run leaves completed changes in place.
 
+**Steer agent** lets a running command finish, skips any tools in the batch that have yet to start (including calls awaiting approval) and sends your instructions on the next model request. **Queue follow-up** waits for a reply with no further tool calls. Steering takes priority.
+
+Queued messages are saved immediately. **Sent** means the provider completed a reply. **Unsent** means the message never left the queue, for example after a stop, error, restart, loss of access or turn limit. **Delivery unconfirmed** means a request may have reached the provider. Check the session before retrying. Neither status causes an automatic retry. With machine access, choose **Edit and resend** on your message to restore it to an empty composer, review the text and press **Send**.
+
 The owner configures model defaults, thinking levels, instructions, project folders and coding tools. A space or session can inherit or override its parent’s settings. The service sends the chosen model a system prompt, the session’s model history and the currently enabled tool definitions.
 
 When all four tool settings are off, the agent uses a brief chat prompt. Workspace instructions, trusted project context, attachments and previous messages still apply. File tools use project-relative paths by default. Shell output, project content and earlier messages can still contain absolute paths or other private information.
@@ -73,6 +77,8 @@ After a restart, inspect **Recovery** in the session. It lists completed tools a
 After code edits, **Verification** lists relevant check commands and their exit results. Another code edit invalidates earlier checks. A passing syntax check only establishes that the command exited successfully. An unrelated command, a masked failure like `test-command || true` or a command launched in the background cannot establish a pass.
 
 For unverified work the agent receives a private reminder to check the current changes or explain the gap. A new failure can trigger another reminder, up to three per turn. These extra model requests count toward the turn limit. The reminder never runs commands or enables Bash. With read access, bounded before-and-after scans also detect source changes made while Bash ran. Documentation-only changes, reverted edits and ignored output normally need no reminder. The checks are heuristic, so review the diff and exercise important behaviour yourself.
+
+Bloodwaffle saves the last complete answer before asking for verification. A completed replacement supersedes it. If the request fails, you stop the run or the server restarts, the session keeps that answer and flags the interrupted verification.
 
 ### Project context
 

@@ -60,6 +60,11 @@ export async function setup(
     const messages = body.messages ?? body.input;
     requests.push(messages);
     if (onModel) return onModel({ body, req, res, turn: requests.length });
+    const reply = await respond?.(body, requests.length, req);
+    if (reply?.status) {
+      res.writeHead(reply.status);
+      return res.end();
+    }
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     const send = (delta, reason = null) =>
       res.write(
@@ -75,7 +80,6 @@ export async function setup(
       );
     send({ role: "assistant" });
     const last = messages.at(-1);
-    const reply = respond?.(body, requests.length, req);
     if (reply?.calls) {
       for (const [index, { name, args }] of reply.calls.entries()) {
         const argument = JSON.stringify(args);
@@ -96,6 +100,7 @@ export async function setup(
       send({}, "tool_calls");
     } else if (typeof reply?.text === "string") {
       send({ content: reply.text });
+      if (reply.hold) return;
       send({}, "stop");
     } else if (
       last.role === "user" &&
