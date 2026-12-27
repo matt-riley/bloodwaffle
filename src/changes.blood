@@ -22,9 +22,9 @@ fn review_change(mut out: Review, path: str, status: str) {
 
 // Tree and status paths are repository-relative. Compare whole components
 // before exposing a project-relative name or reading the requested blob.
-fn review_path(path: str, prefix: str, base: str, dir: str) -> Option<str> {
+fn review_path(path: str, prefix: str, base: str, cfg: Config) -> Option<str> {
     let .Ok(rel) = try std.text.strip_prefix(path, prefix) else { return .None }
-    if rel.is_empty() || rel.starts_with("/") || rel.split("/").contains("..") || inside_data("$base/$rel", dir) { return .None }
+    if rel.is_empty() || rel.starts_with("/") || rel.split("/").contains("..") || inside_data("$base/$rel", cfg.dir) { return .None }
     .Some(rel)
 }
 
@@ -85,7 +85,7 @@ fn review(rt: Runtime, who: u64, a: Action) -> Review needs { Native, std.sys.Fs
             if a.name != hash { continue }
             let changes = git.diff.diff_trees(mut store, parent, current, git.diff.TreeDiffOptions {}) ?? fail invalid("Cannot compare these commits.")
             for change in changes {
-                let .Some(rel) = review_path(change.path, "", base, rt.cfg.dir) else { continue }
+                let .Some(rel) = review_path(change.path, "", base, rt.cfg) else { continue }
                 let status = if change.old_mode == 0 { "A" } else if change.new_mode == 0 { "D" } else { "M" }
                 review_change(mut out, rel, status)
                 if out.truncated && a.text.is_empty() { break }
@@ -99,7 +99,7 @@ fn review(rt: Runtime, who: u64, a: Action) -> Review needs { Native, std.sys.Fs
     if !a.name.is_empty() { fail invalid("This commit is no longer in the latest 50 commits.") }
     let rows = git.status.status(repo, git.status.Options.default()) ?? fail invalid("Cannot read repository status.")
     for r in rows {
-        let .Some(rel) = review_path(r.path, prefix, base, rt.cfg.dir) else { continue }
+        let .Some(rel) = review_path(r.path, prefix, base, rt.cfg) else { continue }
         review_change(mut out, rel, r.xy())
         if out.truncated && a.text.is_empty() { break }
         if rel != a.text { continue }

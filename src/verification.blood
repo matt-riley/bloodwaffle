@@ -35,12 +35,20 @@ fn mark_edit(mut gate: Verification, path: str, original: str, current: str) {
     gate.edits.push(Modification { path: path.clone(), original: start, current: current.clone() })
 }
 
-fn shell_evidence(mut job: Job, opts: Settings, dir: str, call: Call) needs { Native, std.sys.Fs } {
-    let now = sample_project(opts, dir, true)
+fn shell_evidence(mut job: Job, opts: Settings, dir: str, call: Call, mut observed: Vec<Observation>) needs { Native, std.sys.Fs } {
+    let now = sample_project(opts, dir, true, observed)
     let updates = differences(job.shellStart, now)
     if job.shellStart.partial || now.partial { job.gate.partial = true }
     job.shellStart = Sample {}
     for delta in updates {
+        // Suppress only this observed transition. Keep the last read hash
+        // intact so a shell edit never authorises a stale file-tool write.
+        let path = "${opts.folder}/${delta.path}"
+        for obs in mut observed {
+            if obs.path == path && (obs.hash == delta.before || obs.reported == delta.before) {
+                obs.reported = delta.after.clone()
+            }
+        }
         mark_edit(mut job.gate, delta.path, delta.before, delta.after)
     }
     if !updates.is_empty() || job.gate.edits.is_empty() { return }
@@ -75,6 +83,7 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str) -> Verdict needs {
     if gate.edits.is_empty() { return Verdict {} }
     let catalog = if opts.coding.read { project_catalog(opts.folder, dir) } else { Catalog { partial: true } }
     let reports: Vec<str> = []
+    let unsupported: Vec<str> = []
     let pending: Vec<str> = []
     let debug: Vec<str> = []
     let hints: Vec<str> = []
@@ -90,8 +99,9 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str) -> Verdict needs {
         let broken = false
         let checks = entry.checks.clone()
         for check in checks {
-            if check.failed { broken = true; add_summary(mut reports, "Failed · ${check.command}") }
-            else { passed = true; add_summary(mut reports, "Passed · ${check.command}") }
+            let label = "${evidence_kind(check.command)} · ${check.command}"
+            if check.failed { broken = true; add_summary(mut reports, "Failed · $label") }
+            else { passed = true; add_summary(mut reports, "Passed · $label") }
         }
         if broken { failed = true }
         if opts.coding.read && hash != "missing" {
@@ -100,11 +110,16 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str) -> Verdict needs {
             }
         }
         if passed && !broken { continue }
+        let hint = check_hint(path, catalog.files)
+        if hint.is_empty() && !broken {
+            add_summary(mut unsupported, q(path))
+            continue
+        }
         remaining += 1
         add_summary(mut pending, q(path))
-        let hint = check_hint(path, catalog.files)
         if !hint.is_empty() { add_summary(mut hints, hint) }
     }
+    if !unsupported.is_empty() { reports.push("No recognised check · ${std.text.join(unsupported, ", ")}") }
     let report = std.text.join(reports, "\n")
     if remaining > 0 {
         if !report.is_empty() { report.push("\n") }

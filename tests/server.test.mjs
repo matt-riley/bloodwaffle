@@ -2455,3 +2455,70 @@ test("a participant can request read-only planning but cannot queue approval or 
   await call("cancel-plan", { id });
   assert.equal(requests.length, 2);
 });
+
+test("shell changes are known to this session but do not authorise a stale file write", async (t) => {
+  const path = "message.txt";
+  const { folder, call, done, stop, start } = await agent(t, {
+    respond: (_, turn) => {
+      if (turn === 1)
+        return {
+          calls: [
+            { name: "read", args: { path } },
+            {
+              name: "bash",
+              args: { command: "printf reformatted > message.txt" },
+            },
+          ],
+        };
+      if (turn === 3)
+        return { calls: [{ name: "write", args: { path, content: "stale" } }] };
+      return { text: "Done." };
+    },
+  });
+  await writeFile(join(folder, path), "original");
+  const { id } = await call("prompt", { id: 2, text: "Format this" });
+  const prompt = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: prompt.id, flag: true });
+  await done(id);
+  await stop();
+  await start();
+  await call("prompt", { id, text: "Do not overwrite stale edits" });
+  const second = await done(id);
+  assert(!second.events.some((e) => e.kind === "drift"));
+  assert(
+    second.events.some(
+      (e) => e.kind === "tool-error" && /changed since/.test(e.text),
+    ),
+  );
+  assert.equal(await readFile(join(folder, path), "utf8"), "reformatted");
+  await writeFile(join(folder, path), "outside");
+  await call("prompt", { id, text: "Continue" });
+  const drift = (await done(id)).events.filter((e) => e.kind === "drift");
+  assert.equal(drift.length, 1);
+  assert.match(drift[0].text, /message\.txt/);
+});
+
+test("a CSS-only change reports unsupported verification without an extra provider round", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              {
+                name: "write",
+                args: { path: "style.css", content: "body { color: black }" },
+              },
+            ],
+          }
+        : { text: "Style updated." },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Change the styles" });
+  const state = await done(id);
+  assert.equal(requests.length, 2);
+  assert.match(
+    state.events.find((e) => e.kind === "verification").text,
+    /no recognised check.*style\.css/i,
+  );
+});

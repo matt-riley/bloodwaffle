@@ -25,17 +25,19 @@ fn project_head(root: str) -> str needs { std.sys.Fs } {
 }
 
 // The idle baseline is deliberately smaller since it survives a restart.
-// Shell samples are ephemeral and only need to track source changes.
-fn sample_project(opts: Settings, dir: str, shell: bool) -> Sample needs { Native, std.sys.Fs } {
+// Shell samples track code and previously observed non-code files.
+fn sample_project(opts: Settings, dir: str, shell: bool, observed: Vec<Observation> = []) -> Sample needs { Native, std.sys.Fs } {
     let root = opts.folder
     if !opts.coding.read || inside_data(root, dir) || (canonical(root) ?? "") != root { return Sample {} }
     if !shell && (canonical("$root/.git") ?? "") != "$root/.git" { return Sample {} }
     let c = project_catalog(root, dir)
     let result = Sample { root: root.clone(), partial: c.partial }
+    let watched = std.Map.new<str, bool>()
+    for obs in observed { watched.insert(obs.path.clone(), true) }
     if !shell { result.head = project_head(root) }
     let used: u64 = 0
     for path in c.files {
-        if shell && !code_file(path) { continue }
+        if shell && !code_file(path) && !(watched.get("$root/$path") ?? false) { continue }
         if !shell && result.files.len() >= 512 { result.partial = true; break }
         let .Some(body) = source_text(root, path, dir) else { result.partial = true; continue }
         used += body.len()
@@ -53,7 +55,10 @@ fn differences(old: Sample, current: Sample) -> Vec<Delta> needs { std.sys.Fs } 
     for file in old.files { prior.insert(file.path.clone(), file.hash.clone()) }
     for file in current.files {
         present.insert(file.path.clone(), true)
-        let hash = prior.get(file.path) ?? "missing"
+        // A path may simply have moved into the bounded sample.
+        let known: Option<str> = try prior.get(file.path)
+        if old.partial && known.is_none() { continue }
+        let hash = known ?? "missing"
         if hash != file.hash {
             changes.push(Delta { path: file.path.clone(), before: hash, after: file.hash.clone() })
         }
@@ -68,4 +73,20 @@ fn differences(old: Sample, current: Sample) -> Vec<Delta> needs { std.sys.Fs } 
         }
     }
     changes
+}
+
+test "partial samples do not invent additions or deletions at the boundary" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.write_atomic("/repo/kept", "ok")?
+        let first = Sample {root: "/repo", partial: true, files: [
+            Stamp {path:"kept",hash:"a"}, Stamp {path:"changed",hash:"b"}, Stamp {path:"gone",hash:"c"}]}
+        let next = Sample {root: "/repo", partial: true, files: [
+            Stamp {path:"changed",hash:"new"}, Stamp {path:"shifted",hash:"d"}]}
+        let changes = differences(first, next)
+        assert changes.len() == 2
+        assert changes[0].path == "changed" && changes[1].path == "gone"
+        first.partial = false
+        assert differences(first, next).len() == 3
+    }
 }
