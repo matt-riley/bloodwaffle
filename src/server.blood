@@ -43,6 +43,16 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             if cmd.folder == rt.cfg.dir || cmd.folder.starts_with("${rt.cfg.dir}/") { fail invalid("Choose a project outside the private data directory.") }
         }
         result = account(mut db, who, cmd, digest, now)?
+        if cmd.op == "defaults" {
+            // A session may inherit its folder from a distant ancestor. Compare
+            // the effective paths before committing a change to the tree.
+            for job in rt.jobs.view_linear() {
+                let before = settings(rt.db, job.id, rt.cfg.folder).folder
+                if settings(db, job.id, rt.cfg.folder).folder != before {
+                    fail conflict("Finish or stop the affected agent runs before changing the project folder.")
+                }
+            }
+        }
     }
     save(db, rt.cfg.dir)?
     rt.db = move db

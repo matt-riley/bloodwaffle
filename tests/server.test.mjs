@@ -540,6 +540,57 @@ test("coding switches inherit, can be overridden, and are rechecked before a con
   );
 });
 
+async function pendingWrite(t) {
+  const fixture = await agent(t);
+  const { call } = fixture;
+  await call("coding", { id: 2, coding: { own: true, confirm: true } });
+  const { id } = await call("prompt", { id: 2, text: "write test" });
+  const dialog = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  assert.equal(dialog.title, "Allow write?");
+  return { ...fixture, id, dialog };
+}
+
+test("turning off future confirmations leaves an existing write pending", async (t) => {
+  const { call, done, id, dialog, folder } = await pendingWrite(t);
+  await call("coding", { id: 2, coding: { own: true, confirm: false } });
+  // Let the worker advance while a second session completes.
+  const other = await call("prompt", { id: 2, text: "Hello" });
+  await done(other.id);
+  const state = await call("state", { id });
+  assert.deepEqual(state.live.dialogs, [dialog]);
+  await assert.rejects(stat(join(folder, "proof.txt")), { code: "ENOENT" });
+  await call("dialog", { id, name: dialog.id, flag: false });
+  const result = await done(id);
+  assert(result.events.some((e) => e.kind === "tool-error"));
+  await assert.rejects(stat(join(folder, "proof.txt")), { code: "ENOENT" });
+});
+
+test("a running session cannot be redirected to a different project folder", async (t) => {
+  const { api, token, call, done, id, dialog, folder } = await pendingWrite(t);
+  const next = join(folder, "..", "alternate");
+  await mkdir(next);
+  const changeFolder = { op: "defaults", id: 2, folder: next };
+  await api(token, changeFolder, 409);
+  const sibling = await call("create", {
+    id: 2,
+    kind: "project",
+    name: "Other",
+  });
+  await api(token, { ...changeFolder, id: sibling.id });
+  await call("defaults", { id: 2, folder, text: "Keep changes focused." });
+  await call("dialog", { id, name: dialog.id, flag: true });
+  await done(id);
+  assert.match(
+    await readFile(join(folder, "proof.txt"), "utf8"),
+    /Bloodwaffle/,
+  );
+  await assert.rejects(stat(join(next, "proof.txt")), { code: "ENOENT" });
+  await api(token, changeFolder);
+  assert((await call("state", { id })).folder.endsWith("/alternate"));
+});
+
 test("owner sets up a provider on a blank install without revealing keys to the UI or transcript", async (t) => {
   let auth;
   const { api, dir, call, done, providerBase, start, stop } = await agent(t, {

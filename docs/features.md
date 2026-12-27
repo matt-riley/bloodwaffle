@@ -25,6 +25,8 @@ When all four tools are off, the agent uses a brief chat prompt. Workspace instr
 
 All four tools are initially available to machine users. Enable confirmation before writes, edits and commands in **Coding tools**. Tool policy and machine access are checked again on the server. Bash and the interactive terminal run with the operating system user's authority. Review [access and sharing](hosting.md#access-and-sharing) before granting machine access.
 
+Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
+
 The Files panel supports previews, new uploads and downloads. Changes compares the worktree with HEAD and can display patches from the most recent 50 first-parent commits. Git review is read-only. The terminal uses a separate pseudo-terminal per connection, with handles bound to the signed-in person and item.
 
 ### Project context
