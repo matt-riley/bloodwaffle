@@ -80,6 +80,10 @@ Open **Share** on the narrowest item needed. Invitations are single-use for 24 h
 
 Personal and group grants descend through the tree. A personal **None** can remove inherited access. A group **None** stops that group’s inherited grant. **Inherit** removes the explicit entry. Marking an item private stops ordinary inherited grants. An ancestor's Admin rights still apply. Editors receive Admin on items they create. A blocked account loses machine access and its active logins.
 
+Only the owner can browse the full directory. An item Admin can manage the people who have access and any person or group with an explicit role on that item, including **None**. Use an invitation link to bring someone new into an item.
+
+**Upgrading from v0.1.2 or earlier** — Earlier versions could give an inherited Admin a personal Admin role when they made an item private. Changing privacy now leaves roles alone. Existing grants have no record of how they were created. As owner, review **Share → Access** on items that were ever private, including ones made public again. Confirm each personal **Admin** entry with the team and choose **Inherit** for anyone who should rely solely on a group or parent role.
+
 **Machine access is a separate, account-wide grant.** With Participant or higher on an active item, it enables agent runs, approvals, files, Git review and terminal access. The terminal and Bash can reach anything the service account can reach, including outside the project and stored credentials. Tool switches and confirmation prompts control the coding agent only. The filtered shell environment reduces accidental exposure. It does not isolate people from each other at OS level. Use separate installations for separate trust boundaries.
 
 Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.

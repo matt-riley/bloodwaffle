@@ -8,9 +8,19 @@ struct ToolMark { name: str, id: str, failed: bool = false }
 @derive(std.Json)
 struct TurnJournal {
     active: bool = false
+    // One-based conversation position of the answer awaiting verification.
+    provisional: u64 = 0
     completed: Vec<ToolMark> = []
     earlier: u64 = 0
     pending: Vec<ToolMark> = []
+}
+
+fn provisional_answer(p: Place) -> str {
+    let pos = p.journal.provisional
+    if pos == 0 || pos > p.conversation.len() { return "" }
+    let answer = p.conversation[pos-1]
+    if answer.role != "assistant" || !answer.calls.is_empty() { return "" }
+    answer.text.clone()
 }
 
 fn checkpoint(db: Site, dir: str) -> bool needs { std.sys.Fs } {
@@ -58,8 +68,23 @@ fn recovery_text(journal: TurnJournal) -> str {
 }
 
 fn recovery_note(mut db: Site, i: u64, now: u64) {
+    for event in mut db.places[i].events {
+        if event.delivery == "queued" { event.delivery = "unsent" }
+        if event.delivery == "sending" { event.delivery = "unconfirmed" }
+    }
+    let answer = provisional_answer(db.places[i])
+    if !answer.is_empty() {
+        let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", answer, now)
+        let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Verification was interrupted. This is the last complete answer.", now)
+    }
     let text = recovery_text(db.places[i].journal)
     db.places[i].recovery = text.clone()
     let _ = append_event(mut db, i, "recovery", 0, "Recovery", text, now)
     db.places[i].journal = TurnJournal {}
+}
+
+test "an older session keeps its messages without guessing past delivery" {
+    let p = std.json.decode<Place>(r#"{"id":3,"parent":2,"kind":"session","name":"Session","journal":{"active":true},"events":[{"id":7,"kind":"follow_up","author":1,"name":"Owner","text":"Earlier message","time":1}]}"#)?
+    assert p.events.len() == 1 && p.events[0].text == "Earlier message"
+    assert p.events[0].delivery.is_empty() && provisional_answer(p).is_empty()
 }

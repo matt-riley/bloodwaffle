@@ -50,8 +50,11 @@ struct Job {
     round: u64 = 0
     next: u64 = 0
     tools: Vec<Call> = []
-    steer: Vec<Message> = []
-    follow: Vec<Message> = []
+    // Positions in the session's append-only event log. The log holds the
+    // durable text and delivery state, including across a server restart.
+    steer: Vec<u64> = []
+    follow: Vec<u64> = []
+    sending: Vec<u64> = []
     stopping: bool = false
     ended: bool = false
     error: str = ""
@@ -64,6 +67,7 @@ struct Job {
     recovery: str = ""
     drift: str = ""
     planVersion: u64 = 0
+    revisePlan: bool = false
     gate: Verification = Verification {}
     shellStart: Sample = Sample {}
     lastFailed: bool = false
@@ -172,7 +176,9 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
         let j = check(db, who, doc, PARTICIPATE)?
         if !active(db, doc) { fail conflict("Restore the plan or exit planning first.") }
         planVersion = db.places[j].version
-        prompt = "Current plan draft (version $planVersion):\n${db.places[j].text}\n\nRevision request:\n$prompt"
+        let intent = if planning { "Revision request. Return the full updated plan" }
+            else { "Discussion only. Answer in chat without replacing the draft" }
+        prompt = "Current plan draft (version $planVersion):\n${db.places[j].text}\n\n$intent.\n$prompt"
     }
     let input = prepare_prompt(rt, who, a, prompt)?
     if a.op == "approve" {
@@ -194,12 +200,13 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     db.places[i].running = true
     save(db, rt.cfg.dir)?
     rt.db = move db
-    rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, started: now, children: Vec.new_linear<std.sys.IoChild>() })
+    rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, revisePlan: planning && doc != 0,
+        started: now, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     Answer { id }
 }
 
-fn control(mut rt: Runtime, who: u64, a: Action, now: u64) fails { Problem } {
+fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { std.sys.Fs } fails { Problem } {
     if !can_run(rt.db, who, a.id) { fail denied() }
     let i = locate(rt.db, a.id)?
     let u = person(rt.db, who)?
@@ -221,11 +228,14 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) fails { Problem } {
                 if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
                 if plan_command(a.text.trim()) { fail conflict("Wait for this turn to finish before using plan commands.") }
                 if j.steer.len() + j.follow.len() >= 16 { fail conflict("The message queue is full.") }
-                let msg = Message { role: "user", text: a.text.clone() }
-                if a.op == "steer" { j.steer.push(msg) } else { j.follow.push(msg) }
-                let name = rt.db.people[u].name.clone()
-                let _ = append_event(mut rt.db, i, a.op, who, name, a.text, now)
-                rt.dirty = true
+                let db = rt.db.clone()
+                let at = db.places[i].events.len()
+                let name = db.people[u].name.clone()
+                let _ = append_event(mut db, i, a.op, who, name, a.text, now)
+                db.places[i].events[at].delivery = "queued"
+                save(db, rt.cfg.dir)?
+                rt.db = move db
+                if a.op == "steer" { j.steer.push(at) } else { j.follow.push(at) }
             }
             _ => fail invalid("Unknown agent action.")
         }
@@ -238,8 +248,8 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) fails { Problem } {
 fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, now: u64) {
     let call = job.tools[job.next].clone()
     let kind = if failed { "tool-error" } else { "tool" }
-    let detail = if obvious_secret(call.args) { "[Sensitive arguments withheld]" } else { clip(call.args, 8192) }
-    let safe = safe_result(output, call.name == "bash")
+    let detail = clip(inspect_arguments(call.args).text, 8192)
+    let safe = safe_result(output)
     let _ = append_event(mut db, i, kind, 0, call.name, clip(safe, 51200), now, detail)
     db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: safe, error: failed })
     record_finish(mut db.places[i].journal, failed)
@@ -256,6 +266,10 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
     let call = job.tools[job.next].clone()
     job.flow.tool = call.name.clone()
     if job.children.is_empty() {
+        if !job.steer.is_empty() {
+            record_tool(mut db, i, mut job, "Skipped before execution because a person steered the agent.", true, now)
+            return true
+        }
         if !coding_enabled(opts.coding, call.name) || job.decision < 0 {
             let reason = if job.decision < 0 { "A person declined this tool call. Do not retry it." } else { "This tool is disabled." }
             record_tool(mut db, i, mut job, reason, true, now)
@@ -277,7 +291,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
             let id = "${job.started}-${job.round}-${job.next}"
             let reason = risk.reason.clone()
             if !job.recovery.is_empty() { reason.push(" Inspect the project first. The previous run was interrupted.") }
-            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: call.args })
+            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
             return true
         }
         if !record_start(mut db, i, call, cfg.dir) {
@@ -305,6 +319,29 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
     true
 }
 
+fn append_inputs(mut p: Place, positions: Vec<u64>) {
+    for at in positions {
+        let text = p.events[at].text.clone()
+        p.conversation.push(Message { role: "user", text })
+    }
+}
+
+// A collaborator can lose access while their instructions are queued.
+// Check before steering can skip a tool or change the next model request.
+fn recheck_inputs(mut db: Site, i: u64, mut positions: Vec<u64>) -> bool {
+    let kept: u64 = 0
+    for n in 0..positions.len() {
+        let at = positions[n]
+        if can_run(db, db.places[i].events[at].author, db.places[i].id) {
+            positions[kept] = at
+            kept += 1
+        } else { db.places[i].events[at].delivery = "unsent" }
+    }
+    if kept == positions.len() { return false }
+    positions.truncate(kept)
+    true
+}
+
 fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs } {
     let chunk = Vec.filled(65536, 0u8)
     let n = Native.receive(job.connection, mut chunk)
@@ -329,8 +366,9 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         job.error = "The provider stopped before completing the response. Incomplete tool calls were not run."
         return true
     }
-    if job.flow.partial.is_empty() && job.flow.calls.is_empty() {
+    if job.flow.calls.is_empty() && job.flow.partial.trim().is_empty() {
         job.error = "The model returned no text or tool calls."
+        job.flow.partial = ""
         return true
     }
     let ids: Vec<str> = []
@@ -341,27 +379,44 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         }
         ids.push(c.id.clone())
     }
+    // A complete provider reply confirms the queued inputs made it into
+    // this request. Earlier failures leave them out of future model history.
+    append_inputs(mut db.places[i], job.sending)
+    for at in job.sending { db.places[i].events[at].delivery = "sent" }
+    job.sending.clear()
+    // Tool rounds can intervene before a replacement answer arrives. Only
+    // supersede the provisional message with another complete answer.
+    let prior = db.places[i].journal.provisional
+    if job.flow.calls.is_empty() && prior != 0 {
+        if (try db.places[i].conversation.remove(prior - 1)).is_err() {
+            job.error = "Could not replace the saved answer."
+            return true
+        }
+        db.places[i].journal.provisional = 0
+    }
+    let calls = job.flow.calls.clone()
+    for c in mut calls {
+        c.args = inspect_arguments(c.args).text
+    }
+    db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls,
+        provider: job.model.name.clone(), reasoning: job.flow.reasoning.clone() })
     let settling = job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty()
     if settling && !job.gate.edits.is_empty() {
         let verdict = conclude(mut job.gate, settings(db, job.id, cfg.folder), cfg.dir)
         if !verdict.reminder.is_empty() && job.round < 80 {
+            db.places[i].journal.provisional = db.places[i].conversation.len()
             job.reminder = verdict.reminder
             job.flow = Flow {}
             job.tools.clear()
             job.next = 0
+            if !checkpoint(db, cfg.dir) { job.error = "Cannot save the answer before verification." }
             return true
         }
         if !verdict.report.is_empty() {
             let _ = append_event(mut db, i, "verification", 0, "Verification", verdict.report, now)
         }
     }
-    let calls = job.flow.calls.clone()
-    for c in mut calls {
-        if obvious_secret(c.args) { c.args = r#"{"withheld":true}"# }
-    }
-    db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls,
-        provider: job.model.name.clone(), reasoning: job.flow.reasoning.clone() })
-    if settling && db.places[i].plan.active {
+    if job.flow.calls.is_empty() && job.steer.is_empty() && db.places[i].plan.active {
         if (try save_plan(mut db, i, job, job.flow.partial, now)) is .Err(e) {
             let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Draft left in chat. ${e.error}", now)
         }
@@ -385,6 +440,13 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
         return true
     }
     if now >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
+    let steer_changed = recheck_inputs(mut db, i, mut job.steer)
+    let follow_changed = recheck_inputs(mut db, i, mut job.follow)
+    if steer_changed || follow_changed {
+        if job.connection == 0 && job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() &&
+            job.steer.is_empty() && job.follow.is_empty() { job.ended = true }
+        return true
+    }
     if job.connection != 0 { return receive_model(mut db, i, mut job, cfg, now) }
     let opts = settings(db, job.id, cfg.folder)
     if job.next < job.tools.len() {
@@ -397,28 +459,37 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     }
     if job.round >= 80 { job.error = "The agent reached its 80-request limit."; return true }
     if !job.steer.is_empty() {
-        for msg in job.steer { db.places[i].conversation.push(msg.clone()) }
-        job.steer.clear()
-    } else if job.tools.is_empty() && !job.follow.is_empty() {
-        for msg in job.follow { db.places[i].conversation.push(msg.clone()) }
-        job.follow.clear()
+        job.sending = std.mem.take(mut job.steer)
+    } else if job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() && !job.follow.is_empty() {
+        job.sending = std.mem.take(mut job.follow)
+    }
+    if !job.sending.is_empty() {
+        job.revisePlan = false
+        for at in job.sending { db.places[i].events[at].delivery = "sending" }
+        if !checkpoint(db, cfg.dir) {
+            for at in job.sending { db.places[i].events[at].delivery = "unsent" }
+            job.error = "Cannot save the message queue. The queued input was not sent."
+            return true
+        }
     }
     job.round += 1
     if opts.trusted { add_instructions(mut opts, cfg.dir) }
     if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
     if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
+    let history = db.places[i].conversation.len()
+    append_inputs(mut db.places[i], job.sending)
     if !job.reminder.is_empty() {
         db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
     }
     let result = try request_model(job.model, opts, db.places[i].conversation)
-    if !job.reminder.is_empty() {
-        let n = db.places[i].conversation.len()
-        db.places[i].conversation.truncate(n - 1)
-        job.reminder = ""
-    }
+    db.places[i].conversation.truncate(history)
+    job.reminder = ""
     match result {
         .Ok(handle) => job.connection = handle
-        .Err(e) => job.error = e.error
+        .Err(e) => {
+            for at in job.sending { db.places[i].events[at].delivery = "unsent" }
+            job.error = e.error
+        }
     }
     true
 }
@@ -433,6 +504,7 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Proc
     if (try locate(rt.db, job.id)) is .Ok(i) {
         rt.db.places[i].running = false
         repair_history(mut rt.db.places[i])
+        let awaiting_verification = rt.db.places[i].journal.provisional != 0
         if job.stopping || !job.error.is_empty() {
             recovery_note(mut rt.db, i, now)
         } else {
@@ -440,7 +512,7 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Proc
             let opts = settings(rt.db, job.id, rt.cfg.folder)
             rt.db.places[i].baseline = sample_project(opts, rt.cfg.dir, false)
         }
-        if !job.flow.partial.is_empty() {
+        if !awaiting_verification && !job.flow.partial.is_empty() {
             let _ = append_event(mut rt.db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now)
         }
         if job.stopping {
@@ -501,4 +573,54 @@ fn close_runtime(move rt: Runtime) needs { Native, std.sys.Process } {
     for t in rt.shells { Native.term_close(t.pid, t.fd) }
     let Runtime { jobs, .. } = move rt
     for job in move jobs { close_job(move job) }
+}
+
+test "a follow-up queued before the first request waits for the initial answer" {
+    provide { Native, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let db = fresh("Owner", "/work", 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 2)?
+            let i = locate(db, id)?
+            db.places[i].running = true
+            let cfg = Config { dir: "/site", folder: "/work" }
+            std.sys.Fs.make_dir_all(cfg.dir)?
+            let _ = append_event(mut db, i, "follow_up", OWNER, "Owner", "Do this later", 3)
+            db.places[i].events[0].delivery = "queued"
+            // Stop at request construction, with no network connection.
+            let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+            let job = Job { id, who: OWNER, model, started: 2, follow: [0], children: Vec.new_linear<std.sys.IoChild>() }
+            defer close_job(move job)
+            assert pump(mut db, mut job, cfg, 4)
+            assert job.error == "Unsupported provider API."
+            assert db.places[i].events[0].delivery == "queued"
+        }
+    }
+}
+
+test "request limit returns queued inputs to their authors without adding to model history" {
+    provide { Native, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let db = fresh("Owner", "/work", 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 2)?
+            let i = locate(db, id)?
+            db.places[i].running = true
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+            rt.jobs.push_linear(Job { id, who: OWNER, model, started: 2, round: 80, children: Vec.new_linear<std.sys.IoChild>() })
+            let steer = Action { op: "steer", id, text: "Change direction" }
+            assert (try control(mut rt, OWNER, steer, 3)).is_err()
+            assert rt.db.places[i].events.is_empty()
+            std.sys.Fs.make_dir_all("/site")?
+            control(mut rt, OWNER, steer, 4)?
+            control(mut rt, OWNER, Action { op: "follow_up", id, text: "One more thing" }, 4)?
+            tick(mut rt, 5)
+            let restored = load_site("/site", "Owner", "/work", 6)?
+            let p = restored.places[i]
+            assert !p.running && p.conversation.is_empty()
+            assert p.events.len() == 4
+            assert p.events[0].delivery == "unsent" && p.events[1].delivery == "unsent"
+            assert p.events[3].text.contains("80-request limit")
+        }
+    }
 }

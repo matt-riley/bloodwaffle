@@ -31,6 +31,65 @@ test "group inheritance, direct None, restore inheritance and privacy" {
     assert access(db, OWNER, 3) == ADMIN
 }
 
+test "privacy never converts inherited Admin into a personal grant" {
+    let db = fixture()
+    let g = change(mut db, OWNER, Action { op: "group", name: "Team" }, 1)?.id
+    let _ = change(mut db, OWNER, Action { op: "member", id: g, subject: 4, flag: true }, 1)?
+    set_grant(mut db, 2, g, ADMIN, false)?
+    let private = Action { op: "privacy", id: 2, flag: true }
+    let _ = change(mut db, 4, private, 2)?
+    assert access(db, 4, 3) == ADMIN
+    let _ = change(mut db, 4, Action { op: "privacy", id: 2 }, 3)?
+    let _ = change(mut db, OWNER, Action { op: "member", id: g, subject: 4 }, 4)?
+    assert access(db, 4, 2) == 0 && access(db, 4, 3) == 0
+
+    // An existing direct role must survive a private boundary unchanged.
+    set_grant(mut db, ROOT, 4, ADMIN, false)?
+    set_grant(mut db, 2, 4, VIEW, false)?
+    let _ = change(mut db, 4, private, 5)?
+    assert access(db, 4, 3) == ADMIN
+    let _ = change(mut db, OWNER, Action { op: "inherit", id: ROOT, subject: 4 }, 6)?
+    assert access(db, 4, 2) == VIEW && access(db, 4, 3) == VIEW
+    assert (try change(mut db, 4, private, 7)).is_err()
+}
+
+test "item Admin can manage only subjects visible in Share" {
+    let db = fixture()
+    set_grant(mut db, 2, 4, ADMIN, false)?
+    let other = mint(mut db)
+    db.people.push(Person { id: other, name: "Elsewhere" })
+    let blocked = mint(mut db)
+    db.people.push(Person { id: blocked, name: "Blocked", blocked: true })
+    let team = change(mut db, OWNER, Action { op: "group", name: "Private" }, 1)?.id
+    set_grant(mut db, ROOT, team, PARTICIPATE, false)?
+    let before = sharing(db, 4, 2, 1)?
+    assert before.rows.len() == 2
+    for subject in [other, blocked, team, 999] {
+        for op in ["grant", "inherit"] {
+            for role in [0u64, EDIT] {
+                let a = Action { op: op.clone(), id: 2, subject, role }
+                let .Err(e) = try change(mut db, 4, a, 2) else { assert false; return }
+                assert e.status == 404
+            }
+        }
+    }
+    assert sharing(db, 4, 2, 2)?.rows.len() == 2
+    assert db.grants.len() == 2
+
+    // An inherited member and a group with explicit None can both be managed.
+    let _ = change(mut db, OWNER, Action { op: "grant", id: ROOT, subject: other, role: VIEW }, 3)?
+    let _ = change(mut db, OWNER, Action { op: "grant", id: 2, subject: team }, 3)?
+    assert sharing(db, 4, 2, 3)?.rows.len() == 4
+    for subject in [other, team] {
+        let _ = change(mut db, 4, Action { op: "grant", id: 2, subject, role: EDIT }, 4)?
+        let _ = change(mut db, 4, Action { op: "grant", id: 2, subject }, 5)?
+        let _ = change(mut db, 4, Action { op: "inherit", id: 2, subject }, 6)?
+    }
+    assert access(db, other, 2) == VIEW
+    assert sharing(db, 4, 2, 6)?.rows.len() == 3
+    assert (try change(mut db, 4, Action { op: "grant", id: 2, subject: 4, role: ADMIN }, 7)).is_err()
+}
+
 test "roles check each operation and edits reject lost updates" {
     let db = fixture()
     let a = Action { op: "edit", id: 3, version: 1, text: "A" }

@@ -113,8 +113,12 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
         if job.id != id { continue }
         out.live.partial = job.flow.partial.clone()
         out.live.tool = job.flow.tool.clone()
+        if out.live.partial.is_empty() && p.journal.provisional != 0 {
+            out.live.partial = provisional_answer(p)
+            if out.live.tool.is_empty() { out.live.tool = "Verifying…" }
+        }
         if machine {
-            out.live.progress = safe_result(job.flow.progress, true)
+            out.live.progress = safe_result(job.flow.progress)
             out.live.dialogs = job.flow.dialogs.clone()
         }
     }
@@ -189,23 +193,21 @@ fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
         out.instructions = db.places[i].instructions.clone()
     }
     for p in db.people {
-        let row = AccessRow { id: p.id, name: p.name.clone(), role: access(db, p.id, id) }
+        let .Some(role) = share_role(db, who, id, p.id) else { continue }
+        let row = AccessRow { id: p.id, name: p.name.clone(), role: role.effective,
+            direct: role.direct.is_some(), assigned: role.direct ?? 0 }
         if who == OWNER {
             row.work = p.work
             row.blocked = p.blocked
         }
-        for g in db.grants {
-            if g.place == id && g.subject == p.id { row.direct = true; row.assigned = g.role }
-        }
-        if who == OWNER || row.role > 0 || row.direct { out.rows.push(row) }
+        out.rows.push(row)
     }
     for team in db.groups {
-        let row = AccessRow { id: team.id, name: team.name.clone(), role: 0, isGroup: true }
+        let .Some(role) = share_role(db, who, id, team.id) else { continue }
+        let row = AccessRow { id: team.id, name: team.name.clone(), role: 0, isGroup: true,
+            direct: role.direct.is_some(), assigned: role.direct ?? 0 }
         if who == OWNER { row.members = team.members.clone() }
-        for g in db.grants {
-            if g.place == id && g.subject == team.id { row.direct = true; row.assigned = g.role }
-        }
-        if who == OWNER || row.direct { out.rows.push(row) }
+        out.rows.push(row)
     }
     for t in db.tickets {
         if t.place == id && t.expires > now && (who == OWNER || t.issuedBy == who) {

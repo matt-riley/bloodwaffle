@@ -47,57 +47,21 @@ fn dependency_file(path: str) -> bool {
     }
 }
 
-fn token_shape(lower: str) -> bool {
-    if lower.contains("-----begin ") {
-        for part in lower.split("-----begin ") {
-            if part.starts_with("private key-----") || part.starts_with("rsa private key-----") ||
-                part.starts_with("ec private key-----") || part.starts_with("openssh private key-----") ||
-                part.starts_with("encrypted private key-----") { return true }
-        }
-    }
-    for prefix in ["ghp_", "ghs_", "gho_", "github_pat_", "sk-", "xoxb-", "xoxp-", "akia", "asia"] {
-        if !lower.contains(prefix) { continue }
-        let bytes: [u8] = lower
-        let start: u64 = 0
-        while start < lower.len() {
-            let .Ok(at) = try std.text.find(lower[start..], prefix) else { break }
-            start += at + prefix.len()
-            let end = start
-            while end < bytes.len && (std.text.is_ascii_alnum(bytes[end]) || bytes[end] == 45 || bytes[end] == 95) { end += 1 }
-            if end - start >= 16 { return true }
-            start = end
-        }
-    }
-    false
-}
-
-fn obvious_secret(text: str) -> bool {
-    let lower = std.text.lower(text)
-    if token_shape(lower) { return true }
-    for marker in ["authorization: bearer ", "authorization: basic ", "api_key=", "access_token=",
-        "_secret=", "_token=", "password=", "credential=", "private_key=", "--password ", "--token "] {
-        if lower.contains(marker) { return true }
-    }
-    if lower.contains("://") && lower.contains("@") {
-        for part in lower.split("://") {
-            let host = part.split("/")[0]
-            if host.contains("@") && host.contains(":") { return true }
-        }
-    }
-    false
-}
-
-fn safe_result(text: str, shell: bool) -> str {
-    if (shell && obvious_secret(text)) || (!shell && token_shape(std.text.lower(text))) {
-        return "[Output withheld because it appears to contain a credential.]"
-    }
-    text.clone()
-}
-
-fn shell_words(raw: str) -> Vec<str> {
+fn shell_words(raw: str, boundaries: bool = false) -> Vec<str> {
     let line = raw.replace("'", "").replace("\"", "").replace("\\", "")
-    for sep in ["|", ";", "&", "<", ">", "(", ")", "{", "}", "=", ",", "#"] { line = line.replace(sep, " ") }
+    let boundary = if boundaries { " ; " } else { " " }
+    for sep in [";", "|", "&", "(", ")", "{", "}", "\n", "\r", "\u{60}"] { line = line.replace(sep, boundary) }
+    for sep in ["<", ">", "=", ",", "#"] { line = line.replace(sep, " ") }
     std.text.split_whitespace(line)
+}
+
+fn service_query(name: str, next: str) -> bool {
+    match name {
+        "systemctl" => next == "status" || next == "list-units" || next == "list-unit-files"
+        "launchctl" => next == "list" || next == "print"
+        "crontab" => next == "-l"
+        _ => false
+    }
 }
 
 fn shell_danger(command: str) -> Risk {
@@ -108,32 +72,44 @@ fn shell_danger(command: str) -> Risk {
         lower.contains("git credential") || lower.contains("find-generic-password") || lower.contains("find-internet-password") {
         return refuse_call("Commands requesting credentials are blocked.")
     }
-    let words = shell_words(lower)
+    let words = shell_words(lower, true)
     let deleting = false
     let root = false
     let external = false
     let control = false
     let privilege = false
     let dependency = false
+    let first = true
+    let wrapped = false
+    let git_command = false
     for i in 0..words.len() {
         let word = words[i]
+        if word == ";" { first = true; wrapped = false; git_command = false; continue }
         let name = command_name(word)
         let next = if i+1 < words.len() { words[i+1].clone() } else { "" }
         let path = path_risk(word, true)
         if path.level == REFUSE { return path }
         if path.level == REVIEW { control = true }
+        // Git can read a path from a tree or index even when there is no
+        // corresponding file on disk. Check the path independently of lstat.
+        if name == "git" { git_command = true }
+        if git_command && (try std.text.rfind(word, ":")) is .Ok(colon) {
+            let tree_path = path_risk(word[colon+1..], true)
+            if tree_path.level == REFUSE { return tree_path }
+            if tree_path.level == REVIEW { control = true }
+        }
         if word == "/" || word == "/*" || word == "~" || word == "~/" || word == "~/*" ||
             word == "$$home" || word == "$$home/" || word == "$$home/*" || word == "." || word == ".." ||
             word == "./" || word == "/home" || word == "/users" || word == "/root" || word == "/etc" { root = true }
-        if word.starts_with("/dev/disk") || word.starts_with("/dev/sd") || word.starts_with("/dev/nvme") ||
-            word.starts_with("mkfs.") || word.starts_with("/etc/cron") || word.contains("/launchagents/") ||
+        if word.starts_with("/dev/disk") || word.starts_with("/dev/rdisk") || word.starts_with("/dev/sd") || word.starts_with("/dev/nvme") ||
+            name.starts_with("mkfs.") || word.starts_with("/etc/cron") || word.contains("/launchagents/") ||
             word.contains("/launchdaemons/") || word.contains("/systemd/") {
             return refuse_call("Disk operations and persistent system changes are blocked.")
         }
         match name {
             "mkfs" | "fdisk" | "wipefs" | "shred" | "dd" | "shutdown" | "reboot" |
-            "launchctl" | "crontab" | "systemctl" | "at" | "batch" if i == 0 || name != "at" => {
-                if next != "status" && next != "list" && next != "-l" && next != "print" {
+            "launchctl" | "crontab" | "systemctl" | "at" | "batch" if first || wrapped || name != "at" => {
+                if !service_query(name, next) {
                     return refuse_call("Disk operations and persistent system changes are blocked.")
                 }
             }
@@ -143,9 +119,17 @@ fn shell_danger(command: str) -> Risk {
             "ssh" | "scp" | "rsync" | "sftp" | "kubectl" | "gh" | "glab" | "terraform" |
             "fetch" | "pull" | "clone" | "nc" | "docker" | "podman" => external = true
             "chown" | "chmod" | "chgrp" | "sudo" | "doas" | "su" | "setfacl" => privilege = true
-            "install" | "uninstall" | "add" | "upgrade" | "ci" | "i" if i > 0 => dependency = true
+            "install" | "uninstall" | "add" | "upgrade" | "ci" | "i" if !first => dependency = true
             _ => {}
         }
+        if first {
+            wrapped = match name {
+                "sudo" | "doas" | "su" | "env" | "command" | "exec" | "nohup" | "time" | "nice" |
+                "sh" | "bash" | "zsh" | "xargs" => true
+                _ => false
+            }
+        }
+        first = false
     }
     if deleting && root { return refuse_call("Destructive changes at a project, home or filesystem root are blocked.") }
     if external { return ask_review("This command may contact a remote service or change external state.") }
@@ -178,7 +162,11 @@ fn simple_inspection(statement: str) -> bool {
         "sh" | "bash" => words.len() == 3 && words[1] == "-n" && simple_path(words[2])
         "git" => {
             if words.len() < 2 { return false }
-            for word in words { if word.starts_with("-") { return false } }
+            for word in words {
+                if simple_path(word) { continue }
+                let .Ok(parts) = try std.text.split_once(word, ":") else { return false }
+                if parts.after.is_empty() || !simple_path(parts.before) || !simple_path(parts.after) { return false }
+            }
             match words[1] {
                 "status" | "log" | "show" | "diff" | "ls-files" | "rev-parse" => true
                 _ => false
@@ -228,15 +216,53 @@ fn tool_risk(call: Call, opts: Settings, dir: str) -> Risk needs { Native, std.s
     }
     let requested = field(n, "path")
     let write = call.name != "read"
-    if write && obvious_secret(call.args) { return refuse_call("The proposed change appears to contain an exposed credential.") }
+    let exposure = if write { inspect_value(n, 0).level } else { 0u64 }
+    if exposure == REFUSE { return refuse_call("The proposed change appears to contain an exposed credential.") }
     let request = path_risk(requested, write)
     if request.level == REFUSE { return request }
     let .Ok(abs) = try tool_path(opts, dir, requested, false) else { return refuse_call("The requested path is unavailable outside this project.") }
     let rel = std.text.strip_prefix(abs, "${opts.folder}/") ?? abs.clone()
     let resolved = path_risk(rel, write)
+    if resolved.level == REFUSE { return resolved }
+    if exposure == REVIEW { return ask_review("Possible credential assignment. Values are redacted in this preview. Confirm only if you know the intended change.") }
     if resolved.level != 0 { return resolved }
     if write && dependency_file(rel) { return ask_review("Review dependency or build configuration changes.") }
     request
+}
+
+test "credential boundaries preserve ordinary source beside masked values" {
+    let ordinary = "task-list-item-checkbox disk-space-allocation task-runner-configuration\nasiaPacificConfiguration AKIAabcdefghijklmnop AKIA12345678901234567\napi_key=... password= password==other"
+    assert !obvious_secret(ordinary)
+    assert safe_result(ordinary) == ordinary
+    let package = r#"{"homepage":"https://example.org","dependencies":{"@types/node":"^24"}}"#
+    assert !obvious_secret(package)
+    assert safe_result(package) == package
+    let sample = "1234567890ABCDEF"
+    for key in ["ghp_${sample}${sample}1234", "AKIA$sample", "ASIA$sample", "sk-example1234567890", "xoxb-example1234567890"] {
+        assert obvious_secret(key)
+        let mixed = "π $key ! $key · task-list-item-checkbox"
+        assert safe_result(mixed) == "π [redacted] ! [redacted] · task-list-item-checkbox"
+    }
+    assert safe_result("https://user:example@example.org/docs") == "https://[redacted]@example.org/docs"
+    assert safe_result("Authorization: Bearer example-value\nnext line") == "Authorization: Bearer [redacted]\nnext line"
+    assert safe_result("password='example only' tail") == "password='[redacted]' tail"
+    assert safe_result("before\n-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----\nafter") == "before\n[redacted]\nafter"
+}
+
+test "empty markers are source text and decoded credentials never reach the history" {
+    for text in [r#"const prefix = "api_key="; const param = 'password=';"#, "password==value", "password=", "api_key = \"\""] {
+        assert safe_result(text) == text
+        assert !obvious_secret(text)
+    }
+    let escaped = r#"{"path":"sample","edits":[{"oldText":"original","newText":"first\n\u0067hp_abcdefghijklmnop1234\nlast"}]}"#
+    let filtered = inspect_arguments(escaped)
+    assert filtered.level == REFUSE
+    assert filtered.text == r#"{"path":"sample","edits":[{"oldText":"original","newText":"first\n[redacted]\nlast"}]}"#
+    let named = inspect_arguments(r#"{"path":"sample","content":"api_key=\"sensitive\""}"#)
+    assert named.level == REVIEW && !named.text.contains("sensitive")
+    assert safe_result("password=example==") == "password=[redacted]"
+    assert safe_result("--token=sample --password value") == "--token=[redacted] --password [redacted]"
+    assert safe_result("plain\n-----BEGIN EC PRIVATE KEY-----\nincomplete") == "plain\n[redacted]"
 }
 
 test "high-impact operations are refused without a confirmation path" {
@@ -248,6 +274,24 @@ test "high-impact operations are refused without a confirmation path" {
     assert path_risk("project/.git/config", true).level == REFUSE
     assert path_risk(".config/gh/hosts.yml", false).level == REFUSE
     assert path_risk("sub/.env.example", false).level == 0
+}
+
+test "shell policy checks each command and every Git revision path before review" {
+    // These are policy inputs only. Never pass them to a shell.
+    for command in ["echo hi | at now", "sudo at now", "true && /usr/bin/at now", "pwd\nat now",
+        "dd status=none", "dd status=none if=source of=/dev/rdisk0", "cat /dev/rdisk3",
+        "git show HEAD:.env", "git show :0:.env", "git show 'HEAD:folder/.env.local'",
+        "git show HEAD:.ssh/config", "git show HEAD:credentials.json", "git show HEAD:.git/config",
+        "git push; git show HEAD:.env", "systemctl status service; dd list"] {
+        assert shell_risk(command).level == REFUSE
+    }
+    for command in ["systemctl status service", "launchctl list", "launchctl print service", "crontab -l",
+        "echo hi | cat", "git show HEAD:path:other", "git show 'HEAD:some path'"] {
+        assert shell_risk(command).level == REVIEW
+    }
+    for command in ["echo meet at noon", "git show HEAD:README.md", "git show HEAD:.env.example", "git status"] {
+        assert shell_risk(command).level == 0
+    }
 }
 
 test "remote, destructive and ambiguous actions ask and routine inspection remains available" {

@@ -889,7 +889,10 @@ function renderComposer(p) {
       esc(folder) +
       '</span><span class="end"></span>' +
       state.actions
-        .filter((a) => a.op === "compose" && mode === "prompt" && !setup)
+        .filter(
+          (a) =>
+            a.op === "compose" && !state.status && mode === "prompt" && !setup,
+        )
         .map(actionButton)
         .join("") +
       (isRoom && mode === "prompt" && !p.running && !setup
@@ -905,6 +908,21 @@ const timeString = (e) =>
     hour: "2-digit",
     minute: "2-digit",
   });
+const deliveryLabels = {
+  queued: "Queued",
+  sending: "Sending",
+  sent: "Sent",
+  unsent: "Unsent",
+  unconfirmed: "Delivery unconfirmed",
+};
+function canResend(e, p) {
+  return (
+    e?.author === state.who &&
+    (e.delivery === "unsent" || e.delivery === "unconfirmed") &&
+    worker(p) &&
+    !p.running
+  );
+}
 function eventHTML(e, p) {
   if (e.kind === "tool" || e.kind === "tool-error") {
     return (
@@ -926,7 +944,7 @@ function eventHTML(e, p) {
   const tag = {
     message: "Message",
     prompt: "Prompt",
-    steer: "Steered",
+    steer: "Steer",
     follow_up: "Follow-up",
     request: "Awaiting approval",
     approved: "Approved",
@@ -934,6 +952,7 @@ function eventHTML(e, p) {
   }[e.kind];
   const meta =
     (tag ? " · " + tag : "") +
+    (e.delivery ? " · " + deliveryLabels[e.delivery] : "") +
     (e.kind === "prompt" && e.detail ? " · " + e.detail : "");
   return (
     '<article class="entry ' +
@@ -954,6 +973,11 @@ function eventHTML(e, p) {
     (e.kind === "assistant"
       ? '<div class="prose">' + markdown(e.detail) + "</div>"
       : '<div class="body">' + esc(e.text) + "</div>") +
+    (canResend(e, p)
+      ? '<div class="resend">' +
+        button("resend", "Edit and resend", "", e.id, "outline small") +
+        "</div>"
+      : "") +
     (e.kind === "request" && worker(p)
       ? '<div class="line">' +
         button("approve", "Run request", "check", e.id, "primary") +
@@ -2380,6 +2404,21 @@ async function act(key, value) {
     case "abort":
       await update("abort", { id: selected });
       break;
+    case "resend": {
+      const entry = state.events.find((e) => e.id === id);
+      if (busy || !canResend(entry, p)) break;
+      if (prompt.value || attachments.length) {
+        toast("Send or clear the current draft before restoring a message.");
+        break;
+      }
+      mode = "prompt";
+      prompt.value = entry.text;
+      clearSuggestions();
+      sizePrompt();
+      renderComposer(p);
+      prompt.focus();
+      break;
+    }
     case "copy-event":
       await copy(state.events.find((e) => e.id === id).text);
       break;

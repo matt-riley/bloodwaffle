@@ -54,6 +54,7 @@ struct Event {
     text: str
     time: u64
     detail: str = ""
+    delivery: str = ""
 }
 
 @derive(std.Json)
@@ -293,6 +294,22 @@ fn append_event(mut db: Site, i: u64, kind: str, who: u64, name: str, text: str,
     id
 }
 
+@derive(Copy)
+struct ShareRole { effective: u64, direct: Option<u64> }
+
+// The same directory is used for displaying and changing access. A group
+// has no personal access, so only a direct row exposes it to item Admins.
+fn share_role(db: Site, who: u64, id: u64, subject: u64) -> Option<ShareRole> {
+    let effective = access(db, subject, id)
+    for g in db.grants {
+        if g.place == id && g.subject == subject {
+            return .Some(ShareRole { effective, direct: .Some(g.role) })
+        }
+    }
+    if who != OWNER && effective == 0 { return .None }
+    .Some(ShareRole { effective, direct: .None })
+}
+
 fn set_grant(mut db: Site, id: u64, subject: u64, role: u64, remove: bool) fails { Problem } {
     if subject == OWNER || role > ADMIN { fail invalid("Invalid grant.") }
     if (try person(db, subject)).is_err() && (try group(db, subject)).is_err() { fail missing() }
@@ -354,6 +371,7 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
         "grant" | "inherit" => {
             let _ = check(db, who, a.id, ADMIN)?
             if who == a.subject { fail denied() }
+            if share_role(db, who, a.id, a.subject).is_none() { fail missing() }
             set_grant(mut db, a.id, a.subject, a.role, a.op == "inherit")?
         }
         "pin" => {
@@ -385,10 +403,7 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
                     db.places[i].version += 1
                 }
                 "rename" => db.places[i].name = clean_name(a.name)?
-                "privacy" => {
-                    if a.flag && who != OWNER { set_grant(mut db, a.id, who, ADMIN, false)? }
-                    db.places[i].isolated = a.flag
-                }
+                "privacy" => db.places[i].isolated = a.flag
                 "defaults" => {
                     if who != OWNER { fail denied() }
                     validate_model(a.model, a.thinking)?
