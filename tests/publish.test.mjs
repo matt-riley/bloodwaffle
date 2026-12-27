@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdtempSync,
   mkdirSync,
@@ -11,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { publish } from "../scripts/publish.mjs";
+import { renderCask } from "../scripts/homebrew.mjs";
 
 const commit = "a".repeat(40);
 const other = "b".repeat(40);
@@ -30,6 +32,7 @@ function fixture(
     target = commit,
     version = "0.1.0",
     failUpload = false,
+    failPublish = false,
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "waffle-release-"));
@@ -42,6 +45,7 @@ function fixture(
       return JSON.stringify({ isDraft, targetCommitish: target });
     calls.push(args);
     if (failUpload && args[1] === "upload") throw new Error("interrupted");
+    if (failPublish && args[1] === "edit") throw new Error("still a draft");
   };
   const bundle = (source = commit, app = true) => {
     for (const name of [
@@ -56,6 +60,8 @@ function fixture(
       "notices/LICENSE-xterm",
       "notices/THIRD-PARTY-NOTICES.md",
       "notices/UNICODE-LICENSE.txt",
+      "Bloodwaffle.app/Contents/Info.plist",
+      "Bloodwaffle.app/Contents/Resources/Bloodwaffle.icns",
       "Bloodwaffle.app/Contents/MacOS/Bloodwaffle",
       "Bloodwaffle.app/Contents/MacOS/bloodwaffle-server",
     ]) {
@@ -72,6 +78,7 @@ function fixture(
     }
     for (const os of ["darwin", "linux"])
       for (const arch of ["amd64", "arm64"]) {
+        writeFileSync(join(dir, "bloodwaffle"), os + "-" + arch);
         const paths = [
           "COMMIT",
           "version.txt",
@@ -107,11 +114,42 @@ test("only a matching tagged draft may receive the four checked archives", (t) =
     );
   assert.deepEqual(
     calls.map((c) => c[1]),
-    ["upload", "edit"],
+    ["upload", "edit", "run"],
   );
   assert.equal(calls[0].filter((n) => n.endsWith(".tar.gz")).length, 4);
   assert(!calls[0].some((n) => n.includes("unrelated")));
   assert(calls[1].includes("--draft=false"));
+  assert.deepEqual(calls[2], [
+    "workflow",
+    "run",
+    "homebrew.yml",
+    "--repo",
+    env.GITHUB_REPOSITORY,
+    "--ref",
+    tag,
+  ]);
+});
+
+test("the tag rebuild starts Homebrew only after the draft is public", (t) => {
+  for (const failPublish of [true, false]) {
+    const { dir, gh, calls, bundle } = fixture(t, { failPublish });
+    bundle();
+    if (failPublish) {
+      assert.throws(() => publish(rebuild, gh, dir), /still a draft/);
+      assert.deepEqual(
+        calls.map((c) => c[1]),
+        ["upload", "edit"],
+      );
+    } else {
+      publish(rebuild, gh, dir);
+      assert.deepEqual(
+        calls.map((c) => c[1]),
+        ["upload", "edit", "run"],
+      );
+      assert.equal(calls[2][2], "homebrew.yml");
+      assert.deepEqual(calls[2].slice(-2), ["--ref", tag]);
+    }
+  }
 });
 
 test("a stale main run only requests a fresh build on the exact tag", (t) => {
@@ -160,4 +198,77 @@ test("an incomplete, stale or broken upload never publishes a release", (t) => {
     calls.map((c) => c[1]),
     ["upload"],
   );
+});
+
+const release = {
+  tag_name: tag,
+  target_commitish: commit,
+  draft: false,
+  prerelease: false,
+};
+
+test("the Mac cask selects the matching app archive for each CPU", (t) => {
+  const { dir, gh, bundle } = fixture(t);
+  bundle();
+  publish(env, gh, dir);
+  const cask = renderCask(rebuild, release, dir);
+  assert.match(cask, /^cask "bloodwaffle-app" do$/m);
+  assert.match(cask, /version "0\.1\.0"/);
+  assert.match(cask, /depends_on macos: :sequoia/);
+  assert.match(cask, /^  app "Bloodwaffle\.app"$/m);
+  assert.doesNotMatch(cask, /^\s*(binary|zap|preflight|postflight) /m);
+  const url = cask.match(/^\s*url "([^"]+)"/m)[1];
+  for (const [cpu, target] of [
+    ["arm", "arm64"],
+    ["intel", "amd64"],
+  ]) {
+    const file = "bloodwaffle_darwin_" + target + ".tar.gz";
+    const digest = createHash("sha256")
+      .update(readFileSync(join(dir, file)))
+      .digest("hex");
+    assert(cask.includes(cpu + ': "' + target + '"'));
+    assert.match(cask, new RegExp(cpu + ':\\s+"' + digest + '"'));
+    assert.equal(
+      url.replace("#{version}", "0.1.0").replace("#{arch}", target),
+      "https://github.com/matt-riley/bloodwaffle/releases/download/v0.1.0/" +
+        file +
+        "?download=1",
+    );
+  }
+});
+
+test("Homebrew refuses stale tags, unpublished releases and mismatched content", (t) => {
+  const { dir, gh, bundle } = fixture(t);
+  bundle();
+  publish(env, gh, dir);
+  for (const change of [
+    { draft: true },
+    { prerelease: true },
+    { tag_name: "v0.2.0" },
+    { target_commitish: other },
+  ]) {
+    assert.throws(
+      () => renderCask(rebuild, { ...release, ...change }, dir),
+      /release/i,
+    );
+  }
+  assert.throws(() => renderCask(env, release, dir), /tag/i);
+  assert.throws(
+    () =>
+      renderCask(
+        { ...rebuild, GITHUB_REF: "refs/tags/v0.1.0-rc" },
+        { ...release, tag_name: "v0.1.0-rc" },
+        dir,
+      ),
+    /tag/i,
+  );
+  const manifest = join(dir, "checksums.txt");
+  const hashes = readFileSync(manifest, "utf8");
+  writeFileSync(manifest, hashes.replace(/[a-f0-9]{64}/, "0".repeat(64)));
+  assert.throws(() => renderCask(rebuild, release, dir), /checksum/i);
+  writeFileSync(manifest, hashes);
+  bundle(other);
+  assert.throws(() => renderCask(rebuild, release, dir), /commit/i);
+  bundle(commit, false);
+  assert.throws(() => renderCask(rebuild, release, dir), /Bloodwaffle.app/);
 });

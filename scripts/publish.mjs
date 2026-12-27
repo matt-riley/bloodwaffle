@@ -24,6 +24,8 @@ function validate(dir, file, sha, version, mac) {
   ];
   if (mac)
     entries.push(
+      "Bloodwaffle.app/Contents/Info.plist",
+      "Bloodwaffle.app/Contents/Resources/Bloodwaffle.icns",
       "Bloodwaffle.app/Contents/MacOS/Bloodwaffle",
       "Bloodwaffle.app/Contents/MacOS/bloodwaffle-server",
     );
@@ -34,7 +36,23 @@ function validate(dir, file, sha, version, mac) {
     throw new Error(file + " has the wrong commit");
   if (tar("-xOzf", file, "version.txt") !== version)
     throw new Error(file + " has the wrong version");
-  return createHash("sha256").update(data).digest("hex") + "  " + file + "\n";
+  return createHash("sha256").update(data).digest("hex");
+}
+
+// Run the same checks before publishing and on the public release downloads.
+export function verifyArchives(dir, sha, version) {
+  const digests = new Map();
+  for (const os of ["darwin", "linux"]) {
+    for (const arch of ["amd64", "arm64"]) {
+      const file = "bloodwaffle_" + os + "_" + arch + ".tar.gz";
+      digests.set(file, validate(dir, file, sha, version, os === "darwin"));
+    }
+  }
+  const checksums = Array.from(
+    digests,
+    ([file, digest]) => digest + "  " + file + "\n",
+  ).join("");
+  return { digests, checksums };
 }
 
 // Only artifacts built and tested from the commit pointed to by the draft
@@ -100,15 +118,8 @@ export function publish(env, gh, dir = "dist") {
     throw new Error("Ref or commit does not match the requested release");
   }
 
-  const archives = [];
-  let checksums = "";
-  for (const os of ["darwin", "linux"]) {
-    for (const arch of ["amd64", "arm64"]) {
-      const file = "bloodwaffle_" + os + "_" + arch + ".tar.gz";
-      checksums += validate(dir, file, sha, version, os === "darwin");
-      archives.push(join(dir, file));
-    }
-  }
+  const { digests, checksums } = verifyArchives(dir, sha, version);
+  const archives = Array.from(digests.keys(), (file) => join(dir, file));
   const manifest = join(dir, "checksums.txt");
   writeFileSync(manifest, checksums);
   gh(
@@ -122,6 +133,8 @@ export function publish(env, gh, dir = "dist") {
     "--clobber",
   );
   gh("release", "edit", tag, "--repo", repo, "--draft=false");
+  // A release published with GITHUB_TOKEN needs an explicit workflow dispatch.
+  gh("workflow", "run", "homebrew.yml", "--repo", repo, "--ref", tag);
 }
 
 if (

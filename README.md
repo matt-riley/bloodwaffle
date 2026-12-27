@@ -21,6 +21,25 @@ docker compose exec bloodwaffle bloodwaffle login
 
 Open the one-use link in the same machine’s browser within 15 minutes. The Compose service publishes only `127.0.0.1:8798`. It keeps application data and `/workspace` in separate named volumes. Use `docker compose stop` to stop it. [Hosting instructions](docs/hosting.md) cover mounting a repository, remote HTTPS access and backups.
 
+## Install with Homebrew
+
+Install the command-line server on macOS or Linux, then choose a project folder.
+
+```sh
+brew install matt-riley/tools/bloodwaffle
+bloodwaffle --folder /absolute/path/to/project
+```
+
+For the Mac app on macOS 15 or later, install the cask.
+
+```sh
+brew install --cask matt-riley/tools/bloodwaffle-app
+```
+
+The app includes its own server. You can install both packages and use them together. Both Mac builds require macOS 15 or later and support Apple silicon and Intel. The Linux formula supports ARM64 and x86-64 and needs libcurl, OpenSSL 3 and Bash.
+
+The current Mac app is ad-hoc signed and has no Apple notarization. [Gatekeeper](https://support.apple.com/en-us/102445) may block it. You can [build the app locally](#build-from-source) or use the CLI with a browser.
+
 ## Run a binary
 
 Choose the matching archive from [Releases](https://github.com/matt-riley/bloodwaffle/releases) when available, or download a successful build from [Actions](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml). Extract the tarball and run the command from the extracted directory. Linux needs libcurl, OpenSSL 3 and Bash.
@@ -31,7 +50,7 @@ Choose the matching archive from [Releases](https://github.com/matt-riley/bloodw
 
 The first start creates **Workspace** with that folder and prints a private owner link. For a long-lived process use `--no-login-link` and run `./bloodwaffle login` in another terminal. `status`, `paths` and `stop` work from any directory with the same data directory. Use `--dir` with each command for a separate installation.
 
-The macOS archives also include **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. Quitting stops only a server it started. The bundle is ad-hoc signed for local use and has no Apple notarization. Building locally is the simplest option if Gatekeeper blocks a download.
+The macOS archives also include **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. Quitting stops only a server it started. The same [Mac signing limitations](#install-with-homebrew) apply to the archive and the cask.
 
 ## Start working
 
@@ -71,6 +90,8 @@ BW_BROWSER=webkit npm run test:browser
 The integration tests start the real server in disposable directories. A loopback model fixture exercises streaming and tool calls without cloud credentials or paid requests. On macOS also run `(cd mac && blood check && blood lint && blood test)` and `sh tests/mac.sh` after packaging the app. `sh tests/compose.sh` uses port 8798 and removes its own temporary volumes on exit.
 
 [CI and release](https://github.com/matt-riley/bloodwaffle/blob/main/.github/workflows/release.yml) tests Linux and macOS on x86-64 and ARM64. Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and four complete archives, with SHA-256 checksums. The Intel Mac archive runs on an Intel runner before publication.
+
+After publication, the [Homebrew workflow](https://github.com/matt-riley/bloodwaffle/actions/workflows/homebrew.yml) runs on the release tag. It checks the public downloads against `checksums.txt`, then updates the [formula and cask](https://github.com/matt-riley/homebrew-tools) with a short-lived tap token. To retry a failed tap update, rerun the Homebrew workflow on the latest published tag. An unchanged formula or cask is skipped.
 
 ## License
 

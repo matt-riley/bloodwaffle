@@ -1,0 +1,99 @@
+name: Homebrew
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-bloodwaffle
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify published archives and prepare the Mac cask
+    if: github.repository == 'matt-riley/bloodwaffle' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      cask: ${{ steps.prepare.outputs.cask }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/publish.mjs
+            scripts/homebrew.mjs
+      - name: Check latest tag, commit, app bundles and release checksums
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --dir dist --pattern 'bloodwaffle_*.tar.gz' --pattern checksums.txt
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          node scripts/homebrew.mjs < latest.json > bloodwaffle-app.rb
+          ruby -c bloodwaffle-app.rb
+          echo "cask=$(base64 -w0 bloodwaffle-app.rb)" >> "$GITHUB_OUTPUT"
+
+  formula:
+    name: Publish CLI formula
+    needs: verify
+    uses: matt-riley/matt-riley-ci/.github/workflows/homebrew-formula.yml@b5ba1a0ee1fb7da54986b56459115f478600bbfa # v4.3.2
+    with:
+      tag: ${{ github.ref_name }}
+      tap-repo: matt-riley/homebrew-tools
+      formula-name: bloodwaffle
+      class-name: Bloodwaffle
+      desc: Self-hosted coding workspace with a built-in agent
+      homepage: https://github.com/matt-riley/bloodwaffle
+      license: MIT
+      binary: bloodwaffle
+      archive-x86_64-macos: bloodwaffle_darwin_amd64.tar.gz
+      archive-aarch64-macos: bloodwaffle_darwin_arm64.tar.gz
+      archive-x86_64-linux: bloodwaffle_linux_amd64.tar.gz
+      archive-aarch64-linux: bloodwaffle_linux_arm64.tar.gz
+      tap-app-id: ${{ vars.APP_ID }}
+    secrets:
+      private-key: ${{ secrets.PRIVATE_KEY }}
+
+  cask:
+    name: Publish Mac app cask
+    needs: [verify, formula]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Create a short-lived token for the tap
+        id: tap
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        with:
+          client-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.PRIVATE_KEY }}
+          owner: matt-riley
+          repositories: homebrew-tools
+          permission-contents: write
+      - name: Update only the cask if its contents changed
+        env:
+          GH_TOKEN: ${{ steps.tap.outputs.token }}
+          CASK: ${{ needs.verify.outputs.cask }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CASK"
+          tap=repos/matt-riley/homebrew-tools
+          path=Casks/bloodwaffle-app.rb
+          current=$(gh api "$tap/git/trees/main?recursive=1" \
+            --jq '.tree[] | select(.path == "Casks/bloodwaffle-app.rb") | .sha')
+          next=$(printf '%s' "$CASK" | base64 --decode | git hash-object --stdin)
+          if [[ "$current" == "$next" ]]; then
+            echo "Cask already up to date"
+            exit 0
+          fi
+          # Require the current file revision to preserve concurrent edits.
+          args=()
+          if [[ -n "$current" ]]; then args+=(-f "sha=$current"); fi
+          gh api --method PUT "$tap/contents/$path" \
+            -f branch=main -f "message=chore: update bloodwaffle-app to $GITHUB_REF_NAME" \
+            -f "content=$CASK" "${args[@]}" --jq '.commit.html_url'
