@@ -122,6 +122,8 @@ test("Blood agent lists models, writes a file, resumes after restart, streams an
     "Bloodwaffle wrote this file.\n",
   );
   assert(first.events.some((e) => e.kind === "tool" && e.name === "write"));
+  assert.match(requests[1].at(-1).content, /bytes to proof\.txt$/);
+  assert(!JSON.stringify(requests).includes(folder));
   await stop();
   await start();
   await call("prompt", { id, text: "continue this" });
@@ -416,6 +418,8 @@ test("coding tools read a line range, preserve modes and CRLF on edit, reject a 
   assert(specs[0].includes("read") && specs[0].includes("edit"));
   assert.equal(requests[1].at(-1).content.trim(), "beta");
   assert.equal(requests[1].at(-1).tool_call_id, "call_1_0");
+  assert.equal(requests[2].at(-1).content, "Edited script.sh");
+  assert(!JSON.stringify(requests).includes(folder));
   assert.equal(
     await readFile(join(folder, path), "utf8"),
     "one\r\ntwo\r\ngamma\r\n",

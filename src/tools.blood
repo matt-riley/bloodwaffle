@@ -27,15 +27,17 @@ fn run_tool(call: Call, opts: Settings, dir: str) -> str needs { Native, std.sys
     if !coding_enabled(opts.coding, call.name) { fail denied() }
     let doc = std.json.Doc.parse(call.args) ?? fail invalid("Malformed tool arguments.")
     let n = doc.root()
+    let requested = field(n, "path")
+    let label = std.text.strip_prefix(requested, "${opts.folder}/") ?? requested.clone()
     if call.name == "write" {
         let .Some(value) = n.get("content") else { fail invalid("Missing content.") }
         let .Some(text) = value.as_str() else { fail invalid("Expected text content.") }
-        let path = tool_path(opts, dir, field(n, "path"), true)?
+        let path = tool_path(opts, dir, requested, true)?
         write_project(path, text)?
-        return "Wrote ${text.len()} bytes to $path"
+        return "Wrote ${text.len()} bytes to $label"
     }
     if call.name == "read" || call.name == "edit" {
-        let path = tool_path(opts, dir, field(n, "path"), false)?
+        let path = tool_path(opts, dir, requested, false)?
         let bytes = file_bytes(path)?
         let original = std.text.from_utf8(bytes) ?? fail invalid("Expected a UTF-8 file.")
         if original.contains("\u{0}") { fail invalid("Binary file.") }
@@ -46,7 +48,7 @@ fn run_tool(call: Call, opts: Settings, dir: str) -> str needs { Native, std.sys
         }
         let updated = edit_content(original, n)?
         write_project(path, updated)?
-        return "Edited $path"
+        return "Edited $label"
     }
     fail invalid("Unknown tool.")
 }

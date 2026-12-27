@@ -48,6 +48,24 @@ Operators can instead place `models.json` in the data directory. The application
 
 Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. A malformed configuration or missing key variable stops model selection. The owner can still remove a provider from Settings.
 
+### Try a local model on Apple silicon
+
+This small test uses a native Bloodwaffle server, MLX LM 0.32.2 and an existing local copy of `mlx-community/Qwen3-0.6B-4bit`. In a Python environment with MLX LM installed, replace the path with the folder containing the model and tokenizer.
+
+```sh
+HF_HUB_OFFLINE=1 python3 -m mlx_lm.server \
+  --host 127.0.0.1 --port 1234 \
+  --model /absolute/path/to/Qwen3-0.6B-4bit \
+  --temp 0 --max-tokens 256 \
+  --chat-template-args '{"enable_thinking":false}'
+```
+
+1. Add an OpenAI-compatible chat provider named `local` with base URL `http://127.0.0.1:1234/v1`, model ID `default_model` and an empty key. Choose `local/default_model` in the composer.
+2. In a disposable project, create `input.txt` with a phrase of your choice. Enable only `read` and ask “Read ./input.txt and tell me the phrase.” Check the tool result against the file.
+3. Enable only `write` and **Ask before writes, edits and commands**. In a new session ask “Use the write tool to create hello.txt with the exact text WAFFLE_OK.” Check the path and contents before approving, then verify the file.
+
+This is a connectivity and tool check. Small models can skip tools, give an incorrect path or claim success in prose. Bloodwaffle executes structured tool calls only. Check the transcript and the actual changes. Use a larger tool-capable model and a higher output limit for substantial coding work.
+
 ## Access and sharing
 
 Open **Share** on the narrowest item needed. Invitations are single-use for 24 hours. Anyone with the link can redeem it. Send it privately and withdraw unused invitations. An existing signed-in recipient can add the shared item to their account. The owner can manage people, groups and machine access in **Settings → People and groups**.

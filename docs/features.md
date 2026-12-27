@@ -14,6 +14,8 @@ The sidebar supports nested navigation, pins, archive and restore. Search result
 
 The owner configures model defaults, thinking levels, instructions, project folders and coding tools. A space or session can inherit or override its parent’s settings. The service sends the chosen model a system prompt, the session’s model history and the currently enabled tool definitions.
 
+When all four tools are off, the agent uses a brief chat prompt. Workspace instructions, trusted project context, attachments and previous messages still apply. File tools use project-relative paths by default. Shell output, project content and earlier messages can still contain absolute paths or other private information.
+
 | Tool | Behavior |
 | --- | --- |
 | `read` | Read UTF-8 text, optionally by one-based line offset and line count |
