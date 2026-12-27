@@ -1677,6 +1677,97 @@ test("drift detects a checkout and unobserved project edits once, keeping filena
   assert.doesNotMatch(requests[2][0].content, /another\.go|HEAD moved/);
 });
 
+test("credential checks keep ordinary edits usable and mask only sensitive values", async (t) => {
+  const path = "notes.txt";
+  const css = "task-list-item-checkbox disk-space-allocation";
+  const sample = "api_key=...\npassword=";
+  const manifest = JSON.stringify({
+    homepage: "https://example.org",
+    dependencies: { "@types/node": "^24" },
+  });
+  const token = ["gh", "p_", "localexample".repeat(3)].join("");
+  const secret = "synthetic-value-only";
+  const { call, dir, folder, requests, done } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "write", args: { path, content: css } },
+              { name: "read", args: { path } },
+              {
+                name: "edit",
+                args: { path, edits: [{ oldText: css, newText: sample }] },
+              },
+              {
+                name: "write",
+                args: { path: "package.json", content: manifest },
+              },
+              { name: "read", args: { path: "mixed.txt" } },
+              {
+                name: "edit",
+                args: {
+                  path,
+                  edits: [{ oldText: sample, newText: "heading\n" + token }],
+                },
+              },
+              {
+                name: "write",
+                args: {
+                  path: "settings.txt",
+                  content: "password='" + secret + "'",
+                },
+              },
+            ],
+          }
+        : { text: "Done." },
+  });
+  await writeFile(join(folder, "mixed.txt"), css + "\n" + token + "\nend");
+  const { id } = await call("prompt", { id: 2, text: "Review the files" });
+  const nextDecision = () =>
+    until(async () => {
+      const s = await call("state", { id });
+      assert(!JSON.stringify(s).includes(token));
+      assert(!JSON.stringify(s).includes(secret));
+      assert(
+        s.rows.find((p) => p.id === id).running,
+        "expected a prompt to review",
+      );
+      return s.live.dialogs[0];
+    });
+  const dependency = await nextDecision();
+  assert.match(dependency.reason, /dependency/i);
+  assert.equal(JSON.parse(dependency.message).content, manifest);
+  await call("dialog", { id, name: dependency.id, flag: true });
+  const uncertain = await nextDecision();
+  assert.match(uncertain.reason, /credential/i);
+  assert.match(uncertain.message, /settings\.txt/);
+  assert.match(uncertain.message, /redacted/);
+  await call("dialog", { id, name: uncertain.id, flag: false });
+  const result = await done(id);
+  const tools = result.events.filter((e) => e.kind.startsWith("tool"));
+  assert.deepEqual(
+    tools.map((e) => e.kind),
+    [...Array(5).fill("tool"), "tool-error", "tool-error"],
+  );
+  assert.equal(tools[1].text, css);
+  assert.equal(tools[4].text, css + "\n[redacted]\nend");
+  assert.match(tools[5].text, /blocked/i);
+  assert.equal(await readFile(join(folder, path), "utf8"), sample);
+  assert.equal(await readFile(join(folder, "package.json"), "utf8"), manifest);
+  assert(requests[1].some((m) => m.content === tools[4].text));
+  assert.equal(
+    JSON.parse(requests[1][2].tool_calls[3].function.arguments).content,
+    manifest,
+  );
+  for (const saved of [
+    JSON.stringify(result),
+    JSON.stringify(requests),
+    await readFile(join(dir, "site.json"), "utf8"),
+  ]) {
+    assert(!saved.includes(token) && !saved.includes(secret));
+  }
+});
+
 test("credential aliases, control file writes and tool output cannot leak recognized secrets to the conversation", async (t) => {
   const tokenShape = ["gh", "p_", "localexample".repeat(3)].join("");
   const { call, folder, dir, requests } = await agent(t, {

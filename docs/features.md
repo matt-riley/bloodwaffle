@@ -58,7 +58,9 @@ The catalog honours local `.gitignore`, `.ignore` and Git exclude rules. It skip
 
 ### Review and file changes
 
-Bloodwaffle checks agent calls locally. It rejects recognised credential paths and dangerous operations such as deleting a filesystem root. Destructive commands, remote writes, changes to automation or agent instructions and unfamiliar shell commands require an explicit decision. Inspect the reason and exact arguments before approving. The agent cannot approve its own call. Secret detection can miss sensitive values, particularly in shell commands or output. Keep secrets out of the project.
+Bloodwaffle checks agent calls locally. It rejects recognised credential paths, including paths in Git revisions, and dangerous operations such as raw disk writes, scheduling jobs and deleting a filesystem root. Destructive commands, remote writes, changes to automation or agent instructions and unfamiliar shell commands require an explicit decision. Inspect the reason and arguments before approving. The agent cannot approve its own call.
+
+The server blocks writes containing recognised key formats. An assignment that might contain a credential prompts for review. Previews and tool results mask sensitive values with `[redacted]`. Decline the request if you cannot verify the intended change. The checks can miss secrets and cannot interpret every shell command. Keep secrets out of the project.
 
 The agent must read an existing file before replacing or editing it. Bloodwaffle compares its content with the session's last observation and checks again before publishing a replacement. If another editor changes it, the agent must read it again. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
 
@@ -108,7 +110,7 @@ The bridge also provides `state.get()`, `presence.set(value)`, `presence.watch(c
 | Roles, invitations and filtered views | `src/model.blood`, `auth.blood`, `views.blood` |
 | Agent loop and context | `src/workers.blood`, `project.blood`, `messages.blood` |
 | Project navigation | `src/catalog.blood`, `search.blood`, `symbols.blood`, `imports.blood` |
-| Planning and tool policy | `src/planning.blood`, `guardrail.blood` |
+| Planning and tool policy | `src/planning.blood`, `guardrail.blood`, `credentials.blood` |
 | Change detection and recovery | `src/drift.blood`, `sampling.blood`, `recovery.blood` |
 | Verification | `src/checks.blood`, `verification.blood` |
 | Provider formats and streaming | `src/providers.blood`, `stream.blood`, `responses.blood`, `anthropic.blood` |

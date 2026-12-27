@@ -238,8 +238,8 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) fails { Problem } {
 fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, now: u64) {
     let call = job.tools[job.next].clone()
     let kind = if failed { "tool-error" } else { "tool" }
-    let detail = if obvious_secret(call.args) { "[Sensitive arguments withheld]" } else { clip(call.args, 8192) }
-    let safe = safe_result(output, call.name == "bash")
+    let detail = clip(inspect_arguments(call.args).text, 8192)
+    let safe = safe_result(output)
     let _ = append_event(mut db, i, kind, 0, call.name, clip(safe, 51200), now, detail)
     db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: safe, error: failed })
     record_finish(mut db.places[i].journal, failed)
@@ -277,7 +277,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
             let id = "${job.started}-${job.round}-${job.next}"
             let reason = risk.reason.clone()
             if !job.recovery.is_empty() { reason.push(" Inspect the project first. The previous run was interrupted.") }
-            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: call.args })
+            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
             return true
         }
         if !record_start(mut db, i, call, cfg.dir) {
@@ -357,7 +357,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     }
     let calls = job.flow.calls.clone()
     for c in mut calls {
-        if obvious_secret(c.args) { c.args = r#"{"withheld":true}"# }
+        c.args = inspect_arguments(c.args).text
     }
     db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls,
         provider: job.model.name.clone(), reasoning: job.flow.reasoning.clone() })
