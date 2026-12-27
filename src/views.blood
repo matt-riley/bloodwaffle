@@ -47,11 +47,15 @@ struct Snapshot {
     dataVersion: u64 = 0
     events: Vec<Event> = []
     live: Live = Live {}
+    actions: Vec<AgentAction> = []
+    status: str = ""
     folder: str = ""
     model: str = ""
     thinking: str = ""
     failed: bool = false
 }
+
+fn machine_event(kind: str) -> bool { kind == "recovery" || kind == "drift" || kind == "verification" }
 
 fn visible_row(db: Site, who: u64, u: u64, i: u64, role: u64) -> Row {
     let p = db.places[i]
@@ -83,6 +87,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
     let idx = locate(rt.db, id)?
     let p = rt.db.places[idx]
     out.selected = id
+    plan_actions(mut out, rt.db, who, idx, rt.cfg.folder)
     out.text = p.text.clone()
     if p.kind == "document" { out.html = md.to_html(p.text) }
     if p.kind == "widget" { out.data = p.data.clone(); out.dataVersion = p.dataVersion }
@@ -93,6 +98,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
         out.thinking = p.thinking.clone()
     }
     for event in p.events {
+        if !machine && machine_event(event.kind) { continue }
         let e = event.clone()
         // Attachment labels can reveal private document titles or file paths.
         if e.kind == "prompt" && (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
@@ -108,7 +114,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
         out.live.partial = job.flow.partial.clone()
         out.live.tool = job.flow.tool.clone()
         if machine {
-            out.live.progress = job.flow.progress.clone()
+            out.live.progress = safe_result(job.flow.progress, true)
             out.live.dialogs = job.flow.dialogs.clone()
         }
     }
@@ -176,7 +182,7 @@ fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
     if who == OWNER {
         out.coding = db.places[i].coding
         out.trusted = db.places[i].trusted
-        out.effective = settings(db, id, "").coding
+        out.effective = inherited_settings(db, id, "").coding
         out.folder = db.places[i].folder.clone()
         out.model = db.places[i].model.clone()
         out.thinking = db.places[i].thinking.clone()
@@ -224,7 +230,7 @@ fn search(db: Site, who: u64, query: str) -> Vec<Hit> fails { Problem } {
         if hits.len() >= 100 { break }
         if q.is_empty() { continue }
         for e in p.events {
-            if e.kind == "tool" || e.kind == "tool-error" || e.kind == "error" { continue }
+            if e.kind == "tool" || e.kind == "tool-error" || e.kind == "error" || machine_event(e.kind) { continue }
             if std.text.lower(e.text).contains(q) {
                 hits.push(Hit { id: p.id, name: p.name.clone(), kind: "message", snippet: clip(e.text, 140), event: e.id })
             }

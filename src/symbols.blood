@@ -1,0 +1,263 @@
+namespace bloodwaffle
+
+// Source navigation is deliberately lexical. It works on incomplete code,
+// does not load compiler plugins and never needs to execute a project.
+@derive(Copy)
+struct SourceLex { block: u8 = 0, lua: bool = false, rust: bool = false }
+struct SourceRow {
+    words: Vec<str> = []
+    kind: str = ""
+    name: str = ""
+    module: str = ""
+    importing: bool = false
+}
+
+fn word_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == 95 || b == 36 || b >= 128
+}
+
+fn lex_source(mut state: SourceLex, line: str) -> SourceRow {
+    let b: [u8] = line
+    let row = SourceRow {}
+    let i: u64 = 0
+    while i < b.len {
+        let ch = b[i]
+        let next = if i+1 < b.len { b[i+1] } else { 0u8 }
+        if state.block != 0 {
+            if (state.block == 1 && ch == 42 && next == 47) || (state.block == 2 && ch == 93 && next == 93) {
+                state.block = 0; i += 2
+            } else if state.block == 96 && ch == 96 { state.block = 0; i += 1 }
+            else { i += 1 }
+            continue
+        }
+        if !state.lua && ch == 47 && next == 47 { break }
+        if !state.lua && ch == 47 && next == 42 { state.block = 1; i += 2; continue }
+        if state.lua && ch == 45 && next == 45 {
+            if i+3 >= b.len || b[i+2] != 91 || b[i+3] != 91 { break }
+            i += 2
+            continue
+        }
+        if state.lua && ch == 91 && next == 91 { state.block = 2; i += 2; continue }
+        if ch == 39 && state.rust && word_byte(next) && (i+2 >= b.len || b[i+2] != 39) { i += 1; continue }
+        if ch == 34 || ch == 39 || ch == 96 {
+            i += 1
+            let start = i
+            while i < b.len && b[i] != ch {
+                if b[i] == 92 && i+1 < b.len { i += 1 }
+                i += 1
+            }
+            if i == b.len {
+                if ch == 96 { state.block = 96 }
+                break
+            }
+            if row.words.contains("from") || row.words.contains("import") || row.words.contains("require") {
+                row.module = line[start..i].clone()
+                row.importing = true
+            }
+            i += 1
+            continue
+        }
+        let start = i
+        i += 1
+        if std.text.is_ascii_space(ch) { continue }
+        if word_byte(ch) { while i < b.len && word_byte(b[i]) { i += 1 } }
+        if row.words.len() < 512 { row.words.push(line[start..i].clone()) }
+    }
+    row
+}
+
+fn symbol_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    let bytes: [u8] = s
+    for b in bytes { if !word_byte(b) { return false } }
+    !std.text.is_ascii_digit(bytes[0])
+}
+
+fn classify_source(mut row: SourceRow, lang: str) {
+    let w = row.words
+    if w.is_empty() { return }
+    if row.importing || w[0] == "import" || w[0] == "use" || (w[0] == "pub" && w.contains("use")) {
+        row.importing = true
+        row.kind = "import"
+        return
+    }
+    let i: u64 = 0
+    while i+1 < w.len() {
+        match w[i] {
+            "export" | "default" | "declare" | "static" | "pub" | "public" | "private" | "protected" |
+            "readonly" | "unsafe" | "async" | "abstract" | "extern" | "override" | "local" => {
+                i += 1
+                if w[i] == "(" && w[i-1] == "pub" {
+                    while i < w.len() && w[i] != ")" { i += 1 }
+                    i += 1
+                }
+                continue
+            }
+            "function" | "fn" | "func" | "def" => {
+                row.kind = "function"
+                i += 1
+                if w[i] == "(" && lang == "Go" {
+                    while i < w.len() && w[i] != ")" { i += 1 }
+                    i += 1
+                }
+                if i < w.len() && w[i] == "*" { i += 1 }
+                while i+2 < w.len() && (w[i+1] == "." || w[i+1] == ":") { i += 2 }
+            }
+            "class" | "enum" | "interface" | "struct" | "trait" | "type" | "impl" | "mod" |
+            "namespace" | "service" | "const" | "let" | "var" => {
+                row.kind = w[i].clone()
+                i += 1
+                if w[i] == "mut" { i += 1 }
+            }
+            _ => {
+                let controls: Vec<str> = ["if", "switch", "while", "for", "catch", "return"]
+                if (lang == "JavaScript" || lang == "TypeScript") && w[i+1] == "(" && w.contains(")") &&
+                    w.contains("{") && !controls.contains(w[i]) { row.kind = "method" }
+                else if lang == "Lua" && i+2 < w.len() && w[i+1] == "=" && w[i+2] == "function" { row.kind = "function" }
+                else { return }
+            }
+        }
+        if i < w.len() && symbol_name(w[i]) { row.name = w[i].clone() } else { row.kind = "" }
+        return
+    }
+}
+
+fn module_stem(path: str) -> str {
+    for ext in [".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cjs", ".cts", ".rs", ".go", ".lua", ".blood"] {
+        if path.ends_with(ext) { return path[0..path.len()-ext.len()].clone() }
+    }
+    path.clone()
+}
+
+fn import_path(row: SourceRow, file: str) -> str {
+    if file.ends_with(".rs") && row.words.contains("use") { return rust_module(row, file) }
+    if row.module.starts_with(".") {
+        let parent = std.path.parent(file) ?? ""
+        return module_stem(std.path.normalize(std.path.join(parent, row.module)))
+    }
+    if file.ends_with(".lua") { return row.module.replace(".", "/") }
+    module_stem(row.module)
+}
+
+fn same_module(path: str, target: str) -> bool {
+    let stem = module_stem(target)
+    !path.is_empty() && (path == stem || "$path/index" == stem || "$path/mod" == stem || "$path/init.lua" == target)
+}
+
+fn import_alias(row: SourceRow, symbol: str, reverse: bool) -> str {
+    let w = row.words
+    for j in 0..w.len() {
+        if w[j] != symbol { continue }
+        if reverse && j >= 2 && w[j-1] == "as" { return w[j-2].clone() }
+        if !reverse && j+2 < w.len() && w[j+1] == "as" { return w[j+2].clone() }
+        return symbol.clone()
+    }
+    ""
+}
+
+fn navigation_language(lang: str) -> bool {
+    match lang {
+        "TypeScript" | "JavaScript" | "Rust" | "Go" | "Lua" | "Blood" | "Python" | "C/C++" => true
+        _ => false
+    }
+}
+
+struct SymbolQuery {
+    tool: str
+    symbol: str
+    kind: str
+    target: str
+    preferred: str = ""
+    from: str
+    limit: u64
+    sources: Vec<ExportSource> = []
+}
+
+fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>) {
+    let lang = language(file)
+    let parser = SourceParser { lexer: SourceLex { lua: lang == "Lua", rust: lang == "Rust" } }
+    let line_number: u64 = 0
+    let alias = query.symbol.clone()
+    let refs = query.tool == "find_references"
+    let include = query.target.is_empty() || query.target == file
+    for line in body.lines() {
+        if results.len() > query.limit { break }
+        line_number += 1
+        if line.len() > 16384 { continue }
+        let row = parse_line(mut parser, line, lang)
+        if query.tool == "file_outline" {
+            if row.kind.is_empty() { continue }
+        } else if refs {
+            if row.importing {
+                let related = false
+                let imported = query.symbol.clone()
+                for source in query.sources {
+                    if imports_file(row, file, source.file) {
+                        related = true
+                        imported = source.symbol.clone()
+                        break
+                    }
+                }
+                if !query.target.is_empty() && !related { continue }
+                if !query.symbol.is_empty() {
+                    let local = import_alias(row, imported, false)
+                    if !local.is_empty() { alias = local; include = true }
+                    else if related && (row.words.contains("*") || lang == "Go" || lang == "Lua") { alias = imported; include = true }
+                    else { continue }
+                }
+            } else {
+                if !include || alias.is_empty() || row.name == alias || !row.words.contains(alias) { continue }
+                row.kind = "use"
+            }
+        } else if row.name != query.symbol || (!query.kind.is_empty() && query.kind != row.kind) { continue }
+        results.push("$file:$line_number [${row.kind}] ${clip(line.trim(), 280)}")
+    }
+}
+
+fn navigate_symbol(tool: str, n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, path: str) -> str
+    needs { Native, std.sys.Fs } fails { Problem } {
+    let q = SymbolQuery {
+        tool: tool.clone(), symbol: field(n, "symbol"), kind: field(n, "kind"),
+        target: search_scope(c, field(n, "file"))?, from: search_scope(c, field(n, "fromFile"))?,
+        limit: number(n, "limit", 100)
+    }
+    if q.limit < 1 || q.limit > 100 { fail invalid("Use limit 1–100.") }
+    if tool == "file_outline" {
+        if !c.files.contains(path) { fail invalid("Choose a source file.") }
+    } else if (tool == "find_definition" || q.target.is_empty() || !q.symbol.is_empty()) &&
+        (!symbol_name(q.symbol) || q.symbol.len() > 128) { fail invalid("Supply one identifier.") }
+    if !q.from.is_empty() && !c.files.contains(q.from) { fail invalid("Choose a source file.") }
+    if !q.target.is_empty() && !c.files.contains(q.target) { fail invalid("Choose an imported file.") }
+    if tool == "find_definition" && !q.from.is_empty() { resolve_source(mut q, c, opts, dir) }
+    let priority: Vec<str> = []
+    let others: Vec<str> = []
+    let total: u64 = 0
+    let cut = c.partial
+    if tool == "find_references" && !q.target.is_empty() {
+        if export_chain(mut q, c, opts, dir) { cut = true }
+    }
+    for file in c.files {
+        if !in_scope(file, path) || !navigation_language(language(file)) { continue }
+        let .Some(body) = source_text(opts.folder, file, dir) else { continue }
+        total += body.len()
+        if total > SCAN_BYTES { cut = true; break }
+        if file == q.from || same_module(q.preferred, file) {
+            symbol_rows(q, file, body, mut priority)
+        } else {
+            if q.sources.len() <= 1 && !q.symbol.is_empty() && !body.contains(q.symbol) && tool != "file_outline" { continue }
+            symbol_rows(q, file, body, mut others)
+        }
+    }
+    let text = ""
+    let count: u64 = 0
+    for list in [priority,others] {
+        for item in list {
+            if count >= q.limit || count+1 >= opts.coding.maxLines || text.len()+item.len()+80 > opts.coding.maxBytes { cut = true; break }
+            text.push("$item\n")
+            count += 1
+        }
+    }
+    if count == 0 { text.push("No matching source symbols.\n") }
+    if cut { text.push("[Partial results.]") }
+    text
+}

@@ -295,3 +295,94 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await browser.close();
   }
 });
+
+test("a person can plan, review, revise and approve from the workspace", async (t) => {
+  const { base, link, folder } = await setup(t, {
+    respond: (_, turn) => {
+      if (turn === 1)
+        return {
+          text: "# Project conventions\n\nGive contributors a short checklist for changes to the shared workspace.\n\n1. Read the existing project guidance.\n2. Add a section to **AGENTS.md** with the local test commands.\n3. Keep the current build instructions intact.\n\n## Verification\n\nCompare the diff with the existing guide and run each documented check.",
+        };
+      if (turn === 2)
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "AGENTS.md", content: "Check before committing." },
+            },
+          ],
+        };
+      if (turn === 3) return { text: "Saved the guidance in **AGENTS.md**." };
+      if (turn === 4)
+        return {
+          calls: [
+            { name: "write", args: { path: "check.sh", content: "echo OK\n" } },
+            { name: "bash", args: { command: "bash -n check.sh" } },
+          ],
+        };
+      if (turn === 5) return { text: "The shell syntax check passed." };
+    },
+  });
+  const browser = await pw[browserName].launch({ headless: true });
+  const page = await browser.newPage({
+    viewport: { width: 1100, height: 780 },
+  });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.setDefaultTimeout(7500);
+  try {
+    await page.goto(base + "/#owner=" + link);
+    await page.getByText("What do you want to do?").waitFor();
+    await click(page, "Plan");
+    const prompt = page.locator("#prompt");
+    assert.equal(await prompt.inputValue(), "/plan ");
+    await prompt.pressSequentially("Add project conventions");
+    await click(page, "Send");
+    await btn(page, "Review plan").waitFor();
+    await snap(page, "planning");
+    await click(page, "Review plan");
+    await click(page, "Edit");
+    assert.equal(await btn(page, "Approve v1 and implement").count(), 0);
+    await page
+      .getByLabel("Edit document")
+      .fill(
+        "# Team conventions\n\nCheck before committing.\n\n## Verification\n\nRead the file.",
+      );
+    await click(page, "Save");
+    await btn(page, "Approve v2 and implement").waitFor();
+    await page.setViewportSize({ width: 360, height: 690 });
+    await snap(page, "review-plan");
+    await click(page, "Approve v2 and implement");
+    const d = page.getByRole("dialog");
+    await d.getByText(/Check before committing/).waitFor();
+    await click(d, "Approve v2 and implement");
+    await click(page, "Allow write?");
+    await d.getByText(/control file/).waitFor();
+    await snap(page, "guardrail");
+    await click(d, "Confirm");
+    await page.locator("details.tool").waitFor();
+    assert.equal(
+      await readFile(join(folder, "AGENTS.md"), "utf8"),
+      "Check before committing.",
+    );
+    await btn(page, "Plan").waitFor();
+    await prompt.fill("Make a check script and check its syntax");
+    await click(page, "Send");
+    const report = page.locator(".entry.verification");
+    await report.waitFor();
+    assert.match(await report.innerText(), /Passed.*bash -n check\.sh/);
+    await page.locator("#toast").waitFor({ state: "hidden" });
+    await page.setViewportSize({ width: 320, height: 640 });
+    const footer = page.locator("#where");
+    assert(
+      await footer.evaluate(
+        (el) => el.scrollWidth <= el.clientWidth && el.clientHeight <= 36,
+      ),
+      "Session controls should fit on one line",
+    );
+    await snap(page, "verified");
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

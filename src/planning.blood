@@ -1,0 +1,167 @@
+namespace bloodwaffle
+
+// Plans are normal versioned documents under the session. The session owns
+// the mode, so reconnecting or changing clients cannot raise tool privileges.
+@derive(std.Json)
+struct Plan {
+    active: bool = false
+    document: u64 = 0
+    folder: str = ""
+}
+
+@derive(std.Json)
+struct AgentAction {
+    op: str
+    label: str
+    id: u64
+    subject: u64 = 0
+    version: u64 = 0
+    text: str = ""
+}
+
+fn has_verification(text: str) -> bool {
+    let fence = ""
+    let inside = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("\u{60}\u{60}\u{60}") || line.starts_with("~~~") {
+            let marker = line[0..3]
+            if fence.is_empty() { fence = marker.clone() }
+            else if fence == marker { fence = "" }
+            continue
+        }
+        if !fence.is_empty() {
+            if inside && !line.is_empty() { return true }
+            continue
+        }
+        if line.starts_with("#") {
+            let hash: u64 = 0
+            while hash < line.len() && line[hash..].starts_with("#") { hash += 1 }
+            let title = std.text.lower(line[hash..].trim())
+            inside = hash <= 6 && (title == "verification" || title == "testing" || title == "validation" ||
+                title == "verification plan" || title == "test plan" || title == "how to verify")
+        } else if inside && !line.is_empty() { return true }
+    }
+    false
+}
+
+fn plan_actions(mut out: Snapshot, db: Site, who: u64, index: u64, fallback: str) {
+    let p = db.places[index]
+    if !active(db, p.id) { return }
+    let document = p.kind == "document"
+    let id = if document { p.parent } else { p.id }
+    if access(db, who, id) == 0 { return }
+    let .Ok(s) = try locate(db, id) else { return }
+    let session = db.places[s]
+    let machine = can_run(db, who, id)
+    let plan = session.plan
+    if !plan.active {
+        if !is_content(p.kind) && !p.running && machine {
+            out.actions.push(AgentAction { op: "compose", label: "Plan", id, text: "/plan " })
+        }
+        return
+    }
+    if document && p.id != plan.document { return }
+    out.status = "Planning · Read-only tools"
+    let moved = machine && settings(db, id, fallback).folder != plan.folder
+    if !document && plan.document != 0 && access(db, who, plan.document) != 0 && active(db, plan.document) {
+        out.actions.push(AgentAction { op: "open", label: "Review plan", id: plan.document })
+    }
+    if document {
+        let valid = has_verification(p.text)
+        if !valid { out.status = "Add a Verification heading and checks before approval." }
+        if valid && machine && !moved && !session.running && access(db, who, p.id) >= VIEW {
+            out.actions.push(AgentAction { op: "approve-plan", label: "Approve v${p.version} and implement", id,
+                subject: p.id, version: p.version })
+        }
+        out.actions.push(AgentAction { op: "open", label: "Back to session", id })
+    }
+    if moved { out.status = "The project folder changed. Exit this plan and start a new one." }
+    if machine && !session.running {
+        out.actions.push(AgentAction { op: "cancel-plan", label: "Exit plan", id })
+    }
+}
+
+fn exit_plan(mut db: Site, who: u64, id: u64, now: u64) -> Answer fails { Problem } {
+    if !can_run(db, who, id) { fail denied() }
+    let i = locate(db, id)?
+    if !db.places[i].plan.active || db.places[i].running { fail conflict("Choose an idle planning session.") }
+    db.places[i].plan = Plan {}
+    let u = person(db, who)?
+    let name = db.people[u].name.clone()
+    let _ = append_event(mut db, i, "notice", who, name, "Exited planning without implementing the plan.", now)
+    Answer { id }
+}
+
+fn approve_plan(mut db: Site, who: u64, i: u64, a: Action, folder: str) -> str fails { Problem } {
+    let plan = db.places[i].plan.clone()
+    if !plan.active || a.subject == 0 || a.subject != plan.document || folder != plan.folder {
+        fail conflict("Review the current plan for this project first.")
+    }
+    if !a.text.is_empty() || !a.files.is_empty() || a.attachment != 0 || !a.model.is_empty() || !a.thinking.is_empty() {
+        fail invalid("Approval applies only to the reviewed version.")
+    }
+    let j = check(db, who, a.subject, VIEW)?
+    let doc = db.places[j]
+    if !active(db, doc.id) || doc.parent != a.id || doc.kind != "document" || a.version != doc.version {
+        fail conflict("The plan changed. Review the latest version before implementing it.")
+    }
+    if !has_verification(doc.text) { fail invalid("Add a Verification heading and checks to the plan.") }
+    let prompt = "Implement this approved plan (version ${doc.version}). Follow the listed verification steps and report their results.\n\n${doc.text}"
+    db.places[i].plan = Plan {}
+    prompt
+}
+
+fn save_plan(mut db: Site, i: u64, job: Job, text: str, now: u64) fails { Problem } {
+    if text.trim().is_empty() { fail invalid("No plan was returned.") }
+    let doc = db.places[i].plan.document
+    if doc == 0 {
+        // A built-in session artifact inherits the session's grants, including
+        // when the participant running the model cannot create arbitrary docs.
+        let id = new_place(mut db, OWNER, Action { op: "create", id: job.id, kind: "document",
+            name: "Implementation plan", text: text.clone() }, now)?
+        db.places[i].plan.document = id
+    } else {
+        let _ = change(mut db, job.who, Action { op: "edit", id: doc, version: job.planVersion, text: text.clone() }, now)?
+    }
+}
+
+fn plan_command(text: str) -> bool {
+    text == "/plan" || text.starts_with("/plan ") || text.starts_with("/plan\n") ||
+        text.starts_with("/plan\t") || text.starts_with("/plan\r")
+}
+
+fn plan_exit(text: str) -> bool { text == "off" || text == "exit" || text == "cancel" }
+fn plan_review(text: str) -> bool { text == "approve" || text == "edit" || text.is_empty() }
+
+fn prompt_action(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer
+    needs { Native, std.sys.Fs, std.sys.Random } fails { Problem } {
+    if !can_run(rt.db, who, a.id) { fail denied() }
+    let text = a.text.trim()
+    if a.op == "prompt" && plan_command(text) {
+        let instruction = text[5..].trim()
+        let i = locate(rt.db, a.id)?
+        let plan = rt.db.places[i].plan
+        if plan_exit(instruction) {
+            return transact(mut rt, who, digest, Action { op: "cancel-plan", id: a.id }, now)?
+        }
+        if plan_review(instruction) {
+            if !plan.active { fail invalid("Start with /plan and a task to plan.") }
+            if instruction.is_empty() { return Answer { id: a.id } }
+            if plan.document == 0 { fail conflict("The plan is not ready to review yet.") }
+            let _ = check(rt.db, who, plan.document, VIEW)?
+            return Answer { id: plan.document }
+        }
+        let request = a.clone()
+        request.op = "plan"
+        request.text = instruction.clone()
+        return start_turn(mut rt, who, request, now)?
+    }
+    start_turn(mut rt, who, a, now)?
+}
+
+test "verification must be a real nonempty section" {
+    assert has_verification("# Plan\n\n## Verification\n- Run tests")
+    assert !has_verification("~~~\n# Verification\nfalse\n~~~")
+    assert !has_verification("# Test plan\n\n# Notes\ntext")
+}

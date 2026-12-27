@@ -630,6 +630,15 @@ function renderBar(p) {
       tools,
   );
 }
+// The server supplies the available actions and the exact version reviewed.
+const actionButton = (a) =>
+  button(
+    "agent-action",
+    a.label,
+    "",
+    JSON.stringify(a),
+    a.version ? "primary small" : "outline small",
+  );
 function render() {
   const p = item(),
     start = p?.kind === "global" || p?.kind === "project",
@@ -638,6 +647,17 @@ function render() {
   document.title = (p ? p.name + " · " : "") + "Bloodwaffle";
   renderRail();
   renderBar(p);
+  const strip = $("#contextActions");
+  strip.hidden = !state.status || !!edit;
+  setHTML(
+    strip,
+    strip.hidden
+      ? ""
+      : "<strong>" +
+          esc(state.status) +
+          "</strong>" +
+          state.actions.map(actionButton).join(""),
+  );
   const canWrite = p && p.role >= 2 && p.active;
   $("#room").classList.toggle("start", Boolean(start));
   $("#welcome").hidden = !start || !canWrite;
@@ -752,6 +772,10 @@ function renderComposer(p) {
       '">' +
       esc(folder) +
       '</span><span class="end"></span>' +
+      state.actions
+        .filter((a) => a.op === "compose")
+        .map(actionButton)
+        .join("") +
       (isRoom
         ? button(
             "compose-menu",
@@ -1078,7 +1102,7 @@ function newPlace(parent, kind) {
 function beginEditing() {
   const p = item();
   edit = { id: p.id, text: state.text, version: p.version, dirty: false };
-  renderDocument(p);
+  render();
 }
 function itemMenu(p) {
   let list = "";
@@ -1542,7 +1566,8 @@ function agentDialog(id) {
   } catch {}
   dialog(
     d.title || "Approval required",
-    '<pre class="review">' +
+    (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
+      '<pre class="review">' +
       esc(message) +
       "</pre>" +
       control +
@@ -1815,6 +1840,33 @@ async function act(key, value) {
     case "open":
       await navigate(id);
       break;
+    case "agent-action": {
+      const a = state.actions.find((x) => JSON.stringify(x) === value);
+      if (!a || edit) return;
+      if (a.op === "compose") {
+        mode = "prompt";
+        if (!prompt.value.startsWith(a.text))
+          prompt.value = a.text + prompt.value;
+        sizePrompt();
+        renderComposer(item());
+        prompt.focus();
+      } else if (a.op === "open") {
+        await navigate(a.id);
+      } else {
+        const current = selected;
+        if (a.version && !(await ask(a.label + "?", state.text, a.label)))
+          return;
+        const result = await api(a.op, {
+          id: a.id,
+          subject: a.subject,
+          version: a.version,
+        });
+        if (selected === current && result.id !== selected)
+          await navigate(result.id);
+        else await refresh(true);
+      }
+      break;
+    }
     case "return":
       await navigate(2, true);
       break;
@@ -2090,7 +2142,7 @@ async function act(key, value) {
       if (edit?.dirty && !confirm("Discard your unsaved changes?")) return;
       edit = null;
       modal.close();
-      renderDocument(item());
+      render();
       break;
     case "merge-doc":
       edit.version = item().version;
@@ -2415,7 +2467,7 @@ $("#composer").addEventListener("drop", (e) => {
 async function codingTools(p) {
   const { coding, effective } = await api("share", { id: p.id });
   const fields = [
-    ["read", "Read files"],
+    ["read", "Read files and search code"],
     ["write", "Write files"],
     ["edit", "Edit files"],
     ["bash", "Run Bash commands"],
@@ -2438,7 +2490,7 @@ async function codingTools(p) {
       fields
         .map(([key, label]) => toggle(key, label, effective[key]))
         .join("") +
-      "<p>Commands can read and change files outside the project. Disabling individual file tools does not restrict Bash or the interactive terminal.</p>" +
+      "<p>Some risky actions always require review or are blocked. Bash and the interactive terminal can access files outside this project, even when file tools are disabled.</p>" +
       '<label>Output lines<input name="maxLines" type="number" min="100" max="100000" value="' +
       effective.maxLines +
       '" required></label>' +

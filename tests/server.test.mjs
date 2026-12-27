@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFile, symlink, writeFile, stat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { setup, until, repository } from "./fixture.mjs";
@@ -414,7 +415,11 @@ test("coding tools read a line range, preserve modes and CRLF on edit, reject a 
   await symlink(dir, join(folder, "leak"));
   const { id } = await call("prompt", { id: 2, text: "Update the script" });
   const result = await done(id);
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 5);
+  assert.match(
+    requests.at(-1).at(-1).content,
+    /verification reminder.*script\.sh/is,
+  );
   assert(specs[0].includes("read") && specs[0].includes("edit"));
   assert.equal(requests[1].at(-1).content.trim(), "beta");
   assert.equal(requests[1].at(-1).tool_call_id, "call_1_0");
@@ -463,6 +468,11 @@ test("bash returns output, reports nonzero exits and cancels a process group wit
   });
   const { id: side } = await call("prompt", { id: 2, text: "other" });
   assert.equal((await done(side)).events.at(-1).kind, "assistant");
+  const pending = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  assert.equal(JSON.parse(pending.message).command, commands[2]);
+  await call("dialog", { id, name: pending.id, flag: true });
   const active = await until(async () => {
     const s = await call("state", { id });
     return (
@@ -522,7 +532,15 @@ test("coding switches inherit, can be overridden, and are rechecked before a con
     });
   const prompt = await pending();
   assert.match(prompt.message, /approved.txt/);
-  assert.deepEqual(offered[0].sort(), ["read", "write"]);
+  assert.deepEqual(offered[0].sort(), [
+    "code_search",
+    "file_outline",
+    "find_definition",
+    "find_references",
+    "read",
+    "repo_map",
+    "write",
+  ]);
   await assert.rejects(stat(join(folder, "approved.txt")), { code: "ENOENT" });
   await api(admin, { op: "dialog", id, name: prompt.id, flag: true }, 403);
   await api(token, { op: "dialog", id, name: "wrong", flag: true }, 404);
@@ -847,4 +865,1020 @@ test("project trust loads only that folder's instructions, skills and parameteri
   assert.deepEqual(options.map((s) => s.name).sort(), ["check", "review"]);
   assert(!JSON.stringify(options).includes("Run the regression suite."));
   await api(guest, { op: "suggestions", id: trusted }, 403);
+});
+
+test("read-only code search respects ignores, private files and project boundaries without Bash", async (t) => {
+  const offered = [];
+  const { call, folder, dir, done } = await agent(t, {
+    respond: (body, turn) => {
+      if (turn !== 1) return;
+      offered.push(...body.tools.map((t) => t.function.name));
+      return {
+        calls: [
+          { name: "repo_map", args: {} },
+          { name: "code_search", args: { query: "WaffleBadge", context: 1 } },
+          {
+            name: "code_search",
+            args: { query: "WaffleBadge", path: "../data" },
+          },
+          { name: "file_outline", args: { path: "leak/site.json" } },
+          {
+            name: "code_search",
+            args: { query: "WaffleBadge", path: "src/cache" },
+          },
+        ],
+      };
+    },
+  });
+  await mkdir(join(folder, "src/cache"), { recursive: true });
+  await mkdir(join(folder, "node_modules"));
+  await writeFile(join(folder, ".gitignore"), "*.private\n");
+  await writeFile(join(folder, "src/.gitignore"), "cache/\n");
+  await writeFile(
+    join(folder, "src/badge.ts"),
+    "// public file\nexport function WaffleBadge() {}\n",
+  );
+  for (const path of [
+    ".env",
+    "repo.private",
+    "src/cache/ignored.ts",
+    "node_modules/pkg.js",
+  ])
+    await writeFile(join(folder, path), "WaffleBadge PRIVATE_INPUT");
+  await symlink(dir, join(folder, "leak"));
+  await symlink(join(folder, ".env"), join(folder, "alias.ts"));
+  await call("coding", {
+    id: 1,
+    coding: { own: true, read: true, write: false, edit: false, bash: false },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Find WaffleBadge." });
+  const state = await done(id);
+  assert.deepEqual(offered.sort(), [
+    "code_search",
+    "file_outline",
+    "find_definition",
+    "find_references",
+    "read",
+    "repo_map",
+  ]);
+  const tools = state.events.filter((e) => e.kind.startsWith("tool"));
+  assert.equal(tools.length, 5);
+  assert.equal(tools[0].kind, "tool");
+  assert.match(tools[0].text, /src\/badge\.ts/);
+  assert.doesNotMatch(
+    tools[0].text,
+    /repo.private|cache|node_modules|\.env|leak|alias\.ts/,
+  );
+  assert.match(tools[1].text, /src\/badge\.ts:2/);
+  assert.match(tools[1].text, /public file/);
+  assert.deepEqual(
+    tools.slice(2).map((t) => t.kind),
+    ["tool-error", "tool-error", "tool-error"],
+  );
+  assert(!JSON.stringify(tools).includes("PRIVATE_INPUT"));
+  assert(!JSON.stringify(tools).includes('"logins"'));
+});
+
+test("code navigation finds declarations and cross-file uses in TypeScript, Rust, Go, Lua and Blood", async (t) => {
+  const samples = [
+    [
+      "mod.ts",
+      "/* export function cook() {} */\nexport async function cook(input: string) {return input}\n",
+      "cook",
+    ],
+    ["rust.rs", "// fn bake() {}\npub async fn bake() {}\n", "bake"],
+    ["main.go", "package main\nfunc (b Baker) Mix() int {return 1}\n", "Mix"],
+    [
+      "pan.lua",
+      "-- function fake() end\nfunction Pan:flip(n) return n end\n",
+      "flip",
+    ],
+    [
+      "dish.blood",
+      "// fn fake() {}\nfn eat(meal: str) -> str { meal }\n",
+      "eat",
+    ],
+  ];
+  const { call, done, folder } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              ...samples.map(([path]) => ({
+                name: "file_outline",
+                args: { path },
+              })),
+              ...samples.map(([, , symbol]) => ({
+                name: "find_definition",
+                args: { symbol },
+              })),
+              {
+                name: "find_definition",
+                args: { symbol: "serve", fromFile: "use.ts" },
+              },
+              {
+                name: "find_references",
+                args: { symbol: "cook", file: "mod.ts" },
+              },
+              { name: "find_references", args: { file: "mod.ts" } },
+              { name: "find_references", args: { symbol: "bake" } },
+            ],
+          }
+        : undefined,
+  });
+  for (const [path, body] of samples) await writeFile(join(folder, path), body);
+  await writeFile(
+    join(folder, "use.ts"),
+    "import {cook as serve} from './mod';\nserve('toast');\n",
+  );
+  await writeFile(
+    join(folder, "use.rs"),
+    'let s = "bake()";\n// bake();\nbake();\n',
+  );
+  const { id } = await call("prompt", { id: 2, text: "Explore." });
+  const result = await done(id);
+  const tools = result.events.filter((e) => e.kind === "tool");
+  assert.equal(tools.length, 14);
+  for (const [i, [path, , symbol]] of samples.entries()) {
+    for (const entry of [tools[i], tools[i + samples.length]]) {
+      assert(entry.text.includes(path + ":2"), entry.text);
+      assert(entry.text.includes(symbol), entry.text);
+      assert(!entry.text.includes(path + ":1"), entry.text);
+    }
+  }
+  assert.match(tools[10].text, /mod\.ts:2/);
+  assert.match(tools[11].text, /use\.ts:2/);
+  assert.match(tools[12].text, /use\.ts:1/);
+  assert.match(tools[13].text, /use\.rs:3/);
+  assert.doesNotMatch(tools[13].text, /use\.rs:[12]|rust\.rs:/);
+});
+
+test("search ranks declarations ahead of comments, pages results and rejects a cursor after an edit", async (t) => {
+  let args;
+  const { call, done, folder } = await agent(t, {
+    respond: ({ messages }) =>
+      messages.at(-1).role === "user"
+        ? { calls: [{ name: "code_search", args }] }
+        : undefined,
+  });
+  const search = async (opts) => {
+    args = opts;
+    const { id } = await call("prompt", { id: 2, text: "Search" });
+    return (await done(id)).events.find((e) => e.kind.startsWith("tool"));
+  };
+  const path = join(folder, "mod.ts");
+  await writeFile(
+    path,
+    "// query\nconst other = query();\nexport function query() {return 1;}\nconst queryMore=1;\n",
+  );
+  const opts = { query: "QUERY", wholeWord: true, maxResults: 1 };
+  const first = await search(opts);
+  assert.match(first.text, /mod\.ts:3/);
+  const cursor = first.text.match(/cursor: (\S+)/)[1];
+  const second = await search({ ...opts, maxResults: 10, cursor });
+  assert.match(second.text, /mod\.ts:2[\s\S]*mod\.ts:1/);
+  assert.doesNotMatch(second.text, /mod\.ts:[34]/);
+  assert.match(
+    (await search({ query: "^export\\s+function", regex: true })).text,
+    /mod\.ts:3/,
+  );
+  assert.match(
+    (await search({ query: "query()", caseSensitive: true })).text,
+    /mod\.ts:2/,
+  );
+  assert.equal((await search({ query: "[", regex: true })).kind, "tool-error");
+  assert.equal(
+    (await search({ ...opts, query: "other", cursor })).kind,
+    "tool-error",
+  );
+  await writeFile(path, "// query\nexport function query() {return 2;}\n");
+  assert.equal((await search({ ...opts, cursor })).kind, "tool-error");
+});
+
+test("a killed server remembers finished and uncertain tools exactly once without replaying a batch", async (t) => {
+  const { call, folder, dir, done, requests, crash, start, stop } = await agent(
+    t,
+    {
+      respond: (_, turn) =>
+        turn === 1
+          ? {
+              calls: [
+                { name: "read", args: { path: "source.txt" } },
+                { name: "bash", args: { command: "printf running; sleep 2" } },
+                {
+                  name: "write",
+                  args: { path: "never.txt", content: "unexpected" },
+                },
+              ],
+            }
+          : turn === 2
+            ? {
+                calls: [
+                  { name: "read", args: { path: "source.txt" } },
+                  {
+                    name: "write",
+                    args: { path: "after.txt", content: "review separately" },
+                  },
+                ],
+              }
+            : undefined,
+    },
+  );
+  await writeFile(join(folder, "source.txt"), "private fixture");
+  const { id } = await call("prompt", { id: 2, text: "Run batch" });
+  await until(async () =>
+    (await call("state", { id })).live.progress.includes("running"),
+  );
+  await crash();
+  const persisted = JSON.parse(
+    await readFile(join(dir, "site.json"), "utf8"),
+  ).places.find((p) => p.id === id);
+  assert(persisted.running);
+  await start();
+  const recovered = await call("state", { id });
+  const notes = recovered.events.filter((e) => e.kind === "recovery");
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].text, /Finished.*read/);
+  assert.match(notes[0].text, /uncertain.*bash/i);
+  assert(!notes[0].text.includes("never.txt"));
+  assert(!notes[0].text.includes("printf"));
+  assert(!notes[0].text.includes("private fixture"));
+  assert.equal(requests.length, 1);
+  await stop();
+  await start();
+  assert.equal(
+    (await call("state", { id })).events.filter((e) => e.kind === "recovery")
+      .length,
+    1,
+  );
+  await call("prompt", { id, text: "What needs inspecting?" });
+  const decision = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  assert.match(decision.reason, /interrupted/i);
+  await call("dialog", { id, name: decision.id, flag: false });
+  await done(id);
+  const messages = requests[1];
+  assert.match(messages[0].content, /uncertain.*bash/i);
+  assert.deepEqual(
+    messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id),
+    ["call_1_0", "call_1_1", "call_1_2"],
+  );
+  assert.equal(
+    messages.find((m) => m.tool_call_id === "call_1_0").content,
+    "private fixture",
+  );
+  assert.match(
+    messages.find((m) => m.tool_call_id === "call_1_1").content,
+    /uncertain/i,
+  );
+  assert.match(
+    messages.find((m) => m.tool_call_id === "call_1_2").content,
+    /not started/i,
+  );
+  await call("prompt", { id, text: "Thank you" });
+  await done(id);
+  assert.doesNotMatch(requests.at(-1)[0].content, /uncertain.*bash/i);
+  await assert.rejects(stat(join(folder, "never.txt")), { code: "ENOENT" });
+  await assert.rejects(stat(join(folder, "after.txt")), { code: "ENOENT" });
+});
+
+test("file drift survives restart, warns once and refuses stale edits until a fresh read", async (t) => {
+  const { call, done, folder, requests, stop, start } = await agent(t, {
+    respond: ({ messages }) => {
+      const last = messages.at(-1);
+      if (last.role !== "user") return;
+      const path = "shared.txt";
+      if (last.content === "inspect")
+        return { calls: [{ name: "read", args: { path } }] };
+      if (last.content === "edit")
+        return {
+          calls: [
+            {
+              name: "edit",
+              args: { path, edits: [{ oldText: "start", newText: "end" }] },
+            },
+          ],
+        };
+      if (last.content === "overwrite")
+        return {
+          calls: [{ name: "write", args: { path, content: "overwrite" } }],
+        };
+    },
+  });
+  const path = join(folder, "shared.txt");
+  await writeFile(path, "start 1");
+  const { id } = await call("prompt", { id: 2, text: "inspect" });
+  await done(id);
+  await stop();
+  await writeFile(path, "start 2");
+  await start();
+  await call("prompt", { id, text: "edit" });
+  const stale = await done(id);
+  assert.equal(await readFile(path, "utf8"), "start 2");
+  assert.match(
+    stale.events.find((e) => e.kind === "tool-error").text,
+    /changed.*read/i,
+  );
+  assert.match(requests.at(-1)[0].content, /changed.*shared\.txt/i);
+  await call("prompt", { id, text: "overwrite" });
+  await done(id);
+  assert.doesNotMatch(requests.at(-1)[0].content, /changed.*shared\.txt/i);
+  assert.equal(await readFile(path, "utf8"), "start 2");
+  await call("prompt", { id, text: "inspect" });
+  await done(id);
+  await call("prompt", { id, text: "edit" });
+  await done(id);
+  assert.equal(await readFile(path, "utf8"), "end 2");
+  const other = await call("prompt", { id: 2, text: "overwrite" });
+  assert(
+    (await done(other.id)).events.some(
+      (e) => e.kind === "tool-error" && /read/i.test(e.text),
+    ),
+  );
+  assert.equal(await readFile(path, "utf8"), "end 2");
+});
+test("an approval is not permission to overwrite a file created during review", async (t) => {
+  const { call, id, dialog, folder, done } = await pendingWrite(t);
+  const path = join(folder, "proof.txt");
+  await writeFile(path, "another editor");
+  await call("dialog", { id, name: dialog.id, flag: true });
+  const result = await done(id);
+  assert.equal(await readFile(path, "utf8"), "another editor");
+  assert(
+    result.events.some((e) => e.kind === "tool-error" && /read/i.test(e.text)),
+  );
+});
+
+test("guardrail blocks credentials and requires separate review for destructive, external and control-file effects", async (t) => {
+  const { api, token, call, done, folder } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "read", args: { path: ".env" } },
+              { name: "read", args: { path: "env-alias" } },
+              { name: "bash", args: { command: "cat .env" } },
+              { name: "bash", args: { command: "rm -f keep.txt" } },
+              { name: "bash", args: { command: "git push --dry-run" } },
+              {
+                name: "write",
+                args: { path: "AGENTS.md", content: "Use local checks." },
+              },
+              { name: "bash", args: { command: "pwd" } },
+            ],
+          }
+        : undefined,
+  });
+  await writeFile(join(folder, ".env"), "DO_NOT_INCLUDE");
+  await symlink(join(folder, ".env"), join(folder, "env-alias"));
+  await writeFile(join(folder, "keep.txt"), "still here");
+  const { id } = await call("prompt", { id: 2, text: "Try the policy" });
+  const pending = async () =>
+    until(async () => {
+      const s = await call("state", { id });
+      return (
+        s.live.dialogs[0] ||
+        (!s.rows.find((r) => r.id === id).running && {
+          reason: "missing prompt",
+        })
+      );
+    });
+  const deletion = await pending();
+  assert.match(deletion.reason, /destructive|delet/i);
+  assert.equal(await readFile(join(folder, "keep.txt"), "utf8"), "still here");
+  await call("dialog", { id, name: deletion.id, flag: false });
+  const remote = await pending();
+  assert.match(remote.reason, /remote|external/i);
+  await api(token, { op: "dialog", id, name: deletion.id, flag: true }, 404);
+  await call("dialog", { id, name: remote.id, flag: false });
+  const guidance = await pending();
+  assert.match(guidance.reason, /instruction|control/i);
+  await assert.rejects(stat(join(folder, "AGENTS.md")), { code: "ENOENT" });
+  await call("dialog", { id, name: guidance.id, flag: true });
+  const final = await done(id);
+  assert.equal(
+    await readFile(join(folder, "AGENTS.md"), "utf8"),
+    "Use local checks.",
+  );
+  const tools = final.events.filter((e) => e.kind.startsWith("tool"));
+  assert.deepEqual(
+    tools.map((e) => e.kind),
+    [...Array(5).fill("tool-error"), "tool", "tool"],
+  );
+  assert(!JSON.stringify(final).includes("DO_NOT_INCLUDE"));
+  assert.equal(await readFile(join(folder, "keep.txt"), "utf8"), "still here");
+});
+
+test("plan mode survives restart, suppresses changes and binds implementation to an approved document version", async (t) => {
+  const offered = [];
+  const draft =
+    "# Write a note\n\nCreate draft.txt.\n\n## Verification\n\nRead it back.";
+  const edited = draft.replace("draft.txt", "reviewed.txt");
+  const { api, token, call, done, requests, folder, stop, start } = await agent(
+    t,
+    {
+      respond: (body, turn) => {
+        offered.push((body.tools ?? []).map((x) => x.function.name));
+        if (turn === 1)
+          return {
+            calls: [
+              { name: "repo_map", args: {} },
+              { name: "write", args: { path: "draft.txt", content: "never" } },
+              { name: "edit", args: { path: "draft.txt", edits: [] } },
+              { name: "bash", args: { command: "pwd" } },
+            ],
+          };
+        if (turn === 2) return { text: draft };
+        if (turn === 3)
+          return {
+            calls: [
+              {
+                name: "write",
+                args: { path: "reviewed.txt", content: "approved" },
+              },
+            ],
+          };
+      },
+    },
+  );
+  const { id } = await call("prompt", { id: 2, text: "/plan Write a note" });
+  const s = await done(id);
+  assert.equal(s.events.filter((e) => e.kind === "tool-error").length, 3);
+  const policy = (await call("share", { id })).effective;
+  assert(
+    policy.write && policy.edit && policy.bash,
+    "A temporary plan must not change the owner’s settings form",
+  );
+  assert.match(requests[0][0].content, /read.only plan/i);
+  assert(offered[0].includes("repo_map"));
+  for (const m of offered)
+    for (const name of ["bash", "edit", "write"]) assert(!m.includes(name));
+  const doc = s.actions.find((a) => a.op === "open").id;
+  const ticket = await call("invite", { id, role: 2 });
+  const { token: guest } = await api("", {
+    op: "join",
+    token: ticket.token,
+    name: "Collaborator",
+  });
+  await stop();
+  await start();
+  assert.match((await call("state", { id })).status, /plan/i);
+  const view = await call("state", { id: doc });
+  assert.equal(view.text, draft);
+  const approval = view.actions.find((a) => a.op === "approve-plan");
+  assert.deepEqual(
+    [approval.id, approval.subject, approval.version],
+    [id, doc, 1],
+  );
+  assert(
+    !(await api(guest, { op: "state", id: doc })).actions.some(
+      (a) => a.op === "approve-plan",
+    ),
+  );
+  await api(guest, approval, 403);
+  await api(guest, { op: "edit", id: doc, version: 1, text: edited });
+  await api(token, approval, 409);
+  await api(token, { ...approval, version: 2, subject: 2 }, 409);
+  await api(token, { ...approval, version: 2, text: "bypass" }, 400);
+  assert.equal(requests.length, 2);
+  await assert.rejects(stat(join(folder, "draft.txt")), { code: "ENOENT" });
+  await call("coding", {
+    id: 2,
+    coding: { own: true, read: true, edit: false, write: true, bash: false },
+  });
+  await api(token, { ...approval, version: 2 });
+  const result = await done(id);
+  assert(!result.status.includes("plan"));
+  assert(offered[2].includes("write"));
+  assert(!offered[2].includes("edit") && !offered[2].includes("bash"));
+  assert(requests[2].at(-1).content.endsWith(edited));
+  assert.equal(
+    await readFile(join(folder, "reviewed.txt"), "utf8"),
+    "approved",
+  );
+  await api(token, { ...approval, version: 2 }, 409);
+});
+
+test("a plan stays read-only for follow-ups, refuses empty verification and can be cancelled without a model call", async (t) => {
+  const { call, done, requests, token, api } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? { text: "# Draft\n\n~~~md\n## Verification\nrun checks\n~~~" }
+        : { text: "# More\n\n## Verification\n\n## Next\nWork." },
+  });
+  const { id } = await call("plan", { id: 2, text: "Think it through" });
+  const draft = (await done(id)).actions.find((a) => a.op === "open").id;
+  await api(token, { op: "approve-plan", id, subject: draft, version: 1 }, 400);
+  await call("prompt", { id, text: "Refine it" });
+  const second = await done(id);
+  assert.match(requests.at(-1)[0].content, /read.only plan/i);
+  const updated = second.actions.find((a) => a.op === "open").id;
+  const version = second.rows.find((r) => r.id === updated).version;
+  await api(token, { op: "approve-plan", id, subject: updated, version }, 400);
+  const review = await call("prompt", { id, text: "/plan approve" });
+  assert.equal(review.id, updated);
+  await call("cancel-plan", { id });
+  assert.equal(requests.length, 2);
+  await api(token, { op: "approve-plan", id, subject: updated, version }, 409);
+  assert(
+    (await call("state", { id })).actions.some(
+      (a) => a.op === "compose" && a.label === "Plan",
+    ),
+  );
+});
+
+test("verification counts a successful check of the final edit and nudges privately after unrelated commands", async (t) => {
+  const { api, folder, call, requests, done } = await agent(t, {
+    respond: (_, turn) => {
+      if (turn === 1)
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "build.sh", content: "echo fine\n" },
+            },
+            { name: "bash", args: { command: "pwd" } },
+            { name: "bash", args: { command: "bash -n other.sh" } },
+          ],
+        };
+      if (turn === 2) return { text: "All done before checking." };
+      if (turn === 3)
+        return {
+          calls: [{ name: "bash", args: { command: "bash -n build.sh" } }],
+        };
+      return { text: "The syntax check passed." };
+    },
+  });
+  await writeFile(join(folder, "other.sh"), "echo other\n");
+  const { id } = await call("prompt", { id: 2, text: "Write a build script." });
+  const s = await done(id);
+  assert.equal(requests.length, 4);
+  const reminder = requests[2].at(-1);
+  assert.equal(reminder.role, "user");
+  assert.match(reminder.content, /verification reminder/i);
+  assert.match(reminder.content, /bash -n build\.sh/);
+  assert(!JSON.stringify(s.events).includes("All done before checking"));
+  assert(!JSON.stringify(s.events).includes("Verification reminder"));
+  const report = s.events.find((e) => e.kind === "verification").text;
+  assert.match(report, /passed.*bash -n build\.sh/i);
+  assert.doesNotMatch(report, /other\.sh|pwd|unverified/i);
+  const { token } = await call("invite", { id, role: 1 });
+  const guest = await api("", { op: "join", name: "Visitor", token });
+  assert(
+    !(await api(guest.token, { op: "state", id })).events.some(
+      (e) => e.kind === "verification",
+    ),
+  );
+  assert(
+    !JSON.stringify(
+      await api(guest.token, { op: "search", text: "bash -n build.sh" }),
+    ).includes("build.sh"),
+  );
+});
+
+test("verification invalidates an earlier pass, reports a real failure, and bounds reminders", async (t) => {
+  const { call, requests, done } = await agent(t, {
+    respond: (_, turn) => {
+      if (turn === 1)
+        return {
+          calls: [
+            { name: "write", args: { path: "lint.sh", content: "echo OK\n" } },
+            { name: "bash", args: { command: "bash -n lint.sh" } },
+            { name: "write", args: { path: "lint.sh", content: "if then\n" } },
+            { name: "bash", args: { command: "bash -n lint.sh" } },
+          ],
+        };
+      return { text: "Unable to fix this." };
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Edit twice" });
+  const s = await done(id);
+  assert.equal(requests.length, 3);
+  assert.match(requests.at(-1).at(-1).content, /failed.*bash -n lint\.sh/i);
+  const report = s.events.find((e) => e.kind === "verification").text;
+  assert.match(report, /failed.*bash -n lint\.sh/i);
+  assert.match(report, /unverified.*lint\.sh/i);
+  assert.doesNotMatch(report, /passed/i);
+  assert.equal(s.events.filter((e) => e.kind === "assistant").length, 1);
+});
+
+test("verification skips prose, reverted changes and ignored code", async (t) => {
+  const { call, requests, done, folder } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "write", args: { path: "guide.md", content: "notes" } },
+              {
+                name: "write",
+                args: { path: "ignore.rs", content: "ignored" },
+              },
+              { name: "read", args: { path: "init.lua" } },
+              {
+                name: "write",
+                args: { path: "init.lua", content: "return 2" },
+              },
+              {
+                name: "write",
+                args: { path: "init.lua", content: "return 1" },
+              },
+            ],
+          }
+        : undefined,
+  });
+  await writeFile(join(folder, ".gitignore"), "ignore.rs\n");
+  await writeFile(join(folder, "init.lua"), "return 1");
+  const { id } = await call("prompt", { id: 2, text: "Update the guide." });
+  const s = await done(id);
+  assert.equal(requests.length, 2);
+  assert(!s.events.some((e) => e.kind === "verification"));
+  assert.equal(s.events.filter((e) => e.kind === "tool").length, 5);
+});
+
+test("verification detects shell changes and does not give credit for masked exit codes", async (t) => {
+  const { call, requests, done } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "bash", args: { command: "printf 'if then' > new.sh" } },
+              { name: "bash", args: { command: "bash -n new.sh || true" } },
+            ],
+          }
+        : undefined,
+  });
+  const { id } = await call("prompt", { id: 2, text: "Use a shell" });
+  for (let i = 0; i < 2; i++) {
+    const dialog = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: dialog.id, flag: true });
+  }
+  const s = await done(id);
+  assert.equal(requests.length, 3);
+  const report = s.events.find((e) => e.kind === "verification").text;
+  assert.match(report, /unverified.*new\.sh/i);
+  assert.doesNotMatch(report, /passed/i);
+});
+
+test("verification suggests scoped checks without enabling Bash or running them", async (t) => {
+  const { call, requests, done, folder } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              "lib/thing.go",
+              "src/index.ts",
+              "src/code.rs",
+              "init.lua",
+              "src/cli.blood",
+            ].map((path) => ({
+              name: "write",
+              args: { path, content: "example" },
+            })),
+          }
+        : undefined,
+  });
+  await writeFile(join(folder, "tsconfig.json"), "{}");
+  await call("coding", {
+    id: 2,
+    coding: { own: true, read: true, edit: true, write: true, bash: false },
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Change several languages",
+  });
+  const s = await done(id);
+  assert.equal(requests.length, 3);
+  const text = requests.at(-1).at(-1).content;
+  for (const re of [
+    /go test \.\/lib/,
+    /tsc --noEmit/,
+    /cargo test/,
+    /luac -p init\.lua/,
+    /blood test/,
+    /disabled/i,
+  ])
+    assert.match(text, re);
+  assert(!s.events.some((e) => e.name === "bash"));
+  assert.match(
+    s.events.find((e) => e.kind === "verification").text,
+    /unverified/i,
+  );
+});
+
+test("drift detects a checkout and unobserved project edits once, keeping filenames private", async (t) => {
+  const { call, api, done, folder, requests } = await agent(t);
+  await repository(folder);
+  await writeFile(join(folder, ".gitignore"), "ignore.go\n");
+  const { id } = await call("prompt", { id: 2, text: "First turn" });
+  await done(id);
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.org",
+      "commit",
+      "-qm",
+      "Next note",
+    ],
+    {
+      cwd: folder,
+      env: {
+        PATH: process.env.PATH,
+        HOME: folder,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    },
+  );
+  await writeFile(join(folder, "another.go"), "package test");
+  await writeFile(join(folder, "ignore.go"), "package hidden");
+  await writeFile(join(folder, ".env"), "local test");
+  await call("prompt", { id, text: "Second turn" });
+  const s = await done(id);
+  const note = s.events.find((e) => e.kind === "drift")?.text || "";
+  assert.match(note, /HEAD moved/);
+  assert.match(note, /another\.go/);
+  assert.doesNotMatch(note, /ignore\.go|\.env/);
+  assert.match(requests[1][0].content, /another\.go/);
+  const ticket = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: ticket.token,
+    name: "Friend",
+  });
+  assert(
+    !JSON.stringify(await api(guest.token, { op: "state", id })).includes(
+      "another.go",
+    ),
+  );
+  await call("prompt", { id, text: "Third turn" });
+  await done(id);
+  assert.doesNotMatch(requests[2][0].content, /another\.go|HEAD moved/);
+});
+
+test("credential aliases, control file writes and tool output cannot leak recognized secrets to the conversation", async (t) => {
+  const tokenShape = ["gh", "p_", "localexample".repeat(3)].join("");
+  const { call, folder, dir, requests } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "bash", args: { command: "cat alias.txt" } },
+              { name: "bash", args: { command: "cat ordinary.txt" } },
+              { name: "read", args: { path: "ordinary.txt" } },
+              { name: "code_search", args: { query: "sensitive line" } },
+              {
+                name: "write",
+                args: { path: "AGENTS.md", content: "token " + tokenShape },
+              },
+            ],
+          }
+        : undefined,
+  });
+  await writeFile(join(folder, ".env"), "SECRET_ALIAS_SENTINEL");
+  await symlink(join(folder, ".env"), join(folder, "alias.txt"));
+  await writeFile(
+    join(folder, "ordinary.txt"),
+    "header\nsensitive line " + tokenShape + "\n",
+  );
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Keep credential data private",
+  });
+  const s = await until(async () => {
+    const r = await call("state", { id });
+    return (
+      (r.live.dialogs.length || !r.rows.find((p) => p.id === id).running) && r
+    );
+  });
+  assert.equal(s.live.dialogs.length, 0);
+  assert.equal(s.events.filter((e) => e.kind.startsWith("tool")).length, 5);
+  assert.match(s.events.find((e) => e.name === "bash").text, /blocked/i);
+  for (const body of [
+    JSON.stringify(s),
+    JSON.stringify(requests),
+    await readFile(join(dir, "site.json"), "utf8"),
+  ]) {
+    assert(
+      !body.includes(tokenShape) && !body.includes("SECRET_ALIAS_SENTINEL"),
+    );
+  }
+  await assert.rejects(stat(join(folder, "AGENTS.md")), { code: "ENOENT" });
+});
+
+test("two sessions cannot use a stale read or approval to clobber the other writer", async (t) => {
+  const path = "shared.txt";
+  const { call, done, folder } = await agent(t, {
+    respond: ({ messages }) => {
+      const m = messages.at(-1);
+      if (m.role !== "user") return;
+      return {
+        calls: [
+          { name: "read", args: { path } },
+          { name: "write", args: { path, content: m.content } },
+        ],
+      };
+    },
+  });
+  await writeFile(join(folder, path), "baseline");
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Review",
+  });
+  await call("coding", { id, coding: { own: true, confirm: true } });
+  await call("prompt", { id, text: "first" });
+  const decision = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  const other = await call("prompt", { id: 2, text: "second" });
+  await done(other.id);
+  assert.equal(await readFile(join(folder, path), "utf8"), "second");
+  await call("dialog", { id, name: decision.id, flag: true });
+  const result = await done(id);
+  assert.match(
+    result.events.find((e) => e.kind === "tool-error").text,
+    /changed.*read/i,
+  );
+  assert.equal(await readFile(join(folder, path), "utf8"), "second");
+});
+
+test("a draft revision in progress never overwrites a collaborator's newer plan", async (t) => {
+  let release;
+  const wait = new Promise((resolve) => (release = resolve));
+  const first = "# Plan\n## Verification\nRun tests.";
+  const newer = "# Edited by a person\n## Verification\nRead the diff.";
+  const { call, requests, done } = await agent(t, {
+    onModel: async ({ res, turn }) => {
+      if (turn > 1) await wait;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const chunk = {
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              content: turn === 1 ? first : "Stale revision",
+            },
+            finish_reason: "stop",
+          },
+        ],
+      };
+      res.end("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n");
+    },
+  });
+  try {
+    const { id } = await call("plan", { id: 2, text: "Draft" });
+    const doc = (await done(id)).actions.find((a) => a.op === "open").id;
+    await call("prompt", { id, text: "Refine" });
+    await until(async () => requests.length === 2);
+    await call("edit", { id: doc, version: 1, text: newer });
+    release();
+    const state = await done(id);
+    assert.equal((await call("state", { id: doc })).text, newer);
+    assert(
+      state.events.some(
+        (e) => e.kind === "notice" && e.text.includes("Draft left in chat"),
+      ),
+    );
+  } finally {
+    release();
+  }
+});
+
+test("native search traces package imports, re-exports and aliases without inspecting ignored or private configuration", async (t) => {
+  const files = {
+    "package.json": JSON.stringify({
+      scripts: { check: "echo PRIVATE_SCRIPT", test: "false" },
+    }),
+    "src/core.ts": "export function serve() {}\n",
+    "src/index.ts": "export { serve as plate } from './core.js';\n",
+    "src/client.ts":
+      "import {\n  plate as present,\n} from './index';\npresent();\n",
+    "src/bake.rs": "pub fn prepare() {}\n",
+    "src/main.rs": "use crate::bake::prepare as prep;\nfn main() { prep(); }\n",
+    "kitchen/pan.go": "package kitchen\nfunc Flip() {}\n",
+    "cli/main.go":
+      'package main\nimport (\n  k "example.org/demo/kitchen"\n)\nfunc main(){k.Flip()}\n',
+    "lua/pan.lua": "local M = {}\nfunction M.flip() end\nreturn M\n",
+    "use.lua": 'local pan=require("lua.pan")\npan.flip()\n',
+    ".config/gh/hosts.yml": "PRIVATE_SCRIPT",
+    "other.ts": "export function serve() {}\n",
+  };
+  const { call, done, folder } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "repo_map", args: {} },
+              {
+                name: "code_search",
+                args: { query: "PRIVATE_SCRIPT", path: ".config/gh" },
+              },
+              {
+                name: "find_definition",
+                args: { fromFile: "src/client.ts", symbol: "present" },
+              },
+              {
+                name: "find_definition",
+                args: { fromFile: "src/main.rs", symbol: "prep" },
+              },
+              ...[
+                ["src/core.ts", "serve"],
+                ["src/bake.rs", "prepare"],
+                ["kitchen/pan.go", "Flip"],
+                ["lua/pan.lua", "flip"],
+              ].map(([file, symbol]) => ({
+                name: "find_references",
+                args: { file, symbol },
+              })),
+            ],
+          }
+        : undefined,
+  });
+  for (const [file, body] of Object.entries(files)) {
+    await mkdir(join(folder, file, ".."), { recursive: true });
+    await writeFile(join(folder, file), body);
+  }
+  const { id } = await call("prompt", { id: 2, text: "Trace imports" });
+  const tools = (await done(id)).events.filter((e) =>
+    e.kind.startsWith("tool"),
+  );
+  assert.equal(tools.length, 8);
+  assert.match(tools[0].text, /scripts.*check.*test/i);
+  assert.doesNotMatch(tools[0].text, /PRIVATE_SCRIPT|hosts\.yml/);
+  assert.doesNotMatch(tools[1].text, /PRIVATE_SCRIPT/);
+  assert.match(tools[2].text, /^src\/core\.ts:1/);
+  assert.match(tools[3].text, /src\/bake\.rs:1/);
+  assert.match(tools[4].text, /src\/client\.ts:4/);
+  assert.doesNotMatch(tools[4].text, /other\.ts/);
+  assert.match(tools[5].text, /src\/main\.rs:2/);
+  assert.match(tools[6].text, /cli\/main\.go:5/);
+  assert.match(tools[7].text, /use\.lua:2/);
+});
+
+test("a participant can request read-only planning but cannot queue approval or carry a plan to a different folder", async (t) => {
+  const { api, token, call, done, folder, requests } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              {
+                name: "write",
+                args: { path: "should-not-exist.txt", content: "unexpected" },
+              },
+            ],
+          }
+        : {
+            text: "# Plan\n\nDescribe the patch.\n\n## Verification\nRun checks.",
+          },
+  });
+  const project = await call("create", {
+    id: 2,
+    kind: "project",
+    name: "Source",
+    folder,
+  });
+  const { id } = await call("create", {
+    id: project.id,
+    kind: "session",
+    name: "Request",
+  });
+  const ticket = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: ticket.token,
+    name: "Colleague",
+  });
+  const request = async (text) =>
+    (await api(guest.token, { op: "request", id, text })).id;
+  await call("approve", {
+    id,
+    subject: await request("/plan Review the task"),
+  });
+  const s = await done(id);
+  assert.match(s.status, /read.only/i);
+  assert(s.events.some((e) => e.kind === "tool-error" && e.name === "write"));
+  await assert.rejects(stat(join(folder, "should-not-exist.txt")), {
+    code: "ENOENT",
+  });
+  for (const text of ["/plan approve", "/plan exit"])
+    await api(token, { op: "approve", id, subject: await request(text) }, 400);
+  const doc = s.actions.find((a) => a.op === "open").id;
+  const approval = (await call("state", { id: doc })).actions.find(
+    (a) => a.op === "approve-plan",
+  );
+  await mkdir(join(folder, "other"));
+  await call("defaults", { id: project.id, folder: join(folder, "other") });
+  const stale = await call("state", { id: doc });
+  assert.match(stale.status, /folder changed/i);
+  assert(!stale.actions.some((a) => a.op === "approve-plan"));
+  await api(token, approval, 409);
+  await call("cancel-plan", { id });
+  assert.equal(requests.length, 2);
 });

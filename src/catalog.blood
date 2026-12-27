@@ -1,0 +1,107 @@
+namespace bloodwaffle
+
+// Search, drift detection and verification use the same project boundary.
+// Never follow a symlink while walking or load an ignore file through one.
+const SCAN_FILE_BYTES: u64 = 1048576
+const SCAN_BYTES: u64 = 16777216
+const SCAN_FILES: u64 = 4096
+
+struct Catalog {
+    files: Vec<str> = []
+    folders: Vec<str> = []
+    partial: bool = false
+    visited: u64 = 0
+}
+
+fn secret_name(raw: str) -> bool {
+    let name = std.text.lower(raw)
+    if name.starts_with(".env.") && name != ".env.example" && name != ".env.sample" { return true }
+    if name.ends_with(".pem") || name.ends_with(".p12") || name.ends_with(".key") || name.ends_with(".pfx") { return true }
+    match name {
+        ".env" | ".ssh" | ".aws" | ".gnupg" | ".kube" | ".netrc" | ".npmrc" | ".pypirc" |
+        ".git-credentials" | "id_rsa" | "id_ed25519" | "id_dsa" | "id_ecdsa" | "credentials.json" |
+        "credentials" | "secrets.json" | "secrets.yaml" | "secrets.yml" | ".secrets" |
+        ".docker" | ".azure" | ".pgpass" | ".bloodwaffle-data" | "application_default_credentials.json" => true
+        _ => false
+    }
+}
+
+fn skip_entry(part: str) -> bool {
+    if secret_name(part) || part.contains("\n") || part.contains("\r") { return true }
+    match std.text.lower(part) {
+        ".git" | ".hg" | ".svn" | ".bloodwaffle" | ".cache" | "node_modules" | ".venv" |
+        "__pycache__" | ".next" | "target" | ".blood" | ".ds_store" => true
+        _ => false
+    }
+}
+
+fn inside_data(abs: str, dir: str) -> bool { abs == dir || abs.starts_with("$dir/") }
+
+fn read_ignore(mut ig: walk.Ignore, file: str, rel: str) -> bool needs { std.sys.Fs } {
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(file, 262144) else { return false }
+    let .Ok(text) = try raw.to_str() else { return false }
+    ig.add(rel, text)
+    true
+}
+
+fn catalog_dir(mut c: Catalog, mut ig: walk.Ignore, root: str, dir: str, rel: str, depth: u64)
+    needs { Native, std.sys.Fs } {
+    let abs = if rel.is_empty() { root.clone() } else { "$root/$rel" }
+    if depth > 48 || (canonical(abs) ?? "") != abs || inside_data(abs, dir) { c.partial = true; return }
+    let .Ok(rows) = try std.sys.Fs.list(abs) else { c.partial = true; return }
+    let mark = ig.mark()
+    defer { ig.rewind(mark) }
+    for filename in [".gitignore", ".ignore"] {
+        for row in rows {
+            if row.name != filename { continue }
+            if !(row.kind is .File) || !read_ignore(mut ig, "$abs/$filename", rel) { c.partial = true; return }
+        }
+    }
+    rows.sort_by_key { e => e.name.clone() }
+    for row in rows {
+        if c.visited >= 12288 || c.folders.len() >= 1536 || c.files.len() >= SCAN_FILES { c.partial = true; return }
+        c.visited += 1
+        let part = row.name
+        if skip_entry(part) || inside_data("$abs/$part", dir) { continue }
+        let path = if rel.is_empty() { part.clone() } else { "$rel/$part" }
+        if path_risk(path, false).level == REFUSE { continue }
+        if row.kind is .Dir {
+            if ig.ignored(path, .Dir) { continue }
+            c.folders.push(path.clone())
+            catalog_dir(mut c, mut ig, root, dir, path, depth + 1)
+        } else if row.kind is .File && !ig.ignored(path, .File) {
+            c.files.push(path)
+        }
+    }
+}
+
+fn project_catalog(root: str, dir: str) -> Catalog needs { Native, std.sys.Fs } {
+    let c = Catalog {}
+    let ig = walk.Ignore.empty()
+    let exclude = "$root/.git/info/exclude"
+    if (canonical(exclude) ?? "") == exclude && !inside_data(exclude, dir) {
+        if !read_ignore(mut ig, exclude, "") { c.partial = true; return c }
+    }
+    catalog_dir(mut c, mut ig, root, dir, "", 0)
+    c
+}
+
+fn source_text(root: str, rel: str, dir: str) -> Option<str> needs { Native, std.sys.Fs } {
+    let abs = "$root/$rel"
+    if (canonical(abs) ?? "") != abs || inside_data(abs, dir) { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(abs, SCAN_FILE_BYTES) else { return .None }
+    let .Ok(s) = try bytes.to_str() else { return .None }
+    if s.contains("\u{0}") { return .None }
+    .Some(s)
+}
+
+fn search_scope(c: Catalog, input: str) -> str fails { Problem } {
+    let path = std.text.strip_prefix(input, "./") ?? input.clone()
+    if path.is_empty() || path == "." { return "" }
+    if path.starts_with("/") || path.contains("\u{0}") || path.split("/").contains("..") { fail denied() }
+    if path.ends_with("/") { path = path[0..path.len()-1].clone() }
+    if !c.files.contains(path) && !c.folders.contains(path) {
+        fail invalid("That path is unavailable or excluded. Use repo_map or retry code_search with only query to find accessible files.")
+    }
+    path
+}

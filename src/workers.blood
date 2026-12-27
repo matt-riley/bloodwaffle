@@ -60,9 +60,18 @@ struct Job {
     output: Vec<u8> = []
     clipped: bool = false
     decision: i32 = 0
+    approvedBy: u64 = 0
+    recovery: str = ""
+    drift: str = ""
+    planVersion: u64 = 0
+    gate: Verification = Verification {}
+    shellStart: Sample = Sample {}
+    lastFailed: bool = false
+    reminder: str = ""
 }
 
 struct Settings {
+    planning: bool = false
     trusted: bool = false
     coding: Coding = Coding {}
     folder: str = ""
@@ -71,12 +80,13 @@ struct Settings {
     instructions: str = ""
 }
 
-fn settings(db: Site, id: u64, fallback: str) -> Settings {
+fn inherited_settings(db: Site, id: u64, fallback: str) -> Settings {
     let out = Settings {}
     let current = id
     for _ in 0..db.places.len() {
         let .Ok(i) = try locate(db, current) else { break }
         let p = db.places[i]
+        if p.plan.active { out.planning = true }
         if !out.coding.own && p.coding.own { out.coding = p.coding }
         if out.folder.is_empty() && !p.folder.is_empty() {
             out.folder = p.folder.clone()
@@ -92,6 +102,18 @@ fn settings(db: Site, id: u64, fallback: str) -> Settings {
     out
 }
 
+// Planning constrains execution only. Never persist its temporary limits
+// in the owner's coding settings when the form is saved during a plan.
+fn settings(db: Site, id: u64, fallback: str) -> Settings {
+    let out = inherited_settings(db, id, fallback)
+    if out.planning {
+        out.coding.write = false
+        out.coding.edit = false
+        out.coding.bash = false
+    }
+    out
+}
+
 fn can_run(db: Site, who: u64, id: u64) -> bool {
     has_work(db, who) && access(db, who, id) >= PARTICIPATE && active(db, id)
 }
@@ -102,13 +124,19 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     let id = a.id
     let i = locate(db, id)?
     if db.places[i].kind != "session" {
-        if a.op != "prompt" { fail invalid("Choose a session.") }
+        if a.op != "prompt" && a.op != "plan" { fail invalid("Choose a session.") }
         let label = clip(a.text.trim().replace("\n", " ").replace("\r", " ").replace("\t", " "), 72)
         id = new_place(mut db, who, Action { op: "create", id, kind: "session", name: label }, now)?
         i = locate(db, id)?
     }
     if db.places[i].running { fail conflict("This session is running.") }
     let prompt = a.text.clone()
+    let folder = settings(db, id, rt.cfg.folder).folder
+    let planning = a.op == "plan"
+    if db.places[i].plan.active && db.places[i].plan.folder != folder {
+        fail conflict("The project folder changed. Exit this plan and start a new one.")
+    }
+    if a.op == "approve-plan" { prompt = approve_plan(mut db, who, i, a, folder)? }
     if a.op == "approve" {
         let found = for e in mut db.places[i].events {
             if e.id == a.subject && e.kind == "request" {
@@ -118,30 +146,55 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
             }
         } else { false }
         if !found { fail missing() }
+        // A collaborator can ask to plan a task. Approving that request
+        // never delegates permission to approve a plan or exit the mode.
+        let text = prompt.trim()
+        if plan_command(text) {
+            prompt = text[5..].trim()
+            if plan_review(prompt) || plan_exit(prompt) { fail invalid("Use the plan controls directly.") }
+            planning = true
+        }
     }
-    if prompt.trim().is_empty() || prompt.len() > 65536 { fail invalid("Enter a prompt of up to 64 KiB.") }
+    if planning && !db.places[i].plan.active { db.places[i].plan = Plan { active: true, folder: folder.clone() } }
+    if prompt.trim().is_empty() || (a.op != "approve-plan" && prompt.len() > 65536) { fail invalid("Enter a prompt of up to 64 KiB.") }
     validate_model(a.model, a.thinking)?
-    if a.op != "approve" {
+    if a.op != "approve" && a.op != "approve-plan" {
         db.places[i].model = a.model.clone()
         db.places[i].thinking = a.thinking.clone()
     }
     let u = person(db, who)?
     let name = db.people[u].name.clone()
     let opts = settings(db, id, rt.cfg.folder)
-    if opts.trusted { prompt = expand_prompt(opts, rt.cfg.dir, prompt) }
+    if opts.trusted && a.op != "approve-plan" { prompt = expand_prompt(opts, rt.cfg.dir, prompt) }
+    let planVersion: u64 = 0
+    let doc = db.places[i].plan.document
+    if opts.planning && doc != 0 {
+        let j = check(db, who, doc, PARTICIPATE)?
+        if !active(db, doc) { fail conflict("Restore the plan or exit planning first.") }
+        planVersion = db.places[j].version
+        prompt = "Current plan draft (version $planVersion):\n${db.places[j].text}\n\nRevision request:\n$prompt"
+    }
     let input = prepare_prompt(rt, who, a, prompt)?
     if a.op == "approve" {
         let _ = append_event(mut db, i, "notice", who, name, "Approved the request to run the agent.", now)
+    } else if a.op == "approve-plan" {
+        let _ = append_event(mut db, i, "notice", who, name, "Approved plan version ${a.version} for implementation.", now)
     } else {
         let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label)
     }
     if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
     let model = choose_model(rt, opts.model)?
+    let recovery = db.places[i].recovery.clone()
+    let drift = drift_note(mut db.places[i], opts, rt.cfg.dir)
+    db.places[i].baseline = Sample {}
+    if !drift.is_empty() { let _ = append_event(mut db, i, "drift", 0, "File changes", drift, now) }
+    db.places[i].recovery = ""
+    db.places[i].journal = TurnJournal { active: true }
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
     save(db, rt.cfg.dir)?
     rt.db = move db
-    rt.jobs.push_linear(Job { id, who, model, started: now, children: Vec.new_linear<std.sys.IoChild>() })
+    rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, started: now, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     Answer { id }
 }
@@ -157,6 +210,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) fails { Problem } {
             "dialog" => {
                 if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
                 j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
+                j.approvedBy = who
                 j.flow.dialogs.clear()
                 let name = rt.db.people[u].name.clone()
                 let label = if j.decision == 1 { "Approved" } else { "Declined" }
@@ -165,6 +219,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) fails { Problem } {
             }
             "steer" | "follow_up" => {
                 if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
+                if plan_command(a.text.trim()) { fail conflict("Wait for this turn to finish before using plan commands.") }
                 if j.steer.len() + j.follow.len() >= 16 { fail conflict("The message queue is full.") }
                 let msg = Message { role: "user", text: a.text.clone() }
                 if a.op == "steer" { j.steer.push(msg) } else { j.follow.push(msg) }
@@ -183,10 +238,15 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) fails { Problem } {
 fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, now: u64) {
     let call = job.tools[job.next].clone()
     let kind = if failed { "tool-error" } else { "tool" }
-    let _ = append_event(mut db, i, kind, 0, call.name, clip(output, 51200), now, clip(call.args, 8192))
-    db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: output.clone(), error: failed })
+    let detail = if obvious_secret(call.args) { "[Sensitive arguments withheld]" } else { clip(call.args, 8192) }
+    let safe = safe_result(output, call.name == "bash")
+    let _ = append_event(mut db, i, kind, 0, call.name, clip(safe, 51200), now, detail)
+    db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: safe, error: failed })
+    record_finish(mut db.places[i].journal, failed)
+    job.lastFailed = failed
     job.next += 1
     job.decision = 0
+    job.approvedBy = 0
     job.flow.dialogs.clear()
     job.flow.tool = ""
     job.flow.progress = ""
@@ -203,22 +263,41 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
         }
         // A policy change cannot answer an outstanding approval request.
         if !job.flow.dialogs.is_empty() { return false }
-        if opts.coding.confirm && call.name != "read" && job.decision == 0 {
+        if job.decision == 1 && !can_run(db, job.approvedBy, job.id) {
+            record_tool(mut db, i, mut job, "The approver no longer has machine access.", true, now)
+            return true
+        }
+        let risk = tool_risk(call, opts, cfg.dir)
+        if risk.level == REFUSE {
+            record_tool(mut db, i, mut job, "Blocked. ${risk.reason}", true, now)
+            return true
+        }
+        let changing = call.name == "write" || call.name == "edit" || call.name == "bash"
+        if (risk.level == REVIEW || (changing && (opts.coding.confirm || !job.recovery.is_empty()))) && job.decision == 0 {
             let id = "${job.started}-${job.round}-${job.next}"
-            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", message: call.args })
+            let reason = risk.reason.clone()
+            if !job.recovery.is_empty() { reason.push(" Inspect the project first. The previous run was interrupted.") }
+            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: call.args })
+            return true
+        }
+        if !record_start(mut db, i, call, cfg.dir) {
+            job.error = "Cannot save the tool journal. The tool was not started."
             return true
         }
     }
     if call.name == "bash" && (!job.children.is_empty() || opts.coding.bash) {
         if job.children.is_empty() {
+            job.shellStart = sample_project(opts, cfg.dir, true)
             if (try launch_bash(mut job, call, opts, cfg, now)) is .Err(e) {
                 record_tool(mut db, i, mut job, e.error, true, now)
             }
             return true
         }
-        return poll_bash(mut db, i, mut job, opts.coding, now)
+        let changed = poll_bash(mut db, i, mut job, opts.coding, now)
+        if job.children.is_empty() { shell_evidence(mut job, opts, cfg.dir, call) }
+        return changed
     }
-    let result = try run_tool(call, opts, cfg.dir)
+    let result = try run_tool(call, opts, cfg.dir, mut db.places[i].observed, mut job.gate)
     match result {
         .Ok(msg) => record_tool(mut db, i, mut job, msg, false, now)
         .Err(e) => record_tool(mut db, i, mut job, e.error, true, now)
@@ -226,7 +305,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
     true
 }
 
-fn receive_model(mut db: Site, i: u64, mut job: Job, now: u64) -> bool needs { Native } {
+fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs } {
     let chunk = Vec.filled(65536, 0u8)
     let n = Native.receive(job.connection, mut chunk)
     if n == 0 { return false }
@@ -262,8 +341,31 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, now: u64) -> bool needs { N
         }
         ids.push(c.id.clone())
     }
-    db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls: job.flow.calls.clone(),
+    let settling = job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty()
+    if settling && !job.gate.edits.is_empty() {
+        let verdict = conclude(mut job.gate, settings(db, job.id, cfg.folder), cfg.dir)
+        if !verdict.reminder.is_empty() && job.round < 80 {
+            job.reminder = verdict.reminder
+            job.flow = Flow {}
+            job.tools.clear()
+            job.next = 0
+            return true
+        }
+        if !verdict.report.is_empty() {
+            let _ = append_event(mut db, i, "verification", 0, "Verification", verdict.report, now)
+        }
+    }
+    let calls = job.flow.calls.clone()
+    for c in mut calls {
+        if obvious_secret(c.args) { c.args = r#"{"withheld":true}"# }
+    }
+    db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls,
         provider: job.model.name.clone(), reasoning: job.flow.reasoning.clone() })
+    if settling && db.places[i].plan.active {
+        if (try save_plan(mut db, i, job, job.flow.partial, now)) is .Err(e) {
+            let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Draft left in chat. ${e.error}", now)
+        }
+    }
     if !job.flow.partial.is_empty() {
         let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now, job.model.name)
     }
@@ -283,10 +385,15 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
         return true
     }
     if now >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
-    if job.connection != 0 { return receive_model(mut db, i, mut job, now) }
+    if job.connection != 0 { return receive_model(mut db, i, mut job, cfg, now) }
     let opts = settings(db, job.id, cfg.folder)
     if job.next < job.tools.len() {
-        return handle_tool(mut db, i, mut job, opts, cfg, now)
+        let before = job.next
+        let changed = handle_tool(mut db, i, mut job, opts, cfg, now)
+        if before != job.next && !checkpoint(db, cfg.dir) {
+            job.error = "Could not persist the tool result. Inspect the project before retrying."
+        }
+        return changed
     }
     if job.round >= 80 { job.error = "The agent reached its 80-request limit."; return true }
     if !job.steer.is_empty() {
@@ -298,7 +405,17 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     }
     job.round += 1
     if opts.trusted { add_instructions(mut opts, cfg.dir) }
+    if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
+    if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
+    if !job.reminder.is_empty() {
+        db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
+    }
     let result = try request_model(job.model, opts, db.places[i].conversation)
+    if !job.reminder.is_empty() {
+        let n = db.places[i].conversation.len()
+        db.places[i].conversation.truncate(n - 1)
+        job.reminder = ""
+    }
     match result {
         .Ok(handle) => job.connection = handle
         .Err(e) => job.error = e.error
@@ -312,9 +429,17 @@ fn close_job(move job: Job) needs { Native, std.sys.Process } {
     for child in move children { std.sys.IoChild.abort(move child) }
 }
 
-fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Process } {
+fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Process, std.sys.Fs } {
     if (try locate(rt.db, job.id)) is .Ok(i) {
         rt.db.places[i].running = false
+        repair_history(mut rt.db.places[i])
+        if job.stopping || !job.error.is_empty() {
+            recovery_note(mut rt.db, i, now)
+        } else {
+            rt.db.places[i].journal = TurnJournal {}
+            let opts = settings(rt.db, job.id, rt.cfg.folder)
+            rt.db.places[i].baseline = sample_project(opts, rt.cfg.dir, false)
+        }
         if !job.flow.partial.is_empty() {
             let _ = append_event(mut rt.db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now)
         }
@@ -323,8 +448,8 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Proc
         } else if !job.error.is_empty() {
             let _ = append_event(mut rt.db, i, "error", 0, "Bloodwaffle", job.error, now)
         }
-        repair_history(mut rt.db.places[i])
-        rt.dirty = true
+        rt.failed = !checkpoint(rt.db, rt.cfg.dir)
+        rt.dirty = rt.failed
     }
     close_job(move job)
     rt.revision += 1
@@ -339,7 +464,13 @@ fn repair_history(mut p: Place) {
     let done = p.conversation.len() - n
     let calls = p.conversation[n-1].calls.clone()
     for i in done..calls.len() {
-        p.conversation.push(Message { role: "tool", ref: calls[i].id.clone(), text: "Interrupted. Check the current state before continuing.", error: true })
+        let uncertain = !p.journal.active
+        for mark in p.journal.pending {
+            if mark.id == calls[i].id { uncertain = true }
+        }
+        let text = if uncertain { "Interrupted. Outcome uncertain. Inspect the current state before retrying." }
+            else { "Interrupted. This queued call was not started." }
+        p.conversation.push(Message { role: "tool", ref: calls[i].id.clone(), text, error: true })
     }
 }
 

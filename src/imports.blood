@@ -1,0 +1,146 @@
+namespace bloodwaffle
+
+// Keep module navigation local to catalogued source. Re-export traversal
+// is bounded both by hops and by total input, including cyclic barrels.
+struct SourceParser { lexer: SourceLex, pending: Vec<str> = [], group: bool = false }
+
+fn parse_line(mut state: SourceParser, line: str, lang: str) -> SourceRow {
+    let input = line.clone()
+    if lang == "Go" {
+        let trimmed = line.trim()
+        if trimmed == "import (" || trimmed == "import(" { state.group = true; return SourceRow {} }
+        if state.group && trimmed == ")" { state.group = false; return SourceRow {} }
+        if state.group { input = "import $line" }
+    }
+    let row = lex_source(mut state.lexer, input)
+    if lang == "TypeScript" || lang == "JavaScript" || lang == "Rust" {
+        if !state.pending.is_empty() {
+            for token in row.words { state.pending.push(token.clone()) }
+            if state.pending.len() > 512 { state.pending.clear(); return SourceRow {} }
+            if row.module.is_empty() && !row.words.contains(";") { return SourceRow {} }
+            row.words = std.mem.take(mut state.pending)
+        } else if row.words.len() >= 2 && row.module.is_empty() && !row.words.contains(";") &&
+            (row.words[0] == "import" || row.words[0] == "use" || (row.words[0] == "export" && row.words[1] == "{")) &&
+            row.words.contains("{") && !row.words.contains("}") {
+            state.pending = row.words.clone()
+            return SourceRow {}
+        }
+    }
+    classify_source(mut row, lang)
+    row
+}
+
+fn rust_module(row: SourceRow, file: str) -> str {
+    let base = directory(file)
+    let w = row.words
+    let i: u64 = 0
+    while i < w.len() && w[i] != "use" { i += 1 }
+    i += 1
+    while i+2 < w.len() && w[i+1] == ":" && w[i+2] == ":" {
+        let name = w[i]
+        if name == "crate" {
+            let pos = std.text.rfind(file, "src/") ?? 0
+            base = if file[pos..].starts_with("src/") { file[0..pos+3].clone() } else { "" }
+        } else if name == "super" { base = directory(base) }
+        else if name != "self" { base = if base.is_empty() { name.clone() } else { "$base/$name" } }
+        i += 3
+    }
+    base
+}
+
+fn imports_file(row: SourceRow, source: str, target: str) -> bool {
+    if target.is_empty() { return false }
+    let path = import_path(row, source)
+    if source.ends_with(".go") && target.ends_with(".go") {
+        let folder = directory(target)
+        return !folder.is_empty() && (path == folder || path.ends_with("/$folder"))
+    }
+    same_module(path, target)
+}
+
+fn module_file(c: Catalog, module: str) -> str {
+    if module.is_empty() { return "" }
+    for file in c.files { if same_module(module, file) { return file.clone() } }
+    ""
+}
+
+struct ExportSource { file: str, symbol: str }
+struct Forward { file: str, module: str, row: SourceRow }
+
+fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str) -> bool needs { Native, std.sys.Fs } {
+    query.sources.push(ExportSource { file: query.target.clone(), symbol: query.symbol.clone() })
+    let language_name = language(query.target)
+    if language_name != "TypeScript" && language_name != "JavaScript" { return false }
+    let edges: Vec<Forward> = []
+    let bytes: u64 = 0
+    let partial = false
+    for file in c.files {
+        let lang = language(file)
+        if lang != "TypeScript" && lang != "JavaScript" { continue }
+        let .Some(body) = source_text(opts.folder, file, dir) else { continue }
+        bytes += body.len()
+        if bytes > SCAN_BYTES || edges.len() >= 512 { partial = true; break }
+        if !body.contains("export") || !body.contains("from") { continue }
+        let parser = SourceParser { lexer: SourceLex {} }
+        for line in body.lines() {
+            if line.len() > 16384 { continue }
+            let row = parse_line(mut parser, line, lang)
+            if !row.importing || row.words.is_empty() || row.words[0] != "export" || !row.module.starts_with(".") { continue }
+            let module = import_path(row, file)
+            edges.push(Forward { file: file.clone(), module, row })
+            if edges.len() >= 512 { partial = true; break }
+        }
+    }
+    let at: u64 = 0
+    for _ in 0..8 {
+        let end = query.sources.len()
+        if end == at { break }
+        for i in at..end {
+            let source = query.sources[i].clone()
+            for edge in edges {
+                if !same_module(edge.module, source.file) { continue }
+                let symbol = source.symbol.clone()
+                if !symbol.is_empty() && !edge.row.words.contains("*") {
+                    symbol = import_alias(edge.row, symbol, false)
+                    if symbol.is_empty() { continue }
+                }
+                let seen = for known in query.sources {
+                    if known.file == edge.file && known.symbol == symbol { break true }
+                } else { false }
+                if seen { continue }
+                if query.sources.len() >= 64 { return true }
+                query.sources.push(ExportSource { file: edge.file.clone(), symbol })
+            }
+        }
+        at = end
+    }
+    partial || at < query.sources.len()
+}
+
+fn resolve_source(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str) needs { Native, std.sys.Fs } {
+    let file = query.from.clone()
+    let seen: Vec<str> = []
+    for depth in 0..8 {
+        if seen.contains(file) { break }
+        seen.push(file.clone())
+        let .Some(body) = source_text(opts.folder, file, dir) else { break }
+        let lang = language(file)
+        let parser = SourceParser { lexer: SourceLex { lua: lang == "Lua", rust: lang == "Rust" } }
+        let next = ""
+        for line in body.lines() {
+            if line.len() > 16384 { continue }
+            let row = parse_line(mut parser, line, lang)
+            if !row.importing || row.words.is_empty() || (depth != 0 && row.words[0] != "export") { continue }
+            let real = import_alias(row, query.symbol, true)
+            if real.is_empty() && !(depth != 0 && row.words.contains("*")) { continue }
+            let preferred = import_path(row, file)
+            next = module_file(c, preferred)
+            if next.is_empty() { continue }
+            query.preferred = preferred
+            if !real.is_empty() { query.symbol = real }
+            break
+        }
+        if next.is_empty() { break }
+        file = next
+    }
+}

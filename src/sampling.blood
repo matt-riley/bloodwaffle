@@ -1,0 +1,71 @@
+namespace bloodwaffle
+
+@derive(std.Json)
+struct Stamp { path: str, hash: str }
+
+@derive(std.Json)
+struct Sample {
+    root: str = ""
+    head: str = ""
+    files: Vec<Stamp> = []
+    partial: bool = false
+}
+
+struct Delta { path: str, before: str, after: str }
+
+fn project_head(root: str) -> str needs { std.sys.Fs } {
+    let maybe_repo: Option<git.Repo> = try git.open(root)
+    let .Some(repo) = maybe_repo else { return "" }
+    if repo.root != root { return "" }
+    let maybe_store: Option<git.object.Store> = try git.object.Store.open(repo)
+    let .Some(store) = maybe_store else { return "" }
+    let maybe_head: Option<git.Oid> = try git.rev.rev_parse(repo, mut store, "HEAD")
+    let .Some(head) = maybe_head else { return "" }
+    head.to_hex()
+}
+
+// The idle baseline is deliberately smaller since it survives a restart.
+// Shell samples are ephemeral and only need to track source changes.
+fn sample_project(opts: Settings, dir: str, shell: bool) -> Sample needs { Native, std.sys.Fs } {
+    let root = opts.folder
+    if !opts.coding.read || inside_data(root, dir) || (canonical(root) ?? "") != root { return Sample {} }
+    if !shell && (canonical("$root/.git") ?? "") != "$root/.git" { return Sample {} }
+    let c = project_catalog(root, dir)
+    let result = Sample { root: root.clone(), partial: c.partial }
+    if !shell { result.head = project_head(root) }
+    let used: u64 = 0
+    for path in c.files {
+        if shell && !code_file(path) { continue }
+        if !shell && result.files.len() >= 512 { result.partial = true; break }
+        let .Some(body) = source_text(root, path, dir) else { result.partial = true; continue }
+        used += body.len()
+        if used > SCAN_BYTES { result.partial = true; break }
+        result.files.push(Stamp { path: path.clone(), hash: fingerprint(body) })
+    }
+    result
+}
+
+fn differences(old: Sample, current: Sample) -> Vec<Delta> needs { std.sys.Fs } {
+    let changes: Vec<Delta> = []
+    if old.root.is_empty() || old.root != current.root { return changes }
+    let prior = std.Map.new<str, str>()
+    let present = std.Map.new<str, bool>()
+    for file in old.files { prior.insert(file.path.clone(), file.hash.clone()) }
+    for file in current.files {
+        present.insert(file.path.clone(), true)
+        let hash = prior.get(file.path) ?? "missing"
+        if hash != file.hash {
+            changes.push(Delta { path: file.path.clone(), before: hash, after: file.hash.clone() })
+        }
+    }
+    for file in old.files {
+        if present.get(file.path) ?? false { continue }
+        // Losing visibility through ignores or a scan limit is not a deletion.
+        if (try std.sys.Fs.lstat("${current.root}/${file.path}")) is .Err(e) {
+            if e.kind is .NotFound {
+                changes.push(Delta { path: file.path.clone(), before: file.hash.clone(), after: "missing" })
+            }
+        }
+    }
+    changes
+}

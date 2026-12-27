@@ -42,8 +42,9 @@ fn folder_path(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } 
 }
 
 fn save(db: Site, dir: str) needs { std.sys.Fs } fails { Problem } {
-    let text = std.json.encode(db)
-    std.sys.Fs.write_atomic("$dir/site.json", text) ?? fail unavailable("Cannot save the site. Check disk space and permissions.")
+    // Other requests may save the site while a tool is pending. They must
+    // preserve the same durability as the original journal checkpoint.
+    if !checkpoint(db, dir) { fail unavailable("Cannot save the site. Check disk space and permissions.") }
 }
 
 fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys.Fs } fails { Problem } {
@@ -64,6 +65,7 @@ fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys
             db.places[i].running = false
             repair_history(mut db.places[i])
             let _ = append_event(mut db, i, "error", 0, "Server", "The server stopped during this turn. Check the project before continuing.", now)
+            recovery_note(mut db, i, now)
         }
     }
     prune(mut db, now)

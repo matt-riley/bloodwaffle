@@ -23,31 +23,51 @@ fn tool_path(opts: Settings, dir: str, path: str, create: bool) -> str needs { N
     dest
 }
 
-fn run_tool(call: Call, opts: Settings, dir: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mut gate: Verification) -> str needs { Native, std.sys.Fs } fails { Problem } {
     if !coding_enabled(opts.coding, call.name) { fail denied() }
     let doc = std.json.Doc.parse(call.args) ?? fail invalid("Malformed tool arguments.")
     let n = doc.root()
+    if search_tool(call.name) { return search_project(call.name, n, opts, dir)? }
     let requested = field(n, "path")
     let label = std.text.strip_prefix(requested, "${opts.folder}/") ?? requested.clone()
     if call.name == "write" {
         let .Some(value) = n.get("content") else { fail invalid("Missing content.") }
         let .Some(text) = value.as_str() else { fail invalid("Expected text content.") }
-        let path = tool_path(opts, dir, requested, true)?
-        write_project(path, text)?
+        let path = tool_path(opts, dir, requested, false)?
+        let expected = disk_hash(path)?
+        check_revision(seen, path, expected)?
+        if tool_path(opts, dir, requested, true)? != path { fail stale_file() }
+        write_project(path, text, expected)?
+        let hash = fingerprint(text)
+        remember_file(mut seen, path, hash)
+        mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash)
         return "Wrote ${text.len()} bytes to $label"
     }
     if call.name == "read" || call.name == "edit" {
         let path = tool_path(opts, dir, requested, false)?
+        if call.name == "read" && (try std.sys.Fs.lstat(path)) is .Err(err) {
+            if err.kind is .NotFound {
+                remember_file(mut seen, path, "missing")
+                fail invalid("The file does not exist.")
+            }
+        }
         let bytes = file_bytes(path)?
         let original = std.text.from_utf8(bytes) ?? fail invalid("Expected a UTF-8 file.")
         if original.contains("\u{0}") { fail invalid("Binary file.") }
         if call.name == "read" {
             let offset = number(n, "offset", 1)
             let limit = number(n, "limit", opts.coding.maxLines)
-            return read_lines(original, offset, limit, opts.coding)?
+            let result = read_lines(original, offset, limit, opts.coding)?
+            remember_file(mut seen, path, fingerprint(original))
+            return result
         }
+        let expected = fingerprint(original)
+        check_revision(seen, path, expected)?
         let updated = edit_content(original, n)?
-        write_project(path, updated)?
+        write_project(path, updated, expected)?
+        let hash = fingerprint(updated)
+        remember_file(mut seen, path, hash)
+        mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash)
         return "Edited $label"
     }
     fail invalid("Unknown tool.")
@@ -55,7 +75,7 @@ fn run_tool(call: Call, opts: Settings, dir: str) -> str needs { Native, std.sys
 
 // Stage beside the target so a failed write never truncates the original.
 // Restore the original permission bits after the server's restrictive umask.
-fn write_project(path: str, text: str) needs { std.sys.Fs } fails { Problem } {
+fn write_project(path: str, text: str, expected: str) needs { Native, std.sys.Fs } fails { Problem } {
     let mode: u32 = 384
     if (try std.sys.Fs.stat(path)) is .Ok(st) {
         if !(st.kind is .File) { fail invalid("Choose a regular file.") }
@@ -66,6 +86,17 @@ fn write_project(path: str, text: str) needs { std.sys.Fs } fails { Problem } {
     if result is .Err(e) {
         std.sys.AtomicFile.abort(move file)
         fail e
+    }
+    if expected == "missing" {
+        // Publish without replacing a file that appeared during staging.
+        let linked = try std.sys.Fs.link_os(file.temp_path(), std.path.OsPath.from_str(path))
+        std.sys.AtomicFile.abort(move file)
+        if linked.is_err() { fail conflict("Could not create the file exclusively. Read it before retrying.") }
+        return
+    }
+    if (disk_hash(path) ?? "") != expected {
+        std.sys.AtomicFile.abort(move file)
+        fail stale_file()
     }
     std.sys.AtomicFile.commit(move file) ?? fail unavailable("Could not publish the change.")
 }

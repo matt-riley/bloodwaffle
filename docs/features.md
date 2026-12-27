@@ -14,20 +14,59 @@ The sidebar supports nested navigation, pins, archive and restore. Search result
 
 The owner configures model defaults, thinking levels, instructions, project folders and coding tools. A space or session can inherit or override its parent’s settings. The service sends the chosen model a system prompt, the session’s model history and the currently enabled tool definitions.
 
-When all four tools are off, the agent uses a brief chat prompt. Workspace instructions, trusted project context, attachments and previous messages still apply. File tools use project-relative paths by default. Shell output, project content and earlier messages can still contain absolute paths or other private information.
+When all four tool settings are off, the agent uses a brief chat prompt. Workspace instructions, trusted project context, attachments and previous messages still apply. File tools use project-relative paths by default. Shell output, project content and earlier messages can still contain absolute paths or other private information.
 
 | Tool | Behavior |
 | --- | --- |
 | `read` | Read UTF-8 text, optionally by one-based line offset and line count |
+| `repo_map` | List the tree, languages and package script names. Use `depth` or `path` to narrow the map |
+| `code_search` | Find literal text or a regular expression. Supports whole words, case sensitivity, numbered context and a cursor |
+| `file_outline` | List imports and likely declarations in source order |
+| `find_definition` | Look up a symbol. Add `fromFile` to prioritise an imported definition |
+| `find_references` | Find likely uses or importers by symbol, file or both |
 | `edit` | Apply a batch of unique, non-overlapping replacements together, preserving line endings and file mode |
 | `write` | Write an entire UTF-8 file and create missing parent directories |
 | `bash` | Run a command in the selected project with a timeout, combined output and exit status |
 
-All four tools are initially available to machine users. Enable confirmation before writes, edits and commands in **Coding tools**. Tool policy and machine access are checked again on the server. Bash and the interactive terminal run with the operating system user's authority. Review [access and sharing](hosting.md#access-and-sharing) before granting machine access.
+All four settings are initially on for machine users. **Read files and search code** controls `read` and all five navigation tools. Enable confirmation before writes, edits and commands in **Coding tools**. The server rechecks tool policy and machine access. Bash and the interactive terminal run with the operating system user's authority. Review [access and sharing](hosting.md#access-and-sharing) before granting machine access.
 
 Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
 
 The Files panel supports previews, new uploads and downloads. Changes compares the worktree with HEAD and can display patches from the most recent 50 first-parent commits. Git review is read-only. The terminal uses a separate pseudo-terminal per connection, with handles bound to the signed-in person and item.
+
+### Plan before coding
+
+Choose **Plan** or send `/plan Add an export command`. The session allows only the owner's enabled read and search tools. This applies to follow-ups and survives restarts. A participant can request a plan. Approving that request starts the same read-only process.
+
+![A read-only planning session with Review plan and Exit plan actions](planning.png)
+
+1. Use **Review plan** to open the draft. It inherits the session's access and keeps document history. Participants can edit it. The agent can also revise it on a follow-up. A concurrent edit leaves the proposed revision in chat.
+2. Include a `## Verification` section with concrete checks. A heading inside a code example does not count. Review the entire draft, including any changes made by other people.
+3. A person with machine access and permission to run the session can select **Approve v… and implement**. Confirm the displayed text. The server rejects a stale version, a different document or a changed project folder. Implementation uses the approved text and the current owner settings.
+
+`/plan` returns to the current planning session. `/plan edit` and `/plan approve` open the document for review. Approval always requires the versioned action. **Exit plan** or `/plan exit` leaves the draft in place without implementing it.
+
+### Search without a shell
+
+Ask “Where is the input validated, and which files call that function?” The agent can search and follow imports without running project code. Navigation is lexical and works on incomplete files. TypeScript, JavaScript, Rust, Go, Lua and Blood have language-specific handling. Re-exports, aliases, dynamic dispatch and generated code can lead to missing or extra results. Check the source before editing.
+
+The catalog honours local `.gitignore`, `.ignore` and Git exclude rules. It skips symlinks, private application data, known credential paths and common dependency directories. An ignore rule limits discovery. It does not prevent an explicit file read. Scans are bounded to 4,096 files, 1 MiB per text file and 16 MiB of text per pass. Narrow a partial result with `path`. If matching files change while paging, restart the search without its cursor.
+
+### Review and file changes
+
+Bloodwaffle checks agent calls locally. It rejects recognised credential paths and dangerous operations such as deleting a filesystem root. Destructive commands, remote writes, changes to automation or agent instructions and unfamiliar shell commands require an explicit decision. Inspect the reason and exact arguments before approving. The agent cannot approve its own call. Secret detection can miss sensitive values, particularly in shell commands or output. Keep secrets out of the project.
+
+The agent must read an existing file before replacing or editing it. Bloodwaffle compares its content with the session's last observation and checks again before publishing a replacement. If another editor changes it, the agent must read it again. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
+
+With read access, the next prompt can report changed files and Git HEAD movement. The session tracks up to 256 directly observed files and samples up to 512 project files at a Git root between successful turns. The notice names up to 12 changed paths. Reverted changes and files outside the sample may go unnoticed.
+
+### Interrupted work and verification
+
+After a restart, inspect **Recovery** in the session. It lists completed tools and any tool whose outcome is uncertain. The server does not replay the batch. Check the files and any remote side effects before approving another change. See [storage and recovery](hosting.md#storage-and-recovery).
+
+After code edits, **Verification** lists relevant check commands and their exit results. Another code edit invalidates earlier checks. A passing syntax check only establishes that the command exited successfully. An unrelated command, a masked failure like `test-command || true` or a command launched in the background cannot establish a pass.
+
+For unverified work the agent receives a private reminder to check the current changes or explain the gap. A new failure can trigger another reminder, up to three per turn. These extra model requests count toward the turn limit. The reminder never runs commands or enables Bash. With read access, bounded before-and-after scans also detect source changes made while Bash ran. Documentation-only changes, reverted edits and ignored output normally need no reminder. The checks are heuristic, so review the diff and exercise important behaviour yourself.
 
 ### Project context
 
@@ -64,6 +103,10 @@ The bridge also provides `state.get()`, `presence.set(value)`, `presence.watch(c
 | CLI, HTTP routes and persistence | `src/main.blood`, `server.blood`, `storage.blood` |
 | Roles, invitations and filtered views | `src/model.blood`, `auth.blood`, `views.blood` |
 | Agent loop and context | `src/workers.blood`, `project.blood`, `messages.blood` |
+| Project navigation | `src/catalog.blood`, `search.blood`, `symbols.blood`, `imports.blood` |
+| Planning and tool policy | `src/planning.blood`, `guardrail.blood` |
+| Change detection and recovery | `src/drift.blood`, `sampling.blood`, `recovery.blood` |
+| Verification | `src/checks.blood`, `verification.blood` |
 | Provider formats and streaming | `src/providers.blood`, `stream.blood`, `responses.blood`, `anthropic.blood` |
 | Tools, files, terminal and Git | `src/tools.blood`, `commands.blood`, `files.blood`, `terminal.blood`, `changes.blood` |
 | Native adapters | `src/host.c` for OS functions, `src/transport.c` for libcurl |

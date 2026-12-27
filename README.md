@@ -36,12 +36,12 @@ The macOS archives also include **Bloodwaffle.app**. It attaches to the local se
 ## Start working
 
 1. Open **Settings → Model providers → Add provider**. Choose OpenAI-compatible chat, OpenAI Responses or Anthropic Messages. Enter a base URL, the provider's model IDs and a key or `$VARIABLE`. [Model setup](docs/hosting.md#model-providers) includes a local endpoint example. You can use documents and chat without a configured model.
-2. In **Settings → Coding tools**, select which of `read`, `write`, `edit` and `bash` the agent can use. Enable **Ask before writes, edits and commands** if you want to review each change first.
-3. Ask a question in **Workspace**. Attach Markdown documents, files or images with **+**. While the agent works, steer the current turn, queue a follow-up or stop it. Inspect changed files and Git history in the file panel.
+2. In **Settings → Coding tools**, choose the agent’s permissions. **Read files and search code** includes project maps, text search, definitions and references, even with Bash off. Enable **Ask before writes, edits and commands** to review every change.
+3. Ask a question in **Workspace** or choose **Plan** for read-only exploration. Edit the draft with your team, then approve the exact revision to start coding. Attach documents, files or images with **+**. During a run you can steer the agent, queue a follow-up or stop it.
 4. Use **Share** on a space, session, document or widget. A Participant can chat, edit documents and request an agent run. Review the prompt before approving it. People with read access can see the answer.
 5. Open the **…** menu to add a space, document or live HTML widget. Pin frequently used items or use `⌘K` / `Ctrl+K` to find a message or document.
 
-See the [feature guide](docs/features.md) for built-ins, architecture and current limits.
+Bloodwaffle checks risky operations locally, refuses stale file replacements and records interrupted tools without replaying them. After code changes, the session shows relevant checks and anything still unverified. These behaviours are built into the Blood agent. See the [feature guide](docs/features.md#coding) for usage and limits.
 
 ## Build from source
 

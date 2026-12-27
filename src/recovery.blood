@@ -1,0 +1,65 @@
+namespace bloodwaffle
+
+// This is part of the same atomic snapshot as the conversation. A recovered
+// tool result and the journal entry describing it can never be out of step.
+@derive(std.Json)
+struct ToolMark { name: str, id: str, failed: bool = false }
+
+@derive(std.Json)
+struct TurnJournal {
+    active: bool = false
+    completed: Vec<ToolMark> = []
+    earlier: u64 = 0
+    pending: Vec<ToolMark> = []
+}
+
+fn checkpoint(db: Site, dir: str) -> bool needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.AtomicFile.create("$dir/site.json", 384) else { return false }
+    if (try file.write_all(std.json.encode(db))).is_err() {
+        std.sys.AtomicFile.abort(move file)
+        return false
+    }
+    (try std.sys.AtomicFile.commit_durable(move file, .Ordered)).is_ok()
+}
+
+fn record_start(mut db: Site, i: u64, call: Call, dir: str) -> bool needs { std.sys.Fs } {
+    db.places[i].journal.pending.push(ToolMark { name: call.name.clone(), id: call.id.clone() })
+    if checkpoint(db, dir) { return true }
+    db.places[i].journal.pending.clear()
+    false
+}
+
+fn record_finish(mut log: TurnJournal, failed: bool) {
+    let .Ok(mark) = try log.pending.remove(0) else { return }
+    mark.failed = failed
+    if log.completed.len() >= 20 {
+        log.completed.drop_front(1)
+        log.earlier += 1
+    }
+    log.completed.push(mark)
+}
+
+fn recovery_text(journal: TurnJournal) -> str {
+    let note = "Interrupted run. No actions were resumed automatically."
+    if !journal.active { note.push(" The earlier run has no tool journal.") }
+    if !journal.completed.is_empty() {
+        let names: Vec<str> = []
+        for item in journal.completed {
+            names.push(if item.failed { "${item.name} (failed)" } else { item.name.clone() })
+        }
+        note.push("\nFinished: ${std.text.join(names, ", ")}.")
+        if journal.earlier > 0 { note.push(" Plus ${journal.earlier} earlier calls.") }
+    }
+    for item in journal.pending {
+        note.push("\nOutcome uncertain: ${item.name} may have run partly or completely.")
+    }
+    note.push("\nInspect the current state before repeating any action.")
+    note
+}
+
+fn recovery_note(mut db: Site, i: u64, now: u64) {
+    let text = recovery_text(db.places[i].journal)
+    db.places[i].recovery = text.clone()
+    let _ = append_event(mut db, i, "recovery", 0, "Recovery", text, now)
+    db.places[i].journal = TurnJournal {}
+}

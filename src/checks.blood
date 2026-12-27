@@ -1,0 +1,169 @@
+namespace bloodwaffle
+
+fn code_file(path: str) -> bool {
+    for part in path.split("/") {
+        if skip_entry(part) || part == "dist" || part == "coverage" || part == "vendor" { return false }
+    }
+    if path.ends_with(".min.js") || path.ends_with(".min.css") || path.ends_with(".generated.ts") { return false }
+    let lang = language(path)
+    if !lang.is_empty() { return lang != "Markdown" }
+    let parts = path.split(".")
+    match parts[parts.len()-1] {
+        "sh" | "bash" | "zsh" | "html" | "css" | "scss" | "swift" | "java" | "rb" | "sql" |
+        "zig" | "vue" | "svelte" | "m" | "yaml" | "yml" | "php" | "kt" | "cs" => true
+        _ => dependency_file(path) || command_name(path) == "Dockerfile" || command_name(path) == "Makefile"
+    }
+}
+
+fn directory(path: str) -> str {
+    let .Ok(pos) = try std.text.rfind(path, "/") else { return "" }
+    path[0..pos].clone()
+}
+
+fn scope_for(files: Vec<str>, path: str, manifest: str) -> str {
+    let parent = directory(path)
+    while !parent.is_empty() {
+        if files.contains("$parent/$manifest") { return parent }
+        parent = directory(parent)
+    }
+    ""
+}
+
+// Never interpolate shell syntax from an untrusted path into a suggested command.
+fn simple_path(path: str) -> bool {
+    if path.starts_with("-") || path.starts_with("/") || path.split("/").contains("..") { return false }
+    let bytes: [u8] = path
+    for i in 0..bytes.len {
+        let b = bytes[i]
+        if !std.text.is_ascii_alnum(b) && b != 46 && b != 47 && b != 95 && b != 45 { return false }
+    }
+    true
+}
+
+fn check_hint(path: str, files: Vec<str>) -> str {
+    if !simple_path(path) { return "" }
+    if path.ends_with(".sh") || path.ends_with(".bash") { return "bash -n $path" }
+    let command = ""
+    let scope = ""
+    match language(path) {
+        "Blood" => { command = "blood test"; scope = scope_for(files, path, "package.blood") }
+        "Rust" => { command = "cargo test"; scope = scope_for(files, path, "Cargo.toml") }
+        "Go" => {
+            scope = scope_for(files, path, "go.mod")
+            let rel = std.text.strip_prefix(path, "$scope/") ?? path.clone()
+            let folder = directory(rel)
+            command = if folder.is_empty() { "go test ." } else { "go test ./$folder" }
+        }
+        "Lua" => command = "luac -p $path"
+        "TypeScript" => {
+            scope = scope_for(files, path, "tsconfig.json")
+            if !scope.is_empty() || files.contains("tsconfig.json") { command = "tsc --noEmit -p tsconfig.json" }
+        }
+        "JavaScript" => if !path.ends_with(".jsx") { command = "node --check $path" }
+        "Python" => command = "python -m py_compile $path"
+        _ => {}
+    }
+    if scope.is_empty() { return command }
+    "cd $scope && $command"
+}
+
+fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool {
+    if words.is_empty() || !in_scope(path, scope) { return false }
+    let rel = std.text.strip_prefix(path, "$scope/") ?? path.clone()
+    let lang = language(path)
+    let cmd = std.text.join(words, " ")
+    let n = words.len()
+    if n == 3 {
+        let target = std.text.strip_prefix(words[2], "./") ?? words[2].clone()
+        if target == rel && simple_path(target) {
+            if (words[0] == "bash" || words[0] == "sh") && words[1] == "-n" {
+                return path.ends_with(".sh") || path.ends_with(".bash")
+            }
+            if words[0] == "node" && (words[1] == "--check" || words[1] == "-c") { return lang == "JavaScript" }
+            if words[0] == "node" && words[1] == "--test" { return lang == "JavaScript" || lang == "TypeScript" }
+            if words[0] == "luac" && words[1] == "-p" { return lang == "Lua" }
+            if words[0] == "stylua" && words[1] == "--check" { return lang == "Lua" }
+        }
+    }
+    match lang {
+        "Blood" => scope == scope_for(files, path, "package.blood") &&
+            (cmd == "blood test" || cmd == "blood test --release" || cmd == "blood check" || cmd == "blood lint")
+        "Rust" => scope == scope_for(files, path, "Cargo.toml") &&
+            (cmd == "cargo test" || cmd == "cargo check" || cmd == "cargo clippy" || cmd == "cargo test --workspace")
+        "Go" => {
+            if scope != scope_for(files, path, "go.mod") || n < 2 || words[0] != "go" ||
+                (words[1] != "test" && words[1] != "vet") { return false }
+            if n == 2 { return directory(rel).is_empty() }
+            let covered = false
+            for i in 2..n {
+                let pkg = words[i]
+                if pkg == "-v" || pkg == "-race" || pkg == "-count=1" { continue }
+                if pkg == "." { if directory(rel).is_empty() { covered = true }; continue }
+                if !pkg.starts_with("./") || !simple_path(pkg) { return false }
+                let sub = pkg[2..]
+                if sub == "..." || directory(rel) == sub { covered = true }
+                else if sub.ends_with("/...") && in_scope(rel, sub[0..sub.len()-4]) { covered = true }
+            }
+            covered
+        }
+        "JavaScript" | "TypeScript" => {
+            if lang == "TypeScript" && scope == scope_for(files, path, "tsconfig.json") &&
+                (!scope.is_empty() || files.contains("tsconfig.json")) &&
+                (cmd == "tsc --noEmit" || cmd == "tsc --noEmit -p tsconfig.json" ||
+                 cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit") { return true }
+            if scope != scope_for(files, path, "package.json") || (scope.is_empty() && !files.contains("package.json")) { return false }
+            if words[0] != "npm" && words[0] != "pnpm" && words[0] != "yarn" && words[0] != "bun" { return false }
+            if n != 2 && (n != 3 || words[1] != "run") { return false }
+            match words[n-1] {
+                "test" | "check" | "typecheck" | "lint" => true
+                _ => false
+            }
+        }
+        "Lua" => cmd == "busted" || cmd == "selene $rel"
+        "Python" => cmd == "python -m py_compile $rel" || cmd == "python3 -m py_compile $rel" ||
+            cmd == "pytest $rel" || cmd == "python -m pytest $rel"
+        _ => false
+    }
+}
+
+// Accept only an unambiguous foreground invocation. A pipeline, fallback,
+// wrapper, filter or background launch cannot establish a passing exit code.
+fn check_covers(command: str, path: str, files: Vec<str>) -> bool {
+    if command.len() > 1024 || !simple_path(path) { return false }
+    let scope = ""
+    let text = command.trim()
+    if text.starts_with("cd ") {
+        let .Ok(parts) = try std.text.split_once(text, "&&") else { return false }
+        let dir = parts.before[3..].trim()
+        if !simple_path(dir) || dir.is_empty() { return false }
+        scope = if dir == "." { "" } else { std.text.strip_prefix(dir, "./") ?? dir.clone() }
+        text = parts.after.trim()
+    }
+    for marker in [";", "|", "&", "\n", "\r", "\u{60}", "$$", "<", ">", "\\", "*", "'", "\"", "(", ")", "#"] {
+        if text.contains(marker) { return false }
+    }
+    checks_file(std.text.split_whitespace(text), path, scope, files)
+}
+
+test "checks must be relevant to the edit and report their own exit status" {
+    let files: Vec<str> = ["tsconfig.json", "package.json", "lib/package.json", "sub/go.mod"]
+    assert check_covers("blood test --release", "src/main.blood", files)
+    assert check_covers("go test ./foo/...", "foo/sub/bar.go", files)
+    assert !check_covers("go test ./foo", "foo/sub/bar.go", files)
+    assert !check_covers("go test ./...", "sub/bar.go", files)
+    assert check_covers("cd sub && go test .", "sub/bar.go", files)
+    assert check_covers("tsc --noEmit", "src/app.ts", files)
+    assert !check_covers("npm test", "lib/src/a.ts", files)
+    assert check_covers("cd lib && npm test", "lib/src/a.ts", files)
+    assert check_covers("luac -p init.lua", "init.lua", files)
+    assert check_covers("cargo check", "src/main.rs", files)
+    assert !check_covers("cargo test || true", "src/main.rs", files)
+    assert !check_covers("cargo test | tail", "src/main.rs", files)
+    assert !check_covers("cargo test; echo done", "src/main.rs", files)
+    assert !check_covers("echo cargo test", "src/main.rs", files)
+    assert !check_covers("node --check other.js", "app.js", files)
+    assert !check_covers("bash -n a.sh", "b.sh", files)
+    assert !check_covers("bash -n a.sh", "c.ts", files)
+    assert !check_covers("go test -run Nothing", "a.go", files)
+    assert check_hint("file; echo bad.sh", files).is_empty()
+}

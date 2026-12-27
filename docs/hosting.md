@@ -84,6 +84,8 @@ Personal and group grants descend through the tree. A personal **None** can remo
 
 Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
 
+Plans are shared documents. A participant can revise a plan, so read the exact version shown at approval. **Approve and implement** requires machine access and permission to participate in the session. The server checks the version again before sending it to the configured model. Review individual tool requests separately. Local checks can flag suspicious commands and withhold recognised credentials from results, but cannot reliably interpret arbitrary shell scripts.
+
 ## Compose and remote access
 
 The supplied Compose file keeps the home and workspace volumes across restarts. The service runs as UID 1000 with no added capabilities. To work on an existing repository, replace `workspace:/workspace` in your local Compose configuration with a bind mount such as `/absolute/path/to/repo:/workspace`. Make sure the service user can write the intended files. Mounting a folder lets the agent modify the host's copy. Keep credentials, the Docker socket and unrelated home directories out of the mount.
@@ -102,3 +104,7 @@ Run the second command in a different terminal. In Compose, append `--public-hos
 Stop the server before taking a consistent copy. Use `bloodwaffle stop` and wait for exit, or `docker compose stop`. Keep `site.json`, `models.json` and `providers.json` if present, plus the project directories. Back up both volumes when using Compose. The site includes message history, attachments, document revisions, grants and hashed login tokens. Protect backups like the server account itself.
 
 Restore to a private directory under the same user with the same project paths. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind. Start the server and issue a fresh owner link. An interrupted turn is recorded in the session. Inspect the project before resuming because writes and commands may already have completed.
+
+Each session records tool starts before dispatch and completed results before the next call. If the start cannot be saved, the tool does not run. After interruption, **Recovery** lists the last 20 completed calls, a count of older calls and any unresolved operation. The next prompt includes a recovery note and changes require confirmation during that turn. Nothing is automatically retried.
+
+The journal stores call names, identifiers and completion status. The site also holds the separate model conversation with tool arguments and results, plan state, file paths and content fingerprints. Only people with machine access and Participant rights in a session can view its detailed recovery, file change and verification entries. Back up the site before upgrading. Existing sites acquire the new fields when loaded.

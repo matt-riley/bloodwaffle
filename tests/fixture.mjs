@@ -94,6 +94,9 @@ export async function setup(
         });
       }
       send({}, "tool_calls");
+    } else if (typeof reply?.text === "string") {
+      send({ content: reply.text });
+      send({}, "stop");
     } else if (
       last.role === "user" &&
       (JSON.stringify(last.content).includes("write test") ||
@@ -255,6 +258,11 @@ export async function setup(
   }
   const link = await start();
   return {
+    async crash() {
+      const exited = once(proc, "exit");
+      proc.kill("SIGKILL");
+      assert.equal((await exited)[1], "SIGKILL");
+    },
     dir,
     folder,
     requests,
