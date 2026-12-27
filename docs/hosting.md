@@ -1,0 +1,86 @@
+# Hosting Bloodwaffle
+
+Start with a dedicated operating system account or the supplied Compose service. Use one server process per data directory and keep that directory outside the project. Only use a project you are comfortable letting the agent change.
+
+## Start and sign in
+
+The standalone server listens on `127.0.0.1:8798`. The first `--folder` and `--owner` values initialize the workspace. For an existing space use **… → Settings** to change its folder. A fresh data directory defaults to `~/.bloodwaffle` and must be owned by the server user with permissions `0700`.
+
+```sh
+bloodwaffle server --folder "$HOME/project" --no-login-link
+```
+
+In another terminal use `bloodwaffle login`. Keep the resulting link private. It signs in as owner, works once and expires after 15 minutes. Issuing another owner link replaces the previous one. The server consumes the credential from the URL fragment. Use `--no-login-link` when a supervisor collects stdout.
+
+The browser keeps a 30-day bearer credential in local storage. Under **Settings → Devices and links**, pair an additional device with a one-use 15-minute link, check sessions, revoke a device or sign out everywhere. If the owner has lost browser access, issue a fresh link on the host.
+
+For the Mac app, `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` and `BLOODWAFFLE_PORT` override the defaults for a local launch. The app uses an ephemeral WebKit store. A running command-line server with the same data directory is reused. A Finder launch may have a different environment from your shell.
+
+## Model providers
+
+In **Settings → Model providers** add a unique provider name, API format, base URL, and one or more model IDs. Choose a model with streaming and tool calling. A vision model is needed for images. Select the model in the composer. Configure default models and instructions globally or per space. Use an exact `provider/model` name for a default.
+
+| Format | Example base URL | Endpoint suffix |
+| --- | --- | --- |
+| OpenAI-compatible chat | `http://127.0.0.1:1234/v1` | `/chat/completions` |
+| OpenAI Responses | `https://api.openai.com/v1` | `/responses` |
+| Anthropic Messages | `https://api.anthropic.com` | `/v1/messages` |
+
+Replace the local port and model ID with those on your inference server. For a model running on the Docker Desktop host use `http://host.docker.internal:1234/v1` if the endpoint is reachable from the container. Remote endpoints require HTTPS. Credentials, prompts, attachments, context and tool outputs are sent to the selected provider. Changing providers on an existing session can send earlier context to the new endpoint.
+
+Prefer a key reference such as `$MODEL_API_KEY`. The variable must exist in the **server process**. Set it before startup and restart the service after changing it. An empty key works for local providers that allow unauthenticated connections. Keys typed literally into the form are stored as plain text in `providers.json`. The settings response only indicates whether a credential exists.
+
+Operators can instead place `models.json` in the data directory. The application reads it separately from settings made in the web interface and leaves it untouched.
+
+```json
+{
+  "defaultModel": "lab/coder",
+  "providers": {
+    "lab": {
+      "api": "openai-completions",
+      "baseUrl": "http://127.0.0.1:1234/v1",
+      "apiKey": "",
+      "models": [{ "id": "coder" }]
+    }
+  }
+}
+```
+
+Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. A malformed configuration or missing key variable stops model selection. The owner can still remove a provider from Settings.
+
+## Access and sharing
+
+Open **Share** on the narrowest item needed. Invitations are single-use for 24 hours. Anyone with the link can redeem it. Send it privately and withdraw unused invitations. An existing signed-in recipient can add the shared item to their account. The owner can manage people, groups and machine access in **Settings → People and groups**.
+
+| Access | Abilities |
+| --- | --- |
+| Viewer | Read visible items and history, search, pin, interact with shared widget state |
+| Participant | Also create sessions, send messages, request agent runs, edit documents and widget HTML |
+| Editor | Also create spaces, documents and widgets, rename and archive or restore items |
+| Admin | Also invite people, manage access, make items private and retain access below them |
+| Owner | Manage groups, block accounts, grant machine access, select project folders and configure tools and providers |
+
+Personal and group grants descend through the tree. A personal **None** can remove inherited access. A group **None** stops that group’s inherited grant. **Inherit** removes the explicit entry. Marking an item private stops ordinary inherited grants. An ancestor's Admin rights still apply. Editors receive Admin on items they create. A blocked account loses machine access and its active logins.
+
+**Machine access is a separate, account-wide grant.** With Participant or higher on an active item, it enables agent runs, approvals, files, Git review and terminal access. The terminal and Bash can reach anything the service account can reach, including outside the project and stored credentials. Tool switches and confirmation prompts control the coding agent only. The filtered shell environment reduces accidental exposure. It does not isolate people from each other at OS level. Use separate installations for separate trust boundaries.
+
+Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
+
+## Compose and remote access
+
+The supplied Compose file keeps the home and workspace volumes across restarts. The service runs as UID 1000 with no added capabilities. To work on an existing repository, replace `workspace:/workspace` in your local Compose configuration with a bind mount such as `/absolute/path/to/repo:/workspace`. Make sure the service user can write the intended files. Mounting a folder lets the agent modify the host's copy. Keep credentials, the Docker socket and unrelated home directories out of the mount.
+
+Keep the HTTP listener private. For access from another device, place an HTTPS reverse proxy on a trusted network in front of it. Preserve the original `Host` and `Origin` headers. Forward the whole site, including `/api`, without caching. Choose a dedicated hostname, allow request bodies of at least 6 MiB and protect the proxy with your normal access controls. Set the exact lowercase host with optional nonstandard port.
+
+```sh
+bloodwaffle server --public-host workspace.example.org --no-login-link
+bloodwaffle login --public-host workspace.example.org
+```
+
+Run the second command in a different terminal. In Compose, append `--public-host` and the hostname to the existing container command, keeping `--host 0.0.0.0 --no-login-link --folder /workspace` and the loopback port mapping. Use `docker compose exec bloodwaffle bloodwaffle login --public-host workspace.example.org`. Binding to all interfaces on a host without isolation exposes cleartext HTTP. The host check is an additional application check and cannot replace transport protection.
+
+## Storage and recovery
+
+Stop the server before taking a consistent copy. Use `bloodwaffle stop` and wait for exit, or `docker compose stop`. Keep `site.json`, `models.json` and `providers.json` if present, plus the project directories. Back up both volumes when using Compose. The site includes message history, attachments, document revisions, grants and hashed login tokens. Protect backups like the server account itself.
+
+Restore to a private directory under the same user with the same project paths. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind. Start the server and issue a fresh owner link. An interrupted turn is recorded in the session. Inspect the project before resuming because writes and commands may already have completed.

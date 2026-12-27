@@ -1,0 +1,177 @@
+name: CI and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        type: string
+        description: Commit of a tagged draft to rebuild. Leave empty for normal CI.
+        required: false
+
+concurrency:
+  group: bloodwaffle-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux_amd64
+            runner: ubuntu-24.04
+          - platform: linux_arm64
+            runner: ubuntu-24.04-arm
+          - platform: darwin_arm64
+            runner: macos-latest
+          - platform: darwin_amd64
+            runner: macos-latest
+    env:
+      TARGET: ${{ matrix.platform }}
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
+        with:
+          github_token: ${{ github.token }}
+      - name: Install Linux development headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang libcurl4-openssl-dev libssl-dev
+      - name: Fetch locked dependencies
+        run: |
+          blood --version
+          blood pkg fetch
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check and test Blood
+        if: matrix.platform != 'darwin_amd64'
+        run: |
+          blood check
+          blood lint
+          blood test
+          blood test --release
+      - name: Check the Mac launcher
+        if: matrix.platform == 'darwin_arm64'
+        working-directory: mac
+        run: |
+          blood check
+          blood lint
+          blood test
+      - name: Build the standalone CLI
+        run: npm run build
+      - name: Test the release binary with local model streams
+        if: matrix.platform != 'darwin_amd64'
+        run: |
+          test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
+          node --test tests/server.test.mjs
+      - name: Verify the web client, packaging and release checks
+        if: matrix.platform == 'linux_amd64'
+        run: |
+          npm run format:check
+          shellcheck scripts/*.sh tests/*.sh
+          node --test tests/publish.test.mjs
+          ./node_modules/.bin/playwright install --with-deps chromium webkit
+          npm run test:browser
+          BW_BROWSER=webkit npm run test:browser
+      - name: Bundle the Mac app
+        if: runner.os == 'macOS'
+        run: sh scripts/mac.sh
+      - name: Test Mac sign-in and shutdown
+        if: matrix.platform == 'darwin_arm64'
+        run: sh tests/mac.sh
+      - name: Package the tested build
+        run: sh scripts/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bloodwaffle-${{ matrix.platform }}
+          path: dist/bloodwaffle_*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  intel:
+    name: Verify the Intel Mac archive
+    needs: build
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bloodwaffle-darwin_amd64
+      - name: Run the packaged server and app on Intel
+        run: |
+          mkdir -p build
+          tar -xzf bloodwaffle_darwin_amd64.tar.gz -C build
+          cp build/bloodwaffle .
+          test "$(cat build/COMMIT)" = "$GITHUB_SHA"
+          test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
+          codesign --verify --strict --deep build/Bloodwaffle.app
+          node --test tests/server.test.mjs
+          sh tests/mac.sh
+
+  container:
+    name: Verify Docker Compose
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh tests/compose.sh
+
+  release-please:
+    needs: [intel, container]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: matt-riley/matt-riley-ci/.github/workflows/release-please.yml@b5ba1a0ee1fb7da54986b56459115f478600bbfa # v4.3.2
+    with:
+      config-file: release-please-config.json
+      manifest-file: .release-please-manifest.json
+
+  publish:
+    name: Verify and publish the tagged draft
+    needs: [intel, container, release-please]
+    if: >-
+      !cancelled() && needs.intel.result == 'success' && needs.container.result == 'success' &&
+      ((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && inputs.release_sha != ''))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: scripts/publish.mjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: bloodwaffle-*
+          merge-multiple: true
+          path: dist
+      - name: Check tag, draft, version and all archive commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name || github.ref_name }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: node scripts/publish.mjs

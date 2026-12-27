@@ -1,0 +1,115 @@
+namespace bloodwaffle
+
+@derive(std.Json)
+struct Dialog {
+    id: str
+    method: str
+    title: str
+    message: str
+    options: Vec<str> = []
+}
+
+struct Flow {
+    partial: str = ""
+    calls: Vec<Call> = []
+    reasoning: Vec<str> = []
+    tool: str = ""
+    progress: str = ""
+    dialogs: Vec<Dialog> = []
+    buffer: Vec<u8> = []
+    bytes: u64 = 0
+    finish: str = ""
+    error: str = ""
+}
+
+fn field(n: std.json.DocNode, key: str) -> str {
+    let .Some(x) = n.get(key) else { return "" }
+    x.as_str() ?? ""
+}
+
+fn yes(n: std.json.DocNode, key: str) -> bool {
+    let .Some(x) = n.get(key) else { return false }
+    x.as_bool() ?? false
+}
+
+fn call_delta(mut f: Flow, index: u64, id: str, name: str, args: str) {
+    if index >= 64 { f.error = "Too many tool calls in one turn."; return }
+    if f.calls.len() <= index {
+        f.calls.reserve(index + 1 - f.calls.len())
+        while f.calls.len() <= index { f.calls.push(Call {}) }
+    }
+    if !id.is_empty() { f.calls[index].id = id.clone() }
+    if !name.is_empty() { f.calls[index].name.push(name) }
+    f.calls[index].args.push(args)
+    f.tool = f.calls[index].name.clone()
+}
+
+fn chat_chunk(mut f: Flow, root: std.json.DocNode) {
+    let .Some(list) = root.get("choices") else { return }
+    let .Some(choice) = list.at(0) else { return }
+    let finish = field(choice, "finish_reason")
+    if !finish.is_empty() { f.finish = finish }
+    let .Some(delta) = choice.get("delta") else {
+        if choice.get("message") is .Some(full) { chat_delta(mut f, full) }
+        return
+    }
+    chat_delta(mut f, delta)
+}
+
+fn chat_delta(mut f: Flow, delta: std.json.DocNode) {
+    f.partial.push(field(delta, "content"))
+    if delta.get("tool_calls") is .Some(calls) {
+        for i in 0..calls.len() {
+            let .Some(entry) = calls.at(i) else { continue }
+            let .Some(fun) = entry.get("function") else { continue }
+            call_delta(mut f, number(entry, "index", i), field(entry, "id"), field(fun, "name"), field(fun, "arguments"))
+        }
+    }
+}
+
+fn stream_line(mut f: Flow, api: str, line: str) {
+    let text = line.trim()
+    if text.is_empty() || text.starts_with(":") || text.starts_with("event:") || text.starts_with("id:") || text.starts_with("retry:") { return }
+    let data = (std.text.strip_prefix(text, "data:") ?? text.clone()).trim()
+    if data == "[DONE]" || data.is_empty() { return }
+    let .Ok(doc) = try std.json.Doc.parse(data) else { f.error = "Invalid model stream."; return }
+    let root = doc.root()
+    if root.get("error") is .Some(err) {
+        f.error = clip(field(err, "message"), 1024)
+        if f.error.is_empty() { f.error = "The provider refused this request." }
+        return
+    }
+    if api == "openai-completions" { chat_chunk(mut f, root) }
+    if api == "openai-responses" { responses_chunk(mut f, root) }
+    if api == "anthropic-messages" { anthropic_chunk(mut f, root) }
+}
+
+// Frame the raw byte stream before decoding: one code point or one SSE
+// event may be delivered across any number of network reads.
+fn feed(mut f: Flow, api: str, chunk: [u8]) {
+    f.bytes += chunk.len()
+    if f.bytes > 16 * 1024 * 1024 { f.error = "Model response exceeded 16 MiB."; return }
+    let start: u64 = 0
+    for j in 0..chunk.len() {
+        if chunk[j] != 10 { continue }
+        f.buffer.push_bytes(chunk[start..j])
+        if !f.buffer.is_empty() {
+            let line = std.text.from_utf8(f.buffer) ?? ""
+            stream_line(mut f, api, line)
+            f.buffer.clear()
+        }
+        start = j + 1
+    }
+    f.buffer.push_bytes(chunk[start..chunk.len()])
+}
+
+test "SSE splits UTF-8 text and tool arguments across arbitrary reads" {
+    let f = Flow {}
+    let stream = std.bytes.of_str("data: {\"choices\":[{\"delta\":{\"content\":\"Hi 👋\"}}]}\r\n\r\n")
+    for i in 0..stream.len() { feed(mut f, "openai-completions", stream.view_of()[i..i+1]) }
+    assert f.partial == "Hi 👋"
+    stream_line(mut f, "openai-completions", r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","function":{"name":"write","arguments":"{\"path\":"}}]}}]}"#)
+    stream_line(mut f, "openai-completions", r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a\"}"}}]},"finish_reason":"tool_calls"}]}"#)
+    assert f.calls.len() == 1 && f.calls[0].id == "call"
+    assert f.calls[0].args == "{\"path\":\"a\"}" && f.finish == "tool_calls"
+}

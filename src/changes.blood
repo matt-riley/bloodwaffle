@@ -1,0 +1,92 @@
+namespace bloodwaffle
+
+// git is Blood's read-only Git library. No shell, repository hooks or diff drivers.
+@derive(std.Json)
+struct Revision { oid: str, subject: str }
+
+@derive(std.Json)
+struct Change { path: str, status: str }
+
+@derive(std.Json)
+struct Review {
+    history: Vec<Revision> = []
+    files: Vec<Change> = []
+    patch: str = ""
+}
+
+fn before(store_id: Option<git.Oid>, mut store: git.object.Store) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    let .Some(id) = store_id else { return [] }
+    let header = store.read_header(id) ?? fail missing()
+    if header.size > 256 * 1024 { fail invalid("Diff previews are limited to 256 KiB per file.") }
+    store.read_blob(id) ?? fail invalid("Not a regular Git blob.")
+}
+
+fn patch(mut store: git.object.Store, path: str, old: Option<git.Oid>, new: Option<git.Oid>,
+    from: u32, to: u32, worktree: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let a = before(old, mut store)?
+    let b: Vec<u8> = []
+    if !worktree.is_empty() && to != 0 {
+        let data = std.sys.Fs.read_regular_bounded_nofollow("$worktree/$path", 262144) ?? fail invalid("Only regular files up to 256 KiB can be compared.")
+        b = std.bytes.Bytes.into_vec(move data)
+    } else { b = before(new, mut store)? }
+    let diff = git.diff.format_file_patch(path, from, to, old, new, a, b, 3)
+    clip(std.text.from_utf8_lossy(diff.view_of()), 524288)
+}
+
+fn review(rt: Runtime, who: u64, a: Action) -> Review needs { Native, std.sys.Fs } fails { Problem } {
+    if !can_run(rt.db, who, a.id) { fail denied() }
+    let base = canonical(settings(rt.db, a.id, rt.cfg.folder).folder)?
+    let repo = git.open(base) ?? fail invalid("This folder is not in a Git worktree.")
+    let store = git.object.Store.open(repo) ?? fail invalid("Cannot open the Git object store.")
+    let head: Option<git.Oid> = try git.rev.rev_parse(repo, mut store, "HEAD")
+    let out = Review {}
+    let old_tree: Option<git.Oid> = .None
+    if head is .Some(h) {
+        let walk = git.rev.Walk.new(git.rev.WalkOptions { max_count: 50, first_parent: true })
+        walk.push(h)
+        let history = walk.walk(mut store) ?? fail invalid("Cannot read Git history.")
+        for entry in history {
+            let hash = entry.oid.to_hex()
+            out.history.push(Revision { oid: hash.clone(), subject: entry.commit.summary.clone() })
+            if entry.oid == h { old_tree = .Some(entry.commit.tree) }
+            if a.name != hash { continue }
+            let parent: Option<git.Oid> = .None
+            if !entry.commit.parents.is_empty() {
+                let prior = store.read_commit(entry.commit.parents[0]) ?? fail invalid("Missing parent commit.")
+                parent = .Some(prior.tree)
+            }
+            let changes = git.diff.diff_trees(mut store, parent, .Some(entry.commit.tree), git.diff.TreeDiffOptions {}) ?? fail invalid("Cannot compare these commits.")
+            for change in changes {
+                let status = if change.old_mode == 0 { "A" } else if change.new_mode == 0 { "D" } else { "M" }
+                out.files.push(Change { path: change.path.clone(), status })
+                if change.path == a.text {
+                    out.patch = patch(mut store, change.path, change.old_oid, change.new_oid, change.old_mode, change.new_mode, "")?
+                }
+            }
+            return out
+        }
+    }
+    if !a.name.is_empty() { fail invalid("This commit is no longer in the latest 50 commits.") }
+    let rows = git.status.status(repo, git.status.Options.default()) ?? fail invalid("Cannot read repository status.")
+    for r in rows {
+        if out.files.len() >= 2000 { break }
+        out.files.push(Change { path: r.path.clone(), status: r.xy() })
+        if r.path != a.text { continue }
+        if r.path.starts_with("/") || r.path.split("/").contains("..") { fail denied() }
+        let old: Option<git.Oid> = .None
+        let from: u32 = 0
+        if old_tree is .Some(tree) {
+            let obj: Option<git.object.TreeEntry> = try store.read_tree_path(tree, r.path)
+            if obj is .Some(file) { old = .Some(file.oid); from = file.mode }
+        }
+        let to: u32 = 0
+        let disk = "${repo.root}/${r.path}"
+        if std.sys.Fs.exists(disk) ?? false {
+            let path = canonical(disk)?
+            if !path.starts_with("${repo.root}/") || path.starts_with("${rt.cfg.dir}/") { fail denied() }
+            to = 0x81a4
+        }
+        out.patch = patch(mut store, r.path, old, .None, from, to, repo.root)?
+    }
+    out
+}

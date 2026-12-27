@@ -1,0 +1,88 @@
+namespace bloodwaffle
+
+// Bash runs with the server account's authority. No inherited provider keys,
+// shell startup scripts or stdin. SpawnOptions.piped creates a process group.
+fn launch_bash(mut job: Job, call: Call, opts: Settings, cfg: Config, now: u64) needs { std.sys.Process } fails { Problem } {
+    let doc = std.json.Doc.parse(call.args) ?? fail invalid("Malformed command arguments.")
+    let command = field(doc.root(), "command")
+    if command.trim().is_empty() || command.contains("\u{0}") || command.len() > 65536 {
+        fail invalid("Expected a command up to 64 KiB.")
+    }
+    let timeout = number(doc.root(), "timeout", 120)
+    if timeout == 0 || timeout > 1800 { fail invalid("Choose a timeout between 1 and 1800 seconds.") }
+    let cmd = std.sys.command("/bin/bash")
+    cmd.args = ["--noprofile", "--norc", "-c", command.clone()]
+    cmd.cwd = opts.folder.clone()
+    cmd.env = .Some(cfg.shell_env.clone())
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stderr = .MergeStdout
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { fail unavailable("Could not start Bash in the project folder.") }
+    job.children.push_linear(move child)
+    job.deadline = now + timeout * 1000
+    job.clipped = false
+    job.output.clear()
+    job.flow.progress = command
+}
+
+fn command_tail(bytes: [u8], max_lines: u64, clipped: bool) -> str {
+    let at = bytes.len
+    let lines: u64 = 0
+    while at > 0 {
+        if bytes[at-1] == 10 && at < bytes.len {
+            lines += 1
+            if lines == max_lines { break }
+        }
+        at -= 1
+    }
+    let s = std.text.from_utf8_lossy(bytes[at..bytes.len])
+    if at > 0 || clipped { "[Showing the end of the output]\n$s" } else { s }
+}
+
+fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bool needs { std.sys.Process } {
+    let .Ok(child) = try job.children.pop_linear() else { return false }
+    let error = ""
+    let complete = false
+    let changed = false
+    if now >= job.deadline { error = "Command timed out." }
+    if error.is_empty() {
+        for _ in 0..8 {
+            let buf = std.bytes.Bytes.new()
+            let r = try child.read_stdout_within(mut buf, 0)
+            if r is .Err(e) {
+                if !(e.kind is .TimedOut) && !(e.kind is .WouldBlock) { error = "Failed to read command output." }
+                break
+            }
+            if buf.is_empty() {
+                if (child.try_wait() ?? .None) is .Some(exit) {
+                    match exit {
+                        .Code { code } => { if code != 0 { error = "Command exited with code $code." } }
+                        .Signal { number } => error = "Command stopped by signal $number."
+                        .Unknown => error = "Unknown command status."
+                    }
+                    complete = true
+                }
+                break
+            }
+            changed = true
+            job.output.push_bytes(buf.view_of())
+            let end = job.output.len()
+            if end > policy.maxBytes {
+                job.output = job.output.slice(end - policy.maxBytes, end)
+                job.clipped = true
+            }
+        }
+    }
+    if !complete && error.is_empty() {
+        if changed { job.flow.progress = command_tail(job.output, 24, job.clipped) }
+        job.children.push_linear(move child)
+        return changed
+    }
+    std.sys.IoChild.abort(move child)
+    let text = command_tail(job.output, policy.maxLines, job.clipped)
+    if !error.is_empty() { text.push("\n$error") }
+    if text.is_empty() { text = "(No output)" }
+    job.output.clear()
+    record_tool(mut db, i, mut job, text, !error.is_empty(), now)
+    true
+}

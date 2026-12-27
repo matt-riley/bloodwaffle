@@ -1,0 +1,99 @@
+namespace bloodwaffle
+
+fn fixture() -> Site {
+    let db = fresh("Matt", "/work", 100)
+    let guest = mint(mut db)
+    db.people.push(Person { id: guest, name: "Guest" })
+    db
+}
+
+test "a sparse command round trips" {
+    let a = std.json.decode<Action>(r#"{"op":"read"}"#)?
+    assert a.id == 0 && a.op == "read"
+    let db = std.json.decode<Site>(std.json.encode(fixture()))?
+    assert db.people.len() == 2
+}
+
+test "group inheritance, direct None, restore inheritance and privacy" {
+    let db = fixture()
+    let g = change(mut db, OWNER, Action { op: "group", name: "Team" }, 1)?.id
+    let _ = change(mut db, OWNER, Action { op: "member", id: g, subject: 4, flag: true }, 1)?
+    set_grant(mut db, ROOT, g, EDIT, false)?
+    assert access(db, 4, 3) == EDIT
+    set_grant(mut db, 2, 4, 0, false)?
+    assert access(db, 4, 3) == 0
+    set_grant(mut db, 2, 4, 0, true)?
+    assert access(db, 4, 3) == EDIT
+    let _ = change(mut db, OWNER, Action { op: "privacy", id: 2, flag: true }, 1)?
+    assert access(db, 4, 3) == 0
+    set_grant(mut db, 3, 4, VIEW, false)?
+    assert access(db, 4, 3) == VIEW && access(db, 4, 2) == 0
+    assert access(db, OWNER, 3) == ADMIN
+}
+
+test "roles check each operation and edits reject lost updates" {
+    let db = fixture()
+    let a = Action { op: "edit", id: 3, version: 1, text: "A" }
+    for role in 0..=ADMIN {
+        set_grant(mut db, 2, 4, role, false)?
+        assert (try change(mut db, 4, Action { op: "work", subject: 4, flag: true }, 1)).is_err()
+        assert !has_work(db, 4)
+        assert (try change(mut db, 4, Action { op: "create", kind: "session", name: "Chat", id: 2 }, 1)).is_ok() == (role >= PARTICIPATE)
+        a.version = db.places[2].version
+        assert (try change(mut db, 4, a, 1)).is_ok() == (role >= PARTICIPATE)
+        assert (try change(mut db, 4, a, 1)).is_err()
+    }
+}
+test "links expire, can be redeemed once and stop working after issuer demotion" {
+    let db = fixture()
+    set_grant(mut db, 2, 4, ADMIN, false)?
+    let a = Action { op: "invite", id: 2, role: PARTICIPATE }
+    let _ = issue(mut db, 4, a, "invite", 50)?
+    assert (try redeem(mut db, "invite", 0, "Reader", 50 + DAY)).is_err()
+    set_grant(mut db, 2, 4, EDIT, false)?
+    assert (try redeem(mut db, "invite", 0, "Reader", 60)).is_err()
+    set_grant(mut db, 2, 4, ADMIN, false)?
+    let id = redeem(mut db, "invite", 0, "Reader", 60)?
+    assert access(db, id, 3) == PARTICIPATE
+    assert (try redeem(mut db, "invite", 0, "Another", 60)).is_err()
+    begin_login(mut db, id, "login", 60)
+    assert authenticated(db, "login", 61)? == id
+    assert (try authenticated(db, "login", 60 + 30 * DAY)).is_err()
+    let _ = change(mut db, OWNER, Action { op: "block", subject: id, flag: true }, 62)?
+    assert (try authenticated(db, "login", 63)).is_err()
+    assert access(db, id, 2) == 0
+}
+
+fn role_case(rows: Vec<Grant>, expected: u64, private_child: bool = false) {
+    let db = fixture()
+    db.groups = [Group { id: 5, name: "G", members: [4] }, Group { id: 6, name: "H", members: [4] }]
+    db.places[2].isolated = private_child
+    db.grants = rows.clone()
+    assert access(db, 4, 3) == expected
+}
+
+fn grant_at(place: u64, subject: u64, role: u64) -> Grant { Grant { place, subject, role } }
+
+test "personal and group precedence" {
+    role_case([grant_at(2,5,EDIT), grant_at(3,4,VIEW)], VIEW)
+    role_case([grant_at(2,4,EDIT), grant_at(3,5,0)], EDIT)
+    role_case([grant_at(1,4,VIEW), grant_at(2,5,ADMIN)], ADMIN)
+    role_case([grant_at(2,4,EDIT), grant_at(3,5,VIEW)], EDIT)
+    role_case([grant_at(2,5,EDIT), grant_at(2,6,VIEW)], EDIT)
+    role_case([grant_at(2,5,EDIT), grant_at(2,6,VIEW), grant_at(3,5,0)], VIEW)
+    role_case([grant_at(2,6,EDIT), grant_at(3,5,VIEW)], VIEW)
+    role_case([grant_at(2,4,0), grant_at(3,5,EDIT)], 0)
+    role_case([grant_at(1,4,ADMIN), grant_at(3,4,0)], ADMIN, true)
+    role_case([grant_at(2,4,EDIT)], 0, true)
+    role_case([grant_at(2,4,0), grant_at(3,4,VIEW)], VIEW)
+    role_case([grant_at(1,5,ADMIN), grant_at(2,5,0)], ADMIN, true)
+}
+
+test "new content grants editor creators Admin, with no machine grant" {
+    let db = fixture()
+    set_grant(mut db, 2, 4, EDIT, false)?
+    let id = new_place(mut db, 4, Action { op:"create", kind:"document", name:"Plan", id:2 }, 1)?
+    assert access(db, 4, id) == ADMIN
+    assert !has_work(db, 4)
+    assert access(db, 4, 2) == EDIT
+}

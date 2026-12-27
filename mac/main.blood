@@ -1,0 +1,102 @@
+namespace desktop
+
+// Keep the server lifecycle and the owner credential inside the Blood process.
+// The AppKit bridge only owns native menus, windows and an ephemeral WebKit store.
+extern service Mac {
+    fn resources(mut out: [u8]) -> i32 = "waffle_resources"
+    fn window(url: [u8], smoke: i32) -> i32 = "waffle_window"
+    fn error(message: [u8]) = "waffle_error"
+}
+
+fn link(text: str) -> str {
+    for line in text.lines() {
+        let fields = line.trim().split(" ")
+        if fields.is_empty() { continue }
+        let value = fields[fields.len() - 1]
+        if !value.starts_with("http://127.0.0.1:") { continue }
+        let parts = value.split("/#owner=")
+        if parts.len() != 2 || parts[1].len() != 64 || !std.enc.is_lower_hex(parts[1]) { continue }
+        let port = std.num.parse_u64(parts[0][17..parts[0].len()]) ?? 0
+        if port > 0 && port <= 65535 { return value.clone() }
+    }
+    ""
+}
+
+fn failure(message: str, smoke: bool) -> u8 needs { Mac, std.sys.Stdio } {
+    if smoke { std.sys.Stdio.eprintln(message) }
+    else { Mac.error(message) }
+    1
+}
+
+fn show(url: str, smoke: bool) -> u8 needs { Mac, std.sys.Stdio } {
+    if url.is_empty() { return failure("The server did not return a local sign-in link.", smoke) }
+    if Mac.window(url, if smoke { 1 } else { 0 }) != 0 { return 1 }
+    0
+}
+
+fn launch() -> u8 needs { Mac, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let smoke = std.os.args().contains("--smoke-test")
+    let buf = Vec.filled(4096, 0u8)
+    let n = Mac.resources(mut buf)
+    if n < 1 { return failure("The app's resources could not be found.", smoke) }
+    let resources = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? ""
+    let exe = "$resources/../MacOS/bloodwaffle-server"
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return failure("HOME is missing.", smoke) }
+    let dir = std.sys.Env.var("BLOODWAFFLE_DIR") ?? "$home/.bloodwaffle"
+    let cmd = std.sys.command(exe)
+    cmd.args = ["login", "--dir", dir.clone()]
+    cmd.timeout_ns = 5_000_000_000
+    let running: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if running is .Some(result) {
+        return show(link(result.stdout), smoke)
+    }
+    let folder = std.sys.Env.var("BLOODWAFFLE_FOLDER") ?? "$home/Bloodwaffle"
+    if (try std.sys.Fs.make_dir_all(folder)).is_err() { return failure("Could not create $folder.", smoke) }
+    let port = std.sys.Env.var("BLOODWAFFLE_PORT") ?? "8798"
+    cmd.args = ["server", "--dir", dir.clone(), "--port", port.clone(), "--folder", folder, "--watch-parent"]
+    cmd.timeout_ns = 0
+    let .Ok(child) = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) else {
+        return failure("Could not start the bundled server.", smoke)
+    }
+    let output = std.bytes.Bytes.new()
+    let url = ""
+    for _ in 0..30 {
+        let result = try child.read_stdout_within(mut output, 400_000_000)
+        if result is .Ok(count) {
+            if count == 0 { break }
+            url = link(output.to_str() ?? "")
+            if !url.is_empty() { break }
+        }
+    }
+    if url.is_empty() {
+        let err = std.bytes.Bytes.new()
+        let _ = child.read_stderr_within(mut err, 100_000_000) ?? 0
+        std.sys.IoChild.abort(move child)
+        let detail = err.to_str() ?? ""
+        return failure("Unable to start Bloodwaffle on port $port.\n$detail", smoke)
+    }
+    let status = show(url, smoke)
+    cmd.args = ["stop", "--dir", dir]
+    cmd.timeout_ns = 3_000_000_000
+    if (child.try_wait() ?? .None).is_none() {
+        let stopped: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if stopped.is_none() { std.sys.Stdio.eprintln("Could not request a graceful shutdown.") }
+    }
+    if (child.wait_within(4_000_000_000) ?? .None).is_some() {
+        if (try std.sys.IoChild.close_exit(move child)).is_err() { std.sys.Stdio.eprintln("Server shutdown failed.") }
+    } else { std.sys.IoChild.abort(move child) }
+    status
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Mac } { launch() }
+}
+
+test "only local owner links are passed to WebKit" {
+    let key = "a1".repeat(32)
+    let url = "http://127.0.0.1:8798/#owner=$key"
+    assert link("Owner link: $url\n") == url
+    assert link("http://127.0.0.1:80@malicious.invalid/#owner=$key").is_empty()
+    assert link("https://example.org/#owner=$key").is_empty()
+}

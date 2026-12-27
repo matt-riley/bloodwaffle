@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+FROM node:24-trixie-slim AS builder
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential clang libssl-dev libcurl4-openssl-dev \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eu; case "$TARGETARCH" in \
+    arm64) arch=arm64; sha=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e ;; \
+    amd64) arch=x86_64; sha=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a ;; \
+    *) exit 1 ;; esac; \
+    curl -fLsS --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-$arch.tar.gz" -o /tmp/blood.tar.gz; \
+    echo "$sha  /tmp/blood.tar.gz" | sha256sum -c -; \
+    mkdir /opt/blood; tar xzf /tmp/blood.tar.gz -C /opt/blood; rm /tmp/blood.tar.gz
+ENV PATH=/opt/blood:$PATH
+WORKDIR /build
+COPY package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY package.blood package.lock ./
+COPY src ./src
+RUN blood pkg fetch && blood check && blood test
+COPY web ./web
+COPY scripts/assets.mjs scripts/build.mjs ./scripts/
+RUN BLOOD_CPU=generic node scripts/build.mjs
+COPY LICENSE ./
+COPY notices ./notices
+RUN cp /opt/blood/LICENSE /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt web/vendor/LICENSE-* notices/
+COPY tests ./tests
+RUN --network=none node --test tests/server.test.mjs
+
+FROM debian:trixie-slim AS app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep bash \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -m -u 1000 -s /bin/bash waffle
+ENV HOME=/home/waffle PATH=/opt/bloodwaffle:$PATH
+RUN install -d -m 0700 -o waffle -g waffle /workspace /home/waffle/.bloodwaffle
+COPY --from=builder /build/bloodwaffle /opt/bloodwaffle/bloodwaffle
+COPY --from=builder /build/LICENSE /opt/bloodwaffle/LICENSE
+COPY --from=builder /build/notices /opt/bloodwaffle/notices
+USER waffle
+WORKDIR /workspace
+EXPOSE 8798
+HEALTHCHECK --interval=30s --timeout=4s --start-period=5s --retries=3 CMD curl -fsS http://127.0.0.1:8798/health || exit 1
+ENTRYPOINT ["bloodwaffle"]
+CMD ["server","--host","0.0.0.0","--no-login-link","--folder","/workspace"]

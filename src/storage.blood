@@ -1,0 +1,112 @@
+namespace bloodwaffle
+
+extern service Native {
+    fn connect(url: [u8], headers: [u8], body: [u8]) -> i32 = "bw_connect"
+    fn receive(id: i32, mut bytes: [u8]) -> i32 = "bw_receive"
+    fn disconnect(id: i32) = "bw_disconnect"
+    fn private_mode() = "bw_private_mode"
+    fn open_dir(path: [u8], lock: i32) -> i32 = "bw_private"
+    fn unlock(fd: i32) = "bw_unlock"
+    fn real(path: [u8], mut buf: [u8]) -> i32 = "bw_real"
+    fn bin_dir(mut buf: [u8]) -> i32 = "bw_bin_dir"
+    fn sha(data: [u8], mut buf: [u8]) = "bw_sha"
+    fn term_open(folder: [u8], mut fd: [i32]) -> i32 = "bw_term_open"
+    fn term_size(fd: i32, cols: i32, rows: i32) -> i32 = "bw_term_size"
+    fn term_write(fd: i32, data: [u8]) -> i32 = "bw_term_write"
+    fn term_read(fd: i32, mut data: [u8]) -> i32 = "bw_term_read"
+    fn term_close(pid: i32, fd: i32) = "bw_term_close"
+    fn pid() -> i32 = "bw_pid"
+    fn parent_pid() -> i32 = "bw_parent_pid"
+}
+
+fn adjacent_web() -> str needs { Native } fails { Problem } {
+    let buf = Vec.filled(4096, 0u8)
+    let n = Native.bin_dir(mut buf)
+    if n < 0 { fail unavailable("Unable to locate the web directory. Set --web.") }
+    let dir = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? fail invalid("Expected a UTF-8 path.")
+    "$dir/web"
+}
+
+fn canonical(path: str) -> str needs { Native } fails { Problem } {
+    let buf = Vec.filled(4096, 0u8)
+    let n = Native.real(path, mut buf)
+    if n <= 0 { fail invalid("The path does not exist or cannot be opened.") }
+    std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? fail invalid("Expected a UTF-8 path.")
+}
+
+fn folder_path(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    let p = canonical(path)?
+    let stat = std.sys.Fs.stat(p) ?? fail invalid("Cannot open the folder.")
+    if !(stat.kind is .Dir) { fail invalid("Choose a directory.") }
+    p
+}
+
+fn save(db: Site, dir: str) needs { std.sys.Fs } fails { Problem } {
+    let text = std.json.encode(db)
+    std.sys.Fs.write_atomic("$dir/site.json", text) ?? fail unavailable("Cannot save the site. Check disk space and permissions.")
+}
+
+fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys.Fs } fails { Problem } {
+    let path = "$dir/site.json"
+    let exists = std.sys.Fs.exists(path) ?? fail unavailable("Cannot access site.json.")
+    if !exists {
+        let db = fresh(name, folder, now)
+        save(db, dir)?
+        return db
+    }
+    let text = std.sys.Fs.read_text(path) ?? fail unavailable("Cannot read site.json.")
+    let db = std.json.decode<Site>(text) ?? fail unavailable("Invalid site.json. Restore a backup before starting.")
+    if db.schema != 1 || db.people.is_empty() || db.places.is_empty() || db.people[0].id != OWNER || db.places[0].id != ROOT {
+        fail unavailable("Unexpected site format.")
+    }
+    for i in 0..db.places.len() {
+        if db.places[i].running {
+            db.places[i].running = false
+            repair_history(mut db.places[i])
+            let _ = append_event(mut db, i, "error", 0, "Server", "The server stopped during this turn. Check the project before continuing.", now)
+        }
+    }
+    prune(mut db, now)
+    for i in 0..db.logins.len() {
+        if db.logins[i].id == 0 {
+            let id = mint(mut db)
+            db.logins[i].id = id
+        }
+    }
+    save(db, dir)?
+    db
+}
+
+@derive(std.Json)
+struct LocalLink { digest: str, expires: u64 }
+
+fn owner_link(dir: str, base: str, now: u64) -> str needs { std.sys.Fs, std.sys.Random, Native } fails { Problem } {
+    let key = secret()?
+    let data = LocalLink { digest: fingerprint(key), expires: now + 900000 }
+    std.sys.Fs.write_atomic("$dir/login.json", std.json.encode(data)) ?? fail unavailable("Could not issue an owner link.")
+    "$base/#owner=$key"
+}
+
+fn claim_owner(dir: str, digest: str, now: u64) needs { std.sys.Fs } fails { Problem } {
+    let bad = Problem { status: 410, error: "Owner link is invalid or expired. Run bloodwaffle login for a new one." }
+    let text = std.sys.Fs.read_text("$dir/login.json") ?? fail bad
+    let link = std.json.decode<LocalLink>(text) ?? fail bad
+    if now >= link.expires || digest != link.digest { fail bad }
+    std.sys.Fs.remove("$dir/login.json") ?? fail bad
+}
+
+test "private storage loads and interrupted runs are reconciled" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site")?
+        let db = load_site("/site", "Ada", "/work", 1)?
+        let _ = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Chat" }, 22)?
+        db.places[3].running = true
+        save(db, "/site")?
+        let restored = load_site("/site", "Eve", "/other", 30)?
+        assert restored.people[0].name == "Ada" && !restored.places[3].running
+        assert restored.places[3].events[0].kind == "error"
+        std.sys.write_text("/site/site.json", "broken")?
+        assert (try load_site("/site", "Eve", "/other", 30)).is_err()
+        assert std.sys.Fs.read_text("/site/site.json")? == "broken"
+    }
+}

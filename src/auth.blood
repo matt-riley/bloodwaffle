@@ -1,0 +1,137 @@
+namespace bloodwaffle
+
+fn timestamp() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall().ns
+    if t <= 0 { 0 } else { t.to_u64() / 1_000_000 }
+}
+
+fn secret() -> str needs { std.sys.Random } fails { Problem } {
+    let .Ok(bytes) = try std.sys.Random.bytes(32) else { fail unavailable("System randomness is unavailable.") }
+    std.enc.hex_str(bytes)
+}
+
+fn fingerprint(value: str) -> str needs { Native } {
+    let out = Vec.filled(32, 0u8)
+    Native.sha(value, mut out)
+    std.enc.hex_str(out)
+}
+
+fn authenticated(db: Site, digest: str, now: u64) -> u64 fails { Problem } {
+    for l in db.logins {
+        if l.expires > now && l.digest == digest {
+            let i = person(db, l.person)?
+            if !db.people[i].blocked { return l.person }
+        }
+    }
+    fail Problem { status: 401, error: "Sign in with a fresh link." }
+}
+
+fn prune(mut db: Site, now: u64) {
+    db.logins.retain { l => l.expires > now }
+    db.tickets.retain { t => t.expires > now }
+}
+
+fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fails { Problem } {
+    let place = a.id
+    let expires = now + DAY
+    if a.op == "pair" || a.subject != 0 {
+        if who != OWNER && who != a.subject { fail denied() }
+        let i = person(db, a.subject)?
+        if db.people[i].blocked { fail denied() }
+        place = 0
+        expires = now + 900000
+    } else {
+        let _ = check(db, who, place, ADMIN)?
+        if a.role < VIEW || a.role > ADMIN { fail invalid("Choose an invitation role.") }
+    }
+    prune(mut db, now)
+    let id = mint(mut db)
+    db.tickets.push(Ticket { id, place, role: a.role, person: a.subject,
+        digest: digest.clone(), expires, issuedBy: who })
+    Answer { id }
+}
+
+fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 fails { Problem } {
+    for i in 0..db.tickets.len() {
+        let t = db.tickets[i].clone()
+        if t.digest != ticket || t.expires <= now { continue }
+        let who = current
+        if t.person != 0 {
+            who = t.person
+            let u = person(db, who)?
+            if (t.issuedBy != OWNER && t.issuedBy != who) || db.people[u].blocked { fail denied() }
+        } else {
+            if access(db, t.issuedBy, t.place) < ADMIN { fail denied() }
+            if who == 0 {
+                let label = clean_name(name)?
+                who = mint(mut db)
+                db.people.push(Person { id: who, name: label })
+            }
+            if access(db, who, t.place) < t.role {
+                set_grant(mut db, t.place, who, t.role, false)?
+            }
+        }
+        let _ = db.tickets.remove(i) ?? fail missing()
+        return who
+    }
+    fail Problem { status: 410, error: "This link has expired, was used or was revoked." }
+}
+
+fn begin_login(mut db: Site, who: u64, digest: str, now: u64, device: str = "") {
+    prune(mut db, now)
+    let id = mint(mut db)
+    db.logins.push(Login { id, person: who, digest: digest.clone(), expires: now + 30 * DAY,
+        created: now, device: clip(device, 100) })
+}
+
+@derive(std.Json)
+struct Device {
+    id: u64
+    current: bool
+    name: str
+    expires: u64
+    created: u64
+    pending: bool = false
+}
+
+fn devices(db: Site, who: u64, digest: str, now: u64) -> Vec<Device> {
+    let result: Vec<Device> = []
+    for l in db.logins {
+        if l.person != who || l.expires <= now { continue }
+        result.push(Device { id: l.id, current: l.digest == digest, name: l.device.clone(), expires: l.expires, created: l.created })
+    }
+    for t in db.tickets {
+        if t.person == 0 || t.expires <= now || (t.person != who && t.issuedBy != who) { continue }
+        let .Ok(i) = try person(db, t.person) else { continue }
+        result.push(Device { id: t.id, current: false, name: db.people[i].name.clone(), expires: t.expires,
+            created: 0, pending: true })
+    }
+    result
+}
+
+fn account(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer needs { Native, std.sys.Random } fails { Problem } {
+    match a.op {
+        "logout" => db.logins.retain { l => l.digest != digest }
+        "logoutAll" => {
+            db.logins.retain { l => l.person != who }
+            db.tickets.retain { t => t.person != who && (t.person == 0 || t.issuedBy != who) }
+        }
+        "revoke" => {
+            if a.id == 0 { fail missing() }
+            db.logins.retain { l => l.person != who || l.id != a.id }
+            db.tickets.retain { t => t.person == 0 || (t.person != who && t.issuedBy != who) || t.id != a.id }
+        }
+        "pair" | "invite" => {
+            let token = secret()?
+            let ans = issue(mut db, who, a, fingerprint(token), now)?
+            ans.token = token
+            return ans
+        }
+        "withdraw" => {
+            let _ = check(db, who, a.id, ADMIN)?
+            db.tickets.retain { t => t.place != a.id || t.id != a.subject }
+        }
+        _ => return change(mut db, who, a, now)?
+    }
+    Answer {}
+}

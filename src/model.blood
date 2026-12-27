@@ -1,0 +1,404 @@
+namespace bloodwaffle
+
+// IDs are local to one installation. The root place and the owner are permanent.
+const ROOT: u64 = 1
+const OWNER: u64 = 1
+const VIEW: u64 = 1
+const PARTICIPATE: u64 = 2
+const EDIT: u64 = 3
+const ADMIN: u64 = 4
+const DAY: u64 = 86_400_000
+
+@derive(std.Json)
+struct Person {
+    id: u64
+    name: str
+    pins: Vec<u64> = []
+    work: bool = false
+    blocked: bool = false
+}
+
+@derive(std.Json)
+struct Group { id: u64, name: str, members: Vec<u64> = [] }
+
+@derive(std.Json, Copy)
+struct Grant { place: u64, subject: u64, role: u64 }
+
+@derive(std.Json)
+struct Ticket {
+    id: u64
+    place: u64
+    role: u64
+    person: u64 = 0
+    digest: str
+    expires: u64
+    issuedBy: u64
+}
+
+@derive(std.Json)
+struct Login {
+    person: u64
+    digest: str
+    expires: u64
+    id: u64 = 0
+    created: u64 = 0
+    device: str = ""
+}
+
+@derive(std.Json)
+struct Event {
+    id: u64
+    kind: str
+    author: u64
+    name: str
+    text: str
+    time: u64
+    detail: str = ""
+}
+
+@derive(std.Json)
+struct Edition { version: u64, text: str, time: u64 }
+
+@derive(std.Json)
+struct Place {
+    id: u64
+    parent: u64
+    kind: str
+    name: str
+    folder: str = ""
+    trusted: bool = false
+    model: str = ""
+    thinking: str = ""
+    instructions: str = ""
+    isolated: bool = false
+    archived: bool = false
+    updated: u64 = 0
+    version: u64 = 1
+    text: str = ""
+    editions: Vec<Edition> = []
+    data: str = "{}"
+    dataVersion: u64 = 1
+    events: Vec<Event> = []
+    conversation: Vec<Message> = []
+    coding: Coding = Coding {}
+    running: bool = false
+}
+
+@derive(std.Json)
+struct Site {
+    schema: u64 = 1
+    next: u64 = 4
+    people: Vec<Person>
+    places: Vec<Place>
+    groups: Vec<Group> = []
+    grants: Vec<Grant> = []
+    tickets: Vec<Ticket> = []
+    logins: Vec<Login> = []
+}
+
+@derive(std.Json)
+struct Action {
+    op: str
+    coding: Coding = Coding {}
+    id: u64 = 0
+    subject: u64 = 0
+    role: u64 = 0
+    version: u64 = 0
+    name: str = ""
+    kind: str = ""
+    text: str = ""
+    folder: str = ""
+    model: str = ""
+    thinking: str = ""
+    flag: bool = false
+    token: str = ""
+    attachment: u64 = 0
+    files: Vec<Attachment> = []
+    after: u64 = 0
+}
+
+@derive(std.Json)
+struct Answer {
+    id: u64 = 0
+    token: str = ""
+    version: u64 = 0
+    destination: u64 = 0
+}
+
+@derive(std.Json, Show)
+struct Problem { status: u16, error: str }
+
+fn invalid(msg: str) -> Problem { Problem { status: 400, error: msg.clone() } }
+fn denied() -> Problem { Problem { status: 403, error: "You do not have permission for this action." } }
+fn missing() -> Problem { Problem { status: 404, error: "This item is unavailable." } }
+fn conflict(msg: str) -> Problem { Problem { status: 409, error: msg.clone() } }
+fn unavailable(msg: str) -> Problem { Problem { status: 503, error: msg.clone() } }
+
+fn fresh(name: str, folder: str, time: u64) -> Site {
+    Site {
+        people: [Person { id: OWNER, name: name.clone(), work: true }],
+        places: [
+            Place { id: ROOT, parent: 0, kind: "global", name: "Global", updated: time },
+            Place { id: 2, parent: ROOT, kind: "project", name: "Workspace", folder: folder.clone(), updated: time },
+            Place { id: 3, parent: 2, kind: "document", name: "Welcome", updated: time, text: """
+# Welcome to Bloodwaffle
+
+Start a session in this space. Choose a model in the composer or use the default from Settings.
+
+## Work together
+
+- Use **Share** to invite someone to the space or a single session.
+- Write shared Markdown documents and attach one with **+** in the composer.
+- Open **Search** with Cmd+K or Ctrl+K to find sessions, messages and documents.
+
+## On this machine
+
+The owner chooses the project folder. Running the agent with tools or using the terminal gives access to the server's operating system account. Only give machine access to someone you trust with that account.
+
+Edit this document to replace it with your project notes.
+""" },
+        ],
+    }
+}
+
+fn mint(mut db: Site) -> u64 {
+    let id = db.next
+    db.next += 1
+    id
+}
+
+fn locate(db: Site, id: u64) -> u64 fails { Problem } {
+    for i in 0..db.places.len() { if db.places[i].id == id { return i } }
+    fail missing()
+}
+
+fn person(db: Site, id: u64) -> u64 fails { Problem } {
+    for i in 0..db.people.len() { if db.people[i].id == id { return i } }
+    fail missing()
+}
+
+fn group(db: Site, id: u64) -> u64 fails { Problem } {
+    for i in 0..db.groups.len() { if db.groups[i].id == id { return i } }
+    fail missing()
+}
+
+fn has_work(db: Site, who: u64) -> bool {
+    let .Ok(i) = try person(db, who) else { return false }
+    !db.people[i].blocked && db.people[i].work
+}
+
+// Resolve personal and group rows separately.
+// A None row for one group masks only that group's more distant grants. An Admin
+// grant always passes Privacy and None, which is why we must walk the entire path.
+fn access(db: Site, who: u64, id: u64) -> u64 {
+    let .Ok(u) = try person(db, who) else { return 0 }
+    if db.people[u].blocked { return 0 }
+    let current = id
+    let own: Option<u64> = .None
+    let groups: u64 = 0
+    let stopped: Vec<u64> = []
+    let private_boundary = false
+    for _ in 0..db.places.len() {
+        let .Ok(i) = try locate(db, current) else { return 0 }
+        if who == OWNER { return ADMIN }
+        let here: u64 = 0
+        for g in db.grants {
+            if g.place != current { continue }
+            if g.subject == who {
+                if g.role == ADMIN { return ADMIN }
+                if !private_boundary && own.is_none() { own = .Some(g.role) }
+                continue
+            }
+            let .Ok(j) = try group(db, g.subject) else { continue }
+            if !db.groups[j].members.contains(who) { continue }
+            if g.role == ADMIN { return ADMIN }
+            if private_boundary || stopped.contains(g.subject) { continue }
+            if g.role == 0 { stopped.push(g.subject) }
+            here = std.num.max(here, g.role)
+        }
+        if own.is_none() && groups == 0 { groups = here }
+        if db.places[i].isolated { private_boundary = true }
+        current = db.places[i].parent
+        if current == 0 { break }
+    }
+    if own is .Some(0) { return 0 }
+    std.num.max(own ?? 0, groups)
+}
+
+fn check(db: Site, who: u64, id: u64, minimum: u64) -> u64 fails { Problem } {
+    let role = access(db, who, id)
+    if role == 0 { fail missing() }
+    if role < minimum { fail denied() }
+    locate(db, id)?
+}
+
+fn active(db: Site, id: u64) -> bool {
+    let current = id
+    for _ in 0..db.places.len() {
+        let .Ok(i) = try locate(db, current) else { return false }
+        if db.places[i].archived { return false }
+        if current == ROOT { return true }
+        current = db.places[i].parent
+    }
+    false
+}
+
+fn clean_name(raw: str) -> str fails { Problem } {
+    let name = raw.trim()
+    if name.is_empty() || name.len() > 160 { fail invalid("Enter a name of 1–160 bytes.") }
+    for c in name.chars() {
+        if c < 32 || c == 127 { fail invalid("Use a single line for the name.") }
+    }
+    name
+}
+
+fn clip(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    text[0..text.floor_char_boundary(limit)].clone()
+}
+
+fn new_place(mut db: Site, who: u64, a: Action, now: u64) -> u64 fails { Problem } {
+    let is_chat = a.kind == "session"
+    let required = if is_chat { PARTICIPATE } else { EDIT }
+    let p = check(db, who, a.id, required)?
+    if !active(db, a.id) { fail conflict("Restore the parent first.") }
+    if a.flag && access(db, who, a.id) < ADMIN { fail denied() }
+    if !is_chat && a.kind != "project" && !is_content(a.kind) { fail invalid("Unknown kind.") }
+    let parent = db.places[p].kind.clone()
+    if is_content(parent) || (parent == "session" && !is_content(a.kind)) { fail invalid("Choose a space for this item.") }
+    if !a.folder.is_empty() && (who != OWNER || a.kind != "project") { fail denied() }
+    if a.text.len() > 262144 || (!is_content(a.kind) && !a.text.is_empty()) { fail invalid("Invalid content. The limit is 256 KiB.") }
+    let name = clean_name(a.name)?
+    let id = mint(mut db)
+    db.places.push(Place {
+        id, parent: a.id, kind: a.kind.clone(), name, folder: a.folder.clone(),
+        isolated: a.flag, updated: now, text: a.text.clone(),
+    })
+    if who != OWNER && access(db, who, a.id) >= EDIT { db.grants.push(Grant { place: id, subject: who, role: ADMIN }) }
+    id
+}
+
+fn append_event(mut db: Site, i: u64, kind: str, who: u64, name: str, text: str, time: u64, detail: str = "") -> u64 {
+    let id = mint(mut db)
+    db.places[i].events.push(Event { id, kind: kind.clone(), author: who, name: name.clone(),
+        text: text.clone(), time, detail: detail.clone() })
+    db.places[i].updated = time
+    id
+}
+
+fn set_grant(mut db: Site, id: u64, subject: u64, role: u64, remove: bool) fails { Problem } {
+    if subject == OWNER || role > ADMIN { fail invalid("Invalid grant.") }
+    if (try person(db, subject)).is_err() && (try group(db, subject)).is_err() { fail missing() }
+    db.grants.retain { g => g.place != id || g.subject != subject }
+    if !remove { db.grants.push(Grant { place: id, subject, role }) }
+}
+
+fn valid_thinking(value: str) -> bool {
+    value == "" || value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh"
+}
+
+fn validate_model(model: str, thinking: str) fails { Problem } {
+    if !valid_thinking(thinking) || model.len() > 256 || model.starts_with("-") || model.starts_with("@") || model.contains("\u{0}") {
+        fail invalid("Invalid model or thinking level.")
+    }
+}
+
+fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem } {
+    let u = person(db, who)?
+    if db.people[u].blocked { fail denied() }
+    match a.op {
+        "create" => return Answer { id: new_place(mut db, who, a, now)? }
+        "coding" => {
+            if who != OWNER { fail denied() }
+            let i = check(db, who, a.id, ADMIN)?
+            if !active(db, a.id) || is_content(db.places[i].kind) { fail invalid("Choose an active space or session.") }
+            if a.coding.maxLines < 100 || a.coding.maxLines > 100000 || a.coding.maxBytes < 4096 || a.coding.maxBytes > 10485760 {
+                fail invalid("Use 100–100,000 lines and 4 KiB–10 MiB of output.")
+            }
+            db.places[i].coding = a.coding
+        }
+        "widget-state" => return Answer { id: a.id, version: widget_state(mut db, who, a, now)? }
+        "profile" => db.people[u].name = clean_name(a.name)?
+        "work" | "block" => {
+            if who != OWNER || a.subject == OWNER { fail denied() }
+            let target = person(db, a.subject)?
+            if a.op == "work" { db.people[target].work = a.flag }
+            else {
+                db.people[target].blocked = a.flag
+                db.people[target].work = false
+                db.logins.retain { l => l.person != a.subject }
+                db.tickets.retain { t => t.person != a.subject && t.issuedBy != a.subject }
+            }
+        }
+        "group" => {
+            if who != OWNER { fail denied() }
+            let id = mint(mut db)
+            db.groups.push(Group { id, name: clean_name(a.name)? })
+            return Answer { id }
+        }
+        "member" => {
+            if who != OWNER { fail denied() }
+            let g = group(db, a.id)?
+            let _ = person(db, a.subject)?
+            db.groups[g].members.retain { m => m != a.subject }
+            if a.flag { db.groups[g].members.push(a.subject) }
+        }
+        "grant" | "inherit" => {
+            let _ = check(db, who, a.id, ADMIN)?
+            if who == a.subject { fail denied() }
+            set_grant(mut db, a.id, a.subject, a.role, a.op == "inherit")?
+        }
+        "pin" => {
+            let _ = check(db, who, a.id, VIEW)?
+            db.people[u].pins.retain { p => p != a.id }
+            if a.flag { db.people[u].pins.push(a.id) }
+        }
+        "message" | "request" => {
+            let i = check(db, who, a.id, PARTICIPATE)?
+            if db.places[i].kind != "session" || !active(db, a.id) { fail invalid("Choose an active session.") }
+            if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
+            let name = db.people[u].name.clone()
+            let id = append_event(mut db, i, a.op, who, name, a.text, now)
+            return Answer { id }
+        }
+        "edit" | "rename" | "archive" | "privacy" | "defaults" => {
+            let admin = a.op == "privacy" || a.op == "defaults"
+            let threshold = if admin { ADMIN } else if a.op == "edit" { PARTICIPATE } else { EDIT }
+            let i = check(db, who, a.id, threshold)?
+            if a.id == ROOT && a.op != "defaults" { fail denied() }
+            if a.op != "archive" && !active(db, a.id) { fail conflict("Restore this item first.") }
+            match a.op {
+                "edit" => {
+                    if !is_content(db.places[i].kind) || a.text.len() > 262144 { fail invalid("Expected a document or widget of at most 256 KiB.") }
+                    if db.places[i].version != a.version { fail conflict("Someone edited this item. Review the latest version before saving.") }
+                    let prior = Edition { version: a.version, time: db.places[i].updated, text: db.places[i].text.clone() }
+                    db.places[i].editions.push(prior)
+                    db.places[i].text = a.text.clone()
+                    db.places[i].version += 1
+                }
+                "rename" => db.places[i].name = clean_name(a.name)?
+                "privacy" => {
+                    if a.flag && who != OWNER { set_grant(mut db, a.id, who, ADMIN, false)? }
+                    db.places[i].isolated = a.flag
+                }
+                "defaults" => {
+                    if who != OWNER { fail denied() }
+                    validate_model(a.model, a.thinking)?
+                    if a.text.len() > 32768 { fail invalid("Instructions exceed 32 KiB.") }
+                    db.places[i].instructions = a.text.clone()
+                    db.places[i].model = a.model.clone()
+                    db.places[i].thinking = a.thinking.clone()
+                    if db.places[i].kind == "project" {
+                        db.places[i].folder = a.folder.clone()
+                        db.places[i].trusted = !a.folder.is_empty() && a.flag
+                    }
+                }
+                _ => db.places[i].archived = a.flag
+            }
+            db.places[i].updated = now
+            return Answer { id: a.id, version: db.places[i].version }
+        }
+        _ => fail invalid("Unknown action.")
+    }
+    Answer { id: a.id }
+}

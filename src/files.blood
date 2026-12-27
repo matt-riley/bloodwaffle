@@ -1,0 +1,112 @@
+namespace bloodwaffle
+
+const FILE_LIMIT: u64 = 4 * 1024 * 1024
+
+@derive(std.Json)
+struct Attachment {
+    name: str = ""
+    data: str = ""
+    path: str = ""
+    document: u64 = 0
+}
+
+struct Prepared { message: Message, label: str = "" }
+
+fn project_path(rt: Runtime, who: u64, id: u64, relative: str) -> str needs { Native } fails { Problem } {
+    if !can_run(rt.db, who, id) { fail denied() }
+    let base = canonical(settings(rt.db, id, rt.cfg.folder).folder)?
+    if relative.starts_with("/") || relative.split("/").contains("..") || relative.contains("\u{0}") { fail denied() }
+    let path = canonical("$base/$relative")?
+    if path != base && base != "/" && !path.starts_with("$base/") { fail denied() }
+    if path == rt.cfg.dir || path.starts_with("${rt.cfg.dir}/") { fail denied() }
+    path
+}
+
+fn file_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, FILE_LIMIT) ?? fail invalid("Choose a regular file of up to 4 MiB.")
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+fn decoded(data: str) -> Vec<u8> fails { Problem } {
+    let bytes = std.enc.base64_decode_vec(data, .Standard) ?? fail invalid("Malformed file data.")
+    if bytes.len() > FILE_LIMIT { fail invalid("The file limit is 4 MiB.") }
+    bytes
+}
+
+fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.Fs } fails { Problem } {
+    let path = project_path(rt, who, a.id, a.folder)?
+    if a.op == "download" {
+        let bytes = file_bytes(path)?
+        return Output { data: std.enc.base64_str(bytes, .Standard) }
+    }
+    let name = clean_name(a.name)?
+    if name.contains("/") || name.contains("\\") || name == "." || name == ".." || name != a.name {
+        fail invalid("Choose a filename without a path.")
+    }
+    let bytes = decoded(a.text)?
+    // O_EXCL refuses existing paths including symlinks. Never truncate a file
+    // which appeared in the destination after the folder was listed.
+    let target = "$path/$name"
+    let fd = std.sys.Fs.open(target, .CreateNew) ?? fail conflict("Choose a new filename in a writable folder.")
+    let written: Option<()> = try std.sys.Fs.write_all(fd, bytes)
+    let closed: Option<()> = try std.sys.Fs.close(move fd)
+    if written.is_none() || closed.is_none() {
+        std.sys.Fs.remove(target) ?? ()
+        fail unavailable("Upload failed. Check free space.")
+    }
+    Output {}
+}
+
+fn image_type(data: [u8]) -> str {
+    if data.len() < 12 { return "" }
+    if data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71 &&
+        data[4] == 13 && data[5] == 10 && data[6] == 26 && data[7] == 10 { return "image/png" }
+    if data[0] == 255 && data[1] == 216 && data[2] == 255 { return "image/jpeg" }
+    if data[0] == 71 && data[1] == 73 && data[2] == 70 && data[3] == 56 { return "image/gif" }
+    if data[0] == 82 && data[1] == 73 && data[2] == 70 && data[3] == 70 &&
+        data[8] == 87 && data[9] == 69 && data[10] == 66 && data[11] == 80 { return "image/webp" }
+    ""
+}
+
+fn prepare_prompt(rt: Runtime, who: u64, a: Action, prompt: str) -> Prepared needs { Native, std.sys.Fs } fails { Problem } {
+    let files = a.files.clone()
+    if a.attachment != 0 { files.push(Attachment { document: a.attachment }) }
+    if files.len() > 8 { fail invalid("Attach up to eight items.") }
+    if a.op == "approve" && !files.is_empty() { fail denied() }
+    let result = Prepared { message: Message { role: "user" } }
+    let body = prompt.clone()
+    let size: u64 = 0
+    for f in files {
+        let name = ""
+        let data: Vec<u8> = []
+        if f.document != 0 {
+            let i = check(rt.db, who, f.document, VIEW)?
+            let doc = rt.db.places[i]
+            if doc.kind != "document" { fail invalid("Attach a document.") }
+            name = doc.name.clone()
+            data = std.bytes.of_str(doc.text)
+        } else if !f.path.is_empty() {
+            let path = project_path(rt, who, a.id, f.path)?
+            name = f.path.clone()
+            data = file_bytes(path)?
+        } else {
+            name = clean_name(f.name)?
+            data = decoded(f.data)?
+        }
+        size += data.len()
+        if size > FILE_LIMIT { fail invalid("Attachments exceed 4 MiB in total.") }
+        if !result.label.is_empty() { result.label.push(", ") }
+        result.label.push(name)
+        let mime = image_type(data)
+        if mime.is_empty() {
+            if data.len() > 262144 { fail invalid("Limit each text attachment to 256 KiB.") }
+            let text = std.text.from_utf8(data) ?? fail invalid("Attach UTF-8 text, PNG, JPEG, GIF or WebP.")
+            if text.contains("\u{0}") { fail invalid("This is a binary file.") }
+            body.push("\n\nAttached file (${std.json.encode(name)}):\n$text")
+        } else {
+            result.message.images.push(Picture { mime, data: std.enc.base64_str(data, .Standard) })
+        }
+    }
+    result.message.text = body
+    result
+}

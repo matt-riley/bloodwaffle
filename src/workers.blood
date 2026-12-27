@@ -1,0 +1,372 @@
+namespace bloodwaffle
+
+struct Config {
+    dir: str
+    folder: str
+    port: u16 = 8798
+    host: str = ""
+    web: str = ""
+    network: bool = false
+    quiet: bool = false
+    owner: str = "Owner"
+    parent: i32 = 0
+    shell_env: Vec<str> = []
+}
+
+struct Presence {
+    who: u64
+    id: u64
+    seen: u64
+    since: u64
+    frame: str
+    value: str = "null"
+}
+
+struct Runtime {
+    cfg: Config
+    db: Site
+    jobs: Vec<Job>
+    models: Vec<str> = []
+    providers: Vec<Model> = []
+    modelError: str = ""
+    online: Vec<Presence> = []
+    revision: u64 = 1
+    dirty: bool = false
+    failed: bool = false
+    saved: u64 = 0
+    lastCheck: u64 = 0
+    instance: str = ""
+    assets: Vec<str> = []
+    shells: Vec<Shell> = []
+}
+
+struct Job {
+    id: u64
+    who: u64
+    model: Model
+    connection: i32 = 0
+    flow: Flow = Flow {}
+    started: u64
+    round: u64 = 0
+    next: u64 = 0
+    tools: Vec<Call> = []
+    steer: Vec<Message> = []
+    follow: Vec<Message> = []
+    stopping: bool = false
+    ended: bool = false
+    error: str = ""
+    children: Vec<std.sys.IoChild>
+    deadline: u64 = 0
+    output: Vec<u8> = []
+    clipped: bool = false
+    decision: i32 = 0
+}
+
+struct Settings {
+    trusted: bool = false
+    coding: Coding = Coding {}
+    folder: str = ""
+    model: str = ""
+    thinking: str = ""
+    instructions: str = ""
+}
+
+fn settings(db: Site, id: u64, fallback: str) -> Settings {
+    let out = Settings {}
+    let current = id
+    for _ in 0..db.places.len() {
+        let .Ok(i) = try locate(db, current) else { break }
+        let p = db.places[i]
+        if !out.coding.own && p.coding.own { out.coding = p.coding }
+        if out.folder.is_empty() && !p.folder.is_empty() {
+            out.folder = p.folder.clone()
+            out.trusted = p.trusted
+        }
+        if out.model.is_empty() { out.model = p.model.clone() }
+        if out.thinking.is_empty() { out.thinking = p.thinking.clone() }
+        if !p.instructions.is_empty() { out.instructions = "${p.instructions}\n${out.instructions}" }
+        current = p.parent
+        if current == 0 { break }
+    }
+    if out.folder.is_empty() { out.folder = fallback.clone() }
+    out
+}
+
+fn can_run(db: Site, who: u64, id: u64) -> bool {
+    has_work(db, who) && access(db, who, id) >= PARTICIPATE && active(db, id)
+}
+
+fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { Native, std.sys.Fs } fails { Problem } {
+    if !can_run(rt.db, who, a.id) { fail denied() }
+    let db = rt.db.clone()
+    let id = a.id
+    let i = locate(db, id)?
+    if db.places[i].kind != "session" {
+        if a.op != "prompt" { fail invalid("Choose a session.") }
+        let label = clip(a.text.trim().replace("\n", " ").replace("\r", " ").replace("\t", " "), 72)
+        id = new_place(mut db, who, Action { op: "create", id, kind: "session", name: label }, now)?
+        i = locate(db, id)?
+    }
+    if db.places[i].running { fail conflict("This session is running.") }
+    let prompt = a.text.clone()
+    if a.op == "approve" {
+        let found = for e in mut db.places[i].events {
+            if e.id == a.subject && e.kind == "request" {
+                e.kind = "approved"
+                prompt = e.text.clone()
+                break true
+            }
+        } else { false }
+        if !found { fail missing() }
+    }
+    if prompt.trim().is_empty() || prompt.len() > 65536 { fail invalid("Enter a prompt of up to 64 KiB.") }
+    validate_model(a.model, a.thinking)?
+    if a.op != "approve" {
+        db.places[i].model = a.model.clone()
+        db.places[i].thinking = a.thinking.clone()
+    }
+    let u = person(db, who)?
+    let name = db.people[u].name.clone()
+    let opts = settings(db, id, rt.cfg.folder)
+    if opts.trusted { prompt = expand_prompt(opts, rt.cfg.dir, prompt) }
+    let input = prepare_prompt(rt, who, a, prompt)?
+    if a.op == "approve" {
+        let _ = append_event(mut db, i, "notice", who, name, "Approved the request to run the agent.", now)
+    } else {
+        let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label)
+    }
+    if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
+    let model = choose_model(rt, opts.model)?
+    db.places[i].conversation.push(input.message)
+    db.places[i].running = true
+    save(db, rt.cfg.dir)?
+    rt.db = move db
+    rt.jobs.push_linear(Job { id, who, model, started: now, children: Vec.new_linear<std.sys.IoChild>() })
+    rt.revision += 1
+    Answer { id }
+}
+
+fn control(mut rt: Runtime, who: u64, a: Action, now: u64) fails { Problem } {
+    if !can_run(rt.db, who, a.id) { fail denied() }
+    let i = locate(rt.db, a.id)?
+    let u = person(rt.db, who)?
+    for j in mut rt.jobs {
+        if j.id != a.id || j.ended || j.stopping { continue }
+        match a.op {
+            "abort" => j.stopping = true
+            "dialog" => {
+                if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
+                j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
+                j.flow.dialogs.clear()
+                let name = rt.db.people[u].name.clone()
+                let label = if j.decision == 1 { "Approved" } else { "Declined" }
+                let _ = append_event(mut rt.db, i, "notice", who, name, "$label ${j.flow.tool}.", now)
+                rt.dirty = true
+            }
+            "steer" | "follow_up" => {
+                if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
+                if j.steer.len() + j.follow.len() >= 16 { fail conflict("The message queue is full.") }
+                let msg = Message { role: "user", text: a.text.clone() }
+                if a.op == "steer" { j.steer.push(msg) } else { j.follow.push(msg) }
+                let name = rt.db.people[u].name.clone()
+                let _ = append_event(mut rt.db, i, a.op, who, name, a.text, now)
+                rt.dirty = true
+            }
+            _ => fail invalid("Unknown agent action.")
+        }
+        rt.revision += 1
+        return
+    }
+    fail conflict("This turn has finished.")
+}
+
+fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, now: u64) {
+    let call = job.tools[job.next].clone()
+    let kind = if failed { "tool-error" } else { "tool" }
+    let _ = append_event(mut db, i, kind, 0, call.name, clip(output, 51200), now, clip(call.args, 8192))
+    db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: output.clone(), error: failed })
+    job.next += 1
+    job.decision = 0
+    job.flow.dialogs.clear()
+    job.flow.tool = ""
+    job.flow.progress = ""
+}
+
+fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Process } {
+    let call = job.tools[job.next].clone()
+    job.flow.tool = call.name.clone()
+    if job.children.is_empty() {
+        if !coding_enabled(opts.coding, call.name) || job.decision < 0 {
+            let reason = if job.decision < 0 { "A person declined this tool call. Do not retry it." } else { "This tool is disabled." }
+            record_tool(mut db, i, mut job, reason, true, now)
+            return true
+        }
+        if opts.coding.confirm && call.name != "read" && job.decision == 0 {
+            if !job.flow.dialogs.is_empty() { return false }
+            let id = "${job.started}-${job.round}-${job.next}"
+            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", message: call.args })
+            return true
+        }
+    }
+    if call.name == "bash" && (!job.children.is_empty() || opts.coding.bash) {
+        if job.children.is_empty() {
+            if (try launch_bash(mut job, call, opts, cfg, now)) is .Err(e) {
+                record_tool(mut db, i, mut job, e.error, true, now)
+            }
+            return true
+        }
+        return poll_bash(mut db, i, mut job, opts.coding, now)
+    }
+    let result = try run_tool(call, opts, cfg.dir)
+    match result {
+        .Ok(msg) => record_tool(mut db, i, mut job, msg, false, now)
+        .Err(e) => record_tool(mut db, i, mut job, e.error, true, now)
+    }
+    true
+}
+
+fn receive_model(mut db: Site, i: u64, mut job: Job, now: u64) -> bool needs { Native } {
+    let chunk = Vec.filled(65536, 0u8)
+    let n = Native.receive(job.connection, mut chunk)
+    if n == 0 { return false }
+    if n > 0 {
+        feed(mut job.flow, job.model.api, chunk.view_of()[0..n.to_u64()])
+        return true
+    }
+    Native.disconnect(job.connection)
+    job.connection = 0
+    if !job.flow.buffer.is_empty() { feed(mut job.flow, job.model.api, "\n") }
+    if n != -200 {
+        job.error = if n < -999 || n == -1 { "Model connection failed ($n). Check your provider URL and network." }
+            else { "Model provider returned HTTP ${0-n}." }
+        return true
+    }
+    if !job.flow.error.is_empty() {
+        job.error = if job.model.key.is_empty() { job.flow.error.clone() } else { job.flow.error.replace(job.model.key, "[redacted]") }
+        return true
+    }
+    if job.flow.finish != "stop" && job.flow.finish != "tool_calls" {
+        job.error = "The provider stopped before completing the response. Incomplete tool calls were not run."
+        return true
+    }
+    if job.flow.partial.is_empty() && job.flow.calls.is_empty() {
+        job.error = "The model returned no text or tool calls."
+        return true
+    }
+    let ids: Vec<str> = []
+    for c in job.flow.calls {
+        if c.name.is_empty() || c.id.is_empty() || ids.contains(c.id) || c.args.len() > 1048576 {
+            job.error = "Invalid model tool call."
+            return true
+        }
+        ids.push(c.id.clone())
+    }
+    db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls: job.flow.calls.clone(),
+        provider: job.model.name.clone(), reasoning: job.flow.reasoning.clone() })
+    if !job.flow.partial.is_empty() {
+        let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now, job.model.name)
+    }
+    job.tools = job.flow.calls.clone()
+    job.next = 0
+    job.flow = Flow {}
+    if job.tools.is_empty() && job.steer.is_empty() && job.follow.is_empty() { job.ended = true }
+    true
+}
+
+// Each tick advances one bounded action in a session. Requests, tool batches,
+// steering and follow-ups run in order without blocking other sessions.
+fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, std.sys.Process, std.sys.Fs } {
+    let i = locate(db, job.id) ?? 0
+    if !can_run(db, job.who, job.id) {
+        job.error = "Machine access was revoked or this space was archived."
+        return true
+    }
+    if now >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
+    if job.connection != 0 { return receive_model(mut db, i, mut job, now) }
+    let opts = settings(db, job.id, cfg.folder)
+    if job.next < job.tools.len() {
+        return handle_tool(mut db, i, mut job, opts, cfg, now)
+    }
+    if job.round >= 80 { job.error = "The agent reached its 80-request limit."; return true }
+    if !job.steer.is_empty() {
+        for msg in job.steer { db.places[i].conversation.push(msg.clone()) }
+        job.steer.clear()
+    } else if job.tools.is_empty() && !job.follow.is_empty() {
+        for msg in job.follow { db.places[i].conversation.push(msg.clone()) }
+        job.follow.clear()
+    }
+    job.round += 1
+    if opts.trusted { add_instructions(mut opts, cfg.dir) }
+    let result = try request_model(job.model, opts, db.places[i].conversation)
+    match result {
+        .Ok(handle) => job.connection = handle
+        .Err(e) => job.error = e.error
+    }
+    true
+}
+
+fn close_job(move job: Job) needs { Native, std.sys.Process } {
+    if job.connection != 0 { Native.disconnect(job.connection) }
+    let Job { children, .. } = move job
+    for child in move children { std.sys.IoChild.abort(move child) }
+}
+
+fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Process } {
+    if (try locate(rt.db, job.id)) is .Ok(i) {
+        rt.db.places[i].running = false
+        if !job.flow.partial.is_empty() {
+            let _ = append_event(mut rt.db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now)
+        }
+        if job.stopping {
+            let _ = append_event(mut rt.db, i, "notice", 0, "Bloodwaffle", "Stopped.", now)
+        } else if !job.error.is_empty() {
+            let _ = append_event(mut rt.db, i, "error", 0, "Bloodwaffle", job.error, now)
+        }
+        repair_history(mut rt.db.places[i])
+        rt.dirty = true
+    }
+    close_job(move job)
+    rt.revision += 1
+}
+
+// A cancelled or interrupted batch must still have a result for every call.
+// Never replay a mutating tool to reconstruct its missing output.
+fn repair_history(mut p: Place) {
+    let n = p.conversation.len()
+    while n > 0 && p.conversation[n-1].role == "tool" { n -= 1 }
+    if n == 0 || p.conversation[n-1].role != "assistant" { return }
+    let done = p.conversation.len() - n
+    let calls = p.conversation[n-1].calls.clone()
+    for i in done..calls.len() {
+        p.conversation.push(Message { role: "tool", ref: calls[i].id.clone(), text: "Interrupted. Check the current state before continuing.", error: true })
+    }
+}
+
+fn tick(mut rt: Runtime, now: u64) needs { Native, std.sys.Fs, std.sys.Process } {
+    let count = rt.online.len()
+    rt.online.retain { p => p.seen + 15000 >= now }
+    if count != rt.online.len() { rt.revision += 1 }
+    let remaining = rt.jobs.len()
+    while remaining > 0 {
+        remaining -= 1
+        let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
+        if !job.stopping && pump(mut rt.db, mut job, rt.cfg, now) {
+            rt.revision += 1
+            rt.dirty = true
+        }
+        if job.ended || job.stopping || !job.error.is_empty() {
+            finish(mut rt, move job, now)
+        } else { rt.jobs.push_linear(move job) }
+    }
+    if rt.dirty && now >= rt.saved + 1000 {
+        rt.failed = (try save(rt.db, rt.cfg.dir)).is_err()
+        rt.saved = now
+        rt.dirty = rt.failed
+    }
+}
+
+fn close_runtime(move rt: Runtime) needs { Native, std.sys.Process } {
+    for t in rt.shells { Native.term_close(t.pid, t.fd) }
+    let Runtime { jobs, .. } = move rt
+    for job in move jobs { close_job(move job) }
+}

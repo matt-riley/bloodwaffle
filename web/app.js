@@ -1,0 +1,2646 @@
+import { sandbox, sampleWidget } from "./widgets.js";
+// All mutations and access decisions run on the Blood server. This adapter
+// renders its per-person snapshot and keeps transient browser state.
+const $ = (selector) => document.querySelector(selector);
+const gate = $("#gate"),
+  app = $("#app"),
+  modal = $("#modal"),
+  prompt = $("#prompt");
+const small = matchMedia("(max-width: 760px)");
+const names = ["None", "Viewer", "Participant", "Editor", "Admin"];
+const thinking = ["", "off", "minimal", "low", "medium", "high", "xhigh"];
+const icons = {
+  widget: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  git: "M6 3v12m12-7v1a7 7 0 0 1-7 7H9m0 2a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-13a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+  refresh:
+    "M21 3v7h-7M3 21v-7h7M4 9a8 8 0 0 1 14-3l3 4M3 14l3 4a8 8 0 0 0 14-3",
+  collapse: "M12 5l-7 7 7 7M20 5l-7 7 7 7",
+  expand: "M4 5l7 7-7 7M12 5l7 7-7 7",
+  plus: "M12 3v18M3 12h18",
+  close: "M5 5l14 14M19 5 5 19",
+  up: "M12 21V3M4 11l8-8 8 8",
+  down: "M5 9l7 7 7-7",
+  back: "M20 12H4M11 5l-7 7 7 7",
+  right: "M9 5l7 7-7 7",
+  folder:
+    "M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z",
+  file: "M14 2H5a1 1 0 0 0-1 1v18a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V8zM14 2v6h6",
+  search: "M19 10.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0M17 17l5 5",
+  share:
+    "M14 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 3.4a4 4 0 0 1 0 7.2M17 15a5 5 0 0 1 5 5v1",
+  terminal: "M2 4l8 8-8 8M12 20h10",
+  chat: "M21 14a4 4 0 0 1-4 4H9l-6 4V6a3 3 0 0 1 3-3h11a4 4 0 0 1 4 4z",
+  settings:
+    "M9.5 2h5l.6 2.4 2.2 1.3 2.4-.6 2.4 4.3-1.8 1.7v2.2l1.8 1.6-2.5 4.2-2.4-.6-2.2 1.3-.5 2.2h-5L9 19.8l-2.2-1.3-2.4.6-2.5-4.2 1.8-1.6v-2.2L1.9 9.4l2.4-4.3 2.4.6 2.2-1.3zM15.6 12a3.6 3.6 0 1 1-7.2 0 3.6 3.6 0 0 1 7.2 0",
+  lock: "M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3",
+  archive: "M2 3h20v5H2zM4 8v13h16V8M9 12h6",
+  pin: "M5 3h14M8 3v8l-4 4h16l-4-4V3M12 15v7",
+  edit: "M16 4l4 4M3 21l5-1L21 7l-4-4L4 16z",
+  stop: "M5 5h14v14H5z",
+  check: "M4 12l5 5L20 6",
+  copy: "M8 8h13v13H8zM16 4V2H2v14h2",
+  inbox: "M3 13l4-9h10l4 9v7H3zM3 13h5l1 3h6l1-3h5",
+  link: "M10 14l4-4M9 7l3-3a5.6 5.6 0 0 1 8 8l-3 3M15 17l-3 3a5.6 5.6 0 0 1-8-8l3-3",
+  home: "M2 11l10-9 10 9M5 9v12h5v-7h4v7h5V9",
+  logout: "M11 3H4v18h7M9 12h13l-5-5M22 12l-5 5",
+};
+const escapeText = (value) =>
+  String(value).replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+function icon(key) {
+  if (!key) return "";
+  const shape =
+    key === "more"
+      ? '<path stroke-width="3.6" d="M3 12h.1M12 12h.1M21 12h.1"/>'
+      : '<path d="' + icons[key] + '"/>';
+  return (
+    '<svg viewBox="0 0 24 24" class="i" aria-hidden="true">' + shape + "</svg>"
+  );
+}
+const esc = escapeText;
+const ell = (value) => '<span class="ellipsis">' + esc(value) + "</span>";
+const button = (act, text, glyph = "", id = "", cls = "row") =>
+  '<button type="button" data-act="' +
+  act +
+  '" data-id="' +
+  esc(id) +
+  '" class="' +
+  cls +
+  '">' +
+  icon(glyph) +
+  ell(text) +
+  "</button>";
+const ib = (act, text, glyph, id = "", cls = "") =>
+  '<button type="button" data-act="' +
+  act +
+  '" data-id="' +
+  esc(id) +
+  '" class="icon ' +
+  cls +
+  '" aria-label="' +
+  esc(text) +
+  '" title="' +
+  esc(text) +
+  '">' +
+  icon(glyph) +
+  "</button>";
+const avatar = (name) =>
+  '<span class="avatar">' +
+  esc(Array.from(name)[0]?.toUpperCase() || "?") +
+  "</span>";
+const opt = (v, text, selected) =>
+  '<option value="' +
+  esc(v) +
+  '"' +
+  (v === selected ? " selected" : "") +
+  ">" +
+  esc(text) +
+  "</option>";
+const itemIcon = (p) =>
+  p.isolated
+    ? "lock"
+    : {
+        global: "home",
+        session: "chat",
+        document: "file",
+        widget: "widget",
+        project: "folder",
+      }[p.kind];
+const submit = (label) =>
+  '<button class="primary" type="submit">' + esc(label) + "</button>";
+const input = (label, name = "name", value = "", required = true) =>
+  "<label>" +
+  esc(label) +
+  '<input name="' +
+  name +
+  '" value="' +
+  esc(value) +
+  '" ' +
+  (required ? "required" : "") +
+  ' autocomplete="off"></label>';
+const roleSelect = (current, extra = false) =>
+  names.map((name, i) => (i || extra ? opt(i, name, current) : "")).join("");
+const storageKey = "bloodwaffle.auth";
+let auth = localStorage.getItem(storageKey) || "";
+const frame = crypto.randomUUID();
+let widget,
+  reads = 0;
+let state,
+  selected = 0,
+  instance = "",
+  panel = "",
+  attachments = [],
+  edit = null,
+  busy = false;
+let model = "",
+  level = "",
+  mode = "prompt",
+  modalSubmit,
+  sequence = 0,
+  toastTimer,
+  connected = true;
+const drafts = new Map(),
+  folded = new Set();
+const row = (id) => state?.rows.find((r) => r.id === Number(id));
+const item = () => row(selected);
+const owner = () => state?.who === 1;
+const worker = (p) => state.work && p?.role >= 2 && p.active;
+function space(p = item()) {
+  while (p && p.kind !== "project" && p.kind !== "global") p = row(p.parent);
+  return p;
+}
+function setHTML(el, markup) {
+  if (el._markup !== markup) {
+    el.innerHTML = markup;
+    el._markup = markup;
+  }
+}
+function markdown(html) {
+  // Blood's md escapes raw HTML. Limit the fragment to presentation tags too.
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  const allowed = new Set(
+    "A H1 H2 H3 H4 H5 H6 P BR STRONG EM DEL S OL UL LI CODE PRE BLOCKQUOTE HR TABLE TH TD TR THEAD TBODY".split(
+      " ",
+    ),
+  );
+  for (const el of t.content.querySelectorAll("*")) {
+    if (!allowed.has(el.tagName)) {
+      el.replaceWith(el.textContent);
+      continue;
+    }
+    const href = el.getAttribute("href") || "";
+    for (const attr of [...el.attributes]) el.removeAttribute(attr.name);
+    if (el.tagName === "A" && /^(https?:\/\/|mailto:)/i.test(href)) {
+      el.href = href;
+      el.target = "_blank";
+      el.rel = "noopener noreferrer";
+    }
+  }
+  return t.innerHTML;
+}
+function toast(message) {
+  const el = modal.open ? $("#modalError") : $("#toast");
+  el.textContent = message;
+  el.hidden = false;
+  if (!modal.open) {
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (el.hidden = true), 4500);
+  }
+}
+function showError(error) {
+  if (error.name !== "AbortError") toast(error.message || String(error));
+}
+function run(task) {
+  Promise.resolve().then(task).catch(showError);
+}
+function dialog(title, html, onSubmit = null, wide = false) {
+  modalSubmit = onSubmit;
+  modal.className = wide ? "wide" : "";
+  modal.innerHTML =
+    '<div class="dialogTitle"><h2 id="dialogTitle">' +
+    esc(title) +
+    "</h2>" +
+    ib("close", "Close", "close", "", "end") +
+    '</div><form id="dialogForm">' +
+    html +
+    '<p id="modalError" role="alert" class="error" hidden></p></form>';
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+  (
+    modal.querySelector("input:not([type=checkbox]),textarea") ||
+    modal.querySelector("button")
+  )?.focus();
+}
+modal.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!modalSubmit) return;
+  const data = Object.fromEntries(new FormData(e.target));
+  const save = e.target.querySelector('[type="submit"]');
+  if (save?.disabled) return;
+  if (save) save.disabled = true;
+  const handler = modalSubmit;
+  run(async () => {
+    try {
+      await handler(data);
+    } finally {
+      if (save) save.disabled = false;
+    }
+  });
+});
+modal.addEventListener("click", (e) => {
+  if (e.target === modal) {
+    const b = modal.getBoundingClientRect();
+    if (
+      e.clientX < b.left ||
+      e.clientX > b.right ||
+      e.clientY < b.top ||
+      e.clientY > b.bottom
+    )
+      modal.close();
+  }
+});
+
+async function api(op, body = {}) {
+  const r = await fetch("/api", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(auth ? { Authorization: "Bearer " + auth } : {}),
+    },
+    body: JSON.stringify({ ...body, op }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (r.status === 204) return null;
+  const data = await r
+    .json()
+    .catch(() => ({ error: "Server returned " + r.status }));
+  if (!r.ok) {
+    if (r.status === 401 && op !== "join") signOut();
+    const e = new Error(data.error || "The request failed.");
+    e.status = r.status;
+    throw e;
+  }
+  if (op === "state") data.instance = r.headers.get("x-instance") || "";
+  return data;
+}
+function signOut() {
+  clearSuggestions();
+  sequence++;
+  closePanel();
+  stopWidget();
+  auth = "";
+  state = null;
+  selected = 0;
+  edit = null;
+  drafts.clear();
+  prompt.value = "";
+  folded.clear();
+  model = level = instance = "";
+  attachments = [];
+  document.title = "Bloodwaffle";
+  for (const selector of [
+    "#bar",
+    "#transcript",
+    "#document",
+    "#tree",
+    "#account",
+    "#actions",
+    "#where",
+    "#attachment",
+    "#shortcuts",
+    "#readOnly",
+  ])
+    setHTML($(selector), "");
+  modal.replaceChildren();
+  modalSubmit = null;
+  localStorage.removeItem(storageKey);
+  history.replaceState(null, "", "/");
+  modal.close();
+  login();
+}
+function login(message = "", link = null) {
+  app.hidden = true;
+  gate.hidden = false;
+  const invite = link?.kind === "invite";
+  gate.innerHTML =
+    '<section class="login"><img src="/icon.svg" alt="" width="42" height="42"><h1>Bloodwaffle</h1>' +
+    (message ? '<p class="error">' + esc(message) + "</p>" : "") +
+    (link?.kind === "login"
+      ? "<p>Sign in on this device. Only continue with a link that you or your host created for your account.</p><form>" +
+        submit("Sign in on this device") +
+        "</form>"
+      : invite
+        ? "<p>Join this shared space with a one-use invitation.</p><form>" +
+          (auth ? "<p>Use your signed-in account.</p>" : input("Your name")) +
+          submit("Accept invitation") +
+          "</form>"
+        : "<p>Open the owner link from your server, or use the invitation your host sent you.</p><code>bloodwaffle login</code><form>" +
+          input("Or paste a sign-in link", "link") +
+          submit("Sign in") +
+          "</form>") +
+    (auth ? button("return", "Back to workspace", "back") : "") +
+    "</section>";
+  $("#gate form").onsubmit = (e) => {
+    e.preventDefault();
+    const data = new FormData(e.target);
+    if (link) run(() => join(link, data.get("name") || ""));
+    else {
+      try {
+        const url = new URL(data.get("link"));
+        if (url.origin !== location.origin || !parseLink(url.hash))
+          throw new Error();
+        run(() => boot(url.hash));
+      } catch {
+        login("Use a link for this server.");
+      }
+    }
+  };
+}
+function parseLink(hash) {
+  const m = /^#(owner|invite|login)=([a-f0-9]{64})$/.exec(hash);
+  return m && { kind: m[1], token: m[2] };
+}
+async function join(link, name = "") {
+  try {
+    const browser = /Firefox/.test(navigator.userAgent)
+      ? "Firefox"
+      : /Edg/.test(navigator.userAgent)
+        ? "Edge"
+        : /Chrome/.test(navigator.userAgent)
+          ? "Chrome"
+          : /Safari/.test(navigator.userAgent)
+            ? "Safari"
+            : "WebKit";
+    const r = await api("join", {
+      ...link,
+      name,
+      text: browser + " · " + navigator.platform,
+    });
+    if (auth) signOut();
+    auth = r.token;
+    localStorage.setItem(storageKey, auth);
+    history.replaceState(null, "", "/");
+    await navigate(r.destination || 2, true);
+  } catch (e) {
+    login(e.message);
+  }
+}
+async function boot(hash = location.hash) {
+  const link = parseLink(hash);
+  if (link) {
+    history.replaceState(null, "", "/");
+    if (link.kind === "owner") await join(link);
+    else login("", link);
+  } else if (auth) await navigate(Number(hash.slice(1)) || 2, true);
+  else login();
+}
+async function refresh(force = false) {
+  if (!auth || (!force && reads)) return;
+  const seq = ++sequence;
+  reads++;
+  try {
+    const after = force || state?.selected !== selected ? 0 : state.revision;
+    const next = await api("state", {
+      id: selected,
+      after,
+      token: instance,
+      name: frame,
+    });
+    if (seq !== sequence || !auth) return;
+    if (!connected) {
+      connected = true;
+      $("#warning").hidden = true;
+    }
+    if (!next) return;
+    const old = row(state?.selected);
+    const lost =
+      state &&
+      ((state.work && !next.work) ||
+        state.rows.some(
+          (r) => r.role > (next.rows.find((n) => n.id === r.id)?.role || 0),
+        ));
+    if (lost) {
+      clearSuggestions();
+      modal.close();
+      modal.replaceChildren();
+      modalSubmit = null;
+      closePanel();
+      stopWidget();
+      drafts.clear();
+      attachments = [];
+      setHTML($("#transcript"), "");
+      setHTML($("#document"), "");
+      if (!next.selected) {
+        edit = null;
+        prompt.value = "";
+      }
+    }
+    instance = next.instance;
+    state = next;
+    if (!state.selected && state.rows.length) {
+      const first =
+        state.rows.find((r) => r.active && r.kind === "project") ||
+        state.rows.find((r) => r.active) ||
+        state.rows[0];
+      return navigate(first.id, true);
+    }
+    if (!state.selected) selected = 0;
+    const p = item();
+    if (!old || old.id !== p?.id) {
+      model = state.model;
+      level = state.thinking;
+      mode = worker(p) ? "prompt" : "message";
+    }
+    if (!worker(p) && panel) closePanel();
+    if (edit && (!p || p.id !== edit.id || p.role < 2 || !p.active))
+      edit = null;
+    gate.hidden = true;
+    app.hidden = false;
+    render();
+  } catch (e) {
+    if (seq !== sequence || !auth) return;
+    connected = false;
+    if (app.hidden) login(e.message);
+    else {
+      $("#warning").textContent = "Connection interrupted. Retrying…";
+      $("#warning").hidden = false;
+    }
+    if (force) throw e;
+  } finally {
+    reads--;
+  }
+}
+async function navigate(id, replace = false) {
+  if (
+    edit?.dirty &&
+    !confirm("Leave this document and discard your unsaved changes?")
+  )
+    return;
+  modal.close();
+  closePanel();
+  stopWidget();
+  clearSuggestions();
+  app.classList.remove("open");
+  if (selected) drafts.set(selected, { text: prompt.value, attachments });
+  selected = Number(id);
+  edit = null;
+  const draft = drafts.get(selected);
+  attachments = draft?.attachments || [];
+  prompt.value = draft?.text || "";
+  sizePrompt();
+  history[replace ? "replaceState" : "pushState"](
+    null,
+    "",
+    selected ? "/#" + selected : "/",
+  );
+  await refresh(true);
+  $("#transcript").scrollTop = $("#transcript").scrollHeight;
+}
+window.addEventListener("popstate", () =>
+  run(() => navigate(Number(location.hash.slice(1)) || 2, true)),
+);
+async function poll() {
+  if (state && !app.hidden && !document.hidden)
+    await refresh().catch(showError);
+  setTimeout(
+    poll,
+    item()?.running || state?.loading ? 240 : widget ? 550 : 1800,
+  );
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state) run(() => refresh(true));
+});
+function sizePrompt() {
+  prompt.style.height = "auto";
+  prompt.style.height =
+    Math.min(prompt.scrollHeight, window.innerHeight * 0.25) + "px";
+}
+prompt.addEventListener("input", sizePrompt);
+
+function branch(p, depth = 0) {
+  return (
+    '<div class="branch ' +
+    (p.id === selected ? "selected" : "") +
+    '" style="--level:' +
+    depth +
+    '">' +
+    button("open", p.name, itemIcon(p), p.id, "item") +
+    (p.running
+      ? '<span class="status busy" title="Running"></span>'
+      : p.pending
+        ? "<small>" + p.pending + "</small>"
+        : "") +
+    ib("menu", p.name + " options", "more", p.id, "more") +
+    "</div>"
+  );
+}
+function tree(parent, depth = 0) {
+  const order = { document: 1, widget: 2, session: 3, project: 4 };
+  const rows = state.rows.filter(
+    (p) => p.parent === parent && p.active && p.kind !== "global",
+  );
+  return rows
+    .sort(
+      (a, b) =>
+        order[a.kind] - order[b.kind] ||
+        (a.kind === "session"
+          ? b.updated - a.updated
+          : a.name.localeCompare(b.name)),
+    )
+    .map(
+      (p) => branch(p, depth) + (folded.has(p.id) ? "" : tree(p.id, depth + 1)),
+    )
+    .join("");
+}
+function renderRail() {
+  const root = row(1),
+    p = space();
+  const pins = state.rows.filter((p) => p.pinned && p.active);
+  const pending = state.rows.some((p) => p.pending && worker(p));
+  setHTML(
+    $("#shortcuts"),
+    (state.rows.some(
+      (r) => r.active && r.role >= 2 && ["global", "project"].includes(r.kind),
+    )
+      ? button("new", "New session", "plus", "", "row primary")
+      : "") +
+      '<button class="row outline" data-act="search">' +
+      icon("search") +
+      'Search<kbd class="end">⌘K</kbd></button>' +
+      (pending ? button("inbox", "Inbox", "inbox") : ""),
+  );
+  const nav =
+    (pins.length
+      ? '<div class="section">Pinned</div>' +
+        pins.map((p) => branch(p)).join("")
+      : "") +
+    '<div class="section">Spaces' +
+    (root?.role >= 3 || p?.role >= 3
+      ? ib("new-project", "New space", "plus", root?.role >= 3 ? 1 : p.id)
+      : "") +
+    "</div>" +
+    (root ? tree(1) : "") +
+    tree(0) +
+    (state.rows.some((p) => !p.active)
+      ? button("archive", "Archive", "archive", "", "row archive")
+      : "");
+  setHTML($("#tree"), nav);
+  setHTML(
+    $("#account"),
+    avatar(state.name) +
+      '<div class="user">' +
+      ellAccount(state.name) +
+      "<small>" +
+      (owner() ? "Owner" : names[item()?.role || 0]) +
+      "</small></div>" +
+      ib("settings", "Settings", "settings", "", "end"),
+  );
+}
+function ellAccount(name) {
+  return '<strong class="ellipsis">' + esc(name) + "</strong>";
+}
+function renderBar(p) {
+  const online = [
+    ...new Set(
+      state.online.filter((x) => x.id !== state.who).map((x) => x.name),
+    ),
+  ].join(", ");
+  const place = p
+    ? '<span class="place-icon">' + icon(itemIcon(p)) + "</span>"
+    : "";
+  const sharing =
+    p?.role === 4 ? button("share", "Share", "share", p.id, "outline") : "";
+  const tools = worker(p)
+    ? '<span class="rule"></span>' +
+      ib(
+        "files",
+        "Files",
+        "file",
+        "",
+        ["files", "changes"].includes(panel) ? "on" : "",
+      ) +
+      '<span class="rule"></span>' +
+      ib(
+        "terminal",
+        "Terminal",
+        "terminal",
+        "",
+        panel === "terminal" ? "on" : "",
+      )
+    : "";
+  setHTML(
+    $("#bar"),
+    ib("rail", "Show sidebar", "expand", "", "collapse") +
+      place +
+      "<h2>" +
+      esc(p?.name || "Bloodwaffle") +
+      "</h2>" +
+      (p ? ib("menu", "Item options", "more", p.id, "narrow-only") : "") +
+      '<span class="end"></span>' +
+      (online
+        ? '<small class="presence ellipsis">' + esc(online) + "</small>"
+        : "") +
+      sharing +
+      tools,
+  );
+}
+function render() {
+  const p = item(),
+    start = p?.kind === "global" || p?.kind === "project",
+    doc = p?.kind === "document",
+    applet = p?.kind === "widget";
+  document.title = (p ? p.name + " · " : "") + "Bloodwaffle";
+  renderRail();
+  renderBar(p);
+  const canWrite = p && p.role >= 2 && p.active;
+  $("#room").classList.toggle("start", Boolean(start));
+  $("#welcome").hidden = !start || !canWrite;
+  $("#transcript").hidden = p?.kind !== "session";
+  $("#document").hidden = !doc;
+  $("#widget").hidden = !applet;
+  if (!applet) stopWidget();
+  if (!doc) setHTML($("#document"), "");
+  if (p?.kind !== "session") setHTML($("#transcript"), "");
+  $("#composer").hidden = doc || applet || !canWrite;
+  $("#readOnly").hidden = !!(canWrite || doc || applet);
+  if (state.failed) {
+    $("#warning").textContent =
+      "Changes are in memory. Could not write to disk. Retrying…";
+    $("#warning").hidden = false;
+  } else if (connected) $("#warning").hidden = true;
+  if (!p) {
+    setHTML(
+      $("#readOnly"),
+      "No spaces are shared with you. Ask the owner for an invitation.",
+    );
+    setHTML($("#document"), "");
+    setHTML($("#transcript"), "");
+    return;
+  }
+  if (!canWrite)
+    setHTML(
+      $("#readOnly"),
+      p.active
+        ? "View only · Choose a session or document in the sidebar."
+        : "Archived · " +
+            (p.archived && p.role >= 3
+              ? button("restore", "Restore", "archive", p.id, "outline")
+              : "Restore its parent to continue."),
+    );
+  if (doc) renderDocument(p);
+  if (applet) renderWidget(p);
+  if (p.kind === "session") renderChat(p);
+  if (!doc && !applet && canWrite) renderComposer(p);
+}
+function renderComposer(p) {
+  const canRun = worker(p),
+    isRoom = p.kind === "session";
+  if (!canRun && mode === "prompt") mode = "message";
+  if (!isRoom && mode === "request") mode = "message";
+  if (!p.running && (mode === "steer" || mode === "follow_up")) mode = "prompt";
+  const labels = {
+    message: "Message",
+    request: "Request a run",
+    steer: "Steer",
+    follow_up: "Follow up",
+    prompt: "Ask agent",
+  };
+  prompt.placeholder = {
+    message: "Write to everyone in this session…",
+    request: "Ask the host to run this prompt…",
+    prompt: "Describe a task or ask a question…",
+    steer: "Guide the next step…",
+    follow_up: "Queue a follow-up…",
+  }[mode];
+  const choice = (act, text) =>
+    button(act, text, "", "", "choice").replace(
+      "</button>",
+      icon("down") + "</button>",
+    );
+  const rule = '<span class="rule"></span>';
+  let actions =
+    ib("compose-menu", "Attach or change message mode", "plus") + rule;
+  if (mode === "prompt" && !p.running)
+    actions +=
+      choice("model", model.split("/").at(-1) || "Default model") +
+      rule +
+      choice("thinking", level || "Thinking");
+  else
+    actions += choice(
+      "compose-menu",
+      p.running && mode === "prompt" ? "Running…" : labels[mode],
+    );
+  actions += '<span class="end"></span>';
+  if (p.running && canRun)
+    actions += ib("abort", "Stop agent", "stop", "", "danger");
+  if (!p.running || mode !== "prompt")
+    actions +=
+      '<button class="primary" type="submit" aria-label="Send" title="Send" ' +
+      (busy ? "disabled" : "") +
+      ">" +
+      icon("up") +
+      "</button>";
+  setHTML($("#actions"), actions);
+  $("#attachment").hidden =
+    !attachments.length || mode !== "prompt" || p.running;
+  setHTML(
+    $("#attachment"),
+    attachments
+      .map((f, i) =>
+        button(
+          "detach",
+          f.path || f.name || row(f.document)?.name || "Document",
+          "close",
+          i,
+          "",
+        ),
+      )
+      .join(""),
+  );
+  const folder = space()?.name || p.name;
+  setHTML(
+    $("#where"),
+    icon("folder") +
+      '<span class="ellipsis" title="' +
+      esc(state.folder) +
+      '">' +
+      esc(folder) +
+      '</span><span class="end"></span>' +
+      (isRoom
+        ? button(
+            "compose-menu",
+            p.running ? "Working…" : labels[mode],
+            "",
+            "",
+            "small",
+          )
+        : "") +
+      '<span class="status ' +
+      (p.running ? "busy" : "") +
+      '"></span>' +
+      (canRun ? "This device" : names[p.role]),
+  );
+}
+const timeString = (e) =>
+  new Date(e.time).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+function eventHTML(e, p) {
+  if (e.kind === "tool" || e.kind === "tool-error") {
+    return (
+      '<details class="tool ' +
+      (e.kind === "tool-error" ? "error" : "") +
+      '" data-event="' +
+      e.id +
+      '"><summary>' +
+      esc(e.name) +
+      (e.kind === "tool-error" ? " · failed" : "") +
+      "</summary><pre>" +
+      esc(
+        [e.detail, e.text].filter(Boolean).join("\n") ||
+          "Details require machine access.",
+      ) +
+      "</pre></details>"
+    );
+  }
+  const tag = {
+    message: "Message",
+    prompt: "Prompt",
+    steer: "Steered",
+    follow_up: "Follow-up",
+    request: "Awaiting approval",
+    approved: "Approved",
+    dismissed: "Declined",
+  }[e.kind];
+  const meta =
+    (tag ? " · " + tag : "") +
+    (e.kind === "prompt" && e.detail ? " · " + e.detail : "");
+  return (
+    '<article class="entry ' +
+    esc(e.kind) +
+    '" data-event="' +
+    e.id +
+    '"><div class="author">' +
+    (e.author
+      ? avatar(e.name)
+      : '<img width="24" height="24" alt="" src="/icon.svg">') +
+    "<strong>" +
+    esc(e.name) +
+    "</strong><small>" +
+    esc(timeString(e) + meta) +
+    "</small>" +
+    ib("copy-event", "Copy message", "copy", e.id, "end") +
+    "</div>" +
+    (e.kind === "assistant"
+      ? '<div class="prose">' + markdown(e.detail) + "</div>"
+      : '<div class="body">' + esc(e.text) + "</div>") +
+    (e.kind === "request" && worker(p)
+      ? '<div class="line">' +
+        button("approve", "Run request", "check", e.id, "primary") +
+        button("dismiss", "Decline", "close", e.id, "") +
+        "</div>"
+      : "") +
+    "</article>"
+  );
+}
+function renderChat(p) {
+  const el = $("#transcript"),
+    live = state.live;
+  const follow = el.scrollHeight - el.clientHeight - el.scrollTop < 90;
+  const expanded = [...el.querySelectorAll("details[open]")].map(
+    (e) => e.dataset.event,
+  );
+  const entries = state.events.map((e) => eventHTML(e, p)).join("");
+  let tail = "";
+  if (p.running) {
+    tail =
+      '<article class="entry"><div class="author"><span class="status busy"></span><strong>Bloodwaffle</strong><small>' +
+      esc(live.tool || "Working…") +
+      "</small></div>" +
+      '<div class="body">' +
+      esc(live.partial) +
+      "</div>" +
+      (live.progress
+        ? "<details><summary>Progress</summary><pre>" +
+          esc(live.progress) +
+          "</pre></details>"
+        : "") +
+      live.dialogs
+        .map((d) =>
+          button(
+            "agent-dialog",
+            d.title || "Approval required",
+            "chat",
+            d.id,
+            "outline",
+          ),
+        )
+        .join("") +
+      "</article>";
+  }
+  setHTML(
+    el,
+    entries + tail || '<div class="blank">Start the conversation.</div>',
+  );
+  for (const id of expanded) {
+    const detail = el.querySelector('[data-event="' + id + '"]');
+    if (detail) detail.open = true;
+  }
+  if (follow) el.scrollTop = el.scrollHeight;
+}
+function renderDocument(p) {
+  const el = $("#document");
+  if (edit && edit.id === p.id && el.querySelector("#editor")) {
+    if (edit.version !== p.version)
+      $("#docState").textContent = "Newer version available";
+    return;
+  }
+  setHTML(
+    el,
+    '<div class="line"><strong>Markdown</strong><small id="docState">Revision ' +
+      p.version +
+      '</small><span class="end"></span>' +
+      (p.version > 1 && !edit
+        ? ib("versions", "Version history", "refresh", p.id)
+        : "") +
+      (edit
+        ? button("cancel-edit", "Cancel", "", "", "") +
+          button("save-doc", "Save", "check", "", "primary")
+        : p.role >= 2 && p.active
+          ? button("edit", "Edit", "edit", "", "outline")
+          : "") +
+      "</div>" +
+      (edit
+        ? '<textarea id="editor" class="mono" aria-label="Edit document"></textarea>'
+        : '<article class="prose">' +
+          (markdown(state.html) ||
+            '<p class="dim">This document is empty.</p>') +
+          "</article>"),
+  );
+  if (edit) {
+    const editor = $("#editor");
+    editor.value = edit.text;
+    editor.focus();
+    editor.oninput = () => {
+      edit.text = editor.value;
+      edit.dirty = true;
+      $("#docState").textContent = "Unsaved";
+    };
+  }
+}
+async function saveDoc() {
+  if (!edit) return;
+  const draft = { ...edit };
+  try {
+    const r = await api("edit", {
+      id: draft.id,
+      text: draft.text,
+      version: draft.version,
+    });
+    if (edit?.id === draft.id) {
+      if (edit.text === draft.text) edit = null;
+      else edit.version = r.version;
+    }
+    await refresh(true);
+    toast("Document saved");
+  } catch (e) {
+    if (e.status !== 409) throw e;
+    await refresh(true);
+    if (!edit) return;
+    dialog(
+      "Compare versions",
+      '<p>The shared document changed. Your draft is still in the editor.</p><label>Latest shared version<textarea readonly rows="9">' +
+        esc(state.text) +
+        "</textarea></label>" +
+        button("copy-draft", "Copy my draft", "copy") +
+        button("reload-doc", "Use the shared version", "file") +
+        button("merge-doc", "Continue editing my draft", "edit"),
+      null,
+      true,
+    );
+  }
+}
+window.addEventListener("beforeunload", (e) => {
+  if (edit?.dirty) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+async function send() {
+  const p = item(),
+    text = prompt.value.trim();
+  if (!p || busy || !text) return;
+  if (mode === "prompt" && !p.running && !state.models.length) {
+    if (owner()) await providers();
+    else toast("Ask the owner to configure a model provider.");
+    return;
+  }
+  busy = true;
+  renderComposer(p);
+  try {
+    let id = p.id;
+    let op = mode;
+    if (p.running && op === "prompt") op = "follow_up";
+    if (p.kind !== "session" && op !== "prompt") {
+      id = (
+        await api("create", {
+          id,
+          kind: "session",
+          name: Array.from(text.replace(/\s+/g, " ")).slice(0, 36).join(""),
+        })
+      ).id;
+    }
+    const r = await api(op, {
+      id,
+      text,
+      model,
+      thinking: level,
+      files: op === "prompt" ? attachments : [],
+    });
+    if (op === "prompt") id = r.id;
+    if (p.id !== selected) {
+      if (drafts.get(p.id)?.text.trim() === text) drafts.delete(p.id);
+      await refresh(true);
+      return;
+    }
+    drafts.delete(selected);
+    if (prompt.value.trim() === text) prompt.value = "";
+    sizePrompt();
+    if (op === "prompt") attachments = [];
+    if (id !== selected) await navigate(id);
+    else await refresh(true);
+    $("#transcript").scrollTop = $("#transcript").scrollHeight;
+    prompt.focus();
+  } finally {
+    busy = false;
+    if (item() && !$("#composer").hidden) renderComposer(item());
+  }
+}
+$("#composer").onsubmit = (e) => {
+  e.preventDefault();
+  run(send);
+};
+prompt.onkeydown = (e) => {
+  if (!$("#mentions").hidden && !e.isComposing) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      clearSuggestions();
+      return;
+    }
+    if (["ArrowUp", "ArrowDown"].includes(e.key)) {
+      e.preventDefault();
+      highlight(e.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if (e.key === "Tab" || e.key === "Enter") {
+      e.preventDefault();
+      selectSuggestion(highlighted);
+      return;
+    }
+  }
+  if (
+    e.key === "Enter" &&
+    !e.shiftKey &&
+    !e.isComposing &&
+    (!small.matches || e.metaKey || e.ctrlKey)
+  ) {
+    e.preventDefault();
+    run(send);
+  }
+};
+
+function newPlace(parent, kind) {
+  if (kind === "widget") {
+    widgetEditor(parent);
+    return;
+  }
+  const title = {
+    project: "New space",
+    session: "New session",
+    document: "New document",
+  }[kind];
+  const path =
+    kind === "project" && owner()
+      ? input("Project folder (absolute path, optional)", "folder", "", false)
+      : "";
+  dialog(
+    title,
+    input("Name") +
+      path +
+      (parent.role === 4
+        ? '<label class="line"><input type="checkbox" name="private">Private · stop inherited access</label>'
+        : "") +
+      '<p class="dim">In ' +
+      esc(parent.name) +
+      "</p>" +
+      submit("Create"),
+    async (data) => {
+      const r = await api("create", {
+        id: parent.id,
+        kind,
+        name: data.name,
+        folder: data.folder || "",
+        flag: !!data.private,
+      });
+      folded.delete(parent.id);
+      await navigate(r.id);
+      if (kind === "document") beginEditing();
+    },
+  );
+}
+function beginEditing() {
+  const p = item();
+  edit = { id: p.id, text: state.text, version: p.version, dirty: false };
+  renderDocument(p);
+}
+function itemMenu(p) {
+  let list = "";
+  const add = (act, text, glyph) => (list += button(act, text, glyph, p.id));
+  if (p.active) {
+    if (p.kind === "project" || p.kind === "global") {
+      if (p.role >= 2) add("new-chat", "New session", "plus");
+      if (p.role >= 3) add("new-project", "New space here", "folder");
+    }
+    if (!["document", "widget"].includes(p.kind) && p.role >= 3) {
+      add("new-doc", "New document", "file");
+      add("new-widget", "New widget", "widget");
+    }
+    if (state.rows.some((r) => r.parent === p.id))
+      add("fold", folded.has(p.id) ? "Expand" : "Collapse", "down");
+    add("pin", p.pinned ? "Unpin" : "Pin", "pin");
+    if (p.role >= 3 && p.id !== 1) add("rename", "Rename", "edit");
+    if (p.role === 4) {
+      add("share", "Share", "share");
+      if (!["document", "widget"].includes(p.kind) && owner()) {
+        add("defaults", "Settings", "settings");
+        add("coding", "Coding tools", "terminal");
+      }
+      if (p.id !== 1)
+        add("privacy", p.isolated ? "Inherit access" : "Make private", "lock");
+    }
+    if (p.role >= 3 && p.id !== 1) add("archive-item", "Archive", "archive");
+  } else if (p.archived && p.role >= 3) add("restore", "Restore", "archive");
+  else list = "<p>Restore the parent space to access this item.</p>";
+  dialog(p.name, '<div class="menu">' + list + "</div>");
+}
+async function update(op, data) {
+  const r = await api(op, data);
+  modal.close();
+  await refresh(true);
+  return r;
+}
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied");
+  } catch {
+    dialog(
+      "Copy text",
+      '<textarea readonly rows="6">' + esc(text) + "</textarea>",
+    );
+    $("#modal textarea").select();
+  }
+}
+function inviteLink(key, kind = "invite") {
+  const url =
+    (state.publicHost ? "https://" + state.publicHost : location.origin) +
+    "/#" +
+    kind +
+    "=" +
+    key;
+  dialog(
+    "One-use link",
+    "<p>Send this privately. It expires in " +
+      (kind === "login" ? "15 minutes" : "24 hours") +
+      " and works once.</p>" +
+      (state.publicHost
+        ? ""
+        : "<p>This address only works on this machine. Configure an HTTPS host to use it on other devices.</p>") +
+      '<input aria-label="Invitation link" readonly id="link" value="' +
+      esc(url) +
+      '">' +
+      button("copy-link", "Copy link", "copy", "", "primary"),
+  );
+}
+async function devices() {
+  const rows = await api("devices");
+  const html = rows
+    .map(
+      (d) =>
+        '<div class="member"><div class="user"><strong>' +
+        esc(
+          (d.pending ? "Link for " : "") +
+            (d.name || "Browser") +
+            (d.current ? " · This device" : ""),
+        ) +
+        "</strong><small>" +
+        (d.created ? esc(new Date(d.created).toLocaleString()) + " · " : "") +
+        "Expires " +
+        esc(new Date(d.expires).toLocaleString()) +
+        "</small></div>" +
+        (d.current
+          ? ""
+          : button(
+              "revoke",
+              d.pending ? "Revoke" : "Sign out",
+              "",
+              d.id,
+              "danger",
+            )) +
+        "</div>",
+    )
+    .join("");
+  dialog(
+    "Devices and links",
+    html +
+      "<hr>" +
+      button(
+        "login-link",
+        "Sign in on another device",
+        "link",
+        state.who,
+        "row outline",
+      ) +
+      button(
+        "logoutAll",
+        "Sign out on all devices",
+        "logout",
+        "",
+        "row danger",
+      ),
+    null,
+    true,
+  );
+}
+async function sharing(id) {
+  const data = await api("share", { id });
+  const members = data.rows
+    .map((r) => {
+      const immutable = r.id === 1 || r.id === state.who;
+      const select =
+        '<select aria-label="Role for ' +
+        esc(r.name) +
+        '" data-grant="' +
+        r.id +
+        '" data-place="' +
+        id +
+        '">' +
+        opt(
+          -1,
+          "Inherit" + (r.isGroup ? "" : " · " + names[r.role]),
+          r.direct ? r.assigned : -1,
+        ) +
+        roleSelect(r.direct ? r.assigned : -1, true) +
+        "</select>";
+      return (
+        '<div class="member">' +
+        icon(r.isGroup ? "share" : "chat") +
+        '<span class="user">' +
+        esc(r.name) +
+        (r.blocked ? " · blocked" : "") +
+        "</span>" +
+        (immutable
+          ? "<small>" + (r.id === 1 ? "Owner" : names[r.role]) + "</small>"
+          : select) +
+        "</div>"
+      );
+    })
+    .join("");
+  const invites = data.invites
+    .map(
+      (t) =>
+        '<div class="member"><span class="user">' +
+        (t.person ? "Device link" : names[t.role]) +
+        " · " +
+        new Date(t.expires).toLocaleString() +
+        "</span>" +
+        ib("withdraw", "Revoke link", "close", id + "-" + t.id) +
+        "</div>",
+    )
+    .join("");
+  dialog(
+    "Share " + row(id).name,
+    "<p>Viewers can read and interact with widgets. Participants can edit documents and widget HTML, chat and request an agent run. Editors can create spaces, documents and widgets. Admins manage sharing and retain access to private items below them.</p>" +
+      '<label>Invitation role<select name="role">' +
+      roleSelect(1) +
+      "</select></label>" +
+      submit("Create invitation link") +
+      '<p class="dim">Machine access is separate. People who can read a session can see the agent’s replies.</p><hr><h3>Access</h3>' +
+      members +
+      (invites ? "<hr><h3>Pending links</h3>" + invites : ""),
+    async (d) => {
+      const link = await api("invite", { id, role: Number(d.role) });
+      inviteLink(link.token);
+    },
+    true,
+  );
+}
+async function people() {
+  const data = await api("share", { id: 1 });
+  const persons = data.rows.filter((r) => !r.isGroup && r.id !== 1);
+  const groups = data.rows.filter((r) => r.isGroup);
+  const rows = persons
+    .map(
+      (r) =>
+        '<div class="member"><strong class="user">' +
+        esc(r.name) +
+        "</strong>" +
+        (r.blocked
+          ? ""
+          : button(
+              r.work ? "no-work" : "work",
+              r.work ? "Revoke machine" : "Grant machine",
+              "terminal",
+              r.id,
+              "outline",
+            )) +
+        (r.blocked ? "" : ib("login-link", "New device link", "link", r.id)) +
+        button(
+          r.blocked ? "unblock" : "block",
+          r.blocked ? "Unblock" : "Block",
+          "",
+          r.id,
+          "danger",
+        ) +
+        "</div>",
+    )
+    .join("");
+  const teams = groups
+    .map(
+      (g) =>
+        "<strong>" +
+        esc(g.name) +
+        '</strong><div class="menu">' +
+        persons
+          .map(
+            (p) =>
+              '<label class="line"><input type="checkbox" data-member="' +
+              p.id +
+              '" data-group="' +
+              g.id +
+              '" ' +
+              (g.members.includes(p.id) ? "checked" : "") +
+              ">" +
+              esc(p.name) +
+              "</label>",
+          )
+          .join("") +
+        "</div>",
+    )
+    .join("");
+  dialog(
+    "People and groups",
+    "<p>Machine access allows commands, project files and coding tools wherever this person is a Participant or higher. It grants the full authority of your OS account.</p>" +
+      (rows ||
+        '<p class="dim">People appear here after they accept an invitation.</p>') +
+      "<hr><h3>Groups</h3>" +
+      teams +
+      input("New group") +
+      submit("Create group"),
+    async (d) => {
+      await api("group", d);
+      await people();
+    },
+    true,
+  );
+}
+modal.addEventListener("change", (e) =>
+  run(async () => {
+    const { grant, place, member, group } = e.target.dataset;
+    if (grant) {
+      const role = Number(e.target.value);
+      try {
+        await api(role === -1 ? "inherit" : "grant", {
+          id: Number(place),
+          subject: Number(grant),
+          role: Math.max(role, 0),
+        });
+      } finally {
+        await refresh(true);
+        await sharing(Number(place));
+      }
+    }
+    if (member) {
+      try {
+        await api("member", {
+          id: Number(group),
+          subject: Number(member),
+          flag: e.target.checked,
+        });
+      } finally {
+        await people();
+      }
+    }
+  }),
+);
+function settings() {
+  dialog(
+    "Settings",
+    input("Display name", "name", state.name) +
+      submit("Save name") +
+      '<hr><div class="menu">' +
+      (row(1) ? button("open", "Global", "home", 1) : "") +
+      (owner()
+        ? button("providers", "Model providers", "link") +
+          button("people", "People and groups", "share") +
+          button("defaults", "Global settings", "settings", 1) +
+          button("coding", "Coding tools", "terminal", 1)
+        : "") +
+      button("devices", "Devices and links", "link") +
+      button("logout", "Sign out", "logout") +
+      "</div>",
+    (d) => update("profile", d),
+  );
+}
+async function defaults(p) {
+  const data = await api("share", { id: p.id });
+  dialog(
+    p.name + " settings",
+    (p.kind === "project"
+      ? input("Project folder (absolute path)", "folder", data.folder, false)
+      : "") +
+      (p.kind === "project"
+        ? '<label class="line"><input type="checkbox" name="trust" ' +
+          (data.trusted ? "checked" : "") +
+          ">Load project instructions, skills and templates</label><p>Only enable for a folder you trust. These files can guide the agent’s actions.</p>"
+        : "") +
+      input("Default model (provider/model)", "model", data.model, false) +
+      '<label>Thinking<select name="thinking">' +
+      thinking.map((t) => opt(t, t || "Inherit", data.thinking)).join("") +
+      "</select></label>" +
+      '<label>Instructions<textarea name="text" rows="7">' +
+      esc(data.instructions) +
+      "</textarea></label>" +
+      '<p class="dim">Blank settings inherit from above. Instructions are appended to the system prompt on the next turn.</p>' +
+      submit("Save settings"),
+    (d) => update("defaults", { ...d, id: p.id, flag: !!d.trust }),
+    true,
+  );
+  const folder = modal.querySelector('[name="folder"]');
+  if (folder)
+    folder.oninput = () => {
+      modal.querySelector('[name="trust"]').checked = false;
+    };
+}
+function search() {
+  dialog(
+    "Search",
+    '<input aria-label="Search" id="query" placeholder="Find spaces, documents or messages…" autocomplete="off"><div class="menu" id="results"></div>',
+  );
+  const query = $("#query"),
+    results = $("#results");
+  const querySearch = async () => {
+    const text = query.value;
+    const rows = await api("search", { text });
+    if (query.value !== text) return;
+    results.innerHTML =
+      rows
+        .map(
+          (r) =>
+            '<button type="button" data-act="hit" data-id="' +
+            r.id +
+            "-" +
+            (r.event || 0) +
+            '" class="row">' +
+            icon(r.kind === "message" ? "chat" : itemIcon(r)) +
+            '<span class="user">' +
+            ell(r.name) +
+            '<small class="ellipsis">' +
+            esc(r.snippet || r.kind) +
+            "</small></span></button>",
+        )
+        .join("") || '<p class="blank">No results</p>';
+  };
+  query.oninput = () => run(querySearch);
+  query.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      results.querySelector("button")?.click();
+    }
+  };
+  run(querySearch);
+}
+function choices() {
+  const p = item(),
+    docs = state.rows.filter((r) => r.active && r.kind === "document");
+  let list = button("mode", "Message people", "chat", "message");
+  if (worker(p)) {
+    if (p.running)
+      list +=
+        button("mode", "Steer agent", "right", "steer") +
+        button("mode", "Queue follow-up", "plus", "follow_up");
+    else list += button("mode", "Ask agent", "terminal", "prompt");
+  } else if (p.kind === "session")
+    list += button("mode", "Request a run", "inbox", "request");
+  if (worker(p) && !p.running) {
+    list +=
+      "<hr>" +
+      button("attach-device", "Attach from this device", "up") +
+      button("attach-project", "Browse project files", "folder") +
+      '<p class="dim">Attach up to eight items. The model receives their contents, and answers are visible to everyone in this session.</p>';
+    if (p.role >= 3)
+      list +=
+        "<hr>" +
+        button("new-doc", "New document", "file", p.id) +
+        button("new-widget", "New widget", "widget", p.id);
+    if (docs.length)
+      list +=
+        '<hr><p class="dim">Attach a document</p>' +
+        docs.map((d) => button("attach", d.name, "file", d.id)).join("");
+  }
+  dialog("Compose", '<div class="menu">' + list + "</div>");
+}
+async function models() {
+  dialog("Choose a model", '<p class="dim">Reading configured models…</p>');
+  await api("models");
+  await refresh(true);
+  if (!modal.open || $("#dialogTitle").textContent !== "Choose a model") return;
+  dialog(
+    "Choose a model",
+    '<div class="menu">' +
+      button(
+        "pick-model",
+        "Default model",
+        "terminal",
+        "",
+        "row " + (!model ? "chosen" : ""),
+      ) +
+      state.models
+        .map((m) =>
+          button(
+            "pick-model",
+            m,
+            m === model ? "check" : "",
+            m,
+            "row " + (m === model ? "chosen" : ""),
+          ),
+        )
+        .join("") +
+      (!state.models.length
+        ? '<p class="dim">' +
+          esc(
+            state.modelError ||
+              "No configured models found. Configure a provider in Settings.",
+          ) +
+          "</p>"
+        : "") +
+      (owner()
+        ? "<hr>" + button("providers", "Model providers", "settings")
+        : "") +
+      "</div>",
+    null,
+    true,
+  );
+}
+function chooseModel(value) {
+  model = value;
+  modal.close();
+  renderComposer(item());
+  prompt.focus();
+}
+function agentDialog(id) {
+  const d = state.live.dialogs.find((d) => d.id === id);
+  if (!d) return;
+  const control =
+    d.method === "select"
+      ? '<select name="text">' +
+        d.options.map((o) => opt(o, o, null)).join("") +
+        "</select>"
+      : d.method === "confirm"
+        ? ""
+        : '<textarea name="text" rows="4" aria-label="Response"></textarea>';
+  let message = d.message;
+  try {
+    message = JSON.stringify(JSON.parse(d.message), null, 2);
+  } catch {}
+  dialog(
+    d.title || "Approval required",
+    '<pre class="review">' +
+      esc(message) +
+      "</pre>" +
+      control +
+      '<div class="line">' +
+      button("agent-dialog-cancel", "Decline", "close", id, "outline") +
+      submit(d.method === "confirm" ? "Confirm" : "Submit") +
+      "</div>",
+    (data) =>
+      update("dialog", {
+        id: selected,
+        name: id,
+        flag: true,
+        text: data.text || "",
+      }),
+  );
+}
+
+let shell,
+  folderPath = "";
+function closePanel() {
+  if (shell) {
+    const s = shell;
+    shell = null;
+    s.resize.disconnect();
+    s.term.dispose();
+    if (auth) api("term-close", { id: s.id, token: s.token }).catch(() => {});
+  }
+  panel = "";
+  $("#panel").hidden = true;
+  $("#panel").replaceChildren();
+  if (state) renderBar(item());
+}
+function panelBase(kind, title, back = false) {
+  panel = kind;
+  renderBar(item());
+  $("#panel").hidden = false;
+  const filesTab = kind === "files";
+  $("#panel").innerHTML =
+    '<div class="panelbar line">' +
+    (back ? ib(filesTab ? "parent" : "review-back", "Back", "back") : "") +
+    icon(filesTab ? "file" : kind === "changes" ? "git" : "terminal") +
+    '<strong class="ellipsis">' +
+    esc(title) +
+    '</strong><span class="end"></span>' +
+    (filesTab
+      ? button("changes", "Changes", "git", "", "small")
+      : kind === "changes"
+        ? button("browse", "Browse", "file", "", "small")
+        : "") +
+    (kind === "terminal" ? "" : ib("reload-panel", "Refresh", "refresh")) +
+    ib("panel-close", "Close panel", "close") +
+    '</div><div id="panelbody"></div>';
+  return $("#panelbody");
+}
+let reviewCommit = "",
+  reviewPath = "";
+async function changes(commit = "", path = "") {
+  const id = selected;
+  closePanel();
+  reviewCommit = commit;
+  reviewPath = path;
+  const el = panelBase(
+    "changes",
+    path || (commit ? commit.slice(0, 8) : "Changes"),
+    !!(commit || path),
+  );
+  el.innerHTML = '<p class="blank">Reading repository…</p>';
+  try {
+    const r = await api("changes", { id, name: commit, text: path });
+    if (path) {
+      const lines = r.patch.split("\n").map((line) => {
+        const style = line.startsWith("@@")
+          ? "hunk"
+          : line.startsWith("+")
+            ? "added"
+            : line.startsWith("-")
+              ? "removed"
+              : "";
+        return '<span class="' + style + '">' + esc(line) + "</span>";
+      });
+      el.innerHTML = r.patch
+        ? '<pre class="diff">' + lines.join("\n") + "</pre>"
+        : '<p class="blank">This file no longer has changes.</p>';
+      return;
+    }
+    const title = commit ? r.history.at(-1).subject : "Working tree";
+    el.innerHTML =
+      "<h3>" +
+      esc(title) +
+      "</h3>" +
+      (r.files
+        .map(
+          (f) =>
+            '<button class="row" data-act="patch" data-id="' +
+            esc(f.path) +
+            '"><code>' +
+            esc(f.status) +
+            "</code>" +
+            ell(f.path) +
+            "</button>",
+        )
+        .join("") || '<p class="blank">No changes</p>') +
+      (r.files.length === 2000
+        ? '<p class="blank">Showing the first 2,000 paths.</p>'
+        : "") +
+      (commit || !r.history.length
+        ? ""
+        : "<h3>Recent commits</h3>" +
+          r.history
+            .map(
+              (h) =>
+                '<button class="row" data-act="commit" data-id="' +
+                esc(h.oid) +
+                '"><code>' +
+                esc(h.oid.slice(0, 7)) +
+                "</code>" +
+                ell(h.subject) +
+                "</button>",
+            )
+            .join(""));
+  } catch (e) {
+    el.textContent = e.message;
+  }
+}
+async function files(path = "") {
+  const id = selected;
+  closePanel();
+  const el = panelBase("files", path || "Files", !!path);
+  folderPath = path;
+  try {
+    const r = await api("files", { id, text: path });
+    if (r.directory) {
+      const upload = button("upload", "Upload here", "up", "", "outline");
+      const ordered = r.files.sort(
+        (a, b) =>
+          Number(b.directory) - Number(a.directory) ||
+          a.name.localeCompare(b.name),
+      );
+      el.innerHTML =
+        '<div class="file-actions">' +
+        upload +
+        "</div>" +
+        (ordered
+          .map((f) =>
+            button(
+              "path",
+              f.name,
+              f.directory ? "folder" : "file",
+              (path ? path + "/" : "") + f.name,
+            ),
+          )
+          .join("") || '<p class="blank">Empty folder</p>');
+    } else {
+      el.innerHTML =
+        '<div class="file-actions">' +
+        button("download", "Download", "down", path, "outline") +
+        (!$("#composer").hidden && !item()?.running
+          ? button("attach-path", "Attach to prompt", "plus", path, "outline")
+          : "") +
+        "</div>";
+      const pre = document.createElement("pre");
+      pre.textContent = r.preview || r.text;
+      el.append(pre);
+    }
+  } catch (e) {
+    el.textContent = e.message;
+  }
+}
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement("script");
+    el.src = src;
+    el.onload = resolve;
+    el.onerror = () => reject(new Error("Could not load " + src));
+    document.head.append(el);
+  });
+}
+async function terminal() {
+  closePanel();
+  const id = selected,
+    el = panelBase("terminal", "Terminal");
+  if (!window.Terminal) await loadScript("/xterm.js");
+  if (!window.FitAddon) await loadScript("/fit.js");
+  if (!el.isConnected) return;
+  const { token } = await api("term-open", { id });
+  if (!el.isConnected) {
+    await api("term-close", { id, token });
+    return;
+  }
+  el.classList.add("shell");
+  const term = new window.Terminal({
+    fontSize: 13,
+    fontFamily: "Menlo, monospace",
+    cursorBlink: true,
+    theme: { background: "#201e1d", foreground: "#fffaf8" },
+  });
+  const fit = new window.FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(el);
+  fit.fit();
+  term.focus();
+  const resize = new ResizeObserver(() => fit.fit());
+  resize.observe(el);
+  const s = (shell = { term, id, token, resize });
+  let input = "",
+    active = false,
+    timer;
+  term.onData((d) => {
+    input += d;
+    clearTimeout(timer);
+    run(exchange);
+  });
+  async function exchange() {
+    if (s !== shell || active) return;
+    active = true;
+    try {
+      const text = input;
+      input = "";
+      const r = await api("term", {
+        id,
+        token,
+        text,
+        subject: term.cols,
+        version: term.rows,
+      });
+      if (s !== shell) return;
+      if (r.ended) {
+        term.writeln("\r\n[Process exited]");
+        return;
+      }
+      if (r.data)
+        term.write(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
+      timer = setTimeout(() => run(exchange), input ? 0 : r.data ? 25 : 140);
+    } catch (e) {
+      if (s === shell) {
+        closePanel();
+        throw e;
+      }
+    } finally {
+      active = false;
+    }
+  }
+  await exchange();
+}
+function selectList(title, rows, action) {
+  dialog(
+    title,
+    '<div class="menu">' +
+      rows.map((r) => button(action, r.name, itemIcon(r), r.id)).join("") +
+      "</div>",
+  );
+}
+async function act(key, value) {
+  const id = Number(value),
+    p = row(id) || item();
+  switch (key) {
+    case "close":
+      modal.close();
+      break;
+    case "rail":
+      if (small.matches) app.classList.toggle("open");
+      else {
+        app.classList.toggle("collapsed");
+        localStorage.setItem(
+          "collapsed",
+          app.classList.contains("collapsed") ? "1" : "0",
+        );
+      }
+      break;
+    case "open":
+      await navigate(id);
+      break;
+    case "return":
+      await navigate(2, true);
+      break;
+    case "hit": {
+      const [target, event] = value.split("-").map(Number);
+      await navigate(target);
+      if (event)
+        $('#transcript [data-event="' + event + '"]')?.scrollIntoView({
+          block: "center",
+        });
+      break;
+    }
+    case "menu":
+      itemMenu(p);
+      break;
+    case "fold":
+      if (folded.has(id)) folded.delete(id);
+      else folded.add(id);
+      modal.close();
+      renderRail();
+      break;
+    case "pin":
+      await update("pin", { id, flag: !p.pinned });
+      break;
+    case "privacy":
+      await update("privacy", { id, flag: !p.isolated });
+      break;
+    case "restore":
+      await update("archive", { id, flag: false });
+      await navigate(id);
+      break;
+    case "archive-item":
+      dialog(
+        "Archive " + p.name + "?",
+        "<p>You can restore it later from Archive. Active turns in this place will stop.</p>" +
+          submit("Archive"),
+        async () => {
+          await update("archive", { id, flag: true });
+          if (selected === id) await navigate(p.parent || id);
+        },
+      );
+      break;
+    case "archive":
+      selectList(
+        "Archive",
+        state.rows.filter((r) => !r.active),
+        "open",
+      );
+      break;
+    case "inbox":
+      selectList(
+        "Awaiting approval",
+        state.rows.filter((r) => r.pending && worker(r)),
+        "open",
+      );
+      break;
+    case "rename":
+      dialog("Rename", input("Name", "name", p.name) + submit("Save"), (d) =>
+        update("rename", { id, ...d }),
+      );
+      break;
+    case "new-project":
+      newPlace(p, "project");
+      break;
+    case "new-chat":
+      newPlace(p, "session");
+      break;
+    case "new-doc":
+      newPlace(p, "document");
+      break;
+    case "new-widget":
+      newPlace(p, "widget");
+      break;
+    case "widget-code":
+      widgetEditor(p, state.text);
+      break;
+    case "versions":
+      await versions(p);
+      break;
+    case "version":
+      await versions(item(), id);
+      break;
+    case "new": {
+      const target = space();
+      if (target?.role >= 2 && target.active) {
+        if (target.id === selected && prompt.value.trim())
+          newPlace(target, "session");
+        else {
+          await navigate(target.id);
+          prompt.focus();
+        }
+      } else
+        selectList(
+          "Choose a space",
+          state.rows.filter(
+            (r) =>
+              r.active && r.role >= 2 && ["global", "project"].includes(r.kind),
+          ),
+          "open",
+        );
+      break;
+    }
+    case "search":
+      search();
+      break;
+    case "settings":
+      settings();
+      break;
+    case "defaults":
+      await defaults(p);
+      break;
+    case "coding":
+      await codingTools(p);
+      break;
+    case "people":
+      await people();
+      break;
+    case "providers":
+      await providers();
+      break;
+    case "add-provider":
+      addProvider();
+      break;
+    case "remove-provider":
+      if (
+        await ask(
+          "Remove " + value + "?",
+          "Future prompts using this provider will need a different model. Your session history will stay here.",
+          "Remove",
+        )
+      ) {
+        await api("remove-provider", { name: value });
+        await refresh(true);
+        await providers();
+      }
+      break;
+    case "share":
+      await sharing(id);
+      break;
+    case "withdraw": {
+      const [place, subject] = value.split("-").map(Number);
+      await api("withdraw", { id: place, subject });
+      await sharing(place);
+      break;
+    }
+    case "work":
+      dialog(
+        "Grant machine access?",
+        "<p>This gives the person a shell with your operating system account’s authority, including access outside the project folder. Only proceed if you trust them with the entire machine.</p>" +
+          submit("Grant machine access"),
+        async () => {
+          await api("work", { subject: id, flag: true });
+          await people();
+        },
+      );
+      break;
+    case "no-work":
+      await api("work", { subject: id, flag: false });
+      await people();
+      break;
+    case "block":
+    case "unblock":
+      await api("block", { subject: id, flag: key === "block" });
+      await people();
+      break;
+    case "devices":
+      await devices();
+      break;
+    case "revoke":
+      await api("revoke", { id });
+      await devices();
+      break;
+    case "login-link":
+      inviteLink((await api("pair", { subject: id })).token, "login");
+      break;
+    case "copy-link":
+      await copy($("#link").value);
+      break;
+    case "logout":
+    case "logoutAll":
+      await api(key);
+      signOut();
+      break;
+    case "compose-menu":
+      choices();
+      break;
+    case "mode":
+      mode = value;
+      modal.close();
+      renderComposer(item());
+      prompt.focus();
+      break;
+    case "attach":
+      attach([{ document: id }]);
+      break;
+    case "suggestion":
+      selectSuggestion(id);
+      break;
+    case "attach-path":
+      attach([{ path: value }]);
+      break;
+    case "attach-device":
+      chooseFiles(false);
+      break;
+    case "attach-project":
+      modal.close();
+      await files();
+      break;
+    case "detach":
+      attachments.splice(id, 1);
+      renderComposer(item());
+      break;
+    case "upload":
+      chooseFiles(true);
+      break;
+    case "download":
+      await downloadFile(value);
+      break;
+    case "model":
+      await models();
+      break;
+    case "pick-model":
+      chooseModel(value);
+      break;
+    case "thinking":
+      dialog(
+        "Thinking",
+        '<div class="menu">' +
+          thinking
+            .map((t) =>
+              button(
+                "level",
+                t || "Inherit",
+                t === level ? "check" : "",
+                t,
+                "row " + (t === level ? "chosen" : ""),
+              ),
+            )
+            .join("") +
+          "</div>",
+      );
+      break;
+    case "level":
+      level = value;
+      modal.close();
+      renderComposer(item());
+      prompt.focus();
+      break;
+    case "approve":
+    case "dismiss":
+      await update(key, { id: selected, subject: id });
+      break;
+    case "agent-dialog":
+      agentDialog(value);
+      break;
+    case "agent-dialog-cancel":
+      await update("dialog", { id: selected, name: value, kind: "cancel" });
+      break;
+    case "abort":
+      await update("abort", { id: selected });
+      break;
+    case "copy-event":
+      await copy(state.events.find((e) => e.id === id).text);
+      break;
+    case "edit":
+      beginEditing();
+      break;
+    case "save-doc":
+      await saveDoc();
+      break;
+    case "cancel-edit":
+    case "reload-doc":
+      if (edit?.dirty && !confirm("Discard your unsaved changes?")) return;
+      edit = null;
+      modal.close();
+      renderDocument(item());
+      break;
+    case "merge-doc":
+      edit.version = item().version;
+      modal.close();
+      $("#docState").textContent = "Unsaved";
+      break;
+    case "copy-draft":
+      await copy(edit.text);
+      break;
+    case "files":
+      if (panel === "files" || panel === "changes") closePanel();
+      else await files();
+      break;
+    case "reload-panel":
+      if (panel === "changes") await changes(reviewCommit, reviewPath);
+      else await files(folderPath);
+      break;
+    case "browse":
+      await files(folderPath);
+      break;
+    case "changes":
+      await changes();
+      break;
+    case "commit":
+      await changes(value);
+      break;
+    case "patch":
+      await changes(reviewCommit, value);
+      break;
+    case "review-back":
+      await changes(reviewPath ? reviewCommit : "");
+      break;
+    case "terminal":
+      if (panel === "terminal") closePanel();
+      else await terminal();
+      break;
+    case "panel-close":
+      closePanel();
+      break;
+    case "parent":
+      await files(folderPath.split("/").slice(0, -1).join("/"));
+      break;
+    case "path":
+      await files(value);
+      break;
+  }
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-act]");
+  if (b) {
+    e.preventDefault();
+    run(() => act(b.dataset.act, b.dataset.id || ""));
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (!state || app.hidden) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    search();
+  }
+  if (
+    (e.metaKey || e.ctrlKey) &&
+    e.key.toLowerCase() === "s" &&
+    edit &&
+    !modal.open
+  ) {
+    e.preventDefault();
+    run(saveDoc);
+  }
+  if (e.key === "Escape" && !modal.open) {
+    app.classList.remove("open");
+    if (panel) closePanel();
+  }
+});
+for (const elem of document.querySelectorAll("[data-icon]"))
+  elem.innerHTML = icon(elem.dataset.icon);
+app.classList.toggle("collapsed", localStorage.getItem("collapsed") === "1");
+run(boot);
+poll();
+
+function stopWidget() {
+  if (widget) widget.close();
+  widget = null;
+  $("#widget").replaceChildren();
+}
+function ask(title, text, accept) {
+  return new Promise((resolve) => {
+    dialog(
+      title,
+      '<pre class="review">' +
+        esc(text) +
+        '</pre><div class="line">' +
+        button("close", "Cancel", "", "", "outline") +
+        submit(accept) +
+        "</div>",
+      () => {
+        resolve(true);
+        modal.close();
+      },
+    );
+    modal.addEventListener("close", () => resolve(false), { once: true });
+  });
+}
+async function widgetSend(p, text, alive) {
+  const chat = row(p.parent);
+  if (!chat || chat.kind !== "session" || chat.role < 2 || !chat.active)
+    throw new Error("This widget needs a writable session.");
+  const op = worker(chat) ? "prompt" : "request";
+  const message = "From " + p.name + " · Revision " + p.version + "\n" + text;
+  if (
+    !(await ask(
+      (op === "prompt" ? "Run the agent in " : "Request a run in ") +
+        chat.name +
+        "?",
+      message,
+      op === "prompt" ? "Run request" : "Request",
+    )) ||
+    !alive()
+  )
+    return false;
+  await api(op, { id: chat.id, text: message });
+  toast(op === "prompt" ? "Sent to the agent" : "Sent for approval");
+  await refresh(true);
+  return true;
+}
+function renderWidget(p) {
+  if (
+    widget?.id === p.id &&
+    widget.version === p.version &&
+    widget.active === p.active &&
+    widget.role === p.role
+  ) {
+    widget.update(state);
+    return;
+  }
+  stopWidget();
+  const section = $("#widget");
+  section.innerHTML =
+    '<div class="line"><strong>Widget</strong><small>Revision ' +
+    p.version +
+    '</small><span class="end"></span>' +
+    (p.version > 1 ? ib("versions", "Version history", "refresh", p.id) : "") +
+    button(
+      "widget-code",
+      p.role >= 2 && p.active ? "Edit HTML" : "Source",
+      "edit",
+      p.id,
+      "outline",
+    ) +
+    "</div>";
+  if (!p.active) return;
+  widget = sandbox(section, p, state, {
+    api,
+    frame,
+    refresh,
+    ask,
+    send: widgetSend,
+  });
+  widget.active = p.active;
+  widget.role = p.role;
+}
+function widgetEditor(p, source) {
+  const creating = p.kind !== "widget",
+    write = creating || (p.role >= 2 && p.active);
+  dialog(
+    creating ? "New widget" : "Widget HTML",
+    (creating ? input("Name") : "") +
+      '<label>HTML<textarea aria-label="HTML" ' +
+      (write ? "" : "readonly") +
+      ' class="mono" name="text" rows="14" required spellcheck="false">' +
+      esc(source ?? sampleWidget) +
+      "</textarea></label>" +
+      "<p>Inline HTML, CSS and JavaScript run inside a sandbox. Everyone with access can interact with the shared state. Only enter data you trust the widget’s authors with.</p>" +
+      (write ? submit(creating ? "Create" : "Save version") : ""),
+    async (data) => {
+      if (!write) return;
+      if (creating) {
+        const { id } = await api("create", {
+          ...data,
+          id: p.id,
+          kind: "widget",
+        });
+        folded.delete(p.id);
+        await navigate(id);
+      } else
+        await update("edit", { text: data.text, id: p.id, version: p.version });
+    },
+    true,
+  );
+}
+async function versions(p, version = 0) {
+  const r = await api("history", { id: p.id, version });
+  if (p.id !== selected) return;
+  if (!version) {
+    dialog(
+      "Version history",
+      r.versions
+        .reverse()
+        .map((v) =>
+          button(
+            "version",
+            "Revision " + v.version + " · " + new Date(v.time).toLocaleString(),
+            v.version === p.version ? "check" : "",
+            v.version,
+          ),
+        )
+        .join(""),
+    );
+  } else {
+    const restore = version < p.version && p.role >= 2 && p.active;
+    dialog(
+      "Revision " + version,
+      '<textarea class="mono" aria-label="Previous version" rows="12" readonly>' +
+        esc(r.text) +
+        '</textarea><div class="line">' +
+        button("versions", "Back", "back", p.id, "outline") +
+        (restore ? submit("Restore as new revision") : "") +
+        "</div>",
+      async () => {
+        if (restore)
+          await update("edit", { id: p.id, version: p.version, text: r.text });
+      },
+      true,
+    );
+  }
+}
+
+function attach(files) {
+  const p = item();
+  if (!worker(p) || p.running || $("#composer").hidden) return;
+  if (files.length + attachments.length > 8)
+    throw new Error("Attach up to eight items.");
+  attachments.push(...files);
+  mode = "prompt";
+  modal.close();
+  closePanel();
+  renderComposer(p);
+  prompt.focus();
+}
+async function loadFile(file) {
+  if (file.size > 4194304) throw new Error("The file limit is 4 MiB.");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return { name: file.name, data: btoa(binary) };
+}
+function chooseFiles(upload) {
+  const picker = document.createElement("input"),
+    id = selected,
+    folder = folderPath;
+  picker.type = "file";
+  picker.multiple = !upload;
+  picker.onchange = () =>
+    run(async () => {
+      if (!picker.files.length || selected !== id) return;
+      if (upload) {
+        const file = await loadFile(picker.files[0]);
+        if (selected !== id || panel !== "files" || folderPath !== folder)
+          return;
+        if (
+          !(await ask(
+            "Upload to this project?",
+            (folder ? folder + "/" : "") +
+              file.name +
+              "\nExisting files will be kept.",
+            "Upload",
+          ))
+        )
+          return;
+        await api("upload", { id, folder, name: file.name, text: file.data });
+        if (selected === id && panel === "files" && folderPath === folder)
+          await files(folder);
+      } else await attachLocal([...picker.files], id);
+    });
+  picker.click();
+}
+async function attachLocal(files, id) {
+  if (files.length + attachments.length > 8)
+    throw new Error("Attach up to eight items.");
+  if (files.reduce((n, f) => n + f.size, 0) > 4194304)
+    throw new Error("Attachments exceed 4 MiB in total.");
+  const contents = await Promise.all(files.map(loadFile));
+  if (selected === id) attach(contents);
+}
+async function downloadFile(path) {
+  const id = selected;
+  const r = await api("download", { id, folder: path });
+  if (id !== selected || !worker(item())) return;
+  const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob([bytes], { type: "application/octet-stream" }),
+  );
+  a.download = path.split("/").at(-1);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+prompt.addEventListener("paste", (e) => {
+  if (!worker(item()) || !e.clipboardData?.files.length || item().running)
+    return;
+  e.preventDefault();
+  const files = [...e.clipboardData.files],
+    id = selected;
+  run(() => attachLocal(files, id));
+});
+$("#composer").addEventListener("dragover", (e) => {
+  if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+});
+$("#composer").addEventListener("drop", (e) => {
+  if (!e.dataTransfer.files.length) return;
+  e.preventDefault();
+  if (!worker(item()) || item().running) {
+    toast("Attach files when the agent is ready for a prompt.");
+    return;
+  }
+  const files = [...e.dataTransfer.files],
+    id = selected;
+  run(() => attachLocal(files, id));
+});
+
+async function codingTools(p) {
+  const { coding, effective } = await api("share", { id: p.id });
+  const fields = [
+    ["read", "Read files"],
+    ["write", "Write files"],
+    ["edit", "Edit files"],
+    ["bash", "Run Bash commands"],
+    ["confirm", "Ask before writes, edits and commands"],
+  ];
+  const toggle = (key, label, on) =>
+    '<label class="line"><input type="checkbox" name="' +
+    key +
+    '" ' +
+    (on ? "checked" : "") +
+    ">" +
+    label +
+    "</label>";
+  dialog(
+    p.name + " · Coding tools",
+    (p.id !== 1
+      ? toggle("own", "Override inherited settings", coding.own)
+      : "") +
+      '<fieldset id="policy">' +
+      fields
+        .map(([key, label]) => toggle(key, label, effective[key]))
+        .join("") +
+      "<p>Commands can read and change files outside the project. Disabling individual file tools does not restrict Bash or the interactive terminal.</p>" +
+      '<label>Output lines<input name="maxLines" type="number" min="100" max="100000" value="' +
+      effective.maxLines +
+      '" required></label>' +
+      '<label>Output limit in bytes<input name="maxBytes" type="number" min="4096" max="10485760" value="' +
+      effective.maxBytes +
+      '" required></label></fieldset>' +
+      submit("Save tools"),
+    async (d) => {
+      const own = p.id === 1 || !!d.own;
+      const next = { own };
+      if (own) {
+        for (const [key] of fields) next[key] = !!d[key];
+        next.maxLines = Number(d.maxLines);
+        next.maxBytes = Number(d.maxBytes);
+      }
+      await update("coding", { id: p.id, coding: next });
+      toast("Coding tools updated");
+    },
+  );
+  const own = modal.querySelector('[name="own"]');
+  if (own) {
+    own.onchange = () => ($("#policy").disabled = !own.checked);
+    own.onchange();
+  }
+}
+
+async function providers() {
+  const managed = await api("providers");
+  await api("models");
+  await refresh(true);
+  const rows = managed
+    .map(
+      (p) =>
+        '<div class="member"><div class="user"><strong>' +
+        esc(p.name) +
+        '</strong><small class="ellipsis">' +
+        esc(p.baseUrl) +
+        "</small><small>" +
+        esc(p.models.join(", ")) +
+        (p.credential ? " · Key set" : "") +
+        "</small></div>" +
+        button("remove-provider", "Remove", "", p.name, "danger") +
+        "</div>",
+    )
+    .join("");
+  const provisioned = state.models.filter(
+    (m) => !managed.some((p) => m.startsWith(p.name + "/")),
+  );
+  dialog(
+    "Model providers",
+    "<p>Bloodwaffle sends prompts, attachments and tool results to the selected provider. Choose an endpoint you trust with your project.</p>" +
+      (state.models.length
+        ? "<p>Default model · <strong>" + esc(state.models[0]) + "</strong></p>"
+        : '<p class="dim">' +
+          esc(state.modelError || "Connect a model to start coding.") +
+          "</p>") +
+      (provisioned.length
+        ? "<div><h3>From models.json</h3><p>" +
+          esc(provisioned.join(", ")) +
+          "</p></div>"
+        : "") +
+      rows +
+      button("add-provider", "Add provider", "plus", "", "row primary"),
+    null,
+    true,
+  );
+}
+function addProvider() {
+  const formats = [
+    [
+      "openai-completions",
+      "OpenAI-compatible chat",
+      "https://api.openai.com/v1",
+    ],
+    ["openai-responses", "OpenAI Responses", "https://api.openai.com/v1"],
+    ["anthropic-messages", "Anthropic Messages", "https://api.anthropic.com"],
+  ];
+  dialog(
+    "Add model provider",
+    input("Provider name") +
+      '<label>API format<select name="kind">' +
+      formats
+        .map(([value, label]) => opt(value, label, formats[0][0]))
+        .join("") +
+      "</select></label>" +
+      input("Base URL", "folder", formats[0][2]) +
+      input("Model IDs, separated by commas", "model") +
+      '<label>API key or $VARIABLE (optional)<input name="text" type="password" autocomplete="new-password"></label>' +
+      '<p class="dim">A literal key is saved as plain text in the server’s private providers.json. Use an environment variable to keep the key out of that file.</p>' +
+      '<label class="line"><input type="checkbox" name="reasoning">Model accepts a thinking level</label>' +
+      submit("Save provider"),
+    async (d) => {
+      await api("add-provider", { ...d, flag: !!d.reasoning });
+      modal.querySelector('[type="password"]').value = "";
+      await refresh(true);
+      modal.close();
+      toast("Provider added");
+      prompt.focus();
+    },
+    true,
+  );
+  const picker = modal.querySelector('[name="kind"]');
+  picker.onchange = () => {
+    modal.querySelector('[name="folder"]').value = formats.find(
+      (f) => f[0] === picker.value,
+    )[2];
+  };
+}
+
+let choicesAtCursor = [],
+  highlighted = 0,
+  mentionStart = 0,
+  suggestTimer,
+  suggestSeq = 0;
+function clearSuggestions() {
+  clearTimeout(suggestTimer);
+  suggestSeq++;
+  choicesAtCursor = [];
+  $("#mentions").hidden = true;
+  $("#mentions").replaceChildren();
+  prompt.removeAttribute("aria-activedescendant");
+}
+function highlight(step) {
+  const rows = $("#mentions").children;
+  if (!rows.length) return;
+  highlighted = (highlighted + step + rows.length) % rows.length;
+  [...rows].forEach((el, i) => {
+    el.classList.toggle("chosen", i === highlighted);
+    el.setAttribute("aria-selected", String(i === highlighted));
+  });
+  prompt.setAttribute("aria-activedescendant", rows[highlighted].id);
+  rows[highlighted].scrollIntoView({ block: "nearest" });
+}
+function selectSuggestion(index) {
+  const pick = choicesAtCursor[index];
+  if (!pick) return;
+  const inserted = (pick.kind === "template" ? "/" : "@") + pick.name + " ";
+  prompt.setRangeText(inserted, mentionStart, prompt.selectionStart, "end");
+  clearSuggestions();
+  sizePrompt();
+  if (pick.kind === "document") attach([{ document: pick.id }]);
+  prompt.focus();
+}
+prompt.addEventListener("blur", clearSuggestions);
+$("#mentions").onpointerdown = (e) => e.preventDefault();
+prompt.addEventListener("input", () => {
+  clearSuggestions();
+  if (!worker(item()) || item().running || mode !== "prompt") return;
+  const value = prompt.value.slice(0, prompt.selectionStart);
+  const match =
+    /^\/([^\s/]*)$/.exec(value) || /(?:^|\s)@([^\s@]*)$/.exec(value);
+  if (!match) return;
+  const pos = value.length - match[1].length - 1,
+    prefix = value[pos];
+  const term = match[1].toLowerCase(),
+    seq = suggestSeq;
+  suggestTimer = setTimeout(
+    () =>
+      run(async () => {
+        const picks = await api("suggestions", { id: selected });
+        if (seq !== suggestSeq || document.activeElement !== prompt) return;
+        if (prefix === "@")
+          for (const d of state.rows.filter(
+            (p) => p.kind === "document" && p.active,
+          ))
+            picks.push({ ...d, description: "Attach document" });
+        choicesAtCursor = picks
+          .filter(
+            (c) =>
+              (c.kind === "template") === (prefix === "/") &&
+              c.name.toLowerCase().includes(term),
+          )
+          .slice(0, 12);
+        if (!choicesAtCursor.length) return;
+        mentionStart = pos;
+        highlighted = 0;
+        const box = $("#mentions");
+        box.innerHTML = choicesAtCursor
+          .map(
+            (c, i) =>
+              '<button type="button" class="row" data-act="suggestion" data-id="' +
+              i +
+              '" id="pick' +
+              i +
+              '" role="option">' +
+              icon(
+                c.kind === "document"
+                  ? "file"
+                  : c.kind === "template"
+                    ? "chat"
+                    : "terminal",
+              ) +
+              '<div class="user">' +
+              ell(prefix + c.name) +
+              '<small class="ellipsis">' +
+              esc(c.description) +
+              "</small></div></button>",
+          )
+          .join("");
+        box.hidden = false;
+        highlight(0);
+      }),
+    90,
+  );
+});

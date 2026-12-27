@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Widget</title>
+<script>
+  // This code and the widget live in an opaque origin with no storage. The
+  // private port is the only communication channel the host accepts.
+  addEventListener("message", function start(e) {
+    if (
+      e.source !== parent ||
+      parent === window ||
+      e.origin !== new URL(location.href).origin ||
+      !e.ports[0]
+    )
+      return;
+    removeEventListener("message", start);
+    const port = e.ports[0],
+      requests = new Map(),
+      watchers = new Set(),
+      peers = new Set();
+    let count = 0,
+      { data, version, people, html } = e.data,
+      pending = false;
+    let chain = Promise.resolve();
+    function request(op, payload) {
+      const id = ++count;
+      return new Promise((resolve, reject) => {
+        requests.set(id, { resolve, reject });
+        try {
+          port.postMessage({ id, op, ...payload });
+        } catch (e) {
+          requests.delete(id);
+          reject(e);
+        }
+      });
+    }
+    const notify = () =>
+      watchers.forEach((cb) => cb(structuredClone(data), { pending }));
+    const presence = () => peers.forEach((cb) => cb(structuredClone(people)));
+    port.onmessage = ({ data: r }) => {
+      if (r.update) {
+        if (r.version > version && !pending) {
+          version = r.version;
+          data = r.data;
+          notify();
+        }
+        if (JSON.stringify(people) !== JSON.stringify(r.people)) {
+          people = r.people;
+          presence();
+        }
+      } else if (requests.has(r.id)) {
+        const p = requests.get(r.id);
+        requests.delete(r.id);
+        if (r.error) p.reject(new Error(r.error));
+        else p.resolve(r.result);
+      }
+    };
+    async function commit(change) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const old = data,
+          draft = structuredClone(old);
+        const ret = change(draft);
+        if (ret instanceof Promise)
+          throw new Error("Use a synchronous change callback.");
+        const text = JSON.stringify(draft);
+        if (text === JSON.stringify(old)) return;
+        pending = true;
+        data = draft;
+        try {
+          notify();
+          const r = await request("change", { text, version });
+          version = r.version;
+          data = r.data;
+          if (!r.retry) return;
+        } catch (e) {
+          data = old;
+          throw e;
+        } finally {
+          pending = false;
+          notify();
+        }
+      }
+      throw new Error("Other people are editing this widget. Try again.");
+    }
+    window.bloodwaffle = Object.freeze({
+      state: {
+        get value() {
+          return structuredClone(data);
+        },
+        get: async () => structuredClone(data),
+        watch(cb) {
+          watchers.add(cb);
+          cb(structuredClone(data), { pending });
+          return () => watchers.delete(cb);
+        },
+        change(fn) {
+          const result = chain.then(() => commit(fn));
+          chain = result.catch(() => {});
+          return result;
+        },
+      },
+      presence: {
+        set: (value) => request("presence", { text: JSON.stringify(value) }),
+        watch(cb) {
+          peers.add(cb);
+          cb(structuredClone(people));
+          return () => peers.delete(cb);
+        },
+      },
+      send: (value) => request("send", { text: JSON.stringify(value) }),
+      download: (blob, name) => request("download", { blob, name }),
+    });
+    // Write only inside the sandbox. The response's header policy still applies.
+    document.open();
+    document.write(html);
+    document.close();
+  });
+</script>

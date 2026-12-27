@@ -1,0 +1,209 @@
+namespace bloodwaffle
+
+fn admitted(cfg: Config, host: str, origin: str) -> bool {
+    if host == "127.0.0.1:${cfg.port}" || host == "localhost:${cfg.port}" {
+        return origin.is_empty() || origin == "http://$host"
+    }
+    !cfg.host.is_empty() && host == cfg.host && (origin.is_empty() || origin == "https://$host")
+}
+
+fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, std.sys.Random, std.sys.Fs } fails { Problem } {
+    let db = rt.db.clone()
+    let result = Answer {}
+    if a.op == "join" {
+        if a.token.len() != 64 { fail invalid("Invalid link.") }
+        let hash = fingerprint(a.token)
+        let user: u64 = 0
+        if a.kind == "owner" {
+            claim_owner(rt.cfg.dir, hash, now)?
+            user = OWNER
+        } else {
+            for t in db.tickets {
+                if t.digest != hash { continue }
+                if (t.person != 0) != (a.kind == "login") { fail invalid("Use the link exactly as issued.") }
+                result.destination = t.place
+            }
+            user = redeem(mut db, hash, who, a.name, now)?
+        }
+        let token = secret()?
+        begin_login(mut db, user, fingerprint(token), now, a.text)
+        result.id = user
+        result.token = token
+    } else if a.op == "dismiss" {
+        if !can_run(db, who, a.id) { fail denied() }
+        let i = locate(db, a.id)?
+        for e in mut db.places[i].events {
+            if e.kind == "request" && e.id == a.subject { e.kind = "dismissed" }
+        }
+    } else {
+        let cmd = a.clone()
+        if (cmd.op == "create" || cmd.op == "defaults") && !cmd.folder.is_empty() {
+            if who != OWNER || !cmd.folder.starts_with("/") { fail invalid("Only the owner can set an absolute folder path.") }
+            cmd.folder = folder_path(cmd.folder)?
+            if cmd.folder == rt.cfg.dir || cmd.folder.starts_with("${rt.cfg.dir}/") { fail invalid("Choose a project outside the private data directory.") }
+        }
+        result = account(mut db, who, cmd, digest, now)?
+    }
+    save(db, rt.cfg.dir)?
+    rt.db = move db
+    rt.revision += 1
+    rt.dirty = false
+    rt.failed = false
+    result
+}
+
+fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
+    if (req.header("content-type") ?? "") != "application/json" { fail invalid("Expected application/json.") }
+    let a = req.json<Action>() ?? fail invalid("Invalid command.")
+    let now = timestamp()
+    let digest = fingerprint(req.bearer() ?? "")
+    if a.op == "join" {
+        let current = authenticated(rt.db, digest, now) ?? 0
+        return http.Response.json(200, transact(mut rt, current, digest, a, now)?)
+    }
+    let who = authenticated(rt.db, digest, now)?
+    match a.op {
+        "state" => {
+            presence(mut rt, who, a.id, a.name, now)
+            if a.after == rt.revision && a.token == rt.instance { return http.Response.no_content() }
+            http.Response.json(200, snapshot(rt, who, a.id)?).with_header("X-Instance", rt.instance)
+        }
+        "search" => http.Response.json(200, search(rt.db, who, a.text)?)
+        "devices" => http.Response.json(200, devices(rt.db, who, digest, now))
+        "providers" => http.Response.json(200, provider_cards(rt.cfg.dir, who)?)
+        "add-provider" | "remove-provider" => {
+            set_provider(mut rt, who, a)?
+            http.Response.json(200, Answer {})
+        }
+        "history" => http.Response.json(200, editions(rt.db, who, a)?)
+        "presence" => {
+            widget_presence(mut rt, who, a)?
+            http.Response.json(200, Answer {})
+        }
+        "share" => http.Response.json(200, sharing(rt.db, who, a.id, now)?)
+        "term-open" | "term" | "term-close" => http.Response.json(200, terminal(mut rt, who, a, now)?)
+        "changes" => http.Response.json(200, review(rt, who, a)?)
+        "files" => http.Response.json(200, browse(rt, who, a)?)
+        "suggestions" => {
+            if !can_run(rt.db, who, a.id) { fail denied() }
+            let opts = settings(rt.db, a.id, rt.cfg.folder)
+            http.Response.json(200, project_commands(opts, rt.cfg.dir))
+        }
+        "upload" | "download" => http.Response.json(200, transfer(rt, who, a)?)
+        "models" => {
+            if !has_work(rt.db, who) { fail denied() }
+            reload_models(mut rt)
+            http.Response.json(200, Answer {})
+        }
+        "approve" | "prompt" => http.Response.json(200, start_turn(mut rt, who, a, now)?)
+        "abort" | "steer" | "follow_up" | "dialog" => {
+            control(mut rt, who, a, now)?
+            http.Response.json(200, Answer {})
+        }
+        _ => http.Response.json(200, transact(mut rt, who, digest, a, now)?)
+    }
+}
+
+fn security(move r: http.Response, frame: bool) -> http.Response {
+    let policy = if frame {
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    } else {
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+    http.Response.with_header(move r, "Content-Security-Policy", policy)
+        .with_header("Cache-Control", "no-store")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        .with_header("Cross-Origin-Resource-Policy", "same-origin")
+}
+
+fn assets(override_dir: str) -> Vec<str> needs { Native, std.sys.Fs } fails { Problem } {
+    let web = override_dir.clone()
+    if web.is_empty() && embedded_asset("index.html").is_empty() { web = adjacent_web()? }
+    let files: Vec<str> = []
+    for file in ["index.html", "app.js", "style.css", "icon.svg", "manifest.webmanifest", "vendor/xterm.js", "vendor/fit.js", "vendor/xterm.css", "frame.html", "widgets.js"] {
+        let text = if web.is_empty() { embedded_asset(file) } else {
+            std.sys.Fs.read_text("$web/$file") ?? fail unavailable("Missing $web/$file. Supply --web with the Bloodwaffle web directory.")
+        }
+        if text.is_empty() { fail unavailable("Missing web asset $file.") }
+        files.push(text)
+    }
+    files
+}
+
+fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
+    if !admitted(rt.cfg, req.header("host") ?? "", req.header("origin") ?? "") {
+        return http.Response.text(403, "Host or origin not allowed.")
+    }
+    if http.unmatched_response(req) is .Some(r) { return r }
+    match req.route_id {
+        1 => http.Response.ok(rt.assets[0].clone()).with_content_type("text/html; charset=utf-8")
+        2 => http.Response.ok(rt.assets[1].clone()).with_content_type("text/javascript; charset=utf-8")
+        3 => http.Response.ok(rt.assets[2].clone()).with_content_type("text/css; charset=utf-8")
+        4 => http.Response.ok(rt.assets[3].clone()).with_content_type("image/svg+xml")
+        5 => http.Response.ok(rt.assets[4].clone()).with_content_type("application/manifest+json")
+        8 => http.Response.ok(rt.assets[5].clone()).with_content_type("text/javascript")
+        9 => http.Response.ok(rt.assets[6].clone()).with_content_type("text/javascript")
+        10 => http.Response.ok(rt.assets[7].clone()).with_content_type("text/css")
+        11 => http.Response.ok(rt.assets[8].clone()).with_content_type("text/html; charset=utf-8")
+        12 => http.Response.ok(rt.assets[9].clone()).with_content_type("text/javascript; charset=utf-8")
+        6 => http.Response.ok("bloodwaffle\n")
+        7 => {
+            let result = try api(mut rt, req)
+            match result {
+                .Ok(r) => r
+                .Err(e) => http.Response.json(e.status, e)
+            }
+        }
+        _ => http.Response.text(404, "Not found")
+    }
+}
+
+layer WorkspaceServer(state: std.sync.Shared<std.sync.Mutex<Runtime>>): http.App
+    needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 1)?
+        b.add(.Get, "/app.js", 2)?
+        b.add(.Get, "/style.css", 3)?
+        b.add(.Get, "/icon.svg", 4)?
+        b.add(.Get, "/manifest.webmanifest", 5)?
+        b.add(.Get, "/health", 6)?
+        b.add(.Post, "/api", 7)?
+        b.add(.Get, "/xterm.js", 8)?
+        b.add(.Get, "/fit.js", 9)?
+        b.add(.Get, "/xterm.css", 10)?
+        b.add(.Get, "/frame.html", 11)?
+        b.add(.Get, "/widgets.js", 12)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        std.sync.Shared.with_mutex(state, { mut rt => security(dispatch(mut rt, req), req.route_id == 11) })
+    }
+}
+
+test "local and public host admission checks exact origins" {
+    let cfg = Config { dir: "/private", folder: "/work", host: "workspace.example.org" }
+    assert admitted(cfg, "localhost:8798", "http://localhost:8798")
+    assert admitted(cfg, "workspace.example.org", "https://workspace.example.org")
+    assert !admitted(cfg, "workspace.example.org", "http://workspace.example.org")
+    assert !admitted(cfg, "localhost:8798", "http://localhost:9876")
+    assert !admitted(cfg, "other.example.org", "")
+}
+
+test "a shared child cannot reveal its parent, machine details, credentials or unrelated search hits" {
+    let db = fresh("Ada", "/hidden", 1)
+    let guest = mint(mut db)
+    db.people.push(Person { id: guest, name: "Lin" })
+    set_grant(mut db, 3, guest, VIEW, false)?
+    begin_login(mut db, guest, "private-digest", 1)
+    provide { Native, std.sys.Host } {
+    let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/private", folder: "/hidden" } }
+    defer close_runtime(move rt)
+    let s = snapshot(rt, guest, 3)?
+    assert s.rows.len() == 1 && s.rows[0].parent == 0
+    assert !std.json.encode(s).contains("private-digest") && s.folder.is_empty()
+    assert search(rt.db, guest, "workspace")?.is_empty()
+    assert (try sharing(rt.db, guest, 3, 1)).is_err()
+    }
+}

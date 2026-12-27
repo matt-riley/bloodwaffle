@@ -1,0 +1,100 @@
+namespace bloodwaffle
+
+// Responses uses an ordered sequence of messages, calls and outputs. If the
+// provider sent encrypted reasoning items, replay them only to the same model.
+fn responses_body(model: Model, opts: Settings, history: Vec<Message>) -> str {
+    let items: Vec<str> = []
+    for m in history {
+        if m.role == "tool" {
+            items.push("{\"type\":\"function_call_output\",\"call_id\":${q(m.ref)},\"output\":${q(m.text)}}")
+            continue
+        }
+        if m.provider == model.name {
+            for encrypted in m.reasoning {
+                items.push("{\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":${q(encrypted)}}")
+            }
+        }
+        if !m.text.is_empty() || !m.images.is_empty() {
+            let content = q(m.text)
+            if !m.images.is_empty() {
+                let parts: Vec<str> = ["{\"type\":\"input_text\",\"text\":$content}"]
+                for img in m.images {
+                    let url = q("data:${img.mime};base64,${img.data}")
+                    parts.push("{\"type\":\"input_image\",\"image_url\":$url}")
+                }
+                content = "[${std.text.join(parts, ",")}]"
+            }
+            items.push("{\"role\":${q(m.role)},\"content\":$content}")
+        }
+        for c in m.calls {
+            items.push("{\"type\":\"function_call\",\"call_id\":${q(c.id)},\"name\":${q(c.name)},\"arguments\":${q(c.args)}}")
+        }
+    }
+    let body = "{\"model\":${q(model.id)},\"store\":false,\"stream\":true,\"instructions\":${q(system_prompt(opts))},\"input\":[${std.text.join(items, ",")}]"
+    let tools: Vec<str> = []
+    for spec in specifications(opts.coding) {
+        tools.push("{\"type\":\"function\",\"name\":${q(spec.name)},\"description\":${q(spec.description)},\"strict\":false,\"parameters\":${spec.schema}}")
+    }
+    if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, ",")}]") }
+    if model.reasoning {
+        body.push(",\"include\":[\"reasoning.encrypted_content\"]")
+        if !opts.thinking.is_empty() && opts.thinking != "off" {
+            body.push(",\"reasoning\":{\"effort\":${q(opts.thinking)}}")
+        }
+    }
+    body.push("}")
+    body
+}
+
+fn responses_item(mut flow: Flow, item: std.json.DocNode) {
+    match field(item, "type") {
+        "function_call" => {
+            let id = field(item, "call_id")
+            for c in flow.calls { if c.id == id { return } }
+            call_delta(mut flow, flow.calls.len(), id, field(item, "name"), field(item, "arguments"))
+        }
+        "reasoning" => {
+            let encrypted = field(item, "encrypted_content")
+            if !encrypted.is_empty() && !flow.reasoning.contains(encrypted) { flow.reasoning.push(encrypted) }
+        }
+        "message" => {
+            if !flow.partial.is_empty() { return }
+            if item.get("content") is .Some(parts) {
+                for i in 0..parts.len() {
+                    if parts.at(i) is .Some(p) {
+                        if field(p, "type") == "refusal" { flow.partial.push(field(p, "refusal")) }
+                        else { flow.partial.push(field(p, "text")) }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn responses_chunk(mut flow: Flow, n: std.json.DocNode) {
+    match field(n, "type") {
+        "response.output_text.delta" | "response.refusal.delta" => flow.partial.push(field(n, "delta"))
+        "response.output_item.added" => {
+            if n.get("item") is .Some(item) { flow.tool = field(item, "name") }
+        }
+        // Only a complete item can authorize dispatch. The later response
+        // repeats the same calls, so de-duplicate by call_id.
+        "response.output_item.done" => {
+            if n.get("item") is .Some(item) { responses_item(mut flow, item) }
+        }
+        "response.completed" => {
+            if n.get("response") is .Some(r) {
+                if field(r, "status") != "completed" { flow.error = "Incomplete response."; return }
+                if r.get("output") is .Some(out) {
+                    for i in 0..out.len() {
+                        if out.at(i) is .Some(item) { responses_item(mut flow, item) }
+                    }
+                }
+                flow.finish = if flow.calls.is_empty() { "stop" } else { "tool_calls" }
+            }
+        }
+        "response.failed" | "response.incomplete" | "error" => flow.error = "The Responses request did not complete."
+        _ => {}
+    }
+}

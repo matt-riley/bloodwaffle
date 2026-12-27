@@ -1,0 +1,71 @@
+namespace bloodwaffle
+
+// PTY ownership stays on the server. Each tab gets an opaque, user-bound handle.
+// Recheck both the place role and machine access on every read and write.
+struct Shell {
+    key: str
+    who: u64
+    id: u64
+    pid: i32
+    fd: i32
+    last: u64
+    cols: u64 = 80
+    rows: u64 = 24
+    pending: Vec<u8> = []
+}
+
+@derive(std.Json)
+struct Output { token: str = "", data: str = "", ended: bool = false }
+
+fn close_shells(mut rt: Runtime, now: u64) needs { Native } {
+    for t in rt.shells {
+        if now >= t.last + 1200000 || !can_run(rt.db, t.who, t.id) {
+            Native.term_close(t.pid, t.fd)
+        }
+    }
+    rt.shells.retain { t => now < t.last + 1200000 && can_run(rt.db, t.who, t.id) }
+}
+
+fn terminal(mut rt: Runtime, who: u64, a: Action, now: u64) -> Output needs { Native, std.sys.Random } fails { Problem } {
+    if !can_run(rt.db, who, a.id) { fail denied() }
+    if a.op == "term-open" {
+        if rt.shells.len() >= 16 { fail unavailable("Close another terminal first.") }
+        let key = secret()?
+        let folder = settings(rt.db, a.id, rt.cfg.folder).folder
+        let fd: Vec<i32> = [0]
+        let pid = Native.term_open(folder, mut fd)
+        if pid <= 0 { fail unavailable("Could not open a shell.") }
+        rt.shells.push(Shell { key: key.clone(), who, id: a.id, pid, fd: fd[0], last: now })
+        return Output { token: key }
+    }
+    for i in 0..rt.shells.len() {
+        if rt.shells[i].key != a.token || rt.shells[i].who != who || rt.shells[i].id != a.id { continue }
+        rt.shells[i].last = now
+        let fd = rt.shells[i].fd
+        if a.op != "term-close" {
+            let cols = std.num.clamp(a.subject, 10u64, 500u64)
+            let rows = std.num.clamp(a.version, 2u64, 250u64)
+            if cols != rt.shells[i].cols || rows != rt.shells[i].rows {
+                let _ = Native.term_size(fd, cols.to_i32(), rows.to_i32())
+                rt.shells[i].cols = cols
+                rt.shells[i].rows = rows
+            }
+            if a.text.len() + rt.shells[i].pending.len() > 262144 { fail invalid("Terminal input is too large.") }
+            rt.shells[i].pending.push_bytes(a.text)
+            let size = rt.shells[i].pending.len()
+            if size > 0 {
+                let n = Native.term_write(fd, rt.shells[i].pending)
+                if n > 0 { rt.shells[i].pending = rt.shells[i].pending.slice(n.to_u64(), size) }
+            }
+            let buf = Vec.filled(32768, 0u8)
+            let n = Native.term_read(fd, mut buf)
+            if n >= 0 {
+                return Output { data: std.enc.base64_str(buf.view_of()[0..n.to_u64()], .Standard) }
+            }
+        }
+        let t = rt.shells.remove(i) ?? fail missing()
+        Native.term_close(t.pid, t.fd)
+        return Output { ended: true }
+    }
+    fail missing()
+}

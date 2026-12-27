@@ -1,0 +1,265 @@
+namespace bloodwaffle
+
+@derive(std.Json)
+struct Row {
+    id: u64
+    parent: u64
+    name: str
+    kind: str
+    role: u64
+    isolated: bool
+    pinned: bool
+    archived: bool
+    active: bool
+    updated: u64
+    version: u64
+    running: bool
+    pending: u64 = 0
+}
+
+@derive(std.Json)
+struct Live {
+    partial: str = ""
+    tool: str = ""
+    progress: str = ""
+    dialogs: Vec<Dialog> = []
+}
+
+@derive(std.Json)
+struct Peer { id: u64, name: str, frame: str, since: u64, value: str }
+
+@derive(std.Json)
+struct Snapshot {
+    revision: u64
+    who: u64
+    name: str
+    work: bool
+    publicHost: str = ""
+    rows: Vec<Row> = []
+    online: Vec<Peer> = []
+    models: Vec<str> = []
+    modelError: str = ""
+    loading: bool = false
+    selected: u64 = 0
+    text: str = ""
+    html: str = ""
+    data: str = "{}"
+    dataVersion: u64 = 0
+    events: Vec<Event> = []
+    live: Live = Live {}
+    folder: str = ""
+    model: str = ""
+    thinking: str = ""
+    failed: bool = false
+}
+
+fn visible_row(db: Site, who: u64, u: u64, i: u64, role: u64) -> Row {
+    let p = db.places[i]
+    let parent = if access(db, who, p.parent) > 0 { p.parent } else { 0 }
+    let row = Row {
+        id: p.id, name: p.name.clone(), kind: p.kind.clone(), parent, role,
+        isolated: p.isolated, pinned: db.people[u].pins.contains(p.id), updated: p.updated,
+        version: p.version, active: active(db, p.id), archived: p.archived, running: p.running,
+    }
+    for e in p.events { if e.kind == "request" { row.pending += 1 } }
+    row
+}
+
+// Deliberately project fields. Never serialize Site, Job, Person or Ticket over HTTP.
+fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
+    let u = person(rt.db, who)?
+    let work = has_work(rt.db, who)
+    let out = Snapshot { revision: rt.revision, who, name: rt.db.people[u].name.clone(), work, failed: rt.failed }
+    out.publicHost = rt.cfg.host.clone()
+    for i in 0..rt.db.places.len() {
+        let role = access(rt.db, who, rt.db.places[i].id)
+        if role > 0 { out.rows.push(visible_row(rt.db, who, u, i, role)) }
+    }
+    if work {
+        out.models = rt.models.clone()
+        out.modelError = rt.modelError.clone()
+    }
+    if id == 0 || access(rt.db, who, id) == 0 { return out }
+    let idx = locate(rt.db, id)?
+    let p = rt.db.places[idx]
+    out.selected = id
+    out.text = p.text.clone()
+    if p.kind == "document" { out.html = md.to_html(p.text) }
+    if p.kind == "widget" { out.data = p.data.clone(); out.dataVersion = p.dataVersion }
+    let machine = work && access(rt.db, who, id) >= PARTICIPATE
+    if machine {
+        out.folder = settings(rt.db, id, rt.cfg.folder).folder
+        out.model = p.model.clone()
+        out.thinking = p.thinking.clone()
+    }
+    for event in p.events {
+        let e = event.clone()
+        // Attachment labels can reveal private document titles or file paths.
+        if e.kind == "prompt" && (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
+        if !machine && (e.kind == "tool" || e.kind == "tool-error" || e.kind == "error") {
+            e.detail = ""
+            e.text = if e.kind == "error" { "The agent encountered an error. Ask the host for details." } else { "" }
+        }
+        if e.kind == "assistant" { e.detail = md.to_html(e.text) }
+        out.events.push(e)
+    }
+    for job in rt.jobs.view_linear() {
+        if job.id != id { continue }
+        out.live.partial = job.flow.partial.clone()
+        out.live.tool = job.flow.tool.clone()
+        if machine {
+            out.live.progress = job.flow.progress.clone()
+            out.live.dialogs = job.flow.dialogs.clone()
+        }
+    }
+    for p in rt.online {
+        if p.id != id || access(rt.db, p.who, id) == 0 { continue }
+        if (try person(rt.db, p.who)) is .Ok(j) {
+            out.online.push(Peer { id: p.who, name: rt.db.people[j].name.clone(),
+                frame: p.frame.clone(), since: p.since, value: p.value.clone() })
+        }
+    }
+    out
+}
+
+fn presence(mut rt: Runtime, who: u64, id: u64, frame: str, now: u64) {
+    if frame.len() > 48 { return }
+    let current = if access(rt.db, who, id) > 0 { id } else { 0 }
+    let count: u64 = 0
+    for p in mut rt.online {
+        if p.who == who {
+            count += 1
+            if p.frame != frame { continue }
+            if p.id != current { rt.revision += 1; p.since = now; p.value = "null" }
+            p.id = current
+            p.seen = now
+            return
+        }
+    }
+    if count >= 24 { return }
+    rt.online.push(Presence { who, id: current, seen: now, since: now, frame: frame.clone() })
+    rt.revision += 1
+}
+
+@derive(std.Json)
+struct AccessRow {
+    id: u64
+    name: str
+    role: u64
+    direct: bool = false
+    assigned: u64 = 0
+    work: bool = false
+    blocked: bool = false
+    isGroup: bool = false
+    members: Vec<u64> = []
+}
+
+@derive(std.Json, Copy)
+struct Pending { id: u64, role: u64, expires: u64, person: u64 }
+
+@derive(std.Json)
+struct Sharing {
+    trusted: bool = false
+    coding: Coding = Coding {}
+    effective: Coding = Coding {}
+    rows: Vec<AccessRow> = []
+    invites: Vec<Pending> = []
+    folder: str = ""
+    model: str = ""
+    thinking: str = ""
+    instructions: str = ""
+}
+
+fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
+    let i = check(db, who, id, ADMIN)?
+    let out = Sharing {}
+    if who == OWNER {
+        out.coding = db.places[i].coding
+        out.trusted = db.places[i].trusted
+        out.effective = settings(db, id, "").coding
+        out.folder = db.places[i].folder.clone()
+        out.model = db.places[i].model.clone()
+        out.thinking = db.places[i].thinking.clone()
+        out.instructions = db.places[i].instructions.clone()
+    }
+    for p in db.people {
+        let row = AccessRow { id: p.id, name: p.name.clone(), role: access(db, p.id, id) }
+        if who == OWNER {
+            row.work = p.work
+            row.blocked = p.blocked
+        }
+        for g in db.grants {
+            if g.place == id && g.subject == p.id { row.direct = true; row.assigned = g.role }
+        }
+        if who == OWNER || row.role > 0 || row.direct { out.rows.push(row) }
+    }
+    for team in db.groups {
+        let row = AccessRow { id: team.id, name: team.name.clone(), role: 0, isGroup: true }
+        if who == OWNER { row.members = team.members.clone() }
+        for g in db.grants {
+            if g.place == id && g.subject == team.id { row.direct = true; row.assigned = g.role }
+        }
+        if who == OWNER || row.direct { out.rows.push(row) }
+    }
+    for t in db.tickets {
+        if t.place == id && t.expires > now && (who == OWNER || t.issuedBy == who) {
+            out.invites.push(Pending { id: t.id, role: t.role, expires: t.expires, person: t.person })
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+struct Hit { id: u64, name: str, kind: str, snippet: str, event: u64 = 0 }
+
+fn search(db: Site, who: u64, query: str) -> Vec<Hit> fails { Problem } {
+    let q = std.text.lower(query.trim())
+    if q.len() > 256 { fail invalid("Search for up to 256 bytes.") }
+    let hits: Vec<Hit> = []
+    for p in db.places {
+        if access(db, who, p.id) == 0 { continue }
+        if std.text.lower(p.name).contains(q) || (!q.is_empty() && std.text.lower(p.text).contains(q)) {
+            hits.push(Hit { id: p.id, name: p.name.clone(), kind: p.kind.clone(), snippet: clip(p.text, 100) })
+        }
+        if hits.len() >= 100 { break }
+        if q.is_empty() { continue }
+        for e in p.events {
+            if e.kind == "tool" || e.kind == "tool-error" || e.kind == "error" { continue }
+            if std.text.lower(e.text).contains(q) {
+                hits.push(Hit { id: p.id, name: p.name.clone(), kind: "message", snippet: clip(e.text, 140), event: e.id })
+            }
+            if hits.len() >= 100 { return hits }
+        }
+    }
+    hits
+}
+
+@derive(std.Json)
+struct FileInfo { name: str, directory: bool }
+
+@derive(std.Json)
+struct Files { files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false }
+
+fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs } fails { Problem } {
+    let path = project_path(rt, who, a.id, a.text)?
+    let stat = std.sys.Fs.stat(path) ?? fail missing()
+    let out = Files {}
+    if stat.kind is .Dir {
+        let rows = std.sys.Fs.list(path) ?? fail missing()
+        out.directory = true
+        for row in rows {
+            if row.kind is .Dir || row.kind is .File {
+                out.files.push(FileInfo { name: row.name.clone(), directory: row.kind is .Dir })
+            }
+            if out.files.len() >= 5000 { break }
+        }
+    } else {
+        if !(stat.kind is .File) { fail missing() }
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 512 * 1024)
+            else { return Files { preview: "Cannot preview this file. The preview limit is 512 KiB." } }
+        let .Ok(text) = try bytes.to_str() else { return Files { preview: "Binary file" } }
+        if text.contains("\u{0}") { return Files { preview: "Binary file" } }
+        out.text = text
+    }
+    out
+}

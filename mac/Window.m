@@ -1,0 +1,191 @@
+#import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
+
+static NSString *string(const char *p, size_t n) {
+    return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
+}
+
+int32_t waffle_resources(char *out, size_t len) {
+    @autoreleasepool {
+        const char *path = NSBundle.mainBundle.resourcePath.fileSystemRepresentation;
+        if (!path || strlen(path) > len) return -1;
+        memcpy(out, path, strlen(path));
+        // Finder's PATH normally omits Homebrew and the user's tool shims.
+        NSString *pathEnv = [NSString stringWithFormat:@"%@:%@/.local/share/mise/shims:%@/.local/bin:/opt/homebrew/bin:/usr/local/bin",
+            NSProcessInfo.processInfo.environment[@"PATH"] ?: @"/usr/bin:/bin", NSHomeDirectory(), NSHomeDirectory()];
+        setenv("PATH", pathEnv.UTF8String, 1);
+        return (int32_t)strlen(path);
+    }
+}
+
+void waffle_error(const char *p, size_t n) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Bloodwaffle";
+        alert.informativeText = string(p, n);
+        [alert runModal];
+    }
+}
+
+@interface WaffleHost : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate>
+@property NSURL *start;
+@property NSURL *home;
+@property WKWebsiteDataStore *store;
+@property NSMutableArray<NSWindow *> *windows;
+@property BOOL test;
+@property BOOL loaded;
+@end
+
+@implementation WaffleHost
+- (void)stop {
+    [NSApp stop:nil];
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    [self stop];
+    return NSTerminateCancel; // Return from -run so Blood can reap its server.
+}
+- (void)windowWillClose:(NSNotification *)note {
+    [self.windows removeObject:note.object];
+    if (!self.windows.count) [self stop];
+}
+- (WKWebView *)web { return (WKWebView *)NSApp.keyWindow.contentView; }
+- (void)goHome:(id)sender { [self.web loadRequest:[NSURLRequest requestWithURL:self.home]]; }
+- (void)goBack:(id)sender { [self.web goBack]; }
+- (void)goForward:(id)sender { [self.web goForward]; }
+- (void)reload:(id)sender { [self.web reload]; }
+- (void)newWindow:(id)sender {
+    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    config.websiteDataStore = self.store;
+    NSRect frame = NSMakeRect(0, 0, 1220, 800);
+    WKWebView *web = [[WKWebView alloc] initWithFrame:frame configuration:config];
+    web.navigationDelegate = self;
+    web.UIDelegate = self;
+    web.allowsBackForwardNavigationGestures = YES;
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskTitled |
+        NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+        backing:NSBackingStoreBuffered defer:NO];
+    window.title = @"Bloodwaffle";
+    window.releasedWhenClosed = NO;
+    window.delegate = self;
+    window.contentView = web;
+    window.minSize = NSMakeSize(380, 460);
+    [window center];
+    if (self.windows.count) [window cascadeTopLeftFromPoint:NSMakePoint(NSMinX(self.windows.lastObject.frame)+20, NSMaxY(self.windows.lastObject.frame)-20)];
+    [self.windows addObject:window];
+    if (!self.test) [window makeKeyAndOrderFront:nil];
+    [web loadRequest:[NSURLRequest requestWithURL:self.start ?: self.home]];
+    self.start = nil;
+}
+- (NSMenu *)menu:(NSString *)title {
+    NSMenu *m = [[NSMenu alloc] initWithTitle:title];
+    NSMenuItem *item = [NSApp.mainMenu addItemWithTitle:title action:NULL keyEquivalent:@""];
+    item.submenu = m;
+    return m;
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    self.windows = [NSMutableArray array];
+    self.store = WKWebsiteDataStore.nonPersistentDataStore;
+    NSApp.mainMenu = [NSMenu new];
+    NSMenu *app = [self menu:@"Bloodwaffle"];
+    [app addItemWithTitle:@"Hide Bloodwaffle" action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItemWithTitle:@"Quit Bloodwaffle" action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenu *file = [self menu:@"File"];
+    [file addItemWithTitle:@"New Window" action:@selector(newWindow:) keyEquivalent:@"n"].target = self;
+    [file addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    NSMenu *edit = [self menu:@"Edit"];
+    [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+    [edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    NSMenu *view = [self menu:@"View"];
+    [view addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["].target = self;
+    [view addItemWithTitle:@"Forward" action:@selector(goForward:) keyEquivalent:@"]"].target = self;
+    [view addItemWithTitle:@"Home" action:@selector(goHome:) keyEquivalent:@"0"].target = self;
+    [view addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"].target = self;
+    [self newWindow:nil];
+    if (!self.test) [NSApp activate];
+    else [self checkPage:80];
+}
+- (void)checkPage:(int)remaining {
+    if (!remaining) { [self stop]; return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        WKWebView *web = (WKWebView *)self.windows.firstObject.contentView;
+        [web evaluateJavaScript:@"document.querySelector('#app')?.hidden === false && !!document.querySelector('#tree button')"
+             completionHandler:^(id ok, NSError *error) {
+            if (!error && [ok boolValue]) { self.loaded = YES; [self stop]; }
+            else [self checkPage:remaining - 1];
+        }];
+    });
+}
+- (BOOL)local:(NSURL *)url {
+    return [url.scheme isEqual:self.home.scheme] && [url.host isEqual:self.home.host] &&
+        [url.port isEqual:self.home.port] && !url.user && !url.password;
+}
+- (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)nav
+    decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
+    NSURL *url = nav.request.URL;
+    if (nav.shouldPerformDownload && nav.sourceFrame.isMainFrame &&
+        [url.scheme isEqual:@"blob"] && [self local:web.URL]) {
+        decision(WKNavigationActionPolicyDownload);
+        return;
+    }
+    if ([self local:url]) { decision(WKNavigationActionPolicyAllow); return; }
+    if (nav.sourceFrame.isMainFrame && nav.navigationType == WKNavigationTypeLinkActivated &&
+        ([@[@"https",@"http",@"mailto"] containsObject:url.scheme])) [NSWorkspace.sharedWorkspace openURL:url];
+    decision(WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView *)web runOpenPanelWithParameters:(WKOpenPanelParameters *)options
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completion {
+    if (!frame.isMainFrame || ![self local:web.URL]) { completion(nil); return; }
+    NSOpenPanel *panel = NSOpenPanel.openPanel;
+    panel.allowsMultipleSelection = options.allowsMultipleSelection;
+    panel.canChooseDirectories = NO;
+    [panel beginSheetModalForWindow:web.window completionHandler:^(NSModalResponse r) {
+        completion(r == NSModalResponseOK ? panel.URLs : nil);
+    }];
+}
+- (void)webView:(WKWebView *)web navigationAction:(WKNavigationAction *)nav didBecomeDownload:(WKDownload *)download {
+    download.delegate = self;
+}
+- (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response
+    suggestedFilename:(NSString *)name completionHandler:(void (^)(NSURL *))completion {
+    if (!download.webView.window) { completion(nil); return; }
+    NSSavePanel *panel = NSSavePanel.savePanel;
+    panel.nameFieldStringValue = name.lastPathComponent;
+    [panel beginSheetModalForWindow:download.webView.window completionHandler:^(NSModalResponse r) {
+        completion(r == NSModalResponseOK ? panel.URL : nil);
+    }];
+}
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData {
+    if (download.webView.window && error.code != NSURLErrorCancelled)
+        [[NSAlert alertWithError:error] beginSheetModalForWindow:download.webView.window completionHandler:nil];
+}
+- (void)webView:(WKWebView *)web runJavaScriptConfirmPanelWithMessage:(NSString *)message
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completion {
+    if (!frame.isMainFrame || ![self local:web.URL]) { completion(NO); return; }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = message;
+    [alert addButtonWithTitle:@"OK"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:web.window completionHandler:^(NSModalResponse r) { completion(r == NSAlertFirstButtonReturn); }];
+}
+@end
+
+int32_t waffle_window(const char *p, size_t n, int32_t smoke) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:smoke ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+        WaffleHost *host = [WaffleHost new];
+        host.test = smoke;
+        host.start = [NSURL URLWithString:string(p,n)];
+        host.home = [NSURL URLWithString:@"/" relativeToURL:host.start].absoluteURL;
+        NSApp.delegate = host;
+        [NSApp run];
+        return smoke && !host.loaded ? 1 : 0;
+    }
+}

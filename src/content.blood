@@ -1,0 +1,79 @@
+namespace bloodwaffle
+
+fn is_content(kind: str) -> bool { kind == "document" || kind == "widget" }
+
+@derive(std.Json, Copy)
+struct Version { version: u64, time: u64 }
+
+@derive(std.Json)
+struct History { versions: Vec<Version> = [], text: str = "" }
+
+// Historical versions are kept separately from live snapshots. A restore is
+// a normal, version-checked edit, so the replaced text is itself recoverable.
+fn editions(db: Site, who: u64, a: Action) -> History fails { Problem } {
+    let i = check(db, who, a.id, VIEW)?
+    let p = db.places[i]
+    if !is_content(p.kind) { fail invalid("Choose a document or widget.") }
+    let out = History {}
+    for prior in p.editions {
+        out.versions.push(Version { version: prior.version, time: prior.time })
+        if prior.version == a.version { out.text = prior.text.clone() }
+    }
+    if p.version == a.version { out.text = p.text.clone() }
+    if a.version > p.version { fail missing() }
+    out.versions.push(Version { version: p.version, time: p.updated })
+    out
+}
+
+// Reading a widget includes interacting with its shared state.
+// Writing the HTML itself requires Participant. Both versions must match to
+// prevent an old frame from overwriting changes on another device.
+fn widget_state(mut db: Site, who: u64, a: Action, now: u64) -> u64 fails { Problem } {
+    let i = check(db, who, a.id, VIEW)?
+    if db.places[i].kind != "widget" || !active(db, a.id) { fail denied() }
+    if a.subject != db.places[i].version || a.version != db.places[i].dataVersion {
+        fail conflict("Widget state changed. Reload and retry.")
+    }
+    if a.text.len() > 262144 { fail invalid("Widget state exceeds 256 KiB.") }
+    let doc = std.json.Doc.parse(a.text) ?? fail invalid("Expected JSON.")
+    if !doc.root().is_object() { fail invalid("Widget state must be an object.") }
+    db.places[i].data = a.text.clone()
+    db.places[i].dataVersion += 1
+    db.places[i].updated = now
+    db.places[i].dataVersion
+}
+
+fn widget_presence(mut rt: Runtime, who: u64, a: Action) fails { Problem } {
+    let i = check(rt.db, who, a.id, VIEW)?
+    if rt.db.places[i].kind != "widget" || !active(rt.db, a.id) { fail denied() }
+    if a.text.len() > 4096 { fail invalid("Presence exceeds 4 KiB.") }
+    let _ = std.json.Doc.parse(a.text) ?? fail invalid("Expected JSON.")
+    for p in mut rt.online {
+        if p.who == who && p.frame == a.name && p.id == a.id {
+            if p.value != a.text { p.value = a.text.clone(); rt.revision += 1 }
+            return
+        }
+    }
+    fail conflict("This widget is no longer open.")
+}
+
+test "widget state version and source version prevent stale writes" {
+    let db = fresh("Owner", "/test", 1)
+    let who = mint(mut db)
+    db.people.push(Person { id: who, name: "Viewer" })
+    let id = new_place(mut db, OWNER, Action { op: "create", kind: "widget", name: "One", text: "first", id: 2 }, 2)?
+    let a = Action { op: "widget-state", id, text: "{\"count\":1}", subject: 1, version: 1 }
+    assert (try widget_state(mut db, who, a, 3)).is_err()
+    set_grant(mut db, id, who, VIEW, false)?
+    assert widget_state(mut db, who, a, 4)? == 2
+    assert (try widget_state(mut db, who, a, 4)).is_err()
+    let edit = Action { op: "edit", id, text: "second", version: 1 }
+    assert (try change(mut db, who, edit, 4)).is_err()
+    let _ = change(mut db, OWNER, edit, 5)?
+    a.version = 2
+    assert (try widget_state(mut db, who, a, 6)).is_err()
+    a.subject = 2
+    assert widget_state(mut db, who, a, 7)? == 3
+    a.version = 1
+    assert editions(db, who, a)?.text == "first"
+}

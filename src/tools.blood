@@ -1,0 +1,138 @@
+namespace bloodwaffle
+
+fn tool_path(opts: Settings, dir: str, path: str, create: bool) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    let base = canonical(opts.folder)?
+    let relative = std.text.strip_prefix(path, "$base/") ?? path.clone()
+    if relative.is_empty() || relative.starts_with("/") || relative.contains("\u{0}") { fail denied() }
+    let parts = relative.split("/")
+    let dest = base.clone()
+    for j in 0..parts.len() {
+        let part = parts[j]
+        if part == ".." { fail denied() }
+        if part == "." || part.is_empty() { continue }
+        dest.push("/$part")
+        if dest == dir || dest.starts_with("$dir/") { fail denied() }
+        if std.sys.Fs.exists(dest) ?? false {
+            dest = canonical(dest)?
+            if !dest.starts_with("$base/") || dest == dir || dest.starts_with("$dir/") { fail denied() }
+        } else if create && j+1 < parts.len() {
+            std.sys.Fs.create_dir(dest) ?? fail unavailable("Cannot make the parent directory.")
+        }
+    }
+    if dest == base { fail invalid("Expected a file path.") }
+    dest
+}
+
+fn run_tool(call: Call, opts: Settings, dir: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    if !coding_enabled(opts.coding, call.name) { fail denied() }
+    let doc = std.json.Doc.parse(call.args) ?? fail invalid("Malformed tool arguments.")
+    let n = doc.root()
+    if call.name == "write" {
+        let .Some(value) = n.get("content") else { fail invalid("Missing content.") }
+        let .Some(text) = value.as_str() else { fail invalid("Expected text content.") }
+        let path = tool_path(opts, dir, field(n, "path"), true)?
+        write_project(path, text)?
+        return "Wrote ${text.len()} bytes to $path"
+    }
+    if call.name == "read" || call.name == "edit" {
+        let path = tool_path(opts, dir, field(n, "path"), false)?
+        let bytes = file_bytes(path)?
+        let original = std.text.from_utf8(bytes) ?? fail invalid("Expected a UTF-8 file.")
+        if original.contains("\u{0}") { fail invalid("Binary file.") }
+        if call.name == "read" {
+            let offset = number(n, "offset", 1)
+            let limit = number(n, "limit", opts.coding.maxLines)
+            return read_lines(original, offset, limit, opts.coding)?
+        }
+        let updated = edit_content(original, n)?
+        write_project(path, updated)?
+        return "Edited $path"
+    }
+    fail invalid("Unknown tool.")
+}
+
+// Stage beside the target so a failed write never truncates the original.
+// Restore the original permission bits after the server's restrictive umask.
+fn write_project(path: str, text: str) needs { std.sys.Fs } fails { Problem } {
+    let mode: u32 = 384
+    if (try std.sys.Fs.stat(path)) is .Ok(st) {
+        if !(st.kind is .File) { fail invalid("Choose a regular file.") }
+        mode = st.mode.to_u32() & 511
+    }
+    let file = std.sys.AtomicFile.create(path, 384) ?? fail unavailable("Cannot stage this change.")
+    let result = try stage_text(file, text, mode)
+    if result is .Err(e) {
+        std.sys.AtomicFile.abort(move file)
+        fail e
+    }
+    std.sys.AtomicFile.commit(move file) ?? fail unavailable("Could not publish the change.")
+}
+
+fn stage_text(file: std.sys.AtomicFile, text: str, mode: u32) needs { std.sys.Fs } fails { Problem } {
+    file.write_all(text) ?? fail unavailable("Could not write the file.")
+    if mode != 384 {
+        let fd = std.sys.Fs.open_os(file.temp_path(), .WriteOnlyNoFollow) ?? fail unavailable("Could not open the staged file.")
+        defer { std.sys.Fs.close(move fd) ?? () }
+        std.sys.set_file_mode(fd, mode) ?? fail unavailable("Cannot restore file permissions.")
+    }
+}
+
+fn read_lines(text: str, offset: u64, limit: u64, coding: Coding) -> str fails { Problem } {
+    if offset == 0 || limit == 0 { fail invalid("Offset and limit must be positive.") }
+    let line: u64 = 0
+    let count: u64 = 0
+    let out = ""
+    for s in text.lines() {
+        line += 1
+        if line < offset { continue }
+        if count >= limit { break }
+        if count >= coding.maxLines || out.len() + s.len() + 1 > coding.maxBytes {
+            if count == 0 { return "${clip(s, coding.maxBytes)}\n[Long line truncated.]" }
+            out.push("\n[Truncated. Continue at offset $line.]")
+            break
+        }
+        if count > 0 { out.push("\n") }
+        out.push(s)
+        count += 1
+    }
+    if line < offset && offset > 1 { fail invalid("Offset exceeds file length.") }
+    out
+}
+
+struct Replacement { start: u64, end: u64, text: str }
+
+fn replacement(content: str, args: std.json.DocNode) -> Replacement fails { Problem } {
+    let old = field(args, "oldText").replace("\r\n", "\n")
+    let .Some(value) = args.get("newText") else { fail invalid("newText is required.") }
+    let .Some(new_text) = value.as_str() else { fail invalid("newText must be a string.") }
+    if old.is_empty() { fail invalid("oldText cannot be empty.") }
+    let start = std.text.find(content, old) ?? fail invalid("oldText was not found. Read the file and retry.")
+    if (std.text.rfind(content, old) ?? start) != start { fail invalid("oldText is ambiguous. Include more context.") }
+    Replacement { start, end: start + old.len(), text: new_text.replace("\r\n", "\n") }
+}
+
+fn edit_content(original: str, args: std.json.DocNode) -> str fails { Problem } {
+    let bom = original.starts_with("\u{feff}")
+    let source = (std.text.strip_prefix(original, "\u{feff}") ?? original.clone()).replace("\r\n", "\n")
+    let spans: Vec<Replacement> = []
+    if args.get("edits") is .Some(list) {
+        if !list.is_array() || list.len() == 0 || list.len() > 100 { fail invalid("Provide one to 100 edits.") }
+        for i in 0..list.len() {
+            let e = list.at(i) ?? fail invalid("Missing edit.")
+            spans.push(replacement(source, e)?)
+        }
+    } else { spans.push(replacement(source, args)?) }
+    spans.sort_by_key { r => r.start }
+    let out = if bom { "\u{feff}" } else { "" }
+    let at: u64 = 0
+    for r in spans {
+        if at > r.start { fail invalid("Overlapping edits. Combine them into one.") }
+        out.push(source[at..r.start])
+        out.push(r.text)
+        at = r.end
+    }
+    out.push(source[at..source.len()])
+    if original.contains("\r\n") { out = out.replace("\n", "\r\n") }
+    if out == original { fail invalid("The edit would make no change.") }
+    out
+}
