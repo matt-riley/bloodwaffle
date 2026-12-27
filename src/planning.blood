@@ -66,6 +66,9 @@ fn plan_actions(mut out: Snapshot, db: Site, who: u64, index: u64, fallback: str
     let moved = machine && settings(db, id, fallback).folder != plan.folder
     if !document && plan.document != 0 && access(db, who, plan.document) != 0 && active(db, plan.document) {
         out.actions.push(AgentAction { op: "open", label: "Review plan", id: plan.document })
+        if machine && !session.running && !moved && access(db, who, plan.document) >= PARTICIPATE {
+            out.actions.push(AgentAction { op: "compose", label: "Revise plan", id, text: "/plan " })
+        }
     }
     if document {
         let valid = has_verification(p.text)
@@ -116,12 +119,17 @@ fn save_plan(mut db: Site, i: u64, job: Job, text: str, now: u64) fails { Proble
     if text.trim().is_empty() { fail invalid("No plan was returned.") }
     let doc = db.places[i].plan.document
     if doc == 0 {
+        // Keep initial clarifying questions in chat. A Markdown draft can
+        // still be edited by a person to supply missing verification steps.
+        if !text.trim().starts_with("#") && !has_verification(text) { return }
         // A built-in session artifact inherits the session's grants, including
         // when the participant running the model cannot create arbitrary docs.
         let id = new_place(mut db, OWNER, Action { op: "create", id: job.id, kind: "document",
             name: "Implementation plan", text: text.clone() }, now)?
         db.places[i].plan.document = id
     } else {
+        if !job.revisePlan { return }
+        if !has_verification(text) { fail invalid("A revision needs a Verification section with checks.") }
         let _ = change(mut db, job.who, Action { op: "edit", id: doc, version: job.planVersion, text: text.clone() }, now)?
     }
 }

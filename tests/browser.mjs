@@ -391,6 +391,9 @@ test("a person can plan, review, revise and approve from the workspace", async (
     await click(page, "Send");
     await btn(page, "Review plan").waitFor();
     await snap(page, "planning");
+    await click(page, "Revise plan");
+    assert.equal(await prompt.inputValue(), "/plan ");
+    await prompt.fill("");
     await click(page, "Review plan");
     await page.setViewportSize({ width: 320, height: 640 });
     await click(page, "Edit");

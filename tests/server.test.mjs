@@ -1416,6 +1416,57 @@ test("plan mode survives restart, suppresses changes and binds implementation to
   await api(token, { ...approval, version: 2 }, 409);
 });
 
+test("plan discussion leaves the approvable version alone until an explicit, complete revision", async (t) => {
+  const first = "# Plan\n\nAdd a button.\n\n## Verification\nClick it.";
+  const revised = first.replace("a button", "a blue button");
+  const replies = [
+    first,
+    "It opens the menu.",
+    "## Verification\nClick it to test the menu.",
+    "Which colour should I use?",
+    "# A proposal\n~~~md\n## Verification\nClick it.\n~~~",
+    revised,
+  ];
+  const { call, done, requests, api, token } = await agent(t, {
+    respond: (_, turn) => ({ text: replies[turn - 1] }),
+  });
+  const { id } = await call("plan", { id: 2, text: "Plan the menu" });
+  const session = await done(id);
+  const doc = session.actions.find((a) => a.op === "open").id;
+  const view = () => call("state", { id: doc });
+  const approval = (await view()).actions.find((a) => a.op === "approve-plan");
+  assert.equal(approval.version, 1);
+  const questions = [
+    "What does the button do?",
+    "Repeat the Verification section",
+    "/plan Change the colour",
+    "/plan Suggest a new design",
+  ];
+  for (const [index, text] of questions.entries()) {
+    await call("prompt", { id, text });
+    const chat = await done(id);
+    assert.equal(chat.events.at(-1).text, replies[index + 1]);
+    const draft = await view();
+    assert.equal(draft.text, first);
+    assert.deepEqual(
+      draft.actions.find((a) => a.op === "approve-plan"),
+      approval,
+    );
+  }
+  const revise = session.actions.find((a) => a.label === "Revise plan");
+  assert.equal(revise.op, "compose");
+  await call("prompt", { id, text: revise.text + "Make it blue" });
+  await done(id);
+  const draft = await view();
+  assert.equal(draft.text, revised);
+  assert.equal(draft.actions.find((a) => a.op === "approve-plan").version, 2);
+  const history = await call("history", { id: doc, version: 1 });
+  assert.equal(history.text, first);
+  assert.equal(history.versions.length, 2);
+  await api(token, approval, 409);
+  assert.equal(requests.length, replies.length);
+});
+
 test("a plan stays read-only for follow-ups, refuses empty verification and can be cancelled without a model call", async (t) => {
   const { call, done, requests, token, api } = await agent(t, {
     respond: (_, turn) =>
@@ -1870,7 +1921,10 @@ test("a draft revision in progress never overwrites a collaborator's newer plan"
             index: 0,
             delta: {
               role: "assistant",
-              content: turn === 1 ? first : "Stale revision",
+              content:
+                turn === 1
+                  ? first
+                  : "# Stale revision\n## Verification\nRun tests.",
             },
             finish_reason: "stop",
           },
@@ -1882,7 +1936,7 @@ test("a draft revision in progress never overwrites a collaborator's newer plan"
   try {
     const { id } = await call("plan", { id: 2, text: "Draft" });
     const doc = (await done(id)).actions.find((a) => a.op === "open").id;
-    await call("prompt", { id, text: "Refine" });
+    await call("prompt", { id, text: "/plan Refine" });
     await until(async () => requests.length === 2);
     await call("edit", { id: doc, version: 1, text: newer });
     release();

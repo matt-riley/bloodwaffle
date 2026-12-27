@@ -889,7 +889,10 @@ function renderComposer(p) {
       esc(folder) +
       '</span><span class="end"></span>' +
       state.actions
-        .filter((a) => a.op === "compose" && mode === "prompt" && !setup)
+        .filter(
+          (a) =>
+            a.op === "compose" && !state.status && mode === "prompt" && !setup,
+        )
         .map(actionButton)
         .join("") +
       (isRoom && mode === "prompt" && !p.running && !setup

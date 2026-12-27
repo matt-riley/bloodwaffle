@@ -64,6 +64,7 @@ struct Job {
     recovery: str = ""
     drift: str = ""
     planVersion: u64 = 0
+    revisePlan: bool = false
     gate: Verification = Verification {}
     shellStart: Sample = Sample {}
     lastFailed: bool = false
@@ -172,7 +173,9 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
         let j = check(db, who, doc, PARTICIPATE)?
         if !active(db, doc) { fail conflict("Restore the plan or exit planning first.") }
         planVersion = db.places[j].version
-        prompt = "Current plan draft (version $planVersion):\n${db.places[j].text}\n\nRevision request:\n$prompt"
+        let intent = if planning { "Revision request. Return the full updated plan" }
+            else { "Discussion only. Answer in chat without replacing the draft" }
+        prompt = "Current plan draft (version $planVersion):\n${db.places[j].text}\n\n$intent.\n$prompt"
     }
     let input = prepare_prompt(rt, who, a, prompt)?
     if a.op == "approve" {
@@ -194,7 +197,8 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     db.places[i].running = true
     save(db, rt.cfg.dir)?
     rt.db = move db
-    rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, started: now, children: Vec.new_linear<std.sys.IoChild>() })
+    rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, revisePlan: planning && doc != 0,
+        started: now, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     Answer { id }
 }

@@ -44,7 +44,7 @@ Choose **Plan** or send `/plan Add an export command`. The session allows only t
 
 ![A read-only planning session with Review plan and Exit plan actions](planning.png)
 
-1. Use **Review plan** to open the draft. It inherits the session's access and keeps document history. Participants can edit it. The agent can also revise it on a follow-up. A concurrent edit leaves the proposed revision in chat.
+1. Use **Review plan** to open the draft. It inherits the session's access and keeps document history. Participants can edit it. Ask ordinary questions in chat without changing the draft. Choose **Revise plan** or send `/plan` followed by the requested changes to ask the agent for a new version. A concurrent edit or a reply without verification steps leaves the proposal in chat.
 2. Include a `## Verification` section with concrete checks. A heading inside a code example does not count. Review the entire draft, including any changes made by other people.
 3. A person with machine access and permission to run the session can select **Approve v… and implement**. Confirm the displayed text. The server rejects a stale version, a different document or a changed project folder. Implementation uses the approved text and the current owner settings.
 
