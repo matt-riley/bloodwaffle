@@ -10,7 +10,8 @@ trap 'rm -rf "$stage"' EXIT
 cp "${BW_BINARY:-bloodwaffle}" "$stage/bloodwaffle"
 cp -R notices docs "$stage/"
 cp README.md LICENSE version.txt "$stage/"
-printf '%s\n' "${GITHUB_SHA:-$(git rev-parse HEAD)}" > "$stage/COMMIT"
+# A draft retry checks out the exact tag commit from a workflow running on main.
+git rev-parse HEAD > "$stage/COMMIT"
 toolchain="$(dirname "$(command -v blood)")"
 if [ ! -f "$toolchain/UNICODE-LICENSE.txt" ]; then
   toolchain="$(dirname "$(mise which blood)")"

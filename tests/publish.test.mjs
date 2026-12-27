@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { publish } from "../scripts/publish.mjs";
+import { publish, releaseTarget } from "../scripts/publish.mjs";
 import { renderCask } from "../scripts/homebrew.mjs";
 
 const commit = "a".repeat(40);
@@ -22,8 +22,16 @@ const env = {
   GITHUB_SHA: commit,
   GITHUB_REF: "refs/heads/main",
   GITHUB_REPOSITORY: "example/demo",
+  MACOS_SIGNING: "enabled",
 };
-const rebuild = { ...env, GITHUB_REF: "refs/tags/" + tag, RELEASE_SHA: commit };
+const tagged = { ...env, GITHUB_REF: "refs/tags/" + tag };
+const rebuild = {
+  ...env,
+  TAG: "",
+  GITHUB_EVENT_NAME: "workflow_dispatch",
+  GITHUB_SHA: other,
+  RELEASE_SHA: commit,
+};
 function fixture(
   t,
   {
@@ -33,6 +41,7 @@ function fixture(
     version = "0.1.0",
     failUpload = false,
     failPublish = false,
+    compare = "ahead",
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "waffle-release-"));
@@ -41,6 +50,13 @@ function fixture(
   const gh = (...args) => {
     if (args[0] === "api" && args[1].includes("/commits/")) return sha;
     if (args[0] === "api" && args[1].includes("/contents/")) return version;
+    if (args[0] === "api" && args[1].includes("/compare/")) {
+      assert.equal(
+        args[1],
+        "repos/example/demo/compare/" + commit + "..." + other,
+      );
+      return compare;
+    }
     if (args[0] === "release" && args[1] === "view")
       return JSON.stringify({ isDraft, targetCommitish: target });
     calls.push(args);
@@ -96,13 +112,23 @@ function fixture(
       }
     writeFileSync(join(dir, "unrelated.tar.gz"), "do not upload");
   };
-  return { calls, gh, dir, bundle };
+  const signed = (args) => {
+    const result = { ...args };
+    for (const cpu of ["arm64", "amd64"])
+      result["SIGNED_" + cpu.toUpperCase()] = createHash("sha256")
+        .update(
+          readFileSync(join(dir, "bloodwaffle_darwin_" + cpu + ".tar.gz")),
+        )
+        .digest("hex");
+    return result;
+  };
+  return { calls, gh, dir, bundle, signed };
 }
 
 test("only a matching tagged draft may receive the four checked archives", (t) => {
-  const { dir, gh, calls, bundle } = fixture(t);
+  const { dir, gh, calls, bundle, signed } = fixture(t);
   bundle();
-  publish(env, gh, dir);
+  publish(signed(env), gh, dir);
   const lines = readFileSync(join(dir, "checksums.txt"), "utf8")
     .trim()
     .split("\n");
@@ -130,18 +156,18 @@ test("only a matching tagged draft may receive the four checked archives", (t) =
   ]);
 });
 
-test("the tag rebuild starts Homebrew only after the draft is public", (t) => {
+test("a main-branch rebuild starts Homebrew only after the draft is public", (t) => {
   for (const failPublish of [true, false]) {
-    const { dir, gh, calls, bundle } = fixture(t, { failPublish });
+    const { dir, gh, calls, bundle, signed } = fixture(t, { failPublish });
     bundle();
     if (failPublish) {
-      assert.throws(() => publish(rebuild, gh, dir), /still a draft/);
+      assert.throws(() => publish(signed(rebuild), gh, dir), /still a draft/);
       assert.deepEqual(
         calls.map((c) => c[1]),
         ["upload", "edit"],
       );
     } else {
-      publish(rebuild, gh, dir);
+      publish(signed(rebuild), gh, dir);
       assert.deepEqual(
         calls.map((c) => c[1]),
         ["upload", "edit", "run"],
@@ -152,13 +178,73 @@ test("the tag rebuild starts Homebrew only after the draft is public", (t) => {
   }
 });
 
-test("a stale main run only requests a fresh build on the exact tag", (t) => {
+test("a stale main run requests the exact tag commit via the trusted branch", (t) => {
   const { gh, dir, calls } = fixture(t);
   publish({ ...env, GITHUB_SHA: other }, gh, dir);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].slice(0, 3), ["workflow", "run", "release.yml"]);
   assert(calls[0].includes("release_sha=" + commit));
-  assert(calls[0].includes(tag));
+  assert.equal(calls[0][calls[0].indexOf("--ref") + 1], "main");
+});
+
+test("signing is restricted to a matching release on main or its history", (t) => {
+  const { gh, calls } = fixture(t);
+  for (const args of [env, rebuild])
+    assert.deepEqual(releaseTarget(args, gh), {
+      tag,
+      sha: commit,
+      version: "0.1.0",
+    });
+  assert.throws(() => releaseTarget(tagged, gh), /main/);
+  assert.throws(
+    () => releaseTarget({ ...rebuild, RELEASE_SHA: "refs/heads/work" }, gh),
+    /commit/,
+  );
+  for (const compare of ["behind", "diverged"]) {
+    const detached = fixture(t, { compare });
+    assert.throws(() => releaseTarget(rebuild, detached.gh), /main/);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("neither unsigned CI artifacts nor a substituted Mac archive may be published", (t) => {
+  const { dir, gh, calls, bundle, signed } = fixture(t);
+  bundle();
+  assert.throws(() => publish(env, gh, dir), /signed/i);
+  for (const field of ["SIGNED_ARM64", "SIGNED_AMD64"]) {
+    assert.throws(
+      () => publish({ ...signed(env), [field]: "0".repeat(64) }, gh, dir),
+      /signed/i,
+    );
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("only an explicit disabled setting permits publishing ad-hoc archives", (t) => {
+  const { dir, gh, calls, bundle } = fixture(t);
+  bundle();
+  for (const mode of [undefined, "", "false", "enable"]) {
+    assert.throws(
+      () => publish({ ...env, MACOS_SIGNING: mode }, gh, dir),
+      /MACOS_SIGNING/,
+    );
+  }
+  assert.deepEqual(calls, []);
+  publish({ ...env, MACOS_SIGNING: "disabled" }, gh, dir);
+  assert.deepEqual(
+    calls.map((c) => c[1]),
+    ["upload", "edit", "run"],
+  );
+  const cask = renderCask(tagged, release, dir, () => ({ notarised: false }));
+  assert.match(cask, /ad-hoc signed/);
+  assert.match(cask, /Gatekeeper may block it/);
+  assert.throws(
+    () =>
+      renderCask(tagged, release, dir, () => {
+        throw new Error("invalid ticket");
+      }),
+    /invalid ticket/,
+  );
 });
 
 test("an unexpected tag, ref, draft or version leaves GitHub unchanged", (t) => {
@@ -175,7 +261,7 @@ test("an unexpected tag, ref, draft or version leaves GitHub unchanged", (t) => 
   const { dir, gh, calls } = fixture(t);
   for (const bad of [
     { ...env, TAG: "v1; false" },
-    { ...rebuild, GITHUB_SHA: other },
+    { ...rebuild, GITHUB_EVENT_NAME: "pull_request" },
     { ...rebuild, RELEASE_SHA: other },
     { ...rebuild, GITHUB_REF: "refs/heads/test" },
   ]) {
@@ -185,7 +271,7 @@ test("an unexpected tag, ref, draft or version leaves GitHub unchanged", (t) => 
 });
 
 test("an incomplete, stale or broken upload never publishes a release", (t) => {
-  const { dir, gh, calls, bundle } = fixture(t, { failUpload: true });
+  const { dir, gh, calls, bundle, signed } = fixture(t, { failUpload: true });
   assert.throws(() => publish(rebuild, gh, dir));
   bundle(other);
   assert.throws(() => publish(rebuild, gh, dir), /commit/i);
@@ -193,7 +279,7 @@ test("an incomplete, stale or broken upload never publishes a release", (t) => {
   assert.throws(() => publish(rebuild, gh, dir), /Bloodwaffle.app/);
   assert.deepEqual(calls, []);
   bundle();
-  assert.throws(() => publish(rebuild, gh, dir), /interrupted/);
+  assert.throws(() => publish(signed(rebuild), gh, dir), /interrupted/);
   assert.deepEqual(
     calls.map((c) => c[1]),
     ["upload"],
@@ -208,15 +294,16 @@ const release = {
 };
 
 test("the Mac cask selects the matching app archive for each CPU", (t) => {
-  const { dir, gh, bundle } = fixture(t);
+  const { dir, gh, bundle, signed } = fixture(t);
   bundle();
-  publish(env, gh, dir);
-  const cask = renderCask(rebuild, release, dir);
+  publish(signed(env), gh, dir);
+  const cask = renderCask(tagged, release, dir, () => ({ notarised: true }));
   assert.match(cask, /^cask "bloodwaffle-app" do$/m);
   assert.match(cask, /version "0\.1\.0"/);
   assert.match(cask, /depends_on macos: :sequoia/);
   assert.match(cask, /^  app "Bloodwaffle\.app"$/m);
   assert.doesNotMatch(cask, /^\s*(binary|zap|preflight|postflight) /m);
+  assert.doesNotMatch(cask, /ad-hoc|quarantine: false|xattr/);
   const url = cask.match(/^\s*url "([^"]+)"/m)[1];
   for (const [cpu, target] of [
     ["arm", "arm64"],
@@ -238,9 +325,9 @@ test("the Mac cask selects the matching app archive for each CPU", (t) => {
 });
 
 test("Homebrew refuses stale tags, unpublished releases and mismatched content", (t) => {
-  const { dir, gh, bundle } = fixture(t);
+  const { dir, gh, bundle, signed } = fixture(t);
   bundle();
-  publish(env, gh, dir);
+  publish(signed(env), gh, dir);
   for (const change of [
     { draft: true },
     { prerelease: true },
@@ -248,7 +335,7 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
     { target_commitish: other },
   ]) {
     assert.throws(
-      () => renderCask(rebuild, { ...release, ...change }, dir),
+      () => renderCask(tagged, { ...release, ...change }, dir),
       /release/i,
     );
   }
@@ -256,7 +343,7 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
   assert.throws(
     () =>
       renderCask(
-        { ...rebuild, GITHUB_REF: "refs/tags/v0.1.0-rc" },
+        { ...tagged, GITHUB_REF: "refs/tags/v0.1.0-rc" },
         { ...release, tag_name: "v0.1.0-rc" },
         dir,
       ),
@@ -265,10 +352,10 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
   const manifest = join(dir, "checksums.txt");
   const hashes = readFileSync(manifest, "utf8");
   writeFileSync(manifest, hashes.replace(/[a-f0-9]{64}/, "0".repeat(64)));
-  assert.throws(() => renderCask(rebuild, release, dir), /checksum/i);
+  assert.throws(() => renderCask(tagged, release, dir), /checksum/i);
   writeFileSync(manifest, hashes);
   bundle(other);
-  assert.throws(() => renderCask(rebuild, release, dir), /commit/i);
+  assert.throws(() => renderCask(tagged, release, dir), /commit/i);
   bundle(commit, false);
-  assert.throws(() => renderCask(rebuild, release, dir), /Bloodwaffle.app/);
+  assert.throws(() => renderCask(tagged, release, dir), /Bloodwaffle.app/);
 });

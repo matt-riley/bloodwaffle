@@ -2,8 +2,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifyArchives } from "./publish.mjs";
+import { inspectArchives } from "./sign-macos.mjs";
 
-export function renderCask(env, latest, dir = "dist") {
+export function renderCask(
+  env,
+  latest,
+  dir = "dist",
+  inspect = inspectArchives,
+) {
   const { GITHUB_REF: ref, GITHUB_SHA: sha } = env;
   const version = /^refs\/tags\/v(\d+\.\d+\.\d+)$/.exec(ref)?.[1];
   if (!version) throw new Error("Homebrew requires a stable release tag");
@@ -19,6 +25,18 @@ export function renderCask(env, latest, dir = "dist") {
   const { digests, checksums } = verifyArchives(dir, sha, version);
   if (readFileSync(join(dir, "checksums.txt"), "utf8") !== checksums)
     throw new Error("Release checksums do not match the downloads");
+  // A retry must describe the actual downloads, even if signing has since
+  // been enabled or disabled for subsequent releases.
+  const { notarised } = inspect(dir, sha, version);
+  const warning = notarised
+    ? ""
+    : `
+  caveats <<~EOS
+    Bloodwaffle.app is ad-hoc signed and has no Apple notarization.
+    Gatekeeper may block it. You can build locally or use the CLI in a browser.
+    https://github.com/matt-riley/bloodwaffle#build-from-source
+  EOS
+`;
 
   return `cask "bloodwaffle-app" do
   arch arm: "arm64", intel: "amd64"
@@ -38,13 +56,7 @@ export function renderCask(env, latest, dir = "dist") {
   app "Bloodwaffle.app"
 
   uninstall quit: "me.mattriley.bloodwaffle"
-
-  caveats <<~EOS
-    Bloodwaffle.app is ad-hoc signed and has no Apple notarization.
-    Gatekeeper may block it. You can build locally or use the CLI in a browser.
-    https://github.com/matt-riley/bloodwaffle#build-from-source
-  EOS
-end
+${warning}end
 `;
 }
 

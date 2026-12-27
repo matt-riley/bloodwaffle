@@ -9,7 +9,7 @@ on:
     inputs:
       release_sha:
         type: string
-        description: Commit of a tagged draft to rebuild. Leave empty for normal CI.
+        description: Run on main with the full commit of a tagged draft to rebuild. Leave empty for normal CI.
         required: false
 
 concurrency:
@@ -42,6 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
       - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
         with:
@@ -82,7 +83,7 @@ jobs:
         run: |
           npm run format:check
           shellcheck scripts/*.sh tests/*.sh
-          node --test tests/publish.test.mjs
+          node --test tests/publish.test.mjs tests/signing.test.mjs
           ./node_modules/.bin/playwright install --with-deps chromium webkit
           npm run test:browser
           BW_BROWSER=webkit npm run test:browser
@@ -109,18 +110,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: bloodwaffle-darwin_amd64
+          pattern: bloodwaffle-darwin_*
+          merge-multiple: true
+          path: dist
+      - name: Check both archives with the release staging tools
+        run: |
+          RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs stage
       - name: Run the packaged server and app on Intel
         run: |
-          mkdir -p build
-          tar -xzf bloodwaffle_darwin_amd64.tar.gz -C build
+          mv staged/amd64 build
           cp build/bloodwaffle .
-          test "$(cat build/COMMIT)" = "$GITHUB_SHA"
           test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
-          codesign --verify --strict --deep build/Bloodwaffle.app
           node --test tests/server.test.mjs
           sh tests/mac.sh
 
@@ -131,12 +135,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
       - run: sh tests/compose.sh
 
   release-please:
     needs: [intel, container]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.release_sha
     permissions:
       contents: write
       issues: write
@@ -146,13 +151,97 @@ jobs:
       config-file: release-please-config.json
       manifest-file: .release-please-manifest.json
 
-  publish:
-    name: Verify and publish the tagged draft
+  prepare:
+    name: Verify the draft and resolve the signing policy
     needs: [intel, container, release-please]
     if: >-
-      !cancelled() && needs.intel.result == 'success' && needs.container.result == 'success' &&
+      !cancelled() && github.repository == 'matt-riley/bloodwaffle' && github.ref == 'refs/heads/main' &&
+      needs.intel.result == 'success' && needs.container.result == 'success' &&
       ((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
-       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && inputs.release_sha != ''))
+       (github.event_name == 'workflow_dispatch' && inputs.release_sha != ''))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    outputs:
+      tag: ${{ steps.draft.outputs.tag }}
+      sha: ${{ steps.draft.outputs.sha }}
+      signing: ${{ steps.draft.outputs.signing }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: scripts/publish.mjs
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
+        run: node scripts/publish.mjs --prepare
+
+  sign-macos:
+    name: Sign and notarise both Mac archives
+    needs: prepare
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != '' &&
+      needs.prepare.outputs.signing == 'enabled'
+    environment: macos-signing
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+    outputs:
+      arm64: ${{ steps.package.outputs.arm64 }}
+      amd64: ${{ steps.package.outputs.amd64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/publish.mjs
+            scripts/sign-macos.mjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: bloodwaffle-darwin_*
+          merge-multiple: true
+          path: dist
+      - name: Validate the exact builds before loading credentials
+        run: node scripts/sign-macos.mjs stage
+      - name: Sign with Developer ID, submit to Apple and staple the tickets
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+        run: node scripts/sign-macos.mjs sign
+      - name: Repack and assess the downloads with Gatekeeper
+        id: package
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node scripts/sign-macos.mjs package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-macos
+          path: signed/bloodwaffle_darwin_*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Verify and publish the tagged draft
+    needs: [prepare, sign-macos]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != '' &&
+      ((needs.prepare.outputs.signing == 'enabled' && needs.sign-macos.result == 'success') ||
+       (needs.prepare.outputs.signing == 'disabled' && needs.sign-macos.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -166,12 +255,26 @@ jobs:
           sparse-checkout: scripts/publish.mjs
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: bloodwaffle-*
+          pattern: bloodwaffle-linux_*
           merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.prepare.outputs.signing == 'disabled'
+        with:
+          pattern: bloodwaffle-darwin_*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.prepare.outputs.signing == 'enabled'
+        with:
+          name: signed-macos
           path: dist
       - name: Check tag, draft, version and all archive commits
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-please.outputs.tag_name || github.ref_name }}
+          TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_SHA: ${{ inputs.release_sha }}
+          MACOS_SIGNING: ${{ needs.prepare.outputs.signing }}
+          SIGNED_ARM64: ${{ needs.sign-macos.outputs.arm64 }}
+          SIGNED_AMD64: ${{ needs.sign-macos.outputs.amd64 }}
         run: node scripts/publish.mjs

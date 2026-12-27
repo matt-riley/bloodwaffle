@@ -11,6 +11,7 @@ fi
 (cd mac && blood build "$@" -o ../build/desktop)
 cp mac/Info.plist "$contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$(cat version.txt)" "$contents/Info.plist"
+plutil -replace CFBundleVersion -string "$(cat version.txt)" "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"
 cp mac/Bloodwaffle.icns "$contents/Resources/"
 cp build/desktop "$contents/MacOS/Bloodwaffle"

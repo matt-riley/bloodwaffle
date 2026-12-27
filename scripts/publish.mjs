@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -40,9 +40,14 @@ function validate(dir, file, sha, version, mac) {
 }
 
 // Run the same checks before publishing and on the public release downloads.
-export function verifyArchives(dir, sha, version) {
+export function verifyArchives(
+  dir,
+  sha,
+  version,
+  platforms = ["darwin", "linux"],
+) {
   const digests = new Map();
-  for (const os of ["darwin", "linux"]) {
+  for (const os of platforms) {
     for (const arch of ["amd64", "arm64"]) {
       const file = "bloodwaffle_" + os + "_" + arch + ".tar.gz";
       digests.set(file, validate(dir, file, sha, version, os === "darwin"));
@@ -55,16 +60,33 @@ export function verifyArchives(dir, sha, version) {
   return { digests, checksums };
 }
 
-// Only artifacts built and tested from the commit pointed to by the draft
-// can be uploaded. An older push can encounter a later release on main.
-export function publish(env, gh, dir = "dist") {
+// Resolve the draft before requesting signing credentials. Run the same checks
+// again after notarisation in case the tag or the draft changed meanwhile.
+export function releaseTarget(env, gh) {
   const {
-    TAG: tag,
-    GITHUB_SHA: built,
+    GITHUB_SHA: head,
     GITHUB_REF: ref,
     GITHUB_REPOSITORY: repo,
     RELEASE_SHA: expected,
   } = env;
+  if (!["enabled", "disabled"].includes(env.MACOS_SIGNING))
+    throw new Error("Set MACOS_SIGNING to enabled or disabled");
+  if (ref !== "refs/heads/main") throw new Error("Release ref must be main");
+  if (
+    !/^[a-f0-9]{40}$/.test(head) ||
+    (expected &&
+      (env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+        !/^[a-f0-9]{40}$/.test(expected)))
+  )
+    throw new Error("Invalid release commit or trigger");
+  const readVersion = (sha) =>
+    gh(
+      "api",
+      "repos/" + repo + "/contents/version.txt?ref=" + sha,
+      "-H",
+      "Accept: application/vnd.github.raw+json",
+    );
+  const tag = env.TAG || (expected && "v" + readVersion(expected));
   if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("Invalid release tag");
   const sha = gh(
     "api",
@@ -89,14 +111,13 @@ export function publish(env, gh, dir = "dist") {
     draft.targetCommitish !== sha
   )
     throw new Error("Draft must target the exact tag commit");
-  const version = gh(
-    "api",
-    "repos/" + repo + "/contents/version.txt?ref=" + sha,
-    "-H",
-    "Accept: application/vnd.github.raw+json",
-  );
+  const version = readVersion(sha);
   if (tag !== "v" + version) throw new Error("Tag disagrees with version.txt");
-  if (ref === "refs/heads/main" && built !== sha) {
+  if (expected && expected !== sha)
+    throw new Error("Commit does not match the requested release");
+  if (!expected && head !== sha) {
+    // A newer draft can be encountered by an older push. Rebuild the exact
+    // commit using the trusted workflow on main, never a workflow from a tag.
     gh(
       "workflow",
       "run",
@@ -104,21 +125,36 @@ export function publish(env, gh, dir = "dist") {
       "--repo",
       repo,
       "--ref",
-      tag,
+      "main",
       "-f",
       "release_sha=" + sha,
     );
     return;
   }
   if (
-    built !== sha ||
-    (ref !== "refs/heads/main" &&
-      (ref !== "refs/tags/" + tag || expected !== sha))
-  ) {
-    throw new Error("Ref or commit does not match the requested release");
-  }
+    head !== sha &&
+    gh("api", `repos/${repo}/compare/${sha}...${head}`, "--jq", ".status") !==
+      "ahead"
+  )
+    throw new Error("The release must be in the history of main");
+  return { tag, sha, version };
+}
 
+export function publish(env, gh, dir = "dist") {
+  const target = releaseTarget(env, gh);
+  if (!target) return;
+  const { tag, sha, version } = target;
+  const repo = env.GITHUB_REPOSITORY;
   const { digests, checksums } = verifyArchives(dir, sha, version);
+  if (env.MACOS_SIGNING === "enabled") {
+    for (const arch of ["amd64", "arm64"]) {
+      const file = "bloodwaffle_darwin_" + arch + ".tar.gz";
+      if (digests.get(file) !== env["SIGNED_" + arch.toUpperCase()])
+        throw new Error(
+          "Expected the signed and notarised archive for " + arch,
+        );
+    }
+  }
   const archives = Array.from(digests.keys(), (file) => join(dir, file));
   const manifest = join(dir, "checksums.txt");
   writeFileSync(manifest, checksums);
@@ -141,10 +177,18 @@ if (
   process.argv[1] &&
   pathToFileURL(process.argv[1]).href === import.meta.url
 ) {
-  publish(process.env, (...args) =>
+  const gh = (...args) =>
     execFileSync("gh", args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "inherit"],
-    }).trim(),
-  );
+    }).trim();
+  if (process.argv[2] === "--prepare") {
+    const target = releaseTarget(process.env, gh);
+    if (target)
+      appendFileSync(
+        process.env.GITHUB_OUTPUT,
+        `tag=${target.tag}\nsha=${target.sha}\nsigning=${process.env.MACOS_SIGNING}\n`,
+      );
+  } else if (process.argv.length === 2) publish(process.env, gh);
+  else throw new Error("Unexpected publish arguments");
 }

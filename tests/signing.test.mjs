@@ -1,0 +1,175 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { verifyEnvironment } from "../scripts/macos-credentials.mjs";
+import { signAndNotarise, checkDistribution } from "../scripts/sign-macos.mjs";
+
+test("credential upload requires an environment restricted to the main branch", () => {
+  const settings = {
+    name: "macos-signing",
+    deployment_branch_policy: {
+      custom_branch_policies: true,
+      protected_branches: false,
+    },
+  };
+  const rules = {
+    total_count: 1,
+    branch_policies: [{ type: "branch", name: "main" }],
+  };
+  verifyEnvironment(settings, rules);
+  for (const change of [
+    { total_count: 2 },
+    { branch_policies: [{ type: "tag", name: "main" }] },
+    { branch_policies: [{ type: "branch", name: "*" }] },
+  ])
+    assert.throws(
+      () => verifyEnvironment(settings, { ...rules, ...change }),
+      /main/,
+    );
+  assert.throws(
+    () =>
+      verifyEnvironment({ ...settings, deployment_branch_policy: null }, rules),
+    /main/,
+  );
+});
+
+const team = "ABCDEF0123";
+const credentials = {
+  MACOS_P12_BASE64: "Zml4dHVyZQ==",
+  MACOS_P12_PASSWORD: "fixture",
+  APPLE_NOTARY_KEY_BASE64: "Zml4dHVyZQ==",
+  APPLE_NOTARY_KEY_ID: "KEY0123456",
+  APPLE_NOTARY_ISSUER_ID: "00000000-0000-0000-0000-000000000000",
+  APPLE_TEAM_ID: team,
+};
+const identity = `1) ${"A".repeat(40)} "Developer ID Application: Fixture (${team})"`;
+const signature = `Authority=Developer ID Application: Fixture (${team})
+TeamIdentifier=${team}
+CodeDirectory v=20500 flags=0x10000(runtime)
+Timestamp=Dec 27, 2026`;
+
+function fixture(
+  t,
+  { status = "Accepted", signer = identity, fail = "" } = {},
+) {
+  const root = mkdtempSync(join(tmpdir(), "waffle-sign-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const calls = [];
+  const run = (program, ...args) => {
+    const command = [program, ...args].join(" ");
+    calls.push(command);
+    if (fail && command.startsWith(fail)) throw new Error("simulated failure");
+    if (args[0] === "find-identity") return signer;
+    if (args[0] === "notarytool")
+      return JSON.stringify({ id: "submission", status });
+    if (args[0] === "--display") return signature;
+    return "";
+  };
+  return { root, calls, run };
+}
+
+test("sign both Mac packages inside out and staple only after acceptance", (t) => {
+  const { root, run, calls } = fixture(t);
+  assert.equal(signAndNotarise(root, credentials, run), "submission");
+  const signs = calls.filter((c) => c.startsWith("codesign --force"));
+  assert.equal(signs.length, 6);
+  for (const command of signs) {
+    assert.match(command, /--options runtime/);
+    assert.match(command, /--timestamp/);
+    assert.doesNotMatch(command, /--deep/);
+  }
+  for (const arch of ["amd64", "arm64"]) {
+    const files = signs.filter((c) => c.includes("/" + arch + "/"));
+    assert.equal(files.length, 3);
+    const server = files.findIndex((c) =>
+      c.endsWith("/MacOS/bloodwaffle-server"),
+    );
+    assert(
+      server >= 0 &&
+        server < files.findIndex((c) => c.endsWith("/Bloodwaffle.app")),
+    );
+    assert(files.some((c) => c.endsWith("/bloodwaffle")));
+  }
+  const submitted = calls.findIndex((c) =>
+    c.startsWith("xcrun notarytool submit"),
+  );
+  assert(submitted > calls.indexOf(signs.at(-1)));
+  assert.match(calls[submitted], /--wait/);
+  assert.equal(
+    calls
+      .slice(submitted + 1)
+      .filter((c) => c.startsWith("xcrun stapler staple ")).length,
+    2,
+  );
+  assert(calls.some((c) => c.startsWith("security delete-keychain")));
+});
+
+test("a missing secret or wrong team prevents the first signature", (t) => {
+  const { root, run, calls } = fixture(t, {
+    signer: identity.replace(team, "9999999999"),
+  });
+  for (const key of Object.keys(credentials)) {
+    assert.throws(
+      () => signAndNotarise(root, { ...credentials, [key]: "" }, run),
+      /Missing/,
+    );
+  }
+  assert.equal(calls.length, 0);
+  assert.throws(() => signAndNotarise(root, credentials, run), /Developer ID/);
+  assert(!calls.some((c) => c.startsWith("codesign")));
+  assert(calls.some((c) => c.startsWith("security delete-keychain")));
+});
+
+test("rejection, timeout and stapling errors stop the release and clean up credentials", (t) => {
+  for (const options of [
+    { status: "Invalid" },
+    { status: "In Progress" },
+    { fail: "security import" },
+    { fail: "codesign --force" },
+    { fail: "xcrun notarytool" },
+    { fail: "xcrun stapler staple" },
+  ]) {
+    const { root, run, calls } = fixture(t, options);
+    assert.throws(
+      () => signAndNotarise(root, credentials, run),
+      /simulated failure|notari/i,
+    );
+    if (options.status)
+      assert(!calls.some((c) => c.startsWith("xcrun stapler")));
+    assert(calls.some((c) => c.startsWith("security delete-keychain")));
+    const file = calls
+      .find((c) => c.startsWith("security import "))
+      .split(" ")[2];
+    assert(!existsSync(file));
+  }
+});
+
+test("distribution checks reject ad-hoc code, missing tickets and Gatekeeper failures", (t) => {
+  const good = fixture(t);
+  checkDistribution(good.root, team, good.run);
+  for (const fail of [
+    "codesign --verify",
+    "xcrun stapler validate",
+    "spctl --assess",
+    "syspolicy_check distribution",
+  ]) {
+    const { root, run } = fixture(t, { fail });
+    assert.throws(
+      () => checkDistribution(root, team, run),
+      /simulated failure/,
+    );
+  }
+  for (const invalid of [
+    "Signature=adhoc",
+    signature.replace(team, "Z"),
+    signature.replace("runtime", ""),
+    signature.replace("Timestamp=", ""),
+  ]) {
+    assert.throws(
+      () => checkDistribution(good.root, team, () => invalid),
+      /signature/i,
+    );
+  }
+});

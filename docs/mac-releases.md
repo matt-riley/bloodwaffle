@@ -1,0 +1,71 @@
+# Mac releases
+
+The GitHub Actions repository variable [`MACOS_SIGNING`](https://github.com/matt-riley/bloodwaffle/settings/variables/actions) controls publication. Ordinary CI builds and local builds always use ad-hoc signatures.
+
+| Value | Release behaviour |
+| --- | --- |
+| `disabled` | Publish the tested ad-hoc apps. Homebrew shows a Gatekeeper warning. |
+| `enabled` | Sign both architectures and require Apple's acceptance, stapled tickets and successful Gatekeeper checks before publishing any archives. |
+| Missing or any other value | Leave the release in draft. |
+
+The Homebrew workflow inspects the public archives again. It shows the warning for ad-hoc downloads even if the repository setting has since changed. It stops on mixed signing identities or failed validation. Enabling signing affects future releases. It does not change previously published downloads.
+
+## Prepare a signing identity
+
+Public distribution with Developer ID requires [Apple Developer Program membership](https://developer.apple.com/programs/). A free Apple developer account supports local builds. You can leave `MACOS_SIGNING` set to `disabled` indefinitely.
+
+Use a trusted checkout on a Mac with Xcode, Node.js and the GitHub CLI. The credential helper targets `matt-riley/bloodwaffle`. Keep the Apple files outside the repository and do not put their contents in chat, logs or shell arguments.
+
+1. If you already have a `Bloodwaffle-<request-id>.certSigningRequest` in Downloads and its key on this Mac, reuse it. For a new key, run the following command with your email address.
+
+   ```sh
+   node scripts/macos-credentials.mjs request you@example.com
+   ```
+
+   The helper creates a new encrypted private key in `~/Library/Application Support/Bloodwaffle Signing/<request-id>/`. Its random password is in the login Keychain under `me.mattriley.bloodwaffle.developer-id`, with the request ID as the account. Keep both safe. Only the public request goes in Downloads.
+
+2. As the Account Holder, open [Apple Certificates](https://developer.apple.com/account/resources/certificates/add). Choose **Developer ID Application**, select **G2 Sub-CA** if prompted, upload the request and save the returned `.cer` file. See [Apple's certificate instructions](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) and [G2 renewal guidance](https://developer.apple.com/help/account/certificates/replace-developer-id-certificates/).
+
+3. Open [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api) → **Users and Access → Integrations → App Store Connect API → Team Keys**. The Account Holder may need to request API access first. Create a dedicated `Bloodwaffle Notary` team key with the **Developer** role. [Team API keys](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/) have that role across all apps on the team. Save the `AuthKey_….p8` file securely when Apple offers the download. Keep its original filename and copy the Issuer ID.
+
+## Configure GitHub
+
+The [`macos-signing` environment](https://github.com/matt-riley/bloodwaffle/settings/environments) must allow exactly one deployment branch, `main`, and no tags. Signing runs automatically. Anyone who can change workflows on `main` can potentially use this team's credentials. Restrict write access and review changes to release scripts and workflows carefully.
+
+Run the helper on the same Mac and user account that generated the request. Replace the example request ID, certificate path, key path and Issuer ID. The request ID is the 16-character suffix in the request filename.
+
+```sh
+node scripts/macos-credentials.mjs upload 0123456789abcdef \
+  "$HOME/Downloads/developerID_application.cer" \
+  "$HOME/Downloads/AuthKey_ABCDEFGHIJ.p8" \
+  00000000-0000-0000-0000-000000000000
+```
+
+The helper checks Apple's certificate chain, matches the local private key, verifies notary access with `notarytool history` and checks the environment restrictions. It uses `gh secret set` over standard input to write six environment secrets. Running it again replaces these values, so avoid rotating credentials during a release.
+
+| Secrets | Purpose |
+| --- | --- |
+| `MACOS_P12_BASE64`, `MACOS_P12_PASSWORD` | Password-protected Developer ID identity and G2 intermediate |
+| `APPLE_TEAM_ID` | Expected signing team from the certificate |
+| `APPLE_NOTARY_KEY_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` | App Store Connect team key credentials |
+
+After the upload succeeds, enable signing explicitly.
+
+```sh
+gh variable set MACOS_SIGNING --repo matt-riley/bloodwaffle --body enabled
+```
+
+## Verify or retry a release
+
+After Release Please creates the draft, the workflow checks the tag, version and exact commit. The signing job checks the Mac archives, imports the identity into a temporary keychain, signs the CLI, bundled server and app with hardened runtime and a secure timestamp, then removes the keychain. It submits both architectures together to [Apple's notary service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Apple can staple a ticket to an app bundle. The standalone CLI participates in notarization but cannot carry a stapled ticket.
+
+The job repacks both Mac archives, extracts them again and checks the signatures, team, tickets, `spctl` and `syspolicy_check`. The publishing job verifies the final digests before uploading the archives and checksums. A failure stops publication and the tap update. Check the Actions log for the failed step and Apple submission ID. For a rejected submission, inspect Apple's log locally with `xcrun notarytool log SUBMISSION_ID --key PATH_TO_P8 --key-id KEY_ID --issuer ISSUER_ID`.
+
+To rebuild an existing draft after correcting a problem, substitute its full 40-character tag commit in this command.
+
+```sh
+gh workflow run release.yml --repo matt-riley/bloodwaffle --ref main \
+  -f release_sha=FULL_COMMIT_SHA
+```
+
+The workflow uses the release scripts on `main`, tests the exact requested commit and requires it to be part of `main` history. Published releases cannot be overwritten through this retry.
