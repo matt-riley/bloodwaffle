@@ -87,6 +87,9 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
     let digest = fingerprint(req.bearer() ?? "")
     if a.op == "join" {
         let current = authenticated(rt.db, digest, now) ?? 0
+        if current == 0 && a.kind == "invite" && !(req.bearer() ?? "").is_empty() {
+            fail Problem { status: 401, error: "Your session expired. Enter a name to accept the invitation." }
+        }
         return http.Response.json(200, transact(mut rt, current, digest, a, now)?)
     }
     let who = authenticated(rt.db, digest, now)?

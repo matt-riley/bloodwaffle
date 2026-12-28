@@ -82,7 +82,7 @@ This is a connectivity and tool check. Small models can skip tools, give an inco
 
 ## Access and sharing
 
-Open **Share** on the narrowest item needed. Invitations are single-use for 24 hours. Anyone with the link can redeem it. Send it privately and withdraw unused invitations. An existing signed-in recipient can add the shared item to their account. The owner can manage people, groups and machine access in **Settings → People and groups**.
+Open **Share** on the narrowest item needed. Invitations are single-use for 24 hours. Anyone with the link can redeem it. Send it privately and withdraw unused invitations. Only the owner and the issuing Admin can see and withdraw an outstanding invitation. The issuer must still be an Admin on that item. The 32-link limit is shared across issuers. An existing signed-in recipient can add the shared item to their account. The owner can manage people, groups and machine access in **Settings → People and groups**.
 
 | Access | Abilities |
 | --- | --- |

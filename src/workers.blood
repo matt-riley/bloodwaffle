@@ -182,10 +182,12 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     }
     if planning && !db.places[i].plan.active { db.places[i].plan = Plan { active: true, folder: folder.clone() } }
     if prompt.trim().is_empty() || (a.op != "approve-plan" && prompt.len() > 65536) { fail invalid("Enter a prompt of up to 64 KiB.") }
-    validate_model(a.model, a.thinking)?
+    validate_model(a.model ?? "", a.thinking ?? "")?
     if a.op != "approve" && a.op != "approve-plan" {
-        db.places[i].model = a.model.clone()
-        db.places[i].thinking = a.thinking.clone()
+        // Omitted fields keep the current setting. An explicit empty string
+        // selects inheritance again.
+        if a.model is .Some(model) { db.places[i].model = model.clone() }
+        if a.thinking is .Some(level) { db.places[i].thinking = level.clone() }
     }
     let u = person(db, who)?
     let name = db.people[u].name.clone()
