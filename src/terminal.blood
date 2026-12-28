@@ -5,6 +5,7 @@ namespace bloodwaffle
 struct Shell {
     key: str
     who: u64
+    login: u64
     id: u64
     pid: i32
     fd: i32
@@ -12,22 +13,32 @@ struct Shell {
     cols: u64 = 80
     rows: u64 = 24
     pending: Vec<u8> = []
+    reply: Output = Output {}
 }
 
 @derive(std.Json)
-struct Output { token: str = "", data: str = "", ended: bool = false }
+struct Output { token: str = "", data: str = "", ended: bool = false, serial: u64 = 0 }
+
+fn shell_alive(db: Site, t: Shell, now: u64) -> bool {
+    if now >= t.last + 1200000 || !can_run(db, t.who, t.id) { return false }
+    for login in db.logins {
+        if login.id == t.login && login.person == t.who && login.expires > now { return true }
+    }
+    false
+}
 
 fn close_shells(mut rt: Runtime, now: u64) needs { Native } {
     for t in rt.shells {
-        if now >= t.last + 1200000 || !can_run(rt.db, t.who, t.id) {
-            Native.term_close(t.pid, t.fd)
-        }
+        if !shell_alive(rt.db, t, now) { Native.term_close(t.pid, t.fd) }
     }
-    rt.shells.retain { t => now < t.last + 1200000 && can_run(rt.db, t.who, t.id) }
+    rt.shells.retain { t => shell_alive(rt.db, t, now) }
 }
 
-fn terminal(mut rt: Runtime, who: u64, a: Action, now: u64) -> Output needs { Native, std.sys.Random } fails { Problem } {
+fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Output needs { Native, std.sys.Random } fails { Problem } {
     if !can_run(rt.db, who, a.id) { fail denied() }
+    let login = for l in rt.db.logins {
+        if l.person == who && l.digest == digest && l.expires > now { break l.id }
+    } else { fail denied() }
     if a.op == "term-open" {
         if rt.shells.len() >= 16 { fail unavailable("Close another terminal first.") }
         let key = secret()?
@@ -35,14 +46,20 @@ fn terminal(mut rt: Runtime, who: u64, a: Action, now: u64) -> Output needs { Na
         let fd: Vec<i32> = [0]
         let pid = Native.term_open(folder, mut fd)
         if pid <= 0 { fail unavailable("Could not open a shell.") }
-        rt.shells.push(Shell { key: key.clone(), who, id: a.id, pid, fd: fd[0], last: now })
+        rt.shells.push(Shell { key: key.clone(), who, login, id: a.id, pid, fd: fd[0], last: now })
         return Output { token: key }
     }
     for i in 0..rt.shells.len() {
-        if rt.shells[i].key != a.token || rt.shells[i].who != who || rt.shells[i].id != a.id { continue }
+        if rt.shells[i].key != a.token || rt.shells[i].who != who || rt.shells[i].login != login || rt.shells[i].id != a.id { continue }
         rt.shells[i].last = now
         let fd = rt.shells[i].fd
         if a.op != "term-close" {
+            // One outstanding exchange per client. Retry both halves of a
+            // lost response without writing input or consuming output twice.
+            // Legacy clients use serial 0 for the lifetime of the handle.
+            let last = rt.shells[i].reply.serial
+            if a.serial != 0 && a.serial == last { return rt.shells[i].reply.clone() }
+            if (last != 0 || a.serial != 0) && a.serial != last+1 { fail conflict("Terminal exchange out of order.") }
             let cols = std.num.clamp(a.subject, 10u64, 500u64)
             let rows = std.num.clamp(a.version, 2u64, 250u64)
             if cols != rt.shells[i].cols || rows != rt.shells[i].rows {
@@ -60,7 +77,9 @@ fn terminal(mut rt: Runtime, who: u64, a: Action, now: u64) -> Output needs { Na
             let buf = Vec.filled(32768, 0u8)
             let n = Native.term_read(fd, mut buf)
             if n >= 0 {
-                return Output { data: std.enc.base64_str(buf.view_of()[0..n.to_u64()], .Standard) }
+                let reply = Output { serial: a.serial, data: std.enc.base64_str(buf.view_of()[0..n.to_u64()], .Standard) }
+                if a.serial != 0 { rt.shells[i].reply = reply.clone() }
+                return reply
             }
         }
         let t = rt.shells.remove(i) ?? fail missing()

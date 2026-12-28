@@ -681,3 +681,50 @@ test("mobile navigation, prompt ideas and draft audience survive resizing", asyn
     await browser.close();
   }
 });
+
+test("terminal retries a lost acknowledgement in the same shell exactly once", async (t) => {
+  const { base, link, folder } = await setup(t);
+  const browser = await pw[browserName].launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6500);
+    let opens = 0,
+      lost,
+      seen = false;
+    await page.route("**/api", async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.op === "term-open") opens++;
+      if (body.op === "term" && body.text.includes("\r")) {
+        if (!lost) {
+          lost = body;
+          await route.fetch();
+          return route.abort("failed");
+        }
+        if (body.serial === lost.serial) {
+          assert.deepEqual(body, lost);
+          seen = true;
+        }
+      }
+      return route.continue();
+    });
+    await page.goto(base + "/#owner=" + link);
+    await click(page, "Terminal");
+    await page.locator(".xterm-screen").waitFor();
+    await page.keyboard.type("printf x >> typed.txt");
+    await page.keyboard.press("Enter");
+    const end = Date.now() + 4000;
+    while (!seen && Date.now() < end) await page.waitForTimeout(50);
+    assert(seen, "The browser must retry the unacknowledged packet");
+    await page.keyboard.type("printf y >> typed.txt");
+    await page.keyboard.press("Enter");
+    const file = () =>
+      readFile(join(folder, "typed.txt"), "utf8").catch(() => "");
+    for (let i = 0; i < 50 && !(await file()).includes("y"); i++)
+      await page.waitForTimeout(50);
+    assert.equal(await file(), "xy");
+    assert.equal(opens, 1);
+    await click(page, "Close panel");
+  } finally {
+    await browser.close();
+  }
+});

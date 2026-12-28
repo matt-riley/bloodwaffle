@@ -2034,40 +2034,73 @@ async function terminal() {
   const resize = new ResizeObserver(() => fit.fit());
   resize.observe(el);
   const s = (shell = { term, id, token, resize });
+  const heading = $("#panel .panelbar strong");
   let input = "",
     active = false,
+    ended = false,
+    packet = null,
+    serial = 0,
+    delay = 0,
     timer;
   term.onData((d) => {
+    if (ended || s !== shell) return;
+    if (input.length + d.length > 65536) {
+      toast("Terminal input is full. Wait for the connection to catch up.");
+      return;
+    }
     input += d;
+    if (delay) return;
     clearTimeout(timer);
     run(exchange);
   });
   async function exchange() {
-    if (s !== shell || active) return;
+    if (s !== shell || active || ended) return;
     active = true;
     try {
-      const text = input;
-      input = "";
-      const r = await api("term", {
-        id,
-        token,
-        text,
-        subject: term.cols,
-        version: term.rows,
-      });
+      if (!packet) {
+        packet = {
+          id,
+          token,
+          serial: ++serial,
+          text: input,
+          subject: term.cols,
+          version: term.rows,
+        };
+        input = "";
+      }
+      const r = await api("term", packet);
       if (s !== shell) return;
+      delay = 0;
+      heading.textContent = "Terminal";
       if (r.ended) {
+        ended = true;
         term.writeln("\r\n[Process exited]");
         return;
       }
+      if (r.serial !== serial) {
+        closePanel();
+        toast("Terminal response was out of order.");
+        return;
+      }
+      packet = null;
       if (r.data)
         term.write(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
       timer = setTimeout(() => run(exchange), input ? 0 : r.data ? 25 : 140);
     } catch (e) {
-      if (s === shell) {
-        closePanel();
-        throw e;
+      if (s !== shell) return;
+      if (
+        !e.status ||
+        e.status === 408 ||
+        e.status === 429 ||
+        e.status >= 500
+      ) {
+        heading.textContent = "Terminal · Reconnecting…";
+        delay = Math.min(5000, delay ? delay * 2 : 250);
+        timer = setTimeout(() => run(exchange), delay);
+        return;
       }
+      closePanel();
+      throw e;
     } finally {
       active = false;
     }

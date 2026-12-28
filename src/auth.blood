@@ -79,6 +79,12 @@ fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 f
 
 fn begin_login(mut db: Site, who: u64, digest: str, now: u64, device: str = "") {
     prune(mut db, now)
+    let active: Vec<u64> = []
+    for login in db.logins { if login.person == who { active.push(login.id) } }
+    if active.len() >= 32 {
+        let oldest = active[active.len()-32]
+        db.logins.retain { l => l.person != who || l.id > oldest }
+    }
     let id = mint(mut db)
     db.logins.push(Login { id, person: who, digest: digest.clone(), expires: now + 30 * DAY,
         created: now, device: clip(device, 100) })

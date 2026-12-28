@@ -2552,3 +2552,90 @@ test("a background child cannot hold a completed shell call open", async (t) => 
   await new Promise((resolve) => setTimeout(resolve, 2100));
   await assert.rejects(stat(join(folder, "orphan.txt")), { code: "ENOENT" });
 });
+
+test("PTY handles belong to a single login and are cleaned up on sign-out or revocation", async (t) => {
+  const { call, api, folder } = await agent(t);
+  const pair = await call("pair", { subject: 1 });
+  const phone = await api("", {
+    op: "join",
+    kind: "login",
+    token: pair.token,
+    text: "other",
+  });
+  const desktop = await call("term-open", { id: 2 });
+  const open = await api(phone.token, { op: "term-open", id: 2 });
+  const terminal = {
+    op: "term",
+    id: 2,
+    subject: 80,
+    version: 24,
+    token: open.token,
+  };
+  await api(phone.token, { ...terminal, text: "echo $$ > device.pid\r" });
+  const pid = await until(async () =>
+    Number(await readFile(join(folder, "device.pid"), "utf8").catch(() => "")),
+  );
+  await api(phone.token, { ...terminal, token: desktop.token }, 404);
+  const device = (await call("devices")).find((d) => !d.current);
+  await call("revoke", { id: device.id });
+  await until(() => processClosed(pid), 2500);
+  await call("term", {
+    id: 2,
+    token: desktop.token,
+    text: "echo $$ > desktop.pid\r",
+  });
+  const own = await until(async () =>
+    Number(await readFile(join(folder, "desktop.pid"), "utf8").catch(() => "")),
+  );
+  await call("logoutAll");
+  await until(() => processClosed(own), 2500);
+});
+
+function processClosed(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    if (e.code === "ESRCH") return true;
+    throw e;
+  }
+}
+
+test("closing a PTY ends job-control groups that keep running after a hangup", async (t) => {
+  const { call, folder } = await agent(t);
+  const { token } = await call("term-open", { id: 2 });
+  const request = { id: 2, token, subject: 80, version: 24 };
+  await call("term", {
+    ...request,
+    text: "(trap '' HUP; echo ok > started; sleep 2; echo survived > orphan) &\r",
+  });
+  await until(() => stat(join(folder, "started")).catch(() => false));
+  await call("term-close", request);
+  await new Promise((resolve) => setTimeout(resolve, 2200));
+  await assert.rejects(stat(join(folder, "orphan")), { code: "ENOENT" });
+});
+
+test("terminal retries return the last reply without duplicating accepted input", async (t) => {
+  const { call, api, token, folder } = await agent(t);
+  const key = await call("term-open", { id: 2 });
+  const packet = {
+    id: 2,
+    token: key.token,
+    serial: 1,
+    subject: 80,
+    version: 24,
+    text: "printf x >> typed.txt\r",
+  };
+  const before = await call("term", packet);
+  assert.equal(before.serial, 1);
+  await until(() => stat(join(folder, "typed.txt")).catch(() => false));
+  const repeat = await call("term", packet);
+  assert.deepEqual(repeat, before);
+  await api(token, { ...packet, op: "term", serial: 3 }, 409);
+  await call("term", { ...packet, serial: 2, text: "printf y >> typed.txt\r" });
+  await api(token, { ...packet, op: "term" }, 409);
+  await until(async () =>
+    (await readFile(join(folder, "typed.txt"), "utf8")).includes("y"),
+  );
+  assert.equal(await readFile(join(folder, "typed.txt"), "utf8"), "xy");
+});
