@@ -198,7 +198,6 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     let drift = drift_note(mut db.places[i], opts, rt.cfg.dir)
     db.places[i].baseline = Sample {}
     if !drift.is_empty() { let _ = append_event(mut db, i, "drift", 0, "File changes", drift, now) }
-    db.places[i].recovery = ""
     db.places[i].journal = TurnJournal { active: true }
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
@@ -293,11 +292,13 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
             record_tool(mut db, i, mut job, "Blocked. ${risk.reason}", true, now)
             return true
         }
-        let changing = call.name == "write" || call.name == "edit" || call.name == "bash"
-        if (risk.level == REVIEW || (changing && (opts.coding.confirm || !job.recovery.is_empty()))) && job.decision == 0 {
+        let writing = call.name == "write" || call.name == "edit"
+        let policy = opts.coding.confirm && (writing || call.name == "bash")
+        let recovering = !job.recovery.is_empty() && (writing || risk.level == REVIEW)
+        if (risk.level == REVIEW || policy || recovering) && job.decision == 0 {
             let id = "${job.started}-${job.round}-${job.next}"
             let reason = risk.reason.clone()
-            if !job.recovery.is_empty() { reason.push(" Inspect the project first. The previous run was interrupted.") }
+            if recovering { reason.push(" Inspect the project first. The previous run was interrupted.") }
             job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
             return true
         }
@@ -514,13 +515,18 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Proc
         let awaiting_verification = rt.db.places[i].journal.provisional != 0
         if job.stopping || !job.error.is_empty() {
             recovery_note(mut rt.db, i, now)
+            // Keep visible text and model history in sync, without replaying
+            // unfinished calls or replacing a saved answer under verification.
+            if !awaiting_verification && !job.flow.partial.trim().is_empty() {
+                let text = "[Interrupted response]\n\n${job.flow.partial}"
+                let _ = append_event(mut rt.db, i, "assistant", 0, "Bloodwaffle", text, now)
+                rt.db.places[i].conversation.push(Message { role: "assistant", text })
+            }
         } else {
+            rt.db.places[i].recovery = ""
             rt.db.places[i].journal = TurnJournal {}
             let opts = settings(rt.db, job.id, rt.cfg.folder)
             rt.db.places[i].baseline = sample_project(opts, rt.cfg.dir, false)
-        }
-        if !awaiting_verification && !job.flow.partial.is_empty() {
-            let _ = append_event(mut rt.db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now)
         }
         if job.stopping {
             let _ = append_event(mut rt.db, i, "notice", 0, "Bloodwaffle", "Stopped.", now)

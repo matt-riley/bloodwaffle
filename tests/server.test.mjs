@@ -1429,6 +1429,7 @@ test("a killed server remembers finished and uncertain tools exactly once withou
             ? {
                 calls: [
                   { name: "read", args: { path: "source.txt" } },
+                  { name: "bash", args: { command: "pwd" } },
                   {
                     name: "write",
                     args: { path: "after.txt", content: "review separately" },
@@ -1470,6 +1471,7 @@ test("a killed server remembers finished and uncertain tools exactly once withou
     async () => (await call("state", { id })).live.dialogs[0],
   );
   assert.match(decision.reason, /interrupted/i);
+  assert.equal(decision.title, "Allow write?");
   await call("dialog", { id, name: decision.id, flag: false });
   await done(id);
   const messages = requests[1];
@@ -2781,4 +2783,92 @@ test("provider configuration failures stay isolated and never silently reroute a
   assert.match(usable.modelError, /providers.json/);
   await assert.rejects(call("remove-provider", { name: "extra" }), /settings/);
   assert.equal(await readFile(settings, "utf8"), malformed);
+});
+
+test("stopping a reply preserves only marked text in both histories across restarts", async (t) => {
+  const { call, requests, done, stop, start, folder } = await agent(t, {
+    onModel({ res, turn }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (turn === 1) {
+        res.write(
+          "data: " +
+            JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    content: "Here is the first step.",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "unfinished",
+                        function: {
+                          name: "write",
+                          arguments: '{"path":"never.txt","content":"x"}',
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }) +
+            "\n\n",
+        );
+        return;
+      }
+      res.end(
+        'data: {"choices":[{"delta":{"content":"Second step."},"finish_reason":"stop"}]}\n\n',
+      );
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Begin" });
+  await until(async () =>
+    (await call("state", { id })).live.partial.includes("first step"),
+  );
+  await call("abort", { id });
+  const state = await done(id);
+  const partial = state.events.find((e) => e.kind === "assistant").text;
+  assert.match(partial, /Interrupted.*first step/s);
+  assert(!state.events.some((e) => e.kind === "recovery"));
+  await stop();
+  await start();
+  await call("prompt", { id, text: "Continue" });
+  await done(id);
+  assert.deepEqual(
+    requests[1].filter((m) => m.role === "assistant"),
+    [{ role: "assistant", content: partial }],
+  );
+  assert(!JSON.stringify(requests[1]).includes("unfinished"));
+  await assert.rejects(stat(join(folder, "never.txt")), { code: "ENOENT" });
+});
+
+test("a provider error before any tool does not require recovery approval", async (t) => {
+  const { call, done, requests, folder } = await agent(t, {
+    respond: ({ messages }) => {
+      const last = messages.at(-1);
+      if (last.content === "First") return { status: 400 };
+      if (last.content === "Retry")
+        return {
+          calls: [
+            { name: "write", args: { path: "later.txt", content: "ok" } },
+          ],
+        };
+      return { text: "Complete." };
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "First" });
+  const first = await done(id);
+  assert.equal(first.events.at(-1).kind, "error");
+  assert(!first.events.some((e) => e.kind === "recovery"));
+  await call("prompt", { id, text: "Retry" });
+  const next = await until(async () => {
+    const state = await call("state", { id });
+    return (
+      (state.live.dialogs.length ||
+        !state.rows.find((r) => r.id === id).running) &&
+      state
+    );
+  });
+  assert.deepEqual(next.live.dialogs, []);
+  assert.doesNotMatch(requests[1][0].content, /Interrupted run/);
+  assert.equal(await readFile(join(folder, "later.txt"), "utf8"), "ok");
 });

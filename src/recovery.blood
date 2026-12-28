@@ -77,7 +77,14 @@ fn recovery_note(mut db: Site, i: u64, now: u64) {
         let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", answer, now)
         let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Verification was interrupted. This is the last complete answer.", now)
     }
-    let text = recovery_text(db.places[i].journal)
+    // A provider failure or stop before dispatch has no tool outcome to
+    // investigate. Keep any previous unresolved note until a turn succeeds.
+    let journal = db.places[i].journal
+    if journal.active && journal.pending.is_empty() && journal.completed.is_empty() && journal.earlier == 0 {
+        db.places[i].journal = TurnJournal {}
+        return
+    }
+    let text = recovery_text(journal)
     db.places[i].recovery = text.clone()
     let _ = append_event(mut db, i, "recovery", 0, "Recovery", text, now)
     db.places[i].journal = TurnJournal {}
