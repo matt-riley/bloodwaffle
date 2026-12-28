@@ -1,0 +1,34 @@
+namespace bloodwaffle
+
+// Save the receipt in the same transaction as the message. Keep only a
+// digest of the request, never a second copy of its text or attachments.
+@derive(std.Json)
+struct SendReceipt {
+    who: u64
+    key: str
+    hash: str
+    expires: u64
+    answer: Answer
+}
+
+fn replay_send(db: Site, who: u64, a: Action, now: u64) -> Option<Answer> needs { Native } fails { Problem } {
+    if a.requestId.is_empty() { return .None }
+    if a.requestId.len() > 100 { fail invalid("Invalid request ID.") }
+    for s in db.sends {
+        if s.who != who || s.key != a.requestId || s.expires <= now { continue }
+        if s.hash != fingerprint(std.json.encode(a)) { fail conflict("This request ID has already been used.") }
+        let _ = check(db, who, a.id, PARTICIPATE)?
+        let target = if s.answer.destination != 0 { s.answer.destination } else { s.answer.id }
+        if target != 0 { let _ = check(db, who, target, VIEW)? }
+        return .Some(s.answer.clone())
+    }
+    .None
+}
+
+fn remember_send(mut db: Site, who: u64, a: Action, answer: Answer, now: u64) needs { Native } {
+    if a.requestId.is_empty() { return }
+    db.sends.retain { s => s.expires > now }
+    if db.sends.len() >= 2048 { db.sends.drop_front(1) }
+    db.sends.push(SendReceipt { who, key: a.requestId.clone(), hash: fingerprint(std.json.encode(a)),
+        expires: now + DAY, answer: answer.clone() })
+}

@@ -158,6 +158,7 @@ let model = "",
   connected = true;
 const drafts = new Map(),
   folded = new Set();
+let pendingSend = null;
 const row = (id) => state?.rows.find((r) => r.id === Number(id));
 const item = () => row(selected);
 const owner = () => state?.who === 1;
@@ -267,12 +268,15 @@ async function api(op, body = {}) {
       ...(auth ? { Authorization: "Bearer " + auth } : {}),
     },
     body: JSON.stringify({ ...body, op }),
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(
+      op === "upload" || body.files?.length ? 60000 : 12000,
+    ),
   });
   if (r.status === 204) return null;
-  const data = await r
-    .json()
-    .catch(() => ({ error: "Server returned " + r.status }));
+  const data = await r.json().catch((error) => {
+    if (r.ok) throw error;
+    return { error: "Server returned " + r.status };
+  });
   if (!r.ok) {
     if (r.status === 401 && op !== "join") signOut();
     const e = new Error(data.error || "The request failed.");
@@ -283,6 +287,7 @@ async function api(op, body = {}) {
   return data;
 }
 function signOut() {
+  pendingSend = null;
   clearSuggestions();
   sequence++;
   closePanel();
@@ -1123,6 +1128,36 @@ window.addEventListener("beforeunload", (e) => {
     e.returnValue = "";
   }
 });
+async function sendOnce(p, text) {
+  const op = p.running && mode === "prompt" ? "follow_up" : mode;
+  const key = JSON.stringify([p.id, mode, text, model, level, attachments]);
+  if (pendingSend?.key !== key) {
+    pendingSend = {
+      key,
+      op,
+      body: {
+        id: p.id,
+        text,
+        model,
+        thinking: level,
+        kind: op === "message" && p.kind !== "session" ? "session" : "",
+        requestId: crypto.randomUUID(),
+        files: op === "prompt" ? attachments.slice() : [],
+      },
+    };
+  }
+  const request = pendingSend;
+  const ownerToken = auth;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const result = await api(request.op, request.body);
+      if (request === pendingSend) pendingSend = null;
+      return request.op === "prompt" ? result.id : result.destination || p.id;
+    } catch (error) {
+      if (attempt || error.status || auth !== ownerToken) throw error;
+    }
+  }
+}
 async function send() {
   const p = item(),
     text = prompt.value.trim();
@@ -1135,26 +1170,8 @@ async function send() {
   busy = true;
   renderComposer(p);
   try {
-    let id = p.id;
-    let op = mode;
-    if (p.running && op === "prompt") op = "follow_up";
-    if (p.kind !== "session" && op !== "prompt") {
-      id = (
-        await api("create", {
-          id,
-          kind: "session",
-          name: Array.from(text.replace(/\s+/g, " ")).slice(0, 36).join(""),
-        })
-      ).id;
-    }
-    const r = await api(op, {
-      id,
-      text,
-      model,
-      thinking: level,
-      files: op === "prompt" ? attachments : [],
-    });
-    if (op === "prompt") id = r.id;
+    const sentMode = mode;
+    const id = await sendOnce(p, text);
     if (p.id !== selected) {
       if (drafts.get(p.id)?.text.trim() === text) drafts.delete(p.id);
       await refresh(true);
@@ -1163,7 +1180,7 @@ async function send() {
     drafts.delete(selected);
     if (prompt.value.trim() === text) prompt.value = "";
     sizePrompt();
-    if (op === "prompt") attachments = [];
+    if (sentMode === "prompt") attachments = [];
     if (id !== selected) await navigate(id);
     else await refresh(true);
     $("#transcript").scrollTop = $("#transcript").scrollHeight;

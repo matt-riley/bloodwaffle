@@ -125,6 +125,8 @@ fn can_run(db: Site, who: u64, id: u64) -> bool {
 
 fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { Native, std.sys.Fs } fails { Problem } {
     if !can_run(rt.db, who, a.id) { fail denied() }
+    let previous = replay_send(rt.db, who, a, now)?
+    if previous is .Some(result) { return result }
     let db = rt.db.clone()
     let id = a.id
     let i = locate(db, id)?
@@ -199,6 +201,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     db.places[i].journal = TurnJournal { active: true }
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
+    remember_send(mut db, who, a, Answer { id }, now)
     save(db, rt.cfg.dir)?
     rt.db = move db
     rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, revisePlan: planning && doc != 0,
@@ -207,8 +210,9 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     Answer { id }
 }
 
-fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { std.sys.Fs } fails { Problem } {
+fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { Native, std.sys.Fs } fails { Problem } {
     if !can_run(rt.db, who, a.id) { fail denied() }
+    if (a.op == "steer" || a.op == "follow_up") && replay_send(rt.db, who, a, now)?.is_some() { return }
     let i = locate(rt.db, a.id)?
     let u = person(rt.db, who)?
     for j in mut rt.jobs {
@@ -234,6 +238,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { std.sys.Fs } 
                 let name = db.people[u].name.clone()
                 let _ = append_event(mut db, i, a.op, who, name, a.text, now)
                 db.places[i].events[at].delivery = "queued"
+                remember_send(mut db, who, a, Answer {}, now)
                 save(db, rt.cfg.dir)?
                 rt.db = move db
                 if a.op == "steer" { j.steer.push(at) } else { j.follow.push(at) }

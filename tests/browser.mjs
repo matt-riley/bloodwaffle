@@ -728,3 +728,49 @@ test("terminal retries a lost acknowledgement in the same shell exactly once", a
     await browser.close();
   }
 });
+
+test("the composer retries a lost team message response without creating a second session", async (t) => {
+  const { base, api, link } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const invite = await api(token, { op: "invite", id: 2, role: 2 });
+  const browser = await pw[browserName].launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    let dropped,
+      posts = 0,
+      creates = 0;
+    await page.route("**/api", async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.op === "create") creates++;
+      if (body.op === "message") {
+        posts++;
+        if (!dropped) {
+          dropped = body;
+          await route.fetch();
+          return route.abort("failed");
+        }
+        assert.deepEqual(body, dropped);
+      }
+      return route.continue();
+    });
+    await page.goto(base + "/#invite=" + invite.token);
+    await page.getByLabel("Your name").fill("Taylor");
+    await click(page, "Accept invitation");
+    await page.locator("#prompt").fill("One room only");
+    await click(page, "Send");
+    await page.locator(".entry.message").waitFor();
+    assert.equal(creates, 0);
+    assert.equal(posts, 2);
+    const sessions = (await api(token, { op: "state" })).rows.filter(
+      (p) => p.kind === "session",
+    );
+    assert.equal(sessions.length, 1);
+    assert.equal(
+      (await api(token, { op: "state", id: sessions[0].id })).events.length,
+      1,
+    );
+  } finally {
+    await browser.close();
+  }
+});

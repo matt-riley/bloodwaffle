@@ -8,6 +8,11 @@ fn admitted(cfg: Config, host: str, origin: str) -> bool {
 }
 
 fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, std.sys.Random, std.sys.Fs } fails { Problem } {
+    let sending = a.op == "message" || a.op == "request"
+    if sending && !a.requestId.is_empty() {
+        let previous = replay_send(rt.db, who, a, now)?
+        if previous is .Some(result) { return result }
+    }
     let db = rt.db.clone()
     let result = Answer {}
     if a.op == "join" {
@@ -54,6 +59,7 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             }
         }
     }
+    if sending { remember_send(mut db, who, a, result, now) }
     save(db, rt.cfg.dir)?
     rt.db = move db
     if !rt.shells.is_empty() { close_shells(mut rt, now) }

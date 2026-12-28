@@ -2666,3 +2666,42 @@ test("an owner link survives a failed site commit and becomes single use on succ
   await api("", { ...joinOwner, token: fresh });
   await api("", { ...joinOwner, token: fresh }, 410);
 });
+
+test("send and create are one transaction and retries survive restart without duplicate sessions", async (t) => {
+  const { api, token, call, requests, start, stop, done } = await agent(t);
+  const packet = {
+    op: "message",
+    kind: "session",
+    id: 2,
+    text: "Chat here",
+    requestId: "first-chat",
+  };
+  await api(token, { ...packet, text: " " }, 400);
+  assert.equal(
+    (await call("state")).rows.filter((p) => p.kind === "session").length,
+    0,
+  );
+  const first = await api(token, packet);
+  assert(first.destination > 0);
+  await stop();
+  await start();
+  assert.deepEqual(await api(token, packet), first);
+  await api(token, { ...packet, text: "changed" }, 409);
+  const s = await call("state", { id: first.destination });
+  assert.equal(s.rows.filter((p) => p.kind === "session").length, 1);
+  assert.deepEqual(
+    s.events.map((e) => e.text),
+    ["Chat here"],
+  );
+  const prompt = {
+    op: "prompt",
+    id: 2,
+    text: "Question",
+    requestId: "first-prompt",
+  };
+  const answer = await api(token, prompt);
+  assert.deepEqual(await api(token, prompt), answer);
+  await done(answer.id);
+  assert.deepEqual(await api(token, prompt), answer);
+  assert.equal(requests.length, 1);
+});
