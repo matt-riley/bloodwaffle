@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { verifyArchives } from "./publish.mjs";
+import { canBeLatest, verifyArchives } from "./publish.mjs";
 import { inspectArchives } from "./sign-macos.mjs";
 
 export function renderCask(
@@ -9,6 +9,7 @@ export function renderCask(
   latest,
   dir = "dist",
   inspect = inspectArchives,
+  history = [latest],
 ) {
   const { GITHUB_REF: ref, GITHUB_SHA: sha } = env;
   const version = /^refs\/tags\/v(\d+\.\d+\.\d+)$/.exec(ref)?.[1];
@@ -22,6 +23,10 @@ export function renderCask(
   ) {
     throw new Error("Tag must match the latest published release and commit");
   }
+  if (!canBeLatest("v" + version, history))
+    throw new Error(
+      "A newer stable release exists. Both tap updates are blocked.",
+    );
   const { digests, checksums } = verifyArchives(dir, sha, version);
   if (readFileSync(join(dir, "checksums.txt"), "utf8") !== checksums)
     throw new Error("Release checksums do not match the downloads");
@@ -65,6 +70,12 @@ if (
   pathToFileURL(process.argv[1]).href === import.meta.url
 ) {
   process.stdout.write(
-    renderCask(process.env, JSON.parse(readFileSync(0, "utf8"))),
+    renderCask(
+      process.env,
+      JSON.parse(readFileSync(0, "utf8")),
+      "dist",
+      inspectArchives,
+      JSON.parse(readFileSync(process.argv[2], "utf8")).flat(),
+    ),
   );
 }
