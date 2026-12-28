@@ -2350,21 +2350,83 @@ async function changes(commit = "", path = "") {
   );
   el.innerHTML = '<p class="blank">Reading repository…</p>';
   try {
-    const r = await api("changes", { id, name: commit, text: path });
-    if (path) {
-      const lines = r.patch.split("\n").map((line) => {
-        const style = line.startsWith("@@")
-          ? "hunk"
-          : line.startsWith("+")
-            ? "added"
-            : line.startsWith("-")
-              ? "removed"
-              : "";
-        return '<span class="' + style + '">' + esc(line) + "</span>";
+    const current = () => el.isConnected && selected === id;
+    async function read(after = 0, cursor = "") {
+      let r = await api("changes", {
+        id,
+        name: commit,
+        text: path,
+        after,
+        cursor,
       });
-      el.innerHTML = r.patch
-        ? '<pre class="diff">' + lines.join("\n") + "</pre>"
-        : '<p class="blank">This file no longer has changes.</p>';
+      while (r.pending) {
+        await new Promise((resolve) => setTimeout(resolve, 65));
+        if (!current()) {
+          await api("changes", { id, token: r.pending, kind: "cancel" }).catch(
+            () => {},
+          );
+          return null;
+        }
+        r = await api("changes", { id, token: r.pending });
+      }
+      return current() ? r : null;
+    }
+    const r = await read();
+    if (!r) return;
+    if (path) {
+      const pages = [r];
+      function display(index) {
+        const r = pages[index];
+        const lines = r.patch.split("\n").map((line) => {
+          const style = line.startsWith("@@")
+            ? "hunk"
+            : line.startsWith("+")
+              ? "added"
+              : line.startsWith("-")
+                ? "removed"
+                : "";
+          return '<span class="' + style + '">' + esc(line) + "</span>";
+        });
+
+        const controls =
+          r.patchTruncated || index > 0
+            ? '<div class="file-actions"><span>Page ' +
+              (index + 1) +
+              "</span>" +
+              (index > 0
+                ? '<button class="small outline" data-prev>Previous page</button>'
+                : "") +
+              (r.patchTruncated
+                ? '<button class="small outline" data-next>Next page</button>'
+                : "") +
+              "</div>" +
+              (r.patchTruncated
+                ? '<p role="status">More of this patch is available.</p>'
+                : "")
+            : "";
+        el.innerHTML = r.patch
+          ? controls + '<pre class="diff">' + lines.join("\n") + "</pre>"
+          : '<p class="blank">This file no longer has changes.</p>';
+        el.scrollTop = 0;
+        const prev = el.querySelector("[data-prev]");
+        const next = el.querySelector("[data-next]");
+        if (prev) prev.onclick = () => display(index - 1);
+        if (next)
+          next.onclick = async () => {
+            if (pages[index + 1]) return display(index + 1);
+            next.disabled = true;
+            if (prev) prev.disabled = true;
+            try {
+              const page = await read(r.nextOffset, r.patchCursor);
+              if (!page) return;
+              pages.push(page);
+              display(index + 1);
+            } catch (e) {
+              el.textContent = e.message;
+            }
+          };
+      }
+      display(0);
       return;
     }
     const title = commit ? r.history.at(-1).subject : "Working tree";
@@ -2386,6 +2448,9 @@ async function changes(commit = "", path = "") {
         .join("") || '<p class="blank">No changes</p>') +
       (r.truncated
         ? '<p class="blank">Showing the first 2,000 paths.</p>'
+        : "") +
+      (r.historyIncomplete
+        ? '<p class="blank">History is incomplete in this checkout. Only commits with available comparisons are shown.</p>'
         : "") +
       (commit || !r.history.length
         ? ""

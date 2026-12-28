@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  chmod,
   readFile,
   realpath,
   symlink,
@@ -5337,4 +5338,204 @@ test("blocking an account stops its running work while other accounts keep acces
   await call("block", { subject: guest.id, flag: true });
   assert.match((await done(id)).events.at(-1).text, /revoked|Stopped/);
   await api(guest.token, { op: "state" }, 401);
+});
+
+function fixtureCommit(git, name) {
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-q",
+    "-m",
+    name,
+  );
+}
+
+test("Git review has separate revision-bound patch pages without losing the tail", async (t) => {
+  const { call, folder, api, token } = await agent(t);
+  const git = await repository(folder);
+  const file = join(folder, "note.txt");
+  await writeFile(file, ("a".repeat(63) + "\n").repeat(4095));
+  git("add", "note.txt");
+  fixtureCommit(git, "Large before");
+  await writeFile(file, ("b".repeat(63) + "\n").repeat(4095) + "SENTINEL\n");
+  const opts = { id: 2, text: "note.txt" };
+  const page = await call("changes", opts);
+  assert.equal(page.truncated, false);
+  assert.equal(page.patchTruncated, true);
+  let result = page.patch;
+  let next = page;
+  while (next.patchTruncated) {
+    assert.equal(next.nextOffset, Buffer.byteLength(result));
+    assert.ok(next.patchCursor);
+    next = await call("changes", {
+      ...opts,
+      after: next.nextOffset,
+      cursor: next.patchCursor,
+    });
+    assert.ok(next.patch.length);
+    result += next.patch;
+  }
+  assert.match(result, /\+SENTINEL\n$/);
+  assert.equal(
+    result.split("\n").filter((s) => s.startsWith("+b")).length,
+    4095,
+  );
+  await writeFile(file, "Different\n");
+  await api(
+    token,
+    {
+      op: "changes",
+      ...opts,
+      after: page.nextOffset,
+      cursor: page.patchCursor,
+    },
+    409,
+  );
+});
+
+test("Git review respects executable changes, staged modes and core.filemode", async (t) => {
+  const { call, folder } = await agent(t);
+  const git = await repository(folder);
+  const file = join(folder, "note.txt");
+  const patch = async () =>
+    (await call("changes", { id: 2, text: "note.txt" })).patch;
+  git("config", "core.filemode", "true");
+  await chmod(file, 0o755);
+  assert.match(await patch(), /old mode 100644\nnew mode 100755/);
+  git("add", "note.txt");
+  fixtureCommit(git, "Executable");
+  await writeFile(file, "Changed\n");
+  assert.doesNotMatch(await patch(), /old mode|new mode/);
+  await chmod(file, 0o644);
+  assert.match(await patch(), /old mode 100755\nnew mode 100644/);
+  git("config", "core.filemode", "false");
+  assert.doesNotMatch(await patch(), /old mode|new mode/);
+  git("update-index", "--chmod=-x", "note.txt");
+  await chmod(file, 0o755);
+  assert.match(await patch(), /old mode 100755\nnew mode 100644/);
+});
+
+test("Git review labels shallow history without inventing parent diffs or leaking nested subjects", async (t) => {
+  const { call, folder, api, token } = await agent(t);
+  const git = await repository(folder);
+  await mkdir(join(folder, "sub"));
+  await writeFile(join(folder, "sub/file"), "Before\n");
+  git("add", "sub/file");
+  fixtureCommit(git, "Shallow boundary");
+  const name = git("rev-parse", "HEAD").toString().trim();
+  const clone = join(folder, "checkout");
+  git("clone", "-q", "--depth=1", "file://" + folder, clone);
+  await writeFile(join(clone, "sub/file"), "Now\n");
+  await call("defaults", { id: 2, folder: clone });
+  const result = await call("changes", { id: 2, text: "sub/file" });
+  assert.equal(result.historyIncomplete, true);
+  assert.match(result.patch, /\+Now/);
+  await api(token, { op: "changes", id: 2, name }, 400);
+  await call("defaults", { id: 2, folder: join(clone, "sub") });
+  const child = await call("changes", { id: 2, text: "file" });
+  assert.equal(child.historyIncomplete, true);
+  assert.deepEqual(child.history, []);
+  assert.match(child.patch, /\+Now/);
+});
+
+test("Git review tickets expire on intervening project changes even if the root is restored", async (t) => {
+  const { call, folder, api, token } = await agent(t);
+  await repository(folder);
+  const other = join(folder, "other");
+  await mkdir(other);
+  const review = { op: "changes", id: 2 };
+  const { pending } = await api(token, review, 202);
+  assert.ok(pending);
+  assert.ok((await call("state", { id: 2 })).rows.length);
+  await call("defaults", { id: 2, folder: other });
+  await call("defaults", { id: 2, folder });
+  await api(token, { ...review, token: pending }, 409);
+});
+
+test("project samples yield before a shell launch and recheck policy before delivery", async (t) => {
+  const { call, folder, done } = await agent(t, {
+    respond: (_body, n) =>
+      n === 1
+        ? {
+            calls: [
+              { name: "bash", args: { command: "echo ran > proof.txt" } },
+            ],
+          }
+        : { text: "Finished" },
+  });
+  await repository(folder);
+  for (let n = 0; n < 12; n++)
+    await writeFile(
+      join(folder, n + ".js"),
+      "const value = 'plain text';\n".repeat(15000),
+    );
+  const { id } = await call("prompt", { id: 2, text: "try a shell" });
+  const approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  async function waitForStep(label) {
+    const end = Date.now() + 10000;
+    while (true) {
+      const state = await call("state", { id });
+      assert.ok(
+        Date.now() < end && state.rows.find((r) => r.id === id).running,
+        "missed " + label,
+      );
+      if (state.live.progress === label) return;
+      await new Promise((resolve) => setTimeout(resolve, 4));
+    }
+  }
+  await waitForStep("Sampling project before command…");
+  await call("coding", { id: 2, coding: { own: true, bash: false } });
+  await waitForStep("Checking project changes…");
+  const result = await done(id);
+  assert.ok(
+    result.events.some(
+      (e) => e.kind === "tool-error" && /disabled/.test(e.text),
+    ),
+  );
+  await assert.rejects(stat(join(folder, "proof.txt")), { code: "ENOENT" });
+});
+
+test("Git review binds results to the requesting device and current file revision", async (t) => {
+  const { folder, api, token, call } = await agent(t);
+  await repository(folder);
+  const { token: pair } = await call("pair", { subject: 1 });
+  const { token: other } = await api("", {
+    op: "join",
+    kind: "login",
+    token: pair,
+  });
+  const request = { op: "changes", id: 2, text: "note.txt" };
+  const { pending } = await api(token, request, 202);
+  await api(other, { ...request, token: pending }, 403);
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  await writeFile(join(folder, "note.txt"), "This changed after the review\n");
+  await api(token, { ...request, token: pending }, 409);
+  assert.match((await call("changes", request)).patch, /\+This changed/);
+});
+
+test("Git review keeps status when a non-shallow parent object is unavailable", async (t) => {
+  const { folder, call, api, token } = await agent(t);
+  const git = await repository(folder);
+  fixtureCommit(git, "Local commit");
+  const parent = git("rev-parse", "HEAD^").toString().trim();
+  const head = git("rev-parse", "HEAD").toString().trim();
+  const object = join(
+    folder,
+    ".git",
+    "objects",
+    parent.slice(0, 2),
+    parent.slice(2),
+  );
+  await rename(object, join(folder, ".git", "unavailable-parent"));
+  const work = await call("changes", { id: 2, text: "note.txt" });
+  assert.equal(work.historyIncomplete, true);
+  assert.deepEqual(work.history, []);
+  assert.match(work.patch, /\+Another/);
+  await api(token, { op: "changes", id: 2, name: head }, 400);
 });

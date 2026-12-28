@@ -28,6 +28,7 @@ struct Runtime {
     db: Site
     jobs: Vec<Job>
     scans: Scans = Scans {}
+    reviews: Reviews = Reviews {}
     models: Vec<str> = []
     providers: Vec<Model> = []
     modelError: str = ""
@@ -96,6 +97,12 @@ struct Job {
     revisePlan: bool = false
     gate: Verification = Verification {}
     shellStart: Sample = Sample {}
+    shellReady: bool = false
+    shellEpoch: u64 = 0
+    baseline: Sample = Sample {}
+    inspection: InspectionKind = .Idle
+    inspectionId: u64 = 0
+    inspected: Option<Inspection> = .None
     lastFailed: bool = false
     reminder: str = ""
 }
@@ -230,9 +237,11 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     let model = choose_model(rt, opts.model)?
     check_thinking(model, opts.thinking)?
     let recovery = db.places[i].recovery.clone()
-    let drift = drift_note(mut db.places[i], opts, rt.cfg.dir)
+    let baseline = db.places[i].baseline.clone()
     db.places[i].baseline = Sample {}
-    if !drift.is_empty() { let _ = append_event(mut db, i, "drift", 0, "File changes", drift, now) }
+    let inspection = if opts.coding.read && (!db.places[i].observed.is_empty() || baseline.root == opts.folder) {
+        InspectionKind.Drift
+    } else { InspectionKind.Idle }
     db.places[i].journal = TurnJournal { active: true }
     let activeFrom = db.places[i].conversation.len()
     db.places[i].conversation.push(input.message)
@@ -240,7 +249,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     remember_send(mut db, who, a, Answer { id }, now)
     save(db, rt.cfg.dir)?
     rt.db = move db
-    rt.jobs.push_linear(Job { id, who, login, model, recovery, drift, planVersion, activeFrom, revisePlan: planning && doc != 0,
+    rt.jobs.push_linear(Job { id, who, login, model, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
         started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     Answer { id }
@@ -309,6 +318,7 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: safe, error: failed })
     record_finish(mut db.places[i].journal, failed)
     job.lastFailed = failed
+    job.shellReady = false
     job.next += 1
     job.decision = 0
     job.approvedBy = 0
@@ -375,6 +385,11 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             job.flow.progress = "Waiting for a search slot…"
             return true
         }
+        if call.name == "bash" && opts.coding.read && (!job.shellReady || job.shellEpoch != scans.epoch) {
+            job.inspection = .BeforeShell
+            job.flow.progress = "Sampling project before command…"
+            return true
+        }
         if !record_start(mut db, i, call, cfg.dir) {
             job.error = "Cannot save the tool journal. The tool was not started."
             return true
@@ -391,7 +406,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
     }
     if call.name == "bash" && (!job.children.is_empty() || opts.coding.bash) {
         if job.children.is_empty() {
-            job.shellStart = sample_project(opts, cfg.dir, true, db.places[i].observed)
+            if !opts.coding.read { job.shellStart = Sample {} }
             if (try launch_bash(mut job, call, opts, cfg, job.uptime)) is .Err(e) {
                 record_tool(mut db, i, mut job, e.error, true, now)
             }
@@ -399,9 +414,8 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         }
         let changed = poll_bash(mut db, i, mut job, opts.coding, now)
         if job.children.is_empty() {
-            let at = db.places[i].conversation.len() - 1
-            let output = db.places[i].conversation[at].text.clone()
-            shell_evidence(mut job, opts, cfg.dir, call, output, mut db.places[i].observed)
+            job.inspection = .AfterShell
+            job.flow.progress = "Checking command results…"
         }
         return changed
     }
@@ -495,6 +509,15 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         }
         ids.push(c.id.clone())
     }
+    if job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty() {
+        job.inspection = .Settle
+        job.flow.progress = "Checking project changes…"
+        return true
+    }
+    complete_response(mut db, i, mut job, cfg, now, Verdict {})
+}
+
+fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, verdict: Verdict) -> bool needs { std.sys.Fs } {
     // A complete provider reply confirms the queued inputs made it into
     // this request. Earlier failures leave them out of future model history.
     append_inputs(mut db.places[i], job.prepared)
@@ -529,10 +552,9 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         thinking: job.flow.thinking.clone(), prefix: job.flow.prefix.clone() })
     let settling = job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty()
     if settling && !job.gate.edits.is_empty() {
-        let verdict = conclude(mut job.gate, settings(db, job.id, cfg.folder), cfg.dir)
         if !verdict.reminder.is_empty() && job.round < 80 {
             db.places[i].journal.provisional = db.places[i].conversation.len()
-            job.reminder = verdict.reminder
+            job.reminder = verdict.reminder.clone()
             job.flow = Flow {}
             job.tools.clear()
             job.next = 0
@@ -586,12 +608,13 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     let follow_changed = recheck_inputs(mut db, i, mut job.follow, now)
     if steer_changed || follow_changed {
         job.unsaved = true
-        if job.connection == 0 && job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() &&
+        if job.inspection == .Idle && job.connection == 0 && job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() &&
             job.steer.is_empty() && job.follow.is_empty() { job.ended = true }
         return true
     }
     if job.connection != 0 { return receive_model(mut db, i, mut job, cfg, now) }
     let opts = settings(db, job.id, cfg.folder)
+    if job.inspection != .Idle { return inspection_step(mut db, i, mut job, mut scans, opts, cfg, now) }
     if job.next < job.tools.len() {
         let before = job.next
         let changed = handle_tool(mut db, i, mut job, mut scans, opts, cfg, now)
@@ -675,8 +698,7 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl,
         } else {
             rt.db.places[i].recovery = ""
             rt.db.places[i].journal = TurnJournal {}
-            let opts = settings(rt.db, job.id, rt.cfg.folder)
-            rt.db.places[i].baseline = sample_project(opts, rt.cfg.dir, false)
+            rt.db.places[i].baseline = job.baseline.clone()
         }
         if job.stopping {
             let _ = append_event(mut rt.db, i, "notice", 0, "Bloodwaffle", "Stopped.", now)
@@ -717,6 +739,7 @@ fn repair_history(mut p: Place) {
 
 fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     collect_scans(mut rt)
+    collect_inspections(mut rt)
     let count = rt.online.len()
     let uptime = rt.uptime
     rt.online.retain { p => p.seen + 15000 >= uptime }
@@ -747,10 +770,11 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
 
 fn close_runtime(move rt: Runtime) needs { Native, HostControl, std.sys.Process } {
     for t in rt.shells { Native.term_close(t.pid, t.fd) }
-    let Runtime { jobs, scans, reapers, .. } = move rt
+    let Runtime { jobs, scans, reapers, reviews, .. } = move rt
     drain_reapers(move reapers)
     for job in move jobs { close_job(move job) }
     close_scans(move scans)
+    close_reviews(move reviews)
 }
 
 test "a follow-up queued before the first request waits for the initial answer" {
