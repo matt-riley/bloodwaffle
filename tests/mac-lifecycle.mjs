@@ -12,8 +12,10 @@ import { until } from "./fixture.mjs";
 
 test(
   "quitting the owning Mac app can keep a second desktop and an active turn running",
-  { timeout: 60000 },
+  { timeout: 180_000 },
   async (t) => {
+    const start = Date.now();
+    const phase = (event) => t.diagnostic(`${Date.now() - start} ms: ${event}`);
     const root = await mkdtemp(join(tmpdir(), "bw-desktop-"));
     const dir = join(root, "site");
     const env = {
@@ -29,10 +31,16 @@ test(
         timeout: 5000,
       }).trim();
     let sink;
+    let requests = 0;
     const model = createServer(async (req, res) => {
+      requests++;
       for await (const chunk of req) void chunk;
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.write('data: {"choices":[{"delta":{"content":"Started "}}]}\n\n');
+      // Keep the model active even if AppKit takes a long time to initialise
+      // a quit confirmation on a headless host. No new text is produced.
+      const heartbeat = setInterval(() => res.write(": ping\n\n"), 10_000);
+      res.once("close", () => clearInterval(heartbeat));
       sink = res;
     });
     t.after(async () => {
@@ -73,7 +81,8 @@ test(
         },
       }),
     );
-    const launch = async () => {
+    const launch = async (role) => {
+      phase(`starting ${role}`);
       const proc = spawn(
         resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
         ["--smoke-test", "--wait-for-quit"],
@@ -83,7 +92,10 @@ test(
       children.push({ proc });
       let log = "";
       proc.stdout.on("data", (chunk) => {
+        const prompted = log.includes("Keep Server Running");
         log += chunk;
+        if (!prompted && log.includes("Keep Server Running"))
+          phase(`${role} offered to keep the server running`);
       });
       proc.stderr.resume();
       await until(() => {
@@ -94,15 +106,18 @@ test(
         );
         return log.includes("Desktop ready");
       }, 20000);
+      phase(`${role} signed in`);
       return async () => {
+        phase(`requesting quit for ${role}`);
         proc.stdin.end("quit\n");
         assert.deepEqual(await exited, [0, null]);
+        phase(`${role} quit`);
         return log;
       };
     };
-    const quitOwner = await launch();
+    const quitOwner = await launch("owner");
     const before = cli("status");
-    const quitClient = await launch();
+    const quitClient = await launch("client");
     const api = async (token, body) => {
       const response = await fetch(base + "/api", {
         method: "POST",
@@ -140,6 +155,7 @@ test(
     assert.equal(cli("status"), before);
     assert.match(prompt, /Keep Server Running/);
     assert((await state()).rows.find((p) => p.id === id).running);
+    phase("original server and coding turn survived the handoff");
     sink.end(
       'data: {"choices":[{"delta":{"content":"and finished"},"finish_reason":"stop"}]}\n\n',
     );
@@ -150,5 +166,10 @@ test(
     );
     assert.doesNotMatch(await quitClient(), /Keep Server Running/);
     assert.equal(cli("status"), before);
+    assert.equal(
+      requests,
+      1,
+      "the handoff must preserve the original model request",
+    );
   },
 );
