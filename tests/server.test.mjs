@@ -2705,3 +2705,80 @@ test("send and create are one transaction and retries survive restart without du
   assert.deepEqual(await api(token, prompt), answer);
   assert.equal(requests.length, 1);
 });
+
+test("provider configuration failures stay isolated and never silently reroute an explicit default", async (t) => {
+  const { dir, call, done, providerBase, requests } = await agent(t);
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  config.providers = {
+    missing: {
+      ...config.providers.localtest,
+      apiKey: "$MISSING_PRIVATE_CREDENTIAL",
+    },
+    ...config.providers,
+    broken: { baseUrl: "http://remote.invalid", models: [{ id: "unused" }] },
+  };
+  await writeFile(path, JSON.stringify(config));
+  await call("models");
+  const ready = await call("state");
+  assert.deepEqual(ready.models, ["localtest/test-model"]);
+  assert.match(ready.modelError, /missing.*environment/i);
+  assert.match(ready.modelError, /broken.*HTTPS/);
+  assert(!ready.modelError.includes("MISSING_PRIVATE_CREDENTIAL"));
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Run with the valid default",
+  });
+  assert.equal((await done(id)).events.at(-1).kind, "assistant");
+  config.defaultModel = "missing/test-model";
+  await writeFile(path, JSON.stringify(config));
+  await call("models");
+  await assert.rejects(
+    call("prompt", { id: 2, text: "Stay on the configured default" }),
+    /default.*unavailable/i,
+  );
+  assert.equal(requests.length, 1);
+  const provider = {
+    name: "extra",
+    kind: "openai-completions",
+    folder: providerBase,
+    model: "coder",
+  };
+  await call("add-provider", provider);
+  await assert.rejects(
+    call("add-provider", { ...provider, name: "missing" }),
+    /different provider/,
+  );
+  await assert.rejects(
+    call("add-provider", { ...provider, name: "bad", text: "$MISSING" }),
+    /environment/,
+  );
+  const settings = join(dir, "providers.json");
+  const saved = JSON.parse(await readFile(settings, "utf8"));
+  saved.unshift({ ...saved[0], name: "unavailable", apiKey: "$MISSING" });
+  await writeFile(settings, JSON.stringify(saved));
+  await call("models");
+  const current = await call("state");
+  assert.deepEqual(current.models, ["localtest/test-model", "extra/coder"]);
+  assert.match(current.modelError, /unavailable.*environment/);
+  const other = await call("prompt", {
+    id,
+    model: "extra/coder",
+    text: "Explicit choice",
+  });
+  assert.equal((await done(other.id)).events.at(-1).kind, "assistant");
+  await call("remove-provider", { name: "unavailable" });
+  await writeFile(path, "{");
+  await call("models");
+  const partial = await call("state");
+  assert.deepEqual(partial.models, ["extra/coder"]);
+  assert.match(partial.modelError, /models.json/);
+  const malformed = JSON.stringify([{ name: "bad row" }, saved[1]]);
+  await writeFile(settings, malformed);
+  await call("models");
+  const usable = await call("state");
+  assert.deepEqual(usable.models, ["extra/coder"]);
+  assert.match(usable.modelError, /providers.json/);
+  await assert.rejects(call("remove-provider", { name: "extra" }), /settings/);
+  assert.equal(await readFile(settings, "utf8"), malformed);
+});

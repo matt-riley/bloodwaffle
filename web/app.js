@@ -857,7 +857,11 @@ function renderComposer(p) {
     actions +=
       ib("compose-menu", "Attach or change message mode", "clip") +
       rule +
-      choice("model", model.split("/").at(-1) || "Default model") +
+      choice(
+        "model",
+        model.split("/").at(-1) ||
+          (state.missingDefault ? "Choose model" : "Default model"),
+      ) +
       rule +
       choice("thinking", level || "Thinking");
   else if (canRun || isRoom)
@@ -1840,7 +1844,7 @@ async function models() {
   dialog(
     "Choose a model",
     '<div class="menu">' +
-      (state.models.length
+      (state.models.length && !state.missingDefault
         ? button(
             "pick-model",
             "Default model",
@@ -1860,6 +1864,9 @@ async function models() {
           ),
         )
         .join("") +
+      (state.models.length && state.modelError && owner()
+        ? '<p class="error">' + esc(state.modelError) + "</p>"
+        : "") +
       (!state.models.length
         ? '<p class="dim">' +
           esc(
@@ -3040,13 +3047,14 @@ async function providers() {
   dialog(
     "Model providers",
     "<p>Choose a provider you trust with your project. It receives prompts, attachments and tool results. Switching providers can also send earlier session history to the new one.</p>" +
-      (state.models.length
+      (state.models.length && !state.missingDefault
         ? "<p>Server default · <strong>" +
           esc(state.models[0]) +
           "</strong></p>"
-        : '<p class="dim">' +
-          esc(state.modelError || "Add a provider to run the agent.") +
-          "</p>") +
+        : "") +
+      (state.modelError
+        ? '<p class="dim">' + esc(state.modelError) + "</p>"
+        : "") +
       (provisioned.length
         ? "<div><h3>From models.json</h3><p>" +
           esc(provisioned.join(", ")) +

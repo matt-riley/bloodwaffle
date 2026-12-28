@@ -985,3 +985,24 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   await chips.first().waitFor();
   assert.equal(await chips.count(), 1);
 });
+
+test("the model picker explains an unavailable default and still offers working providers", async (t) => {
+  const { page, dir } = await ownerPage(t);
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  config.defaultModel = "unavailable/test-model";
+  config.providers.unavailable = {
+    ...config.providers.localtest,
+    apiKey: "$MISSING",
+  };
+  await writeFile(path, JSON.stringify(config));
+  await click(page, "Default model");
+  const dialog = page.getByRole("dialog");
+  await btn(dialog, "localtest/test-model").waitFor();
+  assert.match(await dialog.innerText(), /unavailable.*environment/i);
+  assert.equal(await btn(dialog, "Default model").count(), 0);
+  await click(dialog, "localtest/test-model");
+  await page.locator("#prompt").fill("Ready");
+  await click(page, "Send");
+  await page.locator(".entry.assistant").waitFor();
+});

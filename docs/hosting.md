@@ -46,7 +46,7 @@ Operators can instead place `models.json` in the data directory. The application
 }
 ```
 
-Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. A malformed configuration or missing key variable stops model selection. The owner can still remove a provider from Settings.
+Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
 
 ### Try a local model on Apple silicon
 
