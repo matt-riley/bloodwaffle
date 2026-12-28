@@ -54,6 +54,8 @@ Enable thinking levels only on models that support them. In `models.json`, set `
 
 Provider-specific reasoning metadata, including [signed and redacted blocks](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks), can be stored in the private model history. Bloodwaffle only replays it to the same provider name, model, protocol and endpoint. It stays out of the shared transcript.
 
+A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. The entire agent turn still has a one-hour limit. Invalid streams and responses over 16 MiB are closed as soon as the parser detects the error.
+
 ### Try a local model on Apple silicon
 
 This small test uses a native Bloodwaffle server, MLX LM 0.32.2 and an existing local copy of `mlx-community/Qwen3-0.6B-4bit`. In a Python environment with MLX LM installed, replace the path with the folder containing the model and tokenizer.

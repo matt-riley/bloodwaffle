@@ -92,7 +92,7 @@ fn stream_line(mut f: Flow, api: str, line: str) {
     let .Ok(doc) = try std.json.Doc.parse(data) else { f.error = "Invalid model stream."; return }
     let root = doc.root()
     if root.get("error") is .Some(err) {
-        f.error = clip(field(err, "message"), 1024)
+        f.error = field(err, "message")
         if f.error.is_empty() { f.error = "The provider refused this request." }
         return
     }
@@ -104,6 +104,7 @@ fn stream_line(mut f: Flow, api: str, line: str) {
 // Frame the raw byte stream before decoding: one code point or one SSE
 // event may be delivered across any number of network reads.
 fn feed(mut f: Flow, api: str, chunk: [u8]) {
+    if !f.error.is_empty() { return }
     f.bytes += chunk.len()
     if f.bytes > 16 * 1024 * 1024 { f.error = "Model response exceeded 16 MiB."; return }
     let start: u64 = 0
@@ -111,13 +112,20 @@ fn feed(mut f: Flow, api: str, chunk: [u8]) {
         if chunk[j] != 10 { continue }
         f.buffer.push_bytes(chunk[start..j])
         if !f.buffer.is_empty() {
-            let line = std.text.from_utf8(f.buffer) ?? ""
+            let .Ok(line) = try std.text.from_utf8(f.buffer) else { f.error = "Invalid UTF-8 in model stream."; return }
             stream_line(mut f, api, line)
             f.buffer.clear()
+            if !f.error.is_empty() { return }
         }
         start = j + 1
     }
     f.buffer.push_bytes(chunk[start..chunk.len()])
+}
+
+fn model_timeout(start: u64, last: u64, now: u64) -> str {
+    if now >= start + 3600000 { return "The agent reached its one-hour limit." }
+    if now >= last + 90000 { return "The model stream stalled for 90 seconds." }
+    ""
 }
 
 test "SSE splits UTF-8 text and tool arguments across arbitrary reads" {
@@ -129,4 +137,27 @@ test "SSE splits UTF-8 text and tool arguments across arbitrary reads" {
     stream_line(mut f, "openai-completions", r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a\"}"}}]},"finish_reason":"tool_calls"}]}"#)
     assert f.calls.len() == 1 && f.calls[0].id == "call"
     assert f.calls[0].args == "{\"path\":\"a\"}" && f.finish == "tool_calls"
+}
+
+test "stream parsing stops on the first fatal frame and rejects invalid UTF-8" {
+    let f = Flow {}
+    feed(mut f, "openai-completions", "data: {\"error\":{\"message\":\"First reason\"}}\nnot JSON\ndata: {\"choices\":[{\"delta\":{\"content\":\"later\"}}]}\n")
+    feed(mut f, "openai-completions", "data: {\"error\":{\"message\":\"Later\"}}\n")
+    assert f.error == "First reason" && f.partial.is_empty()
+    let bad = Flow {}
+    feed(mut bad, "openai-completions", [255u8, 10u8])
+    assert !bad.error.is_empty()
+}
+
+test "stream timeout follows received bytes and keeps the overall turn bound" {
+    let start: u64 = 1000
+    let last = start
+    for n in 1..42 {
+        let now = start + n * 60000
+        assert model_timeout(start, last, now).is_empty()
+        last = now
+    }
+    assert model_timeout(start, last, last + 89999).is_empty()
+    assert model_timeout(start, last, last + 90000).contains("90 seconds")
+    assert model_timeout(start, start + 3599999, start + 3600000).contains("hour")
 }

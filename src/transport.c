@@ -22,7 +22,10 @@ static size_t receive(char *bytes, size_t width, size_t count, void *ctx) {
     Transfer *t = ctx;
     if (!width || count > SIZE_MAX / width) return 0;
     size_t n = width * count;
-    if (n > 8u * 1024 * 1024 - t->size) return 0;
+    if (n > 16u * 1024 * 1024 - t->size) {
+        t->done = -2;
+        return 0;
+    }
     if (t->capacity < t->size + n) {
         size_t cap = (t->size + n) * 2;
         char *buf = realloc(t->bytes, cap);
@@ -71,7 +74,8 @@ int32_t bw_connect(const char *url, size_t n, const char *headers, size_t h,
     SET(HTTPHEADER, t->headers);
     SET(NOSIGNAL, 1L);
     SET(CONNECTTIMEOUT, 15L);
-    SET(TIMEOUT, 300L);
+    // Blood tracks inactivity and the remaining turn budget independently.
+    SET(TIMEOUT, 3600L);
     SET(FOLLOWLOCATION, 0L);
     SET(NOPROXY, "localhost,127.0.0.1,::1,host.docker.internal");
     SET(WRITEFUNCTION, receive);
@@ -90,6 +94,13 @@ fail:
     return 0;
 }
 
+int32_t bw_status(int32_t id) {
+    if (id <= 0 || id > slots || !transfers[id - 1].easy) return 0;
+    long status = 0;
+    curl_easy_getinfo(transfers[id - 1].easy, CURLINFO_RESPONSE_CODE, &status);
+    return (int32_t)status;
+}
+
 // Positive is data, zero means pending. End returns a negative HTTP status
 // or -(1000 + CURLcode) for transport failures.
 int32_t bw_receive(int32_t id, char *out, size_t cap) {
@@ -99,6 +110,7 @@ int32_t bw_receive(int32_t id, char *out, size_t cap) {
     if (!t->size && !t->done) {
         int active = 0;
         if (curl_multi_perform(t->multi, &active) != CURLM_OK) return -1;
+        if (t->done == -2) return -2;
         if (!active) {
             long status = 0;
             int left = 0;

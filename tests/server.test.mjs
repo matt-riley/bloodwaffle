@@ -3329,3 +3329,34 @@ for (const [kind, limit] of [
     },
   );
 }
+
+for (const [name, body, reason] of [
+  [
+    "provider error",
+    'data: {"error":{"message":"First reason"}}\n\ndata: broken\n\n',
+    /First reason/,
+  ],
+  ["invalid JSON", "data: broken\n\n", /Invalid model stream/],
+  ["an over-limit frame", null, /16 MiB/],
+]) {
+  test(
+    "a stream holding the socket open is disconnected after " + name,
+    async (t) => {
+      let closed = false;
+      const { call, done, requests } = await agent(t, {
+        onModel({ res }) {
+          res.on("close", () => {
+            closed = true;
+          });
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(body ?? Buffer.alloc(16 * 1024 * 1024 + 1, 65));
+        },
+      });
+      const { id } = await call("prompt", { id: 2, text: "Try once" });
+      await until(() => closed, body ? 1200 : 19000);
+      const state = await done(id);
+      assert.match(state.events.at(-1).text, reason);
+      assert.equal(requests.length, 1);
+    },
+  );
+}

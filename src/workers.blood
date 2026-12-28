@@ -46,6 +46,7 @@ struct Job {
     who: u64
     model: Model
     connection: i32 = 0
+    lastByte: u64 = 0
     flow: Flow = Flow {}
     started: u64
     round: u64 = 0
@@ -351,23 +352,31 @@ fn recheck_inputs(mut db: Site, i: u64, mut positions: Vec<u64>) -> bool {
 }
 
 fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs } {
-    let chunk = Vec.filled(65536, 0u8)
+    let chunk = Vec.filled(262144, 0u8)
     let n = Native.receive(job.connection, mut chunk)
-    if n == 0 { return false }
+    if n == 0 {
+        job.error = model_timeout(job.started, job.lastByte, now)
+        return !job.error.is_empty()
+    }
     if n > 0 {
+        job.lastByte = now
+        if Native.http_status(job.connection) != 200 { return true }
         feed(mut job.flow, job.model.api, chunk.view_of()[0..n.to_u64()])
-        return true
+        if job.flow.error.is_empty() { return true }
     }
     Native.disconnect(job.connection)
     job.connection = 0
-    if !job.flow.buffer.is_empty() { feed(mut job.flow, job.model.api, "\n") }
-    if n != -200 {
-        job.error = if n < -999 || n == -1 { "Model connection failed ($n). Check your provider URL and network." }
-            else { "Model provider returned HTTP ${0-n}." }
+    if n == -200 && !job.flow.buffer.is_empty() { feed(mut job.flow, job.model.api, "\n") }
+    if !job.flow.error.is_empty() {
+        let reason = if job.model.key.is_empty() { job.flow.error.clone() } else { job.flow.error.replace(job.model.key, "[redacted]") }
+        job.error = clip(safe_result(reason), 1024)
         return true
     }
-    if !job.flow.error.is_empty() {
-        job.error = if job.model.key.is_empty() { job.flow.error.clone() } else { job.flow.error.replace(job.model.key, "[redacted]") }
+    if n == -2 { job.error = "Model response exceeded 16 MiB."; return true }
+    if n != -200 {
+        job.error = if n == -1028 { "The model connection timed out." }
+            else if n < -999 || n == -1 { "Model connection failed ($n). Check your provider URL and network." }
+            else { "Model provider returned HTTP ${0-n}." }
         return true
     }
     if job.flow.finish == "length" {
@@ -502,7 +511,7 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     db.places[i].conversation.truncate(history)
     job.reminder = ""
     match result {
-        .Ok(handle) => job.connection = handle
+        .Ok(handle) => { job.connection = handle; job.lastByte = now }
         .Err(e) => {
             for at in job.sending { db.places[i].events[at].delivery = "unsent" }
             job.error = e.error
