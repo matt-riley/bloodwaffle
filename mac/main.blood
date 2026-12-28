@@ -49,7 +49,7 @@ fn owned_instance(dir: str, pid: u32) -> str needs { std.sys.Fs } {
     info.instance
 }
 
-fn launch() -> u8 needs { Mac, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+fn launch() -> u8 needs { std.sys.Clock, Mac, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let smoke = std.os.args().contains("--smoke-test")
     let buf = Vec.filled(4096, 0u8)
     let n = Mac.resources(mut buf)
@@ -69,34 +69,36 @@ fn launch() -> u8 needs { Mac, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.P
     let folder = std.sys.Env.var("BLOODWAFFLE_FOLDER") ?? "$home/Bloodwaffle"
     if (try std.sys.Fs.make_dir_all(folder)).is_err() { return failure("Could not create $folder.", smoke) }
     let port = std.sys.Env.var("BLOODWAFFLE_PORT") ?? "8798"
-    cmd.args = ["server", "--dir", dir.clone(), "--port", port.clone(), "--folder", folder, "--watch-parent"]
+    cmd.args = ["server", "--dir", dir.clone(), "--port", port.clone(), "--folder", folder, "--watch-parent", "--no-login-link"]
     cmd.timeout_ns = 0
-    let .Ok(child) = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) else {
+    // Never pipe a long-lived server into a launcher blocked in AppKit.
+    // No sign-in links or provider diagnostics can reach a startup alert.
+    let streams = std.sys.SpawnOptions.piped()
+    streams.stdin = .Null
+    streams.stdout = .Null
+    streams.stderr = .Null
+    let .Ok(child) = try std.sys.spawn_io(cmd, streams) else {
         return failure("Could not start the bundled server.", smoke)
     }
-    let output = std.bytes.Bytes.new()
-    let url = ""
-    for _ in 0..30 {
-        let result = try child.read_stdout_within(mut output, 400_000_000)
-        if result is .Ok(count) {
-            if count == 0 { break }
-            url = link(output.to_str() ?? "")
-            if !url.is_empty() { break }
-        }
+    let instance = ""
+    let until = std.sys.Clock.now() + 12_000_000_000
+    while std.sys.Clock.now() < until {
+        if (child.try_wait() ?? .None).is_some() { break }
+        instance = owned_instance(dir, child.pid())
+        if !instance.is_empty() { break }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
     }
-    if url.is_empty() {
-        let err = std.bytes.Bytes.new()
-        let _ = child.read_stderr_within(mut err, 100_000_000) ?? 0
-        std.sys.IoChild.abort(move child)
-        let detail = err.to_str() ?? ""
-        return failure("Unable to start Bloodwaffle on port $port.\n$detail", smoke)
-    }
-    // Never issue an unqualified stop against a directory that another
-    // server might own by the time the last window closes.
-    let instance = owned_instance(dir, child.pid())
     if instance.is_empty() {
         std.sys.IoChild.abort(move child)
-        return failure("Could not verify the bundled server's identity.", smoke)
+        return failure("Could not start the local server. Check the port, project folder and private data directory.", smoke)
+    }
+    cmd.args = ["login", "--dir", dir.clone()]
+    cmd.timeout_ns = 5_000_000_000
+    let login: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let url = if login is .Some(reply) { link(reply.stdout) } else { "" }
+    if url.is_empty() || instance != owned_instance(dir, child.pid()) {
+        std.sys.IoChild.abort(move child)
+        return failure("Could not sign in to the bundled server.", smoke)
     }
     let status = show(url, smoke, true)
     if status == 2 {

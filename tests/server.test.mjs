@@ -1834,7 +1834,7 @@ test("verification counts a successful check of the final edit and nudges privat
     ["The syntax check passed."],
   );
   const report = s.events.find((e) => e.kind === "verification").text;
-  assert.match(report, /passed.*bash -n build\.sh/i);
+  assert.match(report, /passed · syntax · bash -n build\.sh/i);
   assert.doesNotMatch(report, /other\.sh|pwd|unverified/i);
   const { token } = await call("invite", { id, role: 1 });
   const guest = await api("", { op: "join", name: "Visitor", token });
@@ -4062,4 +4062,132 @@ test("project scans yield to other clients and discard results when reads are di
       (e) => e.kind === "tool" && e.text.includes("private result"),
     ),
   );
+});
+test("successful device handoff retires only the presenting login", async (t) => {
+  const { api, link } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const fresh = async (current) =>
+    api(current, {
+      op: "join",
+      kind: "login",
+      token: (await api(token, { op: "pair", subject: 1 })).token,
+    });
+  const other = await fresh("");
+  const next = await fresh(token);
+  await api(token, { op: "state", id: 2 }, 401);
+  await api(other.token, { op: "state", id: 2 });
+  await api(next.token, { op: "state", id: 2 });
+});
+test("project writes share only within group writable folders and preserve existing modes", async (t) => {
+  const { chmod } = await import("node:fs/promises");
+  const { dir, folder, call, done } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              "shared/new.txt",
+              "private.txt",
+              "shared/exec.sh",
+              "newdir/",
+            ].map((path) => ({
+              name: "write",
+              args: { path, content: "echo changed" },
+            })),
+          }
+        : { text: "done" },
+  });
+  await mkdir(join(folder, "shared"));
+  await chmod(join(folder, "shared"), 0o770);
+  await chmod(folder, 0o700);
+  await writeFile(join(folder, "shared/exec.sh"), "echo old");
+  await chmod(join(folder, "shared/exec.sh"), 0o750);
+  const { id } = await call("prompt", { id: 2, text: "edit" });
+  await done(id);
+  const mode = async (p) => (await stat(p)).mode & 0o777;
+  assert.equal(await mode(join(folder, "shared/new.txt")), 0o660);
+  await call("upload", {
+    id: 2,
+    folder: "shared",
+    name: "note.txt",
+    text: Buffer.from("ok").toString("base64"),
+  });
+  assert.equal(await mode(join(folder, "shared/note.txt")), 0o660);
+  assert.equal(await mode(join(folder, "shared/exec.sh")), 0o750);
+  assert.equal(await mode(join(folder, "private.txt")), 0o600);
+  assert.equal(await mode(join(dir, "site.json")), 0o600);
+  await assert.rejects(stat(join(folder, "newdir")), { code: "ENOENT" });
+});
+test("participants need Editor to rename or archive sessions they started", async (t) => {
+  const { api, call } = await agent(t);
+  const { token } = await call("invite", { id: 2, role: 2 });
+  const guest = await api("", { op: "join", token, name: "Pat" });
+  const { destination: id } = await api(guest.token, {
+    op: "message",
+    kind: "session",
+    id: 2,
+    text: "Hello",
+  });
+  assert(id > 2);
+  const actions = [
+    { op: "rename", id, name: "New" },
+    { op: "archive", id, flag: true },
+  ];
+  for (const a of actions) await api(guest.token, a, 403);
+  await call("grant", { id: 2, subject: guest.id, role: 3 });
+  for (const a of actions) await api(guest.token, a);
+});
+test("file-scoped repository maps do not repeat a filename as a folder", async (t) => {
+  const { folder, call, done, requests } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "repo_map", args: { path: "src/item.js", depth: 1 } },
+            ],
+          }
+        : { text: "done" },
+  });
+  await mkdir(join(folder, "src"));
+  await writeFile(join(folder, "src/item.js"), "// ok");
+  const { id } = await call("prompt", { id: 2, text: "map" });
+  await done(id);
+  assert.match(requests[1].at(-1).content, /^src\/item\.js$/m);
+});
+test("verification reports only new debug lines, with locations", async (t) => {
+  const { folder, call, done } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "read", args: { path: "main.js" } },
+              {
+                name: "edit",
+                args: {
+                  path: "main.js",
+                  edits: [{ oldText: "// here", newText: "// [DEBUG-new]" }],
+                },
+              },
+            ],
+          }
+        : { text: "Done" },
+  });
+  await writeFile(join(folder, "main.js"), "// [DEBUG-existing]\n// here\n");
+  const { id } = await call("prompt", { id: 2, text: "edit" });
+  const s = await done(id);
+  const report = s.events.find((e) => e.kind === "verification").text;
+  assert.match(report, /main.js:2/);
+  assert.doesNotMatch(report, /main.js:1/);
+});
+test("status distinguishes missing and unsafe directories", async (t) => {
+  const { folder } = await setup(t);
+  const { chmod } = await import("node:fs/promises");
+  const status = (dir) =>
+    execFileSync(
+      process.env.BW_BINARY || "./bloodwaffle",
+      ["status", "--dir", dir],
+      { stdio: "pipe" },
+    );
+  assert.throws(() => status(join(folder, "missing")), /does not exist/);
+  await chmod(folder, 0o755);
+  assert.throws(() => status(folder), /private data directory/);
 });

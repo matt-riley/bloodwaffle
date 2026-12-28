@@ -8,6 +8,7 @@ struct Modification {
     path: str
     original: str
     current: str
+    debugBefore: Vec<str> = []
     checks: Vec<CheckResult> = []
 }
 
@@ -21,24 +22,38 @@ struct Verification {
 
 struct Verdict { report: str = "", reminder: str = "" }
 
-fn mark_edit(mut gate: Verification, path: str, original: str, current: str) {
+// Compare a bounded multiset of line hashes, so moved lines do not
+// trigger reminders and no source text is retained for comparison.
+fn debug_lines(body: str) -> Vec<str> needs { Native } {
+    let out: Vec<str> = []
+    if !body.contains("[DEBUG-") { return out }
+    for line in body.lines() {
+        if line.contains("[DEBUG-") { out.push(fingerprint(line.trim())) }
+        if out.len() == 64 { break }
+    }
+    out
+}
+
+fn mark_edit(mut gate: Verification, path: str, original: str, current: str, prior: Vec<str>) {
+    let markers = prior.clone()
     if !code_file(path) || original == current { return }
     // Another edit may invalidate an earlier check even in a different file.
     let start = original.clone()
     for entry in mut gate.edits {
-        if entry.path == path { start = entry.original.clone() }
+        if entry.path == path { start = entry.original.clone(); markers = entry.debugBefore.clone() }
         entry.checks.clear()
     }
     gate.edits.retain { e => e.path != path }
     if start == current { return }
     if gate.edits.len() >= 256 { gate.partial = true; return }
-    gate.edits.push(Modification { path: path.clone(), original: start, current: current.clone() })
+    gate.edits.push(Modification { path: path.clone(), original: start, current: current.clone(), debugBefore: markers })
 }
 
 fn shell_evidence(mut job: Job, opts: Settings, dir: str, call: Call, mut observed: Vec<Observation>) needs { Native, std.sys.Fs } {
     let now = sample_project(opts, dir, true, observed)
     let updates = differences(job.shellStart, now)
     if job.shellStart.partial || now.partial { job.gate.partial = true }
+    let markers = job.shellStart.markers.clone()
     job.shellStart = Sample {}
     for delta in updates {
         // Suppress only this observed transition. Keep the last read hash
@@ -49,7 +64,9 @@ fn shell_evidence(mut job: Job, opts: Settings, dir: str, call: Call, mut observ
                 obs.reported = delta.after.clone()
             }
         }
-        mark_edit(mut job.gate, delta.path, delta.before, delta.after)
+        let prior: Vec<str> = []
+        for marker in markers { if marker.path == delta.path { prior.push(marker.hash.clone()) } }
+        mark_edit(mut job.gate, delta.path, delta.before, delta.after, prior)
     }
     if !updates.is_empty() || job.gate.edits.is_empty() { return }
     let .Ok(doc) = try std.json.Doc.parse(call.args) else { return }
@@ -106,7 +123,20 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str) -> Verdict needs {
         if broken { failed = true }
         if opts.coding.read && hash != "missing" {
             if source_text(opts.folder, path, dir) is .Some(body) {
-                if body.contains("[DEBUG-") { add_summary(mut debug, q(path)) }
+                if body.contains("[DEBUG-") {
+                    let before = entry.debugBefore.clone()
+                    let n: u64 = 0
+                    for line in body.lines() {
+                        n += 1
+                        if !line.contains("[DEBUG-") { continue }
+                        let key = fingerprint(line.trim())
+                        let found = for j in 0..before.len() {
+                            if before[j] == key { before[j] = ""; break true }
+                        } else { false }
+                        if !found { add_summary(mut debug, q("$path:$n")) }
+                        if debug.len() >= 16 { break }
+                    }
+                }
             }
         }
         if passed && !broken { continue }

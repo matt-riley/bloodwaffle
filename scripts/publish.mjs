@@ -16,7 +16,7 @@ function validate(dir, file, sha, version, mac) {
     "README.md",
     "LICENSE",
     "notices/Earendil-LICENSE",
-    "notices/LICENSE",
+    "notices/Blood-LICENSE",
     "notices/LICENSE-xterm",
     "notices/LICENSE-fit",
     "notices/UNICODE-LICENSE.txt",

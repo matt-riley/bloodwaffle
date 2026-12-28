@@ -320,11 +320,21 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await p.getByRole("option", { name: /Welcome/ }).click();
     await btn(p, "Welcome").last().waitFor();
     await click(p, "Send");
+    await btn(p, "Allow write?").waitFor();
+    assert.match(
+      await p.locator("#updates").textContent(),
+      /Approval required/,
+    );
     await click(p, "Allow write?");
     await p.locator("pre.review").filter({ hasText: "proof.txt" }).waitFor();
     await snap(p, "approval");
     await click(p, "Confirm");
     await p.locator("article.entry.assistant").waitFor();
+    assert.match(await p.locator("#updates").textContent(), /Reply complete/);
+    assert.equal(
+      await p.locator("#transcript").getAttribute("aria-live"),
+      "off",
+    );
     const first = JSON.stringify(requests[0]);
     assert(first.includes("Run the write test for team."));
     assert(first.includes("Welcome to Bloodwaffle"));
@@ -698,12 +708,14 @@ test("terminal retries a lost acknowledgement in the same shell exactly once", a
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(6500);
+    let exchanges = 0;
     let opens = 0,
       lost,
       seen = false;
     await page.route("**/api", async (route) => {
       const body = route.request().postDataJSON();
       if (body.op === "term-open") opens++;
+      if (body.op === "term") exchanges++;
       if (body.op === "term" && body.text.includes("\r")) {
         if (!lost) {
           lost = body;
@@ -733,6 +745,22 @@ test("terminal retries a lost acknowledgement in the same shell exactly once", a
       await page.waitForTimeout(50);
     assert.equal(await file(), "xy");
     assert.equal(opens, 1);
+    const ended = page.waitForResponse(
+      async (response) =>
+        response.url().endsWith("/api") &&
+        response.request().postDataJSON().op === "term" &&
+        response.ok() &&
+        (await response.json()).ended,
+    );
+    await page.keyboard.type("exit");
+    await page.keyboard.press("Enter");
+    await ended;
+    await page.waitForTimeout(180);
+    const count = exchanges;
+    await page.keyboard.type("echo ignored");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(350);
+    assert.equal(exchanges, count);
     await click(page, "Close panel");
   } finally {
     await browser.close();
@@ -997,6 +1025,22 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   await error.waitFor();
   await chips.first().waitFor();
   assert.equal(await chips.count(), 1);
+  await chips.first().click();
+  for (let i = 0; i < 8; i++) {
+    await drop(["small" + i + ".png", 1]);
+    await chips.nth(i).waitFor();
+  }
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const prompt = page.locator("#prompt");
+  await prompt.fill("@Wel");
+  await page.getByRole("option", { name: /Welcome/ }).waitFor();
+  assert.equal(await prompt.getAttribute("aria-controls"), "mentions");
+  await page.keyboard.press("Enter");
+  await page.getByText("Attach up to eight items.", { exact: true }).waitFor();
+  assert.equal(await prompt.inputValue(), "@Wel");
+  assert.equal(await chips.count(), 8);
+  assert.deepEqual(errors, []);
 });
 
 test("the model picker explains an unavailable default and still offers working providers", async (t) => {
@@ -1036,4 +1080,160 @@ test("model picker distinguishes reported usage from the request budget", async 
   const dialog = page.getByRole("dialog");
   await btn(dialog, "localtest/test-model").waitFor();
   assert.match(await dialog.innerText(), /220 input.*11 output/i);
+});
+test(
+  "widget reconciles a remote update during a failed commit and isolates watchers",
+  { timeout: 30000 },
+  async (t) => {
+    const { page, api } = await ownerPage(t);
+    await click(page, "Workspace options");
+    await click(page, "New widget");
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Sync");
+    await page.getByLabel("HTML", { exact: true }).fill("<p>sync</p>");
+    await click(page, "Create");
+    const frame = page.frameLocator("#widget iframe").locator("p");
+    await frame.waitFor();
+    const result = await frame.evaluate(async () => {
+      const { state } = window.bloodwaffle;
+      let seen = 0;
+      state.watch((v, { pending }) => {
+        if (pending) throw Error("isolated");
+      });
+      state.watch(() => seen++);
+      await state.change((d) => {
+        d.n = 1;
+      });
+      return [state.value.n, seen];
+    });
+    assert.deepEqual(result, [1, 3]);
+    let release, ready;
+    const waiting = new Promise((r) => (ready = r));
+    const hold = new Promise((r) => (release = r));
+    await page.route("**/api", async (route) => {
+      const op = route.request().postDataJSON().op;
+      if (op !== "widget-state") return route.continue();
+      ready();
+      await hold;
+      await route.fulfill({ status: 503, json: { error: "offline" } });
+    });
+    const update = frame.evaluate(() =>
+      window.bloodwaffle.state
+        .change((d) => {
+          d.n = 2;
+        })
+        .catch((e) => e.message),
+    );
+    await waiting;
+    const token = await page.evaluate(() =>
+      localStorage.getItem("bloodwaffle.auth"),
+    );
+    const id = Number(page.url().split("#")[1]);
+    const s = await api(token, { op: "state", id });
+    const next = page.waitForResponse(
+      async (r) =>
+        r.url().endsWith("/api") &&
+        r.request().postDataJSON().op === "state" &&
+        r.status() === 200 &&
+        (await r.json()).dataVersion > s.dataVersion,
+    );
+    await api(token, {
+      op: "widget-state",
+      id,
+      subject: s.rows.find((r) => r.id === id).version,
+      version: s.dataVersion,
+      text: '{"n":3}',
+    });
+    await next;
+    await page.waitForTimeout(180);
+    release();
+    assert.equal(await update, "offline");
+    assert.equal(
+      await frame.evaluate(() => window.bloodwaffle.state.value.n),
+      3,
+    );
+  },
+);
+test("private drafts are opt-in, reload only text and clear on logout", async (t) => {
+  const { page: p } = await ownerPage(t);
+  const field = p.locator("#prompt");
+  await field.fill("private");
+  await p.reload();
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "");
+  await click(p, "Settings");
+  await p.getByLabel("Restore draft text in this tab").check({ timeout: 1200 });
+  await click(p, "Close");
+  await field.fill("restore me");
+  await p.reload();
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "restore me");
+  await click(p, "Settings");
+  await click(p, "Sign out");
+  await p.locator("#gate").waitFor();
+  assert(
+    !(await p.evaluate(() =>
+      JSON.stringify(sessionStorage).includes("restore me"),
+    )),
+  );
+});
+test("cancelling block and sign out everywhere sends no requests", async (t) => {
+  const { page: p, api } = await ownerPage(t);
+  const owner = await p.evaluate(() =>
+    localStorage.getItem("bloodwaffle.auth"),
+  );
+  const { token } = await api(owner, { op: "invite", id: 2, role: 2 });
+  await api("", { op: "join", token, name: "Eve" });
+  const actions = [];
+  p.on("request", (r) => {
+    if (r.url().endsWith("/api")) actions.push(r.postDataJSON().op);
+  });
+  await click(p, "Settings");
+  await click(p, "People and groups");
+  await click(p, "Block");
+  await p
+    .getByText(/Block Eve/)
+    .first()
+    .waitFor({ timeout: 1200 });
+  await click(p, "Cancel");
+  await click(p, "Settings");
+  await click(p, "Devices and links");
+  await click(p, "Sign out on all devices");
+  await click(p, "Cancel");
+  assert(!actions.includes("block") && !actions.includes("logoutAll"));
+  await api(owner, { op: "state", id: 2 });
+});
+test("widget presence continues during motion and downloads strip leading dots after spaces", async (t) => {
+  const { page } = await ownerPage(t);
+  await click(page, "Workspace options");
+  await click(page, "New widget");
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("Sharing");
+  await page.getByLabel("HTML", { exact: true }).fill("<p>active</p>");
+  await click(page, "Create");
+  const frame = page.frameLocator("#widget iframe").locator("p");
+  await frame.click();
+  const values = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "presence")
+      values.push(JSON.parse(r.postDataJSON().text));
+  });
+  await frame.evaluate(async () => {
+    const pending = [];
+    for (let i = 0; i < 20; i++) {
+      pending.push(window.bloodwaffle.presence.set({ x: i }));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await Promise.all(pending);
+  });
+  assert(values.length >= 2 && values.length < 20);
+  assert.equal(values.at(-1).x, 19);
+  await frame.evaluate(() => {
+    void window.bloodwaffle.download(new Blob(["a"]), "  . .hidden.txt ");
+  });
+  await page
+    .getByRole("dialog")
+    .getByText("hidden.txt · 1 byte", { exact: true })
+    .waitFor();
+  await click(page, "Cancel");
 });

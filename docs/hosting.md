@@ -58,7 +58,7 @@ Enable thinking levels only on models that support them. In `models.json`, set `
 
 Provider-specific reasoning metadata, including [signed and redacted blocks](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks), can be stored in the private model history. Bloodwaffle only replays it to the same provider name, model, protocol and endpoint. It stays out of the shared transcript.
 
-A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. The entire agent turn still has a one-hour limit. Invalid streams and responses over 16 MiB are closed as soon as the parser detects the error.
+A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget. Invalid streams and responses over 16 MiB are closed as soon as the parser detects the error.
 
 Bloodwaffle retries the opening request at most twice for connection failures before headers and HTTP 408, 429, 500, 502, 503, 504 or 529. Delays start at 0.5 and 1 second. It honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user. Output, pending instructions, or a completed model round disable automatic retries. Cancelling the turn cancels the wait. Structured provider errors include a short explanation with the configured key and recognised credentials redacted.
 
@@ -158,3 +158,15 @@ Each session records tool starts before dispatch and completed results before th
 Stopping a response before tools start does not trigger recovery. Bloodwaffle marks partial text as interrupted in the transcript and the model history, and discards incomplete tool calls. If verification was in progress, the last complete answer is retained.
 
 The journal stores call names, identifiers and completion status. The site also holds the separate model conversation with tool arguments and results, plan state, file paths and content fingerprints. Only people with machine access and Participant rights in a session can view its detailed recovery, file change and verification entries. Back up the site before upgrading. Existing sites acquire the new fields when loaded.
+
+## Project files and drafts
+
+Agent writes and browser uploads create files with mode `0600`. In a group-writable parent directory they use `0660` when the new file belongs to the directory’s group. Set the setgid bit on shared directories where needed for group inheritance. Edits preserve existing file modes. Server data stays private. Shell commands and terminals inherit the restrictive `0077` umask because they can change directories.
+
+The composer keeps drafts in memory by default. **Settings → Restore draft text in this tab** saves text and message mode in browser session storage. Attachments stay in memory. Browsers can restore tabs after a restart, so leave this off on shared devices. Signing out or turning the option off clears saved drafts.
+
+## Changing the Compose port
+
+Set `BLOODWAFFLE_PORT=18798` in the Compose project’s `.env` file and run `docker compose up -d --build`. Open `http://127.0.0.1:18798` using a fresh login link. Compose keeps the loopback mapping, listener and health check on the same port (default 8798). Changing only the published port can cause Host or Origin validation to reject requests.
+
+Back up the site and workspace before upgrading. Recreate the service with the same Compose project name to reuse both volumes. Avoid `down -v` on a live deployment. The service restarts unless explicitly stopped. The disposable Compose test checks login, health and data preservation across container recreation.

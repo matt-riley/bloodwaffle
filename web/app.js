@@ -298,7 +298,61 @@ async function api(op, body = {}) {
   if (op === "state") data.instance = r.headers.get("x-instance") || "";
   return data;
 }
+const draftKey = "bloodwaffle.tabDrafts";
+let restoreDrafts = false,
+  draftOwner = 0;
+function clearTabDrafts() {
+  restoreDrafts = false;
+  draftOwner = 0;
+  try {
+    sessionStorage.removeItem(draftKey);
+  } catch {}
+}
+function saveTabDrafts() {
+  if (!restoreDrafts || !state || state.who !== draftOwner) return;
+  const texts = new Map();
+  for (const [id, d] of drafts)
+    if (d.text && row(id)) texts.set(id, [d.text, d.mode]);
+  if (selected) {
+    texts.delete(selected);
+    if (prompt.value && item()) texts.set(selected, [prompt.value, mode]);
+  }
+  try {
+    sessionStorage.setItem(
+      draftKey,
+      JSON.stringify({ who: state.who, texts: [...texts] }),
+    );
+  } catch {
+    clearTabDrafts();
+    toast("Draft storage unavailable. Text will only be kept in memory.");
+  }
+}
+function loadTabDrafts() {
+  if (draftOwner) return;
+  try {
+    const value = JSON.parse(sessionStorage.getItem(draftKey));
+    if (!value) return;
+    if (value.who !== state.who) return clearTabDrafts();
+    draftOwner = state.who;
+    restoreDrafts = true;
+    for (const [id, [text, mode]] of value.texts)
+      if (row(id) && typeof text === "string") drafts.set(id, { text, mode });
+    if (!prompt.value) prompt.value = drafts.get(selected)?.text || "";
+  } catch {
+    clearTabDrafts();
+  }
+}
+prompt.addEventListener("input", saveTabDrafts);
+window.addEventListener("pagehide", saveTabDrafts);
+window.addEventListener("storage", (e) => {
+  if (e.key === storageKey && e.newValue !== auth) {
+    clearTabDrafts();
+    location.replace("/");
+  }
+});
 function signOut() {
+  clearTabDrafts();
+  $("#updates").textContent = "";
   pendingSend = null;
   widgetDraft = null;
   clearSuggestions();
@@ -398,6 +452,7 @@ async function join(link, name = "") {
       text: browser + " · " + navigator.platform,
     });
     if (auth) signOut();
+    else clearTabDrafts();
     auth = r.token;
     localStorage.setItem(storageKey, auth);
     history.replaceState(null, "", "/");
@@ -455,6 +510,7 @@ async function refresh(force = false) {
       closePanel();
       stopWidget();
       drafts.clear();
+      clearTabDrafts();
       attachments = [];
       setHTML($("#transcript"), "");
       setHTML($("#document"), "");
@@ -464,7 +520,27 @@ async function refresh(force = false) {
       }
     }
     instance = next.instance;
+    const previous = state;
     state = next;
+    if (!previous) loadTabDrafts();
+    if (previous?.selected === state.selected) {
+      const dialog = state.live?.dialogs?.find(
+        (d) => !previous.live?.dialogs?.some((old) => old.id === d.id),
+      );
+      const last = previous.events?.at(-1)?.id || 0;
+      const reply = state.events?.findLast(
+        (e) => e.id > last && ["assistant", "error"].includes(e.kind),
+      );
+      if (dialog || reply)
+        $("#updates").replaceChildren(
+          document.createTextNode(
+            dialog
+              ? "Approval required. " + dialog.title
+              : (reply.kind === "error" ? "Error. " : "Reply complete. ") +
+                  reply.text.slice(0, 240),
+          ),
+        );
+    } else $("#updates").textContent = "";
     if (!state.selected && state.rows.length) {
       const first =
         state.rows.find((r) => r.active && r.kind === "project") ||
@@ -1267,11 +1343,13 @@ async function send() {
     const id = await sendOnce(p, text);
     if (p.id !== selected) {
       if (drafts.get(p.id)?.text.trim() === text) drafts.delete(p.id);
+      saveTabDrafts();
       await refresh(true);
       return;
     }
     drafts.delete(selected);
     if (prompt.value.trim() === text) prompt.value = "";
+    saveTabDrafts();
     sizePrompt();
     if (sentMode === "prompt") attachments = [];
     if (id !== selected) await navigate(id);
@@ -1301,7 +1379,7 @@ prompt.onkeydown = (e) => {
     }
     if (e.key === "Tab" || e.key === "Enter") {
       e.preventDefault();
-      selectSuggestion(highlighted);
+      run(() => selectSuggestion(highlighted));
       return;
     }
   }
@@ -1674,6 +1752,9 @@ function settings() {
     "Settings",
     input("Display name", "name", state.name) +
       submit("Save name") +
+      '<label><input type="checkbox" id="tabDrafts" ' +
+      (restoreDrafts ? "checked" : "") +
+      '>Restore draft text in this tab</label><p class="dim">Stores unsent text in this tab’s session storage. Files stay in memory. Signing out clears saved drafts.</p>' +
       '<hr><div class="menu">' +
       (row(1) ? button("open", "Global", "home", 1) : "") +
       (owner()
@@ -1687,6 +1768,14 @@ function settings() {
       "</div>",
     (d) => update("profile", d),
   );
+  $("#tabDrafts").onchange = (e) => {
+    if (e.target.checked) {
+      restoreDrafts = true;
+      draftOwner = state.who;
+      saveTabDrafts();
+    } else clearTabDrafts();
+    e.target.checked = restoreDrafts;
+  };
 }
 async function defaults(p) {
   const data = await api("share", { id: p.id });
@@ -2471,6 +2560,20 @@ async function act(key, value, size) {
       break;
     case "block":
     case "unblock":
+      if (key === "block") {
+        const name = Array.from(modal.querySelectorAll('[data-act="block"]'))
+          .find((b) => Number(b.dataset.id) === id)
+          ?.closest(".member")
+          ?.querySelector("strong")?.textContent;
+        if (
+          !(await ask(
+            "Block " + (name || "this person") + "?",
+            "They will lose access across the workspace and be signed out on every device.",
+            "Block",
+          ))
+        )
+          return;
+      }
       await api("block", { subject: id, flag: key === "block" });
       await people();
       break;
@@ -2489,6 +2592,15 @@ async function act(key, value, size) {
       break;
     case "logout":
     case "logoutAll":
+      if (
+        key === "logoutAll" &&
+        !(await ask(
+          "Sign out on all devices?",
+          "This includes this device. Your open terminals will close and unused device links will stop working.",
+          "Sign out everywhere",
+        ))
+      )
+        return;
       await api(key);
       signOut();
       break;
@@ -3205,8 +3317,10 @@ function highlight(step) {
 function selectSuggestion(index) {
   const pick = choicesAtCursor[index];
   if (!pick) return;
+  if (pick.kind === "document") checkAttachments([{ document: pick.id }]);
   const inserted = (pick.kind === "template" ? "/" : "@") + pick.name + " ";
   prompt.setRangeText(inserted, mentionStart, prompt.selectionStart, "end");
+  saveTabDrafts();
   clearSuggestions();
   sizePrompt();
   if (pick.kind === "document") attach([{ document: pick.id }]);

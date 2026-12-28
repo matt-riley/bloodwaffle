@@ -82,8 +82,9 @@ fn store_info(info: Info, dir: str) needs { std.sys.Fs } fails { Problem } {
 
 fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     let now = timestamp()
-    if rt.lastCheck + 500 <= now {
-        rt.lastCheck = now
+    rt.uptime = monotonic_ms()
+    if rt.lastCheck + 500 <= rt.uptime {
+        rt.lastCheck = rt.uptime
         if rt.cfg.parent != 0 && HostControl.parent_pid() != rt.cfg.parent {
             // A deliberate desktop handoff is scoped to this exact child.
             // An unexpected parent exit or a stale file still stops it.
@@ -173,6 +174,8 @@ fn run(args: Vec<str>) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, 
         std.sys.Fs.make_dir_all(cfg.dir) ?? fail unavailable("Unable to create the private data directory.")
     }
     let fd = HostControl.open_dir(cfg.dir, 1)
+    if fd == -3 { fail unavailable("No server is running. Data directory does not exist: ${cfg.dir}") }
+    if fd == -4 { fail unavailable("Could not lock the data directory. Check filesystem locking support.") }
     if fd == -1 { fail unavailable("Use a private data directory owned by you with mode 0700.") }
     cfg.dir = canonical(cfg.dir)?
     if fd >= 0 {

@@ -69,3 +69,20 @@ gh workflow run release.yml --repo matt-riley/bloodwaffle --ref main \
 ```
 
 The workflow uses the release scripts on `main`, tests the exact requested commit and requires it to be part of `main` history. Published releases cannot be overwritten through this retry.
+
+## Verifying the packaged app
+
+With signing enabled, separate Intel and Apple Silicon jobs verify the signed archive checksums, code signature and Gatekeeper assessment, then launch the packaged app without signing credentials. Publication waits for both jobs. The ad-hoc release path still carries the Gatekeeper warning. The signing helper sends keychain passwords via standard input and limits notarization diagnostics to validated fields. Use the credential setup helper’s generated password. Distribution archives carry the compiler license as `notices/Blood-LICENSE`.
+
+To exercise a macOS quit request after building the app, run these commands from the repository root.
+
+```sh
+npm run build:mac
+helper=$(mktemp -d)
+clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$helper/mac-quit"
+BW_SYSTEM_QUIT="$helper/mac-quit" node --test tests/mac-lifecycle.mjs
+```
+
+The helper checks the fixture PID and executable path before requesting termination. The test covers the server owner and an independent client during an active coding turn.
+
+**Manual logout check still required.** In a disposable macOS VM, start a turn with the test provider, request logout from the Apple menu, and exercise both cancellation and confirmation in separate runs. Check that cancellation keeps the same turn alive and confirmation lets logout finish without repeated prompts. Log back in, reopen the site and verify that the server lock is available and saved history loads. Repeat with a client connected to a separately started server. A process quit request alone cannot verify the login window’s logout sequence.

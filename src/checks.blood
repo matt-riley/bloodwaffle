@@ -102,10 +102,12 @@ fn related_test(target: str, rel: str, python: bool) -> bool {
 fn evidence_kind(command: str) -> str {
     let cmd = command.trim()
     if (try std.text.split_once(cmd, "&&")) is .Ok(pair) { cmd = pair.after.trim() }
-    if cmd.contains("lint") || cmd.contains("clippy") || cmd.contains(" vet") || cmd.starts_with("selene ") { return "lint" }
     if cmd.contains("py_compile ") || cmd.starts_with("node --check ") || cmd.starts_with("node -c ") ||
         cmd.starts_with("luac -p ") || cmd.starts_with("sh -n ") || cmd.starts_with("bash -n ") { return "syntax" }
-    if cmd.contains("test") || cmd.starts_with("jest") || cmd == "busted" { return "project tests" }
+    let words = std.text.split_whitespace(cmd)
+    if words.contains("lint") || words.contains("clippy") || words.contains("vet") || cmd.starts_with("selene ") { return "lint" }
+    if words.contains("test") || words.contains("--test") || words.contains("pytest") || words.contains("vitest") ||
+        words.contains("jest") || cmd == "busted" { return "project tests" }
     "project check"
 }
 
@@ -241,4 +243,11 @@ test "verification recognises scoped suites, named tests and dependency manifest
     assert check_covers("cargo test", "Cargo.toml", files)
     assert check_covers("go test ./...", "go.mod", files)
     assert check_covers("blood test", "package.blood", files)
+}
+
+test "evidence labels respect command names instead of path substrings" {
+    assert evidence_kind("node --check lint.test.js") == "syntax"
+    assert evidence_kind("node --test lint.test.js") == "project tests"
+    assert evidence_kind("cargo check") == "project check"
+    assert evidence_kind("blood lint") == "lint"
 }

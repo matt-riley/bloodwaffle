@@ -52,6 +52,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y clang libcurl4-openssl-dev libssl-dev
+      - name: Test native error paths
+        if: matrix.platform != 'darwin_amd64'
+        run: |
+          set -- -lcurl
+          if [ "$RUNNER_OS" = Linux ]; then set -- "$@" -lcrypto -lutil; fi
+          clang -Wall -Wextra -Werror tests/native.c "$@" -o "$RUNNER_TEMP/native"
+          "$RUNNER_TEMP/native"
       - name: Fetch locked dependencies
         run: |
           blood --version
@@ -92,7 +99,12 @@ jobs:
         run: sh scripts/mac.sh
       - name: Test Mac sign-in and shutdown
         if: matrix.platform == 'darwin_arm64'
-        run: sh tests/mac.sh
+        run: |
+          touch build/Bloodwaffle.app/Contents/Resources/stale-test-file
+          sh scripts/mac.sh
+          test ! -e build/Bloodwaffle.app/Contents/Resources/stale-test-file
+          sh tests/mac.sh
+          sh tests/mac-noise.sh
       - name: Package the tested build
         run: sh scripts/package.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -138,6 +150,8 @@ jobs:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
       - run: sh tests/compose.sh
+        env:
+          BLOODWAFFLE_PORT: "18798"
 
   release-please:
     needs: [intel, container]
@@ -235,12 +249,54 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  signed-smoke:
+    name: Launch signed ${{ matrix.arch }} download
+    needs: [prepare, sign-macos]
+    if: needs.sign-macos.result == 'success'
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: amd64
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-macos
+          path: dist
+      - name: Verify digest and launch the exact download without signing credentials
+        env:
+          EXPECTED: ${{ needs.sign-macos.outputs[matrix.arch] }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          archive="dist/bloodwaffle_darwin_${ARCH}.tar.gz"
+          test -n "$EXPECTED"
+          test "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" = "$EXPECTED"
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          tar -xzf "$archive" -C "$root"
+          app="$root/Bloodwaffle.app"
+          codesign --verify --deep --strict "$app"
+          spctl --assess --type execute "$app"
+          env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$TMPDIR" \
+            BLOODWAFFLE_DIR="$root/site" BLOODWAFFLE_FOLDER="$root/project" \
+            BLOODWAFFLE_PORT=18793 "$app/Contents/MacOS/Bloodwaffle" --smoke-test
+          test -s "$root/site/site.json"
+          test ! -e "$root/site/server.json"
+
   publish:
     name: Verify and publish the tagged draft
-    needs: [prepare, sign-macos]
+    needs: [prepare, sign-macos, signed-smoke]
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != '' &&
-      ((needs.prepare.outputs.signing == 'enabled' && needs.sign-macos.result == 'success') ||
+      ((needs.prepare.outputs.signing == 'enabled' && needs.sign-macos.result == 'success' && needs.signed-smoke.result == 'success') ||
        (needs.prepare.outputs.signing == 'disabled' && needs.sign-macos.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 8

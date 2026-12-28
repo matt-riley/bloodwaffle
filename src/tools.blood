@@ -4,6 +4,7 @@ fn tool_path(opts: Settings, dir: str, path: str, create: bool) -> str needs { N
     let base = canonical(opts.folder)?
     let relative = std.text.strip_prefix(path, "$base/") ?? path.clone()
     if relative.is_empty() || relative.starts_with("/") || relative.contains("\u{0}") { fail denied() }
+    if relative.ends_with("/") || relative.ends_with("/.") { fail invalid("Expected a file path.") }
     let parts = relative.split("/")
     let dest = base.clone()
     for j in 0..parts.len() {
@@ -36,10 +37,14 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         let expected = disk_hash(path)?
         check_revision(seen, path, expected)?
         if tool_path(opts, dir, requested, true)? != path { fail stale_file() }
+        let prior: Vec<str> = []
+        if opts.coding.read && expected != "missing" {
+            if (try file_bytes(path)) is .Ok(bytes) { prior = debug_lines(std.text.from_utf8(bytes) ?? "") }
+        }
         write_project(path, text, expected)?
         let hash = fingerprint(text)
         remember_file(mut seen, path, hash)
-        mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash)
+        mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash, prior)
         return "Wrote ${text.len()} bytes to $label"
     }
     if call.name == "read" || call.name == "edit" {
@@ -66,7 +71,7 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         write_project(path, updated, expected)?
         let hash = fingerprint(updated)
         remember_file(mut seen, path, hash)
-        mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash)
+        mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash, debug_lines(original))
         return "Edited $label"
     }
     fail invalid("Unknown tool.")
@@ -81,6 +86,9 @@ fn write_project(path: str, text: str, expected: str) needs { Native, std.sys.Fs
         mode = st.mode.to_u32() & 511
     }
     let file = std.sys.AtomicFile.create(path, 384) ?? fail unavailable("Cannot stage this change.")
+    if expected == "missing" && Native.project_group(directory(path), file.temp_path().to_str() ?? "") == 1 {
+        mode = 432 // 0660
+    }
     let result = try stage_text(file, text, mode)
     if result is .Err(e) {
         std.sys.AtomicFile.abort(move file)

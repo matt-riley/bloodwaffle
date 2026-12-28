@@ -21,7 +21,7 @@ export function sandbox(
   let current = initial,
     opened = false,
     busy = false,
-    updated = 0;
+    presenceBatch;
   const alive = () => container.isConnected && iframe.isConnected;
   const snapshot = () => ({
     data: JSON.parse(current.data),
@@ -65,11 +65,23 @@ export function sandbox(
     if (r.op === "presence") {
       checkJSON(r.text, 4096);
       // Coalesce rapid pointer traces to the last value in each 100 ms.
-      const n = ++updated;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      if (alive() && n === updated)
-        await api("presence", { id: p.id, name: frame, text: r.text });
-      return;
+      if (!presenceBatch) {
+        const batch = {};
+        presenceBatch = batch;
+        batch.done = new Promise((resolve) => setTimeout(resolve, 100)).then(
+          () => {
+            presenceBatch = undefined;
+            if (alive())
+              return api("presence", {
+                id: p.id,
+                name: frame,
+                text: batch.text,
+              });
+          },
+        );
+      }
+      presenceBatch.text = r.text;
+      return presenceBatch.done;
     }
     if (
       busy ||
@@ -93,13 +105,16 @@ export function sandbox(
               /[\\/:*?"<>|\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
               "_",
             )
-            .replace(/^\.+/, "")
+            .replace(/^[.\s]+/, "")
             .trim()
             .slice(0, 120) || "widget.bin";
         if (
           !(await ask(
             "Save this file?",
-            name + " · " + r.blob.size + " bytes",
+            name +
+              " · " +
+              r.blob.size +
+              (r.blob.size === 1 ? " byte" : " bytes"),
             "Save",
           )) ||
           !alive()

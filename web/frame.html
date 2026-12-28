@@ -20,7 +20,15 @@
     let count = 0,
       { data, version, people, html } = e.data,
       pending = false;
-    let chain = Promise.resolve();
+    let chain = Promise.resolve(),
+      remote;
+    function deliver(cb, ...args) {
+      try {
+        Promise.resolve(cb(...args)).catch(() => {});
+      } catch {
+        /* A widget observer cannot veto a commit. */
+      }
+    }
     function request(op, payload) {
       const id = ++count;
       return new Promise((resolve, reject) => {
@@ -34,10 +42,12 @@
       });
     }
     const notify = () =>
-      watchers.forEach((cb) => cb(structuredClone(data), { pending }));
-    const presence = () => peers.forEach((cb) => cb(structuredClone(people)));
+      watchers.forEach((cb) => deliver(cb, structuredClone(data), { pending }));
+    const presence = () =>
+      peers.forEach((cb) => deliver(cb, structuredClone(people)));
     port.onmessage = ({ data: r }) => {
       if (r.update) {
+        if (pending && r.version > (remote?.version ?? version)) remote = r;
         if (r.version > version && !pending) {
           version = r.version;
           data = r.data;
@@ -76,6 +86,11 @@
           throw e;
         } finally {
           pending = false;
+          if (remote && remote.version > version) {
+            version = remote.version;
+            data = remote.data;
+          }
+          remote = undefined;
           notify();
         }
       }
@@ -89,7 +104,7 @@
         get: async () => structuredClone(data),
         watch(cb) {
           watchers.add(cb);
-          cb(structuredClone(data), { pending });
+          deliver(cb, structuredClone(data), { pending });
           return () => watchers.delete(cb);
         },
         change(fn) {
@@ -102,7 +117,7 @@
         set: (value) => request("presence", { text: JSON.stringify(value) }),
         watch(cb) {
           peers.add(cb);
-          cb(structuredClone(people));
+          deliver(cb, structuredClone(people));
           return () => peers.delete(cb);
         },
       },
