@@ -3360,3 +3360,155 @@ for (const [name, body, reason] of [
     },
   );
 }
+
+const httpFailure = (res, status, message, headers = {}) => {
+  res.writeHead(status, { "Content-Type": "application/json", ...headers });
+  res.end(JSON.stringify({ error: { message } }, null, 2));
+};
+
+test("provider errors include redacted detail and never retry a permanent HTTP rejection", async (t) => {
+  const { call, done, requests, dir, providerBase } = await agent(t, {
+    onModel({ res, turn }) {
+      const message =
+        "Unknown model. local-only sk-abcdefghijklmnopqrs token=private-fixture.";
+      if (turn === 3)
+        return stream(res, {
+          type: "response.failed",
+          response: { status: "failed", error: { message } },
+        });
+      httpFailure(res, turn === 1 ? 400 : 401, message);
+    },
+  });
+  for (const code of [400, 401]) {
+    const { id } = await call("prompt", { id: 2, text: "Check provider" });
+    const state = await done(id);
+    const error = state.events.at(-1).text;
+    assert.match(error, new RegExp("HTTP " + code + ".*Unknown model"));
+    assert.match(error, /\[redacted\]/);
+    assert.doesNotMatch(
+      JSON.stringify(state),
+      /local-only|abcdefghijklmnopqrs|private-fixture/,
+    );
+  }
+  assert.equal(requests.length, 2);
+  await call("add-provider", {
+    name: "responses",
+    kind: "openai-responses",
+    folder: providerBase,
+    model: "coder",
+    text: "local-only",
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    model: "responses/coder",
+    text: "Check nested reason",
+  });
+  assert.match((await done(id)).events.at(-1).text, /Unknown model.*redacted/);
+  assert.equal(requests.length, 3);
+  assert.doesNotMatch(
+    await readFile(join(dir, "site.json"), "utf8"),
+    /local-only|abcdefghijklmnopqrs|private-fixture/,
+  );
+});
+
+test("transient HTTP failures respect Retry-After and stop retrying after two attempts", async (t) => {
+  const times = [];
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      times.push(Date.now());
+      if (turn === 1)
+        return httpFailure(res, 429, "Busy", { "Retry-After": "1" });
+      if (turn === 2)
+        return stream(res, chatEvent({ content: "Ready." }, "stop"));
+      if (turn === 6)
+        return httpFailure(res, 429, "Long pause", { "Retry-After": "600" });
+      httpFailure(res, 503, "Try later");
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Once" });
+  const first = await done(id);
+  assert.equal(first.events.at(-1).text, "Ready.");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert(times[1] - times[0] >= 950);
+  assert.equal(first.events.filter((e) => e.kind === "prompt").length, 1);
+  assert(!first.events.some((e) => e.kind === "recovery"));
+  await call("prompt", { id, text: "Busy" });
+  const second = await done(id);
+  assert.equal(requests.length, 5);
+  assert.match(second.events.at(-1).text, /HTTP 503.*Try later/);
+  await call("prompt", { id, text: "Long delay" });
+  assert.match((await done(id)).events.at(-1).text, /HTTP 429.*Long pause/);
+  assert.equal(requests.length, 6);
+});
+
+test("a broken connection retries only before output, pending input or tool execution", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1) return res.destroy();
+      if (turn === 2)
+        return stream(res, chatEvent({ content: "Recovered." }, "stop"));
+      if (turn === 3) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write('data: {"choices":[{"delta":{"content":"Started."}}]}\n\n');
+        setTimeout(() => res.destroy(), 100);
+        return;
+      }
+      if (turn === 4)
+        return stream(
+          res,
+          chatEvent(
+            {
+              tool_calls: [
+                {
+                  id: "once",
+                  index: 0,
+                  function: { name: "repo_map", arguments: "{}" },
+                },
+              ],
+            },
+            "tool_calls",
+          ),
+        );
+      httpFailure(res, 502, "After tool");
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Try" });
+  assert.equal((await done(id)).events.at(-1).text, "Recovered.");
+  await call("prompt", { id, text: "Partial" });
+  const partial = await done(id);
+  assert.equal(requests.length, 3);
+  assert.match(partial.events.at(-2).text, /Interrupted.*Started/s);
+  assert.equal(partial.events.at(-1).kind, "error");
+  await call("prompt", { id, text: "Use tool" });
+  const final = await done(id);
+  assert.equal(requests.length, 5);
+  assert.match(final.events.at(-1).text, /HTTP 502.*After tool/);
+  assert.equal(final.events.filter((e) => e.kind === "tool").length, 1);
+});
+
+test("a retry wait is cancellable and never absorbs a new queued instruction", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res }) {
+      httpFailure(res, 429, "Slow down", { "Retry-After": "10" });
+    },
+  });
+  for (const op of ["abort", "steer"]) {
+    const { id } = await call("prompt", { id: 2, text: op });
+    await until(
+      async () => (await call("state", { id })).live.tool.includes("Retrying"),
+      3000,
+    );
+    await call(op, { id, text: "Keep pending" });
+    const state = await done(id);
+    if (op === "abort") assert.match(state.events.at(-1).text, /Stopped/);
+    else {
+      assert.match(state.events.at(-1).text, /HTTP 429/);
+      assert.equal(
+        state.events.find((e) => e.kind === "steer").delivery,
+        "unsent",
+      );
+    }
+  }
+  assert.equal(requests.length, 2);
+});

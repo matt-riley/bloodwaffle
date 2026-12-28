@@ -101,6 +101,13 @@ int32_t bw_status(int32_t id) {
     return (int32_t)status;
 }
 
+uint64_t bw_retry_after(int32_t id) {
+    if (id <= 0 || id > slots || !transfers[id - 1].easy) return 0;
+    curl_off_t seconds = 0;
+    curl_easy_getinfo(transfers[id - 1].easy, CURLINFO_RETRY_AFTER, &seconds);
+    return seconds > 0 ? (uint64_t)seconds : 0;
+}
+
 // Positive is data, zero means pending. End returns a negative HTTP status
 // or -(1000 + CURLcode) for transport failures.
 int32_t bw_receive(int32_t id, char *out, size_t cap) {
