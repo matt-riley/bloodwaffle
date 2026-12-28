@@ -112,6 +112,12 @@ Without machine access, a Participant can submit a request in a session for some
 
 Plans are shared documents. A participant can revise a plan, so read the exact version shown at approval. **Approve and implement** requires machine access and permission to participate in the session. The server checks the version again before sending it to the configured model. Review individual tool requests separately. Local checks can flag suspicious commands and withhold recognised credentials from results, but cannot reliably interpret arbitrary shell scripts.
 
+### Reviewing Git changes
+
+The Changes panel shows the first 2,000 paths and compares files up to 256 KiB per side. Larger patches have **Next page** and **Previous page** controls. If the file changes between pages, refresh the review. A shallow checkout can still show working changes. History stops when Bloodwaffle cannot compare a commit to its parent.
+
+Git reviews run on two background workers. The server holds up to eight reviews, with three per device, for one minute. API clients should poll a `202` response by repeating `changes` with the same item ID and the returned `pending` value as `token`. A `409` means the review needs to be restarted. Continue a patch when `patchTruncated` is true by sending `nextOffset` as `after` and `patchCursor` as `cursor` with the original file selection. The separate `truncated` field applies to the path list.
+
 ## Compose and remote access
 
 The supplied Compose file keeps the home and workspace volumes across restarts. The service runs as UID 1000 with no added capabilities. To work on an existing repository, replace `workspace:/workspace` in your local Compose configuration with a bind mount such as `/absolute/path/to/repo:/workspace`. Make sure the service user can write the intended files. Mounting a folder lets the agent modify the host's copy. Keep credentials, the Docker socket and unrelated home directories out of the mount.

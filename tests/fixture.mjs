@@ -251,7 +251,7 @@ export async function setup(
     }
     throw new Error("server startup: " + errors);
   };
-  async function api(token, body, status = 200, extra = {}) {
+  async function api(token, body, status = 200, extra = {}, polls = 0) {
     const r = await fetch(base + "/api", {
       method: "POST",
       headers: {
@@ -264,6 +264,18 @@ export async function setup(
       signal: AbortSignal.timeout(5000),
     });
     const text = await r.text();
+    if (r.status === 202 && body.op === "changes" && status !== 202) {
+      const { pending } = JSON.parse(text);
+      assert.ok(pending && polls < 500, "Review did not complete");
+      await delay(35);
+      return api(
+        token,
+        { op: "changes", id: body.id, token: pending },
+        status,
+        extra,
+        polls + 1,
+      );
+    }
     assert.equal(
       r.status,
       status,

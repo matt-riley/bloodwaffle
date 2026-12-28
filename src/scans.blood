@@ -8,6 +8,8 @@ struct ScanResult { serial: u64, text: str, failed: bool, coding: Coding }
 
 struct Scans {
     serial: u64 = 0
+    epoch: u64 = 0
+    inspections: Vec<std.sys.Thread<Inspection>> = Vec.new_linear<std.sys.Thread<Inspection>>()
     threads: Vec<std.sys.Thread<ScanResult>> = Vec.new_linear<std.sys.Thread<ScanResult>>()
 }
 
@@ -53,7 +55,8 @@ fn collect_scans(mut rt: Runtime) {
 }
 
 fn close_scans(move scans: Scans) {
-    let Scans { threads, .. } = move scans
+    let Scans { threads, inspections, .. } = move scans
+    for worker in move inspections { let _ = std.sys.Thread.join(move worker) }
     for thread in move threads { let _ = std.sys.Thread.join(move thread) }
 }
 

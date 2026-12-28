@@ -1,0 +1,136 @@
+namespace bloodwaffle
+
+// A job pauses at these boundaries. Only place-specific file observations
+// and verification inputs cross the worker boundary. No model or Site.
+@derive(Copy, Eq)
+enum InspectionKind { Idle, Drift, BeforeShell, AfterShell, Settle }
+
+struct Inspection {
+    serial: u64, epoch: u64, kind: InspectionKind, root: str
+    observed: Vec<Observation> = []
+    baseline: Sample = Sample {}
+    gate: Verification = Verification {}
+    note: str = ""
+    verdict: Verdict = Verdict {}
+}
+
+struct InspectionTask {
+    state: Inspection, dir: str, coding: Coding, call: Call = Call {}, output: str = "", failed: bool = false
+}
+
+fn inspect_project(move task: InspectionTask) -> Inspection needs { Native, std.sys.Fs } {
+    let InspectionTask { state, dir, coding, call, output, failed } = move task
+    let opts = Settings { folder: state.root.clone(), coding }
+    match state.kind {
+        .Drift => state.note = drift_note(mut state.observed, state.baseline, opts, dir)
+        .BeforeShell => state.baseline = sample_project(opts, dir, true, state.observed)
+        .AfterShell => shell_evidence(mut state.gate, state.baseline, failed, opts, dir, call, output, mut state.observed)
+        .Settle => {
+            state.verdict = conclude(mut state.gate, opts, dir)
+            if state.verdict.reminder.is_empty() { state.baseline = sample_project(opts, dir, false) }
+        }
+        .Idle => ()
+    }
+    state
+}
+
+fn collect_inspections(mut rt: Runtime) {
+    let n = rt.scans.inspections.len()
+    while n > 0 {
+        n -= 1
+        if !std.sys.Thread.is_finished(rt.scans.inspections.view_linear()[n]) { continue }
+        let .Ok(thread) = try rt.scans.inspections.swap_remove(n) else { continue }
+        let result = std.sys.Thread.join(move thread)
+        for job in mut rt.jobs {
+            if job.inspectionId == result.serial {
+                job.inspected = .Some(result)
+                break
+            }
+        }
+    }
+}
+
+fn start_inspection(mut scans: Scans, job: Job, place: Place, opts: Settings, dir: str) -> u64 needs { Native, std.sys.Fs, std.sys.Threads } {
+    scans.serial += 1
+    let input = InspectionTask { dir: dir.clone(), coding: opts.coding, state: Inspection {
+        serial: scans.serial, epoch: scans.epoch, kind: job.inspection, root: opts.folder.clone() } }
+    if job.inspection != .Settle { input.state.observed = place.observed.clone() }
+    match job.inspection {
+        .Drift => input.state.baseline = job.baseline.clone()
+        .AfterShell => {
+            input.state.baseline = job.shellStart.clone()
+            input.state.gate = job.gate.clone()
+            input.call = job.tools[job.next - 1].clone()
+            input.output = place.conversation[place.conversation.len() - 1].text.clone()
+            input.failed = job.lastFailed
+        }
+        .Settle => input.state.gate = job.gate.clone()
+        _ => ()
+    }
+    let spawned = std.sys.Thread.spawn(move input, { move work => inspect_project(move work) })
+    match spawned {
+        .Ok(thread) => { scans.inspections.push_linear(move thread); scans.serial }
+        .Err(_) => 0
+    }
+}
+
+// pump rechecks machine access and queued instructions on every tick.
+// Results are valid only for this job, project and policy generation.
+fn inspection_step(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Settings, cfg: Config, now: u64) -> bool
+    needs { Native, std.sys.Fs, std.sys.Threads } {
+    let kind = job.inspection
+    if !opts.coding.read || (kind == .BeforeShell && (!opts.coding.bash || !job.steer.is_empty())) {
+        job.inspection = .Idle
+        job.inspectionId = 0
+        job.inspected = .None
+        job.flow.progress = ""
+        job.baseline = Sample {}
+        if kind == .AfterShell { job.gate.partial = true; job.shellStart = Sample {} }
+        if kind == .Settle { return complete_response(mut db, i, mut job, cfg, now, Verdict {}) }
+        return true
+    }
+    if (canonical(opts.folder) ?? "") != opts.folder || inside_data(opts.folder, cfg.dir) {
+        job.error = "The project folder is no longer available."
+        return true
+    }
+    if job.inspectionId == 0 {
+        if scans.inspections.len() >= 2 { return false }
+        job.inspectionId = provide { std.sys.SystemFs } { start_inspection(mut scans, job, db.places[i], opts, cfg.dir) }
+        if job.inspectionId == 0 { job.error = "Could not start the project inspection worker." }
+        return true
+    }
+    let .Some(result) = std.mem.take(mut job.inspected) else { return false }
+    job.inspectionId = 0
+    if result.epoch != scans.epoch || result.root != opts.folder || result.kind != kind { return true }
+    job.inspection = .Idle
+    job.flow.progress = ""
+    match kind {
+        .Drift => {
+            job.baseline = Sample {}
+            job.drift = result.note
+            db.places[i].observed = result.observed
+            if !job.drift.is_empty() {
+                let _ = append_event(mut db, i, "drift", 0, "File changes", job.drift, now)
+                job.unsaved = true
+            }
+        }
+        .BeforeShell => {
+            job.shellStart = result.baseline
+            job.shellReady = true
+            job.shellEpoch = scans.epoch
+        }
+        .AfterShell => {
+            db.places[i].observed = result.observed
+            job.shellStart = Sample {}
+            job.gate = result.gate
+            job.unsaved = true
+        }
+        .Settle => {
+            job.baseline = result.baseline
+            job.gate = result.gate
+            return complete_response(mut db, i, mut job, cfg, now, result.verdict)
+        }
+        .Idle => ()
+    }
+    true
+}

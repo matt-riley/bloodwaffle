@@ -1861,3 +1861,26 @@ test("reconnecting with no state changes keeps the last known disk warning", asy
   phase = 3;
   await warning.waitFor({ state: "hidden" });
 });
+
+test("Changes labels a partial patch and navigates to its tail and back", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await repository(folder);
+  await writeFile(
+    join(folder, "extra.txt"),
+    "First paragraph\n" +
+      ("é".repeat(155) + "\n").repeat(500) +
+      "Last paragraph\n",
+  );
+  await click(page, "Files");
+  await click(page, "Changes");
+  await page.locator('[data-act="patch"][data-id="extra.txt"]').click();
+  await page
+    .getByText("More of this patch is available.", { exact: true })
+    .waitFor();
+  assert.match(await page.locator(".diff").innerText(), /First paragraph/);
+  await click(page, "Next page");
+  await page.locator(".added").filter({ hasText: "+Last paragraph" }).waitFor();
+  assert.equal(await btn(page, "Next page").isVisible(), false);
+  await click(page, "Previous page");
+  assert.match(await page.locator(".diff").innerText(), /First paragraph/);
+});

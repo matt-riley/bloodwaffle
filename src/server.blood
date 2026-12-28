@@ -77,6 +77,11 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         save_history(mut db, rt.cfg.dir, i)?
     } else { save(db, rt.cfg.dir)? }
     rt.db = move db
+    match a.op {
+        "work" | "block" | "member" | "grant" | "inherit" | "archive" | "privacy" | "defaults" => { rt.reviews.epoch += 1; rt.scans.epoch += 1 }
+        "coding" => rt.scans.epoch += 1
+        _ => ()
+    }
     if !rt.shells.is_empty() { close_shells(mut rt, now) }
     // Ordinary logout leaves authorised background work running. Apply
     // stronger cancellation only after the revocation has been saved.
@@ -135,7 +140,10 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
         }
         "share" => http.Response.json(200, sharing(rt.db, who, a.id, now)?)
         "term-open" | "term" | "term-close" => http.Response.json(200, terminal(mut rt, who, digest, a, now)?)
-        "changes" => http.Response.json(200, review(rt, who, a)?)
+        "changes" => {
+            let device = login_id(rt.db, who, digest, now)?
+            review_request(mut rt, who, device, a)?
+        }
         "files" => http.Response.json(200, browse(rt, who, a)?)
         "suggestions" => {
             if !can_run(rt.db, who, a.id) { fail denied() }
