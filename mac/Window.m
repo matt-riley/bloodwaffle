@@ -28,6 +28,17 @@ void waffle_error(const char *p, size_t n) {
     }
 }
 
+int32_t waffle_retry_handoff(void) {
+    @autoreleasepool {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Couldn’t keep the server running";
+        alert.informativeText = @"Check disk space and permissions. Stopping interrupts running tasks and disconnects other clients.";
+        [alert addButtonWithTitle:@"Try Again"];
+        [alert addButtonWithTitle:@"Stop Server and Quit"];
+        return [alert runModal] == NSAlertFirstButtonReturn;
+    }
+}
+
 @interface WaffleHost : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate>
 @property NSURL *start;
 @property NSURL *home;
@@ -36,7 +47,11 @@ void waffle_error(const char *p, size_t n) {
 @property NSMapTable<WKWebView *, NSURL *> *destinations;
 @property NSHashTable<WKWebView *> *retrying;
 @property BOOL test;
+@property BOOL waitForQuit;
 @property BOOL loaded;
+@property BOOL ownsServer;
+@property BOOL confirmingQuit;
+@property BOOL keepRunning;
 @end
 
 @implementation WaffleHost
@@ -53,9 +68,34 @@ void waffle_error(const char *p, size_t n) {
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
         modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
 }
+- (NSModalResponse)quitChoice:(NSAlert *)alert {
+    if (!self.test) return [alert runModal];
+    puts(alert.buttons.firstObject.title.UTF8String);
+    fflush(stdout);
+    return NSAlertFirstButtonReturn;
+}
+- (BOOL)confirmQuit {
+    if (!self.ownsServer) return YES;
+    if (self.confirmingQuit) return NO;
+    self.confirmingQuit = YES;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Keep the Bloodwaffle server running?";
+    alert.informativeText = @"This app started the local server. Stopping it interrupts coding turns and terminals, and disconnects everyone using it. You can keep it running in the background and use “bloodwaffle stop” later.";
+    [alert addButtonWithTitle:@"Keep Server Running"];
+    [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\e";
+    [alert addButtonWithTitle:@"Stop Server and Quit"].hasDestructiveAction = YES;
+    NSModalResponse choice = [self quitChoice:alert];
+    self.confirmingQuit = NO;
+    if (choice != NSAlertFirstButtonReturn && choice != NSAlertThirdButtonReturn) return NO;
+    self.keepRunning = choice == NSAlertFirstButtonReturn;
+    return YES;
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
-    [self stop];
+    if ([self confirmQuit]) [self stop];
     return NSTerminateCancel; // Return from -run so Blood can reap its server.
+}
+- (BOOL)windowShouldClose:(NSWindow *)window {
+    return self.windows.count > 1 || ![self.windows containsObject:window] || [self confirmQuit];
 }
 - (void)windowWillClose:(NSNotification *)note {
     [self.windows removeObject:note.object];
@@ -143,8 +183,17 @@ void waffle_error(const char *p, size_t n) {
         if (!web) { [self stop]; return; }
         [web evaluateJavaScript:@"document.querySelector('#app')?.hidden === false && !!document.querySelector('#tree button')"
              completionHandler:^(id ok, NSError *error) {
-            if (!error && [ok boolValue]) { self.loaded = YES; [self stop]; }
-            else [self checkPage:remaining - 1];
+            if (error || ![ok boolValue]) { [self checkPage:remaining - 1]; return; }
+            self.loaded = YES;
+            if (!self.waitForQuit) { [self stop]; return; }
+            // The packaged-app test can hold multiple signed-in windows and
+            // request a normal application quit during an active turn.
+            puts("Desktop ready");
+            fflush(stdout);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                [NSFileHandle.fileHandleWithStandardInput availableData];
+                dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+            });
         }];
     });
 }
@@ -249,16 +298,19 @@ void waffle_error(const char *p, size_t n) {
 }
 @end
 
-int32_t waffle_window(const char *p, size_t n, int32_t smoke) {
+int32_t waffle_window(const char *p, size_t n, int32_t smoke, int32_t owner) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:smoke ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
         WaffleHost *host = [WaffleHost new];
-        host.test = smoke;
+        host.test = smoke != 0;
+        host.waitForQuit = smoke == 2;
+        host.ownsServer = owner != 0;
         host.start = [NSURL URLWithString:string(p,n)];
         host.home = [NSURL URLWithString:@"/" relativeToURL:host.start].absoluteURL;
         NSApp.delegate = host;
         [NSApp run];
-        return smoke && !host.loaded ? 1 : 0;
+        if (smoke && !host.loaded) return 1;
+        return host.keepRunning ? 2 : 0;
     }
 }

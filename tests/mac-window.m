@@ -55,6 +55,40 @@ static void testWindowCommands(TestApplication *app) {
     puts("AppKit commands ignore panels, alerts and non-browser views");
 }
 
+@interface QuitHost : WaffleHost
+@property NSModalResponse choice;
+@property NSUInteger warnings;
+@end
+@implementation QuitHost
+- (NSModalResponse)quitChoice:(NSAlert *)alert {
+    self.warnings++;
+    assert(alert.buttons.count == 3);
+    assert([alert.buttons.firstObject.title isEqual:@"Keep Server Running"]);
+    assert([alert.buttons[1].title isEqual:@"Cancel"]);
+    assert(alert.buttons.lastObject.hasDestructiveAction);
+    assert([alert.informativeText containsString:@"coding turns"]);
+    return self.choice;
+}
+@end
+
+static void testQuitChoices(void) {
+    QuitHost *host = [QuitHost new];
+    NSWindow *window = [NSWindow new];
+    host.windows = [NSMutableArray arrayWithObjects:window, [NSWindow new], nil];
+    host.ownsServer = YES;
+    assert([host windowShouldClose:window] && !host.warnings);
+    [host.windows removeLastObject];
+    host.choice = NSAlertSecondButtonReturn;
+    assert(![host windowShouldClose:window] && host.warnings == 1);
+    host.choice = NSAlertFirstButtonReturn;
+    assert([host windowShouldClose:window] && host.keepRunning);
+    host.choice = NSAlertThirdButtonReturn;
+    assert([host windowShouldClose:window] && !host.keepRunning);
+    host.ownsServer = NO;
+    assert([host windowShouldClose:window] && host.warnings == 3);
+    puts("Last-window close respects ownership, cancellation, keep and explicit stop");
+}
+
 // Keep the real WKNavigationDelegate and WKUIDelegate paths. Only the
 // final presentation of a blocking alert is replaced for unattended CI.
 @interface NavigationHost : WaffleHost
@@ -140,6 +174,7 @@ int main(int argc, const char *argv[]) {
         TestApplication *app = [TestApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         testWindowCommands(app);
+        testQuitChoices();
         if (argc == 4) testNavigation(@(argv[1]), @(argv[2]), @(argv[3]));
     }
     return 0;

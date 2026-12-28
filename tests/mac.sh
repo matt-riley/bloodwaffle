@@ -30,3 +30,4 @@ test -s "$root/output"
 ./bloodwaffle status --dir "$root/data" | grep -F "(pid $pid)"
 curl -fsS "http://127.0.0.1:$BLOODWAFFLE_PORT/health"
 echo "An independently started server survived app exit"
+node --test tests/mac-lifecycle.mjs

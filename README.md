@@ -52,7 +52,7 @@ The first start creates **Workspace** with that folder and prints a private owne
 
 Bloodwaffle backs up the site before trimming older revisions and session history. Run `./bloodwaffle backup` to keep an independent snapshot while the server is running. See [retention limits and restore instructions](docs/hosting.md#storage-and-recovery) before upgrading.
 
-The macOS archives also include **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. Quitting stops only a server it started. The release archive and cask contain the same app. Ordinary CI builds are always ad-hoc signed.
+The macOS archives also include **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. When you quit the app that started the server, choose whether to keep it running for other clients and active turns. A client that attached to a running server exits without stopping it. The release archive and cask contain the same app. Ordinary CI builds are always ad-hoc signed.
 
 ## Start working
 

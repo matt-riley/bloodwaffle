@@ -84,7 +84,14 @@ fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sy
     let now = timestamp()
     if rt.lastCheck + 500 <= now {
         rt.lastCheck = now
-        if rt.cfg.parent != 0 && HostControl.parent_pid() != rt.cfg.parent { return .Stop }
+        if rt.cfg.parent != 0 && HostControl.parent_pid() != rt.cfg.parent {
+            // A deliberate desktop handoff is scoped to this exact child.
+            // An unexpected parent exit or a stale file still stops it.
+            let marker = "${rt.cfg.dir}/keep-running"
+            if (std.sys.Fs.read_text(marker) ?? "") != rt.instance { return .Stop }
+            rt.cfg.parent = 0
+            std.sys.Fs.remove(marker) ?? ()
+        }
         close_shells(mut rt, now)
         if (std.sys.Fs.read_text("${rt.cfg.dir}/stop") ?? "") == rt.instance { return .Stop }
     }
@@ -114,6 +121,7 @@ fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, 
     let info = Info { pid: HostControl.pid(), base: addr.clone(), publicHost: cfg.host.clone(), started: now, instance: secret()? }
     // A CLI link issued against an earlier process cannot sign in here.
     std.sys.Fs.remove("${cfg.dir}/login.json") ?? ()
+    std.sys.Fs.remove("${cfg.dir}/keep-running") ?? ()
     store_info(info, cfg.dir)?
     defer {
         std.sys.Fs.remove("${cfg.dir}/server.json") ?? ()
