@@ -2522,3 +2522,33 @@ test("a CSS-only change reports unsupported verification without an extra provid
     /no recognised check.*style\.css/i,
   );
 });
+
+test("a background child cannot hold a completed shell call open", async (t) => {
+  const { folder, call, done } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              {
+                name: "bash",
+                args: {
+                  command: "(sleep 2; printf late > orphan.txt) & printf ready",
+                  timeout: 1,
+                },
+              },
+            ],
+          }
+        : { text: "Done." },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Check shell lifetime" });
+  const approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  const state = await done(id);
+  const output = state.events.find((e) => e.name === "bash");
+  assert.equal(output.text, "ready");
+  assert.equal(output.kind, "tool");
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  await assert.rejects(stat(join(folder, "orphan.txt")), { code: "ENOENT" });
+});
