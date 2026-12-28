@@ -83,6 +83,6 @@ clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$h
 BW_SYSTEM_QUIT="$helper/mac-quit" node --test tests/mac-lifecycle.mjs
 ```
 
-The helper checks the fixture PID and executable path before requesting termination. The test covers the server owner and an independent client during an active coding turn.
+The helper checks the fixture PID and executable path before requesting termination. Apple Silicon CI runs it alongside the deterministic test. Both exercise the owner and an attached client during a coding turn, check the termination acknowledgement and confirm that the original model request finishes. The delegate treats Cancel as a refusal and waits for the Blood worker to hand off or stop the server before approving an owner quit. An attached client can quit immediately.
 
 **Manual logout check still required.** In a disposable macOS VM, start a turn with the test provider, request logout from the Apple menu, and exercise both cancellation and confirmation in separate runs. Check that cancellation keeps the same turn alive and confirmation lets logout finish without repeated prompts. Log back in, reopen the site and verify that the server lock is available and saved history loads. Repeat with a client connected to a separately started server. A process quit request alone cannot verify the login window’s logout sequence.

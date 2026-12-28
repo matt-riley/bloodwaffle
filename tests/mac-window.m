@@ -110,7 +110,22 @@ static void testQuitChoices(void) {
     assert([host windowShouldClose:window] && !host.keepRunning);
     host.ownsServer = NO;
     assert([host windowShouldClose:window] && host.warnings == 3);
-    puts("Last-window close respects ownership, cancellation, keep and explicit stop");
+    assert([host applicationShouldTerminate:NSApp] == NSTerminateNow);
+    host.ownsServer = YES;
+    host.choice = NSAlertSecondButtonReturn;
+    assert([host applicationShouldTerminate:NSApp] == NSTerminateCancel);
+    host.choice = NSAlertFirstButtonReturn;
+    assert([host applicationShouldTerminate:NSApp] == NSTerminateLater);
+    assert(host.keepRunning);
+    assert([host applicationShouldTerminate:NSApp] == NSTerminateLater);
+    assert(![host windowShouldClose:window]);
+    assert(waffle_choice() == 2);
+    QuitHost *stop = [QuitHost new];
+    stop.ownsServer = YES;
+    stop.choice = NSAlertThirdButtonReturn;
+    assert([stop applicationShouldTerminate:NSApp] == NSTerminateLater);
+    assert(waffle_choice() == 1);
+    puts("Last-window and app quits respect ownership, cancellation, keep and explicit stop");
 }
 
 // Keep the real WKNavigationDelegate and WKUIDelegate paths. Only the

@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#include <pthread.h>
 
 static NSString *string(const char *p, size_t n) {
     return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
@@ -28,7 +29,29 @@ void waffle_error(const char *p, size_t n) {
     }
 }
 
-int32_t waffle_retry_handoff(void) {
+int32_t waffle_version(char *out, size_t len) {
+    @autoreleasepool {
+        NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        const char *v = version.UTF8String;
+        if (!v || strlen(v) > len) return -1;
+        memcpy(out, v, strlen(v));
+        return (int32_t)strlen(v);
+    }
+}
+
+int32_t waffle_confirm(const char *p, size_t n) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Connect to the running server?";
+        alert.informativeText = string(p, n);
+        [alert addButtonWithTitle:@"Connect"];
+        [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\e";
+        return [alert runModal] == NSAlertFirstButtonReturn;
+    }
+}
+
+static BOOL retryHandoff(void) {
     @autoreleasepool {
         NSAlert *alert = [NSAlert new];
         alert.messageText = @"Couldn’t keep the server running";
@@ -37,6 +60,26 @@ int32_t waffle_retry_handoff(void) {
         [alert addButtonWithTitle:@"Stop Server and Quit"];
         return [alert runModal] == NSAlertFirstButtonReturn;
     }
+}
+
+// There is one launcher-owned server per process. Only this choice crosses
+// the bridge. The worker holds the child handle and all server credentials.
+static pthread_mutex_t choiceLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t choiceReady = PTHREAD_COND_INITIALIZER;
+static int32_t pendingChoice;
+static void requestShutdown(BOOL keep) {
+    pthread_mutex_lock(&choiceLock);
+    pendingChoice = keep ? 2 : 1;
+    pthread_cond_signal(&choiceReady);
+    pthread_mutex_unlock(&choiceLock);
+}
+int32_t waffle_choice(void) {
+    pthread_mutex_lock(&choiceLock);
+    while (!pendingChoice) pthread_cond_wait(&choiceReady, &choiceLock);
+    int32_t result = pendingChoice;
+    pendingChoice = 0;
+    pthread_mutex_unlock(&choiceLock);
+    return result;
 }
 
 @interface WaffleHost : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate, NSMenuItemValidation>
@@ -48,6 +91,9 @@ int32_t waffle_retry_handoff(void) {
 @property NSHashTable<WKWebView *> *retrying;
 @property BOOL test;
 @property BOOL waitForQuit;
+@property BOOL systemQuit;
+@property BOOL terminating;
+@property BOOL lastWindowConfirmed;
 @property BOOL loaded;
 @property BOOL ownsServer;
 @property BOOL confirmingQuit;
@@ -99,15 +145,43 @@ int32_t waffle_retry_handoff(void) {
     return YES;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
-    if ([self confirmQuit]) [self stop];
-    return NSTerminateCancel; // Return from -run so Blood can reap its server.
+    if (self.test) { puts("Desktop quit callback"); fflush(stdout); }
+    if (self.terminating) return NSTerminateLater;
+    if (!self.lastWindowConfirmed && ![self confirmQuit]) return NSTerminateCancel;
+    if (!self.ownsServer) return NSTerminateNow;
+    self.terminating = YES;
+    requestShutdown(self.keepRunning);
+    return NSTerminateLater;
+}
+- (void)shutdownCompleted:(int32_t)status {
+    if (!self.terminating) return;
+    if (status == 2) {
+        requestShutdown(retryHandoff());
+        return;
+    }
+    if (status != 0) {
+        if (self.test) { fputs("Server handoff failed\n", stderr); fflush(stderr); }
+        else {
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = @"The local server could not be kept running.";
+            [alert runModal];
+        }
+    }
+    [NSApp replyToApplicationShouldTerminate:YES];
+}
+- (void)applicationWillTerminate:(NSNotification *)note {
+    if (self.test) { puts("Desktop approved termination"); fflush(stdout); }
 }
 - (BOOL)windowShouldClose:(NSWindow *)window {
+    if (self.terminating) return NO;
     return self.windows.count > 1 || ![self.windows containsObject:window] || [self confirmQuit];
 }
 - (void)windowWillClose:(NSNotification *)note {
     [self.windows removeObject:note.object];
-    if (!self.windows.count) [self stop];
+    if (!self.windows.count && !self.terminating) {
+        self.lastWindowConfirmed = YES;
+        [NSApp terminate:nil];
+    }
 }
 - (WKWebView *)browserForWindow:(NSWindow *)window {
     if (!window || ![self.windows containsObject:window]) return nil;
@@ -198,16 +272,10 @@ int32_t waffle_retry_handoff(void) {
             // request a normal application quit during an active turn.
             puts("Desktop ready");
             fflush(stdout);
+            if (self.systemQuit) return;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
                 [NSFileHandle.fileHandleWithStandardInput availableData];
-                // The unattended app has no foreground window. Deliver the
-                // delegate callback directly instead of asking the desktop
-                // session to terminate a hidden application.
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    puts("Desktop quit callback");
-                    fflush(stdout);
-                    [self applicationShouldTerminate:NSApp];
-                });
+                dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
             });
         }];
     });
@@ -319,19 +387,33 @@ int32_t waffle_retry_handoff(void) {
 }
 @end
 
+// NSApplication runs a modal loop after NSTerminateLater. Schedule the
+// reply in that loop even if the worker completes before the delegate returns.
+void waffle_completed(int32_t status) {
+    @autoreleasepool {
+        CFRunLoopRef loop = CFRunLoopGetMain();
+        CFRunLoopPerformBlock(loop, (__bridge CFArrayRef)@[NSModalPanelRunLoopMode, NSDefaultRunLoopMode], ^{
+            [(WaffleHost *)NSApp.delegate shutdownCompleted:status];
+        });
+        CFRunLoopWakeUp(loop);
+    }
+}
+
 int32_t waffle_window(const char *p, size_t n, int32_t smoke, int32_t owner) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:smoke ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
         WaffleHost *host = [WaffleHost new];
         host.test = smoke != 0;
-        host.waitForQuit = smoke == 2;
+        host.waitForQuit = smoke == 2 || smoke == 3;
+        host.systemQuit = smoke == 3;
         host.ownsServer = owner != 0;
         host.start = [NSURL URLWithString:string(p,n)];
         host.home = [NSURL URLWithString:@"/" relativeToURL:host.start].absoluteURL;
         NSApp.delegate = host;
         [NSApp run];
-        if (smoke && !host.loaded) return 1;
-        return host.keepRunning ? 2 : 0;
+        // Automatic smoke completion and load failure stop -run directly.
+        if (host.ownsServer && !host.terminating) requestShutdown(NO);
+        return smoke && !host.loaded ? 1 : 0;
     }
 }
