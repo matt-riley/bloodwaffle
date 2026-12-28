@@ -18,7 +18,8 @@ plutil -lint "$contents/Info.plist"
 for key in CFBundleShortVersionString CFBundleVersion; do
   test "$(plutil -extract "$key" raw "$contents/Info.plist")" = "$(cat version.txt)"
 done
-cp mac/Bloodwaffle.icns "$contents/Resources/"
+sh scripts/notices.sh "$stage/legal"
+cp mac/Bloodwaffle.icns "$stage/legal/NOTICE.txt" "$contents/Resources/"
 cp "${BW_BINARY:-bloodwaffle}" "$contents/MacOS/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$contents/MacOS/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$app"

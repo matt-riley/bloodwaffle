@@ -4,16 +4,57 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+function checkLinux(file, header) {
+  // Both Linux targets use little-endian ELF64. e_machine is EM_X86_64
+  // (62) or EM_AARCH64 (183). Executables may be fixed-address or PIE.
+  const machine = file.endsWith("_amd64.tar.gz") ? 62 : 183;
+  if (
+    header.length < 64 ||
+    !header
+      .subarray(0, 7)
+      .equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1])) ||
+    ![0, 3].includes(header[7]) ||
+    ![2, 3].includes(header.readUInt16LE(16)) ||
+    header.readUInt16LE(18) !== machine ||
+    header.readUInt32LE(20) !== 1 ||
+    header.readUInt16LE(52) !== 64
+  )
+    throw new Error(file + " has the wrong ELF header or architecture");
+}
+
 function validate(dir, file, sha, version, mac) {
   const data = readFileSync(join(dir, file));
   const tar = (...args) =>
     execFileSync("tar", args, { cwd: dir, encoding: "utf8" }).trim();
-  const contents = new Set(tar("-tzf", file).split("\n"));
+  const member = (name) =>
+    execFileSync("tar", ["-xOzf", file, name], {
+      cwd: dir,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  const paths = tar("-tzf", file).split("\n");
+  const contents = new Set(paths);
+  if (
+    contents.size !== paths.length ||
+    paths.some(
+      (name) =>
+        name.startsWith("/") ||
+        name.split("/").some((part) => part === "." || part === "..") ||
+        name.includes("//"),
+    ) ||
+    tar("-tvzf", file)
+      .split("\n")
+      .some((line) => !/^[-d]/.test(line))
+  )
+    throw new Error(file + " has unsafe or duplicate archive entries");
+  if (!/^-[r-][w-]x/.test(tar("-tvzf", file, "bloodwaffle")))
+    throw new Error(file + " must contain an executable CLI");
+  if (!mac) checkLinux(file, member("bloodwaffle"));
   const entries = [
     "bloodwaffle",
     "version.txt",
     "COMMIT",
     "README.md",
+    "NOTICE.txt",
     "LICENSE",
     "notices/Earendil-LICENSE",
     "notices/Blood-LICENSE",
@@ -26,6 +67,7 @@ function validate(dir, file, sha, version, mac) {
     entries.push(
       "Bloodwaffle.app/Contents/Info.plist",
       "Bloodwaffle.app/Contents/Resources/Bloodwaffle.icns",
+      "Bloodwaffle.app/Contents/Resources/NOTICE.txt",
       "Bloodwaffle.app/Contents/MacOS/Bloodwaffle",
       "Bloodwaffle.app/Contents/MacOS/bloodwaffle-server",
     );
@@ -36,6 +78,25 @@ function validate(dir, file, sha, version, mac) {
     throw new Error(file + " has the wrong commit");
   if (tar("-xOzf", file, "version.txt") !== version)
     throw new Error(file + " has the wrong version");
+  const notice = member("NOTICE.txt");
+  if (
+    mac &&
+    !notice.equals(member("Bloodwaffle.app/Contents/Resources/NOTICE.txt"))
+  )
+    throw new Error(file + " has mismatched app NOTICE.txt");
+  for (const name of [
+    "LICENSE",
+    ...paths.filter((p) => p.startsWith("notices/") && !p.endsWith("/")),
+  ]) {
+    const source = member(name);
+    const section = Buffer.concat([
+      Buffer.from("----- " + name.split("/").at(-1) + " -----\n"),
+      source,
+      Buffer.from("\n"),
+    ]);
+    if (!source.length || !notice.includes(section))
+      throw new Error(file + " has incomplete NOTICE.txt for " + name);
+  }
   return createHash("sha256").update(data).digest("hex");
 }
 

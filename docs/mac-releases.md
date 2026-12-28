@@ -72,7 +72,7 @@ The workflow uses the release scripts on `main`, tests the exact requested commi
 
 ## Verifying the packaged app
 
-With signing enabled, separate Intel and Apple Silicon jobs verify the signed archive checksums, code signature and Gatekeeper assessment, then launch the packaged app without signing credentials. Publication waits for both jobs. The ad-hoc release path still carries the Gatekeeper warning. The signing helper sends keychain passwords via standard input and limits notarization diagnostics to validated fields. Use the credential setup helper’s generated password. Distribution archives carry the compiler license as `notices/Blood-LICENSE`.
+With signing enabled, separate Intel and Apple Silicon jobs verify the signed archive checksums, code signature and Gatekeeper assessment, then launch the packaged app without signing credentials. Publication waits for both jobs. The ad-hoc release path still carries the Gatekeeper warning. The signing helper sends keychain passwords via standard input and limits notarization diagnostics to validated fields. Use the credential setup helper’s generated password. Distribution archives carry the compiler license as `notices/Blood-LICENSE`. The builder combines the project license and third-party notices into `NOTICE.txt`, which Homebrew copies into the CLI keg. An identical copy lives in `Bloodwaffle.app/Contents/Resources` before signing. CI stages a disposable keg and app to check these files.
 
 To exercise a macOS quit request after building the app, run these commands from the repository root.
 

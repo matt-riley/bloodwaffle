@@ -1,14 +1,18 @@
 #!/bin/sh
-# Use unique disposable volumes and the normal loopback mapping. Requires
-# a free loopback port. Never target a developer's volumes.
-port=${BLOODWAFFLE_PORT:-8798}
+# Only probe the port reported by our disposable server and published by
+# its own Compose project. Compose resolves .env and shell overrides itself.
 set -eu
 COMPOSE_PROJECT_NAME="bloodwaffle-test-$(date +%s)-$$"
 export COMPOSE_PROJECT_NAME
 trap 'docker compose down --volumes --rmi local' EXIT
 docker compose config --quiet
 docker compose up --build --detach --wait --wait-timeout 75
-curl -fsS "http://127.0.0.1:$port/health" | grep -qx bloodwaffle
+port=$(docker compose exec -T bloodwaffle bloodwaffle status |
+  sed -nE '1s|^http://127[.]0[.]0[.]1:([0-9]+) .*|\1|p')
+test -n "$port"
+test "$(docker compose port bloodwaffle "$port")" = "127.0.0.1:$port"
+echo "Checking disposable Compose listener 127.0.0.1:$port"
+curl --noproxy '*' -fsS "http://127.0.0.1:$port/health" | grep -qx bloodwaffle
 if docker compose logs | grep -q '#owner='; then
   echo "Unexpected owner link in container logs" >&2
   exit 1

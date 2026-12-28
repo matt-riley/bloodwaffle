@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { publish, releaseTarget } from "../scripts/publish.mjs";
+import { publish, releaseTarget, verifyArchives } from "../scripts/publish.mjs";
 import { renderCask } from "../scripts/homebrew.mjs";
 
 const commit = "a".repeat(40);
@@ -63,7 +64,7 @@ function fixture(
     if (failUpload && args[1] === "upload") throw new Error("interrupted");
     if (failPublish && args[1] === "edit") throw new Error("still a draft");
   };
-  const bundle = (source = commit, app = true) => {
+  const bundle = (source = commit, app = true, fault = "") => {
     for (const name of [
       "COMMIT",
       "version.txt",
@@ -92,9 +93,41 @@ function fixture(
             : "fixture",
       );
     }
+    const notice = [
+      "LICENSE",
+      "Blood-LICENSE",
+      "Earendil-LICENSE",
+      "LICENSE-fit",
+      "LICENSE-xterm",
+      "THIRD-PARTY-NOTICES.md",
+      "UNICODE-LICENSE.txt",
+    ]
+      .map((name) => "----- " + name + " -----\nfixture\n")
+      .join("");
+    writeFileSync(
+      join(dir, "NOTICE.txt"),
+      fault === "cli-notice" ? "incomplete" : notice,
+    );
+    writeFileSync(
+      join(dir, "Bloodwaffle.app/Contents/Resources/NOTICE.txt"),
+      fault === "app-notice" ? "incomplete" : notice,
+    );
     for (const os of ["darwin", "linux"])
       for (const arch of ["amd64", "arm64"]) {
-        writeFileSync(join(dir, "bloodwaffle"), os + "-" + arch);
+        const cli = join(dir, "bloodwaffle");
+        if (os === "linux") {
+          const header = Buffer.alloc(64);
+          header.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+          header.writeUInt16LE(3, 16);
+          header.writeUInt16LE(
+            (arch === "amd64") !== (fault === "swapped") ? 62 : 183,
+            18,
+          );
+          header.writeUInt32LE(1, 20);
+          header.writeUInt16LE(64, 52);
+          writeFileSync(cli, fault === "invalid" ? "not ELF" : header);
+        } else writeFileSync(cli, os + "-" + arch);
+        chmodSync(cli, os === "linux" && fault === "mode" ? 0o644 : 0o755);
         const paths = [
           "COMMIT",
           "version.txt",
@@ -102,6 +135,7 @@ function fixture(
           "README.md",
           "bloodwaffle",
           "notices",
+          "NOTICE.txt",
         ];
         if (os === "darwin" && app) paths.push("Bloodwaffle.app");
         execFileSync(
@@ -124,6 +158,25 @@ function fixture(
   };
   return { calls, gh, dir, bundle, signed };
 }
+
+test("publication rejects swapped architectures, invalid ELF files and lost execute bits", (t) => {
+  const { dir, bundle } = fixture(t);
+  for (const fault of ["swapped", "invalid", "mode"]) {
+    bundle(commit, true, fault);
+    assert.throws(
+      () => verifyArchives(dir, commit, "0.1.0", ["linux"]),
+      fault === "mode" ? /executable/ : /ELF/,
+    );
+  }
+});
+
+test("publication requires complete installable notices in both packages", (t) => {
+  const { dir, bundle } = fixture(t);
+  for (const fault of ["cli-notice", "app-notice"]) {
+    bundle(commit, true, fault);
+    assert.throws(() => verifyArchives(dir, commit, "0.1.0"), /NOTICE/);
+  }
+});
 
 test("only a matching tagged draft may receive the four checked archives", (t) => {
   const { dir, gh, calls, bundle, signed } = fixture(t);

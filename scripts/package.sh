@@ -8,18 +8,12 @@ esac
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 cp "${BW_BINARY:-bloodwaffle}" "$stage/bloodwaffle"
-cp -R notices docs "$stage/"
-cp README.md LICENSE version.txt "$stage/"
+cp -R docs "$stage/"
+cp README.md version.txt "$stage/"
+sh scripts/notices.sh "$stage"
 # A draft retry checks out the exact tag commit from a workflow running on main.
 git rev-parse HEAD > "$stage/COMMIT"
-toolchain="$(dirname "$(command -v blood)")"
-if [ ! -f "$toolchain/UNICODE-LICENSE.txt" ]; then
-  toolchain="$(dirname "$(mise which blood)")"
-fi
-cp "$toolchain/LICENSE" "$stage/notices/Blood-LICENSE"
-cp "$toolchain/THIRD-PARTY-NOTICES.md" "$toolchain/UNICODE-LICENSE.txt" \
-    web/vendor/LICENSE-xterm web/vendor/LICENSE-fit "$stage/notices/"
-set -- bloodwaffle COMMIT version.txt LICENSE README.md docs notices
+set -- bloodwaffle COMMIT version.txt LICENSE NOTICE.txt README.md docs notices
 case "$TARGET" in
   darwin_*)
     arch=arm64
@@ -27,6 +21,7 @@ case "$TARGET" in
     for binary in "$stage/bloodwaffle" build/Bloodwaffle.app/Contents/MacOS/*; do
       lipo "$binary" -verify_arch "$arch"
     done
+    cmp "$stage/NOTICE.txt" build/Bloodwaffle.app/Contents/Resources/NOTICE.txt
     cp -R build/Bloodwaffle.app "$stage/"
     codesign --verify --strict --deep "$stage/Bloodwaffle.app"
     set -- "$@" Bloodwaffle.app
