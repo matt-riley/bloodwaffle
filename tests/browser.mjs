@@ -1884,3 +1884,31 @@ test("Changes labels a partial patch and navigates to its tail and back", async 
   await click(page, "Previous page");
   assert.match(await page.locator(".diff").innerText(), /First paragraph/);
 });
+
+test("incremental polls keep unchanged siblings, show renamed rows and update the open document", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  await click(page, "Welcome");
+  await btn(page, "Edit").waitFor();
+  const updates = [];
+  page.on("response", async (response) => {
+    if (!response.url().endsWith("/api") || response.status() !== 200) return;
+    const body = await response.json().catch(() => ({}));
+    if (body.partialRows) updates.push(body.rows.map((p) => p.id));
+  });
+  await api(token, { op: "rename", id: 2, name: "Team workspace" });
+  await btn(page, "Team workspace").waitFor();
+  assert.ok(await btn(page, "Welcome").isVisible());
+  await api(token, {
+    op: "edit",
+    id: 3,
+    version: 1,
+    text: "Arrived from another client",
+  });
+  await page
+    .getByText("Arrived from another client", { exact: true })
+    .waitFor();
+  await btn(page, "Team workspace").waitFor();
+  await page.waitForLoadState();
+  assert.ok(updates.some((ids) => ids.length === 1 && ids[0] === 2));
+});

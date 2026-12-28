@@ -173,7 +173,38 @@ const drafts = new Map(),
   folded = new Set();
 let pendingSend = null,
   navigation = null;
-const row = (id) => state?.rows.find((r) => r.id === Number(id));
+const row = (id) => state?.byId.get(Number(id));
+
+function indexRows(next) {
+  if (next.partialRows) {
+    if (!state || next.instance !== state.instance || next.who !== state.who)
+      throw new Error("Cannot apply changes to another workspace.");
+    if (!next.rows.length) {
+      next.rows = state.rows;
+      next.byId = state.byId;
+      next.children = state.children;
+      return;
+    }
+  }
+  next.byId = new Map(next.partialRows ? state.byId : []);
+  for (const p of next.rows) next.byId.set(p.id, p);
+  if (next.partialRows) next.rows = Array.from(next.byId.values());
+  next.children = new Map();
+  for (const p of next.rows) {
+    if (!p.active || p.kind === "global") continue;
+    if (!next.children.has(p.parent)) next.children.set(p.parent, []);
+    next.children.get(p.parent).push(p);
+  }
+  const order = { document: 1, widget: 2, session: 3, project: 4 };
+  for (const group of next.children.values())
+    group.sort(
+      (a, b) =>
+        order[a.kind] - order[b.kind] ||
+        (a.kind === "session"
+          ? b.updated - a.updated
+          : a.name.localeCompare(b.name)),
+    );
+}
 const item = () => row(selected);
 const owner = () => state?.who === 1;
 const worker = (p) => state.work && p?.role >= 2 && p.active;
@@ -540,21 +571,24 @@ async function boot(hash = location.hash) {
 }
 function purgeRevoked(next) {
   if (!state) return false;
-  const roles = new Map(next.rows.map((r) => [r.id, r.role]));
+  if (next.partialRows && state.work === next.work) return false;
+  const roles = next.byId;
   const reduced = new Set(
-    state.rows.filter((r) => r.role > (roles.get(r.id) || 0)).map((r) => r.id),
+    state.rows
+      .filter((r) => r.role > (roles.get(r.id)?.role || 0))
+      .map((r) => r.id),
   );
   const machine = state.work && !next.work;
   for (const session of terminals.values()) {
     if (
       machine ||
-      (roles.get(session.id) || 0) < 2 ||
-      !next.rows.find((r) => r.id === session.id)?.active
+      (roles.get(session.id)?.role || 0) < 2 ||
+      !roles.get(session.id)?.active
     )
       disposeTerminal(session);
   }
   if (!reduced.size && !machine) return false;
-  const lost = (id) => (roles.get(id) || 0) < 2;
+  const lost = (id) => (roles.get(id)?.role || 0) < 2;
   const inaccessible = (file) => file.document && !roles.has(file.document);
   const prune = (list) => {
     if (machine) return [];
@@ -627,6 +661,8 @@ async function refresh(force = false, route = null) {
     const after = force || state?.selected !== target ? 0 : state.revision;
     const next = await api("state", {
       id: target,
+      kind: "delta",
+      subject: state?.who || 0,
       after,
       token: instance,
       cursor: state?.selected === target ? state.cursor : "",
@@ -639,6 +675,7 @@ async function refresh(force = false, route = null) {
       renderWarning();
     }
     if (!next) return;
+    indexRows(next);
     if (next.append)
       next.events = next.events.length
         ? state.events.concat(next.events)
@@ -714,7 +751,12 @@ async function refresh(force = false, route = null) {
       edit = null;
     gate.hidden = true;
     app.hidden = false;
-    render();
+    render(
+      previous?.rows === state.rows &&
+        previous.selected === state.selected &&
+        previous.name === state.name &&
+        previous.work === state.work,
+    );
   } catch (e) {
     if (seq !== sequence || !auth) return;
     connected = false;
@@ -801,23 +843,21 @@ function branch(p, depth = 0) {
     "</div>"
   );
 }
-function tree(parent, depth = 0) {
-  const order = { document: 1, widget: 2, session: 3, project: 4 };
-  const rows = state.rows.filter(
-    (p) => p.parent === parent && p.active && p.kind !== "global",
-  );
-  return rows
-    .sort(
-      (a, b) =>
-        order[a.kind] - order[b.kind] ||
-        (a.kind === "session"
-          ? b.updated - a.updated
-          : a.name.localeCompare(b.name)),
-    )
-    .map(
-      (p) => branch(p, depth) + (folded.has(p.id) ? "" : tree(p.id, depth + 1)),
-    )
-    .join("");
+function tree(parent) {
+  const stack = [{ rows: state.children.get(parent) || [], index: 0 }];
+  const html = [];
+  while (stack.length) {
+    const frame = stack.at(-1);
+    if (frame.index === frame.rows.length) {
+      stack.pop();
+      continue;
+    }
+    const p = frame.rows[frame.index++];
+    html.push(branch(p, stack.length - 1));
+    const children = state.children.get(p.id);
+    if (children && !folded.has(p.id)) stack.push({ rows: children, index: 0 });
+  }
+  return html.join("");
 }
 function renderRail() {
   const root = row(1),
@@ -931,13 +971,13 @@ const actionButton = (a) =>
     JSON.stringify(a),
     a.version ? "primary small" : "outline small",
   );
-function render() {
+function render(unchangedRows = false) {
   const p = item(),
     start = p?.kind === "global" || p?.kind === "project",
     doc = p?.kind === "document",
     applet = p?.kind === "widget";
   document.title = (p ? p.name + " · " : "") + "Bloodwaffle";
-  renderRail();
+  if (!unchangedRows) renderRail();
   renderBar(p);
   const strip = $("#contextActions");
   strip.hidden = !state.status || !!edit;

@@ -1,0 +1,83 @@
+namespace bloodwaffle
+
+// A document edit or widget state update changes exactly one place. Keep
+// its old value until the ordered rename completes, without cloning Site.
+// The caller holds the state mutex throughout validation and commit.
+fn save_content(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { std.sys.Fs } fails { Problem } {
+    if a.op != "edit" && a.op != "widget-state" { fail invalid("Expected a content change.") }
+    let i = locate(rt.db, a.id)?
+    let prior = rt.db.places[i].clone()
+    let result = change(mut rt.db, who, a, now)?
+    let saved = try commit_content(mut rt, i)
+    if saved is .Err(e) {
+        rt.db.places[i] = move prior
+        fail e
+    }
+    rt.revision += 1
+    row_changed(mut rt, a.id)
+    rt.failed = false
+    rt.dirty = false
+    result
+}
+
+// Reuse the two unchanged spans on successive saves to a large site.
+// Only bytes produced by our own encoder for this exact Site revision
+// are eligible. No in-place file writes, auxiliary logs or new disk format.
+struct ContentCache {
+    revision: u64 = 0
+    id: u64 = 0
+    before: str = ""
+    after: str = ""
+}
+
+fn commit_content(mut rt: Runtime, i: u64) needs { std.sys.Fs } fails { Problem } {
+    // Retention can also change the backup slot. Use the normal path for
+    // it and for interleaved model work with unsaved journal entries.
+    if !rt.jobs.is_empty() || rt.dirty || rt.failed || old_editions(rt.db.places[i]) != 0 {
+        rt.contentCache = ContentCache {}
+        save_history(mut rt.db, rt.cfg.dir, i)?
+        return
+    }
+    let id = rt.db.places[i].id
+    let path = "${rt.cfg.dir}/site.json"
+    if rt.contentCache.id == id && rt.contentCache.revision == rt.revision {
+        let item = std.json.encode(rt.db.places[i])
+        if !write_parts(path, item, rt.contentCache) {
+            fail unavailable("Cannot save the site. Check disk space and permissions.")
+        }
+        rt.contentCache.revision += 1
+        return
+    }
+    rt.contentCache = ContentCache {}
+    let encoded = std.json.encode(rt.db)
+    if !write_parts(path, encoded) {
+        fail unavailable("Cannot save the site. Check disk space and permissions.")
+    }
+    if encoded.len() < 131072 || encoded.len() > 32 * MIB { return }
+    // A Place is a whole JSON object with a unique ID. Encoded strings
+    // containing JSON cannot match the unescaped keys of this object.
+    let item = std.json.encode(rt.db.places[i])
+    let .Ok(pair) = try std.text.split_once(encoded, item) else { return }
+    if pair.after.contains(item) { return }
+    rt.contentCache = ContentCache { id, revision: rt.revision + 1, before: pair.before.clone(), after: pair.after.clone() }
+}
+
+test "cached content snapshots remain byte-equivalent to a complete Site encoding" {
+    provide { Native, HostControl, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let db = fresh("Owner", "/work", 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "document",
+                name: "Other", text: std.text.repeat("A", 150000) }, 2)?
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            for n in 1..5 {
+                let _ = save_content(mut rt, OWNER, Action { op: "edit", id: 3, version: n, text: "Round $n" }, n)?
+                assert rt.contentCache.revision == rt.revision && rt.contentCache.id == 3
+                assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+            }
+            let _ = save_content(mut rt, OWNER, Action { op: "edit", id, version: 1, text: "Second item" }, 5)?
+            assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+        }
+    }
+}
