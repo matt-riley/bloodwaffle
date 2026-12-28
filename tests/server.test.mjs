@@ -2872,3 +2872,209 @@ test("a provider error before any tool does not require recovery approval", asyn
   assert.doesNotMatch(requests[1][0].content, /Interrupted run/);
   assert.equal(await readFile(join(folder, "later.txt"), "utf8"), "ok");
 });
+
+const stream = (res, ...events) => {
+  res.writeHead(200, { "Content-Type": "text/event-stream" });
+  for (const e of events) res.write("data: " + JSON.stringify(e) + "\n\n");
+  res.end();
+};
+const chatEvent = (delta, finish_reason = null) => ({
+  choices: [{ delta, finish_reason }],
+});
+
+test("chat handles repeated and split tool names and keeps reasoning private to its model", async (t) => {
+  const seen = [];
+  const { call, done, providerBase, folder } = await agent(t, {
+    blank: true,
+    onModel({ body, res, turn }) {
+      seen.push(body);
+      if (turn === 1) {
+        const part = (index, name, args, id) => ({
+          index,
+          id,
+          type: "function",
+          function: { name, arguments: args },
+        });
+        return stream(
+          res,
+          chatEvent({
+            reasoning_content: "fixture-",
+            tool_calls: [
+              part(0, "read", '{"path":', "first"),
+              part(1, "re", '{"path":', "second"),
+            ],
+          }),
+          chatEvent(
+            {
+              reasoning_content: "metadata",
+              tool_calls: [
+                part(0, "read", '"fixture.txt"}'),
+                part(1, "ad", '"fixture.txt"}'),
+              ],
+            },
+            "tool_calls",
+          ),
+        );
+      }
+      stream(
+        res,
+        chatEvent(
+          { reasoning: { malformed: true }, content: "Completed." },
+          "stop",
+        ),
+      );
+    },
+  });
+  await writeFile(join(folder, "fixture.txt"), "test contents");
+  await call("add-provider", {
+    kind: "openai-completions",
+    name: "local",
+    folder: providerBase,
+    model: "first,other",
+    flag: true,
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Read twice",
+    model: "local/first",
+    thinking: "high",
+  });
+  const state = await done(id);
+  assert.deepEqual(
+    state.events.filter((e) => e.kind === "tool").map((e) => e.name),
+    ["read", "read"],
+  );
+  assert.equal(
+    seen[1].messages.find((m) => m.tool_calls).reasoning_content,
+    "fixture-metadata",
+  );
+  assert(!JSON.stringify(state).includes("fixture-metadata"));
+  await call("prompt", {
+    id,
+    model: "local/other",
+    text: "Check history",
+    thinking: "high",
+  });
+  await done(id);
+  assert(!JSON.stringify(seen[2]).includes("fixture-metadata"));
+  assert(!JSON.stringify(seen[2]).includes("malformed"));
+});
+
+test("cross-provider history preserves paired tool IDs and isolates protocol metadata in both directions", async (t) => {
+  const seen = [];
+  const ids = ["call:1.2/3", "call/1:2.3", "bw_1", "long".repeat(24)];
+  const { call, done, providerBase } = await agent(t, {
+    onModel({ body, res, turn }) {
+      seen.push(body);
+      if (turn === 1)
+        return stream(
+          res,
+          chatEvent(
+            {
+              tool_calls: ids.map((id, index) => ({
+                index,
+                id,
+                function: { name: "repo_map", arguments: "{}" },
+              })),
+            },
+            "tool_calls",
+          ),
+        );
+      if (turn === 3)
+        return stream(
+          res,
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: {
+              type: "tool_use",
+              id: "toolu_4",
+              name: "repo_map",
+              input: {},
+            },
+          },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "tool_use" } },
+          { type: "message_stop" },
+        );
+      if (turn === 4)
+        return stream(
+          res,
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "Mapped." },
+          },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "end_turn" } },
+          { type: "message_stop" },
+        );
+      if (turn === 5)
+        return stream(res, {
+          type: "response.completed",
+          response: {
+            status: "completed",
+            output: [
+              { type: "reasoning", encrypted_content: "opaque-fixture" },
+              {
+                type: "message",
+                content: [{ type: "output_text", text: "Ready." }],
+              },
+            ],
+          },
+        });
+      stream(res, chatEvent({ content: "Next." }, "stop"));
+    },
+  });
+  for (const [name, kind] of [
+    ["messages", "anthropic-messages"],
+    ["responses", "openai-responses"],
+  ])
+    await call("add-provider", {
+      name,
+      kind,
+      model: "coder",
+      folder: providerBase,
+      flag: true,
+    });
+  const { id } = await call("prompt", { id: 2, text: "Map it" });
+  await done(id);
+  assert.deepEqual(
+    seen[1].messages
+      .filter((m) => m.role === "tool")
+      .map((m) => m.tool_call_id),
+    ids,
+  );
+  for (const model of [
+    "messages/coder",
+    "responses/coder",
+    "localtest/test-model",
+  ]) {
+    await call("prompt", { id, model, text: "Check" });
+    await done(id);
+  }
+  const blocks = seen[2].messages.flatMap((m) => m.content);
+  const mapped = blocks.filter((b) => b.type === "tool_use").map((b) => b.id);
+  assert.equal(new Set(mapped).size, ids.length);
+  for (const name of mapped) assert.match(name, /^[A-Za-z0-9_-]{1,64}$/);
+  assert.deepEqual(
+    blocks.filter((b) => b.type === "tool_result").map((b) => b.tool_use_id),
+    mapped,
+  );
+  assert.deepEqual(
+    seen[3].messages
+      .flatMap((m) => m.content)
+      .filter((b) => b.type === "tool_use")
+      .map((b) => b.id),
+    [...mapped, "toolu_4"],
+  );
+  const input = seen[4].input;
+  for (const type of ["function_call", "function_call_output"])
+    assert.deepEqual(
+      input.filter((b) => b.type === type).map((b) => b.call_id),
+      [...mapped, "toolu_4"],
+    );
+  const chat = seen[5].messages;
+  assert.equal(chat.find((m) => m.tool_call_id === "toolu_4").role, "tool");
+  assert(!JSON.stringify(chat).includes("opaque-fixture"));
+});

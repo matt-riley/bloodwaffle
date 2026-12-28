@@ -19,6 +19,7 @@ struct Message {
     error: bool = false
     provider: str = ""
     reasoning: Vec<str> = []
+    chatField: str = ""
 }
 
 @derive(std.Json, Copy)
@@ -129,6 +130,9 @@ fn chat_message(m: Message) -> str {
         content = "[${std.text.join(parts, ",")}]"
     }
     let out = "{\"role\":${q(m.role)},\"content\":$content"
+    if (m.chatField == "reasoning_content" || m.chatField == "reasoning") && m.reasoning.len() == 1 {
+        out.push(",${q(m.chatField)}:${q(m.reasoning[0])}")
+    }
     if !m.ref.is_empty() { out.push(",\"tool_call_id\":${q(m.ref)}") }
     if !m.calls.is_empty() {
         let calls: Vec<str> = []
@@ -157,7 +161,48 @@ fn chat_body(m: Model, opts: Settings, history: Vec<Message>) -> str {
     body
 }
 
-fn request_model(m: Model, opts: Settings, history: Vec<Message>) -> i32 needs { Native } fails { Problem } {
+fn portable_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 { return false }
+    }
+    true
+}
+
+// Translate only the outgoing copy. Reserve all native IDs first, then
+// allocate stable, collision-free aliases for incompatible historical IDs.
+fn adapt_history(mut history: Vec<Message>, model: Model) {
+    let reserved = std.Map.new<str, bool>()
+    for m in history {
+        for c in m.calls { reserved.insert(c.id.clone(), true) }
+    }
+    let used = std.Map.new<str, bool>()
+    let aliases = std.Map.new<str, str>()
+    let count: u64 = 0
+    for m in mut history {
+        let same = !model.scope.is_empty() && m.provider == model.scope
+        if !same || !model.reasoning {
+            m.reasoning.clear()
+            m.chatField = ""
+        }
+        for c in mut m.calls {
+            let raw = c.id.clone()
+            if (!same && !portable_id(raw)) || (used.get(raw) ?? false) {
+                count += 1
+                while reserved.get("bw_$count") ?? false { count += 1 }
+                c.id = "bw_$count"
+            }
+            aliases.insert(raw, c.id.clone())
+            used.insert(c.id.clone(), true)
+        }
+        if m.role == "tool" && (try aliases.get(m.ref)) is .Ok(id) { m.ref = id }
+    }
+}
+
+fn request_model(m: Model, opts: Settings, original: Vec<Message>) -> i32 needs { Native } fails { Problem } {
+    let history = original.clone()
+    adapt_history(mut history, m)
     let headers = "Content-Type: application/json\nAccept: text/event-stream\nExpect:\n"
     let body = ""
     if m.api == "openai-completions" || m.api == "openai-responses" {

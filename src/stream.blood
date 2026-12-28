@@ -16,6 +16,7 @@ struct Flow {
     inputs: Vec<ToolInput> = []
     stopReason: str = ""
     reasoning: Vec<str> = []
+    chatField: str = ""
     tool: str = ""
     progress: str = ""
     dialogs: Vec<Dialog> = []
@@ -42,7 +43,7 @@ fn call_delta(mut f: Flow, index: u64, id: str, name: str, args: str) {
         while f.calls.len() <= index { f.calls.push(Call {}) }
     }
     if !id.is_empty() { f.calls[index].id = id.clone() }
-    if !name.is_empty() { f.calls[index].name.push(name) }
+    if !name.is_empty() && name != f.calls[index].name { f.calls[index].name.push(name) }
     f.calls[index].args.push(args)
     f.tool = f.calls[index].name.clone()
 }
@@ -61,6 +62,15 @@ fn chat_chunk(mut f: Flow, root: std.json.DocNode) {
 
 fn chat_delta(mut f: Flow, delta: std.json.DocNode) {
     f.partial.push(field(delta, "content"))
+    // Some chat gateways stream an additional string required with a tool
+    // result. Ignore other shapes and never put it in the visible reply.
+    for key in ["reasoning_content", "reasoning"] {
+        let part = field(delta, key)
+        if part.is_empty() || (!f.chatField.is_empty() && f.chatField != key) { continue }
+        if f.chatField.is_empty() { f.chatField = key.clone(); f.reasoning.push("") }
+        f.reasoning[0].push(part)
+        break
+    }
     if delta.get("tool_calls") is .Some(calls) {
         for i in 0..calls.len() {
             let .Some(entry) = calls.at(i) else { continue }

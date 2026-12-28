@@ -406,8 +406,12 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     for c in mut calls {
         c.args = inspect_arguments(c.args).text
     }
+    if !job.flow.chatField.is_empty() && (!job.model.reasoning || calls.is_empty()) {
+        job.flow.chatField = ""
+        job.flow.reasoning.clear()
+    }
     db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls,
-        provider: job.model.name.clone(), reasoning: job.flow.reasoning.clone() })
+        provider: job.model.scope.clone(), reasoning: job.flow.reasoning.clone(), chatField: job.flow.chatField.clone() })
     let settling = job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty()
     if settling && !job.gate.edits.is_empty() {
         let verdict = conclude(mut job.gate, settings(db, job.id, cfg.folder), cfg.dir)

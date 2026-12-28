@@ -8,6 +8,7 @@ struct Model {
     api: str
     url: str
     key: str = ""
+    scope: str = ""
     context: u64 = 32768
     maxTokens: u64 = 8192
     reasoning: bool = false
@@ -153,9 +154,15 @@ fn reload_models(mut rt: Runtime) needs { std.sys.Env, std.sys.Fs } {
     rt.revision += 1
 }
 
-fn choose_model(rt: Runtime, wanted: str) -> Model fails { Problem } {
+fn choose_model(rt: Runtime, wanted: str) -> Model needs { Native } fails { Problem } {
     if rt.providers.is_empty() || (wanted.is_empty() && rt.missingDefault) { fail invalid(rt.modelError) }
-    for m in rt.providers { if wanted.is_empty() || wanted == m.name { return m.clone() } }
+    for m in rt.providers {
+        if !wanted.is_empty() && wanted != m.name { continue }
+        let result = m.clone()
+        // Names can be reused after an operator changes the API or endpoint.
+        result.scope = fingerprint("${m.name}\n${m.api}\n${m.url}")
+        return result
+    }
     fail invalid("Choose a configured model.")
 }
 
