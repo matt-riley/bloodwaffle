@@ -40,7 +40,7 @@ All four settings are initially on for machine users. **Read files and search co
 
 Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
 
-The Files panel supports previews, new uploads and downloads. Changes compares the worktree with HEAD and can display patches from the most recent 50 first-parent commits. Git review is read-only. The terminal uses a separate pseudo-terminal per connection, with handles bound to the signed-in person and item.
+The Files panel supports previews, new uploads and downloads. If the owner changes the project folder or the server restarts, reopen Files and choose the item again. API clients must return the listing’s opaque `root` value on uploads, downloads and each path attachment. Changes compares the worktree with HEAD and can display patches from the most recent 50 first-parent commits. Git review is read-only. The terminal uses a separate pseudo-terminal per connection, with handles bound to the signed-in person and item.
 
 ### Plan before coding
 
@@ -68,7 +68,7 @@ Bloodwaffle checks agent calls locally. It rejects recognised credential paths, 
 
 The server blocks writes containing recognised key formats. An assignment that might contain a credential prompts for review. Previews and tool results mask sensitive values with `[redacted]`. Decline the request if you cannot verify the intended change. The checks can miss secrets and cannot interpret every shell command. Keep secrets out of the project.
 
-The agent must read an existing file before replacing or editing it. Bloodwaffle compares its content with the session's last observation and checks again before publishing a replacement. If another editor changes it, the agent must read it again. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
+The agent must read an existing file before replacing or editing it. Bloodwaffle compares its content with the session's last observation and checks again before publishing a replacement. If another editor changes it, the agent must read it again. A partial or masked read permits targeted edits only. The agent cannot write a redaction placeholder. A replacement must preserve the file owner, group and permissions or the operation fails. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
 
 With read access, the next prompt can report changed files and Git HEAD movement. The session tracks up to 256 directly observed files and samples up to 512 project files at a Git root between successful turns. The notice names up to 12 changed paths. Reverted changes and files outside the sample may go unnoticed.
 
@@ -86,7 +86,7 @@ Bloodwaffle saves the last complete answer before asking for verification. A com
 
 The owner can explicitly enable **Load project instructions, skills and templates** for a folder. Only the configured folder is scanned. Choose this after reviewing its contents. A different folder needs its own decision.
 
-- Instructions use the first matching file, starting with `AGENTS.override.md`, `AGENTS.md`, then the supported casing variants and `CLAUDE.md`.
+- Instructions use the first non-empty file, starting with `AGENTS.override.md`, `AGENTS.md`, then the supported casing variants and `CLAUDE.md`. A higher-priority file that cannot be read as UTF-8 within 64 KiB stops the run and names the file. Fix it or remove it before retrying.
 - `.bloodwaffle/prompts/review.md` defines `/review`. Templates accept `$1`, `$2`, `$@` and `$ARGUMENTS`. Expansion treats the arguments as text.
 - `.bloodwaffle/skills/check/SKILL.md` or `.agents/skills/check/SKILL.md` defines `@check`. Include a front matter `description` and optionally `name`. Use `disable-model-invocation: true` to omit a skill from automatic suggestions to the model. An explicit mention includes the skill text.
 - Use `@` in the composer to find a document you can read. Attach at most eight items totaling 4 MiB per prompt. Each text attachment is limited to 256 KiB. The client also accepts PNG, JPEG, GIF and WebP.

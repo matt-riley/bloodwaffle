@@ -67,6 +67,23 @@ int32_t bw_project_group(const char *dir, size_t dn, const char *file, size_t fn
         !lstat(path, &staged) && S_ISREG(staged.st_mode) && folder.st_gid == staged.st_gid;
 }
 
+// A staged file normally inherits the directory group. Reusing the old
+// mode with that group would silently change who can read the replacement.
+int32_t bw_preserve_group(const char *src, size_t sn, const char *dst, size_t dn, uint32_t mode) {
+    char original[PATH_MAX], staged[PATH_MAX];
+    struct stat from, to;
+    if (path_arg(original, src, sn) || path_arg(staged, dst, dn) ||
+        lstat(original, &from) || !S_ISREG(from.st_mode) || (from.st_mode & 0777) != mode)
+        return 0;
+    int fd = open(staged, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    int ok = !fstat(fd, &to) && S_ISREG(to.st_mode) && to.st_nlink == 1 &&
+        to.st_uid == geteuid() && to.st_uid == from.st_uid &&
+        (to.st_gid == from.st_gid || !fchown(fd, (uid_t)-1, from.st_gid)) &&
+        !fstat(fd, &to) && to.st_gid == from.st_gid;
+    return close(fd) == 0 && ok;
+}
+
 // Refuse shared or symlinked state dirs. Hold an advisory lock for the server's lifetime.
 int32_t bw_private(const char *src, size_t n, int32_t lock) {
     char path[PATH_MAX];

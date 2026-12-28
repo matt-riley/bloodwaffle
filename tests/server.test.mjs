@@ -575,8 +575,10 @@ test("project transfers never overwrite, and the agent gets authorized documents
   const encode = (text) => Buffer.from(text).toString("base64");
   const photo =
     "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFUlEQVQI12P8z8DwnwEJMDGgAcICAIPRAgYt167zAAAAAElFTkSuQmCC";
+  const root = (await api(owner, { op: "files", id: 2 })).root;
   const upload = {
     op: "upload",
+    root,
     name: "scratch.txt",
     id: 2,
     text: encode("The answer is 42."),
@@ -590,7 +592,8 @@ test("project transfers never overwrite, and the agent gets authorized documents
     "The answer is 42.",
   );
   assert.equal(
-    (await api(owner, { op: "download", id: 2, folder: upload.name })).data,
+    (await api(owner, { op: "download", id: 2, folder: upload.name, root }))
+      .data,
     upload.text,
   );
   const { id: doc } = await api(owner, {
@@ -612,7 +615,7 @@ test("project transfers never overwrite, and the agent gets authorized documents
       op: "prompt",
       id: 2,
       text: "test",
-      files: [{ path: "../data/site.json" }],
+      files: [{ path: "../data/site.json", root }],
     },
     403,
   );
@@ -622,7 +625,7 @@ test("project transfers never overwrite, and the agent gets authorized documents
     text: "check",
     files: [
       { document: 3 },
-      { path: upload.name },
+      { path: upload.name, root },
       { name: "memo.md", data: encode("Memo body") },
       { name: "pixel.png", data: photo },
     ],
@@ -4107,6 +4110,7 @@ test("project writes share only within group writable folders and preserve exist
   assert.equal(await mode(join(folder, "shared/new.txt")), 0o660);
   await call("upload", {
     id: 2,
+    root: (await call("files", { id: 2 })).root,
     folder: "shared",
     name: "note.txt",
     text: Buffer.from("ok").toString("base64"),
@@ -4294,4 +4298,223 @@ test("omitted prompt options retain saved session settings, empty strings reset 
   const reset = await done(id);
   assert.deepEqual([reset.model, reset.thinking], ["", ""]);
   assert.equal(bodies[2].model, "test-model");
+});
+
+test("redaction precedes paging and incomplete reads never authorise whole-file replacement", async (t) => {
+  const canary = "SYNTHETIC_MATERIAL_42";
+  const config =
+    "DB_PASSWORD=" +
+    canary +
+    "\n-----BEGIN PRIVATE KEY-----\n" +
+    canary +
+    "\n-----END PRIVATE KEY-----\nordinary";
+  const src =
+    "type User = { password: string; }\nconst payload = { password: password };";
+  const read = (path, more = {}) => ({ name: "read", args: { path, ...more } });
+  const write = (path, content) => ({ name: "write", args: { path, content } });
+  const { folder, dir, call, requests } = await agent(t, {
+    respond: (_, n) =>
+      n === 1
+        ? {
+            calls: [
+              read("config.txt"),
+              read("config.txt", { offset: 3, limit: 1 }),
+              write("config.txt", "truncated"),
+              write("copy.txt", "[redacted]"),
+              read("source.ts"),
+              write("source.ts", src),
+              read("page.txt"),
+              write("page.txt", "part"),
+              read("boundary.txt"),
+              read("wide.txt"),
+              write("wide.txt", "part"),
+            ],
+          }
+        : { text: "Done" },
+  });
+  const short = Array(2000).fill("a").join("\n");
+  const files = {
+    "config.txt": config,
+    "source.ts": src,
+    "page.txt": short + "\nextra",
+    "boundary.txt": short,
+    "wide.txt": "x".repeat(60000),
+  };
+  for (const [name, body] of Object.entries(files))
+    await writeFile(join(folder, name), body);
+  const { id } = await call("prompt", { id: 2, text: "Read and preserve" });
+  const result = await until(async () => {
+    const s = await call("state", { id });
+    return (
+      (s.live.dialogs.length || !s.rows.find((r) => r.id === id).running) && s
+    );
+  });
+  assert.equal(result.live.dialogs.length, 0);
+  const entries = result.events.filter((e) => e.kind.startsWith("tool"));
+  assert.equal(entries.length, 11);
+  for (const body of [
+    JSON.stringify(result),
+    JSON.stringify(requests),
+    await readFile(join(dir, "site.json"), "utf8"),
+  ])
+    assert(!body.includes(canary));
+  assert.match(entries[1].text, /redacted/);
+  assert.match(entries[2].text, /incomplete|masked/);
+  assert.match(entries[3].text, /placeholder/);
+  assert.equal(entries[4].text, src);
+  assert.equal(entries[5].kind, "tool");
+  assert.match(entries[6].text, /Continue at offset 2001/);
+  assert.equal(entries[8].text, short);
+  assert.match(entries[9].text, /truncated/i);
+  for (const i of [2, 3, 7, 10]) assert.equal(entries[i].kind, "tool-error");
+  for (const [name, body] of Object.entries(files))
+    assert.equal(await readFile(join(folder, name), "utf8"), body);
+  await assert.rejects(readFile(join(folder, "copy.txt")), { code: "ENOENT" });
+});
+
+test("uploads, downloads and file attachments require the root that the person reviewed", async (t) => {
+  const { folder, call, api, token, done, requests } = await agent(t);
+  const other = join(folder, "alternative");
+  await mkdir(other);
+  for (const p of [folder, other])
+    await writeFile(join(p, "same.txt"), p === folder ? "first" : "second");
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Inherited",
+  });
+  const root = (await call("files", { id })).root;
+  assert.match(root, /^[0-9a-f]{64}$/);
+  const upload = {
+    op: "upload",
+    id,
+    root,
+    name: "note.txt",
+    text: Buffer.from("note").toString("base64"),
+  };
+  await api(token, { ...upload, root: "" }, 409);
+  await call("defaults", { id: 2, folder: other });
+  await api(token, upload, 409);
+  await api(token, { op: "download", id, folder: "same.txt", root }, 409);
+  await api(
+    token,
+    { op: "prompt", id, text: "Inspect", files: [{ path: "same.txt", root }] },
+    409,
+  );
+  for (const p of [folder, other])
+    await assert.rejects(stat(join(p, "note.txt")), { code: "ENOENT" });
+  const next = (await call("files", { id, text: "same.txt" })).root;
+  assert.notEqual(next, root);
+  await api(token, { ...upload, root: next });
+  assert.equal(await readFile(join(other, "note.txt"), "utf8"), "note");
+  await call("prompt", {
+    id,
+    text: "Inspect",
+    files: [{ path: "same.txt", root: next }],
+  });
+  await done(id);
+  assert.equal(requests.length, 1);
+  assert.match(JSON.stringify(requests[0]), /second/);
+});
+test("priority project instructions distinguish missing and empty files from unusable ones", async (t) => {
+  const { folder, call, done, requests, providerBase } = await agent(t);
+  await call("add-provider", {
+    name: "large",
+    model: "local",
+    kind: "openai-completions",
+    folder: providerBase,
+    maxTokens: 2048,
+    contextWindow: 128000,
+  });
+  await call("defaults", { id: 2, folder, flag: true, model: "large/local" });
+  const file = join(folder, "AGENTS.override.md");
+  await writeFile(join(folder, "AGENTS.md"), "Secondary instructions");
+  async function run() {
+    const { id } = await call("prompt", { id: 2, text: "Inspect" });
+    return (await done(id)).events.at(-1);
+  }
+  for (const body of [undefined, "", "A".repeat(65536)]) {
+    if (body !== undefined) await writeFile(file, body);
+    assert.equal((await run()).kind, "assistant");
+    const text = requests.at(-1)[0].content;
+    if (body) {
+      assert(text.includes(body));
+      assert(!text.includes("Secondary instructions"));
+    } else assert.match(text, /Secondary instructions/);
+  }
+  for (const body of ["A".repeat(65537), Buffer.from([0xff, 0xff])]) {
+    await writeFile(file, body);
+    const error = await run();
+    assert.equal(error.kind, "error");
+    assert.match(error.text, /AGENTS\.override\.md/);
+  }
+  assert.equal(requests.length, 3);
+});
+test("directory operands accept trailing separators without accepting invalid file targets", async (t) => {
+  const { folder, call, done } = await agent(t, {
+    respond: (_, n) =>
+      n === 1
+        ? {
+            calls: [
+              ...["src", "src/", "src/."].map((p) => ({
+                name: "bash",
+                args: { command: "ls " + p },
+              })),
+              { name: "write", args: { path: "newdir/", content: "test" } },
+            ],
+          }
+        : { text: "Done" },
+  });
+  await mkdir(join(folder, "src"));
+  await writeFile(join(folder, "src", "example.txt"), "ok");
+  const { id } = await call("prompt", { id: 2, text: "List" });
+  const events = (await done(id)).events.filter((e) =>
+    e.kind.startsWith("tool"),
+  );
+  assert.equal(events.length, 4);
+  for (const e of events.slice(0, 3))
+    assert.equal(e.text.trim(), "example.txt");
+  assert.equal(events.at(-1).kind, "tool-error");
+  await assert.rejects(stat(join(folder, "newdir")), { code: "ENOENT" });
+});
+
+test("atomic edits preserve the existing owner and group, including a different authorised group", async (t) => {
+  const { chmod, chown } = await import("node:fs/promises");
+  const path = "shared.txt";
+  const { folder, call, done } = await agent(t, {
+    respond: (_, n) =>
+      n === 1
+        ? {
+            calls: [
+              { name: "read", args: { path } },
+              {
+                name: "edit",
+                args: { path, edits: [{ oldText: "old", newText: "new" }] },
+              },
+            ],
+          }
+        : { text: "Done" },
+  });
+  const file = join(folder, path);
+  await writeFile(file, "old");
+  const original = await stat(file);
+  const group = process.getgroups().find((g) => g !== original.gid);
+  if (group !== undefined) {
+    try {
+      await chown(file, original.uid, group);
+    } catch (error) {
+      if (error.code !== "EPERM") throw error;
+      t.diagnostic("Cannot assign another group on this host");
+    }
+  } else t.diagnostic("No secondary group on this host");
+  await chmod(file, 0o640);
+  const before = await stat(file);
+  const { id } = await call("prompt", { id: 2, text: "Update" });
+  await done(id);
+  const after = await stat(file);
+  assert.deepEqual(
+    [after.uid, after.gid, after.mode & 0o777],
+    [before.uid, before.gid, 0o640],
+  );
+  assert.equal(await readFile(file, "utf8"), "new");
 });

@@ -2208,6 +2208,7 @@ function agentDialog(id) {
 }
 
 let shell,
+  folderRoot = "",
   folderPath = "";
 function syncPanel() {
   const overlay =
@@ -2335,6 +2336,8 @@ async function files(path = "") {
   folderPath = path;
   try {
     const r = await api("files", { id, text: path });
+    if (!el.isConnected || id !== selected) return;
+    folderRoot = r.root;
     if (r.directory) {
       const upload = button("upload", "Upload here", "up", "", "outline");
       const ordered = r.files.sort(
@@ -2809,7 +2812,7 @@ async function act(key, value, size) {
       selectSuggestion(id);
       break;
     case "attach-path":
-      attach([{ path: value, size }]);
+      attach([{ path: value, size, root: folderRoot }]);
       break;
     case "attach-device":
       chooseFiles(false);
@@ -3277,6 +3280,7 @@ async function loadFile(file) {
 function chooseFiles(upload) {
   const picker = document.createElement("input"),
     id = selected,
+    root = folderRoot,
     folder = folderPath;
   picker.type = "file";
   picker.multiple = !upload;
@@ -3297,7 +3301,13 @@ function chooseFiles(upload) {
           ))
         )
           return;
-        await api("upload", { id, folder, name: file.name, text: file.data });
+        await api("upload", {
+          id,
+          root,
+          folder,
+          name: file.name,
+          text: file.data,
+        });
         if (selected === id && panel === "files" && folderPath === folder)
           await files(folder);
       } else await attachLocal([...picker.files], id);
@@ -3321,7 +3331,7 @@ async function attachLocal(files, id) {
 }
 async function downloadFile(path) {
   const id = selected;
-  const r = await api("download", { id, folder: path });
+  const r = await api("download", { id, root: folderRoot, folder: path });
   if (id !== selected || !worker(item())) return;
   const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
   const a = document.createElement("a");

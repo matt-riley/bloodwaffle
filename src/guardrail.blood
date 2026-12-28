@@ -12,7 +12,9 @@ fn refuse_call(reason: str) -> Risk { Risk { level: REFUSE, reason: reason.clone
 
 fn path_risk(path: str, writing: bool) -> Risk {
     let lower = std.text.lower(path)
-    if lower.contains(".config/gh/hosts.yml") || lower.contains(".config/gcloud/") || lower == "/etc/shadow" {
+    if lower.contains(".bloodwaffle/site.json") || lower.contains(".bloodwaffle/providers.json") ||
+        lower.contains(".bloodwaffle/models.json") || lower.contains(".bloodwaffle/login.json") ||
+        lower.contains(".config/gh/hosts.yml") || lower.contains(".config/gcloud/") || lower == "/etc/shadow" {
         return refuse_call("Access to credential stores is blocked.")
     }
     let control = false
@@ -51,7 +53,9 @@ fn shell_words(raw: str, boundaries: bool = false) -> Vec<str> {
     let line = raw.replace("'", "").replace("\"", "").replace("\\", "")
     let boundary = if boundaries { " ; " } else { " " }
     for sep in [";", "|", "&", "(", ")", "{", "}", "\n", "\r", "\u{60}"] { line = line.replace(sep, boundary) }
-    line = line.replace("=", if boundaries { " = " } else { " " })
+    // An empty assignment is one argument. Splitting on '=' would
+    // consume the following program as its value.
+    if !boundaries { line = line.replace("=", " ") }
     for sep in ["<", ">", ",", "#"] { line = line.replace(sep, " ") }
     std.text.split_whitespace(line)
 }
@@ -65,10 +69,32 @@ fn service_query(name: str, next: str) -> bool {
     }
 }
 
+// Lexical normalisation covers paths which do not yet exist. Existing
+// operands are also checked against the canonical project and data roots.
+fn normal_operand(word: str) -> str {
+    let parts: Vec<str> = []
+    let absolute = word.starts_with("/")
+    for part in word.split("/") {
+        if part == "." || part.is_empty() { continue }
+        if part == ".." {
+            if !parts.is_empty() && parts[parts.len()-1] != ".." {
+                parts.truncate(parts.len()-1)
+                continue
+            }
+            if absolute { continue }
+        }
+        parts.push(part.clone())
+    }
+    let value = std.text.join(parts, "/")
+    if absolute { return "/$value" }
+    if value.is_empty() { "." } else { value }
+}
+
 fn protected_root(word: str) -> bool {
-    let value = std.text.strip_suffix(word, "/*") ?? (std.text.strip_suffix(word, "/") ?? word.clone())
+    let path = normal_operand(word)
+    let value = std.text.strip_suffix(path, "/*") ?? path.clone()
     match value {
-        "" | "~" | "$$home" | "." | ".." | "/home" | "/users" | "/root" | "/etc" |
+        "" | "/" | "*" | "~" | "$$home" | "." | ".." | "/home" | "/users" | "/root" | "/etc" |
         "/usr" | "/system" | "/var" | "/bin" | "/sbin" | "/boot" | "/lib" | "/opt" => true
         _ => false
     }
@@ -109,12 +135,17 @@ fn invocation_risk(words: Vec<str>) -> Risk {
     let dependency = false
     let program = ""
     let skip: u64 = 0
+    let duration = false
+    let targetFlag = false
+    let wrapper = ""
     for i in 0..words.len() {
         let word = words[i]
         let name = command_name(word)
         let first = program.is_empty()
         let next = if i+1 < words.len() { words[i+1].clone() } else { "" }
-        let path = path_risk(word, true)
+        let operand = if (try std.text.split_once(word, "=")) is .Ok(pair) { pair.after.clone() } else { word.clone() }
+        let normalized = normal_operand(operand)
+        let path = path_risk(normalized, true)
         if path.level == REFUSE { return path }
         if path.level == REVIEW { control = true }
         // Git can read a path from a tree or index even when there is no
@@ -124,23 +155,49 @@ fn invocation_risk(words: Vec<str>) -> Risk {
             if tree_path.level == REFUSE { return tree_path }
             if tree_path.level == REVIEW { control = true }
         }
-        if !first && protected_root(word) && (!moving || !next.is_empty()) { root = true }
-        if word.starts_with("/dev/disk") || word.starts_with("/dev/rdisk") || word.starts_with("/dev/sd") || word.starts_with("/dev/nvme") ||
-            (first && name.starts_with("mkfs.")) || word.starts_with("/etc/cron") || word.contains("/launchagents/") ||
-            word.contains("/launchdaemons/") || word.contains("/systemd/") {
+        if moving && (word == "-t" || word.starts_with("-t") || word.starts_with("--target-directory")) { targetFlag = true }
+        if !first && (!moving || targetFlag || !next.is_empty()) &&
+            (protected_root(word) || word.contains("$$") || word.contains("*") || word.contains("?") || word.contains("[")) { root = true }
+        if normalized.starts_with("/dev/disk") || normalized.starts_with("/dev/rdisk") || normalized.starts_with("/dev/sd") || normalized.starts_with("/dev/nvme") ||
+            (first && name.starts_with("mkfs.")) || normalized.starts_with("/etc/cron") || normalized.contains("/launchagents/") ||
+            normalized.contains("/launchdaemons/") || normalized.contains("/systemd/") {
             return refuse_call("Disk operations and persistent system changes are blocked.")
         }
         if first {
             if i < skip { continue }
-            if next == "=" && symbol_name(word) { skip = i+3; continue }
+            if (try std.text.split_once(word, "=")) is .Ok(pair) && symbol_name(pair.before) { continue }
             if name == "sudo" || name == "su" || name == "doas" { privilege = true }
-            if word == "-u" || word == "-g" || word == "-n" || name == "timeout" { skip = i+2; continue }
-            if word.starts_with("-") { continue }
+            if name == "timeout" { duration = true; wrapper = name.clone(); continue }
+            if word.starts_with("-") {
+                let takesValue = match wrapper {
+                    "sudo" | "doas" | "su" => match word { "-u" | "-g" | "--user" | "--group" | "-p" | "--prompt" | "--chdir" => true
+                        _ => false }
+                    "timeout" => match word { "-k" | "--kill-after" | "-s" | "--signal" => true
+                        _ => false }
+                    "env" => match word { "-u" | "--unset" | "-c" | "--chdir" => true
+                        _ => false }
+                    "nice" => word == "-n" || word == "--adjustment"
+                    "xargs" => match word { "-n" | "-p" | "-i" | "-l" | "-s" | "-a" | "-d" => true
+                        _ => false }
+                    _ => false
+                }
+                if takesValue { skip = i+2 }
+                continue
+            }
+            if duration { duration = false; continue }
             match name {
                 "sudo" | "doas" | "su" | "env" | "command" | "exec" | "nohup" | "time" | "nice" |
-                "sh" | "bash" | "zsh" | "xargs" => continue
+                "sh" | "bash" | "zsh" | "xargs" => { wrapper = name.clone(); continue }
                 _ => program = name.clone()
             }
+        } else if program == "find" && (name == "-exec" || name == "-execdir" || name == "-ok" || name == "-okdir") {
+            if i+1 >= words.len() || words.len() > 256 { return refuse_call("Cannot verify a nested command.") }
+            // Switch to the embedded invocation without recursively
+            // re-parsing the rest of the line.
+            program = ""
+            wrapper = ""
+            deleting = true
+            continue
         } else if program == "find" && name == "-delete" {
             removes = true
             deleting = true
@@ -229,22 +286,91 @@ fn shell_risk(command: str) -> Risk {
     Risk {}
 }
 
-fn tool_risk(call: Call, opts: Settings, dir: str) -> Risk needs { Native, std.sys.Fs } {
+fn absolute_operand(word: str, folder: str, home: str) -> str {
+    if word.starts_with("/") { return normal_operand(word) }
+    for prefix in ["~", "$$HOME", "$${HOME}"] {
+        if word == prefix { return home.clone() }
+        if (try std.text.strip_prefix(word, "$prefix/")) is .Ok(rel) { return normal_operand("$home/$rel") }
+    }
+    normal_operand("$folder/$word")
+}
+
+fn private_operand(path: str, dir: str, folder: str) -> bool {
+    if inside_data(path, dir) || path == "/etc/shadow" { return true }
+    if path.starts_with("$folder/") { return false }
+    match std.text.lower(command_name(path)) {
+        "site.json" | "login.json" | "providers.json" | "models.json" => true
+        _ => false
+    }
+}
+
+// Also check literal operands containing spaces. The conservative token pass
+// above handles nested commands. Neither pass evaluates shell expansions.
+fn path_words(command: str) -> Vec<str> {
+    let words = shell_words(command)
+    let bytes: [u8] = command
+    let at: u64 = 0
+    let escaped = false
+    let quote: u8 = 0
+    let token = ""
+    for i in 0..bytes.len {
+        let c = bytes[i]
+        if escaped { escaped = false; continue }
+        if c == 92 && quote != 39 && i+1 < bytes.len {
+            if at < i { token.push(command[at..i]) }
+            at = i+1
+            escaped = true
+            continue
+        }
+        let delimiter = quote == 0 && (std.text.is_ascii_space(c) || c == 61 || c == 59 || c == 124 || c == 38 || c == 60 || c == 62)
+        if delimiter || (quote == 0 && (c == 39 || c == 34)) || (quote != 0 && quote == c) {
+            if at < i { token.push(command[at..i]) }
+            at = i+1
+            if delimiter {
+                if !token.is_empty() && !words.contains(token) { words.push(token.clone()) }
+                token = ""
+            } else { quote = if quote == 0 { c } else { 0u8 } }
+        }
+        if words.len() > 256 { break }
+    }
+    if at < bytes.len { token.push(command[at..]) }
+    if !token.is_empty() && !words.contains(token) { words.push(token) }
+    words
+}
+
+fn tool_risk(call: Call, opts: Settings, cfg: Config) -> Risk needs { Native, std.sys.Fs } {
+    let dir = cfg.dir
     if (canonical(opts.folder) ?? "") != opts.folder { return refuse_call("The project folder moved. Check the workspace settings.") }
     if search_tool(call.name) { return Risk {} }
     let .Ok(doc) = try std.json.Doc.parse(call.args) else { return refuse_call("Malformed tool arguments.") }
     let n = doc.root()
     if call.name == "bash" {
         let command = field(n, "command")
+        if command.len() > 65536 { return refuse_call("Command is too long to check.") }
         let risk = shell_risk(command)
         if risk.level == REFUSE { return risk }
-        let words = shell_words(command)
-        if words.len() > 64 { return ask_review("Review the full command and its effects before running.") }
+        let words = path_words(command)
+        if words.len() > 256 { return refuse_call("Too many operands to check safely. Split the command.") }
+        let home = ""
+        for entry in cfg.shell_env {
+            if (try std.text.strip_prefix(entry, "HOME=")) is .Ok(value) { home = value.clone() }
+        }
+        let deleting = words.contains("rm") || words.contains("rmdir") || words.contains("unlink") || words.contains("trash")
         for word in words {
-            if !simple_path(word) || word == "." || word.is_empty() { continue }
-            if (try std.sys.Fs.lstat("${opts.folder}/$word")).is_err() { continue }
-            let .Ok(path) = try tool_path(opts, dir, word, false) else { return refuse_call("This command names a path outside the project.") }
-            let file = path_risk(std.text.strip_prefix(path, "${opts.folder}/") ?? path.clone(), false)
+            if word.starts_with("-") || word.is_empty() { continue }
+            let abs = absolute_operand(word, opts.folder, home)
+            let raw = if word.starts_with("/") { word.clone() } else { "${opts.folder}/$word" }
+            let resolved = canonical(raw) ?? (canonical(abs) ?? abs.clone())
+            if private_operand(abs, dir, opts.folder) || private_operand(resolved, dir, opts.folder) {
+                return refuse_call("Access to private server data is blocked.")
+            }
+            if deleting && (resolved == opts.folder || resolved == home || protected_root(resolved)) {
+                return refuse_call("Destructive changes at a project, home or filesystem root are blocked.")
+            }
+            if !inside_data(resolved, opts.folder) && inside_data(abs, opts.folder) {
+                return refuse_call("This command names a path outside the project.")
+            }
+            let file = path_risk(std.text.strip_prefix(resolved, "${opts.folder}/") ?? resolved.clone(), false)
             if file.level == REFUSE { return file }
         }
         if !opts.trusted && words.contains("git") && risk.level == 0 {
@@ -360,4 +486,35 @@ test "shell review distinguishes command targets from arguments and later comman
         "echo done; rm -rf /", "sudo rm -rf /home", "find . -delete"] {
         assert shell_risk(line).level == REFUSE
     }
+}
+
+test "mandatory policy survives empty assignments, wrapped tools and directory normalisation" {
+    // Inert classification inputs. No process or filesystem capability.
+    for prefix in ["LOCAL=", "LOCAL=''", "env LOCAL=", "timeout -k 2 3", "sudo -n", "command --"] {
+        assert shell_risk("$prefix dd status=none").level == REFUSE
+    }
+    for path in ["./", ".//.", "build/..", "./*", "//", "/home//.", "/var/./*"] {
+        assert protected_root(path)
+    }
+    assert shell_risk("find sample -exec dd status=none ;").level == REFUSE
+    assert shell_risk("find sample -execdir dd status=none ;").level == REFUSE
+    assert shell_risk("mv -t sample .").level == REFUSE
+    assert shell_risk("mv --target-directory=sample .").level == REFUSE
+    assert shell_risk("cat /etc//./shadow").level == REFUSE
+    assert shell_risk("cat .bloodwaffle/site.json").level == REFUSE
+    assert shell_risk("env LOCAL=1 printf message").level == REVIEW
+    assert shell_risk("echo delete .").level == 0
+}
+
+test "private roots are protected independently of shell review" {
+    let dir = "/fixtures/private store"
+    let home = "/fixtures"
+    let folder = "/fixtures/work"
+    for input in ["~/private store", "$$HOME/private store/site.json", "../private store/login.json",
+        "/fixtures//private store/./history", "../keys/providers.json"] {
+        let path = absolute_operand(input, folder, home)
+        assert private_operand(path, dir, folder)
+    }
+    assert !private_operand("/fixtures/work/models.json", dir, folder)
+    assert !private_operand("/fixtures/private store2/file.txt", dir, folder)
 }

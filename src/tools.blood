@@ -1,10 +1,17 @@
 namespace bloodwaffle
 
 fn tool_path(opts: Settings, dir: str, path: str, create: bool) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    resolve_operand(opts, dir, path, if create { .Create } else { .File })?
+}
+
+@derive(Copy)
+enum Operand { File, Create, Inspect }
+
+fn resolve_operand(opts: Settings, dir: str, path: str, intent: Operand) -> str needs { Native, std.sys.Fs } fails { Problem } {
     let base = canonical(opts.folder)?
     let relative = std.text.strip_prefix(path, "$base/") ?? path.clone()
     if relative.is_empty() || relative.starts_with("/") || relative.contains("\u{0}") { fail denied() }
-    if relative.ends_with("/") || relative.ends_with("/.") { fail invalid("Expected a file path.") }
+    if !(intent is .Inspect) && (relative.ends_with("/") || relative.ends_with("/.")) { fail invalid("Expected a file path.") }
     let parts = relative.split("/")
     let dest = base.clone()
     for j in 0..parts.len() {
@@ -16,11 +23,11 @@ fn tool_path(opts: Settings, dir: str, path: str, create: bool) -> str needs { N
         if std.sys.Fs.exists(dest) ?? false {
             dest = canonical(dest)?
             if !dest.starts_with("$base/") || dest == dir || dest.starts_with("$dir/") { fail denied() }
-        } else if create && j+1 < parts.len() {
+        } else if intent is .Create && j+1 < parts.len() {
             std.sys.Fs.create_dir(dest) ?? fail unavailable("Cannot make the parent directory.")
         }
     }
-    if dest == base { fail invalid("Expected a file path.") }
+    if dest == base && !(intent is .Inspect) { fail invalid("Expected a file path.") }
     dest
 }
 
@@ -35,7 +42,8 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         let .Some(text) = value.as_str() else { fail invalid("Expected text content.") }
         let path = tool_path(opts, dir, requested, false)?
         let expected = disk_hash(path)?
-        check_revision(seen, path, expected)?
+        let _ = check_revision(seen, path, expected, true)?
+        reject_placeholder(text)?
         if tool_path(opts, dir, requested, true)? != path { fail stale_file() }
         let prior: Vec<str> = []
         if opts.coding.read && expected != "missing" {
@@ -61,16 +69,19 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         if call.name == "read" {
             let offset = number(n, "offset", 1)
             let limit = number(n, "limit", opts.coding.maxLines)
-            let result = read_lines(original, offset, limit, opts.coding)?
-            remember_file(mut seen, path, fingerprint(original))
-            return result
+            // A page may start in the middle of a sensitive block. Mask
+            // first while keeping source line numbers stable.
+            let safe = inspect_credentials(original, .Source)
+            let result = read_lines(safe.text, offset, limit, opts.coding)?
+            remember_file(mut seen, path, fingerprint(original), result.complete && safe.level == 0)
+            return result.text
         }
         let expected = fingerprint(original)
-        check_revision(seen, path, expected)?
+        let complete = check_revision(seen, path, expected)?
         let updated = edit_content(original, n)?
         write_project(path, updated, expected)?
         let hash = fingerprint(updated)
-        remember_file(mut seen, path, hash)
+        remember_file(mut seen, path, hash, complete)
         mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash, debug_lines(original))
         return "Edited $label"
     }
@@ -88,6 +99,10 @@ fn write_project(path: str, text: str, expected: str) needs { Native, std.sys.Fs
     let file = std.sys.AtomicFile.create(path, 384) ?? fail unavailable("Cannot stage this change.")
     if expected == "missing" && Native.project_group(directory(path), file.temp_path().to_str() ?? "") == 1 {
         mode = 432 // 0660
+    }
+    if expected != "missing" && Native.preserve_group(path, file.temp_path().to_str() ?? "", mode) != 1 {
+        std.sys.AtomicFile.abort(move file)
+        fail conflict("Cannot safely preserve file ownership and permissions. Check the owner and group.")
     }
     let result = try stage_text(file, text, mode)
     if result is .Err(e) {
@@ -117,18 +132,25 @@ fn stage_text(file: std.sys.AtomicFile, text: str, mode: u32) needs { std.sys.Fs
     }
 }
 
-fn read_lines(text: str, offset: u64, limit: u64, coding: Coding) -> str fails { Problem } {
+struct FilePage { text: str, complete: bool }
+
+fn read_lines(text: str, offset: u64, limit: u64, coding: Coding) -> FilePage fails { Problem } {
     if offset == 0 || limit == 0 { fail invalid("Offset and limit must be positive.") }
     let line: u64 = 0
     let count: u64 = 0
     let out = ""
+    let complete = offset == 1
     for s in text.lines() {
         line += 1
         if line < offset { continue }
-        if count >= limit { break }
-        if count >= coding.maxLines || out.len() + s.len() + 1 > coding.maxBytes {
-            if count == 0 { return "${clip(s, coding.maxBytes)}\n[Long line truncated.]" }
-            out.push("\n[Truncated. Continue at offset $line.]")
+        if count >= limit && limit < coding.maxLines { complete = false; break }
+        if count >= coding.maxLines || out.len() + s.len() + (if count == 0 { 0u64 } else { 1u64 }) > coding.maxBytes {
+            complete = false
+            if count == 0 { return FilePage { text: "[Long line truncated.]\n${clip(s, coding.maxBytes)}", complete } }
+            // Keep the continuation visible even in the transcript's 50 KiB preview.
+            let marker = "[Truncated. Continue at offset $line.]"
+            if out.len() + marker.len() + 1 <= 51200 { out.push("\n$marker") }
+            else { out = "$marker\n$out" }
             break
         }
         if count > 0 { out.push("\n") }
@@ -136,7 +158,11 @@ fn read_lines(text: str, offset: u64, limit: u64, coding: Coding) -> str fails {
         count += 1
     }
     if line < offset && offset > 1 { fail invalid("Offset exceeds file length.") }
-    out
+    FilePage { text: out, complete }
+}
+
+fn reject_placeholder(text: str) fails { Problem } {
+    if text.contains("[redacted]") { fail invalid("Do not write a redaction placeholder. Edit only the visible text around it.") }
 }
 
 struct Replacement { start: u64, end: u64, text: str }
@@ -145,6 +171,7 @@ fn replacement(content: str, args: std.json.DocNode) -> Replacement fails { Prob
     let old = field(args, "oldText").replace("\r\n", "\n")
     let .Some(value) = args.get("newText") else { fail invalid("newText is required.") }
     let .Some(new_text) = value.as_str() else { fail invalid("newText must be a string.") }
+    reject_placeholder(new_text)?
     if old.is_empty() { fail invalid("oldText cannot be empty.") }
     let start = std.text.find(content, old) ?? fail invalid("oldText was not found. Read the file and retry.")
     if (std.text.rfind(content, old) ?? start) != start { fail invalid("oldText is ambiguous. Include more context.") }

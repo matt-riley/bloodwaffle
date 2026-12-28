@@ -80,6 +80,7 @@ struct Job {
     drainUntil: u64 = 0
     output: Vec<u8> = []
     clipped: bool = false
+    withheld: bool = false
     decision: i32 = 0
     approvedBy: u64 = 0
     recovery: str = ""
@@ -324,7 +325,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             record_tool(mut db, i, mut job, "The approver no longer has machine access.", true, now)
             return true
         }
-        let risk = tool_risk(call, opts, cfg.dir)
+        let risk = tool_risk(call, opts, cfg)
         if risk.level == REFUSE {
             record_tool(mut db, i, mut job, "Blocked. ${risk.reason}", true, now)
             return true
@@ -583,7 +584,10 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         }
     }
     job.round += 1
-    if opts.trusted { add_instructions(mut opts, cfg.dir) }
+    if opts.trusted && (try add_instructions(mut opts, cfg.dir)) is .Err(e) {
+        job.error = e.error
+        return true
+    }
     if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
     if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
     let history = db.places[i].conversation.len()
