@@ -48,6 +48,10 @@ Operators can instead place `models.json` in the data directory. The application
 
 Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
 
+Enable thinking levels only on models that support them. In `models.json`, set `"reasoning": true` on the model. For Messages, Bloodwaffle selects [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/adaptive) by default and uses [manual budgets](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) for older Claude 3.7 and 4.0–4.5 IDs. Set `thinkingMode` to `manual` or `adaptive` to override detection for an alias. Manual thinking needs more than 1,024 output tokens.
+
+Provider-specific reasoning metadata, including [signed and redacted blocks](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks), can be stored in the private model history. Bloodwaffle only replays it to the same provider name, model, protocol and endpoint. It stays out of the shared transcript.
+
 ### Try a local model on Apple silicon
 
 This small test uses a native Bloodwaffle server, MLX LM 0.32.2 and an existing local copy of `mlx-community/Qwen3-0.6B-4bit`. In a Python environment with MLX LM installed, replace the path with the folder containing the model and tokenizer.

@@ -3078,3 +3078,132 @@ test("cross-provider history preserves paired tool IDs and isolates protocol met
   assert.equal(chat.find((m) => m.tool_call_id === "toolu_4").role, "tool");
   assert(!JSON.stringify(chat).includes("opaque-fixture"));
 });
+
+const blockStart = (index, content_block) => ({
+  type: "content_block_start",
+  index,
+  content_block,
+});
+const blockDelta = (index, delta) => ({
+  type: "content_block_delta",
+  index,
+  delta,
+});
+const blockStop = (index) => ({ type: "content_block_stop", index });
+const endMessage = (stop_reason = "end_turn") => [
+  { type: "message_delta", delta: { stop_reason } },
+  { type: "message_stop" },
+];
+
+test("Messages replays signed and redacted thinking only to the original endpoint and model", async (t) => {
+  const seen = [];
+  const signed = {
+    type: "thinking",
+    thinking: "fixture payload",
+    signature: "signed-block",
+  };
+  const hidden = { type: "redacted_thinking", data: "encrypted-fixture" };
+  const { call, done, providerBase, stop, start } = await agent(t, {
+    blank: true,
+    onModel({ res, body, turn }) {
+      seen.push(body);
+      if (turn === 1)
+        return stream(
+          res,
+          blockStart(0, { type: "thinking", thinking: "" }),
+          blockDelta(0, { type: "thinking_delta", thinking: "fixture " }),
+          blockDelta(0, { type: "thinking_delta", thinking: "payload" }),
+          blockDelta(0, {
+            type: "signature_delta",
+            signature: signed.signature,
+          }),
+          blockStop(0),
+          blockStart(1, hidden),
+          blockStop(1),
+          blockStart(2, { type: "text", text: "Inspecting." }),
+          blockStop(2),
+          blockStart(3, {
+            type: "tool_use",
+            id: "map",
+            name: "repo_map",
+            input: {},
+          }),
+          blockStop(3),
+          ...endMessage("tool_use"),
+        );
+      stream(
+        res,
+        blockStart(0, { type: "text", text: "Complete." }),
+        blockStop(0),
+        ...endMessage(),
+      );
+    },
+  });
+  const adaptive = "claude-sonnet-4-6",
+    manual = "claude-haiku-4-5-20251001";
+  const provider = {
+    name: "lab",
+    kind: "anthropic-messages",
+    folder: providerBase,
+    model: [adaptive, manual].join(","),
+    flag: true,
+  };
+  await call("add-provider", provider);
+  const { id } = await call("prompt", { id: 2, text: "Map", thinking: "high" });
+  const first = await done(id);
+  assert.deepEqual(seen[0].thinking, { type: "adaptive" });
+  assert.deepEqual(seen[0].output_config, { effort: "high" });
+  const blocks = seen[1].messages.find((m) => m.role === "assistant").content;
+  assert.deepEqual(blocks.slice(0, 2), [signed, hidden]);
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ["thinking", "redacted_thinking", "text", "tool_use"],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(first),
+    /fixture payload|signed-block|encrypted-fixture/,
+  );
+  await stop();
+  await start();
+  for (const [model, thinking] of [
+    [adaptive, "high"],
+    [manual, "medium"],
+    [adaptive, "off"],
+  ]) {
+    await call("prompt", {
+      id,
+      text: "Continue",
+      model: "lab/" + model,
+      thinking,
+    });
+    await done(id);
+  }
+  assert.deepEqual(
+    seen[2].messages.find((m) => m.role === "assistant").content.slice(0, 2),
+    [signed, hidden],
+  );
+  assert.equal(seen[3].thinking.type, "enabled");
+  assert(
+    seen[3].thinking.budget_tokens >= 1024 &&
+      seen[3].thinking.budget_tokens < seen[3].max_tokens,
+  );
+  assert(!seen[3].output_config);
+  assert.equal(seen[4].thinking.type, "disabled");
+  await call("remove-provider", { name: "lab" });
+  await call("add-provider", {
+    ...provider,
+    folder: providerBase + "/changed",
+  });
+  await call("prompt", {
+    id,
+    text: "Different endpoint",
+    model: "lab/" + adaptive,
+    thinking: "high",
+  });
+  await done(id);
+  assert.equal(seen.length, 6);
+  assert.doesNotMatch(
+    JSON.stringify(seen.slice(3)),
+    /fixture payload|signed-block|encrypted-fixture/,
+  );
+});

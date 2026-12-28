@@ -1,5 +1,40 @@
 namespace bloodwaffle
 
+// Only the provider that signed these blocks can consume them. Preserve
+// empty summaries and opaque redacted blocks, never put them in an Event.
+@derive(std.Json)
+struct Thought { thinking: str = "", signature: str = "", data: str = "" }
+
+fn manual_thinking(model: Model) -> bool {
+    if !model.thinkingMode.is_empty() { return model.thinkingMode == "manual" }
+    if model.id.starts_with("claude-3-7-") { return true }
+    for family in ["opus", "sonnet", "haiku"] {
+        let name = "claude-$family-4"
+        if model.id == name || model.id.starts_with("$name-2025") { return true }
+        for release in ["0", "1", "5"] {
+            if model.id == "$name-$release" || model.id.starts_with("$name-$release-") { return true }
+        }
+    }
+    false
+}
+
+fn thinking_options(model: Model, level: str) -> str {
+    if !model.reasoning || level.is_empty() { return "" }
+    if level == "off" { return ",\"thinking\":{\"type\":\"disabled\"}" }
+    if manual_thinking(model) {
+        let target: u64 = match level {
+            "minimal" | "low" => 1024
+            "medium" => 2048
+            "high" => 4096
+            _ => 8192
+        }
+        let room = std.num.max(1024u64, model.maxTokens / 2)
+        return ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":${std.num.min(target, room)}}"
+    }
+    let effort = if level == "minimal" { "low" } else if level == "xhigh" { "high" } else { level.clone() }
+    ",\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":${q(effort)}}"
+}
+
 // Anthropic's tool results are adjacent blocks in the next user message,
 // regardless of how many calls the assistant made in the preceding turn.
 fn anthropic_message(role: str, parts: Vec<str>) -> str {
@@ -21,6 +56,15 @@ fn anthropic_body(model: Model, opts: Settings, history: Vec<Message>) -> str {
             parts.push("{\"type\":\"tool_result\",\"tool_use_id\":${q(m.ref)},\"content\":${q(m.text)},\"is_error\":${std.json.encode(m.error)}}")
             continue
         }
+        if m.role == "assistant" && opts.thinking != "off" && !model.scope.is_empty() && m.provider == model.scope {
+            for t in m.thinking {
+                if !t.data.is_empty() {
+                    parts.push("{\"type\":\"redacted_thinking\",\"data\":${q(t.data)}}")
+                } else {
+                    parts.push("{\"type\":\"thinking\",\"thinking\":${q(t.thinking)},\"signature\":${q(t.signature)}}")
+                }
+            }
+        }
         for image in m.images {
             parts.push("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":${q(image.mime)},\"data\":${q(image.data)}}}")
         }
@@ -40,10 +84,7 @@ fn anthropic_body(model: Model, opts: Settings, history: Vec<Message>) -> str {
     }
     let body = "{\"model\":${q(model.id)},\"stream\":true,\"max_tokens\":${model.maxTokens},\"system\":${q(system_prompt(opts))},\"messages\":[${std.text.join(messages, ",")}]"
     if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, ",")}]") }
-    if model.reasoning && !opts.thinking.is_empty() && opts.thinking != "off" {
-        let effort = if opts.thinking == "minimal" { "low" } else if opts.thinking == "xhigh" { "high" } else { opts.thinking.clone() }
-        body.push(",\"output_config\":{\"effort\":${q(effort)}}")
-    }
+    body.push(thinking_options(model, opts.thinking))
     body.push("}")
     body
 }
@@ -53,9 +94,9 @@ fn anthropic_body(model: Model, opts: Settings, history: Vec<Message>) -> str {
 @derive(Copy)
 struct ToolInput { index: u64, closed: bool = false }
 
-fn tool_input(f: Flow, index: u64) -> Option<u64> {
-    for i in 0..f.inputs.len() {
-        if f.inputs[i].index == index { return .Some(i) }
+fn block_at(blocks: Vec<ToolInput>, index: u64) -> Option<u64> {
+    for i in 0..blocks.len() {
+        if blocks[i].index == index { return .Some(i) }
     }
     .None
 }
@@ -76,8 +117,23 @@ fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
     match kind {
         "content_block_start" => {
             let .Some(block) = n.get("content_block") else { f.error = "Missing content block."; return }
-            if tool_input(f, index).is_some() { f.error = "Duplicate tool block index."; return }
-            if field(block, "type") == "tool_use" {
+            if block_at(f.inputs, index).is_some() || block_at(f.thoughtBlocks, index).is_some() {
+                f.error = "Duplicate content block index."; return
+            }
+            let tag = field(block, "type")
+            if tag == "thinking" || tag == "redacted_thinking" {
+                if f.thinking.len() >= 256 { f.error = "Too many thinking blocks."; return }
+                let thought = Thought {}
+                if tag == "thinking" {
+                    thought.thinking = field(block, "thinking")
+                    thought.signature = field(block, "signature")
+                } else {
+                    thought.data = field(block, "data")
+                    if thought.data.is_empty() { f.error = "Missing redacted thinking data."; return }
+                }
+                f.thoughtBlocks.push(ToolInput { index })
+                f.thinking.push(thought)
+            } else if tag == "tool_use" {
                 let .Some(input) = block.get("input") else { f.error = "Missing tool input."; return }
                 if !input.is_object() { f.error = "Invalid tool input."; return }
                 let args = if input.len() > 0 { input.encode() } else { "" }
@@ -88,7 +144,15 @@ fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
         "content_block_delta" => {
             let .Some(delta) = n.get("delta") else { f.error = "Missing content block delta."; return }
             let change = field(delta, "type")
-            if tool_input(f, index) is .Some(i) {
+            if block_at(f.thoughtBlocks, index) is .Some(i) {
+                if f.thoughtBlocks[i].closed { f.error = "Thinking block already closed."; return }
+                if change == "thinking_delta" || change == "signature_delta" {
+                    if !f.thinking[i].data.is_empty() { f.error = "Unexpected redacted thinking delta."; return }
+                    if change == "signature_delta" { f.thinking[i].signature.push(field(delta, "signature")) }
+                    else { f.thinking[i].thinking.push(field(delta, "thinking")) }
+                } else if change == "input_json_delta" || change == "text_delta" { f.error = "Invalid thinking delta." }
+            } else if change == "thinking_delta" || change == "signature_delta" { f.error = "Unexpected thinking delta." }
+            else if block_at(f.inputs, index) is .Some(i) {
                 if f.inputs[i].closed { f.error = "Tool input already closed."; return }
                 if change != "input_json_delta" { f.error = "Invalid tool input delta."; return }
                 let .Some(part) = delta.get("partial_json") else { f.error = "Missing tool arguments."; return }
@@ -98,7 +162,14 @@ fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
             else if change == "text_delta" { f.partial.push(field(delta, "text")) }
         }
         "content_block_stop" => {
-            let .Some(i) = tool_input(f, index) else { return }
+            if block_at(f.thoughtBlocks, index) is .Some(i) {
+                if f.thoughtBlocks[i].closed || (f.thinking[i].signature.is_empty() && f.thinking[i].data.is_empty()) {
+                    f.error = "Invalid or unsigned thinking block."; return
+                }
+                f.thoughtBlocks[i].closed = true
+                return
+            }
+            let .Some(i) = block_at(f.inputs, index) else { return }
             if f.inputs[i].closed { f.error = "Tool input already closed."; return }
             f.inputs[i].closed = true
             if f.calls[i].args.is_empty() { f.calls[i].args = "{}"; return }
@@ -111,6 +182,9 @@ fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
             if n.get("delta") is .Some(delta) { f.stopReason = field(delta, "stop_reason") }
         }
         "message_stop" => {
+            for block in f.thoughtBlocks {
+                if !block.closed { f.error = "Unfinished thinking block."; return }
+            }
             for input in f.inputs {
                 if !input.closed { f.error = "Incomplete tool input."; return }
             }
@@ -197,4 +271,20 @@ test "Messages never accepts a stop reason as a completed message" {
     assert f.finish.is_empty()
     stream_line(mut f, api, r#"{"type":"message_stop"}"#)
     assert f.finish == "incomplete"
+}
+
+test "Messages refuses unsigned or unfinished thinking before dispatch" {
+    let api = "anthropic-messages"
+    for missing in ["signature", "stop", "data"] {
+        let f = Flow {}
+        if missing == "data" {
+            stream_line(mut f, api, r#"{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking"}}"#)
+        } else {
+            stream_line(mut f, api, r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#)
+        }
+        if missing != "stop" { stream_line(mut f, api, r#"{"type":"content_block_stop","index":0}"#) }
+        stream_line(mut f, api, r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#)
+        stream_line(mut f, api, r#"{"type":"message_stop"}"#)
+        assert !f.error.is_empty() && f.finish.is_empty()
+    }
 }

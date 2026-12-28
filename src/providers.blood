@@ -12,6 +12,7 @@ struct Model {
     context: u64 = 32768
     maxTokens: u64 = 8192
     reasoning: bool = false
+    thinkingMode: str = ""
 }
 
 fn number(node: std.json.DocNode, key: str, fallback: u64 = 0) -> u64 {
@@ -95,9 +96,11 @@ fn file_models(provider: str, p: std.json.DocNode) -> Vec<Model> needs { std.sys
         let id = clean_name(field(m, "id"))?
         let name = "$provider/$id"
         validate_model(name, "")?
+        let mode = field(m, "thinkingMode")
+        if !mode.is_empty() && mode != "adaptive" && mode != "manual" { fail invalid("Choose adaptive or manual thinking.") }
         out.push(Model { name, id, api: api.clone(), url: url.clone(), key: key.clone(),
             context: std.num.clamp(number(m, "contextWindow", 32768), 2048u64, 2000000u64),
-            maxTokens: std.num.clamp(number(m, "maxTokens", 8192), 64u64, 128000u64), reasoning: yes(m, "reasoning") })
+            maxTokens: std.num.clamp(number(m, "maxTokens", 8192), 64u64, 128000u64), reasoning: yes(m, "reasoning"), thinkingMode: mode })
     }
     out
 }

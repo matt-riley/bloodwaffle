@@ -20,6 +20,7 @@ struct Message {
     provider: str = ""
     reasoning: Vec<str> = []
     chatField: str = ""
+    thinking: Vec<Thought> = []
 }
 
 @derive(std.Json, Copy)
@@ -182,6 +183,7 @@ fn adapt_history(mut history: Vec<Message>, model: Model) {
     let count: u64 = 0
     for m in mut history {
         let same = !model.scope.is_empty() && m.provider == model.scope
+        if !same { m.thinking.clear() }
         if !same || !model.reasoning {
             m.reasoning.clear()
             m.chatField = ""
@@ -209,6 +211,9 @@ fn request_model(m: Model, opts: Settings, original: Vec<Message>) -> i32 needs 
         if !m.key.is_empty() { headers.push("Authorization: Bearer ${m.key}\n") }
         body = if m.api == "openai-responses" { responses_body(m, opts, history) } else { chat_body(m, opts, history) }
     } else if m.api == "anthropic-messages" {
+        if m.reasoning && !opts.thinking.is_empty() && opts.thinking != "off" && manual_thinking(m) && m.maxTokens <= 1024 {
+            fail invalid("Manual thinking requires an output limit above 1,024 tokens. Increase the limit or turn thinking off.")
+        }
         headers.push("anthropic-version: 2023-06-01\n")
         if !m.key.is_empty() { headers.push("x-api-key: ${m.key}\n") }
         body = anthropic_body(m, opts, history)
