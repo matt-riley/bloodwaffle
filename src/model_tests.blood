@@ -166,3 +166,20 @@ test "only the most recent 32 sign-ins per account stay active" {
     assert authenticated(db, "device32", 36)? == OWNER
     assert authenticated(db, "other", 36)? == 4
 }
+
+test "receipt limits include the newest send and expire independently of account traffic" {
+    provide { Native } {
+        let db = fixture()
+        let other = Action { op: "request", id: 2, requestId: "other", text: "Notice" }
+        set_grant(mut db, 2, 4, PARTICIPATE, false)?
+        remember_send(mut db, 4, other, Answer { destination: 2 }, 100)
+        for n in 0..MAX_RECEIPTS+1 {
+            let action = Action { op: "message", id: 2, requestId: "m$n", text: "Message" }
+            remember_send(mut db, OWNER, action, Answer { destination: 2 }, 100+n)
+        }
+        assert db.sends.len() == MAX_RECEIPTS + 1
+        assert db.sends[0].who == 4 && db.sends[1].key == "m1"
+        assert replay_send(db, 4, other, 100 + DAY - 1)?.is_some()
+        assert replay_send(db, 4, other, 100 + DAY)?.is_none()
+    }
+}

@@ -25,10 +25,23 @@ fn replay_send(db: Site, who: u64, a: Action, now: u64) -> Option<Answer> needs 
     .None
 }
 
+// Independent rolling windows prevent one person's traffic from evicting
+// another person's receipt. Preserve existing receipts on upgrade until
+// their owner sends again or they expire.
+const MAX_RECEIPTS: u64 = 256
+
 fn remember_send(mut db: Site, who: u64, a: Action, answer: Answer, now: u64) needs { Native } {
     if a.requestId.is_empty() { return }
     db.sends.retain { s => s.expires > now }
-    if db.sends.len() >= 2048 { db.sends.drop_front(1) }
+    let count: u64 = 0
+    for s in db.sends { if s.who == who { count += 1 } }
+    if count >= MAX_RECEIPTS {
+        let prior = std.mem.take(mut db.sends)
+        for receipt in move prior {
+            if receipt.who == who && count >= MAX_RECEIPTS { count -= 1; continue }
+            db.sends.push(receipt)
+        }
+    }
     db.sends.push(SendReceipt { who, key: a.requestId.clone(), hash: fingerprint(std.json.encode(a)),
         expires: now + DAY, answer: answer.clone() })
 }

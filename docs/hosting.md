@@ -104,6 +104,10 @@ Personal and group grants descend through the tree. A personal **None** can remo
 
 Only the owner can browse the full directory. An item Admin can manage the people who have access and any person or group with an explicit role on that item, including **None**. Use an invitation link to bring someone new into an item.
 
+**Directory capacity.** The owner can see workspace totals in **Settings → People and groups**. The limits are 512 accounts including the owner, 128 groups, 4,096 group memberships and 16,384 explicit roles across the site. An explicit **None** also occupies a role. Older sites over a limit retain existing access and can replace or remove entries. Failed redemptions leave the invitation available until expiry. An invitation can add access to an existing account even when the account limit has been reached.
+
+**Removing access.** Block a person to revoke sign-ins and machine access while keeping their membership for a possible return. Unblocking leaves machine access disabled. To release their place permanently, choose **Remove account** on the blocked account and confirm. This removes its memberships, explicit roles, links and retry receipts. Messages keep their historical author name and ID. A new invitation creates a separate account. An owner can remove an empty group and its roles with **Remove group**. Review any change to inherited access before removing roles. Existing backups may still contain earlier directory records.
+
 **Upgrading from v0.1.2 or earlier** — Earlier versions could give an inherited Admin a personal Admin role when they made an item private. Changing privacy now leaves roles alone. Existing grants have no record of how they were created. As owner, review **Share → Access** on items that were ever private, including ones made public again. Confirm each personal **Admin** entry with the team and choose **Inherit** for anyone who should rely solely on a group or parent role.
 
 **Machine access is a separate, account-wide grant.** With Participant or higher on an active item, it enables agent runs, approvals, files, Git review and terminal access. The terminal and Bash can reach anything the service account can reach, including outside the project and stored credentials. Tool switches and confirmation prompts control the coding agent only. The filtered shell environment reduces accidental exposure. It does not isolate people from each other at OS level. Use separate installations for separate trust boundaries.
@@ -132,6 +136,8 @@ bloodwaffle login --public-host workspace.example.org
 Run the second command in a different terminal. In Compose, append `--public-host` and the hostname to the existing container command, keeping `--host 0.0.0.0 --no-login-link --folder /workspace` and the loopback port mapping. Use `docker compose exec bloodwaffle bloodwaffle login --public-host workspace.example.org`. Binding to all interfaces on a host without isolation exposes cleartext HTTP. The host check is an additional application check and cannot replace transport protection.
 
 ## Storage and recovery
+
+Send retries use a request ID scoped to the account. Bloodwaffle keeps the most recent 256 accepted IDs per account for up to 24 hours across restarts. Earlier receipts expire when either limit is reached. The server rechecks current access on a retry. If the receipt has expired or a backup was restored, check the transcript before sending again. Reusing an ID outside that window can create a second message or run.
 
 Each durable save replaces the complete `site.json` atomically. Document edits and widget updates keep a rollback copy of the affected item. Consecutive saves to the same item on an idle site can reuse the unchanged JSON around it. The server keeps this cache for one item and only builds it for snapshots between 128 KiB and 32 MiB. A different site revision invalidates it. Allow disk space and write time for a complete snapshot even on a small edit.
 

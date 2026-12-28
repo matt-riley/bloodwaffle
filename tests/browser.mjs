@@ -1912,3 +1912,38 @@ test("incremental polls keep unchanged siblings, show renamed rows and update th
   await page.waitForLoadState();
   assert.ok(updates.some((ids) => ids.length === 1 && ids[0] === 2));
 });
+
+test("owner sees capacity, cancels removal and then frees a blocked account and empty group", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const { token } = await api(owner, { op: "invite", id: 2, role: 2 });
+  const guest = await api("", { op: "join", token, name: "Eve" });
+  const group = await api(owner, { op: "group", name: "Team" });
+  await api(owner, {
+    op: "member",
+    id: group.id,
+    subject: guest.id,
+    flag: true,
+  });
+  await click(page, "Settings");
+  await click(page, "People and groups");
+  await page.getByText(/2 of 512 accounts/).waitFor();
+  assert.ok(!(await btn(page, "Remove account").isVisible()));
+  assert.ok(!(await btn(page, "Remove group").isVisible()));
+  await click(page, "Block");
+  await page.getByText("Block Eve?", { exact: true }).waitFor();
+  await click(page, "Block");
+  await click(page, "Remove account");
+  await page.getByText("Remove account Eve?", { exact: true }).waitFor();
+  await click(page, "Cancel");
+  await btn(page, "Unblock").waitFor();
+  assert.equal((await api(owner, { op: "share", id: 1 })).capacity.people, 2);
+  await click(page, "Remove account");
+  await page.getByText("Remove account Eve?", { exact: true }).waitFor();
+  await click(page, "Remove account");
+  await page.getByText(/1 of 512 accounts/).waitFor();
+  await click(page, "Remove group");
+  await page.getByText("Remove group Team?", { exact: true }).waitFor();
+  await click(page, "Remove group");
+  await page.getByText(/0 of 128 groups/).waitFor();
+});
