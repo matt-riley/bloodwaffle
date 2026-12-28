@@ -69,22 +69,30 @@ int32_t waffle_retry_handoff(void) {
         modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
 }
 - (NSModalResponse)quitChoice:(NSAlert *)alert {
-    if (!self.test) return [alert runModal];
-    puts(alert.buttons.firstObject.title.UTF8String);
-    fflush(stdout);
-    return NSAlertFirstButtonReturn;
+    return [alert runModal];
+}
+- (NSModalResponse)serverQuitChoice {
+    // The headless lifecycle fixture exercises the handoff. mac-window.m
+    // separately constructs the real alert and checks all three choices.
+    NSString *keep = @"Keep Server Running";
+    if (self.test) {
+        puts(keep.UTF8String);
+        fflush(stdout);
+        return NSAlertFirstButtonReturn;
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Keep the Bloodwaffle server running?";
+    alert.informativeText = @"This app started the local server. Stopping it interrupts coding turns and terminals, and disconnects everyone using it. You can keep it running in the background and use “bloodwaffle stop” later.";
+    [alert addButtonWithTitle:keep];
+    [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\e";
+    [alert addButtonWithTitle:@"Stop Server and Quit"].hasDestructiveAction = YES;
+    return [self quitChoice:alert];
 }
 - (BOOL)confirmQuit {
     if (!self.ownsServer) return YES;
     if (self.confirmingQuit) return NO;
     self.confirmingQuit = YES;
-    NSAlert *alert = [NSAlert new];
-    alert.messageText = @"Keep the Bloodwaffle server running?";
-    alert.informativeText = @"This app started the local server. Stopping it interrupts coding turns and terminals, and disconnects everyone using it. You can keep it running in the background and use “bloodwaffle stop” later.";
-    [alert addButtonWithTitle:@"Keep Server Running"];
-    [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\e";
-    [alert addButtonWithTitle:@"Stop Server and Quit"].hasDestructiveAction = YES;
-    NSModalResponse choice = [self quitChoice:alert];
+    NSModalResponse choice = [self serverQuitChoice];
     self.confirmingQuit = NO;
     if (choice != NSAlertFirstButtonReturn && choice != NSAlertThirdButtonReturn) return NO;
     self.keepRunning = choice == NSAlertFirstButtonReturn;
