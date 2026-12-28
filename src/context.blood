@@ -1,0 +1,201 @@
+namespace bloodwaffle
+
+// The last model request for a session. Provider counts and the local
+// estimate are distinct, since compatible endpoints can omit usage.
+@derive(std.Json)
+struct Usage {
+    inputTokens: u64 = 0
+    outputTokens: u64 = 0
+    cachedTokens: u64 = 0
+    contextWindow: u64 = 0
+    outputLimit: u64 = 0
+    estimatedInput: u64 = 0
+    omitted: u64 = 0
+    shortened: u64 = 0
+    previous: u64 = 0
+}
+
+fn usage_count(n: std.json.DocNode, key: str) -> u64 {
+    std.num.min(number(n, key), 100000000u64)
+}
+
+fn read_usage(mut usage: Usage, api: str, node: std.json.DocNode) {
+    let .Some(data) = node.get("usage") else { return }
+    if !data.is_object() { return }
+    let chat = api == "openai-completions"
+    let input = if chat { "prompt_tokens" } else { "input_tokens" }
+    let output = if chat { "completion_tokens" } else { "output_tokens" }
+    if data.get(input).is_some() {
+        usage.inputTokens = usage_count(data, input)
+        if api == "anthropic-messages" {
+            usage.cachedTokens = usage_count(data, "cache_read_input_tokens")
+            usage.inputTokens += usage.cachedTokens + usage_count(data, "cache_creation_input_tokens")
+        } else if data.get("${input}_details") is .Some(details) {
+            usage.cachedTokens = usage_count(details, "cached_tokens")
+        }
+    }
+    if data.get(output).is_some() { usage.outputTokens = usage_count(data, output) }
+}
+
+// Estimate ordinary text at two ASCII bytes per token. Count non-ASCII
+// bytes and escaped characters separately. These are planning estimates,
+// not a replacement for the provider's tokenizer.
+fn text_cost(value: str) -> u64 {
+    let bytes: [u8] = value
+    let cost = bytes.len
+    for b in bytes {
+        if b >= 128 || b < 32 || b == 34 || b == 92 { cost += 1 }
+    }
+    (cost + 1) / 2
+}
+
+fn fixed_cost(opts: Settings) -> u64 {
+    // Includes the request envelope, formatting and possible omission note.
+    let total = 128 + text_cost(system_prompt(opts))
+    for s in specifications(opts.coding) {
+        total += 32 + (s.name.len() + s.description.len() + s.schema.len() + 2) / 3
+    }
+    total
+}
+
+@derive(Copy)
+struct Cost { tokens: u64 = 0, images: u64 = 0 }
+
+fn history_cost(history: Vec<Message>, first: u64, end: u64, model: Model) -> Cost {
+    let result = Cost {}
+    for i in first..end {
+        let m = history[i]
+        result.tokens += 24 + text_cost(m.text) + text_cost(m.ref)
+        for c in m.calls {
+            result.tokens += 40 + text_cost(c.name) + text_cost(c.id) + text_cost(c.args)
+        }
+        for image in m.images {
+            result.tokens += 2048
+            result.images += image.data.len()
+        }
+        if m.provider == model.scope {
+            for r in m.reasoning { result.tokens += 24 + text_cost(r) }
+            for t in m.thinking {
+                result.tokens += 24 + text_cost(t.thinking) + text_cost(t.signature) + text_cost(t.data)
+            }
+        }
+    }
+    result
+}
+
+fn fit(mut room: Cost, cost: Cost) -> bool {
+    if cost.tokens > room.tokens || cost.images > room.images { return false }
+    room.tokens -= cost.tokens
+    room.images -= cost.images
+    true
+}
+
+fn preceding_batch(history: Vec<Message>, end: u64) -> u64 {
+    let first = end - 1
+    while first > 0 && history[first].role == "tool" { first -= 1 }
+    first
+}
+
+// Keep every ID and argument of the current batch, even when the combined
+// tool output is too large. Bound only the outgoing text, never the journal.
+fn fit_latest(mut batch: Vec<Message>, mut room: Cost, model: Model, mut usage: Usage) fails { Problem } {
+    let cost = history_cost(batch, 0, batch.len(), model)
+    if fit(mut room, cost) { return }
+    let tools: u64 = 0
+    for m in batch {
+        if m.role != "tool" { continue }
+        cost.tokens -= text_cost(m.text)
+        tools += 1
+    }
+    if tools == 0 || cost.tokens + tools * 64 > room.tokens || cost.images > room.images {
+        fail invalid("The latest tool batch exceeds the context window. Reduce tool output or select a larger model.")
+    }
+    let limit = (room.tokens - cost.tokens) / tools
+    for m in mut batch {
+        if m.role != "tool" || text_cost(m.text) <= limit { continue }
+        m.text = clip(m.text, limit - 56)
+        m.text.push("\n[Tool result shortened for context. Reread if needed.]")
+        usage.shortened += 1
+    }
+    if !fit(mut room, history_cost(batch, 0, batch.len(), model)) { fail invalid("Tool output exceeds the context window.") }
+}
+
+fn request_history(model: Model, mut opts: Settings, history: Vec<Message>, active: u64, compact: bool,
+    mut usage: Usage) -> Vec<Message> fails { Problem } {
+    usage.contextWindow = model.context
+    usage.outputLimit = model.maxTokens
+    let fixed = fixed_cost(opts)
+    if fixed + model.maxTokens >= model.context {
+        fail invalid("The system instructions, tools and output limit fill the context window. Shorten the instructions or reduce the output limit.")
+    }
+    let budget = model.context - model.maxTokens
+    let room = Cost { tokens: budget - fixed, images: 16 * 1024 * 1024 }
+    let end = history.len()
+    if end == 0 { return [] }
+    // Steering can add several user messages while a large tool result is
+    // in flight. All instructions from the active turn must survive.
+    let current = std.num.min(active, end-1)
+    for i in current..end {
+        if history[i].role == "user" && !fit(mut room, history_cost(history, i, i+1, model)) {
+            fail invalid("The current prompt exceeds the context window. Shorten the prompt or attachments, or reduce the output limit.")
+        }
+    }
+
+    let suffix = end
+    while suffix > current && history[suffix-1].role == "user" { suffix -= 1 }
+    let tail = suffix
+    let latest: Vec<Message> = []
+    if suffix > current && history[suffix-1].role == "tool" {
+        tail = preceding_batch(history, suffix)
+        latest = history.slice(tail, suffix)
+        fit_latest(mut latest, mut room, model, mut usage)?
+    }
+    let batch = tail
+    while !compact && batch > current {
+        if history[batch-1].role == "user" { batch -= 1; continue }
+        let earlier = preceding_batch(history, batch)
+        if !fit(mut room, history_cost(history, earlier, batch, model)) { break }
+        batch = earlier
+    }
+    // Add complete prior turns, newest first. Never start a request with
+    // a tool result detached from the assistant message that requested it.
+    let first = current
+    while !compact && first > 0 && batch == current {
+        let earlier = first - 1
+        while earlier > 0 && history[earlier].role != "user" { earlier -= 1 }
+        if history[earlier].role != "user" || !fit(mut room, history_cost(history, earlier, first, model)) { break }
+        first = earlier
+    }
+    let result = history.slice(first, current)
+    for i in current..tail {
+        if i >= batch || history[i].role == "user" { result.push(history[i].clone()) }
+    }
+    for item in latest { result.push(item.clone()) }
+    for i in suffix..end { result.push(history[i].clone()) }
+    usage.estimatedInput = budget - room.tokens
+    usage.previous = current - first
+    usage.omitted = end - result.len()
+    if usage.omitted > 0 || usage.shortened > 0 {
+        opts.instructions.push("\nContext limits omitted ${usage.omitted} older messages and shortened ${usage.shortened} tool results. Check current project state before relying on missing details.")
+    }
+    result
+}
+
+test "context keeps active instructions with the latest paired results while steering" {
+    let long = "Text. "
+    for _ in 0..12 { long = "$long$long" }
+    let model = Model { id: "small", name: "lab/small", api: "openai-completions", url: "", context: 6144, maxTokens: 1024 }
+    let messages: Vec<Message> = [
+        Message { role: "user", text: "Original request" },
+        Message { role: "assistant", calls: [Call { id: "tool", name: "read", args: "{}" }] },
+        Message { role: "tool", text: long, ref: "tool" },
+        Message { role: "user", text: "Steer" },
+        Message { role: "user", text: "And this" },
+    ]
+    let opts = Settings {}
+    let usage = Usage {}
+    let result = request_history(model, mut opts, messages, 0, false, mut usage)?
+    assert result.len() == 5 && result[0].text == "Original request" && result[3].text == "Steer"
+    assert result[1].calls[0].id == result[2].ref && usage.shortened == 1
+    assert messages[2].text.len() > 20000 && result[2].text.len() < messages[2].text.len()
+}

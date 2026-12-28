@@ -11,6 +11,7 @@ struct Dialog {
 }
 
 struct Flow {
+    usage: Usage = Usage {}
     partial: str = ""
     calls: Vec<Call> = []
     inputs: Vec<ToolInput> = []
@@ -84,13 +85,17 @@ fn chat_delta(mut f: Flow, delta: std.json.DocNode) {
 }
 
 fn stream_line(mut f: Flow, api: str, line: str) {
-    if f.finish == "length" || !f.error.is_empty() { return }
+    if !f.error.is_empty() { return }
     let text = line.trim()
     if text.is_empty() || text.starts_with(":") || text.starts_with("event:") || text.starts_with("id:") || text.starts_with("retry:") { return }
     let data = (std.text.strip_prefix(text, "data:") ?? text.clone()).trim()
     if data == "[DONE]" || data.is_empty() { return }
     let .Ok(doc) = try std.json.Doc.parse(data) else { f.error = "Invalid model stream."; return }
     let root = doc.root()
+    read_usage(mut f.usage, api, root)
+    if api == "anthropic-messages" && root.get("message") is .Some(m) { read_usage(mut f.usage, api, m) }
+    if api == "openai-responses" && root.get("response") is .Some(r) { read_usage(mut f.usage, api, r) }
+    if f.finish == "length" { return }
     if root.get("error") is .Some(err) {
         f.error = field(err, "message")
         if f.error.is_empty() { f.error = "The provider refused this request." }

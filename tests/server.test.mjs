@@ -3512,3 +3512,232 @@ test("a retry wait is cancellable and never absorbs a new queued instruction", a
   }
   assert.equal(requests.length, 2);
 });
+
+test("context budgeting preserves recent prompts and complete tool pairs without rewriting the transcript", async (t) => {
+  const seen = [];
+  const { call, done, providerBase, folder, dir, stop, start } = await agent(
+    t,
+    {
+      blank: true,
+      onModel({ body, res, turn }) {
+        seen.push(body);
+        if (body.messages.at(-1).role === "user")
+          return stream(
+            res,
+            chatEvent(
+              {
+                tool_calls: [
+                  {
+                    id: "read_" + turn,
+                    index: 0,
+                    function: {
+                      name: "read",
+                      arguments: JSON.stringify({ path: "large.txt" }),
+                    },
+                  },
+                  {
+                    id: "map_" + turn,
+                    index: 1,
+                    function: { name: "repo_map", arguments: "{}" },
+                  },
+                ],
+              },
+              "tool_calls",
+            ),
+          );
+        stream(res, chatEvent({ content: "Checked." }, "stop"), {
+          choices: [],
+          usage: {
+            prompt_tokens: 3850,
+            completion_tokens: 24,
+            prompt_tokens_details: { cached_tokens: 56 },
+          },
+        });
+      },
+    },
+  );
+  await writeFile(join(folder, "large.txt"), "payload ".repeat(5000));
+  await call("add-provider", {
+    name: "small",
+    kind: "openai-completions",
+    folder: providerBase,
+    model: "coder",
+    contextWindow: 6144,
+    maxTokens: 1024,
+  });
+  let id = 2,
+    state;
+  for (const text of [
+    "First prompt",
+    "A second request",
+    "New question",
+    "Keep this latest instruction",
+  ]) {
+    ({ id } = await call("prompt", { id, text }));
+    state = await done(id);
+    assert.equal(state.events.at(-1).text, "Checked.");
+    assert(seen.at(-1).messages.some((m) => m.content === text));
+  }
+  assert.equal(seen.length, 8);
+  assert.equal(seen[0].stream_options.include_usage, true);
+  for (const request of seen) {
+    assert(
+      JSON.stringify(request).length / 3 + request.max_completion_tokens <=
+        6144,
+    );
+    const calls = request.messages.flatMap(
+      (m) => m.tool_calls?.map((c) => c.id) ?? [],
+    );
+    const results = request.messages
+      .filter((m) => m.role === "tool")
+      .map((m) => m.tool_call_id);
+    assert.deepEqual(results, calls);
+  }
+  const last = seen.at(-1).messages;
+  assert(!JSON.stringify(last).includes("First prompt"));
+  assert.match(last[0].content, /omitted/i);
+  assert.match(last.find((m) => m.role === "tool").content, /shortened/i);
+  assert.equal(last.filter((m) => m.role === "tool").length, 2);
+  assert.deepEqual(
+    [
+      state.usage.inputTokens,
+      state.usage.outputTokens,
+      state.usage.cachedTokens,
+    ],
+    [3850, 24, 56],
+  );
+  assert(state.usage.estimatedInput + state.usage.outputLimit <= 6144);
+  assert(state.usage.omitted > 0 && state.usage.shortened > 0);
+  await stop();
+  const room = JSON.parse(
+    await readFile(join(dir, "site.json"), "utf8"),
+  ).places.find((p) => p.id === id);
+  assert(room.conversation.some((m) => m.text === "First prompt"));
+  assert(
+    room.conversation.some((m) => m.role === "tool" && m.text.length > 30000),
+  );
+  await start();
+  assert.equal((await call("state", { id })).usage.inputTokens, 3850);
+});
+
+test("only an actual context rejection can request a single smaller history", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1 || turn === 3)
+        return stream(res, chatEvent({ content: "OK." }, "stop"));
+      httpFailure(res, 400, "maximum context length exceeded");
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Initial context" });
+  await done(id);
+  await call("prompt", { id, text: "Latest request" });
+  assert.equal((await done(id)).events.at(-1).text, "OK.");
+  assert.equal(requests.length, 3);
+  assert(requests[1].some((m) => m.content === "Initial context"));
+  assert(!requests[2].some((m) => m.content === "Initial context"));
+  assert.equal(requests[2].at(-1).content, "Latest request");
+  await call("prompt", { id, text: "Always refused" });
+  assert.match((await done(id)).events.at(-1).text, /HTTP 400/);
+  assert.equal(requests.length, 5);
+});
+
+test("oversize current prompts fail locally with a useful explanation", async (t) => {
+  const { call, done, requests, providerBase } = await agent(t, {
+    blank: true,
+  });
+  await call("add-provider", {
+    name: "small",
+    kind: "openai-completions",
+    folder: providerBase,
+    model: "coder",
+    contextWindow: 4096,
+    maxTokens: 512,
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Very large input. ".repeat(2200),
+  });
+  const state = await done(id);
+  assert.equal(requests.length, 0);
+  assert.match(state.events.at(-1).text, /context window.*shorten/i);
+  await call("prompt", { id, text: "Short prompt" });
+  assert.equal((await done(id)).events.at(-1).kind, "assistant");
+  assert.equal(requests.length, 1);
+});
+
+test("Responses and Messages track reported usage without exposing it to ordinary readers", async (t) => {
+  const { api, call, done, providerBase } = await agent(t, {
+    blank: true,
+    onModel({ res, body }) {
+      if (body.input)
+        return stream(res, {
+          type: "response.completed",
+          response: {
+            status: "completed",
+            usage: {
+              input_tokens: 422,
+              output_tokens: 17,
+              input_tokens_details: { cached_tokens: 80 },
+            },
+            output: [
+              {
+                type: "message",
+                content: [{ type: "output_text", text: "Complete." }],
+              },
+            ],
+          },
+        });
+      stream(
+        res,
+        {
+          type: "message_start",
+          message: {
+            usage: {
+              input_tokens: 90,
+              cache_read_input_tokens: 12,
+              cache_creation_input_tokens: 7,
+              output_tokens: 1,
+            },
+          },
+        },
+        blockStart(0, { type: "text", text: "Complete." }),
+        blockStop(0),
+        {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn" },
+          usage: { output_tokens: 9 },
+        },
+        { type: "message_stop" },
+      );
+    },
+  });
+  const invite = await call("invite", { id: 2, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Reader",
+  });
+  for (const [kind, input, output, cached] of [
+    ["openai-responses", 422, 17, 80],
+    ["anthropic-messages", 109, 9, 12],
+  ]) {
+    await call("add-provider", {
+      name: kind,
+      kind,
+      model: "model",
+      folder: providerBase,
+    });
+    const { id } = await call("prompt", {
+      id: 2,
+      model: kind + "/model",
+      text: "Count",
+    });
+    const { usage } = await done(id);
+    assert.deepEqual(
+      [usage.inputTokens, usage.outputTokens, usage.cachedTokens],
+      [input, output, cached],
+    );
+    const shared = await api(guest.token, { op: "state", id });
+    assert(!shared.usage?.inputTokens);
+  }
+});

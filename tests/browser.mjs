@@ -1016,3 +1016,21 @@ test("the model picker explains an unavailable default and still offers working 
   await click(page, "Send");
   await page.locator(".entry.assistant").waitFor();
 });
+
+test("model picker distinguishes reported usage from the request budget", async (t) => {
+  const { page } = await ownerPage(t, {
+    onModel({ res }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(
+        'data: {"choices":[{"delta":{"content":"Checked."},"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":220,"completion_tokens":11}}\n\n',
+      );
+    },
+  });
+  await page.locator("#prompt").fill("Count the tokens");
+  await click(page, "Send");
+  await page.locator(".entry.assistant").waitFor();
+  await click(page, "Default model");
+  const dialog = page.getByRole("dialog");
+  await btn(dialog, "localtest/test-model").waitFor();
+  assert.match(await dialog.innerText(), /220 input.*11 output/i);
+});

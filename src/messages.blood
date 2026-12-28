@@ -149,7 +149,7 @@ fn chat_message(m: Message) -> str {
 fn chat_body(m: Model, opts: Settings, history: Vec<Message>) -> str {
     let list: Vec<str> = [chat_message(Message { role: "system", text: system_prompt(opts) })]
     for message in history { list.push(chat_message(message)) }
-    let body = "{\"model\":${q(m.id)},\"stream\":true,\"max_completion_tokens\":${m.maxTokens},\"messages\":[${std.text.join(list, ",")}]"
+    let body = "{\"model\":${q(m.id)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":${m.maxTokens},\"messages\":[${std.text.join(list, ",")}]"
     let tools: Vec<str> = []
     for spec in specifications(opts.coding) {
         tools.push("{\"type\":\"function\",\"function\":{\"name\":${q(spec.name)},\"description\":${q(spec.description)},\"parameters\":${spec.schema}}}")
@@ -202,8 +202,10 @@ fn adapt_history(mut history: Vec<Message>, model: Model) {
     }
 }
 
-fn request_model(m: Model, opts: Settings, original: Vec<Message>) -> i32 needs { Native } fails { Problem } {
-    let history = original.clone()
+fn request_model(m: Model, settings: Settings, original: Vec<Message>, active: u64, compact: bool,
+    mut usage: Usage) -> i32 needs { Native } fails { Problem } {
+    let opts = settings.clone()
+    let history = request_history(m, mut opts, original, active, compact, mut usage)?
     adapt_history(mut history, m)
     let headers = "Content-Type: application/json\nAccept: text/event-stream\nExpect:\n"
     let body = ""

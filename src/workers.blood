@@ -50,6 +50,8 @@ struct Job {
     retryAt: u64 = 0
     retries: u64 = 0
     retryReason: str = ""
+    compact: bool = false
+    activeFrom: u64 = 0
     flow: Flow = Flow {}
     started: u64
     round: u64 = 0
@@ -203,12 +205,13 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     db.places[i].baseline = Sample {}
     if !drift.is_empty() { let _ = append_event(mut db, i, "drift", 0, "File changes", drift, now) }
     db.places[i].journal = TurnJournal { active: true }
+    let activeFrom = db.places[i].conversation.len()
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
     remember_send(mut db, who, a, Answer { id }, now)
     save(db, rt.cfg.dir)?
     rt.db = move db
-    rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, revisePlan: planning && doc != 0,
+    rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, activeFrom, revisePlan: planning && doc != 0,
         started: now, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     Answer { id }
@@ -390,6 +393,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         model_failure(mut job, status, n, delay, now)
         return true
     }
+    db.places[i].usage = job.flow.usage.clone()
     if job.flow.finish == "length" {
         job.error = "The model reached its output limit (${job.model.maxTokens} tokens). Ask it to continue or increase the limit. Incomplete tools were not run."
         return true
@@ -508,6 +512,8 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
         job.sending = std.mem.take(mut job.steer)
     } else if job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() && !job.follow.is_empty() {
         job.sending = std.mem.take(mut job.follow)
+        job.activeFrom = db.places[i].conversation.len()
+        job.compact = false
     }
     if !job.sending.is_empty() {
         job.revisePlan = false
@@ -527,7 +533,7 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     if !job.reminder.is_empty() {
         db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
     }
-    let result = try request_model(job.model, opts, db.places[i].conversation)
+    let result = try request_model(job.model, opts, db.places[i].conversation, job.activeFrom, job.compact, mut job.flow.usage)
     db.places[i].conversation.truncate(history)
     job.reminder = ""
     match result {

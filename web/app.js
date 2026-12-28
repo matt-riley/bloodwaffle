@@ -1836,6 +1836,19 @@ function choices() {
   }
   dialog("Compose", '<div class="menu">' + list + "</div>");
 }
+function usageNote() {
+  const u = state.usage;
+  if (!u?.estimatedInput) return "";
+  const tokens =
+    u.inputTokens || u.outputTokens
+      ? u.inputTokens + " input · " + u.outputTokens + " output tokens"
+      : "About " + u.estimatedInput + " input tokens";
+  const details = ["Last request · " + tokens];
+  if (u.cachedTokens) details.push(u.cachedTokens + " cached");
+  if (u.omitted) details.push(u.omitted + " older messages omitted");
+  if (u.shortened) details.push(u.shortened + " tool results shortened");
+  return '<p class="dim">' + esc(details.join(" · ")) + "</p>";
+}
 async function models() {
   dialog("Choose a model", '<p class="dim">Reading configured models…</p>');
   await api("models");
@@ -1844,6 +1857,7 @@ async function models() {
   dialog(
     "Choose a model",
     '<div class="menu">' +
+      usageNote() +
       (state.models.length && !state.missingDefault
         ? button(
             "pick-model",

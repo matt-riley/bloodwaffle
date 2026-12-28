@@ -33,6 +33,15 @@ fn transient_failure(status: i32, result: i32) -> bool {
     }
 }
 
+fn context_error(status: i32, message: str) -> bool {
+    if status != 400 && status != 413 && status != 422 { return false }
+    let text = std.text.lower(message)
+    for reason in ["context_length_exceeded", "maximum context length", "context window", "prompt is too long", "too many input tokens"] {
+        if text.contains(reason) { return true }
+    }
+    false
+}
+
 fn model_failure(mut job: Job, status: i32, result: i32, delay: u64, now: u64) {
     let reason = ""
     if status != 0 && status != 200 {
@@ -43,13 +52,15 @@ fn model_failure(mut job: Job, status: i32, result: i32, delay: u64, now: u64) {
     else { reason = "Model connection failed ($result). Check your provider URL and network." }
     // Limit automatic retries to the opening request. Once a model round,
     // a tool, or queued input is involved the user decides how to proceed.
-    if transient_failure(status, result) && job.retries < 2 && delay <= 30 && job.round == job.retries + 1 &&
+    let reduce = !job.compact && job.flow.usage.previous > 0 && context_error(status, reason)
+    if (reduce || transient_failure(status, result)) && job.retries < 2 && delay <= 30 && job.round == job.retries + 1 &&
         job.flow.bytes == 0 && job.steer.is_empty() && job.follow.is_empty() && job.sending.is_empty() {
         let backoff: u64 = if job.retries == 0 { 500 } else { 1000 }
         job.retryAt = now + std.num.max(backoff, delay * 1000)
         job.retryReason = reason
         job.retries += 1
-        job.flow = Flow { tool: "Retrying provider (${job.retries}/2)…" }
+        if reduce { job.compact = true }
+        job.flow = Flow { tool: if reduce { "Shortening context…" } else { "Retrying provider (${job.retries}/2)…" } }
         return
     }
     job.error = reason
