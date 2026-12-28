@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.4](https://github.com/matt-riley/bloodwaffle/compare/v0.1.3...v0.1.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* address 38 P2 review findings across the agent, shared workspace and Mac app ([aa6f89a](https://github.com/matt-riley/bloodwaffle/commit/aa6f89a2303989a421b6539f9f197864afc78595))
+* address all 18 P3 review findings ([56c767c](https://github.com/matt-riley/bloodwaffle/commit/56c767c6655b90a67f0c033c7474933834fc887a))
+* protect drafts and reconcile collaborative browser updates ([09871a7](https://github.com/matt-riley/bloodwaffle/commit/09871a71e07c0b5b59c4a06bda08b59b78150732))
+* separate active turn time from approvals and harden project operations ([4c3e43c](https://github.com/matt-riley/bloodwaffle/commit/4c3e43c24ee6d0b641015423a7b86827c3aff709))
+* verify desktop lifecycle, container upgrades and release artifacts ([d8f2331](https://github.com/matt-riley/bloodwaffle/commit/d8f2331c1c7641e38c8c520dfd634e3fb4f6e833))
+
 ## [0.1.3](https://github.com/matt-riley/bloodwaffle/compare/v0.1.2...v0.1.3) (2026-12-27)
 
 
