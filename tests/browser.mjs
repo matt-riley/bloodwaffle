@@ -1723,3 +1723,36 @@ test("a gateway timeout retains the committed prompt's request id", async (t) =>
     1,
   );
 });
+
+test("changing a project during upload confirmation leaves both folders untouched", async (t) => {
+  const { page, api, folder } = await ownerPage(t);
+  const token = await browserToken(page);
+  const other = join(folder, "other");
+  await mkdir(other);
+  await click(page, "Files");
+  const pending = page.waitForEvent("filechooser");
+  await click(page, "Upload here");
+  await (
+    await pending
+  ).setFiles({
+    name: "selection.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("note"),
+  });
+  await btn(page, "Upload").waitFor();
+  await api(token, { op: "defaults", id: 2, folder: other });
+  const response = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api") && r.request().postDataJSON().op === "upload",
+  );
+  await click(page, "Upload");
+  assert.equal((await response).status(), 409);
+  await page
+    .getByText(/project folder changed/i)
+    .first()
+    .waitFor();
+  for (const p of [folder, other])
+    await assert.rejects(readFile(join(p, "selection.txt")), {
+      code: "ENOENT",
+    });
+});

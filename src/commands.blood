@@ -22,11 +22,21 @@ fn launch_bash(mut job: Job, call: Call, opts: Settings, cfg: Config, now: u64) 
     job.deadline = now + timeout * 1000
     job.drainUntil = 0
     job.clipped = false
+    job.withheld = false
     job.output.clear()
     job.flow.progress = command
 }
 
-fn command_tail(bytes: [u8], max_lines: u64, clipped: bool) -> str {
+fn command_tail(raw: [u8], max_lines: u64, clipped: bool) -> str {
+    // Never expose a suffix of an assignment whose label may have been
+    // evicted from the bounded buffer, including on subsequent reads.
+    let first: u64 = 0
+    if clipped {
+        while first < raw.len && raw[first] != 10 { first += 1 }
+        if first < raw.len { first += 1 }
+    }
+    let scrubbed = safe_result(std.text.from_utf8_lossy(raw[first..raw.len]))
+    let bytes: [u8] = scrubbed
     let at = bytes.len
     let lines: u64 = 0
     while at > 0 {
@@ -57,10 +67,19 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bo
             }
             if buf.is_empty() { eof = true; break }
             changed = true
+            if job.withheld { continue }
             job.output.push_bytes(buf.view_of())
             let end = job.output.len()
             if end > policy.maxBytes {
-                job.output = job.output.slice(end - policy.maxBytes, end)
+                // Do not discard the only evidence that subsequent bytes
+                // belong to a key. Never expose a suffix of an assignment.
+                let start = end - policy.maxBytes
+                if std.text.from_utf8_lossy(job.output.view_of()).contains("-----BEGIN ") {
+                    job.withheld = true
+                    job.output = std.bytes.of_str("\n[Output withheld. Sensitive block exceeded the byte limit.]")
+                } else {
+                    job.output = job.output.slice(start, end)
+                }
                 job.clipped = true
             }
         }
@@ -91,4 +110,11 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bo
     job.output.clear()
     record_tool(mut db, i, mut job, text, !error.is_empty(), now)
     true
+}
+
+test "tail output is masked before losing the start of a multiline secret" {
+    let output = "before\n-----BEGIN PRIVATE KEY-----\nSYNTHETIC_42\n-----END PRIVATE KEY-----\nafter"
+    let bytes: [u8] = output
+    assert !command_tail(bytes, 3, false).contains("SYNTHETIC_42")
+    assert command_tail(bytes, 3, false).contains("after")
 }

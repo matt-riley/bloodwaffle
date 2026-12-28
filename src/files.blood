@@ -7,10 +7,24 @@ struct Attachment {
     name: str = ""
     data: str = ""
     path: str = ""
+    root: str = ""
     document: u64 = 0
 }
 
 struct Prepared { message: Message, label: str = "" }
+
+// Bind each transfer to the project root returned by the listing. Inherited
+// folder changes and server restarts both invalidate the selection.
+fn project_root(rt: Runtime, who: u64, id: u64) -> str needs { Native } fails { Problem } {
+    if !can_run(rt.db, who, id) { fail denied() }
+    let base = canonical(settings(rt.db, id, rt.cfg.folder).folder)?
+    fingerprint("${rt.instance}:$who:$id:$base")
+}
+
+fn confirm_root(rt: Runtime, who: u64, id: u64, root: str) needs { Native } fails { Problem } {
+    let current = project_root(rt, who, id)?
+    if current != root { fail conflict("The project folder changed. Reopen Files and choose the item again.") }
+}
 
 fn project_path(rt: Runtime, who: u64, id: u64, relative: str) -> str needs { Native } fails { Problem } {
     if !can_run(rt.db, who, id) { fail denied() }
@@ -34,6 +48,7 @@ fn decoded(data: str) -> Vec<u8> fails { Problem } {
 }
 
 fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.Fs } fails { Problem } {
+    confirm_root(rt, who, a.id, a.root)?
     let path = project_path(rt, who, a.id, a.folder)?
     if a.op == "download" {
         let bytes = file_bytes(path)?
@@ -89,6 +104,7 @@ fn prepare_prompt(rt: Runtime, who: u64, a: Action, prompt: str) -> Prepared nee
             name = doc.name.clone()
             data = std.bytes.of_str(doc.text)
         } else if !f.path.is_empty() {
+            confirm_root(rt, who, a.id, f.root)?
             let path = project_path(rt, who, a.id, f.path)?
             name = f.path.clone()
             data = file_bytes(path)?

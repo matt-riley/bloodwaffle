@@ -86,11 +86,24 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
     out
 }
 
-fn add_instructions(mut opts: Settings, dir: str) needs { Native, std.sys.Fs } {
+fn priority_text(opts: Settings, dir: str, name: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    let message = invalid("Cannot load $name. Check permissions and use a UTF-8 project file of at most 64 KiB.")
+    if (try std.sys.Fs.lstat("${opts.folder}/$name")) is .Err(err) {
+        if err.kind is .NotFound { return "" }
+        fail message
+    }
+    let path = tool_path(opts, dir, name, false) ?? fail message
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) ?? fail message
+    let text = bytes.to_str() ?? fail message
+    if text.contains("\u{0}") { fail message }
+    text.replace("\r\n", "\n")
+}
+
+fn add_instructions(mut opts: Settings, dir: str) needs { Native, std.sys.Fs } fails { Problem } {
     if !opts.trusted { return }
     for name in ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] {
-        let text = local_text(opts, dir, name)
-        if !text.is_empty() {
+        let text = priority_text(opts, dir, name)?
+        if !text.trim().is_empty() {
             opts.instructions.push("\nProject instructions from $name:\n$text\n")
             break
         }
