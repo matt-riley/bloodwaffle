@@ -51,7 +51,22 @@ void waffle_error(const char *p, size_t n) {
     [self.windows removeObject:note.object];
     if (!self.windows.count) [self stop];
 }
-- (WKWebView *)web { return (WKWebView *)NSApp.keyWindow.contentView; }
+- (WKWebView *)browserForWindow:(NSWindow *)window {
+    if (!window || ![self.windows containsObject:window]) return nil;
+    NSView *view = window.contentView;
+    return [view isKindOfClass:WKWebView.class] ? (WKWebView *)view : nil;
+}
+- (WKWebView *)web {
+    NSWindow *key = NSApp.keyWindow;
+    return key.attachedSheet ? nil : [self browserForWindow:key];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL action = item.action;
+    if (action == @selector(goBack:)) return self.web.canGoBack;
+    if (action == @selector(goForward:)) return self.web.canGoForward;
+    if (action == @selector(reload:) || action == @selector(goHome:)) return self.web != nil;
+    return YES;
+}
 - (void)goHome:(id)sender { [self.web loadRequest:[NSURLRequest requestWithURL:self.home]]; }
 - (void)goBack:(id)sender { [self.web goBack]; }
 - (void)goForward:(id)sender { [self.web goForward]; }
@@ -114,7 +129,8 @@ void waffle_error(const char *p, size_t n) {
 - (void)checkPage:(int)remaining {
     if (!remaining) { [self stop]; return; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        WKWebView *web = (WKWebView *)self.windows.firstObject.contentView;
+        WKWebView *web = [self browserForWindow:self.windows.firstObject];
+        if (!web) { [self stop]; return; }
         [web evaluateJavaScript:@"document.querySelector('#app')?.hidden === false && !!document.querySelector('#tree button')"
              completionHandler:^(id ok, NSError *error) {
             if (!error && [ok boolValue]) { self.loaded = YES; [self stop]; }

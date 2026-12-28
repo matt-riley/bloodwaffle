@@ -12,6 +12,9 @@ cleanup() {
   rm -rf "$root"
 }
 trap cleanup EXIT
+clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit -framework WebKit \
+  tests/mac-window.m -o "$root/mac-window"
+"$root/mac-window"
 "$app" --smoke-test
 test -f "$root/data/site.json"
 test ! -e "$root/data/server.json"
