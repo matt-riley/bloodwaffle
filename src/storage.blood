@@ -1,6 +1,13 @@
 namespace bloodwaffle
 
-extern service Native {
+// These functions use only caller-owned buffers and can also be used by
+// search workers. Network, process and terminal handles stay on the server.
+shareable extern service Native {
+    fn real(path: [u8], mut buf: [u8]) -> i32 = "bw_real"
+    fn sha(data: [u8], mut buf: [u8]) = "bw_sha"
+}
+
+extern service HostControl {
     fn connect(url: [u8], headers: [u8], body: [u8]) -> i32 = "bw_connect"
     fn receive(id: i32, mut bytes: [u8]) -> i32 = "bw_receive"
     fn http_status(id: i32) -> i32 = "bw_status"
@@ -9,9 +16,7 @@ extern service Native {
     fn private_mode() = "bw_private_mode"
     fn open_dir(path: [u8], lock: i32) -> i32 = "bw_private"
     fn unlock(fd: i32) = "bw_unlock"
-    fn real(path: [u8], mut buf: [u8]) -> i32 = "bw_real"
     fn bin_dir(mut buf: [u8]) -> i32 = "bw_bin_dir"
-    fn sha(data: [u8], mut buf: [u8]) = "bw_sha"
     fn term_open(folder: [u8], mut fd: [i32]) -> i32 = "bw_term_open"
     fn term_size(fd: i32, cols: i32, rows: i32) -> i32 = "bw_term_size"
     fn term_write(fd: i32, data: [u8]) -> i32 = "bw_term_write"
@@ -21,9 +26,9 @@ extern service Native {
     fn parent_pid() -> i32 = "bw_parent_pid"
 }
 
-fn adjacent_web() -> str needs { Native } fails { Problem } {
+fn adjacent_web() -> str needs { HostControl } fails { Problem } {
     let buf = Vec.filled(4096, 0u8)
-    let n = Native.bin_dir(mut buf)
+    let n = HostControl.bin_dir(mut buf)
     if n < 0 { fail unavailable("Unable to locate the web directory. Set --web.") }
     let dir = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? fail invalid("Expected a UTF-8 path.")
     "$dir/web"
@@ -87,8 +92,8 @@ fn read_snapshot(path: str) -> Site needs { std.sys.Fs } fails { Problem } {
     db
 }
 
-fn backup_site(dir: str) -> str needs { Native, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Problem } {
-    if Native.open_dir(dir, 0) != 0 { fail unavailable("Use a private data directory owned by you with mode 0700.") }
+fn backup_site(dir: str) -> str needs { Native, HostControl, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Problem } {
+    if HostControl.open_dir(dir, 0) != 0 { fail unavailable("Use a private data directory owned by you with mode 0700.") }
     // One open sees an entire committed site, even across an atomic rename.
     let db = read_snapshot("$dir/site.json")?
     let suffix = secret()?
@@ -97,14 +102,14 @@ fn backup_site(dir: str) -> str needs { Native, std.sys.Fs, std.sys.Random, std.
     path
 }
 
-fn restore_site(path: str, dir: str) needs { Native, std.sys.Fs } fails { Problem } {
+fn restore_site(path: str, dir: str) needs { HostControl, std.sys.Fs } fails { Problem } {
     let db = read_snapshot(path)?
     // Never overwrite an installation, including a stopped one. Do not
     // revive browser credentials, old invites or pending send receipts.
     std.sys.Fs.create_dir_mode(dir, 448) ?? fail unavailable("Restore needs a new directory. Choose an unused --dir path.")
-    let fd = Native.open_dir(dir, 1)
+    let fd = HostControl.open_dir(dir, 1)
     if fd < 0 { fail unavailable("Cannot lock the new directory for restore.") }
-    defer Native.unlock(fd)
+    defer HostControl.unlock(fd)
     db.logins.clear()
     db.tickets.clear()
     db.sends.clear()

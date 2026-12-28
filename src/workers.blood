@@ -27,6 +27,7 @@ struct Runtime {
     cfg: Config
     db: Site
     jobs: Vec<Job>
+    scans: Scans = Scans {}
     models: Vec<str> = []
     providers: Vec<Model> = []
     modelError: str = ""
@@ -68,6 +69,8 @@ struct Job {
     unsaved: bool = false
     error: str = ""
     children: Vec<std.sys.IoChild>
+    scan: u64 = 0
+    scanResult: Option<ScanResult> = .None
     deadline: u64 = 0
     drainUntil: u64 = 0
     output: Vec<u8> = []
@@ -278,9 +281,23 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     job.flow.progress = ""
 }
 
-fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Process } {
+fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     let call = job.tools[job.next].clone()
     job.flow.tool = call.name.clone()
+    if job.scan != 0 {
+        if !opts.coding.read {
+            job.scan = 0
+            job.scanResult = .None
+            record_tool(mut db, i, mut job, "Reading was disabled during the search.", true, now)
+            return true
+        }
+        let .Some(result) = std.mem.take(mut job.scanResult) else { return false }
+        job.scan = 0
+        if opts.coding.maxBytes < result.coding.maxBytes || opts.coding.maxLines < result.coding.maxLines {
+            record_tool(mut db, i, mut job, "Output limits changed during the search. Retry.", true, now)
+        } else { record_tool(mut db, i, mut job, result.text, result.failed, now) }
+        return true
+    }
     if job.children.is_empty() {
         if !job.steer.is_empty() {
             record_tool(mut db, i, mut job, "Skipped before execution because a person steered the agent.", true, now)
@@ -312,8 +329,22 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
             job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
             return true
         }
+        if search_tool(call.name) && scans.threads.len() >= 2 {
+            if job.flow.progress == "Waiting for a search slot…" { return false }
+            job.flow.progress = "Waiting for a search slot…"
+            return true
+        }
         if !record_start(mut db, i, call, cfg.dir) {
             job.error = "Cannot save the tool journal. The tool was not started."
+            return true
+        }
+        if search_tool(call.name) {
+            // A worker may outlive a tick. Give it a stateless filesystem
+            // provider instead of borrowing the caller's service frame.
+            job.scan = provide { std.sys.SystemFs } { start_scan(mut scans, call, opts, cfg.dir) }
+            if job.scan == 0 {
+                record_tool(mut db, i, mut job, "Could not start the search worker.", true, now)
+            } else { job.flow.progress = "Searching project…" }
             return true
         }
     }
@@ -365,14 +396,14 @@ fn recheck_inputs(mut db: Site, i: u64, mut positions: Vec<u64>) -> bool {
     true
 }
 
-fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs } {
+fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, HostControl, std.sys.Fs } {
     let chunk = Vec.filled(262144, 0u8)
-    let n = Native.receive(job.connection, mut chunk)
+    let n = HostControl.receive(job.connection, mut chunk)
     if n == 0 {
         job.error = model_timeout(job.started, job.lastByte, now)
         return !job.error.is_empty()
     }
-    let status = Native.http_status(job.connection)
+    let status = HostControl.http_status(job.connection)
     if n > 0 {
         job.lastByte = now
         let received = chunk.view_of()[0..n.to_u64()]
@@ -384,8 +415,8 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
             if http_detail(job.flow.buffer).is_empty() { return true }
         }
     }
-    let delay = Native.retry_after(job.connection)
-    Native.disconnect(job.connection)
+    let delay = HostControl.retry_after(job.connection)
+    HostControl.disconnect(job.connection)
     job.connection = 0
     if n == -200 && !job.flow.buffer.is_empty() {
         if (try std.text.from_utf8(job.flow.buffer)) is .Ok(last) { stream_line(mut job.flow, job.model.api, last) }
@@ -483,7 +514,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
 
 // Each tick advances one bounded action in a session. Requests, tool batches,
 // steering and follow-ups run in order without blocking other sessions.
-fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, std.sys.Process, std.sys.Fs } {
+fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> bool needs { Native, HostControl, std.sys.Process, std.sys.Fs, std.sys.Threads } {
     let i = locate(db, job.id) ?? 0
     if !can_run(db, job.who, job.id) {
         job.error = "Machine access was revoked or this space was archived."
@@ -511,7 +542,7 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     let opts = settings(db, job.id, cfg.folder)
     if job.next < job.tools.len() {
         let before = job.next
-        let changed = handle_tool(mut db, i, mut job, opts, cfg, now)
+        let changed = handle_tool(mut db, i, mut job, mut scans, opts, cfg, now)
         if before != job.next && !checkpoint(db, cfg.dir) {
             job.error = "Could not persist the tool result. Inspect the project before retrying."
         }
@@ -556,13 +587,13 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     true
 }
 
-fn close_job(move job: Job) needs { Native, std.sys.Process } {
-    if job.connection != 0 { Native.disconnect(job.connection) }
+fn close_job(move job: Job) needs { HostControl, std.sys.Process } {
+    if job.connection != 0 { HostControl.disconnect(job.connection) }
     let Job { children, .. } = move job
     for child in move children { std.sys.IoChild.abort(move child) }
 }
 
-fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Process, std.sys.Fs } {
+fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl, std.sys.Process, std.sys.Fs } {
     if (try locate(rt.db, job.id)) is .Ok(i) {
         rt.db.places[i].running = false
         repair_history(mut rt.db.places[i])
@@ -619,7 +650,8 @@ fn repair_history(mut p: Place) {
     }
 }
 
-fn tick(mut rt: Runtime, now: u64) needs { Native, std.sys.Fs, std.sys.Process } {
+fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    collect_scans(mut rt)
     let count = rt.online.len()
     rt.online.retain { p => p.seen + 15000 >= now }
     if count != rt.online.len() { rt.revision += 1 }
@@ -627,7 +659,7 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, std.sys.Fs, std.sys.Process }
     while remaining > 0 {
         remaining -= 1
         let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
-        if !job.stopping && pump(mut rt.db, mut job, rt.cfg, now) {
+        if !job.stopping && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
             rt.revision += 1
             // Stream bytes, dialogs and shell progress live in Job, outside Site.
             // Tool launches and results already have synchronous checkpoints.
@@ -644,14 +676,15 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, std.sys.Fs, std.sys.Process }
     }
 }
 
-fn close_runtime(move rt: Runtime) needs { Native, std.sys.Process } {
-    for t in rt.shells { Native.term_close(t.pid, t.fd) }
-    let Runtime { jobs, .. } = move rt
+fn close_runtime(move rt: Runtime) needs { HostControl, std.sys.Process } {
+    for t in rt.shells { HostControl.term_close(t.pid, t.fd) }
+    let Runtime { jobs, scans, .. } = move rt
     for job in move jobs { close_job(move job) }
+    close_scans(move scans)
 }
 
 test "a follow-up queued before the first request waits for the initial answer" {
-    provide { Native, std.sys.Host } {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
         provide { std.sys.MemFs } {
             let db = fresh("Owner", "/work", 1)
             let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 2)?
@@ -665,7 +698,9 @@ test "a follow-up queued before the first request waits for the initial answer" 
             let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
             let job = Job { id, who: OWNER, model, started: 2, follow: [0], children: Vec.new_linear<std.sys.IoChild>() }
             defer close_job(move job)
-            assert pump(mut db, mut job, cfg, 4)
+            let scans = Scans {}
+            defer close_scans(move scans)
+            assert pump(mut db, mut job, mut scans, cfg, 4)
             assert job.error == "Unsupported provider API."
             assert db.places[i].events[0].delivery == "queued"
         }
@@ -673,7 +708,7 @@ test "a follow-up queued before the first request waits for the initial answer" 
 }
 
 test "request limit returns queued inputs to their authors without adding to model history" {
-    provide { Native, std.sys.Host } {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
         provide { std.sys.MemFs } {
             let db = fresh("Owner", "/work", 1)
             let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 2)?

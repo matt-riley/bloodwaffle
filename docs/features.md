@@ -60,6 +60,8 @@ Ask “Where is the input validated, and which files call that function?” The 
 
 The catalog honours local `.gitignore`, `.ignore` and Git exclude rules. It skips symlinks, private application data, known credential paths and common dependency directories. An ignore rule limits discovery. It does not prevent an explicit file read. Scans are bounded to 4,096 files, 1 MiB per text file and 16 MiB of text per pass. Narrow a partial result with `path`. If matching files change while paging, restart the search without its cursor.
 
+Up to two project navigation tools scan in the background across the site. Additional searches wait for a slot. Stopping a turn discards its results, though the worker may finish reading files before it releases its slot. Read access and output limits are checked again before delivery.
+
 ### Review and file changes
 
 Bloodwaffle checks agent calls locally. It rejects recognised credential paths, including paths in Git revisions, and dangerous operations such as raw disk writes, scheduling jobs and deleting a filesystem root. Destructive commands, remote writes, changes to automation or agent instructions and unfamiliar shell commands require an explicit decision. Inspect the reason and arguments before approving. The agent cannot approve its own call.
@@ -115,7 +117,7 @@ The bridge also provides `state.get()`, `presence.set(value)`, `presence.watch(c
 | CLI, HTTP routes and persistence | `src/main.blood`, `server.blood`, `storage.blood` |
 | Roles, invitations and filtered views | `src/model.blood`, `auth.blood`, `views.blood` |
 | Agent loop and context | `src/workers.blood`, `project.blood`, `messages.blood` |
-| Project navigation | `src/catalog.blood`, `search.blood`, `symbols.blood`, `imports.blood` |
+| Project navigation | `src/catalog.blood`, `scans.blood`, `search.blood`, `symbols.blood`, `imports.blood` |
 | Planning and tool policy | `src/planning.blood`, `guardrail.blood`, `credentials.blood` |
 | Change detection and recovery | `src/drift.blood`, `sampling.blood`, `recovery.blood` |
 | Verification | `src/checks.blood`, `verification.blood` |

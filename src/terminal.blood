@@ -27,14 +27,14 @@ fn shell_alive(db: Site, t: Shell, now: u64) -> bool {
     false
 }
 
-fn close_shells(mut rt: Runtime, now: u64) needs { Native } {
+fn close_shells(mut rt: Runtime, now: u64) needs { HostControl } {
     for t in rt.shells {
-        if !shell_alive(rt.db, t, now) { Native.term_close(t.pid, t.fd) }
+        if !shell_alive(rt.db, t, now) { HostControl.term_close(t.pid, t.fd) }
     }
     rt.shells.retain { t => shell_alive(rt.db, t, now) }
 }
 
-fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Output needs { Native, std.sys.Random } fails { Problem } {
+fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Output needs { Native, HostControl, std.sys.Random } fails { Problem } {
     if !can_run(rt.db, who, a.id) { fail denied() }
     let login = for l in rt.db.logins {
         if l.person == who && l.digest == digest && l.expires > now { break l.id }
@@ -44,7 +44,7 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
         let key = secret()?
         let folder = settings(rt.db, a.id, rt.cfg.folder).folder
         let fd: Vec<i32> = [0]
-        let pid = Native.term_open(folder, mut fd)
+        let pid = HostControl.term_open(folder, mut fd)
         if pid <= 0 { fail unavailable("Could not open a shell.") }
         rt.shells.push(Shell { key: key.clone(), who, login, id: a.id, pid, fd: fd[0], last: now })
         return Output { token: key }
@@ -63,7 +63,7 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
             let cols = std.num.clamp(a.subject, 10u64, 500u64)
             let rows = std.num.clamp(a.version, 2u64, 250u64)
             if cols != rt.shells[i].cols || rows != rt.shells[i].rows {
-                let _ = Native.term_size(fd, cols.to_i32(), rows.to_i32())
+                let _ = HostControl.term_size(fd, cols.to_i32(), rows.to_i32())
                 rt.shells[i].cols = cols
                 rt.shells[i].rows = rows
             }
@@ -71,11 +71,11 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
             rt.shells[i].pending.push_bytes(a.text)
             let size = rt.shells[i].pending.len()
             if size > 0 {
-                let n = Native.term_write(fd, rt.shells[i].pending)
+                let n = HostControl.term_write(fd, rt.shells[i].pending)
                 if n > 0 { rt.shells[i].pending = rt.shells[i].pending.slice(n.to_u64(), size) }
             }
             let buf = Vec.filled(32768, 0u8)
-            let n = Native.term_read(fd, mut buf)
+            let n = HostControl.term_read(fd, mut buf)
             if n >= 0 {
                 let reply = Output { serial: a.serial, data: std.enc.base64_str(buf.view_of()[0..n.to_u64()], .Standard) }
                 if a.serial != 0 { rt.shells[i].reply = reply.clone() }
@@ -83,7 +83,7 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
             }
         }
         let t = rt.shells.remove(i) ?? fail missing()
-        Native.term_close(t.pid, t.fd)
+        HostControl.term_close(t.pid, t.fd)
         return Output { ended: true }
     }
     fail missing()

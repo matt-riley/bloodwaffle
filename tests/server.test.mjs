@@ -4005,3 +4005,61 @@ test("pending links and requests have limits and release capacity when used or d
     await api(token, action);
   }
 });
+
+test("project scans yield to other clients and discard results when reads are disabled", async (t) => {
+  const { call, base, folder, requests, done } = await agent(t, {
+    respond: ({ messages }) =>
+      messages.at(-1).role === "user"
+        ? {
+            calls: [
+              {
+                name: "code_search",
+                args: { query: "SearchTerm", regex: true },
+              },
+            ],
+          }
+        : { text: "Finished" },
+  });
+  // Force a full traversal with only one match. Assert ordering, not a
+  // machine-dependent time limit, by changing policy before delivery.
+  const source = "const value = 'A normal line of project source';\n".repeat(
+    10000,
+  );
+  for (let i = 0; i < 8; i++)
+    await writeFile(
+      join(folder, i + ".ts"),
+      source + (i ? "" : "// SearchTerm private result\n"),
+    );
+  const { id } = await call("prompt", { id: 2, text: "Inspect project" });
+  const deadline = Date.now() + 10000;
+  while (true) {
+    assert(Date.now() < deadline, "search never started");
+    const s = await call("state", { id });
+    assert(
+      !s.events.some((e) => e.kind === "tool" || e.kind === "tool-error"),
+      "scan completed synchronously",
+    );
+    if (s.live.tool === "code_search" && s.live.progress.includes("Searching"))
+      break;
+    assert(s.rows.find((p) => p.id === id).running);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await call("coding", { id: 2, coding: { own: true, read: false } });
+  const health = await fetch(base + "/health");
+  assert.equal(health.status, 200);
+  await health.text();
+  const result = await done(id);
+  assert(
+    result.events.some(
+      (e) => e.kind === "tool-error" && /disabled|changed/.test(e.text),
+    ),
+  );
+  assert(!JSON.stringify([requests, result.events]).includes("private result"));
+  await call("coding", { id: 2, coding: { own: true, read: true } });
+  const next = await call("prompt", { id, text: "Try again" });
+  assert(
+    (await done(next.id)).events.some(
+      (e) => e.kind === "tool" && e.text.includes("private result"),
+    ),
+  );
+});

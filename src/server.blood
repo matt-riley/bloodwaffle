@@ -7,7 +7,7 @@ fn admitted(cfg: Config, host: str, origin: str) -> bool {
     !cfg.host.is_empty() && host == cfg.host && (origin.is_empty() || origin == "https://$host")
 }
 
-fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, std.sys.Random, std.sys.Fs } fails { Problem } {
+fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, HostControl, std.sys.Random, std.sys.Fs } fails { Problem } {
     let sending = a.op == "message" || a.op == "request"
     if sending && !a.requestId.is_empty() {
         let previous = replay_send(rt.db, who, a, now)?
@@ -77,7 +77,7 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
     result
 }
 
-fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
+fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
     if (req.header("content-type") ?? "") != "application/json" { fail invalid("Expected application/json.") }
     let a = req.json<Action>() ?? fail invalid("Invalid command.")
     let now = timestamp()
@@ -144,7 +144,7 @@ fn security(move r: http.Response, frame: bool) -> http.Response {
         .with_header("Cross-Origin-Resource-Policy", "same-origin")
 }
 
-fn assets(override_dir: str) -> Vec<str> needs { Native, std.sys.Fs } fails { Problem } {
+fn assets(override_dir: str) -> Vec<str> needs { HostControl, std.sys.Fs } fails { Problem } {
     let web = override_dir.clone()
     if web.is_empty() && embedded_asset("index.html").is_empty() { web = adjacent_web()? }
     let files: Vec<str> = []
@@ -158,7 +158,7 @@ fn assets(override_dir: str) -> Vec<str> needs { Native, std.sys.Fs } fails { Pr
     files
 }
 
-fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
+fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
     if !admitted(rt.cfg, req.header("host") ?? "", req.header("origin") ?? "") {
         return http.Response.text(403, "Host or origin not allowed.")
     }
@@ -187,7 +187,7 @@ fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native,
 }
 
 layer WorkspaceServer(state: std.sync.Shared<std.sync.Mutex<Runtime>>): http.App
-    needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
+    needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 1)?
         b.add(.Get, "/app.js", 2)?
@@ -223,7 +223,7 @@ test "a shared child cannot reveal its parent, machine details, credentials or u
     db.people.push(Person { id: guest, name: "Lin" })
     set_grant(mut db, 3, guest, VIEW, false)?
     begin_login(mut db, guest, "private-digest", 1)
-    provide { Native, std.sys.Host } {
+    provide { Native, HostControl, std.sys.Host } {
     let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/private", folder: "/hidden" } }
     defer close_runtime(move rt)
     let s = snapshot(rt, guest, 3)?
