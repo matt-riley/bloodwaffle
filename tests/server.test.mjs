@@ -664,7 +664,9 @@ test("CLI finds trusted assets from another working directory, serializes starts
     host: "workspace.example.org",
   });
   assert.match(await (await fetch(base + "/")).text(), /Bloodwaffle/);
+  const version = cli("--version").split(" ")[1];
   assert(cli("status").includes(base));
+  assert(cli("status").includes(`Server ${version} (compatibility 1)`));
   assert.throws(() => cli("server", "--port", "18783"), /already owns/);
   assert.throws(
     () => cli("login", "--public-host", "other.example.org"),

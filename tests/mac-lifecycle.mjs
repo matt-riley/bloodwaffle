@@ -81,14 +81,18 @@ test(
         },
       }),
     );
-    const launch = async (role) => {
+    const desktop = resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle");
+    const launch = async (role, legacy = false) => {
       phase(`starting ${role}`);
       const proc = spawn(
-        resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
-        ["--smoke-test", "--wait-for-quit"],
+        desktop,
+        [
+          "--smoke-test",
+          process.env.BW_SYSTEM_QUIT ? "--system-quit" : "--wait-for-quit",
+        ],
         { env },
       );
-      const exited = once(proc, "exit");
+      const exited = once(proc, "close");
       children.push({ proc });
       let log = "";
       proc.stdout.on("data", (chunk) => {
@@ -100,7 +104,8 @@ test(
         if (!prompted && log.includes("Keep Server Running"))
           phase(`${role} offered to keep the server running`);
       });
-      proc.stderr.resume();
+      let diagnostics = "";
+      proc.stderr.on("data", (chunk) => (diagnostics += chunk));
       await until(() => {
         assert.equal(
           proc.exitCode,
@@ -109,27 +114,55 @@ test(
         );
         return log.includes("Desktop ready");
       }, 20000);
+      assert.doesNotMatch(diagnostics, /#owner=/);
+      if (legacy) assert.match(diagnostics, /does not report its version/);
+      else
+        assert.doesNotMatch(diagnostics, /different version|does not report/);
       phase(`${role} signed in`);
       return async () => {
         phase(`requesting quit for ${role}`);
         if (process.env.BW_SYSTEM_QUIT) {
-          execFileSync(
+          const ack = execFileSync(
             process.env.BW_SYSTEM_QUIT,
-            [
-              String(proc.pid),
-              resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
-            ],
-            { timeout: 5000 },
+            [String(proc.pid), desktop],
+            { timeout: 5000, encoding: "utf8" },
           );
+          assert.equal(ack.trim(), "Requested quit for PID " + proc.pid);
+          phase(ack.trim());
         } else proc.stdin.end("quit\n");
         assert.deepEqual(await exited, [0, null]);
+        assert.match(log, /Desktop quit callback/);
+        assert.match(log, /Desktop approved termination/);
         phase(`${role} quit`);
         return log;
       };
     };
     const quitOwner = await launch("owner");
     const before = cli("status");
-    const quitClient = await launch("client");
+    const metadata = join(dir, "server.json");
+    const raw = await readFile(metadata, "utf8");
+    const info = JSON.parse(raw);
+    assert.equal(info.compatibility, 1);
+    assert.equal(info.version, (await readFile("version.txt", "utf8")).trim());
+    // Simulate a future, incompatible server. Refusal must not rotate a
+    // pending link, interrupt the server or print any part of the link.
+    const pending = cli("login");
+    await writeFile(metadata, JSON.stringify({ ...info, compatibility: 99 }));
+    assert.throws(
+      () =>
+        execFileSync(desktop, ["--smoke-test"], {
+          env,
+          stdio: "pipe",
+          timeout: 15000,
+        }),
+      (e) => {
+        assert.equal(e.status, 1);
+        assert.match(String(e.stderr), /unsupported compatibility level/);
+        assert.doesNotMatch(String(e.stderr), /#owner=/);
+        return true;
+      },
+    );
+    await writeFile(metadata, raw);
     const api = async (token, body) => {
       const response = await fetch(base + "/api", {
         method: "POST",
@@ -147,7 +180,7 @@ test(
     const { token } = await api("", {
       op: "join",
       kind: "owner",
-      token: cli("login").split("#owner=")[1],
+      token: pending.split("#owner=")[1],
     });
     const { id } = await api(token, {
       op: "prompt",
@@ -158,6 +191,13 @@ test(
     await until(
       async () => sink && (await state()).live.partial === "Started ",
     );
+    const legacy = { ...info };
+    delete legacy.compatibility;
+    delete legacy.version;
+    await writeFile(metadata, JSON.stringify(legacy));
+    const quitClient = await launch("client", true);
+    await writeFile(metadata, raw);
+    assert.equal(cli("status"), before);
     const prompt = await quitOwner();
     await until(
       async () =>

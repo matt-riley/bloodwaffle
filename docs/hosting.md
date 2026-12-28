@@ -18,6 +18,8 @@ Ordinary sign-out keeps already started agent runs going. Signing out another de
 
 For the Mac app, `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` and `BLOODWAFFLE_PORT` override the defaults for a local launch. The app uses an ephemeral WebKit store. A running command-line server with the same data directory is reused. A Finder launch may have a different environment from your shell.
 
+Use `bloodwaffle status` to see the running build and desktop compatibility level. The app asks before connecting to a different build or a server that predates version reporting. **Connect** uses the running server’s features. **Cancel** leaves pending login links intact. A newer unsupported compatibility level requires an app update. The launcher never restarts a shared server to change its version. To upgrade the server, arrange a quiet time with other users before stopping it and starting the new build.
+
 Quitting or closing the last window of the app that started the server asks how to handle it, including when idle. **Keep Server Running** lets the app exit and leaves the same server and active turns available to everyone. Reopening attaches to that server. Use `bloodwaffle stop` with the same `--dir` to shut it down later. If you installed just the app, its CLI is under `Bloodwaffle.app/Contents/MacOS/bloodwaffle-server`. **Cancel** keeps the app open. **Stop Server and Quit** interrupts running turns and disconnects other clients. An attached app exits without stopping the server. An unexpected exit of the owning app still triggers shutdown.
 
 ## Model providers
