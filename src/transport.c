@@ -51,6 +51,7 @@ void bw_disconnect(int32_t id) {
 
 int32_t bw_connect(const char *url, size_t n, const char *headers, size_t h,
                    const char *body, size_t len) {
+    if (!((n >= 7 && !memcmp(url, "http://", 7)) || (n >= 8 && !memcmp(url, "https://", 8)))) return 0;
     static int ready = 0;
     if (!ready && curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return 0;
     ready = 1;
@@ -70,6 +71,11 @@ int32_t bw_connect(const char *url, size_t n, const char *headers, size_t h,
         t->headers = list;
     }
 #define SET(name, v) if (curl_easy_setopt(t->easy, CURLOPT_##name, (v)) != CURLE_OK) goto fail
+#if LIBCURL_VERSION_NUM >= 0x075500
+    SET(PROTOCOLS_STR, "http,https");
+#else
+    SET(PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#endif
     SET(URL, address);
     SET(HTTPHEADER, t->headers);
     SET(NOSIGNAL, 1L);

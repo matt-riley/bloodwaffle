@@ -49,6 +49,9 @@ fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.
     let target = "$path/$name"
     let fd = std.sys.Fs.open(target, .CreateNew) ?? fail conflict("Choose a new filename in a writable folder.")
     let written: Option<()> = try std.sys.Fs.write_all(fd, bytes)
+    if written.is_some() && Native.project_group(path, target) == 1 {
+        written = try std.sys.set_file_mode(fd, 432)
+    }
     let closed: Option<()> = try std.sys.Fs.close(move fd)
     if written.is_none() || closed.is_none() {
         std.sys.Fs.remove(target) ?? ()

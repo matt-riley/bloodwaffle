@@ -31,6 +31,8 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             user = redeem(mut db, hash, who, a.name, now)?
         }
         let token = secret()?
+        // Replace the presenting device only after successful redemption.
+        if who != 0 { db.logins.retain { l => l.digest != digest } }
         begin_login(mut db, user, fingerprint(token), now, a.text)
         result.id = user
         result.token = token
@@ -81,6 +83,7 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
     if (req.header("content-type") ?? "") != "application/json" { fail invalid("Expected application/json.") }
     let a = req.json<Action>() ?? fail invalid("Invalid command.")
     let now = timestamp()
+    rt.uptime = monotonic_ms()
     let digest = fingerprint(req.bearer() ?? "")
     if a.op == "join" {
         let current = authenticated(rt.db, digest, now) ?? 0

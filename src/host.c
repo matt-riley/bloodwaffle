@@ -1,5 +1,6 @@
 // Narrow POSIX boundary. The application, permissions, agent and HTTP live in Blood.
 #include <fcntl.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,12 +58,21 @@ int32_t bw_bin_dir(char *out, size_t len) {
     return (int32_t)n;
 }
 
+// Never expose a new file to a different group from its shared directory.
+int32_t bw_project_group(const char *dir, size_t dn, const char *file, size_t fn) {
+    char parent[PATH_MAX], path[PATH_MAX];
+    struct stat folder, staged;
+    return !path_arg(parent, dir, dn) && !path_arg(path, file, fn) &&
+        !lstat(parent, &folder) && S_ISDIR(folder.st_mode) && (folder.st_mode & S_IWGRP) &&
+        !lstat(path, &staged) && S_ISREG(staged.st_mode) && folder.st_gid == staged.st_gid;
+}
+
 // Refuse shared or symlinked state dirs. Hold an advisory lock for the server's lifetime.
 int32_t bw_private(const char *src, size_t n, int32_t lock) {
     char path[PATH_MAX];
     if (path_arg(path, src, n)) return -1;
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0) return errno == ENOENT ? -3 : -1;
     struct stat st;
     if (fstat(fd, &st) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
         close(fd);
@@ -72,7 +82,13 @@ int32_t bw_private(const char *src, size_t n, int32_t lock) {
     int file = openat(fd, "server.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     close(fd);
     if (file < 0) return -1;
-    if (flock(file, LOCK_EX | LOCK_NB)) { close(file); return -2; }
+    int rc;
+    do { rc = flock(file, LOCK_EX | LOCK_NB); } while (rc && errno == EINTR);
+    if (rc) {
+        int busy = errno == EWOULDBLOCK || errno == EAGAIN;
+        close(file);
+        return busy ? -2 : -4;
+    }
     return file;
 }
 
@@ -80,7 +96,6 @@ void bw_private_mode(void) { umask(0077); }
 void bw_unlock(int32_t fd) { close(fd); }
 int32_t bw_pid(void) { return (int32_t)getpid(); }
 
-#include <errno.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -89,6 +104,20 @@ int32_t bw_pid(void) { return (int32_t)getpid(); }
 #else
 #include <pty.h>
 #endif
+
+static int configure_master(int fd) {
+    int desc = fcntl(fd, F_GETFD);
+    int flags = fcntl(fd, F_GETFL);
+    return desc != -1 && flags != -1 &&
+        fcntl(fd, F_SETFD, desc | FD_CLOEXEC) != -1 &&
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1;
+}
+
+static pid_t reap_child(pid_t pid, int flags) {
+    pid_t result;
+    do { result = waitpid(pid, NULL, flags); } while (result < 0 && errno == EINTR);
+    return result;
+}
 
 // The shell has exactly the host account's authority. Only Blood's explicit
 // machine-access check can allocate a terminal. Input is never passed to -c.
@@ -127,11 +156,10 @@ int32_t bw_term_open(const char *src, size_t n, int32_t *master, size_t count) {
         execve("/bin/sh", args, env);
         _exit(127);
     }
-    if (fcntl(fd, F_SETFD, FD_CLOEXEC) == -1 ||
-        fcntl(fd, F_SETFL, O_NONBLOCK) == -1) {
+    if (!configure_master(fd)) {
         close(fd);
         kill(pid, SIGKILL);
-        waitpid(pid, NULL, 0);
+        reap_child(pid, 0);
         return -1;
     }
     *master = fd;
@@ -187,9 +215,9 @@ void bw_term_close(int32_t pid, int32_t fd) {
         kill(-pid, SIGKILL);
     }
     close(fd);
-    if (waitpid(pid, NULL, WNOHANG) == 0) {
+    if (reap_child(pid, WNOHANG) == 0) {
         kill(pid, SIGKILL);
-        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        reap_child(pid, 0);
     }
 }
 int32_t bw_parent_pid(void) { return (int32_t)getppid(); }

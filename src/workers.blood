@@ -37,11 +37,14 @@ struct Runtime {
     dirty: bool = false
     failed: bool = false
     saved: u64 = 0
+    uptime: u64 = 0
     lastCheck: u64 = 0
     instance: str = ""
     assets: Vec<str> = []
     shells: Vec<Shell> = []
 }
+
+const APPROVAL_TTL: u64 = 1800000
 
 struct Job {
     id: u64
@@ -55,6 +58,8 @@ struct Job {
     compact: bool = false
     activeFrom: u64 = 0
     flow: Flow = Flow {}
+    uptime: u64 = 0
+    waitingSince: u64 = 0
     started: u64
     round: u64 = 0
     next: u64 = 0
@@ -218,7 +223,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     save(db, rt.cfg.dir)?
     rt.db = move db
     rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, activeFrom, revisePlan: planning && doc != 0,
-        started: now, children: Vec.new_linear<std.sys.IoChild>() })
+        started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     Answer { id }
 }
@@ -234,6 +239,8 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { Native, std.s
             "abort" => j.stopping = true
             "dialog" => {
                 if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
+                if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
+                j.started += rt.uptime - j.waitingSince
                 j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
                 j.approvedBy = who
                 j.flow.dialogs.clear()
@@ -276,6 +283,7 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     job.next += 1
     job.decision = 0
     job.approvedBy = 0
+    if !job.flow.dialogs.is_empty() { job.started += job.uptime - job.waitingSince }
     job.flow.dialogs.clear()
     job.flow.tool = ""
     job.flow.progress = ""
@@ -326,6 +334,8 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             let id = "${job.started}-${job.round}-${job.next}"
             let reason = risk.reason.clone()
             if recovering { reason.push(" Inspect the project first. The previous run was interrupted.") }
+            job.waitingSince = job.uptime
+            reason.push(" Expires in 30 minutes. The active turn timer is paused.")
             job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
             return true
         }
@@ -351,7 +361,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
     if call.name == "bash" && (!job.children.is_empty() || opts.coding.bash) {
         if job.children.is_empty() {
             job.shellStart = sample_project(opts, cfg.dir, true, db.places[i].observed)
-            if (try launch_bash(mut job, call, opts, cfg, now)) is .Err(e) {
+            if (try launch_bash(mut job, call, opts, cfg, job.uptime)) is .Err(e) {
                 record_tool(mut db, i, mut job, e.error, true, now)
             }
             return true
@@ -400,12 +410,12 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     let chunk = Vec.filled(262144, 0u8)
     let n = HostControl.receive(job.connection, mut chunk)
     if n == 0 {
-        job.error = model_timeout(job.started, job.lastByte, now)
+        job.error = model_timeout(job.started, job.lastByte, job.uptime)
         return !job.error.is_empty()
     }
     let status = HostControl.http_status(job.connection)
     if n > 0 {
-        job.lastByte = now
+        job.lastByte = job.uptime
         let received = chunk.view_of()[0..n.to_u64()]
         if status == 200 {
             feed(mut job.flow, job.model.api, received)
@@ -429,7 +439,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     }
     if n == -2 { job.error = "Model response exceeded 16 MiB."; return true }
     if n != -200 {
-        model_failure(mut job, status, n, delay, now)
+        model_failure(mut job, status, n, delay, job.uptime)
         return true
     }
     db.places[i].usage = job.flow.usage.clone()
@@ -520,13 +530,18 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         job.error = "Machine access was revoked or this space was archived."
         return true
     }
-    if now >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
+    if !job.flow.dialogs.is_empty() {
+        if job.uptime >= job.waitingSince + APPROVAL_TTL {
+            job.error = "Approval expired after 30 minutes. The tool was not started."
+            return true
+        }
+    } else if job.uptime >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
     if job.retryAt != 0 {
         if !job.steer.is_empty() || !job.follow.is_empty() {
             job.error = job.retryReason.clone()
             return true
         }
-        if now < job.retryAt { return false }
+        if job.uptime < job.retryAt { return false }
         job.retryAt = 0
         job.flow = Flow {}
     }
@@ -578,7 +593,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     db.places[i].conversation.truncate(history)
     job.reminder = ""
     match result {
-        .Ok(handle) => { job.connection = handle; job.lastByte = now }
+        .Ok(handle) => { job.connection = handle; job.lastByte = job.uptime }
         .Err(e) => {
             for at in job.sending { set_delivery(mut db.places[i], at, "unsent") }
             job.error = e.error
@@ -653,12 +668,14 @@ fn repair_history(mut p: Place) {
 fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     collect_scans(mut rt)
     let count = rt.online.len()
-    rt.online.retain { p => p.seen + 15000 >= now }
+    let uptime = rt.uptime
+    rt.online.retain { p => p.seen + 15000 >= uptime }
     if count != rt.online.len() { rt.revision += 1 }
     let remaining = rt.jobs.len()
     while remaining > 0 {
         remaining -= 1
         let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
+        job.uptime = uptime
         if !job.stopping && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
             rt.revision += 1
             // Stream bytes, dialogs and shell progress live in Job, outside Site.
@@ -669,9 +686,9 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
             finish(mut rt, move job, now)
         } else { rt.jobs.push_linear(move job) }
     }
-    if rt.dirty && now >= rt.saved + 1000 {
+    if rt.dirty && uptime >= rt.saved + 1000 {
         rt.failed = (try save(rt.db, rt.cfg.dir)).is_err()
-        rt.saved = now
+        rt.saved = uptime
         rt.dirty = rt.failed
     }
 }
@@ -731,6 +748,55 @@ test "request limit returns queued inputs to their authors without adding to mod
             assert p.events.len() == 4
             assert p.events[0].delivery == "unsent" && p.events[1].delivery == "unsent"
             assert p.events[3].text.contains("80-request limit")
+        }
+    }
+}
+
+test "a calendar jump cannot consume an active turn or extend a stale approval" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        let db = fresh("Owner", "/work", 1)
+        let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Clock" }, 2)?
+        let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+        defer close_runtime(move rt)
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        rt.jobs.push_linear(Job { id, who: OWNER, model, started: 2, retryAt: 9000, children: Vec.new_linear<std.sys.IoChild>() })
+        tick(mut rt, 86400000)
+        assert rt.jobs.len() == 1
+        tick(mut rt, 1)
+        assert rt.jobs.len() == 1
+    }
+}
+
+test "approval pauses the hour budget and rejects stale answers at the exact deadline" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            let db = fresh("Owner", "/work", 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 2)?
+            let i = locate(db, id)?
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            std.sys.Fs.make_dir_all("/site")?
+            let answer = Action { op:"dialog", name:"approval", id, flag:true }
+            for wait in [1799999u64, 1800000u64] {
+                let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+                let flow = Flow { dialogs: [Dialog { id:"approval", method:"confirm", title:"Allow?", message:"Write" }] }
+                rt.jobs.push_linear(Job { id, who:OWNER, model, flow, started:1, waitingSince:3599900,
+                    retryAt:9000000, children:Vec.new_linear<std.sys.IoChild>() })
+                rt.uptime = 3599900 + wait
+                if wait < APPROVAL_TTL {
+                    control(mut rt, OWNER, answer, 4)?
+                    tick(mut rt, 5)
+                    assert rt.jobs.len() == 1
+                    rt.uptime += 101
+                    tick(mut rt, 6)
+                    assert rt.db.places[i].events[rt.db.places[i].events.len()-1].text.contains("one-hour")
+                } else {
+                    assert (try control(mut rt, OWNER, answer, 5)).is_err()
+                    tick(mut rt, 6)
+                    assert rt.db.places[i].events[rt.db.places[i].events.len()-1].text.contains("Approval expired")
+                }
+                assert rt.jobs.is_empty()
+            }
         }
     }
 }

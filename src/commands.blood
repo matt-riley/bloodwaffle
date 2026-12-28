@@ -46,7 +46,7 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bo
     let complete = false
     let eof = false
     let changed = false
-    if now >= job.deadline && job.drainUntil == 0 { error = "Command timed out." }
+    if job.uptime >= job.deadline && job.drainUntil == 0 { error = "Command timed out." }
     if error.is_empty() {
         for _ in 0..8 {
             let buf = std.bytes.Bytes.new()
@@ -67,8 +67,8 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bo
         // A background job can retain stdout after Bash exits. Poll the
         // leader separately and drain briefly before closing its group.
         if (child.try_wait() ?? .None) is .Some(exit) {
-            if job.drainUntil == 0 { job.drainUntil = now + 150 }
-            if eof || now >= job.drainUntil {
+            if job.drainUntil == 0 { job.drainUntil = job.uptime + 150 }
+            if eof || job.uptime >= job.drainUntil {
                 match exit {
                     .Code { code } => { if code != 0 { error = "Command exited with code $code." } }
                     .Signal { number } => error = "Command stopped by signal $number."
