@@ -111,6 +111,50 @@ fn evidence_kind(command: str) -> str {
     "project check"
 }
 
+@derive(Copy)
+enum TestActivity { Unknown, Empty, Ran }
+
+// Only use explicit runner summaries. Starting a suite or returning status
+// zero does not establish that any test actually ran.
+fn summary_count(value: str) -> Option<u64> {
+    let count: Option<u64> = try std.num.parse_u64(value)
+    count
+}
+
+fn test_activity(output: str) -> TestActivity {
+    let empty = false
+    for raw in output.lines() {
+        let line = std.text.lower(raw.trim())
+        if line.starts_with("no tests found") || line.contains("no tests ran") ||
+            line.contains("[no test files]") || line.contains("[no tests to run]") { empty = true }
+        let words = std.text.split_whitespace(line.replace(";", " ").replace(",", " "))
+        for i in 0..words.len() {
+            if (try std.text.strip_prefix(words[i], "passed=")) is .Ok(value) {
+                if summary_count(value) is .Some(count) {
+                    if count > 0 { return .Ran }
+                    empty = true
+                }
+            }
+            if i+1 >= words.len() { continue }
+            let key = words[i]
+            let value = words[i+1]
+            if key == "pass" || key == "tests" || key == "tests:" {
+                if summary_count(value) is .Some(count) {
+                    if key == "pass" && count > 0 { return .Ran }
+                    if count == 0 { empty = true }
+                }
+            }
+            if value == "passed" || value == "pass" || value == "skipped" || value == "tests" {
+                if summary_count(key) is .Some(count) {
+                    if value == "skipped" || count == 0 { empty = true }
+                    else if value != "tests" { return .Ran }
+                }
+            }
+        }
+    }
+    if empty { .Empty } else { .Unknown }
+}
+
 fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool {
     if words.is_empty() || !in_scope(path, scope) { return false }
     let rel = std.text.strip_prefix(path, "$scope/") ?? path.clone()
@@ -250,4 +294,19 @@ test "evidence labels respect command names instead of path substrings" {
     assert evidence_kind("node --test lint.test.js") == "project tests"
     assert evidence_kind("cargo check") == "project check"
     assert evidence_kind("blood lint") == "lint"
+}
+
+test "test evidence distinguishes completed examples from skipped suites or unrecognised output" {
+    for summary in ["# tests 0\n# pass 0\n# fail 0", "ℹ tests 3\nℹ pass 0\nℹ skipped 3", "no tests ran in 0.01s",
+        "No tests found, exiting with code 0", "test result: ok. 0 passed; 0 failed; 1 ignored", "2 skipped in 0.02s",
+        "? package [no test files]", "ok listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=0"] {
+        assert test_activity(summary) is .Empty
+    }
+    for summary in ["# tests 2\n# pass 2", "ℹ pass 2", "test result: ok. 2 passed; 0 failed\n0 passed; 0 failed",
+        "=== 4 passed in 0.02s ===", "ok executed=4 passed=4 failed=0"] {
+        assert test_activity(summary) is .Ran
+    }
+    for summary in ["", "build looks good", "Running 6 tests", "skipped something", "0 errors", "unknown 7"] {
+        assert test_activity(summary) is .Unknown
+    }
 }

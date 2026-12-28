@@ -5023,3 +5023,182 @@ test("supported thinking options distinguish explicit off, provider defaults and
   assert.equal(seen[5].reasoning.effort, "none");
   assert.equal(seen[6].reasoning_effort, undefined);
 });
+
+test("API JSON media types accept explicit UTF-8 while rejecting unsupported payloads", async (t) => {
+  const { api, token } = await agent(t);
+  for (const type of [
+    "application/json",
+    "application/json; charset=utf-8",
+    'Application/JSON ; Charset = "UTF-8"',
+  ]) {
+    assert.equal(
+      (await api(token, { op: "state" }, 200, { "Content-Type": type })).who,
+      1,
+    );
+  }
+  for (const type of [
+    "text/plain",
+    "application/jsonp",
+    "application/json; charset=utf-16",
+    "application/json; charset=utf-8; charset=ascii",
+    "application/json; json",
+  ]) {
+    await api(token, { op: "state" }, 400, { "Content-Type": type });
+  }
+});
+
+test("queued inputs expand trusted templates at delivery and keep the exact delivered history", async (t) => {
+  const holds = [];
+  const { call, folder, requests, done } = await agent(t, {
+    respond: async (_, n) => {
+      if ([1, 2, 4].includes(n))
+        await new Promise((resolve) => holds.push(resolve));
+      return { text: "Done" };
+    },
+  });
+  await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
+  await mkdir(join(folder, ".agents/skills/check"), { recursive: true });
+  const template = join(folder, ".bloodwaffle/prompts/review.md");
+  await writeFile(template, "Review $1.");
+  await writeFile(
+    join(folder, ".agents/skills/check/SKILL.md"),
+    "---\nname: check\ndescription: Check files\n---\nRun the checks.",
+  );
+  const text = "/review plan @check";
+  await call("defaults", { id: 2, folder, flag: true });
+  const { id } = await call("prompt", { id: 2, text });
+  try {
+    await until(() => holds.length === 1);
+    await call("steer", { id, text });
+    await call("follow_up", { id, text });
+    holds[0]();
+    await until(() => holds.length === 2);
+    await writeFile(template, "Updated $1.");
+    holds[1]();
+    const state = await done(id);
+    assert.deepEqual(
+      state.events.filter((e) => e.delivery === "sent").map((e) => e.text),
+      [text, text],
+    );
+    assert.match(requests[0].at(-1).content, /Review plan\..*Run the checks/s);
+    assert.equal(requests[1].at(-1).content, requests[0].at(-1).content);
+    const delivered = requests[2]
+      .filter((m) => m.role === "user")
+      .map((m) => m.content);
+    assert.deepEqual(delivered.slice(0, 2), [
+      requests[0].at(-1).content,
+      requests[1].at(-1).content,
+    ]);
+    assert.match(delivered[2], /Updated plan\..*Run the checks/s);
+    await call("prompt", { id, text: "Wait" });
+    await until(() => holds.length === 3);
+    await call("follow_up", { id, text });
+    await call("defaults", { id: 2, folder, flag: false });
+    holds[2]();
+    await done(id);
+    assert.equal(requests[4].at(-1).content, text);
+  } finally {
+    for (const release of holds) release();
+  }
+});
+
+test("new edit revisions get bounded reminders, duplicate content does not, and follow-ups start fresh", async (t) => {
+  let release;
+  const wait = new Promise((resolve) => (release = resolve));
+  const write = (path, content) => ({
+    calls: [{ name: "write", args: { path, content } }],
+  });
+  const { call, requests, done } = await agent(t, {
+    respond: async ({ messages }, turn) => {
+      const last = messages.at(-1);
+      if (turn === 1) return write("a.sh", "echo first\n");
+      if (turn === 3) return write("a.sh", "echo second\n");
+      if (turn === 5) return write("b.sh", "echo third\n");
+      if (turn === 7) return write("c.sh", "echo fourth\n");
+      if (last.content === "Follow up")
+        return write("extra.sh", "echo extra\n");
+      if (turn === 9) {
+        await wait;
+        return { text: "Starting over." };
+      }
+      if (turn === 12) return write("extra.sh", "echo extra\n");
+      return { text: "Changed files." };
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Make several changes" });
+  await done(id);
+  assert.equal(requests.length, 8);
+  assert.equal(
+    requests.filter((ms) => /Verification reminder/.test(ms.at(-1).content))
+      .length,
+    3,
+  );
+  try {
+    await call("prompt", { id, text: "New task" });
+    await until(() => requests.length === 9);
+    await call("follow_up", { id, text: "Follow up" });
+    release();
+    await done(id);
+    assert.match(
+      requests[11].at(-1).content,
+      /Verification reminder.*extra\.sh/s,
+    );
+    assert.equal(requests.length, 13);
+    assert.doesNotMatch(requests[12].at(-1).content, /Verification reminder/);
+  } finally {
+    release();
+  }
+});
+
+test("zero and skipped-only test runs stay unverified and unknown output is labelled", async (t) => {
+  let message;
+  const { dir, call, done, requests } = await agent(t, {
+    toolPath: true,
+    respond: ({ messages }) => {
+      if (messages.at(-1).content === "Run " + message)
+        return {
+          calls: [
+            {
+              name: "write",
+              args: {
+                path: message + ".js",
+                content: "export const ok=true;\n",
+              },
+            },
+            { name: "bash", args: { command: "node --test" } },
+          ],
+        };
+      return { text: "Review finished" };
+    },
+  });
+  await mkdir(join(dir, "../tools"));
+  for (const [label, output, match] of [
+    ["zero", "# tests 0\n# pass 0\n# skipped 0", /no tests ran/i],
+    ["skipped", "ℹ tests 3\nℹ pass 0\nℹ skipped 3", /no tests ran/i],
+    ["unknown", "Finished cleanly", /test count unknown/i],
+    ["active", "# tests 3\n# pass 2\n# skipped 1", /Passed · project tests/],
+  ]) {
+    message = label;
+    await writeFile(
+      join(dir, "../tools/node"),
+      "#!/bin/sh\nprintf '%s\\n' '" + output + "'\n",
+      { mode: 0o700 },
+    );
+    const before = requests.length;
+    const { id } = await call("prompt", { id: 2, text: "Run " + label });
+    const approval = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    assert.match(approval.message, /node --test/);
+    await call("dialog", { id, name: approval.id, flag: true });
+    const report = (await done(id)).events.find(
+      (e) => e.kind === "verification",
+    ).text;
+    assert.match(report, match);
+    if (label !== "active") {
+      assert.doesNotMatch(report, /Passed · project tests/);
+      assert.match(report, /Unverified/);
+      assert.equal(requests.length, before + 3);
+    }
+  }
+});
