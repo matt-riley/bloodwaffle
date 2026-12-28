@@ -159,7 +159,8 @@ let model = "",
   connected = true;
 const drafts = new Map(),
   folded = new Set();
-let pendingSend = null;
+let pendingSend = null,
+  navigation = null;
 const row = (id) => state?.rows.find((r) => r.id === Number(id));
 const item = () => row(selected);
 const owner = () => state?.who === 1;
@@ -185,11 +186,17 @@ function markdown(html) {
   );
   for (const el of t.content.querySelectorAll("*")) {
     if (!allowed.has(el.tagName)) {
-      el.replaceWith(el.textContent);
+      if (el.tagName === "IMG") el.replaceWith(el.getAttribute("alt") || "");
+      else if (el.matches('input[type="checkbox"][disabled]'))
+        el.replaceWith(el.checked ? "☑" : "☐");
+      else el.replaceWith(el.textContent);
       continue;
     }
-    const href = el.getAttribute("href") || "";
+    const href = el.getAttribute("href") || "",
+      start = el.getAttribute("start") || "";
     for (const attr of [...el.attributes]) el.removeAttribute(attr.name);
+    if (el.tagName === "OL" && /^\d{1,9}$/.test(start))
+      el.start = Number(start);
     if (el.tagName === "A" && /^(https?:\/\/|mailto:)/i.test(href)) {
       el.href = href;
       el.target = "_blank";
@@ -273,6 +280,7 @@ modal.addEventListener("click", (e) => {
 });
 
 async function api(op, body = {}) {
+  const credential = auth;
   const r = await fetch("/api", {
     method: "POST",
     headers: {
@@ -289,8 +297,17 @@ async function api(op, body = {}) {
     if (r.ok) throw error;
     return { error: "Server returned " + r.status };
   });
+  if (
+    credential !== auth ||
+    (credential && credential !== localStorage.getItem(storageKey))
+  ) {
+    throw new DOMException("Account changed.", "AbortError");
+  }
   if (!r.ok) {
-    if (r.status === 401 && op !== "join") signOut();
+    if (r.status === 401 && op !== "join")
+      signOut(
+        "Your session expired or was revoked. Local drafts have been cleared. Sign in with a fresh link.",
+      );
     const e = new Error(data.error || "The request failed.");
     e.status = r.status;
     throw e;
@@ -312,10 +329,11 @@ function saveTabDrafts() {
   if (!restoreDrafts || !state || state.who !== draftOwner) return;
   const texts = new Map();
   for (const [id, d] of drafts)
-    if (d.text && row(id)) texts.set(id, [d.text, d.mode]);
+    if (d.text && row(id)?.role >= 2) texts.set(id, [d.text, d.mode]);
   if (selected) {
     texts.delete(selected);
-    if (prompt.value && item()) texts.set(selected, [prompt.value, mode]);
+    if (prompt.value && item()?.role >= 2)
+      texts.set(selected, [prompt.value, mode]);
   }
   try {
     sessionStorage.setItem(
@@ -336,7 +354,8 @@ function loadTabDrafts() {
     draftOwner = state.who;
     restoreDrafts = true;
     for (const [id, [text, mode]] of value.texts)
-      if (row(id) && typeof text === "string") drafts.set(id, { text, mode });
+      if (row(id)?.role >= 2 && typeof text === "string")
+        drafts.set(id, { text, mode });
     if (!prompt.value) prompt.value = drafts.get(selected)?.text || "";
   } catch {
     clearTabDrafts();
@@ -345,18 +364,23 @@ function loadTabDrafts() {
 prompt.addEventListener("input", saveTabDrafts);
 window.addEventListener("pagehide", saveTabDrafts);
 window.addEventListener("storage", (e) => {
-  if (e.key === storageKey && e.newValue !== auth) {
-    clearTabDrafts();
-    location.replace("/");
+  if (
+    (e.key === storageKey || e.key === null) &&
+    (localStorage.getItem(storageKey) || "") !== auth
+  ) {
+    signOut("This browser signed out. Local drafts have been cleared.", false);
+    if (localStorage.getItem(storageKey)) location.replace("/");
   }
 });
-function signOut() {
+function signOut(message = "", remove = true) {
+  const credential = auth;
   clearTabDrafts();
   $("#updates").textContent = "";
   pendingSend = null;
   widgetDraft = null;
   clearSuggestions();
   sequence++;
+  endNavigation();
   closePanel();
   stopWidget();
   auth = "";
@@ -384,10 +408,11 @@ function signOut() {
     setHTML($(selector), "");
   modal.replaceChildren();
   modalSubmit = null;
-  localStorage.removeItem(storageKey);
+  if (remove && credential && credential === localStorage.getItem(storageKey))
+    localStorage.removeItem(storageKey);
   history.replaceState(null, "", "/");
   modal.close();
-  login();
+  login(message);
 }
 function login(message = "", link = null) {
   app.hidden = true;
@@ -458,29 +483,116 @@ async function join(link, name = "") {
     history.replaceState(null, "", "/");
     await navigate(r.destination || 2, true);
   } catch (e) {
-    login(e.message);
+    if (e.name === "AbortError") return;
+    if (e.status === 401 && link.kind === "invite") {
+      signOut();
+      login(e.message, link);
+    } else login(e.message);
   }
+}
+function routeUrl() {
+  return selected ? "/#" + selected : "/";
+}
+function leaveEditor() {
+  if (
+    edit?.saving ||
+    (edit?.dirty &&
+      !confirm("Leave this document and discard your unsaved changes?")) ||
+    !canLeaveWidget()
+  ) {
+    history.replaceState(null, "", routeUrl());
+    return false;
+  }
+  return true;
 }
 async function boot(hash = location.hash) {
   const link = parseLink(hash);
   if (link) {
     history.replaceState(null, "", "/");
+    if (!leaveEditor()) return;
+    sequence++;
+    endNavigation();
+    modal.close();
+    edit = null;
     if (link.kind === "owner") await join(link);
     else login("", link);
-  } else if (auth) await navigate(Number(hash.slice(1)) || 2, true);
-  else login();
+  } else if (auth) {
+    const id = /^#[1-9]\d*$/.test(hash) ? Number(hash.slice(1)) : 0;
+    await navigate(Number.isSafeInteger(id) && id ? id : selected || 2, true);
+  } else login();
 }
-async function refresh(force = false) {
-  if (!auth || (!force && reads)) return;
+function purgeRevoked(next) {
+  if (!state) return false;
+  const roles = new Map(next.rows.map((r) => [r.id, r.role]));
+  const reduced = new Set(
+    state.rows.filter((r) => r.role > (roles.get(r.id) || 0)).map((r) => r.id),
+  );
+  const machine = state.work && !next.work;
+  if (!reduced.size && !machine) return false;
+  const lost = (id) => (roles.get(id) || 0) < 2;
+  const inaccessible = (file) => file.document && !roles.has(file.document);
+  const prune = (list) => {
+    if (machine) return [];
+    if (!list) return list;
+    for (let i = list.length - 1; i >= 0; i--)
+      if (inaccessible(list[i])) list.splice(i, 1);
+    return list;
+  };
+  for (const [id, draft] of drafts) {
+    if (
+      lost(id) ||
+      (machine && draft.mode !== "message" && draft.mode !== "request")
+    )
+      drafts.delete(id);
+    else draft.attachments = prune(draft.attachments);
+  }
+  if (
+    pendingSend &&
+    (lost(pendingSend.body.id) ||
+      (machine && !["message", "request"].includes(pendingSend.op)) ||
+      pendingSend.body.files.some(inaccessible))
+  )
+    pendingSend = null;
+  clearSuggestions();
+  // Search and sharing dialogs may contain data from several rows. A widget
+  // editor has one explicit source, so a change elsewhere cannot discard it.
+  if (!widgetDraft || reduced.has(widgetDraft.id)) {
+    widgetDraft = null;
+    modal.close();
+    modal.replaceChildren();
+    modalSubmit = null;
+  }
+  const revoked = lost(selected);
+  if (machine || revoked) {
+    closePanel();
+    if (revoked) {
+      stopWidget();
+      edit = null;
+      setHTML($("#document"), "");
+    }
+    setHTML($("#transcript"), "");
+    $("#updates").textContent = "";
+    model = level = "";
+  }
+  if (revoked || (machine && mode !== "message" && mode !== "request")) {
+    prompt.value = "";
+    attachments = [];
+    setHTML($("#attachment"), "");
+  } else attachments = prune(attachments);
+  return revoked;
+}
+async function refresh(force = false, route = null) {
+  if (!auth || (!force && reads) || navigation !== route) return;
+  const target = route?.id ?? selected;
   const seq = ++sequence;
   reads++;
   try {
-    const after = force || state?.selected !== selected ? 0 : state.revision;
+    const after = force || state?.selected !== target ? 0 : state.revision;
     const next = await api("state", {
-      id: selected,
+      id: target,
       after,
       token: instance,
-      cursor: state?.selected === selected ? state.cursor : "",
+      cursor: state?.selected === target ? state.cursor : "",
       name: frame,
     });
     if (seq !== sequence || !auth) return;
@@ -495,29 +607,24 @@ async function refresh(force = false) {
         ? state.events.concat(next.events)
         : state.events;
     const old = row(state?.selected);
-    const lost =
-      state &&
-      ((state.work && !next.work) ||
-        state.rows.some(
-          (r) => r.role > (next.rows.find((n) => n.id === r.id)?.role || 0),
-        ));
-    if (lost) {
-      widgetDraft = null;
-      clearSuggestions();
-      modal.close();
-      modal.replaceChildren();
-      modalSubmit = null;
+    const lost = purgeRevoked(next);
+    if (route || selected !== next.selected) {
+      if (selected && !lost) {
+        if (prompt.value || attachments.length)
+          drafts.set(selected, { text: prompt.value, attachments, mode });
+        else drafts.delete(selected);
+      }
       closePanel();
       stopWidget();
-      drafts.clear();
-      clearTabDrafts();
-      attachments = [];
-      setHTML($("#transcript"), "");
-      setHTML($("#document"), "");
-      if (!next.selected) {
-        edit = null;
-        prompt.value = "";
-      }
+      clearSuggestions();
+      edit = null;
+      selected = next.selected;
+      const draft = drafts.get(selected);
+      attachments = draft?.attachments || [];
+      prompt.value = draft?.text || "";
+      history[
+        route && !route.replace && selected ? "pushState" : "replaceState"
+      ](null, "", routeUrl());
     }
     instance = next.instance;
     const previous = state;
@@ -542,6 +649,9 @@ async function refresh(force = false) {
         );
     } else $("#updates").textContent = "";
     if (!state.selected && state.rows.length) {
+      // If the fallback request fails, leave no revoked content on screen or in tab recovery.
+      saveTabDrafts();
+      render();
       const first =
         state.rows.find((r) => r.active && r.kind === "project") ||
         state.rows.find((r) => r.active) ||
@@ -550,13 +660,20 @@ async function refresh(force = false) {
     }
     if (!state.selected) selected = 0;
     const p = item();
-    if (!old || old.id !== p?.id) {
+    if (route || !old || old.id !== p?.id) {
       model = state.model;
       level = state.thinking;
       mode = drafts.get(selected)?.mode || (worker(p) ? "prompt" : "message");
+    } else {
+      if (model === previous.model) model = state.model;
+      if (level === previous.thinking) level = state.thinking;
     }
     if (!worker(p) && panel) closePanel();
-    if (edit && (!p || p.id !== edit.id || p.role < 2 || !p.active))
+    saveTabDrafts();
+    if (
+      edit &&
+      (!p || p.id !== edit.id || p.role < 2 || (!p.active && !edit.dirty))
+    )
       edit = null;
     gate.hidden = true;
     app.hidden = false;
@@ -575,44 +692,33 @@ async function refresh(force = false) {
     reads--;
   }
 }
-async function navigate(id, replace = false) {
-  if (!canLeaveWidget()) {
-    history.replaceState(null, "", selected ? "/#" + selected : "/");
-    return;
-  }
-  if (
-    edit?.dirty &&
-    !confirm("Leave this document and discard your unsaved changes?")
-  )
-    return;
-  modal.close();
-  closePanel();
-  stopWidget();
-  clearSuggestions();
-  setDrawer(false);
-  if (selected) {
-    if (prompt.value || attachments.length)
-      drafts.set(selected, { text: prompt.value, attachments, mode });
-    else drafts.delete(selected);
-  }
-  selected = Number(id);
-  edit = null;
-  const draft = drafts.get(selected);
-  attachments = draft?.attachments || [];
-  prompt.value = draft?.text || "";
-  sizePrompt();
-  history[replace ? "replaceState" : "pushState"](
-    null,
-    "",
-    selected ? "/#" + selected : "/",
-  );
-  await refresh(true);
-  sizePrompt();
-  scrollToLatest();
+function endNavigation() {
+  navigation = null;
+  app.inert = false;
+  app.removeAttribute("aria-busy");
 }
-window.addEventListener("popstate", () =>
-  run(() => navigate(Number(location.hash.slice(1)) || 2, true)),
-);
+async function navigate(id, replace = false) {
+  if (!leaveEditor()) return;
+  modal.close();
+  setDrawer(false);
+  const route = { id: Number(id), replace };
+  navigation = route;
+  app.inert = true;
+  app.setAttribute("aria-busy", "true");
+  try {
+    await refresh(true, route);
+    if (navigation === route) {
+      sizePrompt();
+      scrollToLatest();
+    }
+  } finally {
+    if (navigation === route) {
+      endNavigation();
+      history.replaceState(null, "", routeUrl());
+    }
+  }
+}
+window.addEventListener("popstate", () => run(boot));
 async function poll() {
   if (state && !app.hidden && !document.hidden)
     await refresh().catch(showError);
@@ -713,7 +819,17 @@ function renderRail() {
     (state.rows.some((p) => !p.active)
       ? button("archive", "Archive", "archive", "", "row archive")
       : "");
-  setHTML($("#tree"), nav);
+  const treeElement = $("#tree");
+  const focused = document.activeElement;
+  const action = treeElement.contains(focused) && focused.dataset.act;
+  setHTML(treeElement, nav);
+  if (action && !focused.isConnected) {
+    Array.from(treeElement.querySelectorAll("[data-act]"))
+      .find(
+        (b) => b.dataset.act === action && b.dataset.id === focused.dataset.id,
+      )
+      ?.focus({ preventScroll: true });
+  }
   setHTML(
     $("#account"),
     avatar(state.name) +
@@ -963,16 +1079,17 @@ function renderComposer(p) {
         "",
         "primary setup",
       );
-  } else if (!p.running || mode !== "prompt")
+  } else
     actions +=
-      '<button class="primary" type="submit" aria-label="Send" title="Send" ' +
-      (busy ? "disabled" : "") +
+      '<button class="primary" type="submit" aria-label="' +
+      (p.running && mode === "prompt" ? "Queue text" : "Send") +
+      '" ' +
+      (busy || blockedQueue(p) ? "disabled" : "") +
       ">" +
       icon("up") +
       "</button>";
   setHTML($("#actions"), actions);
-  $("#attachment").hidden =
-    !attachments.length || mode !== "prompt" || p.running;
+  $("#attachment").hidden = !attachments.length || mode !== "prompt";
   setHTML(
     $("#attachment"),
     attachments
@@ -1204,8 +1321,17 @@ function renderChat(p) {
 function renderDocument(p) {
   const el = $("#document");
   if (edit && edit.id === p.id && el.querySelector("#editor")) {
-    if (edit.version !== p.version)
-      $("#docState").textContent = "Newer version available";
+    $("#editor").readOnly = !p.active;
+    $('[data-act="save-doc"]').disabled = !p.active || !!edit.saving;
+    $("#docState").textContent = !p.active
+      ? "Archived · Copy your draft or restore to save"
+      : edit.version !== p.version
+        ? "Newer version available"
+        : edit.saving
+          ? "Saving…"
+          : edit.dirty
+            ? "Unsaved"
+            : "Editing";
     return;
   }
   setHTML(
@@ -1243,7 +1369,14 @@ function renderDocument(p) {
   }
 }
 async function saveDoc() {
-  if (!edit || edit.saving) return;
+  if (
+    navigation ||
+    !edit ||
+    edit.saving ||
+    edit.id !== item()?.id ||
+    !item()?.active
+  )
+    return;
   const current = edit;
   current.saving = true;
   const save = $('[data-act="save-doc"]');
@@ -1282,10 +1415,7 @@ async function saveDoc() {
     );
   } finally {
     current.saving = false;
-    save.disabled = false;
-    if (edit === current)
-      $("#docState").textContent =
-        edit.version !== item().version ? "Newer version available" : "Unsaved";
+    if (edit === current) renderDocument(item());
   }
 }
 window.addEventListener("beforeunload", (e) => {
@@ -1294,6 +1424,13 @@ window.addEventListener("beforeunload", (e) => {
     e.returnValue = "";
   }
 });
+function blockedQueue(p) {
+  return (
+    p.running &&
+    mode === "prompt" &&
+    (attachments.length || pendingFiles.get(attachments)?.size)
+  );
+}
 async function sendOnce(p, text) {
   const op = p.running && mode === "prompt" ? "follow_up" : mode;
   const key = JSON.stringify([p.id, mode, text, model, level, attachments]);
@@ -1304,8 +1441,8 @@ async function sendOnce(p, text) {
       body: {
         id: p.id,
         text,
-        model,
-        thinking: level,
+        ...(model !== state.model && { model }),
+        ...(level !== state.thinking && { thinking: level }),
         kind: op === "message" && p.kind !== "session" ? "session" : "",
         requestId: crypto.randomUUID(),
         files:
@@ -1321,14 +1458,25 @@ async function sendOnce(p, text) {
       if (request === pendingSend) pendingSend = null;
       return request.op === "prompt" ? result.id : result.destination || p.id;
     } catch (error) {
-      if (attempt || error.status || auth !== ownerToken) throw error;
+      // Only a definitive rejection lets the next submit resolve a new
+      // operation. A gateway or transport failure may hide a committed send.
+      if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+        if (request === pendingSend) pendingSend = null;
+        throw error;
+      }
+      if (attempt || auth !== ownerToken || pendingSend !== request)
+        throw error;
     }
   }
 }
 async function send() {
   const p = item(),
     text = prompt.value.trim();
-  if (!p || busy || !text) return;
+  if (navigation || !p || busy || !text || $("#composer").hidden) return;
+  if (blockedQueue(p))
+    return toast(
+      "Follow-ups are text only. Keep the attachments for the next prompt or choose Queue follow-up explicitly.",
+    );
   if (mode === "prompt" && pendingFiles.get(attachments)?.size)
     return toast("Wait for your files to finish loading.");
   if (mode === "prompt" && !p.running && !state.models.length) {
@@ -1341,8 +1489,15 @@ async function send() {
   try {
     const sentMode = mode;
     const id = await sendOnce(p, text);
-    if (p.id !== selected) {
-      if (drafts.get(p.id)?.text.trim() === text) drafts.delete(p.id);
+    if (p.id !== selected || navigation) {
+      const draft = drafts.get(p.id);
+      if (p.id === selected) {
+        if (prompt.value.trim() === text) prompt.value = "";
+        if (sentMode === "prompt" && !p.running) attachments = [];
+      } else if (draft?.text.trim() === text) {
+        if (sentMode !== "prompt" && draft.attachments?.length) draft.text = "";
+        else drafts.delete(p.id);
+      }
       saveTabDrafts();
       await refresh(true);
       return;
@@ -1351,7 +1506,7 @@ async function send() {
     if (prompt.value.trim() === text) prompt.value = "";
     saveTabDrafts();
     sizePrompt();
-    if (sentMode === "prompt") attachments = [];
+    if (sentMode === "prompt" && !p.running) attachments = [];
     if (id !== selected) await navigate(id);
     else await refresh(true);
     scrollToLatest();
@@ -1595,6 +1750,9 @@ async function sharing(id) {
         '<span class="user">' +
         esc(r.name) +
         (r.blocked ? " · blocked" : "") +
+        (r.direct && !r.isGroup && r.role !== r.assigned
+          ? "<small>Effective access · " + names[r.role] + "</small>"
+          : "") +
         "</span>" +
         (immutable
           ? "<small>" + (r.id === 1 ? "Owner" : names[r.role]) + "</small>"
@@ -2334,6 +2492,7 @@ function selectList(title, rows, action) {
   );
 }
 async function act(key, value, size) {
+  if (navigation) return;
   const id = Number(value),
     p = row(id) || item();
   switch (key) {
@@ -2591,12 +2750,32 @@ async function act(key, value, size) {
       await copy($("#link").value);
       break;
     case "logout":
-    case "logoutAll":
+    case "logoutAll": {
+      const unsaved =
+        edit?.dirty ||
+        widgetDraft?.dirty ||
+        prompt.value ||
+        attachments.length ||
+        drafts.size ||
+        pendingSend;
+      const warning =
+        " You will lose unsaved edits, messages and attachments in this browser.";
+      if (
+        key === "logout" &&
+        unsaved &&
+        !(await ask(
+          "Discard unsaved work?",
+          warning.trim(),
+          "Discard and sign out",
+        ))
+      )
+        return;
       if (
         key === "logoutAll" &&
         !(await ask(
           "Sign out on all devices?",
-          "This includes this device. Your open terminals will close and unused device links will stop working.",
+          "This includes this device. Your open terminals will close and unused device links will stop working." +
+            (unsaved ? warning : ""),
           "Sign out everywhere",
         ))
       )
@@ -2604,6 +2783,7 @@ async function act(key, value, size) {
       await api(key);
       signOut();
       break;
+    }
     case "compose-menu":
       choices();
       break;
@@ -2778,7 +2958,8 @@ document.addEventListener("click", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (!state || app.hidden || e.defaultPrevented || e.isComposing) return;
+  if (navigation || !state || app.hidden || e.defaultPrevented || e.isComposing)
+    return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
     if (!modal.open) search();
@@ -2811,6 +2992,51 @@ function stopWidget() {
   widget = null;
   $("#widget").replaceChildren();
 }
+// Widget messages can arrive while a person is already typing or clicking.
+// Only a fresh interaction with the visible decision button can accept one.
+function askWidget(title, text, accept) {
+  const result = ask(title, text, accept);
+  const control = modal.querySelector('[type="submit"]');
+  const form = control.form;
+  control.disabled = true;
+  let armed = false;
+  const timer = setTimeout(() => {
+    control.disabled = false;
+  }, 500);
+  modal.addEventListener("close", () => clearTimeout(timer), { once: true });
+  control.addEventListener("pointerdown", (e) => {
+    armed = !control.disabled && e.isTrusted && e.button === 0 && e.isPrimary;
+  });
+  control.addEventListener("keydown", (e) => {
+    armed =
+      !control.disabled &&
+      e.isTrusted &&
+      !e.repeat &&
+      !e.isComposing &&
+      ["Enter", " "].includes(e.key);
+  });
+  control.addEventListener("blur", () => {
+    armed = false;
+  });
+  control.addEventListener("pointercancel", () => {
+    armed = false;
+  });
+  form.addEventListener("submit", (e) => {
+    if (
+      !armed ||
+      e.submitter !== control ||
+      !document.hasFocus() ||
+      document.hidden ||
+      !modal.open ||
+      navigation
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    armed = false;
+  });
+  return result;
+}
 function ask(title, text, accept) {
   return new Promise((resolve) => {
     dialog(
@@ -2830,14 +3056,14 @@ function ask(title, text, accept) {
   });
 }
 async function widgetSend(p, text, alive) {
-  if (modal.open) return false;
+  if (navigation || modal.open) return false;
   const chat = row(p.parent);
   if (!chat || chat.kind !== "session" || chat.role < 2 || !chat.active)
     throw new Error("This widget needs a writable session.");
   const op = worker(chat) ? "prompt" : "request";
   const message = "From " + p.name + " · Revision " + p.version + "\n" + text;
   if (
-    !(await ask(
+    !(await askWidget(
       (op === "prompt" ? "Run the agent in " : "Request a run in ") +
         chat.name +
         "?",
@@ -2882,7 +3108,7 @@ function renderWidget(p) {
     api,
     frame,
     refresh,
-    ask,
+    ask: askWidget,
     send: widgetSend,
   });
   widget.active = p.active;
@@ -2892,6 +3118,7 @@ function widgetEditor(p, source) {
   const creating = p.kind !== "widget",
     write = creating || (p.role >= 2 && p.active);
   const draft = {
+    id: p.id,
     version: p.version,
     dirty: false,
     saving: false,

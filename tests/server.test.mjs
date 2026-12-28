@@ -4191,3 +4191,107 @@ test("status distinguishes missing and unsafe directories", async (t) => {
   await chmod(folder, 0o755);
   assert.throws(() => status(folder), /private data directory/);
 });
+
+test("invitation visibility and withdrawal both require owner or issuing admin on the item", async (t) => {
+  const { call, api, base } = await agent(t);
+  const admin = async (name) =>
+    api("", {
+      op: "join",
+      name,
+      token: (await call("invite", { id: 2, role: 4 })).token,
+    });
+  const first = await admin("First"),
+    second = await admin("Second");
+  const viewer = await api("", {
+    op: "join",
+    name: "Guest",
+    token: (await call("invite", { id: 2, role: 1 })).token,
+  });
+  const create = { op: "invite", id: 2, role: 2 };
+  const link = await api(first.token, create);
+  const withdraw = { op: "withdraw", id: 2, subject: link.id };
+  assert.equal(
+    (await api(second.token, { op: "share", id: 2 })).invites.length,
+    0,
+  );
+  await api(second.token, withdraw, 404);
+  await api(viewer.token, withdraw, 403);
+  await api(first.token, { ...withdraw, id: 3 }, 404);
+  assert.deepEqual(
+    (await api(first.token, { op: "share", id: 2 })).invites.map((x) => x.id),
+    [link.id],
+  );
+  await api(first.token, withdraw);
+  for (let n = 0; n < 32; n++) await api(first.token, create);
+  const full = await fetch(base + "/api", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + second.token,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(create),
+  });
+  assert.equal(full.status, 409);
+  assert.match((await full.json()).error, /owner.*issuer/i);
+  const visible = (await call("share", { id: 2 })).invites;
+  assert.equal(visible.length, 32);
+  await call("withdraw", { id: 2, subject: visible[0].id });
+  await api(second.token, create);
+});
+test("an expired device cannot accidentally redeem a guest invitation", async (t) => {
+  const { call, api } = await agent(t);
+  const { token } = await call("invite", { id: 2, role: 1 });
+  await api("expired", { op: "join", kind: "invite", token }, 401);
+  const guest = await api("", {
+    op: "join",
+    kind: "invite",
+    name: "Reader",
+    token,
+  });
+  assert.equal(guest.destination, 2);
+});
+
+test("omitted prompt options retain saved session settings, empty strings reset them", async (t) => {
+  const bodies = [];
+  const { call, done, providerBase } = await agent(t, {
+    respond: (body) => {
+      bodies.push(body);
+      return { text: "Done" };
+    },
+  });
+  await call("add-provider", {
+    name: "alternative",
+    kind: "openai-completions",
+    folder: providerBase,
+    text: "fixture",
+    model: "second",
+    flag: true,
+  });
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Options",
+  });
+  await call("defaults", { id, model: "alternative/second", thinking: "high" });
+  await call("prompt", { id, text: "From widget" });
+  const retained = await done(id);
+  assert.deepEqual(
+    [retained.model, retained.thinking],
+    ["alternative/second", "high"],
+  );
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(
+    [bodies[0].model, bodies[0].reasoning_effort],
+    ["second", "high"],
+  );
+  await call("prompt", { id, text: "Change one", thinking: "low" });
+  await done(id);
+  assert.deepEqual(
+    [bodies[1].model, bodies[1].reasoning_effort],
+    ["second", "low"],
+  );
+  await call("prompt", { id, text: "Reset", model: "", thinking: "" });
+  const reset = await done(id);
+  assert.deepEqual([reset.model, reset.thinking], ["", ""]);
+  assert.equal(bodies[2].model, "test-model");
+});
