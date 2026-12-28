@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 typedef struct {
     CURLM *multi;
@@ -20,7 +21,7 @@ static const int slots = sizeof(transfers) / sizeof(transfers[0]);
 
 static size_t receive(char *bytes, size_t width, size_t count, void *ctx) {
     Transfer *t = ctx;
-    if (!width || count > SIZE_MAX / width) return 0;
+    if (!count || !width || count > SIZE_MAX / width) return 0;
     size_t n = width * count;
     if (n > 16u * 1024 * 1024 - t->size) {
         t->done = -2;
@@ -47,6 +48,28 @@ void bw_disconnect(int32_t id) {
     curl_slist_free_all(t->headers);
     free(t->bytes);
     *t = (Transfer){0};
+}
+
+// Let libcurl interpret the operator's proxy variables, including wildcard
+// and address exclusions. Disable proxies outright for local model endpoints.
+static int proxy_policy(CURL *easy, const char *address) {
+    CURLU *url = curl_url();
+    char *host = NULL;
+    if (!url) return 0;
+    int ok = curl_url_set(url, CURLUPART_URL, address, 0) == CURLUE_OK &&
+             curl_url_get(url, CURLUPART_HOST, &host, 0) == CURLUE_OK;
+    if (ok) {
+        size_t len = strlen(host);
+        if (len && host[len - 1] == '.') host[--len] = 0;
+        if (!strcasecmp(host, "localhost") || (len > 10 && !strcasecmp(host + len - 10, ".localhost")) ||
+            !strcmp(host, "127.0.0.1") || !strcmp(host, "[::1]") || !strcmp(host, "::1") ||
+            !strcasecmp(host, "host.docker.internal")) {
+            ok = curl_easy_setopt(easy, CURLOPT_PROXY, "") == CURLE_OK;
+        }
+    }
+    curl_free(host);
+    curl_url_cleanup(url);
+    return ok;
 }
 
 int32_t bw_connect(const char *url, size_t n, const char *headers, size_t h,
@@ -83,7 +106,7 @@ int32_t bw_connect(const char *url, size_t n, const char *headers, size_t h,
     // Blood tracks inactivity and the remaining turn budget independently.
     SET(TIMEOUT, 3600L);
     SET(FOLLOWLOCATION, 0L);
-    SET(NOPROXY, "localhost,127.0.0.1,::1,host.docker.internal");
+    if (!proxy_policy(t->easy, address)) goto fail;
     SET(WRITEFUNCTION, receive);
     SET(WRITEDATA, t);
     SET(POSTFIELDSIZE_LARGE, (curl_off_t)len);

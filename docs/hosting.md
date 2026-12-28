@@ -62,6 +62,8 @@ Provider-specific reasoning metadata, including [signed and redacted blocks](htt
 
 Streaming providers should separate SSE records with a blank line. The server joins multiple `data:` lines in a record. Chat completions must end with `tool_calls` when returning calls, or `stop` for text. Empty choices with usage counts are allowed after the final choice. Further choices and incomplete tool inputs end the turn before dispatch.
 
+The transport honours libcurl’s proxy settings and `NO_PROXY` or `no_proxy` exclusions for remote providers. Localhost, 127.0.0.1, ::1 and host.docker.internal connections always bypass the proxy. The workspace API accepts `application/json` with an optional UTF-8 charset.
+
 A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget. Invalid streams and responses over 16 MiB are closed as soon as the parser detects the error.
 
 Bloodwaffle retries the opening request at most twice for connection failures before headers and HTTP 408, 429, 500, 502, 503, 504 or 529. Delays start at 0.5 and 1 second. It honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user. Output, pending instructions, or a completed model round disable automatic retries. Cancelling the turn cancels the wait. Structured provider errors include a short explanation with the configured key and recognised credentials redacted.

@@ -55,6 +55,7 @@ export async function setup(
     blank = false,
     onModel,
     reasoning = false,
+    toolPath = false,
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "bloodwaffle-integration-"));
@@ -202,7 +203,7 @@ export async function setup(
   const exe = resolve(process.env.BW_BINARY || "bloodwaffle");
   const env = {
     HOME: root,
-    PATH: "/usr/bin:/bin",
+    PATH: (toolPath ? join(root, "tools") + ":" : "") + "/usr/bin:/bin",
     TERM: "xterm-256color",
     BW_TEST_PROVIDER_KEY: "disposable-server-only",
   };

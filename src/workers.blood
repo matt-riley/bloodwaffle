@@ -69,6 +69,7 @@ struct Job {
     steer: Vec<u64> = []
     follow: Vec<u64> = []
     sending: Vec<u64> = []
+    prepared: Vec<str> = []
     stopping: bool = false
     ended: bool = false
     unsaved: bool = false
@@ -388,7 +389,11 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             return true
         }
         let changed = poll_bash(mut db, i, mut job, opts.coding, now)
-        if job.children.is_empty() { shell_evidence(mut job, opts, cfg.dir, call, mut db.places[i].observed) }
+        if job.children.is_empty() {
+            let at = db.places[i].conversation.len() - 1
+            let output = db.places[i].conversation[at].text.clone()
+            shell_evidence(mut job, opts, cfg.dir, call, output, mut db.places[i].observed)
+        }
         return changed
     }
     let result = try run_tool(call, opts, cfg.dir, mut db.places[i].observed, mut job.gate)
@@ -404,11 +409,8 @@ fn set_delivery(mut p: Place, at: u64, status: str) {
     p.eventVersion += 1
 }
 
-fn append_inputs(mut p: Place, positions: Vec<u64>) {
-    for at in positions {
-        let text = p.events[at].text.clone()
-        p.conversation.push(Message { role: "user", text })
-    }
+fn append_inputs(mut p: Place, prepared: Vec<str>) {
+    for text in prepared { p.conversation.push(Message { role: "user", text: text.clone() }) }
 }
 
 // A collaborator can lose access while their instructions are queued.
@@ -484,7 +486,8 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     }
     // A complete provider reply confirms the queued inputs made it into
     // this request. Earlier failures leave them out of future model history.
-    append_inputs(mut db.places[i], job.sending)
+    append_inputs(mut db.places[i], job.prepared)
+    job.prepared.clear()
     for at in job.sending { set_delivery(mut db.places[i], at, "sent") }
     job.sending.clear()
     // Messages must replay exactly the input that preceded signed blocks.
@@ -615,7 +618,14 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
     if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
     let history = db.places[i].conversation.len()
-    append_inputs(mut db.places[i], job.sending)
+    // Resolve the command once, against current project trust at delivery.
+    // The transcript keeps the user's text. The private history must match
+    // the transmitted bytes even if a template changes while the model runs.
+    for at in job.sending {
+        let raw = db.places[i].events[at].text.clone()
+        job.prepared.push(if opts.trusted { expand_prompt(opts, cfg.dir, raw) } else { raw.clone() })
+    }
+    append_inputs(mut db.places[i], job.prepared)
     if !job.reminder.is_empty() {
         db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
     }

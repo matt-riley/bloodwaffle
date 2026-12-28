@@ -79,8 +79,17 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
     result
 }
 
+fn json_media_type(header: str) -> bool {
+    let parts = std.text.lower(header).split(";")
+    if parts.is_empty() || parts[0].trim() != "application/json" || parts.len() > 2 { return false }
+    if parts.len() == 1 { return true }
+    let .Ok(pair) = try std.text.split_once(parts[1], "=") else { return false }
+    let value = pair.after.trim()
+    pair.before.trim() == "charset" && (value == "utf-8" || value == "\"utf-8\"")
+}
+
 fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
-    if (req.header("content-type") ?? "") != "application/json" { fail invalid("Expected application/json.") }
+    if !json_media_type(req.header("content-type") ?? "") { fail invalid("Expected application/json.") }
     let a = req.json<Action>() ?? fail invalid("Invalid command.")
     let now = timestamp()
     rt.uptime = monotonic_ms()
