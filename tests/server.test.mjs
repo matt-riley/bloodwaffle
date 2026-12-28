@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile, symlink, writeFile, stat, mkdir } from "node:fs/promises";
+import {
+  readFile,
+  symlink,
+  writeFile,
+  stat,
+  mkdir,
+  rename,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { setup, until, repository } from "./fixture.mjs";
 
@@ -2638,4 +2645,24 @@ test("terminal retries return the last reply without duplicating accepted input"
     (await readFile(join(folder, "typed.txt"), "utf8")).includes("y"),
   );
   assert.equal(await readFile(join(folder, "typed.txt"), "utf8"), "xy");
+});
+
+test("an owner link survives a failed site commit and becomes single use on success", async (t) => {
+  const { dir, api, link, cli } = await setup(t);
+  const file = join(dir, "site.json");
+  const joinOwner = { op: "join", kind: "owner", token: link };
+  await rename(file, file + ".saved");
+  await mkdir(file);
+  try {
+    await api("", joinOwner, 503);
+  } finally {
+    await rename(file, file + ".blocked");
+    await rename(file + ".saved", file);
+  }
+  const { token } = await api("", joinOwner);
+  await api("", joinOwner, 410);
+  assert.equal((await api(token, { op: "devices" })).length, 1);
+  const fresh = cli("login").split("#owner=")[1];
+  await api("", { ...joinOwner, token: fresh });
+  await api("", { ...joinOwner, token: fresh }, 410);
 });

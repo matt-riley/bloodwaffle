@@ -89,12 +89,14 @@ fn owner_link(dir: str, base: str, now: u64) -> str needs { std.sys.Fs, std.sys.
     "$base/#owner=$key"
 }
 
-fn claim_owner(dir: str, digest: str, now: u64) needs { std.sys.Fs } fails { Problem } {
+fn claim_owner(mut db: Site, dir: str, digest: str, now: u64) needs { std.sys.Fs } fails { Problem } {
     let bad = Problem { status: 410, error: "Owner link is invalid or expired. Run bloodwaffle login for a new one." }
     let text = std.sys.Fs.read_text("$dir/login.json") ?? fail bad
     let link = std.json.decode<LocalLink>(text) ?? fail bad
-    if now >= link.expires || digest != link.digest { fail bad }
-    std.sys.Fs.remove("$dir/login.json") ?? fail bad
+    if now >= link.expires || digest != link.digest || db.ownerClaim == digest { fail bad }
+    // Commit the receipt and the session in the same atomic site update.
+    // A concurrently issued CLI link must never be removed by this request.
+    db.ownerClaim = digest.clone()
 }
 
 test "private storage loads and interrupted runs are reconciled" {
