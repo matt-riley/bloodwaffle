@@ -95,7 +95,7 @@ BW_BROWSER=webkit npm run test:browser
 
 The integration tests start the real server in disposable directories. A loopback model fixture exercises streaming and tool calls without cloud credentials or paid requests. On macOS also run `(cd mac && blood check && blood lint && blood test)` and `sh tests/mac.sh` after packaging the app. `sh tests/compose.sh` checks the disposable service’s published port (default 8798, configurable through `.env` or `BLOODWAFFLE_PORT`) and removes its own temporary volumes on exit.
 
-[CI and release](https://github.com/matt-riley/bloodwaffle/blob/main/.github/workflows/release.yml) tests Linux and macOS on x86-64 and ARM64. Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and four complete archives, with SHA-256 checksums. The Intel Mac archive runs on an Intel runner before publication.
+[CI and release](https://github.com/matt-riley/bloodwaffle/blob/main/.github/workflows/release.yml) tests Linux and macOS on x86-64 and ARM64. Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and four complete archives, with SHA-256 checksums. The Intel Mac archive runs on an Intel runner before publication. The release check reports unresolved drafts, checks all uploaded digests and waits for any exact-commit rebuild or tap update. See [release recovery](docs/mac-releases.md#verify-or-retry-a-release).
 
 Maintainers can [enable Developer ID signing and Apple notarization](docs/mac-releases.md) for both Mac architectures. When enabled, a failed signing or Gatekeeper check keeps the entire release in draft.
 
