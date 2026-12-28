@@ -15,6 +15,7 @@ struct Row {
     version: u64
     running: bool
     pending: u64 = 0
+    documentBytes: u64 = 0
 }
 
 @derive(std.Json)
@@ -65,6 +66,7 @@ fn visible_row(db: Site, who: u64, u: u64, i: u64, role: u64) -> Row {
         isolated: p.isolated, pinned: db.people[u].pins.contains(p.id), updated: p.updated,
         version: p.version, active: active(db, p.id), archived: p.archived, running: p.running,
     }
+    if p.kind == "document" { row.documentBytes = p.text.len() }
     for e in p.events { if e.kind == "request" { row.pending += 1 } }
     row
 }
@@ -246,7 +248,7 @@ fn search(db: Site, who: u64, query: str) -> Vec<Hit> fails { Problem } {
 struct FileInfo { name: str, directory: bool }
 
 @derive(std.Json)
-struct Files { files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false }
+struct Files { files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false, size: u64 = 0 }
 
 fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs } fails { Problem } {
     let path = project_path(rt, who, a.id, a.text)?
@@ -263,10 +265,11 @@ fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs 
         }
     } else {
         if !(stat.kind is .File) { fail missing() }
+        out.size = stat.len
         let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 512 * 1024)
-            else { return Files { preview: "Cannot preview this file. The preview limit is 512 KiB." } }
-        let .Ok(text) = try bytes.to_str() else { return Files { preview: "Binary file" } }
-        if text.contains("\u{0}") { return Files { preview: "Binary file" } }
+            else { out.preview = "Cannot preview this file. The preview limit is 512 KiB."; return out }
+        let .Ok(text) = try bytes.to_str() else { out.preview = "Binary file"; return out }
+        if text.contains("\u{0}") { out.preview = "Binary file"; return out }
         out.text = text
     }
     out

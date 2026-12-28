@@ -148,6 +148,7 @@ let state,
   panel = "",
   attachments = [],
   edit = null,
+  widgetDraft = null,
   busy = false;
 let model = "",
   level = "",
@@ -213,6 +214,7 @@ function run(task) {
   Promise.resolve().then(task).catch(showError);
 }
 function dialog(title, html, onSubmit = null, wide = false) {
+  widgetDraft = null;
   modalSubmit = onSubmit;
   modal.className = wide ? "wide" : "";
   modal.innerHTML =
@@ -247,6 +249,16 @@ modal.addEventListener("submit", (e) => {
     }
   });
 });
+function canLeaveWidget() {
+  if (widgetDraft?.saving) return false;
+  if (widgetDraft?.dirty && !confirm("Discard your unsaved widget changes?"))
+    return false;
+  widgetDraft = null;
+  return true;
+}
+modal.addEventListener("cancel", (e) => {
+  if (!canLeaveWidget()) e.preventDefault();
+});
 modal.addEventListener("click", (e) => {
   if (e.target === modal) {
     const b = modal.getBoundingClientRect();
@@ -256,7 +268,7 @@ modal.addEventListener("click", (e) => {
       e.clientY < b.top ||
       e.clientY > b.bottom
     )
-      modal.close();
+      if (canLeaveWidget()) modal.close();
   }
 });
 
@@ -288,6 +300,7 @@ async function api(op, body = {}) {
 }
 function signOut() {
   pendingSend = null;
+  widgetDraft = null;
   clearSuggestions();
   sequence++;
   closePanel();
@@ -429,6 +442,7 @@ async function refresh(force = false) {
           (r) => r.role > (next.rows.find((n) => n.id === r.id)?.role || 0),
         ));
     if (lost) {
+      widgetDraft = null;
       clearSuggestions();
       modal.close();
       modal.replaceChildren();
@@ -481,6 +495,10 @@ async function refresh(force = false) {
   }
 }
 async function navigate(id, replace = false) {
+  if (!canLeaveWidget()) {
+    history.replaceState(null, "", selected ? "/#" + selected : "/");
+    return;
+  }
   if (
     edit?.dirty &&
     !confirm("Leave this document and discard your unsaved changes?")
@@ -1004,49 +1022,83 @@ transcript.addEventListener("scroll", () => {
 new ResizeObserver(() => {
   if (followTail) transcript.scrollTop = transcript.scrollHeight;
 }).observe(transcript);
+function renderEvents(el, p) {
+  const actions = worker(p) + ":" + p.running;
+  if (el._events === state.events && el._actions === actions) return;
+  const existing = new Map(
+    [...el.children].map((node) => [Number(node.dataset.event), node]),
+  );
+  let cursor = el.firstElementChild;
+  for (const e of state.events) {
+    let node = existing.get(e.id);
+    existing.delete(e.id);
+    const controls = (e.kind === "request" && worker(p)) || canResend(e, p);
+    if (
+      !node ||
+      node._controls !== controls ||
+      (node._event !== e && Object.keys(e).some((k) => e[k] !== node._event[k]))
+    ) {
+      const t = document.createElement("template");
+      t.innerHTML = eventHTML(e, p);
+      const next = t.content.firstElementChild;
+      next._controls = controls;
+      if (node) {
+        if (node.open && next.matches("details")) next.open = true;
+        node.replaceWith(next);
+        if (cursor === node) cursor = next;
+      }
+      node = next;
+    }
+    node._event = e;
+    if (node !== cursor) el.insertBefore(node, cursor);
+    cursor = node.nextElementSibling;
+  }
+  for (const stale of existing.values()) stale.remove();
+  el._events = state.events;
+  el._actions = actions;
+}
+function streamText(el, text) {
+  const old = el.textContent;
+  if (text === old) return;
+  if (el.firstChild && text.startsWith(old))
+    el.firstChild.appendData(text.slice(old.length));
+  else el.textContent = text;
+}
 function renderChat(p) {
-  const el = $("#transcript"),
+  const el = transcript,
     live = state.live;
   const follow = el.scrollHeight - el.clientHeight - el.scrollTop < 90;
-  const expanded = [...el.querySelectorAll("details[open]")].map(
-    (e) => e.dataset.event,
-  );
-  const entries = state.events.map((e) => eventHTML(e, p)).join("");
-  let tail = "";
-  if (p.running) {
-    tail =
-      '<article class="entry"><div class="author"><span class="status busy"></span><strong>Bloodwaffle</strong><small>' +
-      esc(live.tool || "Working…") +
-      "</small></div>" +
-      '<div class="body">' +
-      esc(live.partial) +
-      "</div>" +
-      (live.progress
-        ? "<details><summary>Progress</summary><pre>" +
-          esc(live.progress) +
-          "</pre></details>"
-        : "") +
-      live.dialogs
-        .map((d) =>
-          button(
-            "agent-dialog",
-            d.title || "Approval required",
-            "chat",
-            d.id,
-            "outline",
-          ),
-        )
-        .join("") +
-      "</article>";
-  }
+  const layout =
+    '<div class="committed" data-room="' +
+    p.id +
+    '"></div><div class="blank">Start the conversation.</div>' +
+    '<article class="entry live"><div class="author"><span class="status busy"></span><strong>Bloodwaffle</strong><small></small></div>' +
+    '<div class="body"></div><details><summary>Progress</summary><pre></pre></details><div class="dialogs"></div></article>';
+  setHTML(el, layout);
+  renderEvents(el.firstElementChild, p);
+  el.querySelector(".blank").hidden = p.running || !!state.events.length;
+  const tail = el.lastElementChild;
+  tail.hidden = !p.running;
+  streamText(tail.querySelector("small"), live.tool || "Working…");
+  streamText(tail.querySelector(".body"), live.partial);
+  const progress = tail.querySelector("details");
+  progress.hidden = !live.progress;
+  if (progress.hidden) progress.open = false;
+  streamText(progress.querySelector("pre"), live.progress);
   setHTML(
-    el,
-    entries + tail || '<div class="blank">Start the conversation.</div>',
+    tail.querySelector(".dialogs"),
+    live.dialogs
+      .map((d) =>
+        button(
+          "agent-dialog",
+          d.title || "Approval required",
+          "chat",
+          d.id,
+          "outline",
+        ),
+      )
+      .join(""),
   );
-  for (const id of expanded) {
-    const detail = el.querySelector('[data-event="' + id + '"]');
-    if (detail) detail.open = true;
-  }
   if (follow) el.scrollTop = el.scrollHeight;
 }
 function renderDocument(p) {
@@ -1091,7 +1143,12 @@ function renderDocument(p) {
   }
 }
 async function saveDoc() {
-  if (!edit) return;
+  if (!edit || edit.saving) return;
+  const current = edit;
+  current.saving = true;
+  const save = $('[data-act="save-doc"]');
+  save.disabled = true;
+  $("#docState").textContent = "Saving…";
   const draft = { ...edit };
   try {
     const r = await api("edit", {
@@ -1099,16 +1156,19 @@ async function saveDoc() {
       text: draft.text,
       version: draft.version,
     });
-    if (edit?.id === draft.id) {
-      if (edit.text === draft.text) edit = null;
-      else edit.version = r.version;
-    }
+    if (edit !== current) return;
+    edit.version = r.version;
     await refresh(true);
-    toast("Document saved");
+    if (edit === current && edit.text === draft.text) {
+      edit = null;
+      render();
+      toast("Document saved");
+    }
   } catch (e) {
     if (e.status !== 409) throw e;
     await refresh(true);
-    if (!edit) return;
+    if (edit !== current) return;
+    edit.compared = item().version;
     dialog(
       "Compare versions",
       '<p>The shared document changed. Your draft is still in the editor.</p><label>Latest shared version<textarea readonly rows="9">' +
@@ -1120,10 +1180,16 @@ async function saveDoc() {
       null,
       true,
     );
+  } finally {
+    current.saving = false;
+    save.disabled = false;
+    if (edit === current)
+      $("#docState").textContent =
+        edit.version !== item().version ? "Newer version available" : "Unsaved";
   }
 }
 window.addEventListener("beforeunload", (e) => {
-  if (edit?.dirty) {
+  if (edit?.dirty || widgetDraft?.dirty) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -1142,7 +1208,8 @@ async function sendOnce(p, text) {
         thinking: level,
         kind: op === "message" && p.kind !== "session" ? "session" : "",
         requestId: crypto.randomUUID(),
-        files: op === "prompt" ? attachments.slice() : [],
+        files:
+          op === "prompt" ? attachments.map(({ size, ...file }) => file) : [],
       },
     };
   }
@@ -1162,6 +1229,8 @@ async function send() {
   const p = item(),
     text = prompt.value.trim();
   if (!p || busy || !text) return;
+  if (mode === "prompt" && pendingFiles.get(attachments)?.size)
+    return toast("Wait for your files to finish loading.");
   if (mode === "prompt" && !p.running && !state.models.length) {
     if (owner()) addProvider();
     else toast("Ask the owner to configure a model provider.");
@@ -2007,6 +2076,8 @@ async function files(path = "") {
           ? button("attach-path", "Attach to prompt", "plus", path, "outline")
           : "") +
         "</div>";
+      const attachButton = el.querySelector('[data-act="attach-path"]');
+      if (attachButton) attachButton.dataset.size = r.size;
       const pre = document.createElement("pre");
       pre.textContent = r.preview || r.text;
       el.append(pre);
@@ -2132,12 +2203,12 @@ function selectList(title, rows, action) {
       "</div>",
   );
 }
-async function act(key, value) {
+async function act(key, value, size) {
   const id = Number(value),
     p = row(id) || item();
   switch (key) {
     case "close":
-      modal.close();
+      if (canLeaveWidget()) modal.close();
       break;
     case "rail":
       if (small.matches) setDrawer(!app.classList.contains("open"));
@@ -2392,7 +2463,7 @@ async function act(key, value) {
       selectSuggestion(id);
       break;
     case "attach-path":
-      attach([{ path: value }]);
+      attach([{ path: value, size }]);
       break;
     case "attach-device":
       chooseFiles(false);
@@ -2486,7 +2557,7 @@ async function act(key, value) {
       render();
       break;
     case "merge-doc":
-      edit.version = item().version;
+      edit.version = edit.compared;
       modal.close();
       $("#docState").textContent = "Unsaved";
       break;
@@ -2535,7 +2606,9 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (b) {
     e.preventDefault();
-    run(() => act(b.dataset.act, b.dataset.id || ""));
+    run(() =>
+      act(b.dataset.act, b.dataset.id || "", Number(b.dataset.size || 0)),
+    );
   }
 });
 document.addEventListener("keydown", (e) => {
@@ -2591,6 +2664,7 @@ function ask(title, text, accept) {
   });
 }
 async function widgetSend(p, text, alive) {
+  if (modal.open) return false;
   const chat = row(p.parent);
   if (!chat || chat.kind !== "session" || chat.role < 2 || !chat.active)
     throw new Error("This widget needs a writable session.");
@@ -2651,6 +2725,12 @@ function renderWidget(p) {
 function widgetEditor(p, source) {
   const creating = p.kind !== "widget",
     write = creating || (p.role >= 2 && p.active);
+  const draft = {
+    version: p.version,
+    dirty: false,
+    saving: false,
+    conflict: null,
+  };
   dialog(
     creating ? "New widget" : "Widget HTML",
     (creating ? input("Name") : "") +
@@ -2659,23 +2739,80 @@ function widgetEditor(p, source) {
       ' class="mono" name="text" rows="14" required spellcheck="false">' +
       esc(source ?? sampleWidget) +
       "</textarea></label>" +
+      '<div id="widgetConflict" hidden></div>' +
       "<p>Inline HTML, CSS and JavaScript run inside a sandbox. Everyone with access can interact with the shared state. Only enter data you trust the widget’s authors with.</p>" +
       (write ? submit(creating ? "Create" : "Save version") : ""),
     async (data) => {
-      if (!write) return;
-      if (creating) {
-        const { id } = await api("create", {
-          ...data,
-          id: p.id,
-          kind: "widget",
-        });
-        folded.delete(p.id);
-        await navigate(id);
-      } else
-        await update("edit", { text: data.text, id: p.id, version: p.version });
+      if (!write || draft.saving || draft.conflict) return;
+      draft.saving = true;
+      editor.readOnly = true;
+      if (name) name.readOnly = true;
+      try {
+        const { id } = creating
+          ? await api("create", { ...data, id: p.id, kind: "widget" })
+          : await api("edit", {
+              text: data.text,
+              id: p.id,
+              version: draft.version,
+            });
+        if (widgetDraft !== draft) return;
+        widgetDraft = null;
+        modal.close();
+        if (creating) {
+          folded.delete(p.id);
+          await navigate(id);
+        } else await refresh(true);
+      } catch (error) {
+        if (creating || error.status !== 409) throw error;
+        await refresh(true);
+        if (widgetDraft !== draft || selected !== p.id) return;
+        const shared = { version: item().version, text: state.text };
+        draft.conflict = shared;
+        save.hidden = true;
+        compare.hidden = false;
+        compare.innerHTML =
+          "<p>The shared widget changed. Compare your draft above with revision " +
+          shared.version +
+          ' before saving.</p><label>Latest shared version<textarea class="mono" readonly rows="6"></textarea></label>' +
+          '<button type="button" class="row" id="keepWidget">Continue editing my draft</button>' +
+          '<button type="button" class="row" id="reloadWidget">Use the shared version</button>';
+        compare.querySelector("textarea").value = shared.text;
+        const resume = (reload) => {
+          if (reload) {
+            if (!confirm("Discard your unsaved widget changes?")) return;
+            editor.value = shared.text;
+          }
+          editor.defaultValue = shared.text;
+          draft.dirty = editor.value !== shared.text;
+          // Bind the next save only to the version the author compared.
+          draft.version = shared.version;
+          draft.conflict = null;
+          save.hidden = false;
+          compare.hidden = true;
+          compare.replaceChildren();
+          editor.focus();
+        };
+        $("#keepWidget").onclick = () => resume(false);
+        $("#reloadWidget").onclick = () => resume(true);
+        compare.scrollIntoView({ block: "nearest" });
+      } finally {
+        draft.saving = false;
+        editor.readOnly = false;
+        if (name) name.readOnly = false;
+      }
     },
     true,
   );
+  if (!write) return;
+  widgetDraft = draft;
+  const form = $("#dialogForm"),
+    editor = form.elements.namedItem("text"),
+    name = form.elements.namedItem("name"),
+    compare = $("#widgetConflict"),
+    save = form.querySelector('[type="submit"]');
+  form.oninput = () => {
+    draft.dirty = editor.value !== editor.defaultValue || !!name?.value;
+  };
 }
 async function versions(p, version = 0) {
   const r = await api("history", { id: p.id, version });
@@ -2714,11 +2851,21 @@ async function versions(p, version = 0) {
   }
 }
 
+const pendingFiles = new WeakMap();
+function checkAttachments(files) {
+  const all = [...attachments, ...files];
+  for (const batch of pendingFiles.get(attachments) || []) all.push(...batch);
+  if (all.length > 8) throw new Error("Attach up to eight items.");
+  const bytes = all.reduce(
+    (n, f) => n + (f.document ? row(f.document)?.documentBytes || 0 : f.size),
+    0,
+  );
+  if (bytes > 4194304) throw new Error("Attachments exceed 4 MiB in total.");
+}
 function attach(files) {
   const p = item();
-  if (!worker(p) || p.running || $("#composer").hidden) return;
-  if (files.length + attachments.length > 8)
-    throw new Error("Attach up to eight items.");
+  if (!worker(p) || p.running || busy || $("#composer").hidden) return;
+  checkAttachments(files);
   attachments.push(...files);
   mode = "prompt";
   modal.close();
@@ -2732,7 +2879,7 @@ async function loadFile(file) {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 8192)
     binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return { name: file.name, data: btoa(binary) };
+  return { name: file.name, size: file.size, data: btoa(binary) };
 }
 function chooseFiles(upload) {
   const picker = document.createElement("input"),
@@ -2765,12 +2912,19 @@ function chooseFiles(upload) {
   picker.click();
 }
 async function attachLocal(files, id) {
-  if (files.length + attachments.length > 8)
-    throw new Error("Attach up to eight items.");
-  if (files.reduce((n, f) => n + f.size, 0) > 4194304)
-    throw new Error("Attachments exceed 4 MiB in total.");
-  const contents = await Promise.all(files.map(loadFile));
-  if (selected === id) attach(contents);
+  if (id !== selected || busy) return;
+  checkAttachments(files);
+  const target = attachments,
+    pending = pendingFiles.get(target) || new Set();
+  pendingFiles.set(target, pending);
+  pending.add(files);
+  let contents;
+  try {
+    contents = await Promise.all(files.map(loadFile));
+  } finally {
+    pending.delete(files);
+  }
+  if (selected === id && target === attachments) attach(contents);
 }
 async function downloadFile(path) {
   const id = selected;

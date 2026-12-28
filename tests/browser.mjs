@@ -774,3 +774,214 @@ test("the composer retries a lost team message response without creating a secon
     await browser.close();
   }
 });
+
+async function ownerPage(t, options) {
+  const fixture = await setup(t, options);
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6500);
+  await page.goto(fixture.base + "/#owner=" + fixture.link);
+  await page.getByText("What shall we build?").waitFor();
+  return { ...fixture, page };
+}
+
+test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
+  const { page, folder } = await ownerPage(t, {
+    respond: () => ({
+      calls: [
+        {
+          name: "bash",
+          args: {
+            command:
+              "echo phase1; while test ! -f next; do sleep 0.05; done; echo phase2; while test ! -f finish; do sleep 0.05; done; echo phase3; sleep 20",
+          },
+        },
+      ],
+    }),
+  });
+  await page
+    .locator("#prompt")
+    .fill("Keep this selected\n" + "Context\n".repeat(60));
+  await click(page, "Send");
+  await click(page, "Allow bash?");
+  await click(page, "Confirm");
+  const summary = page.locator("#transcript summary", { hasText: "Progress" });
+  await summary.click();
+  await page
+    .locator("#transcript pre")
+    .filter({ hasText: /^phase1\s*$/ })
+    .waitFor();
+  await summary.evaluate((s) => {
+    s.focus();
+    const body = document.querySelector(".entry.prompt .body");
+    const range = document.createRange();
+    range.setStart(body.firstChild, 0);
+    range.setEnd(body.firstChild, 18);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.querySelector("#transcript").scrollTop = 0;
+  });
+  for (const [name, phase] of [
+    ["next", "phase2"],
+    ["finish", "phase3"],
+  ]) {
+    await writeFile(join(folder, name), "");
+    await page
+      .locator("#transcript pre")
+      .filter({ hasText: phase })
+      .waitFor({ state: "attached" });
+    assert.deepEqual(
+      await summary.evaluate((s) => [
+        getSelection().toString(),
+        document.activeElement === s,
+        s.parentNode.open,
+        document.querySelector("#transcript").scrollTop,
+      ]),
+      ["Keep this selected", true, true, 0],
+    );
+  }
+  await click(page, "Stop agent");
+});
+
+test("rapid document saves submit once and keep edits made during the save", async (t) => {
+  const { page } = await ownerPage(t);
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  const editor = page.locator("#editor");
+  const edits = [];
+  let release;
+  const hold = new Promise((resolve) => (release = resolve));
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "edit") return route.continue();
+    edits.push(body);
+    const response = await route.fetch();
+    if (edits.length === 1) await hold;
+    await route.fulfill({ response });
+  });
+  await editor.fill("First version");
+  try {
+    await Promise.all([
+      page.waitForRequest(
+        (r) => r.url().endsWith("/api") && r.postDataJSON().op === "edit",
+      ),
+      page.keyboard.press("Control+s"),
+    ]);
+    await editor.fill("Second version");
+    await page.keyboard.press("Meta+s");
+    assert(await btn(page, "Save").isDisabled());
+  } finally {
+    release();
+  }
+  await page.waitForFunction(
+    () => document.querySelector('[data-act="save-doc"]')?.disabled === false,
+  );
+  assert.equal(edits.length, 1);
+  assert.equal(await editor.inputValue(), "Second version");
+  assert.equal(await page.locator("#docState").textContent(), "Unsaved");
+  await click(page, "Save");
+  await page.getByText("Second version", { exact: true }).waitFor();
+  assert.deepEqual(
+    edits.map((e) => [e.version, e.text]),
+    [
+      [1, "First version"],
+      [2, "Second version"],
+    ],
+  );
+  assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
+test("widget drafts survive dismissals and compare concurrent edits before saving", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await page.evaluate(() =>
+    localStorage.getItem("bloodwaffle.auth"),
+  );
+  await click(page, "Workspace options");
+  await click(page, "New widget");
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("Team status");
+  const editor = page.getByLabel("HTML", { exact: true });
+  await editor.fill("<p>Original</p>");
+  await click(page, "Create");
+  await click(page, "Edit HTML");
+  const id = Number(new URL(page.url()).hash.slice(1));
+  await editor.fill("<p>Mine</p>");
+  const prompts = [];
+  page.on("dialog", async (d) => {
+    prompts.push(d.message());
+    await d.dismiss();
+  });
+  await page.keyboard.press("Escape");
+  assert.equal(prompts.length, 1);
+  await click(page, "Close");
+  assert.equal(prompts.length, 2);
+  assert.equal(await editor.inputValue(), "<p>Mine</p>");
+  const edit = (version, text) => api(token, { op: "edit", id, version, text });
+  await edit(1, "<p>Theirs</p>");
+  await click(page, "Save version");
+  const latest = page.getByLabel("Latest shared version");
+  await latest.waitFor();
+  assert.equal(await latest.inputValue(), "<p>Theirs</p>");
+  assert.equal(await editor.inputValue(), "<p>Mine</p>");
+  await click(page, "Continue editing my draft");
+  await editor.fill("<p>Both</p>");
+  await edit(2, "<p>Newer</p>");
+  await click(page, "Save version");
+  await latest.waitFor();
+  assert.equal(await latest.inputValue(), "<p>Newer</p>");
+  await click(page, "Continue editing my draft");
+  await click(page, "Save version");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  const final = await api(token, { op: "state", id });
+  assert.equal(final.text, "<p>Both</p>");
+  assert.equal(final.rows.find((r) => r.id === id).version, 4);
+});
+
+test("attachment limit covers earlier selections and concurrent file reads", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await writeFile(join(folder, "project.png"), Buffer.alloc(1800 * 1024));
+  const drop = (...files) =>
+    page.locator("#composer").evaluate((composer, files) => {
+      for (const [name, kib] of files) {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(
+          new File([new Uint8Array(kib * 1024)], name, { type: "image/png" }),
+        );
+        composer.dispatchEvent(
+          new DragEvent("drop", {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer,
+          }),
+        );
+      }
+    }, files);
+  await drop(["first.png", 2560]);
+  const chips = page.locator("#attachment button");
+  await chips.first().waitFor();
+  const error = page.getByText("Attachments exceed 4 MiB in total.", {
+    exact: true,
+  });
+  await click(page, "Files");
+  await click(page, "project.png");
+  await click(page, "Attach to prompt");
+  await error.waitFor();
+  assert.equal(await chips.count(), 1);
+  await click(page, "Close panel");
+  await error.evaluate((el) => (el.hidden = true));
+  await drop(["second.png", 2560]);
+  await error.waitFor();
+  assert.deepEqual(await chips.allTextContents(), ["first.png"]);
+  await drop(["fits.png", 1536]);
+  await chips.nth(1).waitFor();
+  await chips.first().click();
+  await chips.first().click();
+  await error.evaluate((el) => (el.hidden = true));
+  await drop(["third.png", 2560], ["fourth.png", 2560]);
+  await error.waitFor();
+  await chips.first().waitFor();
+  assert.equal(await chips.count(), 1);
+});
