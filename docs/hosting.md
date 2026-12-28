@@ -14,11 +14,21 @@ In another terminal use `bloodwaffle login`. Keep the resulting link private. It
 
 The browser keeps a 30-day bearer credential in local storage. Under **Settings → Devices and links**, pair an additional device with a one-use 15-minute link, check sessions, revoke a device or sign out everywhere. If the owner has lost browser access, issue a fresh link on the host.
 
-For the Mac app, `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` and `BLOODWAFFLE_PORT` override the defaults for a local launch. The app uses an ephemeral WebKit store. A running command-line server with the same data directory is reused. A Finder launch may have a different environment from your shell.
+For the Mac app, `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` and `BLOODWAFFLE_PORT` override the defaults for a local launch. Native windows share one in-memory sign-in. A running command-line server with the same data directory is reused. A Finder launch may have a different environment from your shell.
+
+## Native Mac recovery
+
+The Mac app stores navigation details, project folders and relative filenames in `native-workspace-v1.json` under the private data directory (`~/.bloodwaffle` by default). Automatic restoration opens up to 24 windows, matching the server’s presence limit.
+
+Unsaved project files have separate, local JSON copies in `native-drafts-v1/` in the same directory. Each copy contains both the draft and its original text in plain text, its project and tab identifiers, cursor position and a fingerprint of the original file version. The original lets you review a three-way merge even if an external tool edits the file while the app is closed. Older copies without that text still open for manual comparison. Keep this directory and any backups private. The app creates the directory with permissions `0700` and writes each file atomically with permissions `0600`. Drafts stay out of `site.json`. Saving or explicitly discarding an edit removes its copy.
+
+If a recovery write fails, the editor shows a warning and keeps the last successful copy. Check disk space and permissions, then choose **Retry**. Draft text can occupy up to 4 MiB. The complete recovery record can occupy up to 8 MiB, including the original text and JSON escaping. The editor’s project file save limit is 512 KiB.
+
+To reset the layout, quit the Mac app and move `native-workspace-v1.json` aside. Drafts can still reopen without a layout. For a completely fresh editor, also move `native-drafts-v1/` to a private backup location while the app is closed. This leaves projects and conversations intact.
 
 ## Model providers
 
-In **Settings → Model providers** add a unique provider name, API format, base URL, and one or more model IDs. Choose a model with streaming and tool calling. A vision model is needed for images. Select the model in the composer. Configure default models and instructions globally or per space. Use an exact `provider/model` name for a default.
+On macOS open **Settings → Providers → Add provider** with **⌘,**. In the browser open **Settings → Model providers**. Enter a unique provider name, API format, base URL, and one or more model IDs. Choose a model with streaming and tool calling. A vision model is needed for images. Select the model in the composer. Configure default models and instructions globally or per space. Use an exact `provider/model` name for a default.
 
 | Format | Example base URL | Endpoint suffix |
 | --- | --- | --- |
@@ -30,7 +40,7 @@ Replace the local port and model ID with those on your inference server. For a m
 
 Prefer a key reference such as `$MODEL_API_KEY`. The variable must exist in the **server process**. Set it before startup and restart the service after changing it. An empty key works for local providers that allow unauthenticated connections. Keys typed literally into the form are stored as plain text in `providers.json`. The settings response only indicates whether a credential exists.
 
-Operators can instead place `models.json` in the data directory. The application reads it separately from settings made in the web interface and leaves it untouched.
+Operators can instead place `models.json` in the data directory. The application reads it separately from settings saved by either client and leaves it untouched.
 
 ```json
 {
@@ -46,7 +56,7 @@ Operators can instead place `models.json` in the data directory. The application
 }
 ```
 
-Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. A malformed configuration or missing key variable stops model selection. The owner can still remove a provider from Settings.
+Use distinct provider names in the two files. On macOS choose **Settings → Providers → Reload models** after editing the file. In the browser open the model picker. A malformed configuration or missing key variable stops model selection. The owner can still remove a provider from Settings.
 
 ### Try a local model on Apple silicon
 
@@ -86,7 +96,9 @@ Only the owner can browse the full directory. An item Admin can manage the peopl
 
 **Machine access is a separate, account-wide grant.** With Participant or higher on an active item, it enables agent runs, approvals, files, Git review and terminal access. The terminal and Bash can reach anything the service account can reach, including outside the project and stored credentials. Tool switches and confirmation prompts control the coding agent only. The filtered shell environment reduces accidental exposure. It does not isolate people from each other at OS level. Use separate installations for separate trust boundaries.
 
-Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
+The Mac owner can [stage, unstage and commit](features.md#git-review-and-commits) and [manage branches and sync](features.md#branches-and-sync) with the local Git installation. These are manual actions in the native client. The HTTP Git review endpoint only reads repository data. Opening a review runs no Git hooks. Explicit actions can run repository hooks, filters, SSH and credential helpers under the Mac account. Use trusted repositories and check the displayed push destination. Git credentials belong in local Git helpers or the SSH agent. The Blood server does not handle Git authentication or expose branch, fetch, pull or push commands.
+
+Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. With machine access and Participant rights, people can save project files directly from the Mac editor. These manual edits bypass agent tool prompts. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
 
 Plans are shared documents. A participant can revise a plan, so read the exact version shown at approval. **Approve and implement** requires machine access and permission to participate in the session. The server checks the version again before sending it to the configured model. Review individual tool requests separately. Local checks can flag suspicious commands and withhold recognised credentials from results, but cannot reliably interpret arbitrary shell scripts.
 

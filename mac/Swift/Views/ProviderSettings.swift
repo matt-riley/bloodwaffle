@@ -1,0 +1,173 @@
+import SwiftUI
+
+struct ProviderList: View {
+    let store: WorkspaceStore
+    let add: () -> Void
+    @State private var cards: [ProviderCard]?
+    @State private var removal: ProviderCard?
+    @State private var failure: String?
+    @State private var loading = false
+
+    private var provisioned: [String] {
+        guard let cards else { return [] }
+        return (store.snapshot?.models ?? []).filter { model in
+            !cards.contains { model.hasPrefix($0.name + "/") }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    if let first = store.snapshot?.models.first {
+                        LabeledContent("Server default", value: first)
+                    } else {
+                        Text(store.snapshot?.modelError ?? "No models configured.").foregroundStyle(.secondary)
+                    }
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                }
+                if let cards {
+                    if !cards.isEmpty {
+                        Section("Managed providers") {
+                            ForEach(cards) { card in
+                                HStack(spacing: 14) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Text(card.name).font(.headline)
+                                            if card.credential {
+                                                Label("Key set", systemImage: "key.fill")
+                                                    .font(.caption).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Text(ProviderFormat(rawValue: card.api)?.title ?? card.api)
+                                        Text(verbatim: card.baseUrl).font(.caption).foregroundStyle(.secondary)
+                                        Text(card.models.joined(separator: ", ")).textSelection(.enabled)
+                                    }
+                                    Spacer()
+                                    Button("Remove…", role: .destructive) { removal = card }
+                                }.padding(.vertical, 4)
+                            }
+                        }
+                    }
+                    if !provisioned.isEmpty {
+                        Section("From models.json · Read only") {
+                            ForEach(provisioned, id: \.self) { Text($0).textSelection(.enabled) }
+                        }
+                    }
+                    if cards.isEmpty && provisioned.isEmpty {
+                        ContentUnavailableView("Connect a model", systemImage: "cpu",
+                            description: Text("Use a local model server or a hosted provider with streaming and tool support."))
+                    }
+                } else if loading { ProgressView().controlSize(.small) }
+            }.formStyle(.grouped)
+            HStack {
+                Button("Reload models", systemImage: "arrow.clockwise") {
+                    Task { await load(Command(op: "models")) }
+                }
+                Spacer()
+                Button("Add provider…", systemImage: "plus", action: add)
+                    .buttonStyle(.borderedProminent)
+            }.padding(.horizontal, 20).padding(.bottom, 14)
+        }
+        .disabled(loading || !store.canConfigure)
+        .task { await load(nil) }
+        .alert("Remove \(removal?.name ?? "provider")?", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }), presenting: removal) { card in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                Task { await load(Command(op: "remove-provider", name: card.name)) }
+            }
+        } message: { _ in
+            Text("The server will forget its credential and models. Check any agent defaults that use this provider.")
+        }
+    }
+
+    private func load(_ command: Command?) async {
+        loading = true
+        failure = nil
+        defer { loading = false }
+        do {
+            if let command { try await store.configure(command) }
+            cards = try await store.api.providers()
+        } catch {
+            if !Task.isCancelled { failure = error.localizedDescription }
+        }
+    }
+}
+
+struct ProviderForm: View {
+    let store: WorkspaceStore
+    let finish: () -> Void
+    @State private var provider = NewProvider()
+    @State private var key = ""
+    @State private var failure: String?
+    @State private var saving = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Add provider").font(.title2.bold())
+                Spacer()
+                Button("Use local server") {
+                    provider.format = .chat
+                    provider.baseURL = "http://127.0.0.1:1234/v1"
+                    key = ""
+                }
+            }.padding()
+            Divider()
+            Form {
+                Section {
+                    TextField("Provider name", text: $provider.name, prompt: Text("e.g. local"))
+                    Picker("API format", selection: $provider.format) {
+                        ForEach(ProviderFormat.allCases, id: \.self) { format in
+                            Text(format.title).tag(format)
+                        }
+                    }
+                    .onChange(of: provider.format) { old, new in
+                        if provider.baseURL == old.baseURL { provider.baseURL = new.baseURL }
+                    }
+                    TextField("Base URL", text: $provider.baseURL)
+                        .autocorrectionDisabled()
+                } footer: {
+                    Text("Enter the base URL without the endpoint path. Use HTTPS or a local address with a port.")
+                }
+                Section {
+                    TextField("Model IDs", text: $provider.models, prompt: Text("Separate IDs with commas"))
+                        .autocorrectionDisabled()
+                    Toggle("Models support thinking levels", isOn: $provider.reasoning)
+                } footer: {
+                    Text("Use exact model IDs that support streaming and tool calls.")
+                }
+                Section {
+                    SecureField("API key", text: $key, prompt: Text("Optional · $MODEL_API_KEY"))
+                } footer: {
+                    Text("Prefer a $VARIABLE set on the server. The server saves pasted keys in plain text in providers.json.")
+                }
+            }
+            .formStyle(.grouped)
+            Text("This provider receives prompts, attachments, tool results and potentially earlier conversation history.")
+                .font(.callout).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 12)
+            Divider()
+            HStack {
+                if let failure { Text(failure).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                Spacer()
+                Button("Cancel") { key = ""; finish() }.keyboardShortcut(.cancelAction)
+                Button("Save provider") { Task { await save() } }
+                    .keyboardShortcut(.defaultAction).disabled(!store.canConfigure)
+            }.padding(14)
+        }
+        .disabled(saving)
+    }
+
+    private func save() async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await store.configure(provider.command(key: key))
+            key = ""
+            finish()
+        } catch { failure = error.localizedDescription }
+    }
+}

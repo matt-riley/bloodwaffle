@@ -246,10 +246,20 @@ fn search(db: Site, who: u64, query: str) -> Vec<Hit> fails { Problem } {
 struct FileInfo { name: str, directory: bool }
 
 @derive(std.Json)
-struct Files { files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false }
+struct Files { editToken: str = "", files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false }
 
 fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs } fails { Problem } {
     let path = project_path(rt, who, a.id, a.text)?
+    let base = settings(rt.db, a.id, rt.cfg.folder).folder
+    if !a.folder.is_empty() && a.folder != base { fail conflict("The project folder changed. Reopen search.") }
+    let result = read_project_path(path, base, a.text)?
+    if !a.token.is_empty() && (result.directory || !result.preview.is_empty() || file_token(path, result.text) != a.token) {
+        fail conflict("The file changed. Refresh your search results.")
+    }
+    result
+}
+
+fn read_project_path(path: str, base: str, relative: str) -> Files needs { Native, std.sys.Fs } fails { Problem } {
     let stat = std.sys.Fs.stat(path) ?? fail missing()
     let out = Files {}
     if stat.kind is .Dir {
@@ -263,10 +273,13 @@ fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs 
         }
     } else {
         if !(stat.kind is .File) { fail missing() }
-        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 512 * 1024)
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, EDIT_FILE_LIMIT)
             else { return Files { preview: "Cannot preview this file. The preview limit is 512 KiB." } }
         let .Ok(text) = try bytes.to_str() else { return Files { preview: "Binary file" } }
         if text.contains("\u{0}") { return Files { preview: "Binary file" } }
+        let expected = if base == "/" { "/$relative" } else { "$base/$relative" }
+        // A preview may follow a link within the project. Edits never do.
+        if path == expected && Native.file_writable(path) == 1 { out.editToken = file_token(path, text) }
         out.text = text
     }
     out

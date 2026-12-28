@@ -3,12 +3,31 @@
 set -eu
 app=build/Bloodwaffle.app
 contents="$app/Contents"
-mkdir -p "$contents/MacOS" "$contents/Resources"
+mkdir -p mac/build "$contents/MacOS" "$contents/Resources"
+export SDKROOT
+SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+arch=arm64
 set -- --release
 if [ "${TARGET:-}" = darwin_amd64 ]; then
+  arch=x86_64
   set -- "$@" --target x86_64-apple-darwin --lto full
 fi
-(cd mac && blood build "$@" -o ../build/desktop)
+# Archive the Swift targets and link the macOS slice of the pinned XCFramework.
+build_ui() {
+  xcrun swift build --package-path mac/Swift --scratch-path build/ghostty \
+    --disable-automatic-resolution -c release --arch "$arch" --product WaffleUI "$@"
+}
+build_ui
+products="$(build_ui --show-bin-path)"
+ghostty=build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64
+cp "$products/libWaffleUI.a" mac/build/libWaffleUI.a
+install -m 644 "$ghostty/libghostty.a" mac/build/libghostty.a
+ditto "$ghostty/Headers/Licenses" "$contents/Resources/Licenses"
+install -m 644 build/ghostty/checkouts/DisplayLink/LICENSE "$contents/Resources/Licenses/DisplayLink.txt"
+ditto "$products/GhosttyKit_GhosttyTerminal.bundle" "$contents/Resources/GhosttyKit_GhosttyTerminal.bundle"
+# The Blood linker drives clang, which needs Swift's back-deployment archives.
+swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
+(cd mac && LIBRARY_PATH="$swift_lib${LIBRARY_PATH:+:$LIBRARY_PATH}" blood build "$@" -o ../build/desktop)
 cp mac/Info.plist "$contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$(cat version.txt)" "$contents/Info.plist"
 plutil -replace CFBundleVersion -string "$(cat version.txt)" "$contents/Info.plist"

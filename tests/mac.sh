@@ -12,10 +12,20 @@ cleanup() {
   rm -rf "$root"
 }
 trap cleanup EXIT
+otool -L "$app" >"$root/libraries"
+grep -q 'SwiftUI.framework/' "$root/libraries"
+# Ghostty is linked statically. Its SwiftPM resources must also ship in the app.
+nm -gU "$app" >"$root/symbols"
+grep -q ' _ghostty_surface_write_buffer$' "$root/symbols"
+test -d build/Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle
+test -f build/Bloodwaffle.app/Contents/Resources/Licenses/manifest.json
+if grep -q 'WebKit.framework/' "$root/libraries"; then exit 1; fi
 "$app" --smoke-test
 test -f "$root/data/site.json"
+test ! -e "$root/data/native-workspace-v1.json"
+test ! -e "$root/data/native-drafts-v1"
 test ! -e "$root/data/server.json"
-echo "WebKit signed in to the bundled server and it exited cleanly"
+echo "SwiftUI signed in to the bundled server and it exited cleanly"
 ./bloodwaffle server --dir "$root/data" --folder "$root/project" --port "$BLOODWAFFLE_PORT" >"$root/output" &
 pid=$!
 for _ in $(seq 1 50); do
@@ -23,7 +33,13 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 test -s "$root/output"
+# A launcher check must never replace the user's saved editor session.
+printf '%s' '[{"selection":1,"who":1}]' > "$root/data/native-workspace-v1.json"
+mkdir -m 700 "$root/data/native-drafts-v1"
+printf '%s' 'untouched' > "$root/data/native-drafts-v1/sentinel.json"
 "$app" --smoke-test
+test "$(cat "$root/data/native-drafts-v1/sentinel.json")" = 'untouched'
+test "$(cat "$root/data/native-workspace-v1.json")" = '[{"selection":1,"who":1}]'
 ./bloodwaffle status --dir "$root/data" | grep -F "(pid $pid)"
 curl -fsS "http://127.0.0.1:$BLOODWAFFLE_PORT/health"
 echo "An independently started server survived app exit"

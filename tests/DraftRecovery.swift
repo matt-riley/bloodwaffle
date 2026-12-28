@@ -1,0 +1,215 @@
+import AppKit
+
+extension NativeIntegration {
+    static func verifyDraftRecovery(api: WorkspaceAPI, code: ProjectDraft, nextToken: String) async throws {
+        let difference = SourceJump.firstDifference(disk: "one\n🧇 café\nthree", draft: "one\n🧀 café\nthree")
+        precondition(difference.disk.range == NSRange(location: 4, length: 8))
+        precondition(difference.draft.range == NSRange(location: 4, length: 0))
+        precondition(SourceJump.firstDifference(disk: "", draft: "🧇").disk.range.length == 0)
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temp) }
+        let layout = WorkspaceArchive(directory: temp)
+        let archive = layout.drafts
+        let empty = archive.restore([])
+        precondition(empty.windows.isEmpty && empty.warning == nil)
+
+        func launch(_ window: RestoredWindow) async throws -> WorkspaceStore {
+            let store = WorkspaceStore(api: api, restoring: window.layout, recovery: archive, drafts: window.drafts)
+            store.refresh()
+            for _ in 0..<150 {
+                if store.detail != nil && !store.restoring { return store }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            store.close()
+            throw ClientError.rejected("Draft recovery timed out")
+        }
+        func copies() -> [FileRecovery] { archive.restore([]).windows.flatMap(\.drafts) }
+        func contents(_ file: ProjectDraft) async throws -> String {
+            try await api.files(id: file.id, path: file.path, folder: file.folder).text
+        }
+        let source = try await api.files(id: code.id, path: "recovery.swift", folder: code.folder)
+        guard let file = ProjectDraft(id: code.id, folder: code.folder, path: "recovery.swift", file: source)
+        else { preconditionFailure("Missing recovery fixture") }
+        let session = WindowLayout(who: 1, selection: file.id)
+        let original = try await launch(RestoredWindow(layout: session))
+        defer { original.close() }
+        let tabs = EditorTabs(file)
+        original.fileEditor = tabs
+        let first = tabs.active
+        let text = "// café 🧇\n" + file.text
+        let view = first.surface.view
+        view.insertText("// café 🧇\n", replacementRange: NSRange(location: 0, length: 0))
+        view.breakUndoCoalescing()
+        precondition(first.recoveryError == nil && copies().first?.text == text)
+        view.undo(nil)
+        precondition(!first.dirty && copies().isEmpty)
+        view.redo(nil)
+        precondition(first.dirty && copies().first?.text == text)
+        let item = archive.directory.appendingPathComponent(first.id.uuidString + ".json")
+        let permissions = try fm.attributesOfItem(atPath: item.path)[.posixPermissions] as? Int
+        let folderMode = try fm.attributesOfItem(atPath: archive.directory.path)[.posixPermissions] as? Int
+        let stored = try String(contentsOf: item, encoding: .utf8)
+        precondition(permissions == 0o600 && folderMode == 0o700 && !stored.contains(file.token))
+
+        // Crash before layout persistence, then after a second tab was added
+        // but before the new tab appeared in the saved metadata.
+        let orphan = archive.restore([]).windows
+        precondition(orphan.count == 1 && orphan.first?.layout.editor?.active == file.path)
+        let stale = original.windowLayout
+        precondition(archive.restore([session]).windows.count == 1)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view.insertText("x", replacementRange: view.selectedRange())
+        view.breakUndoCoalescing()
+        let newer = archive.restore([stale]).windows[0]
+        let caret = view.selectedRange().location
+        precondition(stale.editor?.tabs.first?.offset != caret && newer.layout.editor?.tabs.first?.offset == caret,
+                     "Caret \(caret), older \(stale.editor?.tabs.first?.offset ?? -1), copy \(newer.drafts[0].location.offset), restored \(newer.layout.editor?.tabs.first?.offset ?? -1)")
+        view.undo(nil)
+        precondition(first.text == text)
+        let end = NSRange(location: (text as NSString).length, length: 0)
+        view.setSelectedRange(end)
+        tabs.toggleSplit()
+        tabs.open(code)
+        let second = tabs.active
+        let local = "// from another pane\n" + code.text
+        second.surface.view.insertText("// from another pane\n", replacementRange: NSRange(location: 0, length: 0))
+        let merged = archive.restore([stale]).windows
+        precondition(merged.count == 1 && merged[0].layout.editor?.tabs.count == 2)
+        precondition(merged[0].drafts.count == 2)
+        let other = EditorTabs(file)
+        other.enableRecovery(archive)
+        other.active.text = "Other window"
+        try layout.save([original.windowLayout, WindowLayout(who: 1, selection: file.id, editor: other.layout)])
+        let saved = archive.restore(layout.load())
+        precondition(saved.windows.count == 2 && saved.warning == nil)
+        precondition(saved.windows[0].drafts.count == 2 && saved.windows[1].drafts.first?.text == "Other window")
+        precondition(other.finishRecovery(discard: true) && copies().count == 2)
+        original.close()
+
+        // The first file is unchanged, but another writer changed code on disk.
+        let resumed = try await launch(saved.windows[0])
+        defer { resumed.close() }
+        guard let reopened = resumed.fileEditor, let right = reopened.right else { preconditionFailure() }
+        let left = reopened.left
+        precondition(reopened.split && reopened.active === right && reopened.canGoBack)
+        precondition(left.recovered && left.text == text && left.selection == end && left.canSave(resumed))
+        precondition(right.recovered && right.text == local && right.latest?.token == nextToken)
+        precondition(right.latest?.jump?.range.location == 0 && right.showDifference()?.range.location == 0)
+        precondition(!right.canSave(resumed) && right.error != nil && right.surface.view.string == local)
+        let disk = try await contents(file)
+        precondition(disk == source.text)
+        await reopened.save(resumed, all: true)
+        precondition(!left.recovered && !left.dirty && reopened.active === right && right.dirty)
+        precondition(copies().count == 1 && copies().first?.id == right.id)
+        let written = try await contents(file)
+        let external = try await contents(code)
+        precondition(written == file.encoded(text) && external.contains("count = 43") && !external.contains("another pane"))
+
+        // Continuing to type and quitting again must not implicitly accept
+        // the fresh token. Only explicit review changes the draft's base.
+        right.surface.view.insertText("// revised\n", replacementRange: NSRange(location: 0, length: 0))
+        precondition(reopened.finishRecovery(discard: false))
+        let again = archive.restore([resumed.windowLayout]).windows[0]
+        resumed.close()
+        let revisited = try await launch(again)
+        defer { revisited.close() }
+        guard let review = revisited.fileEditor, let conflict = review.right else { preconditionFailure() }
+        precondition(conflict.latest != nil && conflict.text == "// revised\n" + local)
+        await conflict.save(revisited)
+        let untouched = try await contents(code)
+        precondition(untouched == external && !conflict.canSave(revisited))
+        conflict.acceptDiskBase(token: conflict.base.token)
+        precondition(conflict.canSave(revisited) && conflict.dirty)
+        precondition(copies().first?.version == FileRecovery.version(of: conflict.base))
+        let reviewed = try await launch(archive.restore([revisited.windowLayout]).windows[0])
+        defer { reviewed.close() }
+        guard let approved = reviewed.fileEditor else { preconditionFailure() }
+        precondition(approved.active.canSave(reviewed) && approved.active.text == conflict.text)
+        approved.remove(approved.active)
+        precondition(copies().isEmpty && !approved.hasChanges)
+
+        // An intervening write after reopening must still fail the server's
+        // token check. The new draft is retained even when a save fails.
+        let tab = approved.active
+        tab.surface.view.insertText("// unsaved\n", replacementRange: NSRange(location: 0, length: 0))
+        let newDiskText = "// updated again\n" + text
+        _ = try await reviewed.saveFile(tab.base, text: newDiskText)
+        await approved.save(reviewed, all: false)
+        let newest = try await contents(file)
+        precondition(newest == file.encoded(newDiskText) && tab.latest?.text == newDiskText)
+        precondition(tab.dirty && !tab.canSave(reviewed) && copies().first?.text == tab.text)
+        tab.acceptDiskBase(token: tab.base.token)
+        // Simulate a crash just after the server saved, while the old copy still exists.
+        _ = try await reviewed.saveFile(tab.base, text: tab.text)
+        let interrupted = try await launch(archive.restore([reviewed.windowLayout]).windows[0])
+        defer { interrupted.close() }
+        precondition(interrupted.fileEditor?.hasChanges == false && copies().isEmpty)
+
+        // Empty edits are real edits. Never recreate a deleted file or write
+        // through a now-binary or unavailable path.
+        let old = ProjectFiles(directory: false, files: [], text: "before", preview: "", editToken: "old")
+        let missing = ProjectDraft(id: file.id, folder: file.folder, path: "Samples/missing", file: old)!
+        let binary = ProjectDraft(id: file.id, folder: file.folder, path: "Samples/binary", file: old)!
+        let unavailable = EditorTabs(missing)
+        unavailable.enableRecovery(archive)
+        unavailable.active.text = ""
+        unavailable.open(binary)
+        unavailable.active.text = "copy me"
+        let fallback = archive.restore([]).windows[0]
+        let rescue = try await launch(fallback)
+        defer { rescue.close() }
+        guard let rescueTabs = rescue.fileEditor else { preconditionFailure() }
+        precondition(rescueTabs.tabs.count == 2 && rescueTabs.tabs.allSatisfy { $0.copyOnly && !$0.canSave(rescue) })
+        precondition(Set(rescueTabs.tabs.map(\.text)) == ["", "copy me"])
+        await rescueTabs.save(rescue, all: true)
+        precondition(copies().count == 2 && rescueTabs.hasChanges)
+        precondition(rescueTabs.finishRecovery(discard: true) && copies().isEmpty)
+
+        // One damaged record, a skipped restore or a changed folder must
+        // never destroy a valid record or reveal it in another project.
+        let vim = EditorTabs(file)
+        vim.enableRecovery(archive)
+        let buffer = vim.active.surface.view
+        buffer.setVim(true, focus: false)
+        buffer.handle("x")
+        precondition(vim.active.dirty && copies().first?.text == String(file.text.dropFirst()))
+        buffer.handle("u")
+        precondition(!vim.active.dirty && copies().isEmpty)
+
+        let guarded = EditorTabs(file)
+        guarded.enableRecovery(archive)
+        guarded.active.text = "guarded"
+        let broken = archive.directory.appendingPathComponent(UUID().uuidString + ".json")
+        try Data("{".utf8).write(to: broken)
+        let partial = archive.restore([])
+        precondition(partial.warning != nil && partial.windows.count == 1)
+        let correct = partial.windows[0]
+        var wrong = correct
+        wrong.layout = WindowLayout(who: 9, selection: file.id, editor: correct.layout.editor)
+        let inaccessible = try await launch(wrong)
+        defer { inaccessible.close() }
+        precondition(inaccessible.fileEditor == nil && inaccessible.restoreNotice != nil)
+        let skipped = WorkspaceStore(api: api, restoring: correct.layout, recovery: archive, drafts: correct.drafts)
+        skipped.skipRestore()
+        skipped.close()
+        precondition(copies().first?.text == "guarded" && fm.fileExists(atPath: broken.path))
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: archive.directory.path)
+        // On a first-write failure there is no file to delete. The user
+        // can still explicitly discard the unprotected edit.
+        let blocked = EditorTabs(file)
+        blocked.enableRecovery(archive)
+        blocked.active.text = "first failed write"
+        precondition(blocked.active.recoveryError != nil && blocked.finishRecovery(discard: true))
+        guarded.active.text = "retry"
+        precondition(guarded.active.recoveryError != nil && !guarded.finishRecovery(discard: false))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: archive.directory.path)
+        precondition(copies().first?.text == "guarded")
+        precondition(guarded.finishRecovery(discard: false) && guarded.active.recoveryError == nil)
+        precondition(copies().first?.text == "retry")
+        guarded.active.text = String(repeating: "a", count: 4 * 1024 * 1024 + 1)
+        precondition(guarded.active.recoveryError != nil && copies().first?.text == "retry")
+        precondition(guarded.finishRecovery(discard: true) && copies().isEmpty)
+    }
+}

@@ -52,6 +52,65 @@ The first start creates **Workspace** with that folder and prints a private owne
 
 The macOS archives also include **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. Quitting stops only a server it started. The release archive and cask contain the same app. Ordinary CI builds are always ad-hoc signed.
 
+### Native Mac workspace
+
+The native SwiftUI app shows the workspace tree, selected conversation and a collapsible details pane. Select a space and send a prompt or team message to create a session. Use **⇧⌘N** to name a session first. **⌘Return** sends, **⌘R** refreshes and **⌥⌘I** toggles details. A prompt sent during an agent run queues a follow-up. Unsent conversation drafts live in memory per window and session.
+
+The app uses the server's existing local JSON API. Blood starts or attaches to the server and passes a one-use sign-in link to Swift on the main thread. Windows share the resulting in-memory sign-in. The server still embeds the complete web client.
+
+To set up the agent on macOS, choose **Set up provider** or press **⌘,** and select **Providers → Add provider**. Enter the [base URL, model IDs and optional server key reference](docs/hosting.md#model-providers). **Use local server** fills in an example loopback address. Adjust its port before saving. Saving checks the configuration. Sending the first prompt contacts the provider.
+
+In **Settings → Agent**, choose a space, session or Global under **Applies to**. Set the default model, thinking level and instructions, then save. Choose a folder for a space and review its files before enabling project instructions. **Coding tools** controls file access, Bash, confirmations and output limits. A session inherits its parent’s tools until you override them.
+
+Select **Ask agent** in the composer and press **⌘Return** to send. Expand a tool call to inspect its arguments, result or error. To review every write, edit and shell command, enable **Ask before writes, edits and commands** in **Settings → Coding tools**. Some actions always require approval or are blocked by the server.
+
+When the agent pauses, choose **Review** above the composer. Check the project folder, any warning and the proposed action. Edits show each requested replacement. Writes show the full proposed file, which can replace existing contents. **Approve once** allows just that call, **Decline** refuses it and **Later** leaves the agent waiting. For a teammate’s request, choose **Run request** or **Decline** in the conversation.
+
+Open **Changes** (⇧⌘G) from the workspace or project editor. In **Local changes**, select an **Unstaged** file to compare the saved copy with the index. **Stage File** stages the whole saved file, including any edits that were already on disk. Unsaved editor drafts stay out. Select a **Staged** file to see what would go into the commit relative to HEAD. **Unstage File** leaves the copy on disk alone. A file with both kinds of edits appears in both lists.
+
+Enter a commit message and choose **Review Commit** (⌘Return). Check the project, branch and every staged path, including anything staged outside the app. Choose **Commit** to create a local commit, then **View commit** to inspect the result. Committing leaves remotes unchanged. Use the comparison menu for the whole working tree against HEAD or a recent commit. See [Git review and commits](docs/features.md#git-review-and-commits) for prerequisites and limits.
+
+In **Changes → Local changes**, open **Branches & Sync** (⇧⌘B) to create, switch, rename and delete merged local branches or check out a remote branch. Choose **Add Remote** if you need to connect an existing repository. **Fetch** updates the branch list. **Pull** fetches the upstream and lets you review incoming commits before a fast-forward. **Push** or **Publish** shows the exact destination before sending commits. See [Branches and sync](docs/features.md#branches-and-sync) for tracking, authentication and safeguards.
+
+Choose **Files** or press **⇧⌘E** to switch between the conversation and project files. Open a folder, filter its entries and select a file to preview it. The folder menu jumps to any parent. Use **Refresh files** after editing from the terminal. Each directory lists up to 5,000 entries. The app previews UTF-8 text up to 512 KiB and common raster images up to 4 MiB.
+
+From a workspace or the project editor, press **⌘P** for **Quick Open**. Type a file name, part of a path or an abbreviation. Add a line and optional column to jump directly, for example `src/main.blood:42:8`. Use ↑ and ↓ to choose a result, Return to open it or Escape to cancel.
+
+Press **⇧⌘F** to search text across the project. Toggle **Aa** for case sensitivity, **Word** for whole words or `.*` for regular expressions. Opening a match selects it in the file. Search reads saved files, so save changes first if you want them included. Refresh with **⌘R** if a file changes. The [feature guide](docs/features.md#coding) describes search limits and exclusions.
+
+In a project text preview or editor, press **⌃G** and enter a line or `line:column`. Both numbers start at 1. The editor’s line and column readout also opens this control.
+
+Select a writable project text file and choose **Edit** (⌘E). **Vim** shares the document editor’s motions and preference. The preview and editor highlight common languages including Blood, Swift, JavaScript, TypeScript, Python, shell and JSON. Other files open as plain text. Quick Open and project search open files in tabs. A dot marks an unsaved draft.
+
+- Use **⇧⌘[** and **⇧⌘]** to switch tabs, or choose a path from the open tabs menu. **⌘W** closes the active tab. **Close Editor** returns to the workspace.
+- Press `⌘\` to split or join the editor. With one tab open, use **⌘P** to choose the second file. You can also right-click a different tab and choose **Open Beside**. Drag the divider to resize the panes. Click a pane or press `⇧⌘\` to switch focus.
+- Use **⌘[** and **⌘]** to go back and forward between locations in open tabs, including search matches and line jumps.
+- Press **⌘S** to save the active file or **⌥⌘S** to save all edited tabs. Save All stops at the first file that needs attention. Earlier saves remain on disk.
+
+To pick up where you left off, quit with **⌘Q** while the editor is open. On launch, each window returns to its selected space or session. The editor reopens the tabs in order, restores the split and focused pane, and remembers selections, scroll positions and Back and Forward history. Closing a tab or choosing **Close Editor** removes it from the next launch.
+
+Each edit to a project file updates a [private recovery copy](docs/hosting.md#native-mac-recovery). After a crash, or when you choose **Keep Drafts and Quit**, the editor reopens unsaved tabs marked **Recovered**. The project files stay untouched until you save. If the original is missing or no longer editable, use **Copy Draft** to take the text elsewhere.
+
+**Save All and Quit** stops at the first conflict. **Discard Changes and Quit** deletes the unsaved drafts. **Cancel** returns to the editor. Saving a tab, undoing back to the saved text or confirming a discard clears that tab’s recovery copy.
+
+The Mac app watches the open folder, selected preview and every editor tab, including hidden tabs. When the agent or another tool changes a file with no unsaved edits, the editor reloads it. Choose **Review Changes** to compare the previous and current versions. Press **⌘R** in the editor to recheck all open files. To follow edits across the project, open **Changes** and select **Working tree**. The **Live** indicator means the file list and selected patch refresh automatically.
+
+If you have unsaved edits, the editor keeps your draft and blocks saving that file. Choose **Review Merge** to compare the original, your draft and the file on disk. Separate line changes combine automatically in the preview. For each conflict, choose **Use Mine**, **Use Disk**, **Keep Both** or **Use Original**. **Apply Merge** updates your draft. You can undo it with **⌘Z**, make further edits or press **⌘S** to write the result.
+
+If the file changes again during review, choose **Refresh Review**. Choices for unchanged sections carry over. For a manual merge, use **Show First Difference**, edit your draft and choose **Keep My Draft**. This keeps the entire draft for your next save, including any changes you made by hand. Older recovery copies without the original text require this manual path.
+
+Project files use the filesystem and Git for history. The editor requires machine access and an updated server, and supports existing regular files owned by the server user. Linked files, binary files and images are read-only.
+
+Choose **Terminal** or press **Control + backtick** to open or close a shell beneath the conversation or file browser. Drag the divider to resize it. Switching between Files and the conversation keeps the shell running. Switching sessions or spaces, changing the project folder or closing the window ends it. **Restart** opens a fresh shell after exit. The shell starts in the project root and runs with the server user's permissions. It can access files outside the project. Agent tool approvals do not apply to commands you type.
+
+Choose **New document** (⇧⌘D) in a space or session to create a shared Markdown document. For an existing document, choose **Edit** (⌘E), then **Preview** to check the formatting and **Save** (⌘S) to publish a revision. **Source** shows the raw text and **History** opens saved versions. If a teammate saves first, compare their text with your draft, merge the changes you want and choose the newer version as your base before saving. The limit is 256 KiB per document.
+
+Turn on **Vim** in the document editor for inline motions. The app remembers your preference. Press `i` to insert text, Escape for Normal mode, `v` for Visual or `V` for whole lines. Try `3w`, `gg`, `G`, `%`, `ciw`, `dd`, `yy`, `p` and `u`. These are native key bindings with a local yank register. Use ⌘S to save. Vim configuration files, plugins and Ex commands are unsupported.
+
+Choose **Plan** in the composer, describe the task and press ⌘Return. The agent can use read and search tools while planning. Use **Review plan** to edit the draft, **Revise plan** to ask the agent for changes or **Exit plan** to leave it unimplemented. Include a Verification heading with at least one check. Choose **Approve v… and implement** and confirm the displayed source. If the plan changes, review the latest revision before approving it. Implementation returns to the session and uses its normal tool permissions.
+
+Use **Open web client** in Details for sharing, widgets and file transfers. This opens a fresh one-use sign-in link in your default browser. Keep the app running while using its bundled server. The steps below describe the web client.
+
 ## Start working
 
 1. **Connect a model.** As the owner, choose **Add provider** in a new workspace or open **Settings → Model providers**. Choose OpenAI-compatible chat, OpenAI Responses or Anthropic Messages. Enter the base URL and model IDs. If a key is required, use a variable set on the server, such as `$MODEL_API_KEY`. See [model setup](docs/hosting.md#model-providers) for a local example.
@@ -64,7 +123,7 @@ Use the **…** menu to add a space, document or widget. Press `⌘K` or `Ctrl+K
 
 ## Build from source
 
-Use Blood **0.0.23** (pinned in `mise.toml`), Node.js 22 or newer, npm and Git. On macOS install Xcode command-line tools. On Ubuntu 24.04 install `build-essential clang libcurl4-openssl-dev libssl-dev`. The compiler and Node.js are build and test dependencies.
+Use Blood **0.0.23** (pinned in `mise.toml`), Node.js 22 or newer, npm and Git. For the native Mac app use Xcode with Swift 6.2 or newer. The app targets macOS 15 and later. The first build uses SwiftPM to download the pinned [GhosttyTerminal package](https://github.com/Lakr233/libghostty-spm/tree/2.2.2026122402), its checksum-verified libghostty XCFramework and DisplayLink. The app embeds the terminal and does not require Ghostty to be installed. On Ubuntu 24.04 install `build-essential clang libcurl4-openssl-dev libssl-dev`. The compiler and Node.js are build and test dependencies.
 
 ```sh
 mise install
@@ -74,7 +133,7 @@ npm run build
 ./bloodwaffle --version
 ```
 
-These examples assume mise is activated in your shell. If the pinned Blood binary is already on `PATH`, skip `mise install`. For the Mac app, run `sh scripts/mac.sh` after the release build. For fast development, use `npm run assets` and `blood build --dev -o bloodwaffle`. Development builds load `web/` next to the executable. Release builds use an isolated copy of the sources and embed the same assets.
+These examples assume mise is activated in your shell. If the pinned Blood binary is already on `PATH`, skip `mise install`. For the native Mac app, run `npm run build:mac` to create `build/Bloodwaffle.app` or `./script/build_and_run.sh` to build and launch it. For fast development, use `npm run assets` and `blood build --dev -o bloodwaffle`. Development builds load `web/` next to the executable. Release builds use an isolated copy of the sources and embed the same assets.
 
 ## Verify
 
@@ -87,7 +146,7 @@ npm run test:browser
 BW_BROWSER=webkit npm run test:browser
 ```
 
-The integration tests start the real server in disposable directories. A loopback model fixture exercises streaming and tool calls without cloud credentials or paid requests. On macOS also run `(cd mac && blood check && blood lint && blood test)` and `sh tests/mac.sh` after packaging the app. `sh tests/compose.sh` uses port 8798 and removes its own temporary volumes on exit.
+The integration tests start the real server in disposable directories. A loopback model fixture exercises streaming and tool calls without cloud credentials or paid requests. On macOS also run `(cd mac && blood check && blood lint && blood test)`, `sh tests/mac.sh` and `node --test tests/native.mjs` after building the app. `sh tests/compose.sh` uses port 8798 and removes its own temporary volumes on exit.
 
 [CI and release](https://github.com/matt-riley/bloodwaffle/blob/main/.github/workflows/release.yml) tests Linux and macOS on x86-64 and ARM64. Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and four complete archives, with SHA-256 checksums. The Intel Mac archive runs on an Intel runner before publication.
 

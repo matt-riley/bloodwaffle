@@ -1,5 +1,6 @@
 namespace bloodwaffle
 
+const EDIT_FILE_LIMIT: u64 = 512 * 1024
 const FILE_LIMIT: u64 = 4 * 1024 * 1024
 
 @derive(std.Json)
@@ -20,6 +21,30 @@ fn project_path(rt: Runtime, who: u64, id: u64, relative: str) -> str needs { Na
     if path != base && base != "/" && !path.starts_with("$base/") { fail denied() }
     if path == rt.cfg.dir || path.starts_with("${rt.cfg.dir}/") { fail denied() }
     path
+}
+
+fn file_token(path: str, text: str) -> str needs { Native } {
+    fingerprint("$path\u{0}$text")
+}
+
+// Use the same permission, path and UTF-8 checks as the preview. The token
+// also binds the draft to its absolute path if the project folder changes.
+fn save_file(rt: Runtime, who: u64, a: Action) -> Answer needs { Native, std.sys.Fs, std.sys.Random } fails { Problem } {
+    let path = project_path(rt, who, a.id, a.name)?
+    if a.text.len() > EDIT_FILE_LIMIT || a.text.contains("\u{0}") {
+        fail invalid("Save UTF-8 text of up to 512 KiB.")
+    }
+    let base = settings(rt.db, a.id, rt.cfg.folder).folder
+    if a.folder != base { fail conflict("The project folder changed. Reopen the file.") }
+    let current = read_project_path(path, base, a.name)?
+    if current.editToken.is_empty() { fail invalid("Choose a writable text file without links.") }
+    if a.token != current.editToken { fail conflict("The file changed. Review the latest version.") }
+    let nonce = secret()?
+    let temp = ".bloodwaffle-$nonce"
+    let result = Native.replace_file(path, current.text, a.text, temp)
+    if result == 1 { fail conflict("The file changed. Review the latest version.") }
+    if result != 0 { fail unavailable("Cannot replace this file. Check file permissions, links and free space.") }
+    Answer { id: a.id, token: file_token(path, a.text) }
 }
 
 fn file_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
