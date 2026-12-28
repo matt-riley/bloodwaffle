@@ -15,6 +15,52 @@ struct Model {
     thinkingMode: str = ""
 }
 
+fn model_family(id: str, name: str) -> bool {
+    id == name || id.starts_with("$name-20")
+}
+
+// Empty means inherit. "default" explicitly clears an inherited effort.
+// Unknown aliases get only the three common levels when reasoning is enabled.
+fn thinking_levels(model: Model) -> Vec<str> {
+    let levels: Vec<str> = ["", "default"]
+    if !model.reasoning { return levels }
+    let id = model.id
+    let extended = false
+    if model.api == "anthropic-messages" {
+        let manual = manual_thinking(model)
+        if manual || id.starts_with("claude-opus-4-") || id.starts_with("claude-sonnet-4-") ||
+            model_family(id, "claude-opus-5") || model_family(id, "claude-sonnet-5") ||
+            model_family(id, "claude-haiku-5-5") { levels.push("off") }
+        if manual && model.maxTokens <= 1024 { return levels }
+        extended = !manual && (id.starts_with("claude-opus-4-7") || id.starts_with("claude-opus-4-8") ||
+            id.starts_with("claude-opus-5") || id.starts_with("claude-sonnet-5") ||
+            id.starts_with("claude-haiku-5") || id.starts_with("claude-fable-5") || id.starts_with("claude-mythos-5"))
+    } else {
+        for family in ["gpt-5.1", "gpt-5.2", "gpt-5.4", "gpt-5.5"] {
+            if model_family(id, family) {
+                levels.push("off")
+                extended = family != "gpt-5.1"
+            }
+        }
+        if model_family(id, "gpt-5") || model_family(id, "gpt-5-mini") || model_family(id, "gpt-5-nano") {
+            levels.push("minimal")
+        }
+    }
+    for level in ["low", "medium", "high"] { levels.push(level.clone()) }
+    if extended { levels.push("xhigh") }
+    levels
+}
+
+fn check_thinking(model: Model, level: str) fails { Problem } {
+    if !thinking_levels(model).contains(level) {
+        fail invalid("${model.name} does not support this thinking level. Choose Provider default or another supported level.")
+    }
+}
+
+fn openai_effort(level: str) -> str {
+    if level == "off" { "none" } else if level == "default" { "" } else { level.clone() }
+}
+
 fn number(node: std.json.DocNode, key: str, fallback: u64 = 0) -> u64 {
     let .Some(v) = node.get(key) else { return fallback }
     v.as_u64() ?? fallback
@@ -75,6 +121,11 @@ fn reserve_provider(mut list: ModelList, raw: str) -> str fails { Problem } {
     name
 }
 
+fn token_limit(model: std.json.DocNode, key: str, fallback: u64) -> u64 fails { Problem } {
+    let .Some(value) = model.get(key) else { return fallback }
+    value.as_u64() ?? fail invalid("Expected an unsigned integer for $key.")
+}
+
 fn validate_limits(context: u64, output: u64) fails { Problem } {
     if context < 2048 || context > 2000000 { fail invalid("Choose a context window from 2,048 to 2,000,000 tokens.") }
     if output < 64 || output > 128000 || output >= context {
@@ -105,8 +156,8 @@ fn file_models(provider: str, p: std.json.DocNode) -> Vec<Model> needs { std.sys
         validate_model(name, "")?
         let mode = field(m, "thinkingMode")
         if !mode.is_empty() && mode != "adaptive" && mode != "manual" { fail invalid("Choose adaptive or manual thinking.") }
-        let context = number(m, "contextWindow", 32768)
-        let maxTokens = number(m, "maxTokens", std.num.min(8192u64, context / 4))
+        let context = token_limit(m, "contextWindow", 32768)?
+        let maxTokens = token_limit(m, "maxTokens", std.num.min(8192u64, context / 4))?
         validate_limits(context, maxTokens)?
         out.push(Model { name, id, api: api.clone(), url: url.clone(), key: key.clone(),
             context, maxTokens, reasoning: yes(m, "reasoning"), thinkingMode: mode })

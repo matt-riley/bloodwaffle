@@ -25,16 +25,16 @@ fn read_usage(mut usage: Usage, api: str, node: std.json.DocNode) {
     let chat = api == "openai-completions"
     let input = if chat { "prompt_tokens" } else { "input_tokens" }
     let output = if chat { "completion_tokens" } else { "output_tokens" }
-    if data.get(input).is_some() {
+    if data.get(input) is .Some(incoming) && incoming.as_u64().is_some() {
         usage.inputTokens = usage_count(data, input)
         if api == "anthropic-messages" {
-            usage.cachedTokens = usage_count(data, "cache_read_input_tokens")
+            usage.cachedTokens = std.num.min(number(data, "cache_read_input_tokens", usage.cachedTokens), 100000000u64)
             usage.inputTokens += usage.cachedTokens + usage_count(data, "cache_creation_input_tokens")
         } else if data.get("${input}_details") is .Some(details) {
-            usage.cachedTokens = usage_count(details, "cached_tokens")
+            usage.cachedTokens = std.num.min(number(details, "cached_tokens", usage.cachedTokens), 100000000u64)
         }
     }
-    if data.get(output).is_some() { usage.outputTokens = usage_count(data, output) }
+    if data.get(output) is .Some(outgoing) && outgoing.as_u64().is_some() { usage.outputTokens = usage_count(data, output) }
 }
 
 // Estimate ordinary text at two ASCII bytes per token. Count non-ASCII
@@ -151,7 +151,7 @@ fn request_history(model: Model, mut opts: Settings, history: Vec<Message>, acti
         fit_latest(mut latest, mut room, model, mut usage)?
     }
     let batch = tail
-    while !compact && batch > current {
+    while batch > current {
         if history[batch-1].role == "user" { batch -= 1; continue }
         let earlier = preceding_batch(history, batch)
         if !fit(mut room, history_cost(history, earlier, batch, model)) { break }

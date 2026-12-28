@@ -1548,7 +1548,7 @@ test("losing access elsewhere preserves this draft, widget and document attachme
 });
 
 test("saved options refresh the composer without overwriting explicit changes", async (t) => {
-  const { page, api } = await ownerPage(t);
+  const { page, api } = await ownerPage(t, { reasoning: true });
   const token = await browserToken(page);
   const { id } = await api(token, {
     op: "create",
@@ -1755,4 +1755,29 @@ test("changing a project during upload confirmation leaves both folders untouche
     await assert.rejects(readFile(join(p, "selection.txt")), {
       code: "ENOENT",
     });
+});
+
+test("thinking menu follows the selected model and distinguishes inheritance from provider defaults", async (t) => {
+  const { page, api, providerBase } = await ownerPage(t);
+  const token = await browserToken(page);
+  await api(token, {
+    op: "add-provider",
+    kind: "anthropic-messages",
+    name: "lab",
+    model: "claude-sonnet-5-5,claude-sonnet-4-6",
+    folder: providerBase,
+    flag: true,
+  });
+  await click(page, "Default model");
+  await click(page, "lab/claude-sonnet-5-5");
+  await click(page, "Thinking");
+  assert.equal(await btn(page, "off").count(), 0);
+  assert.equal(await btn(page, "minimal").count(), 0);
+  assert(await btn(page, "Inherit").isVisible());
+  await click(page, "Provider default");
+  await click(page, "claude-sonnet-5-5");
+  await click(page, "lab/claude-sonnet-4-6");
+  await click(page, "Provider default");
+  assert(await btn(page, "off").isVisible());
+  assert.equal(await btn(page, "xhigh").count(), 0);
 });

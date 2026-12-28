@@ -8,7 +8,18 @@ const gate = $("#gate"),
   prompt = $("#prompt");
 const small = matchMedia("(max-width: 760px)");
 const names = ["None", "Viewer", "Participant", "Editor", "Admin"];
-const thinking = ["", "off", "minimal", "low", "medium", "high", "xhigh"];
+const thinkingLabel = (t) =>
+  t === "default" ? "Provider default" : t || "Inherit";
+function thinkingLevels(name, inherited = state.inheritedModel) {
+  const current =
+    name || inherited || (!state.missingDefault && state.models[0]);
+  return (
+    state.modelOptions.find((entry) => entry.name === current)?.levels ?? [
+      "",
+      "default",
+    ]
+  );
+}
 const icons = {
   widget: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   git: "M6 3v12m12-7v1a7 7 0 0 1-7 7H9m0 2a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-13a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
@@ -158,6 +169,7 @@ let model = "",
   toastTimer,
   connected = true;
 const drafts = new Map(),
+  revisions = new Map(),
   folded = new Set();
 let pendingSend = null,
   navigation = null;
@@ -361,7 +373,10 @@ function loadTabDrafts() {
     clearTabDrafts();
   }
 }
-prompt.addEventListener("input", saveTabDrafts);
+prompt.addEventListener("input", () => {
+  if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) revisions.delete(selected);
+  saveTabDrafts();
+});
 window.addEventListener("pagehide", saveTabDrafts);
 window.addEventListener("storage", (e) => {
   if (
@@ -388,6 +403,7 @@ function signOut(message = "", remove = true) {
   selected = 0;
   edit = null;
   drafts.clear();
+  revisions.clear();
   prompt.value = "";
   folded.clear();
   model = level = instance = "";
@@ -538,6 +554,9 @@ function purgeRevoked(next) {
       if (inaccessible(list[i])) list.splice(i, 1);
     return list;
   };
+  for (const [id, revision] of revisions) {
+    if (machine || lost(id) || lost(revision.subject)) revisions.delete(id);
+  }
   for (const [id, draft] of drafts) {
     if (
       lost(id) ||
@@ -1060,7 +1079,7 @@ function renderComposer(p) {
           (state.missingDefault ? "Choose model" : "Default model"),
       ) +
       rule +
-      choice("thinking", level || "Thinking");
+      choice("thinking", level ? thinkingLabel(level) : "Thinking");
   else if (canRun || isRoom)
     actions += choice(
       "compose-menu",
@@ -1433,7 +1452,17 @@ function blockedQueue(p) {
 }
 async function sendOnce(p, text) {
   const op = p.running && mode === "prompt" ? "follow_up" : mode;
-  const key = JSON.stringify([p.id, mode, text, model, level, attachments]);
+  const revision =
+    op === "prompt" && /^\/plan\s/.test(text) ? revisions.get(p.id) : undefined;
+  const key = JSON.stringify([
+    p.id,
+    mode,
+    text,
+    model,
+    level,
+    attachments,
+    revision,
+  ]);
   if (pendingSend?.key !== key) {
     pendingSend = {
       key,
@@ -1441,6 +1470,7 @@ async function sendOnce(p, text) {
       body: {
         id: p.id,
         text,
+        ...revision,
         ...(model !== state.model && { model }),
         ...(level !== state.thinking && { thinking: level }),
         kind: op === "message" && p.kind !== "session" ? "session" : "",
@@ -1489,6 +1519,7 @@ async function send() {
   try {
     const sentMode = mode;
     const id = await sendOnce(p, text);
+    revisions.delete(p.id);
     if (p.id !== selected || navigation) {
       const draft = drafts.get(p.id);
       if (p.id === selected) {
@@ -1937,6 +1968,11 @@ function settings() {
 }
 async function defaults(p) {
   const data = await api("share", { id: p.id });
+  const options = (name, selected) => {
+    const levels = thinkingLevels(name, data.inheritedModel);
+    const effective = levels.includes(selected) ? selected : "default";
+    return levels.map((t) => opt(t, thinkingLabel(t), effective)).join("");
+  };
   dialog(
     p.name + " settings",
     (p.kind === "project"
@@ -1949,7 +1985,7 @@ async function defaults(p) {
         : "") +
       input("Default model (provider/model)", "model", data.model, false) +
       '<label>Thinking<select name="thinking">' +
-      thinking.map((t) => opt(t, t || "Inherit", data.thinking)).join("") +
+      options(data.model, data.thinking) +
       "</select></label>" +
       '<label>Instructions<textarea name="text" rows="7">' +
       esc(data.instructions) +
@@ -1961,6 +1997,11 @@ async function defaults(p) {
     (d) => update("defaults", { ...d, id: p.id, flag: !!d.trust }),
     true,
   );
+  const modelInput = modal.querySelector('[name="model"]');
+  const levels = modal.querySelector('[name="thinking"]');
+  modelInput.onchange = () => {
+    levels.innerHTML = options(modelInput.value.trim(), levels.value);
+  };
   const folder = modal.querySelector('[name="folder"]');
   if (folder)
     folder.oninput = () => {
@@ -2167,6 +2208,7 @@ async function models() {
 }
 function chooseModel(value) {
   model = value;
+  if (!thinkingLevels(model).includes(level)) level = "default";
   modal.close();
   renderComposer(item());
   prompt.focus();
@@ -2524,6 +2566,9 @@ async function act(key, value, size) {
       const a = state.actions.find((x) => JSON.stringify(x) === value);
       if (!a || edit) return;
       if (a.op === "compose") {
+        if (a.version)
+          revisions.set(a.id, { subject: a.subject, version: a.version });
+        else revisions.delete(a.id);
         mode = "prompt";
         if (!prompt.value.startsWith(a.text))
           prompt.value = a.text + prompt.value;
@@ -2841,11 +2886,11 @@ async function act(key, value, size) {
       dialog(
         "Thinking",
         '<div class="menu">' +
-          thinking
+          thinkingLevels(model)
             .map((t) =>
               button(
                 "level",
-                t || "Inherit",
+                thinkingLabel(t),
                 t === level ? "check" : "",
                 t,
                 "row " + (t === level ? "chosen" : ""),

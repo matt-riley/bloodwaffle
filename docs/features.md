@@ -48,7 +48,7 @@ Choose **Plan** or send `/plan Add an export command`. The session allows only t
 
 ![A read-only planning session with Review plan and Exit plan actions](planning.png)
 
-1. Use **Review plan** to open the draft. It inherits the session's access and keeps document history. Participants can edit it. Ask ordinary questions in chat without changing the draft. Choose **Revise plan** or send `/plan` followed by the requested changes to ask the agent for a new version. A concurrent edit or a reply without verification steps leaves the proposal in chat.
+1. Use **Review plan** to open the draft. It inherits the session's access and keeps document history. Participants can edit it. Ask ordinary questions in chat without changing the draft. Choose **Revise plan** or send `/plan` followed by the requested changes to ask the agent for a new version. The action uses the version you selected. A concurrent edit or a reply without verification steps leaves the proposal in chat. Steering a pending revision switches to discussion. Choose **Revise plan** again to update the draft.
 2. Include a `## Verification` section with concrete checks. A heading inside a code example does not count. Review the entire draft, including any changes made by other people.
 3. A person with machine access and permission to run the session can select **Approve v… and implement**. Confirm the displayed text. The server rejects a stale version, a different document or a changed project folder. Implementation uses the approved text and the current owner settings.
 
@@ -78,7 +78,7 @@ After a restart, inspect **Recovery** in the session. It lists completed tools a
 
 After code edits, **Verification** lists relevant check commands and their exit results. Another code edit invalidates earlier checks. A passing syntax check only establishes that the command exited successfully. An unrelated command, a masked failure like `test-command || true` or a command launched in the background cannot establish a pass.
 
-For unverified work the agent receives a private reminder to check the current changes or explain the gap. A new failure can trigger another reminder, up to three per turn. These extra model requests count toward the turn limit. The reminder never runs commands or enables Bash. With read access, bounded before-and-after scans also detect source changes made while Bash ran. Documentation-only changes, reverted edits and ignored output normally need no reminder. The checks are heuristic, so review the diff and exercise important behaviour yourself.
+For unverified work the agent receives a private reminder to check the current changes or explain the gap. A new failure can trigger another reminder, up to three per turn. These extra model requests count toward the turn limit. The reminder never runs commands or enables Bash. If you steer during verification, the last complete answer appears before your new instruction. With read access, bounded before-and-after scans also detect source changes made while Bash ran. Documentation-only changes, reverted edits and ignored output normally need no reminder. The checks are heuristic, so review the diff and exercise important behaviour yourself.
 
 Bloodwaffle saves the last complete answer before asking for verification. A completed replacement supersedes it. If the request fails, you stop the run or the server restarts, the session keeps that answer and flags the interrupted verification.
 

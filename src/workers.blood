@@ -196,10 +196,17 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     if opts.trusted && a.op != "approve-plan" { prompt = expand_prompt(opts, rt.cfg.dir, prompt) }
     let planVersion: u64 = 0
     let doc = db.places[i].plan.document
+    let versioned = a.op == "plan" && (a.subject != 0 || a.version != 0)
+    if versioned && (doc == 0 || doc != a.subject) {
+        fail conflict("The plan changed. Review the current draft first.")
+    }
     if opts.planning && doc != 0 {
         let j = check(db, who, doc, PARTICIPATE)?
         if !active(db, doc) { fail conflict("Restore the plan or exit planning first.") }
         planVersion = db.places[j].version
+        if versioned && a.version != planVersion {
+            fail conflict("The plan changed. Review the current draft before revising.")
+        }
         let intent = if planning { "Revision request. Return the full updated plan" }
             else { "Discussion only. Answer in chat without replacing the draft" }
         prompt = "Current plan draft (version $planVersion):\n${db.places[j].text}\n\n$intent.\n$prompt"
@@ -214,6 +221,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     }
     if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
     let model = choose_model(rt, opts.model)?
+    check_thinking(model, opts.thinking)?
     let recovery = db.places[i].recovery.clone()
     let drift = drift_note(mut db.places[i], opts, rt.cfg.dir)
     db.places[i].baseline = Sample {}
@@ -257,6 +265,13 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { Native, std.s
                 if plan_command(a.text.trim()) { fail conflict("Wait for this turn to finish before using plan commands.") }
                 if j.steer.len() + j.follow.len() >= 16 { fail conflict("The message queue is full.") }
                 let db = rt.db.clone()
+                // A new task ends the replacement window. Publish the last
+                // complete answer before the steering event, in one snapshot.
+                if a.op == "steer" && db.places[i].journal.provisional != 0 {
+                    let answer = provisional_answer(db.places[i])
+                    let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", answer, now, j.model.name)
+                    db.places[i].journal.provisional = 0
+                }
                 let at = db.places[i].events.len()
                 let name = db.people[u].name.clone()
                 let _ = append_event(mut db, i, a.op, who, name, a.text, now)
@@ -264,7 +279,10 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { Native, std.s
                 remember_send(mut db, who, a, Answer {}, now)
                 save(db, rt.cfg.dir)?
                 rt.db = move db
-                if a.op == "steer" { j.steer.push(at) } else { j.follow.push(at) }
+                if a.op == "steer" {
+                    if j.connection == 0 { j.reminder = "" }
+                    j.steer.push(at)
+                } else { j.follow.push(at) }
             }
             _ => fail invalid("Unknown agent action.")
         }
@@ -431,10 +449,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     let delay = HostControl.retry_after(job.connection)
     HostControl.disconnect(job.connection)
     job.connection = 0
-    if n == -200 && !job.flow.buffer.is_empty() {
-        if (try std.text.from_utf8(job.flow.buffer)) is .Ok(last) { stream_line(mut job.flow, job.model.api, last) }
-        else { job.flow.error = "Invalid UTF-8 in model stream." }
-    }
+    if n == -200 { end_stream(mut job.flow, job.model.api) }
     if !job.flow.error.is_empty() {
         job.error = provider_detail(job.flow.error, job.model.key)
         if job.error.is_empty() { job.error = "The provider refused this request." }
@@ -460,8 +475,8 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         return true
     }
     let ids: Vec<str> = []
-    for c in job.flow.calls {
-        if c.name.is_empty() || c.id.is_empty() || ids.contains(c.id) || c.args.len() > 1048576 {
+    for c in mut job.flow.calls {
+        if c.name.is_empty() || c.id.is_empty() || ids.contains(c.id) || c.args.len() > 1048576 || !complete_arguments(mut c) {
             job.error = "Invalid model tool call."
             return true
         }
@@ -472,11 +487,16 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     append_inputs(mut db.places[i], job.sending)
     for at in job.sending { set_delivery(mut db.places[i], at, "sent") }
     job.sending.clear()
-    // Tool rounds can intervene before a replacement answer arrives. Only
-    // supersede the provisional message with another complete answer.
+    // Messages must replay exactly the input that preceded signed blocks.
+    // Keep verification context private and append-only for that adapter.
+    let preserve = job.model.api == "anthropic-messages"
+    if preserve && !job.reminder.is_empty() {
+        db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
+    }
+    job.reminder = ""
     let prior = db.places[i].journal.provisional
     if job.flow.calls.is_empty() && prior != 0 {
-        if (try db.places[i].conversation.remove(prior - 1)).is_err() {
+        if !preserve && (try db.places[i].conversation.remove(prior - 1)).is_err() {
             job.error = "Could not replace the saved answer."
             return true
         }
@@ -492,7 +512,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     }
     db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls,
         provider: job.model.scope.clone(), reasoning: job.flow.reasoning.clone(), chatField: job.flow.chatField.clone(),
-        thinking: job.flow.thinking.clone() })
+        thinking: job.flow.thinking.clone(), prefix: job.flow.prefix.clone() })
     let settling = job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty()
     if settling && !job.gate.edits.is_empty() {
         let verdict = conclude(mut job.gate, settings(db, job.id, cfg.folder), cfg.dir)
@@ -575,7 +595,11 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         job.compact = false
     }
     if !job.sending.is_empty() {
-        job.revisePlan = false
+        if job.revisePlan {
+            let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle",
+                "New input switched this revision to discussion. The draft stays unchanged. Choose Revise plan to update it.", now)
+            job.revisePlan = false
+        }
         for at in job.sending { set_delivery(mut db.places[i], at, "sending") }
         if !checkpoint(db, cfg.dir) {
             for at in job.sending { set_delivery(mut db.places[i], at, "unsent") }
@@ -595,9 +619,8 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     if !job.reminder.is_empty() {
         db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
     }
-    let result = try request_model(job.model, opts, db.places[i].conversation, job.activeFrom, job.compact, mut job.flow.usage)
+    let result = try request_model(job.model, opts, db.places[i].conversation, job.activeFrom, job.compact, mut job.flow)
     db.places[i].conversation.truncate(history)
-    job.reminder = ""
     match result {
         .Ok(handle) => { job.connection = handle; job.lastByte = job.uptime }
         .Err(e) => {

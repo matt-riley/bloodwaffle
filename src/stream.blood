@@ -21,10 +21,15 @@ struct Flow {
     truncatedInput: bool = false
     reasoning: Vec<str> = []
     chatField: str = ""
+    prefix: str = ""
     tool: str = ""
     progress: str = ""
     dialogs: Vec<Dialog> = []
     buffer: Vec<u8> = []
+    data: str = ""
+    raw: bool = false
+    skipLF: bool = false
+    done: bool = false
     bytes: u64 = 0
     finish: str = ""
     error: str = ""
@@ -55,13 +60,19 @@ fn call_delta(mut f: Flow, index: u64, id: str, name: str, args: str) {
 fn chat_chunk(mut f: Flow, root: std.json.DocNode) {
     let .Some(list) = root.get("choices") else { return }
     let .Some(choice) = list.at(0) else { return }
-    let finish = field(choice, "finish_reason")
-    if !finish.is_empty() { f.finish = finish }
-    let .Some(delta) = choice.get("delta") else {
-        if choice.get("message") is .Some(full) { chat_delta(mut f, full) }
+    if f.done || !f.finish.is_empty() || list.len() != 1 || number(choice, "index") != 0 {
+        f.error = "Unexpected chat choice after completion or outside the requested choice."
         return
     }
-    chat_delta(mut f, delta)
+    if choice.get("delta") is .Some(delta) { chat_delta(mut f, delta) }
+    else if choice.get("message") is .Some(full) { chat_delta(mut f, full) }
+    let finish = field(choice, "finish_reason")
+    if finish.is_empty() { return }
+    if (finish == "stop" && !f.calls.is_empty()) || (finish == "tool_calls" && f.calls.is_empty()) {
+        f.error = "The chat finish reason disagrees with the tool calls."
+        return
+    }
+    f.finish = finish
 }
 
 fn chat_delta(mut f: Flow, delta: std.json.DocNode) {
@@ -78,7 +89,8 @@ fn chat_delta(mut f: Flow, delta: std.json.DocNode) {
     if delta.get("tool_calls") is .Some(calls) {
         for i in 0..calls.len() {
             let .Some(entry) = calls.at(i) else { continue }
-            let .Some(fun) = entry.get("function") else { continue }
+            let .Some(fun) = entry.get("function") else { f.error = "Missing chat function."; return }
+            if fun.get("arguments") is .Some(args) && args.as_str().is_none() { f.error = "Invalid tool arguments."; return }
             call_delta(mut f, number(entry, "index", i), field(entry, "id"), field(fun, "name"), field(fun, "arguments"))
         }
     }
@@ -89,14 +101,15 @@ fn stream_line(mut f: Flow, api: str, line: str) {
     let text = line.trim()
     if text.is_empty() || text.starts_with(":") || text.starts_with("event:") || text.starts_with("id:") || text.starts_with("retry:") { return }
     let data = (std.text.strip_prefix(text, "data:") ?? text.clone()).trim()
-    if data == "[DONE]" || data.is_empty() { return }
+    if data == "[DONE]" { f.done = true; return }
+    if data.is_empty() { return }
     let .Ok(doc) = try std.json.Doc.parse(data) else { f.error = "Invalid model stream."; return }
     let root = doc.root()
     read_usage(mut f.usage, api, root)
     if api == "anthropic-messages" && root.get("message") is .Some(m) { read_usage(mut f.usage, api, m) }
     if api == "openai-responses" && root.get("response") is .Some(r) { read_usage(mut f.usage, api, r) }
     if f.finish == "length" { return }
-    if root.get("error") is .Some(err) {
+    if root.get("error") is .Some(err) && !err.is_null() {
         f.error = field(err, "message")
         if f.error.is_empty() { f.error = "The provider refused this request." }
         return
@@ -106,25 +119,70 @@ fn stream_line(mut f: Flow, api: str, line: str) {
     if api == "anthropic-messages" { anthropic_chunk(mut f, root) }
 }
 
-// Frame the raw byte stream before decoding: one code point or one SSE
-// event may be delivered across any number of network reads.
+// An SSE event ends at a blank line. Keep the event and the current byte
+// line separate so CRLF, UTF-8 and JSON tokens can cross network reads.
+fn flush_event(mut f: Flow, api: str) {
+    if f.data.is_empty() { return }
+    let data = std.mem.take(mut f.data)
+    stream_line(mut f, api, data)
+}
+
+fn stream_field(mut f: Flow, api: str) {
+    let .Ok(line) = try std.text.from_utf8(f.buffer) else { f.error = "Invalid UTF-8 in model stream."; return }
+    f.buffer.clear()
+    if !f.raw && line.is_empty() { flush_event(mut f, api); return }
+    if f.raw || (f.data.is_empty() && line.trim().starts_with("{")) {
+        // Some compatible chat endpoints return one ordinary JSON body.
+        f.raw = true
+        f.data.push(line)
+    } else if line.starts_with("data:") {
+        let value = line[5..line.len()]
+        f.data.push(std.text.strip_prefix(value, " ") ?? value.clone())
+    } else if line != "data" { return }
+    f.data.push("\n")
+}
+
+fn end_stream(mut f: Flow, api: str) {
+    if !f.buffer.is_empty() { stream_field(mut f, api) }
+    flush_event(mut f, api)
+}
+
 fn feed(mut f: Flow, api: str, chunk: [u8]) {
     if !f.error.is_empty() { return }
     f.bytes += chunk.len()
     if f.bytes > 16 * 1024 * 1024 { f.error = "Model response exceeded 16 MiB."; return }
     let start: u64 = 0
     for j in 0..chunk.len() {
-        if chunk[j] != 10 { continue }
-        f.buffer.push_bytes(chunk[start..j])
-        if !f.buffer.is_empty() {
-            let .Ok(line) = try std.text.from_utf8(f.buffer) else { f.error = "Invalid UTF-8 in model stream."; return }
-            stream_line(mut f, api, line)
-            f.buffer.clear()
+        let skip = f.skipLF && chunk[j] == 10
+        f.skipLF = chunk[j] == 13
+        if chunk[j] != 10 && chunk[j] != 13 { continue }
+        if !skip {
+            f.buffer.push_bytes(chunk[start..j])
+            stream_field(mut f, api)
             if !f.error.is_empty() { return }
         }
         start = j + 1
     }
     f.buffer.push_bytes(chunk[start..chunk.len()])
+}
+
+// Only repo_map has a meaningful empty input. Validate the entire batch
+// before recording or authorising any call, regardless of provider.
+fn complete_arguments(mut call: Call) -> bool {
+    if call.args.is_empty() && call.name == "repo_map" { call.args = "{}" }
+    let .Ok(doc) = try std.json.Doc.parse(call.args) else { return false }
+    let args = doc.root()
+    if !args.is_object() { return false }
+    match call.name {
+        "read" | "file_outline" => args.get("path").is_some()
+        "write" => args.get("path").is_some() && args.get("content").is_some()
+        "edit" => args.get("path").is_some() && (args.get("edits").is_some() || (args.get("oldText").is_some() && args.get("newText").is_some()))
+        "bash" => args.get("command").is_some()
+        "find_references" => args.get("symbol").is_some() || args.get("file").is_some()
+        "find_definition" => args.get("symbol").is_some()
+        "code_search" => args.get("query").is_some()
+        _ => true
+    }
 }
 
 fn model_timeout(start: u64, last: u64, now: u64) -> str {
@@ -146,7 +204,7 @@ test "SSE splits UTF-8 text and tool arguments across arbitrary reads" {
 
 test "stream parsing stops on the first fatal frame and rejects invalid UTF-8" {
     let f = Flow {}
-    feed(mut f, "openai-completions", "data: {\"error\":{\"message\":\"First reason\"}}\nnot JSON\ndata: {\"choices\":[{\"delta\":{\"content\":\"later\"}}]}\n")
+    feed(mut f, "openai-completions", "data: {\"error\":{\"message\":\"First reason\"}}\n\nnot JSON\ndata: {\"choices\":[{\"delta\":{\"content\":\"later\"}}]}\n")
     feed(mut f, "openai-completions", "data: {\"error\":{\"message\":\"Later\"}}\n")
     assert f.error == "First reason" && f.partial.is_empty()
     let bad = Flow {}
@@ -165,4 +223,53 @@ test "stream timeout follows received bytes and keeps the overall turn bound" {
     assert model_timeout(start, last, last + 89999).is_empty()
     assert model_timeout(start, last, last + 90000).contains("90 seconds")
     assert model_timeout(start, start + 3599999, start + 3600000).contains("hour")
+}
+
+test "one SSE event can span data lines, comments and arbitrary byte boundaries" {
+    let flow = Flow {}
+    let bytes = std.bytes.of_str("event: delta\r\n: ping\r\ndata: {\"choices\":\r\ndata: [{\"delta\":{\"content\":\"🦋\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"completion_tokens\":9}}\n\ndata: [DONE]\n\n")
+    for i in 0..bytes.len() { feed(mut flow, "openai-completions", bytes.view_of()[i..i+1]) }
+    assert flow.error.is_empty() && flow.partial == "🦋" && flow.finish == "stop"
+    assert flow.usage.outputTokens == 9
+}
+
+test "nullable errors and unknown counts do not shadow successful provider events" {
+    for api in ["openai-completions", "openai-responses", "anthropic-messages"] {
+        let flow = Flow {}
+        stream_line(mut flow, api, r#"{"usage":{"prompt_tokens":12,"input_tokens":12,"completion_tokens":8,"output_tokens":8}}"#)
+        stream_line(mut flow, api, r#"{"error":null,"usage":{"prompt_tokens":null,"input_tokens":null,"completion_tokens":null,"output_tokens":null}}"#)
+        assert flow.error.is_empty() && flow.usage.inputTokens == 12 && flow.usage.outputTokens == 8
+        stream_line(mut flow, api, r#"{"error":{"message":"genuine failure"}}"#)
+        assert flow.error == "genuine failure"
+    }
+}
+
+test "chat terminal reasons agree with the accumulated tool batch and close all choices" {
+    let api = "openai-completions"
+    let batch = r#"{"choices":[{"delta":{"tool_calls":[{"id":"id","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#
+    let terminal = r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#
+    let wrong = Flow {}
+    stream_line(mut wrong, api, batch)
+    stream_line(mut wrong, api, r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+    assert !wrong.error.is_empty()
+    let missing = Flow {}
+    stream_line(mut missing, api, terminal)
+    assert !missing.error.is_empty()
+    let late = Flow {}
+    stream_line(mut late, api, batch)
+    stream_line(mut late, api, terminal)
+    stream_line(mut late, api, r#"{"choices":[],"usage":{"prompt_tokens":12}}"#)
+    assert late.error.is_empty() && late.usage.inputTokens == 12
+    stream_line(mut late, api, batch)
+    assert !late.error.is_empty() && late.calls[0].args == "{}"
+}
+
+test "ordinary JSON and a final SSE record without a newline both flush on EOF" {
+    for data in ["{\n\"choices\":[{\"message\":{\"content\":\"Raw\"},\"finish_reason\":\"stop\"}]\n}",
+        "data: {\"choices\":[{\"message\":{\"content\":\"Raw\"},\"finish_reason\":\"stop\"}]}"] {
+        let flow = Flow {}
+        feed(mut flow, "openai-completions", data)
+        end_stream(mut flow, "openai-completions")
+        assert flow.error.is_empty() && flow.partial == "Raw" && flow.finish == "stop"
+    }
 }

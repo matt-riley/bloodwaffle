@@ -4518,3 +4518,508 @@ test("atomic edits preserve the existing owner and group, including a different 
   );
   assert.equal(await readFile(file, "utf8"), "new");
 });
+
+test("optional provider limits default only when absent and reject malformed values in isolation", async (t) => {
+  const { dir, call, providerBase } = await agent(t);
+  const providers = {};
+  for (const [name, limits] of Object.entries({
+    defaults: {},
+    valid: { contextWindow: 8192, maxTokens: 512 },
+    quoted: { maxTokens: "512" },
+    negative: { contextWindow: -1 },
+    fraction: { maxTokens: 512.5 },
+    nul: { maxTokens: null },
+    flag: { contextWindow: true },
+  }))
+    providers[name] = {
+      baseUrl: providerBase,
+      models: [{ id: "test", ...limits }],
+    };
+  await writeFile(join(dir, "models.json"), JSON.stringify({ providers }));
+  await call("models");
+  const ready = await call("state");
+  assert.deepEqual(ready.models, ["defaults/test", "valid/test"]);
+  for (const name of ["quoted", "negative", "fraction", "nul", "flag"])
+    assert.match(
+      ready.modelError,
+      new RegExp(name + ".*(contextWindow|maxTokens)"),
+    );
+});
+
+const chatTool = (name, args, id = "map") => ({
+  tool_calls: [{ index: 0, id, function: { name, arguments: args } }],
+});
+test("chat rejects contradictory and late choices before dispatch and accepts usage trailers", async (t) => {
+  let reply;
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, body }) {
+      if (body.messages.at(-1).role === "tool")
+        return stream(res, chatEvent({ content: "Executed" }, "stop"));
+      stream(res, ...reply);
+    },
+  });
+  for (const frames of [
+    [chatEvent(chatTool("repo_map", "{}"), "stop")],
+    [chatEvent({ content: "Incomplete" }, "tool_calls")],
+    [
+      chatEvent(chatTool("repo_map", "{"), "tool_calls"),
+      chatEvent(chatTool("repo_map", "}")),
+    ],
+    [
+      chatEvent({ content: "Ended" }, "stop"),
+      chatEvent({ content: "Too late" }),
+    ],
+    [chatEvent(chatTool("read", ""), "tool_calls")],
+    [chatEvent(chatTool("repo_map", "{"), "tool_calls")],
+  ]) {
+    reply = frames;
+    const before = requests.length;
+    const { id } = await call("prompt", { id: 2, text: "Validate stream" });
+    const state = await done(id);
+    assert.equal(state.events.at(-1).kind, "error");
+    assert.equal(requests.length, before + 1);
+    assert(!state.events.some((e) => e.kind === "tool"));
+  }
+  reply = [
+    chatEvent({ content: "Accepted" }, "stop"),
+    { choices: [], usage: { completion_tokens: 7 }, error: null },
+  ];
+  const { id } = await call("prompt", { id: 2, text: "Read final usage" });
+  assert.equal((await done(id)).events.at(-1).text, "Accepted");
+});
+
+test("context retry keeps every fitting active tool batch while dropping older turns", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 2)
+        return httpFailure(res, 400, "maximum context length exceeded");
+      if (turn === 3 || turn === 4)
+        return stream(
+          res,
+          chatEvent(chatTool("repo_map", "{}", "map" + turn), "tool_calls"),
+        );
+      stream(res, chatEvent({ content: "OK" }, "stop"));
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Older turn" });
+  await done(id);
+  await call("prompt", { id, text: "Keep this instruction" });
+  await done(id);
+  assert.equal(requests.length, 5);
+  const final = requests.at(-1);
+  assert(!final.some((m) => m.content === "Older turn"));
+  assert.deepEqual(
+    final.filter((m) => m.role === "tool").map((m) => m.tool_call_id),
+    ["map3", "map4"],
+  );
+  assert.deepEqual(
+    final.flatMap((m) => m.tool_calls?.map((c) => c.id) ?? []),
+    ["map3", "map4"],
+  );
+});
+
+for (const kind of [
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+]) {
+  test(
+    kind +
+      " normalises completed argument-free map calls and rejects incomplete inputs",
+    async (t) => {
+      let args;
+      let name = "repo_map";
+      let next;
+      const { call, done, providerBase } = await agent(t, {
+        blank: true,
+        onModel({ body, res, turn }) {
+          if (next) {
+            next = body;
+            if (kind === "anthropic-messages")
+              return stream(
+                res,
+                blockStart(0, { type: "text", text: "OK" }),
+                blockStop(0),
+                ...endMessage(),
+              );
+            if (kind === "openai-responses")
+              return stream(res, {
+                type: "response.completed",
+                response: {
+                  status: "completed",
+                  output: [
+                    {
+                      type: "message",
+                      content: [{ type: "output_text", text: "OK" }],
+                    },
+                  ],
+                },
+              });
+            return stream(res, chatEvent({ content: "OK" }, "stop"));
+          }
+          next = true;
+          const id = "tool" + turn;
+          if (kind === "anthropic-messages")
+            return stream(
+              res,
+              blockStart(0, { type: "tool_use", id, name, input: {} }),
+              ...(args === undefined
+                ? []
+                : [
+                    blockDelta(0, {
+                      type: "input_json_delta",
+                      partial_json: args,
+                    }),
+                  ]),
+              blockStop(0),
+              ...endMessage("tool_use"),
+            );
+          if (kind === "openai-responses")
+            return stream(res, {
+              type: "response.completed",
+              response: {
+                status: "completed",
+                output: [
+                  { type: "function_call", call_id: id, name, arguments: args },
+                ],
+              },
+            });
+          stream(res, chatEvent(chatTool(name, args, id), "tool_calls"));
+        },
+      });
+      await call("add-provider", {
+        kind,
+        name: "lab",
+        folder: providerBase,
+        model: "test",
+      });
+      for (args of [undefined, "", "{}"]) {
+        next = false;
+        const { id } = await call("prompt", { id: 2, text: "Map" });
+        const state = await done(id);
+        assert.equal(state.events.at(-1).text, "OK");
+        const entry = state.events.find((e) => e.kind === "tool");
+        assert.equal(entry.name, "repo_map");
+        if (kind === "anthropic-messages")
+          assert.deepEqual(
+            next.messages.find((m) => m.role === "assistant").content[0].input,
+            {},
+          );
+        else if (kind === "openai-responses")
+          assert.equal(
+            next.input.find((m) => m.type === "function_call").arguments,
+            "{}",
+          );
+        else
+          assert.equal(
+            next.messages.find((m) => m.tool_calls).tool_calls[0].function
+              .arguments,
+            "{}",
+          );
+      }
+      for ([name, args] of [
+        ["repo_map", "{"],
+        ["read", undefined],
+        ["read", "{}"],
+      ]) {
+        next = false;
+        const { id } = await call("prompt", { id: 2, text: "Malformed" });
+        const state = await done(id);
+        assert.equal(state.events.at(-1).kind, "error");
+        assert(!state.events.some((e) => e.kind === "tool"));
+      }
+    },
+  );
+}
+
+test("steering during verification preserves the original answer before the new question", async (t) => {
+  let release;
+  const wait = new Promise((resolve) => (release = resolve));
+  const { call, done, requests } = await agent(t, {
+    respond: async (_, turn) => {
+      if (turn === 1)
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "build.sh", content: "echo ready\n" },
+            },
+          ],
+        };
+      if (turn === 2) return { text: "Created the build script." };
+      if (turn === 3) {
+        await wait;
+        return {
+          calls: [{ name: "bash", args: { command: "bash -n build.sh" } }],
+        };
+      }
+      return { text: "Blue." };
+    },
+  });
+  try {
+    const { id } = await call("prompt", {
+      id: 2,
+      text: "Write a build script",
+    });
+    await until(() => requests.length === 3);
+    await call("steer", { id, text: "What colour is the sky?" });
+    release();
+    const result = await done(id);
+    assert.deepEqual(
+      result.events
+        .filter((e) => ["assistant", "steer"].includes(e.kind))
+        .map((e) => e.text),
+      ["Created the build script.", "What colour is the sky?", "Blue."],
+    );
+    await call("prompt", { id, text: "What happened?" });
+    await done(id);
+    const history = requests.at(-1).map((m) => m.content);
+    assert(history.indexOf("Created the build script.") >= 0);
+    assert(
+      history.indexOf("Created the build script.") <
+        history.indexOf("What colour is the sky?"),
+    );
+    assert(
+      history.indexOf("What colour is the sky?") < history.indexOf("Blue."),
+    );
+  } finally {
+    release();
+  }
+});
+
+test("steering a plan revision switches to discussion and offers a version-bound retry", async (t) => {
+  let release;
+  const wait = new Promise((resolve) => (release = resolve));
+  const draft = "# Draft\n## Verification\nRun tests.";
+  const { call, done, requests } = await agent(t, {
+    respond: async (_, turn) => {
+      if (turn === 1) return { text: draft };
+      if (turn === 2) {
+        await wait;
+        return { calls: [{ name: "repo_map", args: {} }] };
+      }
+      return { text: "# Discussion\n## Verification\nRead plan." };
+    },
+  });
+  try {
+    const { id } = await call("plan", { id: 2, text: "Plan it" });
+    const doc = (await done(id)).actions.find((a) => a.op === "open").id;
+    await call("prompt", { id, text: "/plan Revise it" });
+    await until(() => requests.length === 2);
+    await call("steer", { id, text: "Discuss the options" });
+    release();
+    const state = await done(id);
+    assert.equal((await call("state", { id: doc })).text, draft);
+    assert(
+      state.events.some(
+        (e) => e.kind === "notice" && /discussion.*Revise plan/i.test(e.text),
+      ),
+    );
+    const retry = state.actions.find((a) => a.label === "Revise plan");
+    assert.deepEqual([retry.subject, retry.version], [doc, 1]);
+    await call("edit", { id: doc, text: draft + "\nNew detail.", version: 1 });
+    await assert.rejects(
+      call("prompt", {
+        id,
+        text: "/plan Retry",
+        subject: doc,
+        version: retry.version,
+      }),
+      /changed/i,
+    );
+    assert.equal(requests.length, 3);
+    await call("prompt", { id, text: "/plan Retry", subject: doc, version: 2 });
+    await done(id);
+    assert.equal(
+      (await call("state", { id: doc })).rows.find((r) => r.id === doc).version,
+      3,
+    );
+  } finally {
+    release();
+  }
+});
+
+test("Messages keeps the exact verification prefix and drops bound thinking after instruction changes or trimming", async (t) => {
+  const seen = [];
+  const { call, done, providerBase, stop, start } = await agent(t, {
+    blank: true,
+    onModel({ body, res, turn }) {
+      seen.push(body);
+      const signed = {
+        type: "thinking",
+        thinking: "",
+        signature: "signed-round-" + turn,
+      };
+      const block =
+        turn === 1
+          ? {
+              type: "tool_use",
+              id: "edit",
+              name: "write",
+              input: { path: "build.sh", content: "echo ready\n" },
+            }
+          : turn === 3
+            ? {
+                type: "tool_use",
+                id: "check",
+                name: "bash",
+                input: { command: "bash -n build.sh" },
+              }
+            : {
+                type: "text",
+                text: turn === 2 ? "Provisional answer." : "Verified " + turn,
+              };
+      stream(
+        res,
+        blockStart(0, signed),
+        blockStop(0),
+        blockStart(1, block),
+        blockStop(1),
+        ...endMessage(block.type === "tool_use" ? "tool_use" : "end_turn"),
+      );
+    },
+  });
+  await call("add-provider", {
+    kind: "anthropic-messages",
+    name: "lab",
+    folder: providerBase,
+    model: "claude-sonnet-4-6",
+    flag: true,
+    contextWindow: 16384,
+    maxTokens: 2048,
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Write the script.",
+    thinking: "medium",
+  });
+  const state = await done(id);
+  assert.equal(seen.length, 4);
+  assert.deepEqual(
+    state.events.filter((e) => e.kind === "assistant").map((e) => e.text),
+    ["Verified 4"],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(state),
+    /signed-round|Verification reminder|Provisional answer/,
+  );
+  assert.match(JSON.stringify(seen[2]), /Verification reminder/);
+  await stop();
+  await start();
+  await call("prompt", { id, text: "Review again" });
+  await done(id);
+  for (let i = 1; i < 5; i++) {
+    const current = seen[i],
+      prev = seen[i - 1];
+    assert.equal(current.system, prev.system);
+    assert.deepEqual(current.tools, prev.tools);
+    assert.deepEqual(
+      current.messages.slice(0, prev.messages.length),
+      prev.messages,
+    );
+    assert.equal(
+      current.messages[prev.messages.length].content[0].signature,
+      "signed-round-" + i,
+    );
+  }
+  await call("defaults", { id, text: "Explain briefly.", thinking: "medium" });
+  await call("prompt", { id, text: "Try again" });
+  await done(id);
+  assert.doesNotMatch(JSON.stringify(seen[5]), /signed-round/);
+  await call("prompt", { id, text: "Once more" });
+  await done(id);
+  assert.match(JSON.stringify(seen[6]), /signed-round-6/);
+  assert.doesNotMatch(JSON.stringify(seen[6]), /signed-round-[1-5]/);
+  await call("prompt", { id, text: "x".repeat(16500) });
+  await done(id);
+  await call("prompt", { id, text: "y".repeat(16500) });
+  await done(id);
+  assert.match(seen[8].system, /omitted/);
+  assert.doesNotMatch(JSON.stringify(seen[8]), /signed-round/);
+});
+
+test("supported thinking options distinguish explicit off, provider defaults and inherited settings before dispatch", async (t) => {
+  const seen = [];
+  const { call, done, providerBase } = await agent(t, {
+    blank: true,
+    onModel({ body, res }) {
+      seen.push(body);
+      if (body.model.startsWith("claude"))
+        return stream(
+          res,
+          blockStart(0, { type: "text", text: "OK" }),
+          blockStop(0),
+          ...endMessage(),
+        );
+      if (body.input)
+        return stream(res, {
+          type: "response.completed",
+          response: {
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                content: [{ type: "output_text", text: "OK" }],
+              },
+            ],
+          },
+        });
+      return stream(res, chatEvent({ content: "OK" }, "stop"));
+    },
+  });
+  for (const [name, kind, model, flag] of [
+    [
+      "lab",
+      "anthropic-messages",
+      "claude-sonnet-5-5,claude-sonnet-4-6,claude-haiku-4-5,claude-opus-4-7",
+      true,
+    ],
+    ["chat", "openai-completions", "gpt-5.1,alias", true],
+    ["resp", "openai-responses", "gpt-5.2", true],
+    ["plain", "openai-completions", "test", false],
+  ])
+    await call("add-provider", {
+      kind,
+      name,
+      model,
+      flag,
+      folder: providerBase,
+    });
+  await call("defaults", {
+    id: 2,
+    model: "lab/claude-sonnet-5-5",
+    thinking: "high",
+  });
+  const prompt = (model, thinking) =>
+    call("prompt", { id: 2, text: "Explain", model, thinking });
+  for (const [model, level] of [
+    ["lab/claude-sonnet-5-5", "off"],
+    ["lab/claude-sonnet-4-6", "xhigh"],
+    ["plain/test", "low"],
+    ["chat/alias", "off"],
+  ])
+    await assert.rejects(
+      prompt(model, level),
+      /thinking.*support|support.*thinking/i,
+    );
+  assert.equal(seen.length, 0);
+  for (const [model, level] of [
+    ["lab/claude-sonnet-5-5", "default"],
+    ["lab/claude-sonnet-4-6", "off"],
+    ["lab/claude-haiku-4-5", "medium"],
+    ["lab/claude-opus-4-7", "xhigh"],
+    ["chat/gpt-5.1", "off"],
+    ["resp/gpt-5.2", "off"],
+    ["chat/alias", "default"],
+  ]) {
+    const { id } = await prompt(model, level);
+    await done(id);
+  }
+  assert.equal(seen[0].thinking, undefined);
+  assert.equal(seen[1].thinking.type, "disabled");
+  assert.equal(seen[2].thinking.type, "enabled");
+  assert.equal(seen[3].output_config.effort, "xhigh");
+  assert.equal(seen[4].reasoning_effort, "none");
+  assert.equal(seen[5].reasoning.effort, "none");
+  assert.equal(seen[6].reasoning_effort, undefined);
+});

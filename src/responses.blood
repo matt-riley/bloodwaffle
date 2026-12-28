@@ -38,8 +38,9 @@ fn responses_body(model: Model, opts: Settings, history: Vec<Message>) -> str {
     if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, ",")}]") }
     if model.reasoning {
         body.push(",\"include\":[\"reasoning.encrypted_content\"]")
-        if !opts.thinking.is_empty() && opts.thinking != "off" {
-            body.push(",\"reasoning\":{\"effort\":${q(opts.thinking)}}")
+        let effort = openai_effort(opts.thinking)
+        if !effort.is_empty() {
+            body.push(",\"reasoning\":{\"effort\":${q(effort)}}")
         }
     }
     body.push("}")
@@ -49,6 +50,7 @@ fn responses_body(model: Model, opts: Settings, history: Vec<Message>) -> str {
 fn responses_item(mut flow: Flow, item: std.json.DocNode) {
     match field(item, "type") {
         "function_call" => {
+            if item.get("arguments") is .Some(args) && args.as_str().is_none() { flow.error = "Invalid tool arguments."; return }
             let id = field(item, "call_id")
             for c in flow.calls { if c.id == id { return } }
             call_delta(mut flow, flow.calls.len(), id, field(item, "name"), field(item, "arguments"))
@@ -85,6 +87,11 @@ fn responses_chunk(mut flow: Flow, n: std.json.DocNode) {
         }
         "response.completed" | "response.incomplete" | "response.failed" => {
             if n.get("response") is .Some(r) {
+                if r.get("error") is .Some(error) && !error.is_null() {
+                    flow.error = field(error, "message")
+                    if flow.error.is_empty() { flow.error = "The Responses request did not complete." }
+                    return
+                }
                 if r.get("output") is .Some(out) {
                     for i in 0..out.len() {
                         if out.at(i) is .Some(item) { responses_item(mut flow, item) }
@@ -96,8 +103,7 @@ fn responses_chunk(mut flow: Flow, n: std.json.DocNode) {
                         if reason == "max_output_tokens" { flow.finish = "length"; return }
                         if !reason.is_empty() { flow.error = "Incomplete response. $reason"; return }
                     }
-                    if r.get("error") is .Some(e) { flow.error = field(e, "message") }
-                    if flow.error.is_empty() { flow.error = "The Responses request did not complete." }
+                    flow.error = "The Responses request did not complete."
                     return
                 }
                 flow.finish = if flow.calls.is_empty() { "stop" } else { "tool_calls" }
