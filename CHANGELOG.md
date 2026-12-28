@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.3](https://github.com/matt-riley/bloodwaffle/compare/v0.1.2...v0.1.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* finish empty Anthropic tool inputs at block completion ([970798d](https://github.com/matt-riley/bloodwaffle/commit/970798d184a4467a8a3412bbf067ccb007f67e0f))
+* keep sharing grants consistent with item visibility ([daec9cc](https://github.com/matt-riley/bloodwaffle/commit/daec9cc5029d31250253a80588b8f53e4cdd2da5))
+* mask credential values and apply shell policy consistently ([cd189c7](https://github.com/matt-riley/bloodwaffle/commit/cd189c7590d0b8e852cc41ab3e6de2d2c5391145))
+* preserve queued messages and answers across interrupted turns ([e003e0f](https://github.com/matt-riley/bloodwaffle/commit/e003e0f3aa68c951cf8ddca25d6c8b30b385c461))
+* protect shared access, preserve agent work and harden tool handling ([e5ae013](https://github.com/matt-riley/bloodwaffle/commit/e5ae013d41cfe826ef88e8318b1073a9c5126090))
+* require explicit revisions to replace reviewed plan drafts ([3a9a7ac](https://github.com/matt-riley/bloodwaffle/commit/3a9a7ac9842db887a418896ab02db7ebec8a24d4))
+
 ## [0.1.2](https://github.com/matt-riley/bloodwaffle/compare/v0.1.1...v0.1.2) (2026-12-27)
 
 
