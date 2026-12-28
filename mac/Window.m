@@ -39,7 +39,7 @@ int32_t waffle_retry_handoff(void) {
     }
 }
 
-@interface WaffleHost : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate>
+@interface WaffleHost : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate, NSMenuItemValidation>
 @property NSURL *start;
 @property NSURL *home;
 @property WKWebsiteDataStore *store;
@@ -261,13 +261,19 @@ int32_t waffle_retry_handoff(void) {
         ([@[@"https",@"http",@"mailto"] containsObject:url.scheme])) [NSWorkspace.sharedWorkspace openURL:url];
     decision(WKNavigationActionPolicyCancel);
 }
+- (void)presentFilePanel:(NSSavePanel *)panel window:(NSWindow *)window reply:(void (^)(NSModalResponse))reply {
+    // The file picker service may be unavailable or the window may have
+    // closed while the panel was being created. Always finish WebKit's request.
+    if (!panel || !window) { reply(NSModalResponseCancel); return; }
+    [panel beginSheetModalForWindow:window completionHandler:reply];
+}
 - (void)webView:(WKWebView *)web runOpenPanelWithParameters:(WKOpenPanelParameters *)options
     initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completion {
-    if (!frame.isMainFrame || ![self local:web.URL]) { completion(nil); return; }
+    if (!web.window || !frame.isMainFrame || ![self local:web.URL]) { completion(nil); return; }
     NSOpenPanel *panel = NSOpenPanel.openPanel;
     panel.allowsMultipleSelection = options.allowsMultipleSelection;
     panel.canChooseDirectories = NO;
-    [panel beginSheetModalForWindow:web.window completionHandler:^(NSModalResponse r) {
+    [self presentFilePanel:panel window:web.window reply:^(NSModalResponse r) {
         completion(r == NSModalResponseOK ? panel.URLs : nil);
     }];
 }
@@ -279,7 +285,7 @@ int32_t waffle_retry_handoff(void) {
     if (!download.webView.window) { completion(nil); return; }
     NSSavePanel *panel = NSSavePanel.savePanel;
     panel.nameFieldStringValue = name.lastPathComponent;
-    [panel beginSheetModalForWindow:download.webView.window completionHandler:^(NSModalResponse r) {
+    [self presentFilePanel:panel window:download.webView.window reply:^(NSModalResponse r) {
         completion(r == NSModalResponseOK ? panel.URL : nil);
     }];
 }

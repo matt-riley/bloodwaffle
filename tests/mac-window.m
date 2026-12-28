@@ -9,6 +9,13 @@
 - (NSWindow *)keyWindow { return self.simulatedKey; }
 @end
 
+@interface BrowserWindowProbe : NSWindow
+@property NSWindow *simulatedSheet;
+@end
+@implementation BrowserWindowProbe
+- (NSWindow *)attachedSheet { return self.simulatedSheet ?: super.attachedSheet; }
+@end
+
 @interface BrowserProbe : WKWebView
 @property NSUInteger commands;
 @end
@@ -29,7 +36,7 @@ static void commands(WaffleHost *host) {
 static void testWindowCommands(TestApplication *app) {
     WaffleHost *host = [WaffleHost new];
     host.home = [NSURL URLWithString:@"http://127.0.0.1:8798/"];
-    NSWindow *window = [NSWindow new];
+    BrowserWindowProbe *window = [BrowserWindowProbe new];
     BrowserProbe *web = [[BrowserProbe alloc] initWithFrame:NSMakeRect(0,0,640,480)
         configuration:[WKWebViewConfiguration new]];
     window.contentView = web;
@@ -40,11 +47,28 @@ static void testWindowCommands(TestApplication *app) {
 
     NSAlert *alert = [NSAlert new];
     [alert addButtonWithTitle:@"OK"];
-    for (NSWindow *panel in @[alert.window, [NSPanel new], NSOpenPanel.openPanel, NSSavePanel.savePanel]) {
+    // File pickers depend on a separate service that can be unavailable on
+    // CI. Exercise both ways a sheet can affect the key window locally.
+    NSMenuItem *reload = [[NSMenuItem alloc] initWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"];
+    for (NSWindow *panel in @[alert.window, [NSPanel new]]) {
         app.simulatedKey = panel;
         commands(host);
         assert(web.commands == 4);
+        assert(![host validateMenuItem:reload]);
+        app.simulatedKey = window;
+        window.simulatedSheet = panel;
+        commands(host);
+        assert(web.commands == 4);
+        assert(![host validateMenuItem:reload]);
+        window.simulatedSheet = nil;
+        assert([host validateMenuItem:reload]);
     }
+    __block NSUInteger cancellations = 0;
+    [host presentFilePanel:nil window:window reply:^(NSModalResponse response) {
+        assert(response == NSModalResponseCancel);
+        cancellations++;
+    }];
+    assert(cancellations == 1);
     app.simulatedKey = nil;
     commands(host);
     assert(web.commands == 4);
