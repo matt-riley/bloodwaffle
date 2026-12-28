@@ -192,7 +192,14 @@ int32_t waffle_retry_handoff(void) {
             fflush(stdout);
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
                 [NSFileHandle.fileHandleWithStandardInput availableData];
-                dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+                // The unattended app has no foreground window. Deliver the
+                // delegate callback directly instead of asking the desktop
+                // session to terminate a hidden application.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    puts("Desktop quit callback");
+                    fflush(stdout);
+                    [self applicationShouldTerminate:NSApp];
+                });
             });
         }];
     });

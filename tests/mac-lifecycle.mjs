@@ -93,7 +93,10 @@ test(
       let log = "";
       proc.stdout.on("data", (chunk) => {
         const prompted = log.includes("Keep Server Running");
+        const quitting = log.includes("Desktop quit callback");
         log += chunk;
+        if (!quitting && log.includes("Desktop quit callback"))
+          phase(`${role} received the quit callback`);
         if (!prompted && log.includes("Keep Server Running"))
           phase(`${role} offered to keep the server running`);
       });
