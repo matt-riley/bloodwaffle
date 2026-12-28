@@ -3833,3 +3833,175 @@ test("stream updates leave the durable prompt untouched until a checkpoint", asy
   const saved = JSON.parse(await readFile(path, "utf8"));
   assert.equal(saved.places.find((p) => p.id === id).events.at(-1).text, "xxx");
 });
+
+test("retention rotates private pre-trim backups and refuses to drop revisions if backup fails", async (t) => {
+  const { dir, call, token, api } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "document",
+    name: "Versions",
+    text: "archived original",
+  });
+  for (let version = 1; version <= 50; version++)
+    await call("edit", { id, version, text: "draft " + version });
+  const file = join(dir, "history-0.json");
+  await mkdir(file);
+  const edit = { op: "edit", id, version: 51, text: "new draft" };
+  await api(token, edit, 503);
+  assert.equal(
+    (await call("history", { id, version: 1 })).text,
+    "archived original",
+  );
+  assert.equal((await call("state", { id })).text, "draft 50");
+  await rename(file, join(dir, "obstruction"));
+  await api(token, edit);
+  const backup = JSON.parse(await readFile(file, "utf8"));
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.equal(
+    backup.places.find((p) => p.id === id).editions[0].text,
+    "archived original",
+  );
+  const live = await call("history", { id });
+  assert.equal(live.versions.length, 41);
+  assert.equal(live.versions.at(-1).version, 52);
+  assert(
+    !(await readFile(join(dir, "site.json"), "utf8")).includes(
+      "archived original",
+    ),
+  );
+  await api(token, { op: "history", id, version: 1 }, 404);
+  for (let version = 52; version <= 84; version++)
+    await call("edit", { id, version, text: "draft " + version });
+  for (const [slot, current] of [
+    [0, 85],
+    [1, 63],
+    [2, 74],
+  ]) {
+    const db = JSON.parse(
+      await readFile(join(dir, "history-" + slot + ".json"), "utf8"),
+    );
+    assert.equal(db.places.find((p) => p.id === id).version, current);
+  }
+});
+
+test("online backup restores a committed running site once to a new directory without reactivating access", async (t) => {
+  const { dir, call, token, api, stop, start, cli } = await agent(t);
+  const { id } = await call("prompt", { id: 2, text: "wait here" });
+  await until(async () => (await call("state", { id })).live.partial);
+  const invite = await call("invite", { id: 2, role: 2 });
+  const path = cli("backup");
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.notEqual(cli("backup"), path);
+  assert.throws(() => cli("restore", "--from", path), /new directory/);
+  await call("message", { id, text: "Later" });
+  await stop();
+  const old = dir + "-source";
+  await rename(dir, old);
+  const source = join(old, path.split("/").at(-1));
+  await writeFile(join(old, "bad.json"), '{"schema":99}');
+  assert.throws(
+    () => cli("restore", "--from", join(old, "bad.json")),
+    /site|backup/i,
+  );
+  cli("restore", "--from", source);
+  assert.throws(() => cli("restore", "--from", source), /new directory/);
+  const link = await start();
+  await api(token, { op: "state", id }, 401);
+  await api("", { op: "join", name: "Invalid", token: invite.token }, 410);
+  const owner = await api("", { op: "join", kind: "owner", token: link });
+  const state = await api(owner.token, { op: "state", id });
+  assert.equal(state.events[0].text, "wait here");
+  assert(!state.events.some((e) => e.text === "Later"));
+  assert(
+    state.events.some((e) => e.kind === "error" && e.text.includes("stopped")),
+  );
+  assert(!state.rows.find((r) => r.id === id).running);
+  assert.equal((await api(owner.token, { op: "devices" })).length, 1);
+});
+
+test("session retention protects outstanding requests and can restore a pre-trim snapshot", async (t) => {
+  const { call, dir, stop, start, api, cli } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Events",
+  });
+  const { id: subject } = await call("request", { id, text: "Outstanding" });
+  await stop();
+  const site = join(dir, "site.json");
+  const db = JSON.parse(await readFile(site, "utf8"));
+  const room = db.places.find((p) => p.id === id);
+  for (let n = 1; n < 1000; n++) {
+    room.events.push({
+      id: db.next++,
+      name: "Owner",
+      kind: "message",
+      time: n,
+      text: "Old entry " + n,
+      author: 1,
+    });
+  }
+  for (let n = 0; n < 130; n++) {
+    room.conversation.push(
+      { role: "user", text: "Query " + n },
+      {
+        role: "assistant",
+        calls: [{ id: "tool" + n, name: "read", args: "{}" }],
+      },
+      { role: "tool", ref: "tool" + n, text: "Output" },
+      { role: "assistant", text: "ok" },
+    );
+  }
+  await writeFile(site, JSON.stringify(db));
+  await start();
+  await call("message", { id, text: "New message" });
+  const events = (await call("state", { id })).events;
+  assert.equal(events.length, 800);
+  assert.equal(events[0].id, subject);
+  assert.equal(events.at(-1).text, "New message");
+  assert(!events.some((e) => e.text === "Old entry 1"));
+  const saved = JSON.parse(await readFile(site, "utf8")).places.find(
+    (p) => p.id === id,
+  );
+  assert.equal(saved.conversation.length, 384);
+  assert.equal(saved.conversation[0].role, "user");
+  assert.equal(saved.conversation[1].calls[0].id, saved.conversation[2].ref);
+  await stop();
+  const old = dir + "-source";
+  await rename(dir, old);
+  cli("restore", "--from", join(old, "history-0.json"));
+  const owner = await api("", {
+    op: "join",
+    kind: "owner",
+    token: await start(),
+  });
+  const restored = await api(owner.token, { op: "state", id });
+  assert.equal(restored.events[1].text, "Old entry 1");
+  assert.equal(restored.events.length, 1001);
+});
+
+test("pending links and requests have limits and release capacity when used or dismissed", async (t) => {
+  const { api, token, call } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Pending",
+  });
+  const pair = { op: "pair", subject: 1 };
+  const invite = { op: "invite", role: 1, id };
+  const request = { op: "request", id, text: "Review" };
+  for (const action of [pair, invite, request]) {
+    const first = await api(token, action);
+    for (let n = 1; n < 32; n++) await api(token, action);
+    await api(token, action, 409);
+    if (action === request) await call("dismiss", { id, subject: first.id });
+    else
+      await api("", {
+        op: "join",
+        kind: action === pair ? "login" : "",
+        name: "Member",
+        token: first.token,
+      });
+    await api(token, action);
+  }
+});

@@ -6,6 +6,7 @@ struct Config {
     port: u16 = 8798
     host: str = ""
     web: str = ""
+    source: str = ""
     network: bool = false
     quiet: bool = false
     owner: str = "Owner"
@@ -586,7 +587,13 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Proc
         } else if !job.error.is_empty() {
             let _ = append_event(mut rt.db, i, "error", 0, "Bloodwaffle", job.error, now)
         }
-        rt.failed = !checkpoint(rt.db, rt.cfg.dir)
+        // A completed turn cannot be rolled back. On a backup failure
+        // preserve the complete untrimmed history and alert the operator.
+        rt.failed = false
+        if (try save_history(mut rt.db, rt.cfg.dir, i)) is .Err(e) {
+            let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
+            rt.failed = !checkpoint(rt.db, rt.cfg.dir)
+        }
         rt.dirty = rt.failed
     }
     close_job(move job)

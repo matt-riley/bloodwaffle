@@ -64,7 +64,11 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         }
     }
     if sending { remember_send(mut db, who, a, result, now) }
-    save(db, rt.cfg.dir)?
+    if sending || a.op == "edit" {
+        let target = if sending { result.destination } else { a.id }
+        let i = locate(db, target)?
+        save_history(mut db, rt.cfg.dir, i)?
+    } else { save(db, rt.cfg.dir)? }
     rt.db = move db
     if !rt.shells.is_empty() { close_shells(mut rt, now) }
     rt.revision += 1

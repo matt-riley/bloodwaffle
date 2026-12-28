@@ -96,6 +96,7 @@ struct Place {
 struct Site {
     schema: u64 = 1
     ownerClaim: str = ""
+    historySlot: u64 = 0
     next: u64 = 4
     people: Vec<Person>
     places: Vec<Place>
@@ -279,6 +280,7 @@ fn new_place(mut db: Site, who: u64, a: Action, now: u64) -> u64 fails { Problem
     let required = if is_chat { PARTICIPATE } else { EDIT }
     let p = check(db, who, a.id, required)?
     if !active(db, a.id) { fail conflict("Restore the parent first.") }
+    if db.places.len() >= 4096 { fail conflict("This site has reached its 4,096-item limit, including archived items.") }
     if a.flag && access(db, who, a.id) < ADMIN { fail denied() }
     if !is_chat && a.kind != "project" && !is_content(a.kind) { fail invalid("Unknown kind.") }
     let parent = db.places[p].kind.clone()
@@ -397,6 +399,14 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
                 i = locate(db, session)?
             }
             if db.places[i].kind != "session" || !active(db, db.places[i].id) { fail invalid("Choose an active session.") }
+            if db.places[i].running && db.places[i].events.len() >= 1000 {
+                fail conflict("Wait for this turn to finish before adding to this long session.")
+            }
+            if a.op == "request" {
+                let pending: u64 = 0
+                for e in db.places[i].events { if e.kind == "request" { pending += 1 } }
+                if pending >= 32 { fail conflict("Resolve a pending request first. A session can have up to 32.") }
+            }
             let name = db.people[u].name.clone()
             let id = append_event(mut db, i, a.op, who, name, a.text, now)
             return Answer { id, destination: db.places[i].id }
@@ -438,4 +448,15 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
         _ => fail invalid("Unknown action.")
     }
     Answer { id: a.id }
+}
+
+test "the place cap counts archived items but lets existing items change" {
+    let db = fresh("Owner", "/work", 1)
+    while db.places.len() < 4096 {
+        let id = mint(mut db)
+        db.places.push(Place { id, parent: 2, name: "Archived", kind: "session", archived: true })
+    }
+    assert (try new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Extra" }, 2)).is_err()
+    let _ = change(mut db, OWNER, Action { op: "rename", id: 2, name: "Home" }, 3)?
+    assert db.places[1].name == "Home"
 }

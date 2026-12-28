@@ -57,11 +57,7 @@ fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys
         save(db, dir)?
         return db
     }
-    let text = std.sys.Fs.read_text(path) ?? fail unavailable("Cannot read site.json.")
-    let db = std.json.decode<Site>(text) ?? fail unavailable("Invalid site.json. Restore a backup before starting.")
-    if db.schema != 1 || db.people.is_empty() || db.places.is_empty() || db.people[0].id != OWNER || db.places[0].id != ROOT {
-        fail unavailable("Unexpected site format.")
-    }
+    let db = read_snapshot(path)?
     for i in 0..db.places.len() {
         if db.places[i].running {
             db.places[i].running = false
@@ -79,6 +75,42 @@ fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys
     }
     save(db, dir)?
     db
+}
+
+fn read_snapshot(path: str) -> Site needs { std.sys.Fs } fails { Problem } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, std.sys.MAX_FILE_LEN) ?? fail unavailable("Cannot read the site snapshot.")
+    let text = bytes.to_str() ?? fail unavailable("Invalid site encoding.")
+    let db = std.json.decode<Site>(text) ?? fail unavailable("Invalid site.json. Restore a backup before starting.")
+    if db.schema != 1 || db.people.is_empty() || db.places.is_empty() || db.people[0].id != OWNER || db.places[0].id != ROOT {
+        fail unavailable("Unexpected site format.")
+    }
+    db
+}
+
+fn backup_site(dir: str) -> str needs { Native, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Problem } {
+    if Native.open_dir(dir, 0) != 0 { fail unavailable("Use a private data directory owned by you with mode 0700.") }
+    // One open sees an entire committed site, even across an atomic rename.
+    let db = read_snapshot("$dir/site.json")?
+    let suffix = secret()?
+    let path = "${canonical(dir)?}/backup-${timestamp()}-${suffix[0..16]}.json"
+    if !write_snapshot(db, path) { fail unavailable("Cannot write the backup.") }
+    path
+}
+
+fn restore_site(path: str, dir: str) needs { Native, std.sys.Fs } fails { Problem } {
+    let db = read_snapshot(path)?
+    // Never overwrite an installation, including a stopped one. Do not
+    // revive browser credentials, old invites or pending send receipts.
+    std.sys.Fs.create_dir_mode(dir, 448) ?? fail unavailable("Restore needs a new directory. Choose an unused --dir path.")
+    let fd = Native.open_dir(dir, 1)
+    if fd < 0 { fail unavailable("Cannot lock the new directory for restore.") }
+    defer Native.unlock(fd)
+    db.logins.clear()
+    db.tickets.clear()
+    db.sends.clear()
+    db.ownerClaim = ""
+    db.historySlot = 0
+    save(db, dir)?
 }
 
 @derive(std.Json)

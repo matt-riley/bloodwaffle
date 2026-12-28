@@ -117,9 +117,39 @@ Run the second command in a different terminal. In Compose, append `--public-hos
 
 ## Storage and recovery
 
-Stop the server before taking a consistent copy. Use `bloodwaffle stop` and wait for exit, or `docker compose stop`. Keep `site.json`, `models.json` and `providers.json` if present, plus the project directories. Back up both volumes when using Compose. The site includes message history, attachments, document revisions, grants and hashed login tokens. Protect backups like the server account itself.
+### Back up and restore
 
-Restore to a private directory under the same user with the same project paths. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind. Start the server and issue a fresh owner link. An interrupted turn is recorded in the session. Inspect the project before resuming because writes and commands may already have completed.
+Run `bloodwaffle backup` while the server is running or stopped. It prints the path to a private snapshot of the last committed `site.json` in the data directory. Pass the same `--dir` as the server. A live backup excludes partial replies, open terminals and other in-memory state. It includes attachments, private model history, project paths, grants and hashed sign-in credentials. Keep a protected copy off the host. Manual backups remain until you remove them.
+
+Restore only trusted snapshots. Use a new directory under the same account with the original project paths. To try a restore while the original server is running, use another port and avoid writing to the same projects from both servers.
+
+```sh
+snapshot=$(bloodwaffle backup)
+bloodwaffle restore --from "$snapshot" --dir "$HOME/bloodwaffle-restored"
+bloodwaffle server --dir "$HOME/bloodwaffle-restored" --port 8799
+```
+
+Restore refuses existing directories. It preserves people, spaces and grants, clears logins, pending links and send receipts, and issues a fresh owner link on normal startup. Turns in progress appear as interrupted. Inspect the project before continuing because commands or writes may already have completed.
+
+Back up `models.json`, `providers.json`, environment secrets and project folders separately. For a consistent copy across files, stop the server with `bloodwaffle stop` and wait for exit, or run `docker compose stop`. Back up both Compose volumes. For an online site snapshot in Compose, run `docker compose exec bloodwaffle bloodwaffle backup` and copy the printed path out of the data volume. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind.
+
+### Automatic retention
+
+Before trimming, Bloodwaffle durably saves the complete site, including the latest change, in a private file. The three most recent automatic snapshots rotate through `history-0.json`, `history-1.json` and `history-2.json`. Check modification times for the newest one. Restore any of them with `--from`. These copies share the site's disk and can still contain removed text.
+
+| Per item | Trim when either limit is exceeded | Keep up to |
+| --- | --- | --- |
+| Previous document or widget revisions | 50 or 8 MiB | 40 and 6 MiB, plus the current version |
+| Session events | 1,000 or 8 MiB | 800 and 6 MiB |
+| Private model messages | 512 or 16 MiB | 384 and 12 MiB |
+
+Sizes count content bytes before JSON encoding, including images, tool arguments and private reasoning. The newest transcript event and outstanding requests are protected even if this exceeds a target. Model history drops entire exchanges up to the next user message so tool calls stay paired with results. An oversized exchange can leave the next prompt with no prior model context. The transcript has its own limits.
+
+Trimming runs on edits, session messages and completed turns. A running job keeps its queue positions until the turn ends. Restoring or reading a large item leaves its history intact. If the snapshot fails, the edit or message fails without trimming. A finished turn keeps its full history and records the storage error. Allow room for the live site, the backup rotation and temporary files.
+
+Each account can have 32 pending sign-in links, each item 32 pending invitations and each session 32 outstanding requests. Use, withdraw or resolve one to free capacity. The site accepts up to 4,096 items including archived items. Existing items stay accessible on larger sites.
+
+### Interrupted turns
 
 Each session records tool starts before dispatch and completed results before the next call. If the start cannot be saved, the tool does not run. When a turn is interrupted after tools start, **Recovery** lists the last 20 completed calls, a count of older calls and any unresolved operation. The next prompt includes the recovery note. Changes need confirmation, while ordinary inspection commands follow the workspace policy. No tool is automatically replayed.
 

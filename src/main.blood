@@ -4,15 +4,18 @@ const VERSION: str = "0.1.2" // x-release-please-version
 const HELP: str = """
 Bloodwaffle · a self-hosted coding workspace
 
-bloodwaffle [server|login|status|stop|paths] [options]
+bloodwaffle [server|login|status|stop|paths|backup|restore] [options]
 
   server             Run in the foreground on loopback (default)
   login              Issue a fresh one-use owner link for this server
   status             Show the running server's address and PID
   stop               Ask the local server to shut down
   paths              Show the private data directory
+  backup             Save a private site snapshot and print its path
+  restore            Restore --from FILE into a new --dir PATH
 
   --dir PATH         Private data directory (default ~/.bloodwaffle)
+  --from FILE        Trusted site snapshot to restore
   --folder PATH      Initial project folder (default current directory)
   --owner NAME       Initial owner name
   --port NUMBER      Loopback port (default 8798)
@@ -30,6 +33,7 @@ fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { Native }
     let cmd = "server"
     let cfg = Config { dir: "$home/.bloodwaffle", folder: ".", owner: user.clone() }
     let i: u64 = 0
+    let specified = false
     if !args.is_empty() && !args[0].starts_with("-") { cmd = args[0].clone(); i = 1 }
     while i < args.len() {
         let key = args[i]
@@ -40,7 +44,8 @@ fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { Native }
         let value = args.get(i + 1) ?? fail invalid("Missing value for $key.")
         if value.is_empty() { fail invalid("Missing value for $key.") }
         match key {
-            "--dir" => cfg.dir = value
+            "--dir" => { cfg.dir = value; specified = true }
+            "--from" => cfg.source = value
             "--owner" => cfg.owner = clean_name(value)?
             "--folder" => cfg.folder = value
             "--web" => cfg.web = value
@@ -66,6 +71,8 @@ fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { Native }
         i += 2
     }
     if home.is_empty() && cfg.dir == "/.bloodwaffle" { fail invalid("Set HOME or pass --dir.") }
+    if cmd == "restore" && (!specified || cfg.source.is_empty()) { fail invalid("Use restore --from FILE --dir NEW_DIRECTORY.") }
+    if cmd != "restore" && !cfg.source.is_empty() { fail invalid("--from is only valid with restore.") }
     (cmd, cfg)
 }
 
@@ -142,8 +149,18 @@ fn run(args: Vec<str>) needs { Native, std.sys.Env, std.sys.Stdio, std.sys.Clock
     if cmd == "help" { std.sys.Stdio.write_out("$HELP\n") ?? (); return }
     if cmd == "version" { std.sys.Stdio.write_out("bloodwaffle $VERSION\n") ?? (); return }
     if cmd == "paths" { std.sys.Stdio.write_out("${cfg.dir}\n") ?? (); return }
-    if cmd != "server" && cmd != "login" && cmd != "status" && cmd != "stop" { fail invalid("Unknown command. See --help.") }
     Native.private_mode()
+    if cmd == "backup" {
+        let path = backup_site(cfg.dir)?
+        std.sys.Stdio.write_out("$path\n") ?? fail unavailable("Could not print the backup path.")
+        return
+    }
+    if cmd == "restore" {
+        restore_site(cfg.source, cfg.dir)?
+        std.sys.Stdio.write_out("Restored site to ${cfg.dir}. Start the server to issue a new owner link.\n") ?? ()
+        return
+    }
+    if cmd != "server" && cmd != "login" && cmd != "status" && cmd != "stop" { fail invalid("Unknown command. See --help.") }
     if cmd == "server" {
         std.sys.Fs.make_dir_all(cfg.dir) ?? fail unavailable("Unable to create the private data directory.")
     }
