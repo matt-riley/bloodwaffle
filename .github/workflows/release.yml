@@ -112,6 +112,12 @@ jobs:
           BW_SYSTEM_QUIT="$RUNNER_TEMP/mac-quit" node --test tests/mac-lifecycle.mjs
       - name: Package the tested build
         run: sh scripts/package.sh
+      - name: Verify the notices in a disposable Homebrew keg and app
+        if: matrix.platform == 'darwin_arm64'
+        run: sh tests/homebrew.sh
+      - name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
+        if: runner.os == 'Linux'
+        run: sh tests/linux-archive.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bloodwaffle-${{ matrix.platform }}
@@ -154,9 +160,12 @@ jobs:
         with:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
-      - run: sh tests/compose.sh
-        env:
-          BLOODWAFFLE_PORT: "18798"
+      - name: Check .env port selection and a conflicting shell override
+        run: |
+          test ! -e .env
+          echo BLOODWAFFLE_PORT=18798 > .env
+          sh tests/compose.sh
+          BLOODWAFFLE_PORT=18799 sh tests/compose.sh
 
   release-please:
     needs: [intel, container]

@@ -343,6 +343,7 @@ if (
           "COMMIT",
           "version.txt",
           "LICENSE",
+          "NOTICE.txt",
           "README.md",
           "docs",
           "notices",

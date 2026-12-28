@@ -36,13 +36,17 @@ For the Mac app on macOS 15 or later, install the cask.
 brew install --cask matt-riley/tools/bloodwaffle-app
 ```
 
-The app includes its own server. You can install both packages and use them together. Both Mac builds require macOS 15 or later and support Apple silicon and Intel. The Linux formula supports ARM64 and x86-64 and needs libcurl, OpenSSL 3 and Bash.
+The app includes its own server. You can install both packages and use them together. Both Mac builds require macOS 15 or later and support Apple silicon and Intel. The Linux formula uses the same [Linux binaries and runtime requirements](#run-a-binary) as the release downloads.
+
+Each CLI keg includes `NOTICE.txt` alongside `LICENSE`. The app carries the same notices in `Contents/Resources/NOTICE.txt`.
 
 When the cask displays a **Gatekeeper warning**, the Mac app is ad-hoc signed and has no Apple notarization. This includes v0.1.1. [Gatekeeper](https://support.apple.com/en-us/102445) may block it. You can [build the app locally](#build-from-source) or use the CLI with a browser.
 
 ## Run a binary
 
-Choose the matching archive from [Releases](https://github.com/matt-riley/bloodwaffle/releases) when available, or download a successful build from [Actions](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml). Extract the tarball and run the command from the extracted directory. Linux needs libcurl, OpenSSL 3 and Bash.
+Choose the matching archive from [Releases](https://github.com/matt-riley/bloodwaffle/releases) when available, or download a successful build from [Actions](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml). Extract the tarball and run the command from the extracted directory.
+
+**Linux** builds target Ubuntu 24.04 on ARM64 and x86-64. CI builds on this baseline and runs the extracted CLI in a clean Ubuntu 24.04 image for each architecture. Install `ca-certificates`, `bash`, [libcurl4t64](https://packages.ubuntu.com/noble/libcurl4t64) and [libssl3t64](https://packages.ubuntu.com/noble/libssl3t64). For other distributions, check for glibc with `GLIBC_ABI_DT_RELR`, the OpenSSL variant of libcurl with `CURL_OPENSSL_4`, and libcrypto with `OPENSSL_3.0.0`. The Ubuntu 22.04 loader lacks the required RELR support. On older systems use the container or build from source.
 
 ```sh
 ./bloodwaffle --folder /absolute/path/to/project
@@ -89,7 +93,7 @@ npm run test:browser
 BW_BROWSER=webkit npm run test:browser
 ```
 
-The integration tests start the real server in disposable directories. A loopback model fixture exercises streaming and tool calls without cloud credentials or paid requests. On macOS also run `(cd mac && blood check && blood lint && blood test)` and `sh tests/mac.sh` after packaging the app. `sh tests/compose.sh` uses port 8798 and removes its own temporary volumes on exit.
+The integration tests start the real server in disposable directories. A loopback model fixture exercises streaming and tool calls without cloud credentials or paid requests. On macOS also run `(cd mac && blood check && blood lint && blood test)` and `sh tests/mac.sh` after packaging the app. `sh tests/compose.sh` checks the disposable service’s published port (default 8798, configurable through `.env` or `BLOODWAFFLE_PORT`) and removes its own temporary volumes on exit.
 
 [CI and release](https://github.com/matt-riley/bloodwaffle/blob/main/.github/workflows/release.yml) tests Linux and macOS on x86-64 and ARM64. Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and four complete archives, with SHA-256 checksums. The Intel Mac archive runs on an Intel runner before publication.
 
