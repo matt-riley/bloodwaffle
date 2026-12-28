@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   readFile,
+  realpath,
   symlink,
   writeFile,
   stat,
@@ -5201,4 +5202,130 @@ test("zero and skipped-only test runs stay unverified and unknown output is labe
       assert.equal(requests.length, before + 3);
     }
   }
+});
+
+test("an open terminal blocks inherited project changes until closed but permits unchanged and unrelated roots", async (t) => {
+  const { call, folder } = await agent(t);
+  const other = join(folder, "other");
+  await mkdir(other);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Inherited terminal",
+  });
+  const project = await call("create", {
+    id: 1,
+    kind: "project",
+    name: "Other",
+    folder,
+  });
+  const { token } = await call("term-open", { id });
+  await call("defaults", { id: 2, folder, text: "New instruction" });
+  await call("defaults", { id: project.id, folder: other });
+  await assert.rejects(call("defaults", { id: 2, folder: other }), /terminal/i);
+  assert.equal((await call("state", { id })).folder, await realpath(folder));
+  await call("term-close", { id, token });
+  await call("defaults", { id: 2, folder: other });
+  assert.equal((await call("state", { id })).folder, await realpath(other));
+});
+
+test("closing a PTY reaps independent groups below an intermediate shell without blocking other sessions", async (t) => {
+  const { call, folder } = await agent(t);
+  const { token } = await call("term-open", { id: 2 });
+  const file = join(folder, "deep.job");
+  await call("term", {
+    id: 2,
+    token,
+    subject: 80,
+    version: 24,
+    text: "sh -c 'set -m; (trap \"\" HUP; echo ready > deep.job; sleep 2; echo survived > deep.survivor) & wait' &\r",
+  });
+  await until(() => stat(file).catch(() => false));
+  await call("term-close", { id: 2, token });
+  const state = await call("state", { id: 2 });
+  assert.equal(state.selected, 2);
+  await new Promise((resolve) => setTimeout(resolve, 2200));
+  await assert.rejects(stat(join(folder, "deep.survivor")), { code: "ENOENT" });
+});
+
+test("sign-out keeps authorised agent work but revocation stops just the selected device and sign-out everywhere stops all", async (t) => {
+  const pending = new Map();
+  const { call, api, done, cli } = await agent(t, {
+    onModel({ body, res }) {
+      pending.set(body.messages.at(-1).content, res);
+    },
+  });
+  const phone = async () => {
+    const pair = await call("pair", { subject: 1 });
+    return (
+      await api("", {
+        op: "join",
+        kind: "login",
+        token: pair.token,
+        text: "phone",
+      })
+    ).token;
+  };
+  const start = async (token, text) => {
+    const { id } = await api(token, { op: "prompt", id: 2, text });
+    await until(() => pending.has(text));
+    return id;
+  };
+  const other = await phone();
+  const continues = await start(other, "Continue");
+  await api(other, { op: "follow_up", id: continues, text: "Never send this" });
+  await api(other, { op: "logout" });
+  stream(
+    pending.get("Continue"),
+    chatEvent({ content: "Still authorised" }, "stop"),
+  );
+  const retained = await until(async () => {
+    const state = await call("state", { id: continues });
+    return (
+      (state.events.some((e) => e.delivery === "unsent") ||
+        pending.has("Never send this")) &&
+      state
+    );
+  });
+  assert.equal(pending.has("Never send this"), false);
+  assert(retained.events.some((e) => e.delivery === "unsent"));
+  assert.equal((await done(continues)).events.at(-1).text, "Still authorised");
+  const target = await start(await phone(), "Revoked");
+  const device = (await call("devices")).find((d) => !d.current);
+  const background = await start(await phone(), "Other device");
+  await call("revoke", { id: device.id });
+  assert.equal((await done(target)).events.at(-1).text, "Stopped.");
+  assert(
+    (await call("state", { id: background })).rows.find(
+      (r) => r.id === background,
+    ).running,
+  );
+  await call("logoutAll");
+  const { token } = await api("", {
+    op: "join",
+    kind: "owner",
+    token: cli("login").split("#owner=")[1],
+  });
+  await until(
+    async () =>
+      !(await api(token, { op: "state", id: background })).rows.find(
+        (r) => r.id === background,
+      ).running,
+  );
+  assert.equal(
+    (await api(token, { op: "state", id: background })).events.at(-1).text,
+    "Stopped.",
+  );
+});
+
+test("blocking an account stops its running work while other accounts keep access", async (t) => {
+  const { api, call, requests, done } = await agent(t, { onModel() {} });
+  const { token } = await call("invite", { id: 2, role: 2 });
+  const guest = await api("", { op: "join", name: "Guest", token });
+  await call("work", { subject: guest.id, flag: true });
+  const { id } = await api(guest.token, { op: "prompt", id: 2, text: "Wait" });
+  await until(() => requests.length === 1);
+  await call("block", { subject: guest.id, flag: true });
+  assert.match((await done(id)).events.at(-1).text, /revoked|Stopped/);
+  await api(guest.token, { op: "state" }, 401);
 });

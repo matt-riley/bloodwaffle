@@ -1781,3 +1781,83 @@ test("thinking menu follows the selected model and distinguishes inheritance fro
   assert(await btn(page, "off").isVisible());
   assert.equal(await btn(page, "xhigh").count(), 0);
 });
+
+test("hiding a terminal keeps its shell through Escape, a file attachment and navigation until explicitly ended", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await writeFile(join(folder, "note.txt"), "Attached text");
+  const actions = [];
+  page.on("request", (r) => {
+    if (
+      r.url().endsWith("/api") &&
+      ["term-open", "term-close"].includes(r.postDataJSON().op)
+    )
+      actions.push(r.postDataJSON().op);
+  });
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await page.keyboard.type("export BW_TEST=retained");
+  await page.keyboard.press("Enter");
+  await btn(page, "Close panel").focus();
+  await page.keyboard.press("Escape");
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await click(page, "Attach or change message mode");
+  await click(page, "Browse project files");
+  await click(page, "note.txt");
+  await click(page, "Attach to prompt");
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await click(page, "Welcome");
+  await page.waitForURL(/#3$/);
+  await click(page, "Workspace");
+  await page.waitForURL(/#2$/);
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  assert.deepEqual(actions, ["term-open"]);
+  await page.keyboard.type("echo $BW_TEST > shell-state");
+  await page.keyboard.press("Enter");
+  for (
+    let i = 0;
+    i < 60 &&
+    !(await readFile(join(folder, "shell-state"), "utf8").catch(() => ""));
+    i++
+  )
+    await page.waitForTimeout(50);
+  assert.equal(
+    (await readFile(join(folder, "shell-state"), "utf8")).trim(),
+    "retained",
+  );
+  await click(page, "End terminal");
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.deepEqual(actions, ["term-open", "term-close"]);
+});
+
+test("reconnecting with no state changes keeps the last known disk warning", async (t) => {
+  const { page } = await ownerPage(t);
+  let phase = 0;
+  await page.route("**/api", async (route) => {
+    const op = route.request().postDataJSON().op;
+    if (op !== "state") return route.continue();
+    if (phase === 1) return route.abort("failed");
+    if (phase === 2) return route.fulfill({ status: 204 });
+    const response = await route.fetch({
+      postData: JSON.stringify({ ...route.request().postDataJSON(), after: 0 }),
+    });
+    return route.fulfill({
+      response,
+      json: { ...(await response.json()), failed: phase === 0 },
+    });
+  });
+  const warning = page.locator("#warning");
+  await warning.filter({ hasText: "Could not write to disk" }).waitFor();
+  phase = 1;
+  await warning.filter({ hasText: "Connection interrupted" }).waitFor();
+  phase = 2;
+  await page.waitForResponse(
+    (r) => r.url().endsWith("/api") && r.status() === 204,
+  );
+  await warning.filter({ hasText: "Could not write to disk" }).waitFor();
+  phase = 3;
+  await warning.waitFor({ state: "hidden" });
+});

@@ -40,7 +40,7 @@ All four settings are initially on for machine users. **Read files and search co
 
 Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
 
-The Files panel supports previews, new uploads and downloads. If the owner changes the project folder or the server restarts, reopen Files and choose the item again. API clients must return the listing’s opaque `root` value on uploads, downloads and each path attachment. Changes compares the worktree with HEAD and can display patches from the most recent 50 first-parent commits. Git review is read-only. The terminal uses a separate pseudo-terminal per connection, with handles bound to the signed-in person and item.
+The Files panel supports previews, new uploads and downloads. If the owner changes the project folder or the server restarts, reopen Files and choose the item again. API clients must return the listing’s opaque `root` value on uploads, downloads and each path attachment. Changes compares the worktree with HEAD and can display patches from the most recent 50 first-parent commits. Git review is read-only. A terminal belongs to the login, tab and item that opened it. Closing the panel, opening Files or navigating away hides the shell. Reopen Terminal on the same item to return to it. Hidden shells expire after 20 minutes without input. Choose **End terminal** before moving the project to another folder. Ending the terminal closes its shell and jobs in the same operating system session. Programs that deliberately detach into a new session manage their own lifetime.
 
 ### Plan before coding
 
