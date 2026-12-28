@@ -91,6 +91,16 @@ fn read_snapshot(path: str) -> Site needs { std.sys.Fs } fails { Problem } {
     if db.schema != 1 || db.people.is_empty() || db.places.is_empty() || db.people[0].id != OWNER || db.places[0].id != ROOT {
         fail unavailable("Unexpected site format.")
     }
+    let prior: u64 = 0
+    for i in 0..db.places.len() {
+        if db.places[i].id <= prior || db.places[i].id >= db.next || db.places[i].parent >= db.places[i].id {
+            fail unavailable("Invalid place ordering in the site snapshot.")
+        }
+        prior = db.places[i].id
+        let pending: u64 = 0
+        for e in db.places[i].events { if e.kind == "request" { pending += 1 } }
+        db.places[i].pending = pending
+    }
     db
 }
 

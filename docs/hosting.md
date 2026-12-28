@@ -133,6 +133,10 @@ Run the second command in a different terminal. In Compose, append `--public-hos
 
 ## Storage and recovery
 
+Each durable save replaces the complete `site.json` atomically. Document edits and widget updates keep a rollback copy of the affected item. Consecutive saves to the same item on an idle site can reuse the unchanged JSON around it. The server keeps this cache for one item and only builds it for snapshots between 128 KiB and 32 MiB. A different site revision invalidates it. Allow disk space and write time for a complete snapshot even on a small edit.
+
+The browser asks for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` option still receive complete rows.
+
 ### Back up and restore
 
 Run `bloodwaffle backup` while the server is running or stopped. It prints the path to a private snapshot of the last committed `site.json` in the data directory. Pass the same `--dir` as the server. A live backup excludes partial replies, open terminals and other in-memory state. It includes attachments, private model history, project paths, grants and hashed sign-in credentials. Keep a protected copy off the host. Manual backups remain until you remove them.

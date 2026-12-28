@@ -81,6 +81,7 @@ struct Place {
     dataVersion: u64 = 1
     events: Vec<Event> = []
     eventVersion: u64 = 0
+    pending: u64 = 0
     conversation: Vec<Message> = []
     usage: Usage = Usage {}
     journal: TurnJournal = TurnJournal {}
@@ -187,7 +188,16 @@ fn mint(mut db: Site) -> u64 {
 }
 
 fn locate(db: Site, id: u64) -> u64 fails { Problem } {
-    for i in 0..db.places.len() { if db.places[i].id == id { return i } }
+    // Place IDs are minted monotonically. read_snapshot validates the
+    // order once, including snapshots from older versions.
+    let lo: u64 = 0
+    let hi = db.places.len()
+    while lo < hi {
+        let i = lo + (hi-lo)/2
+        let key = db.places[i].id
+        if key == id { return i }
+        if key < id { lo = i+1 } else { hi = i }
+    }
     fail missing()
 }
 
@@ -300,6 +310,7 @@ fn new_place(mut db: Site, who: u64, a: Action, now: u64) -> u64 fails { Problem
 
 fn append_event(mut db: Site, i: u64, kind: str, who: u64, name: str, text: str, time: u64, detail: str = "") -> u64 {
     let id = mint(mut db)
+    if kind == "request" { db.places[i].pending += 1 }
     db.places[i].events.push(Event { id, kind: kind.clone(), author: who, name: name.clone(),
         text: text.clone(), time, detail: detail.clone() })
     db.places[i].updated = time
@@ -404,9 +415,7 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
                 fail conflict("Wait for this turn to finish before adding to this long session.")
             }
             if a.op == "request" {
-                let pending: u64 = 0
-                for e in db.places[i].events { if e.kind == "request" { pending += 1 } }
-                if pending >= 32 { fail conflict("Resolve a pending request first. A session can have up to 32.") }
+                if db.places[i].pending >= 32 { fail conflict("Resolve a pending request first. A session can have up to 32.") }
             }
             let name = db.people[u].name.clone()
             let id = append_event(mut db, i, a.op, who, name, a.text, now)

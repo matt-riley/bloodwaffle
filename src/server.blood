@@ -8,6 +8,7 @@ fn admitted(cfg: Config, host: str, origin: str) -> bool {
 }
 
 fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, HostControl, std.sys.Random, std.sys.Fs } fails { Problem } {
+    if a.op == "edit" || a.op == "widget-state" { return save_content(mut rt, who, a, now)? }
     let sending = a.op == "message" || a.op == "request"
     if sending && !a.requestId.is_empty() {
         let previous = replay_send(rt.db, who, a, now)?
@@ -42,6 +43,7 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         for j in 0..db.places[i].events.len() {
             if db.places[i].events[j].kind == "request" && db.places[i].events[j].id == a.subject {
                 db.places[i].events[j].kind = "dismissed"
+                db.places[i].pending -= 1
                 db.places[i].eventVersion += 1
                 break
             }
@@ -71,12 +73,12 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         }
     }
     if sending { remember_send(mut db, who, a, result, now) }
-    if sending || a.op == "edit" {
-        let target = if sending { result.destination } else { a.id }
-        let i = locate(db, target)?
+    if sending {
+        let i = locate(db, result.destination)?
         save_history(mut db, rt.cfg.dir, i)?
     } else { save(db, rt.cfg.dir)? }
     rt.db = move db
+    rt.contentCache = ContentCache {}
     match a.op {
         "work" | "block" | "member" | "grant" | "inherit" | "archive" | "privacy" | "defaults" => { rt.reviews.epoch += 1; rt.scans.epoch += 1 }
         "coding" => rt.scans.epoch += 1
@@ -91,6 +93,10 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         }
     }
     rt.revision += 1
+    if sending { row_changed(mut rt, result.destination) }
+    else if a.op == "rename" || a.op == "dismiss" || a.op == "cancel-plan" {
+        row_changed(mut rt, a.id)
+    } else { invalidate_rows(mut rt) }
     rt.dirty = false
     rt.failed = false
     result
@@ -124,7 +130,8 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
             presence(mut rt, who, a.id, a.name, now)
             if a.after == rt.revision && a.token == rt.instance { return http.Response.no_content() }
             let cursor = if a.token == rt.instance { a.cursor.clone() } else { "" }
-            http.Response.json(200, snapshot(rt, who, a.id, cursor)?).with_header("X-Instance", rt.instance)
+            let after = if a.token == rt.instance && a.kind == "delta" && a.subject == who { a.after } else { 0 }
+            http.Response.json(200, snapshot(rt, who, a.id, cursor, after)?).with_header("X-Instance", rt.instance)
         }
         "search" => http.Response.json(200, search(rt.db, who, a.text)?)
         "devices" => http.Response.json(200, devices(rt.db, who, digest, now))

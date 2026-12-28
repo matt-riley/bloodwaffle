@@ -5539,3 +5539,161 @@ test("Git review keeps status when a non-shallow parent object is unavailable", 
   assert.match(work.patch, /\+Another/);
   await api(token, { op: "changes", id: 2, name: head }, 400);
 });
+
+async function workspaceUpdate(base, key, id, previous) {
+  const r = await fetch(base + "/api", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: base,
+      Authorization: "Bearer " + key,
+    },
+    body: JSON.stringify({
+      op: "state",
+      id,
+      kind: "delta",
+      subject: previous?.who,
+      token: previous?.instance,
+      after: previous?.revision,
+      cursor: previous?.cursor,
+    }),
+  });
+  assert.equal(r.status, 200);
+  return { ...(await r.json()), instance: r.headers.get("x-instance") };
+}
+
+test("workspace polls return changed rows, count requests and refresh the tree on ACL changes", async (t) => {
+  const { base, token, api, call, stop, start, dir } = await agent(t);
+  const { id } = await call("create", { kind: "session", name: "Team", id: 2 });
+  const guest = await api("", {
+    op: "join",
+    name: "Team",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const owner = (prev) => workspaceUpdate(base, token, id, prev);
+  const member = (prev) => workspaceUpdate(base, guest.token, id, prev);
+  const all = await owner();
+  const theirs = await member();
+  assert.equal(all.partialRows, false);
+  const { id: subject } = await api(guest.token, {
+    op: "request",
+    id,
+    text: "Action needed",
+  });
+  const one = await owner(all);
+  assert.equal(one.partialRows, true);
+  assert.deepEqual(
+    one.rows.map((p) => [p.id, p.pending]),
+    [[id, 1]],
+  );
+  await call("dismiss", { id, subject });
+  const cleared = await owner(one);
+  assert.deepEqual(
+    cleared.rows.map((p) => [p.id, p.pending]),
+    [[id, 0]],
+  );
+  await call("grant", { id: 2, subject: guest.id, role: 0 });
+  const revoked = await member(theirs);
+  assert.equal(revoked.partialRows, false);
+  assert.equal(revoked.selected, 0);
+  assert.equal(revoked.rows.length, 0);
+  const back = await owner(cleared);
+  assert.equal(back.partialRows, false);
+  await call("request", { id, text: "Retain" });
+  await stop();
+  const path = join(dir, "site.json");
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  const session = saved.places.find((p) => p.id === id);
+  // A pre-upgrade site has no cached count. A stale derived value is ignored too.
+  session.pending = 999;
+  await writeFile(path, JSON.stringify(saved));
+  await start();
+  const restored = await owner(back);
+  assert.equal(restored.partialRows, false);
+  assert.equal(restored.rows.find((p) => p.id === id).pending, 1);
+});
+
+test("workspace row deltas stay scoped and expire across missing revisions", async (t) => {
+  const { base, token, call, api } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    name: "Private",
+    kind: "document",
+    flag: true,
+  });
+  const guest = await api("", {
+    op: "join",
+    name: "Guest",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const initial = await workspaceUpdate(base, guest.token, 2);
+  const mine = await workspaceUpdate(base, token, 2);
+  await call("edit", { id, text: "Private edit", version: 1 });
+  const hidden = await workspaceUpdate(base, guest.token, 2, initial);
+  assert.equal(hidden.partialRows, true);
+  assert.deepEqual(hidden.rows, []);
+  const updated = await workspaceUpdate(base, token, 2, mine);
+  assert.deepEqual(
+    updated.rows.map((p) => p.id),
+    [id],
+  );
+  const wrongAccount = await workspaceUpdate(base, guest.token, 2, mine);
+  assert.equal(wrongAccount.partialRows, false);
+  assert.ok(
+    wrongAccount.rows.length && !wrongAccount.rows.some((p) => p.id === id),
+  );
+  for (let n = 0; n < 70; n++)
+    await call("edit", { id: 3, version: n + 1, text: "item " + n });
+  const stale = await workspaceUpdate(base, token, 2, updated);
+  assert.equal(stale.partialRows, false);
+  assert.equal(stale.rows.find((p) => p.id === 3).version, 71);
+});
+
+test("content saves roll back a failed write and preserve intervening mutations after restart", async (t) => {
+  const { call, dir, api, token, stop, start } = await agent(t);
+  const file = join(dir, "site.json");
+  const text = 'A quote, {"places":[]} and ünicode';
+  const widget = (
+    await call("create", { id: 2, name: "Interactive", kind: "widget" })
+  ).id;
+  await call("edit", { id: 3, version: 1, text: "x".repeat(220000) });
+  await call("edit", { id: 3, version: 2, text });
+  await call("widget-state", {
+    id: widget,
+    version: 1,
+    subject: 1,
+    text: '{"n":1}',
+  });
+  await call("rename", { id: 2, name: "Keep me" });
+  await call("edit", { id: 3, version: 3, text: "Three" });
+  await rename(file, file + ".saved");
+  await mkdir(file);
+  try {
+    await api(token, { op: "edit", id: 3, version: 4, text: "Rejected" }, 503);
+    await api(
+      token,
+      {
+        op: "widget-state",
+        id: widget,
+        version: 2,
+        subject: 1,
+        text: '{"n":2}',
+      },
+      503,
+    );
+    assert.equal((await call("state", { id: 3 })).text, "Three");
+    assert.equal((await call("state", { id: widget })).data, '{"n":1}');
+    assert.equal((await call("history", { id: 3 })).versions.length, 4);
+  } finally {
+    await rename(file, file + ".blocked");
+    await rename(file + ".saved", file);
+  }
+  await call("edit", { id: 3, version: 4, text: "Four" });
+  await stop();
+  await start();
+  const s = await call("state", { id: 3 });
+  assert.equal(s.text, "Four");
+  assert.equal(s.rows.find((p) => p.id === 2).name, "Keep me");
+  assert.equal((await call("history", { id: 3, version: 3 })).text, text);
+  assert.equal((await call("state", { id: widget })).data, '{"n":1}');
+});

@@ -35,6 +35,9 @@ struct Runtime {
     missingDefault: bool = false
     online: Vec<Presence> = []
     revision: u64 = 1
+    contentCache: ContentCache = ContentCache {}
+    rowsSince: u64 = 1
+    rowChanges: Vec<RowChange> = []
     dirty: bool = false
     failed: bool = false
     saved: u64 = 0
@@ -185,6 +188,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
             }
         } else { false }
         if !found { fail missing() }
+        db.places[i].pending -= 1
         db.places[i].eventVersion += 1
         // A collaborator can ask to plan a task. Approving that request
         // never delegates permission to approve a plan or exit the mode.
@@ -249,9 +253,11 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     remember_send(mut db, who, a, Answer { id }, now)
     save(db, rt.cfg.dir)?
     rt.db = move db
+    rt.contentCache = ContentCache {}
     rt.jobs.push_linear(Job { id, who, login, model, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
         started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
+    row_changed(mut rt, id)
     Answer { id }
 }
 
@@ -304,6 +310,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
             _ => fail invalid("Unknown agent action.")
         }
         rt.revision += 1
+        row_changed(mut rt, a.id)
         return
     }
     fail conflict("This turn has finished.")
@@ -714,8 +721,9 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl,
         }
         rt.dirty = rt.failed
     }
-    close_job(move job)
     rt.revision += 1
+    row_changed(mut rt, job.id)
+    close_job(move job)
 }
 
 // A cancelled or interrupted batch must still have a result for every call.
@@ -749,8 +757,14 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
         remaining -= 1
         let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
         job.uptime = uptime
+        let prior = row_stamp(rt.db, job.id)
         if !job.stopping && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
             rt.revision += 1
+            let current = row_stamp(rt.db, job.id)
+            if prior != current {
+                row_changed(mut rt, job.id)
+                if current.plan != 0 { row_changed(mut rt, current.plan) }
+            }
             // Stream bytes, dialogs and shell progress live in Job, outside Site.
             // Tool launches and results already have synchronous checkpoints.
             if job.unsaved { rt.dirty = true; job.unsaved = false }
