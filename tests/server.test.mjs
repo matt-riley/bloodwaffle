@@ -5238,9 +5238,18 @@ test("closing a PTY reaps independent groups below an intermediate shell without
     token,
     subject: 80,
     version: 24,
-    text: "sh -c 'set -m; (trap \"\" HUP; echo ready > deep.job; sleep 2; echo survived > deep.survivor) & wait' &\r",
+    // The intermediate shell must be in the foreground to enable job
+    // control. In the background, dash stops on SIGTTIN before it can
+    // launch the nested job. The nested group itself stays in the background.
+    text: "sh -c 'set -m; (trap \"\" HUP; echo ready > deep.job; sleep 2; echo survived > deep.survivor) & echo $! > deep.pid; wait'\r",
   });
   await until(() => stat(file).catch(() => false));
+  const child = await until(async () =>
+    Number(await readFile(join(folder, "deep.pid"), "utf8").catch(() => "")),
+  );
+  assert.ok(Number.isSafeInteger(child) && child > 1);
+  // Signal 0 checks that the background PID is a process group leader.
+  assert.ok(process.kill(-child, 0));
   await call("term-close", { id: 2, token });
   const state = await call("state", { id: 2 });
   assert.equal(state.selected, 2);
