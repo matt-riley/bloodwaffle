@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.1.5](https://github.com/matt-riley/bloodwaffle/compare/v0.1.4...v0.1.5) (2026-12-28)
+
+
+### Bug Fixes
+
+* Keep edits, attachments, model choices and approvals tied to the open workspace. Preserve unrelated drafts when permissions change. ([#11](https://github.com/matt-riley/bloodwaffle/pull/11))
+* Mask sensitive tool output before splitting it into pages. Prevent incomplete reads from replacing a file and recheck the project before transferring files. ([#12](https://github.com/matt-riley/bloodwaffle/pull/12))
+* Preserve valid conversation history across tool calls, retries and plan revisions. Reject conflicting stream events before running tools. ([#14](https://github.com/matt-riley/bloodwaffle/pull/14))
+* Report how many tests ran and flag empty runs. Expand trusted prompts when they leave the queue and respect proxy exclusions. ([#15](https://github.com/matt-riley/bloodwaffle/pull/15))
+* Keep shells running when their panel is hidden. Ordinary sign-out lets active agent work continue. Revoking a device stops its work. Signing out everywhere stops all work for that account. ([#17](https://github.com/matt-riley/bloodwaffle/pull/17))
+* Keep the workspace responsive during Git review and project scans. Show large patches in pages and label gaps in shallow history. ([#41](https://github.com/matt-riley/bloodwaffle/pull/41))
+* Return just the changed items for incremental workspace updates. Reuse unchanged data during repeated edits while retaining atomic saves. ([#47](https://github.com/matt-riley/bloodwaffle/pull/47))
+* Show directory limits to owners and let them remove blocked accounts or empty groups. Keep retry records per account and recognise outstanding v0.1.4 retries. ([#55](https://github.com/matt-riley/bloodwaffle/pull/55))
+* Warn before connecting to an older server. Let macOS complete an approved quit after the server stops or the user chooses to keep it running. ([#56](https://github.com/matt-riley/bloodwaffle/pull/56))
+* Test the packaged Linux CLI on both architectures, include license notices with installed packages and check the actual Compose port. ([#57](https://github.com/matt-riley/bloodwaffle/pull/57))
+* Report unfinished releases and verify both Mac launches when Developer ID signing is enabled. Prevent repairs to older releases from rolling back Homebrew. ([#58](https://github.com/matt-riley/bloodwaffle/pull/58))
+
+### Upgrade notes
+
+* Back up your workspace before upgrading. Let active work finish and restart the server to use this version.
+* The Mac downloads remain ad-hoc signed. Gatekeeper may block the app. Linux downloads target Ubuntu 24.04 on x86-64 and ARM64.
+
 ## [0.1.4](https://github.com/matt-riley/bloodwaffle/compare/v0.1.3...v0.1.4) (2026-12-28)
 
 
