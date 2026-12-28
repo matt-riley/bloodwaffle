@@ -71,7 +71,7 @@ function fixture(
       "README.md",
       "bloodwaffle",
       "notices/Earendil-LICENSE",
-      "notices/LICENSE",
+      "notices/Blood-LICENSE",
       "notices/LICENSE-fit",
       "notices/LICENSE-xterm",
       "notices/THIRD-PARTY-NOTICES.md",

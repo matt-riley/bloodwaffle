@@ -112,7 +112,16 @@ test(
       phase(`${role} signed in`);
       return async () => {
         phase(`requesting quit for ${role}`);
-        proc.stdin.end("quit\n");
+        if (process.env.BW_SYSTEM_QUIT) {
+          execFileSync(
+            process.env.BW_SYSTEM_QUIT,
+            [
+              String(proc.pid),
+              resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
+            ],
+            { timeout: 5000 },
+          );
+        } else proc.stdin.end("quit\n");
         assert.deepEqual(await exited, [0, null]);
         phase(`${role} quit`);
         return log;

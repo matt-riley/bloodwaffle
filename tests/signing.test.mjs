@@ -4,7 +4,11 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyEnvironment } from "../scripts/macos-credentials.mjs";
-import { signAndNotarise, checkDistribution } from "../scripts/sign-macos.mjs";
+import {
+  securityInput,
+  signAndNotarise,
+  checkDistribution,
+} from "../scripts/sign-macos.mjs";
 
 test("credential upload requires an environment restricted to the main branch", () => {
   const settings = {
@@ -63,7 +67,10 @@ function fixture(
     if (fail && command.startsWith(fail)) throw new Error("simulated failure");
     if (args[0] === "find-identity") return signer;
     if (args[0] === "notarytool")
-      return JSON.stringify({ id: "submission", status });
+      return JSON.stringify({
+        id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        status,
+      });
     if (args[0] === "--display") return signature;
     return "";
   };
@@ -72,7 +79,10 @@ function fixture(
 
 test("sign both Mac packages inside out and staple only after acceptance", (t) => {
   const { root, run, calls } = fixture(t);
-  assert.equal(signAndNotarise(root, credentials, run), "submission");
+  assert.equal(
+    signAndNotarise(root, credentials, run),
+    "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+  );
   const signs = calls.filter((c) => c.startsWith("codesign --force"));
   assert.equal(signs.length, 6);
   for (const command of signs) {
@@ -172,4 +182,39 @@ test("distribution checks reject ad-hoc code, missing tickets and Gatekeeper fai
       /signature/i,
     );
   }
+});
+test("notary diagnostics expose only a valid submission ID and safe status", (t) => {
+  const { root, run } = fixture(t);
+  for (const id of [
+    "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "bad\n::warning::secret",
+  ]) {
+    const exec = (program, ...args) =>
+      args[0] === "notarytool"
+        ? JSON.stringify({ status: "Invalid", id })
+        : run(program, ...args);
+    assert.throws(
+      () => signAndNotarise(root, credentials, exec),
+      (error) => {
+        assert.doesNotMatch(error.message, /secret/);
+        if (id.startsWith("aaa")) assert(error.message.includes(id));
+        return true;
+      },
+    );
+  }
+});
+test("secret-bearing security commands use one stdin line", () => {
+  for (const command of [
+    "import",
+    "unlock-keychain",
+    "set-key-partition-list",
+    "create-keychain",
+  ]) {
+    assert.equal(
+      securityInput([command, "-p", "abcd", "/tmp/test"]),
+      command + " -p abcd /tmp/test\n",
+    );
+    assert.throws(() => securityInput([command, "bad\nhelp"]), /Unexpected/);
+  }
+  assert.equal(securityInput(["delete-keychain", "file"]), undefined);
 });

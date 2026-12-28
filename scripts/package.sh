@@ -16,7 +16,8 @@ toolchain="$(dirname "$(command -v blood)")"
 if [ ! -f "$toolchain/UNICODE-LICENSE.txt" ]; then
   toolchain="$(dirname "$(mise which blood)")"
 fi
-cp "$toolchain/LICENSE" "$toolchain/THIRD-PARTY-NOTICES.md" "$toolchain/UNICODE-LICENSE.txt" \
+cp "$toolchain/LICENSE" "$stage/notices/Blood-LICENSE"
+cp "$toolchain/THIRD-PARTY-NOTICES.md" "$toolchain/UNICODE-LICENSE.txt" \
     web/vendor/LICENSE-xterm web/vendor/LICENSE-fit "$stage/notices/"
 set -- bloodwaffle COMMIT version.txt LICENSE README.md docs notices
 case "$TARGET" in
