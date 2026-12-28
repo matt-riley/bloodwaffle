@@ -40,13 +40,15 @@ Operators can instead place `models.json` in the data directory. The application
       "api": "openai-completions",
       "baseUrl": "http://127.0.0.1:1234/v1",
       "apiKey": "",
-      "models": [{ "id": "coder" }]
+      "models": [{ "id": "coder", "contextWindow": 32768, "maxTokens": 8192 }]
     }
   }
 }
 ```
 
 Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+
+Under **Settings → Model providers → Limits**, set the context window and maximum output tokens for all models on a managed provider. Defaults are 32,768 and 8,192. For per-model limits, use `models.json`. The server sends the output limit as [`max_completion_tokens` for Chat](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [`max_output_tokens` for Responses](https://developers.openai.com/api/docs/guides/reasoning) or `max_tokens` for Messages. If a reply hits the limit, review the marked partial answer before asking the agent to continue. Unfinished tools never run.
 
 Enable thinking levels only on models that support them. In `models.json`, set `"reasoning": true` on the model. For Messages, Bloodwaffle selects [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/adaptive) by default and uses [manual budgets](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) for older Claude 3.7 and 4.0–4.5 IDs. Set `thinkingMode` to `manual` or `adaptive` to override detection for an alias. Manual thinking needs more than 1,024 output tokens.
 

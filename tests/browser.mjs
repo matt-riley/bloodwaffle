@@ -279,6 +279,8 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await p.getByLabel("Provider name").fill("localtest");
     await p.getByLabel("Base URL").fill(providerBase);
     await p.getByLabel("Model IDs").fill("test-model");
+    await p.getByLabel("Maximum output tokens").fill("4096");
+    await p.getByLabel("Context window").fill("16384");
     await click(p, "Save provider");
     await p.getByText("Provider added").waitFor();
     await p.getByText("Agent ready").waitFor();
@@ -289,7 +291,15 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Settings");
     await click(p, "Model providers");
     await p.getByText("localtest/test-model", { exact: true }).waitFor();
-    await click(p, "Close");
+    await click(p, "Limits");
+    assert.equal(
+      await p.getByLabel("Maximum output tokens").inputValue(),
+      "4096",
+    );
+    assert.equal(await p.getByLabel("Context window").inputValue(), "16384");
+    await p.getByLabel("Maximum output tokens").fill("2048");
+    await click(p, "Save limits");
+    await p.getByText("Model limits updated").waitFor();
     await click(p, "Workspace options");
     await click(p.locator("#modal"), "Settings");
     await p.getByLabel("Load project instructions").check();

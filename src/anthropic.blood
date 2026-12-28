@@ -173,7 +173,9 @@ fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
             if f.inputs[i].closed { f.error = "Tool input already closed."; return }
             f.inputs[i].closed = true
             if f.calls[i].args.is_empty() { f.calls[i].args = "{}"; return }
-            let .Ok(doc) = try std.json.Doc.parse(f.calls[i].args) else { f.error = "Malformed tool arguments."; return }
+            // max_tokens can close a tool block in the middle of JSON.
+            // Wait for the stop reason before classifying this failure.
+            let .Ok(doc) = try std.json.Doc.parse(f.calls[i].args) else { f.truncatedInput = true; return }
             if !doc.root().is_object() { f.error = "Expected a tool input object." }
         }
         "message_delta" => {
@@ -182,6 +184,8 @@ fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
             if n.get("delta") is .Some(delta) { f.stopReason = field(delta, "stop_reason") }
         }
         "message_stop" => {
+            if f.stopReason == "max_tokens" { f.finish = "length"; return }
+            if f.truncatedInput { f.error = "Malformed tool arguments."; return }
             for block in f.thoughtBlocks {
                 if !block.closed { f.error = "Unfinished thinking block."; return }
             }

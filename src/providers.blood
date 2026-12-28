@@ -75,6 +75,13 @@ fn reserve_provider(mut list: ModelList, raw: str) -> str fails { Problem } {
     name
 }
 
+fn validate_limits(context: u64, output: u64) fails { Problem } {
+    if context < 2048 || context > 2000000 { fail invalid("Choose a context window from 2,048 to 2,000,000 tokens.") }
+    if output < 64 || output > 128000 || output >= context {
+        fail invalid("Choose an output limit of 64 to 128,000 tokens below the context window.")
+    }
+}
+
 fn file_models(provider: str, p: std.json.DocNode) -> Vec<Model> needs { std.sys.Env } fails { Problem } {
     for key in ["api", "baseUrl", "apiKey"] {
         if p.get(key) is .Some(value) && value.as_str().is_none() { fail invalid("Expected text for $key.") }
@@ -98,9 +105,11 @@ fn file_models(provider: str, p: std.json.DocNode) -> Vec<Model> needs { std.sys
         validate_model(name, "")?
         let mode = field(m, "thinkingMode")
         if !mode.is_empty() && mode != "adaptive" && mode != "manual" { fail invalid("Choose adaptive or manual thinking.") }
+        let context = number(m, "contextWindow", 32768)
+        let maxTokens = number(m, "maxTokens", std.num.min(8192u64, context / 4))
+        validate_limits(context, maxTokens)?
         out.push(Model { name, id, api: api.clone(), url: url.clone(), key: key.clone(),
-            context: std.num.clamp(number(m, "contextWindow", 32768), 2048u64, 2000000u64),
-            maxTokens: std.num.clamp(number(m, "maxTokens", 8192), 64u64, 128000u64), reasoning: yes(m, "reasoning"), thinkingMode: mode })
+            context, maxTokens, reasoning: yes(m, "reasoning"), thinkingMode: mode })
     }
     out
 }
@@ -179,6 +188,8 @@ struct Provider {
     apiKey: str
     models: Vec<str>
     reasoning: bool = false
+    maxTokens: u64 = 8192
+    contextWindow: u64 = 32768
 }
 
 @derive(std.Json)
@@ -188,6 +199,8 @@ struct ProviderCard {
     baseUrl: str
     models: Vec<str>
     credential: bool
+    maxTokens: u64
+    contextWindow: u64
 }
 
 struct Managed { entries: Vec<Provider> = [], malformed: bool = false }
@@ -217,12 +230,13 @@ fn provider_cards(dir: str, who: u64) -> Vec<ProviderCard> needs { std.sys.Fs } 
     let list = managed_providers(dir) ?? Managed {}
     for p in list.entries {
         rows.push(ProviderCard { name: p.name.clone(), api: p.api.clone(), baseUrl: p.baseUrl.clone(),
-            models: p.models.clone(), credential: !p.apiKey.is_empty() })
+            models: p.models.clone(), credential: !p.apiKey.is_empty(), maxTokens: p.maxTokens, contextWindow: p.contextWindow })
     }
     rows
 }
 
 fn managed_models(p: Provider) -> Vec<Model> needs { std.sys.Env } fails { Problem } {
+    validate_limits(p.contextWindow, p.maxTokens)?
     let url = endpoint(p.baseUrl, p.api)?
     let key = credential(p.apiKey)?
     if p.models.is_empty() { fail invalid("List at least one model.") }
@@ -230,7 +244,8 @@ fn managed_models(p: Provider) -> Vec<Model> needs { std.sys.Env } fails { Probl
     for id in p.models {
         let name = "${p.name}/${clean_name(id)?}"
         validate_model(name, "")?
-        out.push(Model { name, api: p.api.clone(), id: id.clone(), key: key.clone(), url: url.clone(), reasoning: p.reasoning })
+        out.push(Model { name, api: p.api.clone(), id: id.clone(), key: key.clone(), url: url.clone(),
+            reasoning: p.reasoning, maxTokens: p.maxTokens, context: p.contextWindow })
     }
     out
 }
@@ -267,6 +282,15 @@ fn set_provider(mut rt: Runtime, who: u64, a: Action) needs { std.sys.Fs, std.sy
         let before = list.len()
         list.retain { p => p.name != name }
         if list.len() == before { fail missing() }
+    } else if a.op == "provider-limits" {
+        validate_limits(a.contextWindow, a.maxTokens)?
+        let found = for p in mut list {
+            if p.name != name { continue }
+            p.maxTokens = a.maxTokens
+            p.contextWindow = a.contextWindow
+            break true
+        } else { false }
+        if !found { fail missing() }
     } else {
         if list.len() >= 32 { fail invalid("Up to 32 providers can be added here.") }
         if name.contains("/") || name.len() > 60 || a.folder.len() > 2048 || a.text.len() > 8192 {
@@ -280,7 +304,8 @@ fn set_provider(mut rt: Runtime, who: u64, a: Action) needs { std.sys.Fs, std.sy
         if models.is_empty() || models.len() > 64 { fail invalid("List one to 64 models per provider.") }
         let existing = read_models(rt.cfg.dir)
         let _ = reserve_provider(mut existing, name)?
-        let provider = Provider { name, api: a.kind.clone(), baseUrl: a.folder.trim(), apiKey: a.text.clone(), models, reasoning: a.flag }
+        let provider = Provider { name, api: a.kind.clone(), baseUrl: a.folder.trim(), apiKey: a.text.clone(), models,
+            reasoning: a.flag, maxTokens: a.maxTokens, contextWindow: a.contextWindow }
         let _ = managed_models(provider)?
         list.push(provider)
     }

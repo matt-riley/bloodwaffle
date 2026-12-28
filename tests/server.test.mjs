@@ -3207,3 +3207,125 @@ test("Messages replays signed and redacted thinking only to the original endpoin
     /fixture payload|signed-block|encrypted-fixture/,
   );
 });
+
+for (const [kind, limit] of [
+  ["openai-completions", "max_completion_tokens"],
+  ["openai-responses", "max_output_tokens"],
+  ["anthropic-messages", "max_tokens"],
+]) {
+  test(
+    "output limit preserves interrupted text and never dispatches partial tools for " +
+      kind,
+    async (t) => {
+      const seen = [];
+      const { call, done, providerBase, folder, stop, start } = await agent(t, {
+        blank: true,
+        onModel({ body, res }) {
+          seen.push(body);
+          const args = { path: "never.txt", content: "never" };
+          if (kind === "anthropic-messages")
+            return stream(
+              res,
+              blockStart(0, { type: "text", text: "Not finished." }),
+              blockStop(0),
+              blockStart(1, {
+                type: "tool_use",
+                name: "write",
+                id: "unfinished",
+                input: {},
+              }),
+              blockDelta(1, {
+                type: "input_json_delta",
+                partial_json: '{"path":"nev',
+              }),
+              blockStop(1),
+              ...endMessage("max_tokens"),
+            );
+          if (kind === "openai-responses")
+            return stream(
+              res,
+              {
+                type: "response.output_item.done",
+                item: {
+                  type: "function_call",
+                  name: "write",
+                  call_id: "unfinished",
+                  arguments: JSON.stringify(args),
+                },
+              },
+              {
+                type: "response.incomplete",
+                response: {
+                  status: "incomplete",
+                  incomplete_details: { reason: "max_output_tokens" },
+                  output: [
+                    {
+                      type: "message",
+                      content: [{ type: "output_text", text: "Not finished." }],
+                    },
+                  ],
+                },
+              },
+            );
+          stream(
+            res,
+            chatEvent(
+              {
+                content: "Not finished.",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "unfinished",
+                    function: {
+                      name: "write",
+                      arguments: JSON.stringify(args),
+                    },
+                  },
+                ],
+              },
+              "length",
+            ),
+          );
+        },
+      });
+      const provider = {
+        name: "limited",
+        kind,
+        folder: providerBase,
+        model: "coder",
+        maxTokens: 1024,
+        contextWindow: 16384,
+      };
+      await call("add-provider", provider);
+      await assert.rejects(
+        call("provider-limits", {
+          name: "limited",
+          contextWindow: 2048,
+          maxTokens: 4096,
+        }),
+        /output.*context/i,
+      );
+      await call("provider-limits", {
+        name: "limited",
+        contextWindow: 8192,
+        maxTokens: 768,
+      });
+      await stop();
+      await start();
+      assert.equal((await call("providers"))[0].maxTokens, 768);
+      const { id } = await call("prompt", { id: 2, text: "Begin" });
+      const state = await done(id);
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0][limit], 768);
+      assert.match(state.events.at(-1).text, /output limit.*768.*continue/i);
+      assert.match(
+        state.events.find((e) => e.kind === "assistant").text,
+        /Interrupted.*Not finished/s,
+      );
+      assert(
+        !state.events.some((e) => e.kind === "tool" || e.kind === "recovery"),
+      );
+      await assert.rejects(stat(join(folder, "never.txt")), { code: "ENOENT" });
+    },
+  );
+}

@@ -2385,6 +2385,19 @@ async function act(key, value, size) {
     case "add-provider":
       addProvider();
       break;
+    case "provider-limits": {
+      const provider = (await api("providers")).find((p) => p.name === value);
+      if (provider)
+        dialog(
+          "Model limits · " + value,
+          limitFields(provider) + submit("Save limits"),
+          async (d) => {
+            await update("provider-limits", { name: value, ...modelLimits(d) });
+            toast("Model limits updated");
+          },
+        );
+      break;
+    }
     case "remove-provider":
       if (
         await ask(
@@ -3037,6 +3050,7 @@ async function providers() {
         esc(p.models.join(", ")) +
         (p.credential ? " · Key set" : "") +
         "</small></div>" +
+        button("provider-limits", "Limits", "", p.name, "outline") +
         button("remove-provider", "Remove", "", p.name, "danger") +
         "</div>",
     )
@@ -3066,6 +3080,21 @@ async function providers() {
     true,
   );
 }
+function limitFields({ contextWindow = 32768, maxTokens = 8192 } = {}) {
+  return (
+    '<label>Context window (tokens)<input type="number" min="2048" max="2000000" name="contextWindow" required value="' +
+    contextWindow +
+    '"></label><label>Maximum output tokens<input type="number" min="64" max="128000" name="maxTokens" required value="' +
+    maxTokens +
+    '"></label><p class="dim">These limits apply to all models on this provider. Leave room for prompts, tools and history.</p>'
+  );
+}
+function modelLimits(d) {
+  return {
+    contextWindow: Number(d.contextWindow),
+    maxTokens: Number(d.maxTokens),
+  };
+}
 function addProvider() {
   const formats = [
     [
@@ -3088,12 +3117,17 @@ function addProvider() {
       '<p class="dim">Use the base URL without the endpoint path. For local chat, try <code>http://127.0.0.1:1234/v1</code>.</p>' +
       input("Model IDs, separated by commas", "model") +
       '<p class="dim">Use the exact IDs from your provider. Choose models that support streaming and tool calls.</p>' +
+      limitFields() +
       '<label class="line"><input type="checkbox" name="reasoning">These models support thinking levels</label>' +
       '<label>API key or $VARIABLE (optional)<input name="text" type="password" autocomplete="new-password"></label>' +
       '<p class="dim">Enter a variable set on the server, such as <code>$MODEL_API_KEY</code>. Pasted keys are stored in plain text in <code>providers.json</code>.</p>' +
       submit("Save provider"),
     async (d) => {
-      await api("add-provider", { ...d, flag: !!d.reasoning });
+      await api("add-provider", {
+        ...d,
+        ...modelLimits(d),
+        flag: !!d.reasoning,
+      });
       modal.querySelector('[type="password"]').value = "";
       await refresh(true);
       modal.close();
