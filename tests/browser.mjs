@@ -851,6 +851,9 @@ test("streaming keeps selected text, focus, open progress and the reader's scrol
       ]),
       ["Keep this selected", true, true, 0],
     );
+    // A narrower layout must not snap a reader back to the stream.
+    if (name === "next")
+      await page.setViewportSize({ width: 360, height: 690 });
   }
   await click(page, "Stop agent");
 });

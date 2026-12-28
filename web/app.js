@@ -532,7 +532,7 @@ async function navigate(id, replace = false) {
   );
   await refresh(true);
   sizePrompt();
-  $("#transcript").scrollTop = $("#transcript").scrollHeight;
+  scrollToLatest();
 }
 window.addEventListener("popstate", () =>
   run(() => navigate(Number(location.hash.slice(1)) || 2, true)),
@@ -1023,13 +1023,28 @@ function eventHTML(e, p) {
 // back to the bottom while they are reviewing an earlier message.
 const transcript = $("#transcript");
 let followTail = true;
+let transcriptWidth = 0;
+let transcriptHeight = 0;
+function scrollToLatest() {
+  followTail = true;
+  transcript.scrollTop = transcript.scrollHeight;
+}
 transcript.addEventListener("scroll", () => {
+  // WebKit can adjust scrollTop when text reflows and fire scroll before
+  // ResizeObserver. Preserve the reader's position from the previous size.
+  if (
+    transcript.clientWidth !== transcriptWidth ||
+    transcript.clientHeight !== transcriptHeight
+  )
+    return;
   followTail =
     transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <
     90;
 });
 new ResizeObserver(() => {
-  if (followTail) transcript.scrollTop = transcript.scrollHeight;
+  transcriptWidth = transcript.clientWidth;
+  transcriptHeight = transcript.clientHeight;
+  if (followTail) scrollToLatest();
 }).observe(transcript);
 function renderEvents(el, p) {
   const actions = worker(p) + ":" + p.running;
@@ -1108,7 +1123,7 @@ function renderChat(p) {
       )
       .join(""),
   );
-  if (follow) el.scrollTop = el.scrollHeight;
+  if (follow) scrollToLatest();
 }
 function renderDocument(p) {
   const el = $("#document");
@@ -1261,7 +1276,7 @@ async function send() {
     if (sentMode === "prompt") attachments = [];
     if (id !== selected) await navigate(id);
     else await refresh(true);
-    $("#transcript").scrollTop = $("#transcript").scrollHeight;
+    scrollToLatest();
     prompt.focus();
   } finally {
     busy = false;
