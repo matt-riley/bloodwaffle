@@ -37,8 +37,12 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
     } else if a.op == "dismiss" {
         if !can_run(db, who, a.id) { fail denied() }
         let i = locate(db, a.id)?
-        for e in mut db.places[i].events {
-            if e.kind == "request" && e.id == a.subject { e.kind = "dismissed" }
+        for j in 0..db.places[i].events.len() {
+            if db.places[i].events[j].kind == "request" && db.places[i].events[j].id == a.subject {
+                db.places[i].events[j].kind = "dismissed"
+                db.places[i].eventVersion += 1
+                break
+            }
         }
     } else {
         let cmd = a.clone()
@@ -83,7 +87,8 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.
         "state" => {
             presence(mut rt, who, a.id, a.name, now)
             if a.after == rt.revision && a.token == rt.instance { return http.Response.no_content() }
-            http.Response.json(200, snapshot(rt, who, a.id)?).with_header("X-Instance", rt.instance)
+            let cursor = if a.token == rt.instance { a.cursor.clone() } else { "" }
+            http.Response.json(200, snapshot(rt, who, a.id, cursor)?).with_header("X-Instance", rt.instance)
         }
         "search" => http.Response.json(200, search(rt.db, who, a.text)?)
         "devices" => http.Response.json(200, devices(rt.db, who, digest, now))

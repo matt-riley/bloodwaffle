@@ -48,6 +48,8 @@ struct Snapshot {
     data: str = "{}"
     dataVersion: u64 = 0
     events: Vec<Event> = []
+    cursor: str = ""
+    append: bool = false
     usage: Usage = Usage {}
     live: Live = Live {}
     actions: Vec<AgentAction> = []
@@ -74,7 +76,7 @@ fn visible_row(db: Site, who: u64, u: u64, i: u64, role: u64) -> Row {
 }
 
 // Deliberately project fields. Never serialize Site, Job, Person or Ticket over HTTP.
-fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
+fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "") -> Snapshot fails { Problem } {
     let u = person(rt.db, who)?
     let work = has_work(rt.db, who)
     let out = Snapshot { revision: rt.revision, who, name: rt.db.people[u].name.clone(), work, failed: rt.failed }
@@ -96,15 +98,40 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
     out.text = p.text.clone()
     if p.kind == "document" { out.html = md.to_html(p.text) }
     if p.kind == "widget" { out.data = p.data.clone(); out.dataVersion = p.dataVersion }
-    let machine = work && access(rt.db, who, id) >= PARTICIPATE
+    let role = access(rt.db, who, id)
+    let machine = work && role >= PARTICIPATE
     if machine {
         out.usage = p.usage.clone()
         out.folder = settings(rt.db, id, rt.cfg.folder).folder
         out.model = p.model.clone()
         out.thinking = p.thinking.clone()
     }
-    for event in p.events {
+    // A cursor is only a hint about the last visible event. Scope it to
+    // this exact projection, and replace the transcript after any edit.
+    let prefix = "$who-$id-$role-$work-${p.eventVersion}-"
+    let from: u64 = 0
+    let last: u64 = 0
+    if (try std.text.strip_prefix(cursor, prefix)) is .Ok(tail) {
+        let parsed: Option<u64> = try std.num.parse_u64(tail)
+        if parsed is .Some(at) {
+            if at == 0 { out.append = true }
+            let n = p.events.len()
+            while n > 0 && at != 0 {
+                n -= 1
+                if p.events[n].id < at { break }
+                if p.events[n].id == at && (machine || !machine_event(p.events[n].kind)) {
+                    from = n + 1
+                    last = at
+                    out.append = true
+                    break
+                }
+            }
+        }
+    }
+    for j in from..p.events.len() {
+        let event = p.events[j]
         if !machine && machine_event(event.kind) { continue }
+        last = event.id
         let e = event.clone()
         // Attachment labels can reveal private document titles or file paths.
         if e.kind == "prompt" && (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
@@ -115,6 +142,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
         if e.kind == "assistant" { e.detail = md.to_html(e.text) }
         out.events.push(e)
     }
+    out.cursor = "$prefix$last"
     for job in rt.jobs.view_linear() {
         if job.id != id { continue }
         out.live.partial = job.flow.partial.clone()

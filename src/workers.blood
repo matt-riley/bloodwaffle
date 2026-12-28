@@ -64,6 +64,7 @@ struct Job {
     sending: Vec<u64> = []
     stopping: bool = false
     ended: bool = false
+    unsaved: bool = false
     error: str = ""
     children: Vec<std.sys.IoChild>
     deadline: u64 = 0
@@ -160,6 +161,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
             }
         } else { false }
         if !found { fail missing() }
+        db.places[i].eventVersion += 1
         // A collaborator can ask to plan a task. Approving that request
         // never delegates permission to approve a plan or exit the mode.
         let text = prompt.trim()
@@ -334,6 +336,11 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
     true
 }
 
+fn set_delivery(mut p: Place, at: u64, status: str) {
+    p.events[at].delivery = status.clone()
+    p.eventVersion += 1
+}
+
 fn append_inputs(mut p: Place, positions: Vec<u64>) {
     for at in positions {
         let text = p.events[at].text.clone()
@@ -350,7 +357,7 @@ fn recheck_inputs(mut db: Site, i: u64, mut positions: Vec<u64>) -> bool {
         if can_run(db, db.places[i].events[at].author, db.places[i].id) {
             positions[kept] = at
             kept += 1
-        } else { db.places[i].events[at].delivery = "unsent" }
+        } else { set_delivery(mut db.places[i], at, "unsent") }
     }
     if kept == positions.len() { return false }
     positions.truncate(kept)
@@ -418,7 +425,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     // A complete provider reply confirms the queued inputs made it into
     // this request. Earlier failures leave them out of future model history.
     append_inputs(mut db.places[i], job.sending)
-    for at in job.sending { db.places[i].events[at].delivery = "sent" }
+    for at in job.sending { set_delivery(mut db.places[i], at, "sent") }
     job.sending.clear()
     // Tool rounds can intervene before a replacement answer arrives. Only
     // supersede the provisional message with another complete answer.
@@ -469,6 +476,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     job.next = 0
     job.flow = Flow {}
     if job.tools.is_empty() && job.steer.is_empty() && job.follow.is_empty() { job.ended = true }
+    else { job.unsaved = true }
     true
 }
 
@@ -493,6 +501,7 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     let steer_changed = recheck_inputs(mut db, i, mut job.steer)
     let follow_changed = recheck_inputs(mut db, i, mut job.follow)
     if steer_changed || follow_changed {
+        job.unsaved = true
         if job.connection == 0 && job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() &&
             job.steer.is_empty() && job.follow.is_empty() { job.ended = true }
         return true
@@ -517,9 +526,9 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     }
     if !job.sending.is_empty() {
         job.revisePlan = false
-        for at in job.sending { db.places[i].events[at].delivery = "sending" }
+        for at in job.sending { set_delivery(mut db.places[i], at, "sending") }
         if !checkpoint(db, cfg.dir) {
-            for at in job.sending { db.places[i].events[at].delivery = "unsent" }
+            for at in job.sending { set_delivery(mut db.places[i], at, "unsent") }
             job.error = "Cannot save the message queue. The queued input was not sent."
             return true
         }
@@ -539,7 +548,7 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     match result {
         .Ok(handle) => { job.connection = handle; job.lastByte = now }
         .Err(e) => {
-            for at in job.sending { db.places[i].events[at].delivery = "unsent" }
+            for at in job.sending { set_delivery(mut db.places[i], at, "unsent") }
             job.error = e.error
         }
     }
@@ -613,7 +622,9 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, std.sys.Fs, std.sys.Process }
         let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
         if !job.stopping && pump(mut rt.db, mut job, rt.cfg, now) {
             rt.revision += 1
-            rt.dirty = true
+            // Stream bytes, dialogs and shell progress live in Job, outside Site.
+            // Tool launches and results already have synchronous checkpoints.
+            if job.unsaved { rt.dirty = true; job.unsaved = false }
         }
         if job.ended || job.stopping || !job.error.is_empty() {
             finish(mut rt, move job, now)

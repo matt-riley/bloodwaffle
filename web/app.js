@@ -425,6 +425,7 @@ async function refresh(force = false) {
       id: selected,
       after,
       token: instance,
+      cursor: state?.selected === selected ? state.cursor : "",
       name: frame,
     });
     if (seq !== sequence || !auth) return;
@@ -434,6 +435,10 @@ async function refresh(force = false) {
       $("#warning").hidden = true;
     }
     if (!next) return;
+    if (next.append)
+      next.events = next.events.length
+        ? state.events.concat(next.events)
+        : state.events;
     const old = row(state?.selected);
     const lost =
       state &&

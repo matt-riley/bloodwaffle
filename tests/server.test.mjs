@@ -3741,3 +3741,95 @@ test("Responses and Messages track reported usage without exposing it to ordinar
     assert(!shared.usage?.inputTokens);
   }
 });
+
+test("state sends only new visible events and invalidates cursors on edits, access changes and restart", async (t) => {
+  const { call, token, base, api, start, stop } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Cursors",
+  });
+  await call("message", { id, text: "History".repeat(8000) });
+  const guest = await api("", {
+    op: "join",
+    name: "Editor",
+    token: (await call("invite", { id, role: 3 })).token,
+  });
+  const { id: subject } = await api(guest.token, {
+    op: "request",
+    id,
+    text: "Review this",
+  });
+  const fetchState = async (key, previous = {}) => {
+    const response = await fetch(base + "/api", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + key,
+        Origin: base,
+      },
+      body: JSON.stringify({
+        op: "state",
+        id,
+        token: previous.instance,
+        cursor: previous.cursor,
+      }),
+    });
+    assert.equal(response.status, 200);
+    return {
+      ...(await response.json()),
+      instance: response.headers.get("x-instance"),
+    };
+  };
+  const initial = await fetchState(token);
+  assert.equal(initial.events.length, 2);
+  await call("message", { id, text: "New" });
+  const update = await fetchState(token, initial);
+  assert.equal(update.append, true);
+  assert.deepEqual(
+    update.events.map((e) => e.text),
+    ["New"],
+  );
+  assert(JSON.stringify(update).length < 4096);
+  const other = await fetchState(guest.token, update);
+  assert.equal(other.append, false);
+  assert.equal(other.events.length, 3);
+  await call("dismiss", { id, subject });
+  const changed = await fetchState(token, update);
+  assert.equal(changed.append, false);
+  assert.equal(changed.events[1].kind, "dismissed");
+  await call("work", { subject: guest.id, flag: true });
+  const machine = await fetchState(guest.token);
+  await call("work", { subject: guest.id, flag: false });
+  assert.equal((await fetchState(guest.token, machine)).append, false);
+  await stop();
+  await start();
+  assert.equal((await fetchState(token, changed)).append, false);
+});
+
+test("stream updates leave the durable prompt untouched until a checkpoint", async (t) => {
+  let sink;
+  const { call, dir, done } = await agent(t, {
+    onModel: ({ res }) => {
+      sink = res;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(": start\n\n");
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Stream" });
+  await until(() => sink);
+  const path = join(dir, "site.json");
+  const { ino } = await stat(path);
+  for (let i = 1; i <= 3; i++) {
+    sink.write('data: {"choices":[{"delta":{"content":"x"}}]}\n\n');
+    await until(
+      async () => (await call("state", { id })).live.partial === "x".repeat(i),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 380));
+  }
+  assert.equal((await stat(path)).ino, ino);
+  sink.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n');
+  await done(id);
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  assert.equal(saved.places.find((p) => p.id === id).events.at(-1).text, "xxx");
+});
