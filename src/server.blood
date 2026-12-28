@@ -80,10 +80,11 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
     rt.db = move db
     rt.contentCache = ContentCache {}
     match a.op {
-        "work" | "block" | "member" | "grant" | "inherit" | "archive" | "privacy" | "defaults" => { rt.reviews.epoch += 1; rt.scans.epoch += 1 }
+        "retire" | "work" | "block" | "member" | "grant" | "inherit" | "archive" | "privacy" | "defaults" => { rt.reviews.epoch += 1; rt.scans.epoch += 1 }
         "coding" => rt.scans.epoch += 1
         _ => ()
     }
+    if a.op == "retire" || (a.op == "block" && a.flag) { rt.online.retain { p => p.who != a.subject } }
     if !rt.shells.is_empty() { close_shells(mut rt, now) }
     // Ordinary logout leaves authorised background work running. Apply
     // stronger cancellation only after the revocation has been saved.

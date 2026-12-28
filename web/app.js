@@ -1883,10 +1883,38 @@ async function sharing(id) {
     $("#roleDescription").textContent = roleDescriptions[role.value];
   };
 }
-async function people() {
+async function people(selectedGroup = 0) {
   const data = await api("share", { id: 1 });
   const persons = data.rows.filter((r) => !r.isGroup && r.id !== 1);
   const groups = data.rows.filter((r) => r.isGroup);
+  const c = data.capacity;
+  const capacity = c
+    ? '<p class="dim">' +
+      c.people +
+      " of " +
+      c.maxPeople +
+      " accounts · " +
+      c.groups +
+      " of " +
+      c.maxGroups +
+      " groups · " +
+      c.memberships +
+      " of " +
+      c.maxMemberships +
+      " memberships · " +
+      c.grants +
+      " of " +
+      c.maxGrants +
+      " explicit roles</p>"
+    : "";
+  const remove = (r, kind) =>
+    button(
+      "retire",
+      kind === "person" ? "Remove account" : "Remove group",
+      "",
+      JSON.stringify({ subject: r.id, name: r.name, kind }),
+      "outline danger",
+    );
   const rows = persons
     .map(
       (r) =>
@@ -1915,37 +1943,41 @@ async function people() {
           r.blocked ? "Unblock" : "Block",
           "",
           r.id,
-          "danger",
+          r.blocked ? "outline" : "danger",
         ) +
+        (r.blocked ? remove(r, "person") : "") +
         "</div>",
     )
     .join("");
-  const teams = groups
-    .map(
-      (g) =>
-        "<strong>" +
-        esc(g.name) +
-        '</strong><div class="menu">' +
-        persons
-          .map(
-            (p) =>
-              '<label class="line"><input type="checkbox" data-member="' +
-              p.id +
-              '" data-group="' +
-              g.id +
-              '" ' +
-              (g.members.includes(p.id) ? "checked" : "") +
-              ">" +
-              esc(p.name) +
-              "</label>",
-          )
-          .join("") +
-        "</div>",
-    )
-    .join("");
+  // Render one group's membership controls at a time, even at capacity.
+  const team = groups.find((g) => g.id === selectedGroup) || groups[0];
+  const teams = team
+    ? '<label>Manage group<select id="groupSelect">' +
+      groups.map((g) => opt(g.id, g.name, team.id)).join("") +
+      '</select></label><div class="menu">' +
+      data.rows
+        .filter((p) => !p.isGroup && (p.id !== 1 || team.members.includes(1)))
+        .map(
+          (p) =>
+            '<label class="line"><input type="checkbox" data-member="' +
+            p.id +
+            '" data-group="' +
+            team.id +
+            '" ' +
+            (team.members.includes(p.id) ? "checked" : "") +
+            ">" +
+            esc(p.name) +
+            (p.blocked ? " · blocked" : "") +
+            "</label>",
+        )
+        .join("") +
+      "</div>" +
+      (!team.members.length ? remove(team, "group") : "")
+    : "";
   dialog(
     "People and groups",
-    "<p><strong>Machine access applies across the workspace.</strong> Wherever someone is a Participant or higher, they can run the agent and open a terminal with the server account’s full access, including files outside the project.</p>" +
+    capacity +
+      "<p><strong>Machine access applies across the workspace.</strong> Wherever someone is a Participant or higher, they can run the agent and open a terminal with the server account’s full access, including files outside the project.</p>" +
       (rows ||
         '<p class="dim">People appear here after they accept an invitation.</p>') +
       '<hr><h3>Groups</h3><p class="dim">Create a group, add people, then use Share to give the group a role.</p>' +
@@ -1953,11 +1985,13 @@ async function people() {
       input("New group") +
       submit("Create group"),
     async (d) => {
-      await api("group", d);
-      await people();
+      const created = await api("group", d);
+      await people(created.id);
     },
     true,
   );
+  const picker = modal.querySelector("#groupSelect");
+  if (picker) picker.onchange = () => run(() => people(Number(picker.value)));
 }
 modal.addEventListener("change", (e) =>
   run(async () => {
@@ -1983,7 +2017,7 @@ modal.addEventListener("change", (e) =>
           flag: e.target.checked,
         });
       } finally {
-        await people();
+        await people(Number(group));
       }
     }
   }),
@@ -2935,6 +2969,21 @@ async function act(key, value, size) {
       await api("work", { subject: id, flag: false });
       await people();
       break;
+    case "retire": {
+      const record = JSON.parse(value);
+      const account = record.kind === "person";
+      const what = account ? "account" : "group";
+      const ok = await ask(
+        "Remove " + what + " " + record.name + "?",
+        account
+          ? "Permanently remove this blocked account, its access and group memberships. Past messages keep their author. A new invitation creates a separate account."
+          : "Permanently remove this empty group and its roles across the workspace.",
+        "Remove " + what,
+      );
+      if (ok) await api("retire", record);
+      if (auth) await people();
+      break;
+    }
     case "block":
     case "unblock":
       if (key === "block") {

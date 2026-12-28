@@ -5697,3 +5697,195 @@ test("content saves roll back a failed write and preserve intervening mutations 
   assert.equal((await call("history", { id: 3, version: 3 })).text, text);
   assert.equal((await call("state", { id: widget })).data, '{"n":1}');
 });
+
+test("owner can retire only blocked people and empty groups, freeing access but preserving authors", async (t) => {
+  const { call, api, token, dir, stop, start } = await agent(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Robin",
+    token: (await call("invite", { id: 2, role: 4 })).token,
+  });
+  const group = (await call("group", { name: "Project team" })).id;
+  await call("member", { id: group, subject: guest.id, flag: true });
+  await call("grant", { id: 2, subject: group, role: 3 });
+  const { id } = await call("create", {
+    kind: "session",
+    name: "Notes",
+    id: 2,
+  });
+  await api(guest.token, {
+    op: "message",
+    id,
+    text: "Prior work",
+    requestId: "early",
+  });
+  const issued = await api(guest.token, { op: "invite", id, role: 2 });
+  const person = {
+    op: "retire",
+    kind: "person",
+    subject: guest.id,
+    name: "Robin",
+  };
+  const team = {
+    op: "retire",
+    kind: "group",
+    subject: group,
+    name: "Project team",
+  };
+  await api(guest.token, team, 403);
+  await api(token, person, 409);
+  await api(token, team, 409);
+  await api(token, { ...person, subject: 1 }, 403);
+  const shared = await api(guest.token, { op: "share", id: 2 });
+  assert.equal(shared.capacity ?? null, null);
+  await call("block", { subject: guest.id, flag: true });
+  await api(guest.token, { op: "state", id }, 401);
+  await api(token, { ...person, name: "Stale" }, 409);
+  await api(token, person);
+  await api(token, team);
+  const directory = await call("share", { id: 1 });
+  assert.equal(directory.capacity.people, 1);
+  assert.equal(directory.capacity.groups, 0);
+  assert.equal(directory.capacity.grants, 0);
+  assert.equal(directory.capacity.memberships, 0);
+  assert.equal(directory.rows.length, 1);
+  await api("", { op: "join", token: issued.token, name: "New" }, 410);
+  await stop();
+  const saved = JSON.parse(await readFile(join(dir, "site.json"), "utf8"));
+  for (const [collection, key] of [
+    ["logins", "person"],
+    ["sends", "who"],
+    ["tickets", "issuedBy"],
+    ["people", "id"],
+  ])
+    assert.ok(!saved[collection].some((item) => item[key] === guest.id));
+  await start();
+  const event = (await call("state", { id })).events.at(-1);
+  assert.deepEqual(
+    [event.author, event.name, event.text],
+    [guest.id, "Robin", "Prior work"],
+  );
+  const replacement = await api("", {
+    op: "join",
+    name: "Robin",
+    token: (await call("invite", { id: 2, role: 1 })).token,
+  });
+  assert.ok(replacement.id > guest.id);
+  assert.equal(
+    (await api(replacement.token, { op: "state", id })).rows.find(
+      (r) => r.id === id,
+    ).role,
+    1,
+  );
+});
+
+test("full membership limits preserve older access and permit removal, replacement and redemption", async (t) => {
+  const { call, api, token, dir, stop, start } = await agent(t);
+  const invite = await call("invite", { id: 2, role: 2 });
+  const file = join(dir, "site.json");
+  await stop();
+  const db = JSON.parse(await readFile(file, "utf8"));
+  while (db.people.length < 512)
+    db.people.push({ id: db.next++, name: "User " + db.next });
+  db.people.at(-1).blocked = true;
+  const retired = db.people.at(-1);
+  const member = db.people[1];
+  while (db.groups.length < 128)
+    db.groups.push({
+      id: db.next++,
+      name: "group",
+      members: db.groups.length < 8 ? db.people.map((p) => p.id) : [],
+    });
+  while (db.places.length < 34)
+    db.places.push({
+      id: db.next++,
+      name: "Other",
+      kind: "project",
+      parent: 1,
+    });
+  for (const p of db.people.slice(1)) {
+    for (const place of db.places) {
+      if (db.grants.length === 16384) break;
+      db.grants.push({ place: place.id, subject: p.id, role: 2 });
+    }
+  }
+  await writeFile(file, JSON.stringify(db));
+  await start();
+  const joinNew = { op: "join", token: invite.token, name: "New" };
+  await api("", joinNew, 409);
+  await api(token, { op: "group", name: "One more" }, 409);
+  await api(
+    token,
+    { op: "member", id: db.groups.at(-1).id, subject: member.id, flag: true },
+    409,
+  );
+  await api(
+    token,
+    { op: "grant", id: 2, subject: db.groups.at(-1).id, role: 4 },
+    409,
+  );
+  const { capacity } = await call("share", { id: 1 });
+  assert.deepEqual(
+    [capacity.people, capacity.grants, capacity.groups, capacity.memberships],
+    [512, 16384, 128, 4096],
+  );
+  await call("grant", { id: 2, subject: member.id, role: 3 });
+  await call("retire", {
+    kind: "person",
+    subject: retired.id,
+    name: retired.name,
+  });
+  await call("inherit", { id: 2, subject: member.id });
+  const joined = await api("", joinNew);
+  assert.equal(
+    (await api(joined.token, { op: "state", id: 2 })).rows.find(
+      (r) => r.id === 2,
+    ).role,
+    2,
+  );
+  assert.equal(
+    (await call("share", { id: 2 })).rows.find((r) => r.id === member.id).role,
+    2,
+  );
+});
+
+test("another user's traffic cannot evict a valid send receipt", async (t) => {
+  const { call, api, token, dir, stop, start } = await agent(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Guest",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const { id } = await call("create", {
+    id: 2,
+    name: "Retries",
+    kind: "session",
+  });
+  const packet = { op: "message", id, requestId: "still-valid", text: "Once" };
+  const answer = await api(token, packet);
+  await stop();
+  const file = join(dir, "site.json");
+  const db = JSON.parse(await readFile(file, "utf8"));
+  while (db.sends.length < 2048)
+    db.sends.push({
+      ...db.sends[0],
+      who: guest.id,
+      key: "older-" + db.sends.length,
+    });
+  await writeFile(file, JSON.stringify(db));
+  await start();
+  await api(guest.token, {
+    op: "message",
+    id,
+    text: "Another",
+    requestId: "next",
+  });
+  assert.deepEqual(await api(token, packet), answer);
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(saved.sends.filter((s) => s.who === guest.id).length, 256);
+  assert.equal(
+    (await call("state", { id })).events.filter((e) => e.text === "Once")
+      .length,
+    1,
+  );
+});

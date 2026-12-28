@@ -166,3 +166,55 @@ test "only the most recent 32 sign-ins per account stay active" {
     assert authenticated(db, "device32", 36)? == OWNER
     assert authenticated(db, "other", 36)? == 4
 }
+
+test "receipt limits include the newest send and expire independently of account traffic" {
+    provide { Native } {
+        let db = fixture()
+        let other = Action { op: "request", id: 2, requestId: "other", text: "Notice" }
+        set_grant(mut db, 2, 4, PARTICIPATE, false)?
+        remember_send(mut db, 4, other, Answer { destination: 2 }, 100)
+        for n in 0..MAX_RECEIPTS+1 {
+            let action = Action { op: "message", id: 2, requestId: "m$n", text: "Message" }
+            remember_send(mut db, OWNER, action, Answer { destination: 2 }, 100+n)
+        }
+        assert db.sends.len() == MAX_RECEIPTS + 1
+        assert db.sends[0].who == 4 && db.sends[1].key == "m1"
+        assert replay_send(db, 4, other, 100 + DAY - 1)?.is_some()
+        assert replay_send(db, 4, other, 100 + DAY)?.is_none()
+    }
+}
+
+test "accepted v0.1.4 sends still replay after upgrade without accepting changed content" {
+    provide { Native } {
+        let db = fixture()
+        set_grant(mut db, 2, 4, PARTICIPATE, false)?
+        // Digests from the released CLI on a disposable two-person site.
+        let message = Action { op: "message", id: 2, kind: "session", requestId: "early", text: "Once" }
+        db.sends.push(SendReceipt { who: 4, key: "early", expires: 100, answer: Answer { id: 12, destination: 2 },
+            hash: "901cd8965937de24f94341e4a2708452688caf624bdbaf7ec2cbf0b02cec76b7" })
+        assert replay_send(db, 4, message, 3)?.is_some()
+        assert replay_send(db, OWNER, message, 3)?.is_none()
+        message.text = "Changed"
+        assert (try replay_send(db, 4, message, 3)).is_err()
+        message.text = "Once"
+        set_grant(mut db, 2, 4, VIEW, false)?
+        assert (try replay_send(db, 4, message, 3)).is_err()
+
+        let prompt = Action { op: "prompt", id: 2, requestId: "upgrade-prompt", text: "Please review",
+            files: [Attachment { name: "notes.txt", data: "U2Vlbg==" }] }
+        db.sends.push(SendReceipt { who: OWNER, key: "upgrade-prompt", expires: 100, answer: Answer { id: 2 },
+            hash: "699b3bb361b6d2ac4baab1923410fab074bf66acb4f900e389a4fbe5d6221cc4" })
+        assert replay_send(db, OWNER, prompt, 3)?.is_some()
+        prompt.files[0].root = "another"
+        assert (try replay_send(db, OWNER, prompt, 3)).is_err()
+        prompt.files[0].root = ""
+        prompt.files[0].data = "Tk8="
+        assert (try replay_send(db, OWNER, prompt, 3)).is_err()
+
+        prompt.requestId = "current"
+        remember_send(mut db, OWNER, prompt, Answer { id: 2 }, 3)
+        assert replay_send(db, OWNER, prompt, 4)?.is_some()
+        prompt.model = .Some("")
+        assert (try replay_send(db, OWNER, prompt, 4)).is_err()
+    }
+}

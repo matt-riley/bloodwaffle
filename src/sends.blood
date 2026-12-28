@@ -11,12 +11,49 @@ struct SendReceipt {
     answer: Answer
 }
 
+// A receipt is compared to the wire shape used when it was accepted.
+// v0.1.4 had no project root fields and interpreted omitted model options
+// as empty strings. The old digest must still match after an upgrade.
+@derive(std.Json)
+struct LegacySendFile { name: str, data: str, path: str, document: u64 }
+
+@derive(std.Json)
+struct LegacySend {
+    op: str, coding: Coding, id: u64, subject: u64, role: u64, version: u64
+    name: str, kind: str, text: str, folder: str, model: str, thinking: str
+    flag: bool, token: str, attachment: u64, files: Vec<LegacySendFile>
+    after: u64, cursor: str, serial: u64, requestId: str, maxTokens: u64, contextWindow: u64
+}
+
+fn receipt_hash(a: Action) -> str needs { Native } {
+    let digest = fingerprint(std.json.encode(a))
+    "v2:$digest"
+}
+
+fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
+    if hash.starts_with("v2:") { return hash == receipt_hash(a) }
+    if hash.len() != 64 || !a.root.is_empty() { return false }
+    let files: Vec<LegacySendFile> = []
+    for f in a.files {
+        if !f.root.is_empty() { return false }
+        files.push(LegacySendFile { name: f.name.clone(), data: f.data.clone(), path: f.path.clone(), document: f.document })
+    }
+    let prior = LegacySend {
+        op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
+        name: a.name.clone(), kind: a.kind.clone(), text: a.text.clone(), folder: a.folder.clone(),
+        model: a.model.clone() ?? "", thinking: a.thinking.clone() ?? "", flag: a.flag, token: a.token.clone(),
+        attachment: a.attachment, files, after: a.after, cursor: a.cursor.clone(), serial: a.serial,
+        requestId: a.requestId.clone(), maxTokens: a.maxTokens, contextWindow: a.contextWindow,
+    }
+    hash == fingerprint(std.json.encode(prior))
+}
+
 fn replay_send(db: Site, who: u64, a: Action, now: u64) -> Option<Answer> needs { Native } fails { Problem } {
     if a.requestId.is_empty() { return .None }
     if a.requestId.len() > 100 { fail invalid("Invalid request ID.") }
     for s in db.sends {
         if s.who != who || s.key != a.requestId || s.expires <= now { continue }
-        if s.hash != fingerprint(std.json.encode(a)) { fail conflict("This request ID has already been used.") }
+        if !matches_receipt(s.hash, a) { fail conflict("This request ID has already been used.") }
         let _ = check(db, who, a.id, PARTICIPATE)?
         let target = if s.answer.destination != 0 { s.answer.destination } else { s.answer.id }
         if target != 0 { let _ = check(db, who, target, VIEW)? }
@@ -25,10 +62,23 @@ fn replay_send(db: Site, who: u64, a: Action, now: u64) -> Option<Answer> needs 
     .None
 }
 
+// Independent rolling windows prevent one person's traffic from evicting
+// another person's receipt. Preserve existing receipts on upgrade until
+// their owner sends again or they expire.
+const MAX_RECEIPTS: u64 = 256
+
 fn remember_send(mut db: Site, who: u64, a: Action, answer: Answer, now: u64) needs { Native } {
     if a.requestId.is_empty() { return }
     db.sends.retain { s => s.expires > now }
-    if db.sends.len() >= 2048 { db.sends.drop_front(1) }
-    db.sends.push(SendReceipt { who, key: a.requestId.clone(), hash: fingerprint(std.json.encode(a)),
+    let count: u64 = 0
+    for s in db.sends { if s.who == who { count += 1 } }
+    if count >= MAX_RECEIPTS {
+        let prior = std.mem.take(mut db.sends)
+        for receipt in move prior {
+            if receipt.who == who && count >= MAX_RECEIPTS { count -= 1; continue }
+            db.sends.push(receipt)
+        }
+    }
+    db.sends.push(SendReceipt { who, key: a.requestId.clone(), hash: receipt_hash(a),
         expires: now + DAY, answer: answer.clone() })
 }

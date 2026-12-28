@@ -43,6 +43,7 @@ fn authenticated(db: Site, digest: str, now: u64) -> u64 fails { Problem } {
 fn prune(mut db: Site, now: u64) {
     db.logins.retain { l => l.expires > now }
     db.tickets.retain { t => t.expires > now }
+    db.sends.retain { s => s.expires > now }
 }
 
 fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fails { Problem } {
@@ -89,6 +90,8 @@ fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 f
         } else {
             if access(db, t.issuedBy, t.place) < ADMIN { fail denied() }
             if who == 0 {
+                if db.people.len() >= MAX_PEOPLE { fail conflict("The site has reached its account limit. Ask the owner to free a place.") }
+                grant_space(db)?
                 let label = clean_name(name)?
                 who = mint(mut db)
                 db.people.push(Person { id: who, name: label })

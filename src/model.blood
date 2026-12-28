@@ -299,12 +299,14 @@ fn new_place(mut db: Site, who: u64, a: Action, now: u64) -> u64 fails { Problem
     if !a.folder.is_empty() && (who != OWNER || a.kind != "project") { fail denied() }
     if a.text.len() > 262144 || (!is_content(a.kind) && !a.text.is_empty()) { fail invalid("Invalid content. The limit is 256 KiB.") }
     let name = clean_name(a.name)?
+    let direct = who != OWNER && access(db, who, a.id) >= EDIT
+    if direct { grant_space(db)? }
     let id = mint(mut db)
     db.places.push(Place {
         id, parent: a.id, kind: a.kind.clone(), name, folder: a.folder.clone(),
         isolated: a.flag, updated: now, text: a.text.clone(),
     })
-    if who != OWNER && access(db, who, a.id) >= EDIT { db.grants.push(Grant { place: id, subject: who, role: ADMIN }) }
+    if direct { db.grants.push(Grant { place: id, subject: who, role: ADMIN }) }
     id
 }
 
@@ -336,6 +338,15 @@ fn share_role(db: Site, who: u64, id: u64, subject: u64) -> Option<ShareRole> {
 fn set_grant(mut db: Site, id: u64, subject: u64, role: u64, remove: bool) fails { Problem } {
     if subject == OWNER || role > ADMIN { fail invalid("Invalid grant.") }
     if (try person(db, subject)).is_err() && (try group(db, subject)).is_err() { fail missing() }
+    if !remove {
+        for i in 0..db.grants.len() {
+            if db.grants[i].place == id && db.grants[i].subject == subject {
+                db.grants[i].role = role
+                return
+            }
+        }
+        grant_space(db)?
+    }
     db.grants.retain { g => g.place != id || g.subject != subject }
     if !remove { db.grants.push(Grant { place: id, subject, role }) }
 }
@@ -378,8 +389,10 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
                 db.tickets.retain { t => t.person != a.subject && t.issuedBy != a.subject }
             }
         }
+        "retire" => retire(mut db, who, a)?
         "group" => {
             if who != OWNER { fail denied() }
+            if db.groups.len() >= MAX_GROUPS { fail conflict("The site has reached its group limit. Remove an empty group first.") }
             let id = mint(mut db)
             db.groups.push(Group { id, name: clean_name(a.name)? })
             return Answer { id }
@@ -388,6 +401,9 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
             if who != OWNER { fail denied() }
             let g = group(db, a.id)?
             let _ = person(db, a.subject)?
+            if a.flag && !db.groups[g].members.contains(a.subject) && capacity(db).memberships >= MAX_MEMBERSHIPS {
+                fail conflict("The site has reached its membership limit. Remove a group membership first.")
+            }
             db.groups[g].members.retain { m => m != a.subject }
             if a.flag { db.groups[g].members.push(a.subject) }
         }
