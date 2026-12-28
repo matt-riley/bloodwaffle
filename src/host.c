@@ -120,6 +120,7 @@ int32_t bw_pid(void) { return (int32_t)getpid(); }
 #include <util.h>
 #else
 #include <pty.h>
+#include <dirent.h>
 #endif
 
 static int configure_master(int fd) {
@@ -176,8 +177,9 @@ int32_t bw_term_open(const char *src, size_t n, int32_t *master, size_t count) {
     if (!configure_master(fd)) {
         close(fd);
         kill(pid, SIGKILL);
-        reap_child(pid, 0);
-        return -1;
+        // The owner will reap this child outside the server mutex.
+        *master = -1;
+        return pid;
     }
     *master = fd;
     return pid;
@@ -208,30 +210,42 @@ static void end_job(pid_t session, pid_t member) {
         kill(-group, SIGKILL);
 }
 
+// A pipeline or a nested interactive shell can start more job-control
+// groups, even after its parent exits. The unreaped session leader keeps
+// the session ID reserved while we find those groups. Never follow setsid.
 static void end_terminal_jobs(pid_t pid, int fd) {
-    end_job(pid, tcgetpgrp(fd));
+    if (fd >= 0) end_job(pid, tcgetpgrp(fd));
 #ifdef __APPLE__
-    pid_t children[1024] = {0};
-    int count = proc_listchildpids(pid, children, sizeof(children));
-    for (int i = 0; i < count && i < 1024; ++i) end_job(pid, children[i]);
+    int size = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    if (size <= 0 || size > INT_MAX - 4096) return;
+    size += 4096;
+    pid_t *members = malloc((size_t)size);
+    if (!members) return;
+    int bytes = proc_listpids(PROC_ALL_PIDS, 0, members, size);
+    for (int i = 0; i < bytes / (int)sizeof(pid_t); ++i) end_job(pid, members[i]);
+    free(members);
 #else
-    char path[96];
-    snprintf(path, sizeof(path), "/proc/%d/task/%d/children", pid, pid);
-    FILE *children = fopen(path, "re");
-    if (!children) return;
-    int child;
-    while (fscanf(children, "%d", &child) == 1) end_job(pid, child);
-    fclose(children);
+    DIR *processes = opendir("/proc");
+    if (!processes) return;
+    struct dirent *entry;
+    while ((entry = readdir(processes))) {
+        char *end;
+        long member = strtol(entry->d_name, &end, 10);
+        if (!*end && member > 1 && member <= INT_MAX) end_job(pid, (pid_t)member);
+    }
+    closedir(processes);
 #endif
 }
 
 void bw_term_close(int32_t pid, int32_t fd) {
     if (pid <= 1) { close(fd); return; }
     if (getsid(pid) == pid) {
+        kill(-pid, SIGSTOP);
         end_terminal_jobs(pid, fd);
         kill(-pid, SIGKILL);
+        end_terminal_jobs(pid, fd);
     }
-    close(fd);
+    if (fd >= 0) close(fd);
     if (reap_child(pid, WNOHANG) == 0) {
         kill(pid, SIGKILL);
         reap_child(pid, 0);

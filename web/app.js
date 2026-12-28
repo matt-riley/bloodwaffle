@@ -397,6 +397,7 @@ function signOut(message = "", remove = true) {
   sequence++;
   endNavigation();
   closePanel();
+  for (const session of terminals.values()) disposeTerminal(session);
   stopWidget();
   auth = "";
   state = null;
@@ -544,6 +545,14 @@ function purgeRevoked(next) {
     state.rows.filter((r) => r.role > (roles.get(r.id) || 0)).map((r) => r.id),
   );
   const machine = state.work && !next.work;
+  for (const session of terminals.values()) {
+    if (
+      machine ||
+      (roles.get(session.id) || 0) < 2 ||
+      !next.rows.find((r) => r.id === session.id)?.active
+    )
+      disposeTerminal(session);
+  }
   if (!reduced.size && !machine) return false;
   const lost = (id) => (roles.get(id) || 0) < 2;
   const inaccessible = (file) => file.document && !roles.has(file.document);
@@ -600,6 +609,15 @@ function purgeRevoked(next) {
   } else attachments = prune(attachments);
   return revoked;
 }
+function renderWarning() {
+  const warning = $("#warning");
+  const messages = [];
+  if (!connected) messages.push("Connection interrupted. Retrying…");
+  if (state?.failed)
+    messages.push("Changes are in memory. Could not write to disk. Retrying…");
+  warning.textContent = messages.join(" ");
+  warning.hidden = messages.length === 0;
+}
 async function refresh(force = false, route = null) {
   if (!auth || (!force && reads) || navigation !== route) return;
   const target = route?.id ?? selected;
@@ -618,7 +636,7 @@ async function refresh(force = false, route = null) {
     if (!connected) {
       connected = true;
       app.classList.remove("offline");
-      $("#warning").hidden = true;
+      renderWarning();
     }
     if (!next) return;
     if (next.append)
@@ -702,10 +720,7 @@ async function refresh(force = false, route = null) {
     connected = false;
     app.classList.add("offline");
     if (app.hidden) login(e.message);
-    else {
-      $("#warning").textContent = "Connection interrupted. Retrying…";
-      $("#warning").hidden = false;
-    }
+    else renderWarning();
     if (force) throw e;
   } finally {
     reads--;
@@ -947,11 +962,7 @@ function render() {
   if (p?.kind !== "session") setHTML($("#transcript"), "");
   $("#composer").hidden = doc || applet || !canWrite;
   $("#readOnly").hidden = !!(canWrite || doc || applet);
-  if (state.failed) {
-    $("#warning").textContent =
-      "Changes are in memory. Could not write to disk. Retrying…";
-    $("#warning").hidden = false;
-  } else if (connected) $("#warning").hidden = true;
+  renderWarning();
   if (!p) {
     setHTML(
       $("#readOnly"),
@@ -1728,7 +1739,8 @@ async function devices() {
     .join("");
   dialog(
     "Devices and links",
-    html +
+    "<p>Signing out another device ends its terminals and agent runs. Signing out here keeps active runs going. Unsent instructions and unused approvals expire with the device.</p>" +
+      html +
       "<hr>" +
       button(
         "login-link",
@@ -2249,6 +2261,7 @@ function agentDialog(id) {
   );
 }
 
+const terminals = new Map();
 let shell,
   folderRoot = "",
   folderPath = "";
@@ -2260,6 +2273,27 @@ function syncPanel() {
     $("#panel [data-act=panel-close]")?.focus();
 }
 new ResizeObserver(syncPanel).observe($("#work"));
+function disposeTerminal(session) {
+  if (terminals.get(session.id) !== session) return;
+  terminals.delete(session.id);
+  if (shell === session) shell = null;
+  session.cancel();
+  session.resize.disconnect();
+  session.term.dispose();
+}
+async function endTerminal() {
+  const session = shell;
+  if (!session) return;
+  if (!session.ended) {
+    try {
+      await api("term-close", { id: session.id, token: session.token });
+    } catch (e) {
+      if (e.status !== 404) throw e;
+    }
+  }
+  if (shell === session) closePanel();
+  disposeTerminal(session);
+}
 function closePanel() {
   const restore = panel === "terminal" ? "terminal" : "files";
   const returnFocus = $("#panel").contains(document.activeElement);
@@ -2267,8 +2301,7 @@ function closePanel() {
     const s = shell;
     shell = null;
     s.resize.disconnect();
-    s.term.dispose();
-    if (auth) api("term-close", { id: s.id, token: s.token }).catch(() => {});
+    if (s.ended) disposeTerminal(s);
   }
   panel = "";
   $("#panel").hidden = true;
@@ -2294,7 +2327,9 @@ function panelBase(kind, title, back = false) {
       : kind === "changes"
         ? button("browse", "Browse", "file", "", "small")
         : "") +
-    (kind === "terminal" ? "" : ib("reload-panel", "Refresh", "refresh")) +
+    (kind === "terminal"
+      ? button("term-end", "End terminal", "stop", "", "small danger")
+      : ib("reload-panel", "Refresh", "refresh")) +
     ib("panel-close", "Close panel", "close") +
     '</div><div id="panelbody"></div>';
   syncPanel();
@@ -2432,6 +2467,16 @@ async function terminal() {
   closePanel();
   const id = selected,
     el = panelBase("terminal", "Terminal");
+  const previous = terminals.get(id);
+  if (previous) {
+    shell = previous;
+    el.replaceWith(previous.el);
+    previous.heading = $("#panel .panelbar strong");
+    previous.resize.observe(previous.el);
+    previous.fit.fit();
+    previous.term.focus();
+    return;
+  }
   if (!window.Terminal) await loadScript("/xterm.js");
   if (!window.FitAddon) await loadScript("/fit.js");
   if (!el.isConnected) return;
@@ -2454,17 +2499,26 @@ async function terminal() {
   term.focus();
   const resize = new ResizeObserver(() => fit.fit());
   resize.observe(el);
-  const s = (shell = { term, id, token, resize });
-  const heading = $("#panel .panelbar strong");
+  const s = (shell = {
+    term,
+    id,
+    token,
+    resize,
+    el,
+    fit,
+    ended: false,
+    heading: $("#panel .panelbar strong"),
+    cancel: () => clearTimeout(timer),
+  });
+  terminals.set(id, s);
   let input = "",
     active = false,
-    ended = false,
     packet = null,
     serial = 0,
     delay = 0,
     timer;
   term.onData((d) => {
-    if (ended || s !== shell) return;
+    if (s.ended || s !== shell) return;
     if (input.length + d.length > 65536) {
       toast("Terminal input is full. Wait for the connection to catch up.");
       return;
@@ -2475,13 +2529,14 @@ async function terminal() {
     run(exchange);
   });
   async function exchange() {
-    if (s !== shell || active || ended) return;
+    if (terminals.get(id) !== s || active || s.ended) return;
     active = true;
     try {
       if (!packet) {
         packet = {
           id,
           token,
+          kind: s === shell ? "" : "drain",
           serial: ++serial,
           text: input,
           subject: term.cols,
@@ -2490,38 +2545,48 @@ async function terminal() {
         input = "";
       }
       const r = await api("term", packet);
-      if (s !== shell) return;
+      if (terminals.get(id) !== s) return;
       delay = 0;
-      heading.textContent = "Terminal";
+      s.heading.textContent = "Terminal";
       if (r.ended) {
-        ended = true;
+        s.ended = true;
+        if (s !== shell) {
+          disposeTerminal(s);
+          return;
+        }
         term.writeln("\r\n[Process exited]");
         return;
       }
       if (r.serial !== serial) {
-        closePanel();
+        if (s === shell) closePanel();
+        disposeTerminal(s);
         toast("Terminal response was out of order.");
         return;
       }
       packet = null;
       if (r.data)
         term.write(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
-      timer = setTimeout(() => run(exchange), input ? 0 : r.data ? 25 : 140);
+      timer = setTimeout(
+        () => run(exchange),
+        input ? 0 : r.data ? 25 : s === shell ? 140 : 1200,
+      );
     } catch (e) {
-      if (s !== shell) return;
+      if (terminals.get(id) !== s) return;
       if (
         !e.status ||
         e.status === 408 ||
         e.status === 429 ||
         e.status >= 500
       ) {
-        heading.textContent = "Terminal · Reconnecting…";
+        s.heading.textContent = "Terminal · Reconnecting…";
         delay = Math.min(5000, delay ? delay * 2 : 250);
         timer = setTimeout(() => run(exchange), delay);
         return;
       }
-      closePanel();
-      throw e;
+      const visible = s === shell;
+      if (visible) closePanel();
+      disposeTerminal(s);
+      if (visible) throw e;
     } finally {
       active = false;
     }
@@ -2822,7 +2887,7 @@ async function act(key, value, size) {
         key === "logoutAll" &&
         !(await ask(
           "Sign out on all devices?",
-          "This includes this device. Your open terminals will close and unused device links will stop working." +
+          "This includes this device. All your agent runs and terminals will stop, and unused device links will stop working." +
             (unsaved ? warning : ""),
           "Sign out everywhere",
         ))
@@ -2980,6 +3045,9 @@ async function act(key, value, size) {
       break;
     case "review-back":
       await changes(reviewPath ? reviewCommit : "");
+      break;
+    case "term-end":
+      await endTerminal();
       break;
     case "terminal":
       if (panel === "terminal") closePanel();

@@ -21,37 +21,72 @@ struct Output { token: str = "", data: str = "", ended: bool = false, serial: u6
 
 fn shell_alive(db: Site, t: Shell, now: u64, uptime: u64) -> bool {
     if uptime >= t.last + 1200000 || !can_run(db, t.who, t.id) { return false }
-    for login in db.logins {
-        if login.id == t.login && login.person == t.who && login.expires > now { return true }
-    }
-    false
+    has_login(db, t.who, t.login, now)
 }
 
-fn close_shells(mut rt: Runtime, now: u64) needs { HostControl } {
+@derive(Copy)
+struct ClosingShell { pid: i32, fd: i32 }
+
+struct Reapers {
+    pending: Vec<ClosingShell> = []
+    workers: Vec<std.sys.Thread<i32>> = Vec.new_linear<std.sys.Thread<i32>>()
+}
+
+// Invalidate the handle immediately. Each worker exclusively owns one PTY
+// and child PID. Pending plus active shells share the same 16-slot bound.
+fn close_shells(mut rt: Runtime, now: u64) {
     for t in rt.shells {
-        if !shell_alive(rt.db, t, now, rt.uptime) { HostControl.term_close(t.pid, t.fd) }
+        if !shell_alive(rt.db, t, now, rt.uptime) { rt.reapers.pending.push(ClosingShell { pid: t.pid, fd: t.fd }) }
     }
     rt.shells.retain { t => shell_alive(rt.db, t, now, rt.uptime) }
 }
 
+fn collect_reapers(mut pool: Reapers) needs { Native, std.sys.Threads } {
+    let n = pool.workers.len()
+    while n > 0 {
+        n -= 1
+        if !std.sys.Thread.is_finished(pool.workers.view_linear()[n]) { continue }
+        if (try pool.workers.swap_remove(n)) is .Ok(worker) { let _ = std.sys.Thread.join(move worker) }
+    }
+    while !pool.pending.is_empty() {
+        let task = pool.pending[0]
+        let result = std.sys.Thread.spawn(task, { move item =>
+            Native.term_close(item.pid, item.fd)
+            item.pid
+        })
+        let .Ok(thread) = result else { return }
+        pool.workers.push_linear(move thread)
+        pool.pending.drop_front(1)
+    }
+}
+
+fn drain_reapers(move pool: Reapers) needs { Native } {
+    let Reapers { pending, workers } = move pool
+    for task in pending { Native.term_close(task.pid, task.fd) }
+    for worker in move workers { let _ = std.sys.Thread.join(move worker) }
+}
+
 fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Output needs { Native, HostControl, std.sys.Random } fails { Problem } {
     if !can_run(rt.db, who, a.id) { fail denied() }
-    let login = for l in rt.db.logins {
-        if l.person == who && l.digest == digest && l.expires > now { break l.id }
-    } else { fail denied() }
+    let login = login_id(rt.db, who, digest, now)?
     if a.op == "term-open" {
-        if rt.shells.len() >= 16 { fail unavailable("Close another terminal first.") }
+        if rt.shells.len() + rt.reapers.pending.len() + rt.reapers.workers.len() >= 16 { fail unavailable("Close another terminal first.") }
         let key = secret()?
         let folder = settings(rt.db, a.id, rt.cfg.folder).folder
         let fd: Vec<i32> = [0]
         let pid = HostControl.term_open(folder, mut fd)
         if pid <= 0 { fail unavailable("Could not open a shell.") }
+        if fd[0] < 0 {
+            rt.reapers.pending.push(ClosingShell { pid, fd: -1 })
+            fail unavailable("Could not configure the terminal.")
+        }
         rt.shells.push(Shell { key: key.clone(), who, login, id: a.id, pid, fd: fd[0], last: rt.uptime })
         return Output { token: key }
     }
     for i in 0..rt.shells.len() {
         if rt.shells[i].key != a.token || rt.shells[i].who != who || rt.shells[i].login != login || rt.shells[i].id != a.id { continue }
-        rt.shells[i].last = rt.uptime
+        if !shell_alive(rt.db, rt.shells[i], now, rt.uptime) { fail missing() }
+        if a.kind != "drain" || !a.text.is_empty() { rt.shells[i].last = rt.uptime }
         let fd = rt.shells[i].fd
         if a.op != "term-close" {
             // One outstanding exchange per client. Retry both halves of a
@@ -83,7 +118,7 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
             }
         }
         let t = rt.shells.remove(i) ?? fail missing()
-        HostControl.term_close(t.pid, t.fd)
+        rt.reapers.pending.push(ClosingShell { pid: t.pid, fd: t.fd })
         return Output { ended: true }
     }
     fail missing()

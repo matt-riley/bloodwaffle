@@ -57,6 +57,11 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         if cmd.op == "defaults" {
             // A session may inherit its folder from a distant ancestor. Compare
             // the effective paths before committing a change to the tree.
+            for shell in rt.shells {
+                if settings(db, shell.id, rt.cfg.folder).folder != settings(rt.db, shell.id, rt.cfg.folder).folder {
+                    fail conflict("End the open terminal before changing its project folder.")
+                }
+            }
             for job in rt.jobs.view_linear() {
                 let before = settings(rt.db, job.id, rt.cfg.folder).folder
                 if settings(db, job.id, rt.cfg.folder).folder != before {
@@ -73,6 +78,13 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
     } else { save(db, rt.cfg.dir)? }
     rt.db = move db
     if !rt.shells.is_empty() { close_shells(mut rt, now) }
+    // Ordinary logout leaves authorised background work running. Apply
+    // stronger cancellation only after the revocation has been saved.
+    if a.op == "logoutAll" || a.op == "revoke" {
+        for job in mut rt.jobs {
+            if job.who == who && (a.op == "logoutAll" || job.login == a.id) { job.stopping = true }
+        }
+    }
     rt.revision += 1
     rt.dirty = false
     rt.failed = false
@@ -138,7 +150,8 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
         }
         "approve" | "prompt" | "plan" | "approve-plan" => http.Response.json(200, prompt_action(mut rt, who, digest, a, now)?)
         "abort" | "steer" | "follow_up" | "dialog" => {
-            control(mut rt, who, a, now)?
+            let login = login_id(rt.db, who, digest, now)?
+            control(mut rt, who, a, now, login)?
             http.Response.json(200, Answer {})
         }
         _ => http.Response.json(200, transact(mut rt, who, digest, a, now)?)
