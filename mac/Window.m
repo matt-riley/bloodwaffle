@@ -33,11 +33,21 @@ void waffle_error(const char *p, size_t n) {
 @property NSURL *home;
 @property WKWebsiteDataStore *store;
 @property NSMutableArray<NSWindow *> *windows;
+@property NSMapTable<WKWebView *, NSURL *> *destinations;
+@property NSHashTable<WKWebView *> *retrying;
 @property BOOL test;
 @property BOOL loaded;
 @end
 
 @implementation WaffleHost
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _destinations = [NSMapTable weakToStrongObjectsMapTable];
+        _retrying = [NSHashTable weakObjectsHashTable];
+    }
+    return self;
+}
 - (void)stop {
     [NSApp stop:nil];
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
@@ -142,6 +152,48 @@ void waffle_error(const char *p, size_t n) {
     return [url.scheme isEqual:self.home.scheme] && [url.host isEqual:self.home.host] &&
         [url.port isEqual:self.home.port] && !url.user && !url.password;
 }
+- (void)presentRetry:(NSAlert *)alert window:(NSWindow *)window reply:(void (^)(NSModalResponse))reply {
+    [alert beginSheetModalForWindow:window completionHandler:reply];
+}
+- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+    [self.destinations removeObjectForKey:web];
+}
+- (void)failedNavigation:(WKWebView *)web error:(NSError *)error {
+    if ([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
+    if ([self browserForWindow:web.window] != web || [self.retrying containsObject:web]) return;
+    NSURL *destination = [self.destinations objectForKey:web];
+    if (!destination) destination = [self local:web.URL] ? web.URL : self.home;
+    [self.destinations removeObjectForKey:web];
+    [self.retrying addObject:web];
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Couldn’t load Bloodwaffle";
+    // A failed initial URL can contain a one-use owner link. Never show
+    // the underlying URL or the network error's full description.
+    alert.informativeText = @"Check that the local server is running, then try again.";
+    [alert addButtonWithTitle:@"Retry"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [self presentRetry:alert window:web.window reply:^(NSModalResponse choice) {
+        [self.retrying removeObject:web];
+        if (choice == NSAlertFirstButtonReturn && [self browserForWindow:web.window] == web)
+            [web loadRequest:[NSURLRequest requestWithURL:destination]];
+    }];
+}
+- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self failedNavigation:web error:error];
+}
+- (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self failedNavigation:web error:error];
+}
+- (WKWebView *)webView:(WKWebView *)web createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+    forNavigationAction:(WKNavigationAction *)nav windowFeatures:(WKWindowFeatures *)features {
+    // Open a local link in the same signed-in view. Embedded content must
+    // never be able to navigate its host window via a popup.
+    if (!nav.targetFrame && nav.sourceFrame.isMainFrame && [self local:web.URL] &&
+        [self local:nav.request.URL] && [nav.request.HTTPMethod isEqual:@"GET"]) {
+        [web loadRequest:nav.request];
+    }
+    return nil;
+}
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)nav
     decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
     NSURL *url = nav.request.URL;
@@ -150,7 +202,12 @@ void waffle_error(const char *p, size_t n) {
         decision(WKNavigationActionPolicyDownload);
         return;
     }
-    if ([self local:url]) { decision(WKNavigationActionPolicyAllow); return; }
+    if ([self local:url]) {
+        if (nav.targetFrame.isMainFrame && [nav.request.HTTPMethod isEqual:@"GET"])
+            [self.destinations setObject:url forKey:web];
+        decision(WKNavigationActionPolicyAllow);
+        return;
+    }
     if (nav.sourceFrame.isMainFrame && nav.navigationType == WKNavigationTypeLinkActivated &&
         ([@[@"https",@"http",@"mailto"] containsObject:url.scheme])) [NSWorkspace.sharedWorkspace openURL:url];
     decision(WKNavigationActionPolicyCancel);
