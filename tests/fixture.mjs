@@ -48,7 +48,14 @@ async function listen(server) {
 
 export async function setup(
   t,
-  { quiet = false, host = "", respond, blank = false, onModel } = {},
+  {
+    quiet = false,
+    host = "",
+    respond,
+    blank = false,
+    onModel,
+    reasoning = false,
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "bloodwaffle-integration-"));
   const dir = join(root, "data"),
@@ -181,6 +188,7 @@ export async function setup(
               {
                 id: "test-model",
                 name: "Test",
+                reasoning,
                 input: ["text", "image"],
                 contextWindow: 32768,
                 maxTokens: 4096,

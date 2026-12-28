@@ -21,6 +21,7 @@ struct Message {
     reasoning: Vec<str> = []
     chatField: str = ""
     thinking: Vec<Thought> = []
+    prefix: str = ""
 }
 
 @derive(std.Json, Copy)
@@ -155,8 +156,9 @@ fn chat_body(m: Model, opts: Settings, history: Vec<Message>) -> str {
         tools.push("{\"type\":\"function\",\"function\":{\"name\":${q(spec.name)},\"description\":${q(spec.description)},\"parameters\":${spec.schema}}}")
     }
     if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, ",")}]") }
-    if m.reasoning && !opts.thinking.is_empty() && opts.thinking != "off" {
-        body.push(",\"reasoning_effort\":${q(opts.thinking)}")
+    let effort = openai_effort(opts.thinking)
+    if m.reasoning && !effort.is_empty() {
+        body.push(",\"reasoning_effort\":${q(effort)}")
     }
     body.push("}")
     body
@@ -203,9 +205,10 @@ fn adapt_history(mut history: Vec<Message>, model: Model) {
 }
 
 fn request_model(m: Model, settings: Settings, original: Vec<Message>, active: u64, compact: bool,
-    mut usage: Usage) -> i32 needs { HostControl } fails { Problem } {
+    mut flow: Flow) -> i32 needs { HostControl, Native } fails { Problem } {
     let opts = settings.clone()
-    let history = request_history(m, mut opts, original, active, compact, mut usage)?
+    check_thinking(m, opts.thinking)?
+    let history = request_history(m, mut opts, original, active, compact, mut flow.usage)?
     adapt_history(mut history, m)
     let headers = "Content-Type: application/json\nAccept: text/event-stream\nExpect:\n"
     let body = ""
@@ -213,11 +216,9 @@ fn request_model(m: Model, settings: Settings, original: Vec<Message>, active: u
         if !m.key.is_empty() { headers.push("Authorization: Bearer ${m.key}\n") }
         body = if m.api == "openai-responses" { responses_body(m, opts, history) } else { chat_body(m, opts, history) }
     } else if m.api == "anthropic-messages" {
-        if m.reasoning && !opts.thinking.is_empty() && opts.thinking != "off" && manual_thinking(m) && m.maxTokens <= 1024 {
-            fail invalid("Manual thinking requires an output limit above 1,024 tokens. Increase the limit or turn thinking off.")
-        }
         headers.push("anthropic-version: 2023-06-01\n")
         if !m.key.is_empty() { headers.push("x-api-key: ${m.key}\n") }
+        flow.prefix = bind_thinking(mut history, m, opts)
         body = anthropic_body(m, opts, history)
     } else { fail invalid("Unsupported provider API.") }
     if body.len() > 24 * 1024 * 1024 { fail invalid("The model request is too large. Start a new session.") }

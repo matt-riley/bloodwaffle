@@ -19,7 +19,7 @@ fn manual_thinking(model: Model) -> bool {
 }
 
 fn thinking_options(model: Model, level: str) -> str {
-    if !model.reasoning || level.is_empty() { return "" }
+    if !model.reasoning || level.is_empty() || level == "default" { return "" }
     if level == "off" { return ",\"thinking\":{\"type\":\"disabled\"}" }
     if manual_thinking(model) {
         let target: u64 = match level {
@@ -31,8 +31,23 @@ fn thinking_options(model: Model, level: str) -> str {
         let room = std.num.max(1024u64, model.maxTokens / 2)
         return ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":${std.num.min(target, room)}}"
     }
-    let effort = if level == "minimal" { "low" } else if level == "xhigh" { "high" } else { level.clone() }
-    ",\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":${q(effort)}}"
+    ",\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":${q(level)}}"
+}
+
+// The signature on each thinking block also depends on the earlier input.
+// Compute the chain on the fitted, adapted copy. Removing one invalid block
+// changes the chain for all later blocks, including after a restart.
+fn bind_thinking(mut history: Vec<Message>, model: Model, opts: Settings) -> str needs { Native } {
+    let prefix = fingerprint("${model.scope}\n${system_prompt(opts)}")
+    for spec in specifications(opts.coding) {
+        prefix = fingerprint("$prefix${q(spec.name)}${q(spec.description)}${spec.schema}")
+    }
+    for m in mut history {
+        if m.provider != model.scope || opts.thinking == "off" || m.prefix != prefix { m.thinking.clear() }
+        m.prefix = ""
+        prefix = fingerprint("$prefix${std.json.encode(m)}")
+    }
+    prefix
 }
 
 // Anthropic's tool results are adjacent blocks in the next user message,
