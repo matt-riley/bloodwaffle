@@ -1,0 +1,67 @@
+namespace bloodwaffle
+
+const ERROR_BYTES: u64 = 32768
+
+fn provider_detail(message: str, key: str) -> str {
+    if message.len() > ERROR_BYTES { return "Provider error details were too large." }
+    let clean = if key.is_empty() { message.clone() } else { message.replace(key, "[redacted]") }
+    clip(inspect_credentials(clean.trim(), true).text, 1024)
+}
+
+// Never interpret the body of a failed HTTP response as a model stream.
+// Keep just the provider's explanation, not a copy of the request or headers.
+fn http_detail(bytes: Vec<u8>) -> str {
+    let .Ok(raw) = try std.text.from_utf8(bytes) else { return "" }
+    let .Ok(doc) = try std.json.Doc.parse(raw) else { return "" }
+    let node = doc.root()
+    if node.get("error") is .Some(error) {
+        let message = field(error, "message")
+        if !message.is_empty() { return message }
+        if error.as_str() is .Some(text) { return text.clone() }
+    }
+    let message = field(node, "message")
+    if message.is_empty() { field(node, "detail") } else { message }
+}
+
+fn transient_failure(status: i32, result: i32) -> bool {
+    match status {
+        408 | 429 | 500 | 502 | 503 | 504 | 529 => true
+        // libcurl host resolution, connect, empty reply, send or receive
+        // errors before response headers. Never retry an interrupted stream.
+        0 => result == -1006 || result == -1007 || result == -1052 || result == -1055 || result == -1056
+        _ => false
+    }
+}
+
+fn context_error(status: i32, message: str) -> bool {
+    if status != 400 && status != 413 && status != 422 { return false }
+    let text = std.text.lower(message)
+    for reason in ["context_length_exceeded", "maximum context length", "context window", "prompt is too long", "too many input tokens"] {
+        if text.contains(reason) { return true }
+    }
+    false
+}
+
+fn model_failure(mut job: Job, status: i32, result: i32, delay: u64, now: u64) {
+    let reason = ""
+    if status != 0 && status != 200 {
+        reason = "Model provider returned HTTP $status."
+        let detail = provider_detail(http_detail(job.flow.buffer), job.model.key)
+        if !detail.is_empty() { reason.push(" $detail") }
+    } else if result == -1028 { reason = "The model connection timed out." }
+    else { reason = "Model connection failed ($result). Check your provider URL and network." }
+    // Limit automatic retries to the opening request. Once a model round,
+    // a tool, or queued input is involved the user decides how to proceed.
+    let reduce = !job.compact && job.flow.usage.previous > 0 && context_error(status, reason)
+    if (reduce || transient_failure(status, result)) && job.retries < 2 && delay <= 30 && job.round == job.retries + 1 &&
+        job.flow.bytes == 0 && job.steer.is_empty() && job.follow.is_empty() && job.sending.is_empty() {
+        let backoff: u64 = if job.retries == 0 { 500 } else { 1000 }
+        job.retryAt = now + std.num.max(backoff, delay * 1000)
+        job.retryReason = reason
+        job.retries += 1
+        if reduce { job.compact = true }
+        job.flow = Flow { tool: if reduce { "Shortening context…" } else { "Retrying provider (${job.retries}/2)…" } }
+        return
+    }
+    job.error = reason
+}

@@ -11,11 +11,16 @@ struct Dialog {
 }
 
 struct Flow {
+    usage: Usage = Usage {}
     partial: str = ""
     calls: Vec<Call> = []
     inputs: Vec<ToolInput> = []
+    thinking: Vec<Thought> = []
+    thoughtBlocks: Vec<ToolInput> = []
     stopReason: str = ""
+    truncatedInput: bool = false
     reasoning: Vec<str> = []
+    chatField: str = ""
     tool: str = ""
     progress: str = ""
     dialogs: Vec<Dialog> = []
@@ -42,7 +47,7 @@ fn call_delta(mut f: Flow, index: u64, id: str, name: str, args: str) {
         while f.calls.len() <= index { f.calls.push(Call {}) }
     }
     if !id.is_empty() { f.calls[index].id = id.clone() }
-    if !name.is_empty() { f.calls[index].name.push(name) }
+    if !name.is_empty() && name != f.calls[index].name { f.calls[index].name.push(name) }
     f.calls[index].args.push(args)
     f.tool = f.calls[index].name.clone()
 }
@@ -61,6 +66,15 @@ fn chat_chunk(mut f: Flow, root: std.json.DocNode) {
 
 fn chat_delta(mut f: Flow, delta: std.json.DocNode) {
     f.partial.push(field(delta, "content"))
+    // Some chat gateways stream an additional string required with a tool
+    // result. Ignore other shapes and never put it in the visible reply.
+    for key in ["reasoning_content", "reasoning"] {
+        let part = field(delta, key)
+        if part.is_empty() || (!f.chatField.is_empty() && f.chatField != key) { continue }
+        if f.chatField.is_empty() { f.chatField = key.clone(); f.reasoning.push("") }
+        f.reasoning[0].push(part)
+        break
+    }
     if delta.get("tool_calls") is .Some(calls) {
         for i in 0..calls.len() {
             let .Some(entry) = calls.at(i) else { continue }
@@ -71,14 +85,19 @@ fn chat_delta(mut f: Flow, delta: std.json.DocNode) {
 }
 
 fn stream_line(mut f: Flow, api: str, line: str) {
+    if !f.error.is_empty() { return }
     let text = line.trim()
     if text.is_empty() || text.starts_with(":") || text.starts_with("event:") || text.starts_with("id:") || text.starts_with("retry:") { return }
     let data = (std.text.strip_prefix(text, "data:") ?? text.clone()).trim()
     if data == "[DONE]" || data.is_empty() { return }
     let .Ok(doc) = try std.json.Doc.parse(data) else { f.error = "Invalid model stream."; return }
     let root = doc.root()
+    read_usage(mut f.usage, api, root)
+    if api == "anthropic-messages" && root.get("message") is .Some(m) { read_usage(mut f.usage, api, m) }
+    if api == "openai-responses" && root.get("response") is .Some(r) { read_usage(mut f.usage, api, r) }
+    if f.finish == "length" { return }
     if root.get("error") is .Some(err) {
-        f.error = clip(field(err, "message"), 1024)
+        f.error = field(err, "message")
         if f.error.is_empty() { f.error = "The provider refused this request." }
         return
     }
@@ -90,6 +109,7 @@ fn stream_line(mut f: Flow, api: str, line: str) {
 // Frame the raw byte stream before decoding: one code point or one SSE
 // event may be delivered across any number of network reads.
 fn feed(mut f: Flow, api: str, chunk: [u8]) {
+    if !f.error.is_empty() { return }
     f.bytes += chunk.len()
     if f.bytes > 16 * 1024 * 1024 { f.error = "Model response exceeded 16 MiB."; return }
     let start: u64 = 0
@@ -97,13 +117,20 @@ fn feed(mut f: Flow, api: str, chunk: [u8]) {
         if chunk[j] != 10 { continue }
         f.buffer.push_bytes(chunk[start..j])
         if !f.buffer.is_empty() {
-            let line = std.text.from_utf8(f.buffer) ?? ""
+            let .Ok(line) = try std.text.from_utf8(f.buffer) else { f.error = "Invalid UTF-8 in model stream."; return }
             stream_line(mut f, api, line)
             f.buffer.clear()
+            if !f.error.is_empty() { return }
         }
         start = j + 1
     }
     f.buffer.push_bytes(chunk[start..chunk.len()])
+}
+
+fn model_timeout(start: u64, last: u64, now: u64) -> str {
+    if now >= start + 3600000 { return "The agent reached its one-hour limit." }
+    if now >= last + 90000 { return "The model stream stalled for 90 seconds." }
+    ""
 }
 
 test "SSE splits UTF-8 text and tool arguments across arbitrary reads" {
@@ -115,4 +142,27 @@ test "SSE splits UTF-8 text and tool arguments across arbitrary reads" {
     stream_line(mut f, "openai-completions", r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a\"}"}}]},"finish_reason":"tool_calls"}]}"#)
     assert f.calls.len() == 1 && f.calls[0].id == "call"
     assert f.calls[0].args == "{\"path\":\"a\"}" && f.finish == "tool_calls"
+}
+
+test "stream parsing stops on the first fatal frame and rejects invalid UTF-8" {
+    let f = Flow {}
+    feed(mut f, "openai-completions", "data: {\"error\":{\"message\":\"First reason\"}}\nnot JSON\ndata: {\"choices\":[{\"delta\":{\"content\":\"later\"}}]}\n")
+    feed(mut f, "openai-completions", "data: {\"error\":{\"message\":\"Later\"}}\n")
+    assert f.error == "First reason" && f.partial.is_empty()
+    let bad = Flow {}
+    feed(mut bad, "openai-completions", [255u8, 10u8])
+    assert !bad.error.is_empty()
+}
+
+test "stream timeout follows received bytes and keeps the overall turn bound" {
+    let start: u64 = 1000
+    let last = start
+    for n in 1..42 {
+        let now = start + n * 60000
+        assert model_timeout(start, last, now).is_empty()
+        last = now
+    }
+    assert model_timeout(start, last, last + 89999).is_empty()
+    assert model_timeout(start, last, last + 90000).contains("90 seconds")
+    assert model_timeout(start, start + 3599999, start + 3600000).contains("hour")
 }

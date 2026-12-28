@@ -7,7 +7,12 @@ fn admitted(cfg: Config, host: str, origin: str) -> bool {
     !cfg.host.is_empty() && host == cfg.host && (origin.is_empty() || origin == "https://$host")
 }
 
-fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, std.sys.Random, std.sys.Fs } fails { Problem } {
+fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, HostControl, std.sys.Random, std.sys.Fs } fails { Problem } {
+    let sending = a.op == "message" || a.op == "request"
+    if sending && !a.requestId.is_empty() {
+        let previous = replay_send(rt.db, who, a, now)?
+        if previous is .Some(result) { return result }
+    }
     let db = rt.db.clone()
     let result = Answer {}
     if a.op == "join" {
@@ -15,7 +20,7 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         let hash = fingerprint(a.token)
         let user: u64 = 0
         if a.kind == "owner" {
-            claim_owner(rt.cfg.dir, hash, now)?
+            claim_owner(mut db, rt.cfg.dir, hash, now)?
             user = OWNER
         } else {
             for t in db.tickets {
@@ -32,8 +37,12 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
     } else if a.op == "dismiss" {
         if !can_run(db, who, a.id) { fail denied() }
         let i = locate(db, a.id)?
-        for e in mut db.places[i].events {
-            if e.kind == "request" && e.id == a.subject { e.kind = "dismissed" }
+        for j in 0..db.places[i].events.len() {
+            if db.places[i].events[j].kind == "request" && db.places[i].events[j].id == a.subject {
+                db.places[i].events[j].kind = "dismissed"
+                db.places[i].eventVersion += 1
+                break
+            }
         }
     } else {
         let cmd = a.clone()
@@ -54,15 +63,21 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             }
         }
     }
-    save(db, rt.cfg.dir)?
+    if sending { remember_send(mut db, who, a, result, now) }
+    if sending || a.op == "edit" {
+        let target = if sending { result.destination } else { a.id }
+        let i = locate(db, target)?
+        save_history(mut db, rt.cfg.dir, i)?
+    } else { save(db, rt.cfg.dir)? }
     rt.db = move db
+    if !rt.shells.is_empty() { close_shells(mut rt, now) }
     rt.revision += 1
     rt.dirty = false
     rt.failed = false
     result
 }
 
-fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
+fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
     if (req.header("content-type") ?? "") != "application/json" { fail invalid("Expected application/json.") }
     let a = req.json<Action>() ?? fail invalid("Invalid command.")
     let now = timestamp()
@@ -76,12 +91,13 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.
         "state" => {
             presence(mut rt, who, a.id, a.name, now)
             if a.after == rt.revision && a.token == rt.instance { return http.Response.no_content() }
-            http.Response.json(200, snapshot(rt, who, a.id)?).with_header("X-Instance", rt.instance)
+            let cursor = if a.token == rt.instance { a.cursor.clone() } else { "" }
+            http.Response.json(200, snapshot(rt, who, a.id, cursor)?).with_header("X-Instance", rt.instance)
         }
         "search" => http.Response.json(200, search(rt.db, who, a.text)?)
         "devices" => http.Response.json(200, devices(rt.db, who, digest, now))
         "providers" => http.Response.json(200, provider_cards(rt.cfg.dir, who)?)
-        "add-provider" | "remove-provider" => {
+        "add-provider" | "remove-provider" | "provider-limits" => {
             set_provider(mut rt, who, a)?
             http.Response.json(200, Answer {})
         }
@@ -91,7 +107,7 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.
             http.Response.json(200, Answer {})
         }
         "share" => http.Response.json(200, sharing(rt.db, who, a.id, now)?)
-        "term-open" | "term" | "term-close" => http.Response.json(200, terminal(mut rt, who, a, now)?)
+        "term-open" | "term" | "term-close" => http.Response.json(200, terminal(mut rt, who, digest, a, now)?)
         "changes" => http.Response.json(200, review(rt, who, a)?)
         "files" => http.Response.json(200, browse(rt, who, a)?)
         "suggestions" => {
@@ -128,7 +144,7 @@ fn security(move r: http.Response, frame: bool) -> http.Response {
         .with_header("Cross-Origin-Resource-Policy", "same-origin")
 }
 
-fn assets(override_dir: str) -> Vec<str> needs { Native, std.sys.Fs } fails { Problem } {
+fn assets(override_dir: str) -> Vec<str> needs { HostControl, std.sys.Fs } fails { Problem } {
     let web = override_dir.clone()
     if web.is_empty() && embedded_asset("index.html").is_empty() { web = adjacent_web()? }
     let files: Vec<str> = []
@@ -142,7 +158,7 @@ fn assets(override_dir: str) -> Vec<str> needs { Native, std.sys.Fs } fails { Pr
     files
 }
 
-fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
+fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
     if !admitted(rt.cfg, req.header("host") ?? "", req.header("origin") ?? "") {
         return http.Response.text(403, "Host or origin not allowed.")
     }
@@ -171,7 +187,7 @@ fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native,
 }
 
 layer WorkspaceServer(state: std.sync.Shared<std.sync.Mutex<Runtime>>): http.App
-    needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
+    needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 1)?
         b.add(.Get, "/app.js", 2)?
@@ -207,7 +223,7 @@ test "a shared child cannot reveal its parent, machine details, credentials or u
     db.people.push(Person { id: guest, name: "Lin" })
     set_grant(mut db, 3, guest, VIEW, false)?
     begin_login(mut db, guest, "private-digest", 1)
-    provide { Native, std.sys.Host } {
+    provide { Native, HostControl, std.sys.Host } {
     let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/private", folder: "/hidden" } }
     defer close_runtime(move rt)
     let s = snapshot(rt, guest, 3)?

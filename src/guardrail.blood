@@ -51,7 +51,8 @@ fn shell_words(raw: str, boundaries: bool = false) -> Vec<str> {
     let line = raw.replace("'", "").replace("\"", "").replace("\\", "")
     let boundary = if boundaries { " ; " } else { " " }
     for sep in [";", "|", "&", "(", ")", "{", "}", "\n", "\r", "\u{60}"] { line = line.replace(sep, boundary) }
-    for sep in ["<", ">", "=", ",", "#"] { line = line.replace(sep, " ") }
+    line = line.replace("=", if boundaries { " = " } else { " " })
+    for sep in ["<", ">", ",", "#"] { line = line.replace(sep, " ") }
     std.text.split_whitespace(line)
 }
 
@@ -60,6 +61,15 @@ fn service_query(name: str, next: str) -> bool {
         "systemctl" => next == "status" || next == "list-units" || next == "list-unit-files"
         "launchctl" => next == "list" || next == "print"
         "crontab" => next == "-l"
+        _ => false
+    }
+}
+
+fn protected_root(word: str) -> bool {
+    let value = std.text.strip_suffix(word, "/*") ?? (std.text.strip_suffix(word, "/") ?? word.clone())
+    match value {
+        "" | "~" | "$$home" | "." | ".." | "/home" | "/users" | "/root" | "/etc" |
+        "/usr" | "/system" | "/var" | "/bin" | "/sbin" | "/boot" | "/lib" | "/opt" => true
         _ => false
     }
 }
@@ -73,47 +83,83 @@ fn shell_danger(command: str) -> Risk {
         return refuse_call("Commands requesting credentials are blocked.")
     }
     let words = shell_words(lower, true)
+    // Keep operands attached to one invocation. A review in one part of
+    // a pipeline must never hide a refusal elsewhere in the command.
+    let result = Risk {}
+    let segment: Vec<str> = []
+    for word in words {
+        if word != ";" { segment.push(word.clone()); continue }
+        let risk = invocation_risk(segment)
+        if risk.level == REFUSE { return risk }
+        if risk.level > result.level { result = risk }
+        segment.clear()
+    }
+    let last = invocation_risk(segment)
+    if last.level > result.level { last } else { result }
+}
+
+fn invocation_risk(words: Vec<str>) -> Risk {
     let deleting = false
+    let removes = false
+    let moving = false
     let root = false
     let external = false
     let control = false
     let privilege = false
     let dependency = false
-    let first = true
-    let wrapped = false
-    let git_command = false
+    let program = ""
+    let skip: u64 = 0
     for i in 0..words.len() {
         let word = words[i]
-        if word == ";" { first = true; wrapped = false; git_command = false; continue }
         let name = command_name(word)
+        let first = program.is_empty()
         let next = if i+1 < words.len() { words[i+1].clone() } else { "" }
         let path = path_risk(word, true)
         if path.level == REFUSE { return path }
         if path.level == REVIEW { control = true }
         // Git can read a path from a tree or index even when there is no
         // corresponding file on disk. Check the path independently of lstat.
-        if name == "git" { git_command = true }
-        if git_command && (try std.text.rfind(word, ":")) is .Ok(colon) {
+        if program == "git" && (try std.text.rfind(word, ":")) is .Ok(colon) {
             let tree_path = path_risk(word[colon+1..], true)
             if tree_path.level == REFUSE { return tree_path }
             if tree_path.level == REVIEW { control = true }
         }
-        if word == "/" || word == "/*" || word == "~" || word == "~/" || word == "~/*" ||
-            word == "$$home" || word == "$$home/" || word == "$$home/*" || word == "." || word == ".." ||
-            word == "./" || word == "/home" || word == "/users" || word == "/root" || word == "/etc" { root = true }
+        if !first && protected_root(word) && (!moving || !next.is_empty()) { root = true }
         if word.starts_with("/dev/disk") || word.starts_with("/dev/rdisk") || word.starts_with("/dev/sd") || word.starts_with("/dev/nvme") ||
-            name.starts_with("mkfs.") || word.starts_with("/etc/cron") || word.contains("/launchagents/") ||
+            (first && name.starts_with("mkfs.")) || word.starts_with("/etc/cron") || word.contains("/launchagents/") ||
             word.contains("/launchdaemons/") || word.contains("/systemd/") {
             return refuse_call("Disk operations and persistent system changes are blocked.")
         }
+        if first {
+            if i < skip { continue }
+            if next == "=" && symbol_name(word) { skip = i+3; continue }
+            if name == "sudo" || name == "su" || name == "doas" { privilege = true }
+            if word == "-u" || word == "-g" || word == "-n" || name == "timeout" { skip = i+2; continue }
+            if word.starts_with("-") { continue }
+            match name {
+                "sudo" | "doas" | "su" | "env" | "command" | "exec" | "nohup" | "time" | "nice" |
+                "sh" | "bash" | "zsh" | "xargs" => continue
+                _ => program = name.clone()
+            }
+        } else if program == "find" && name == "-delete" {
+            removes = true
+            deleting = true
+            continue
+        } else if program != "git" && program != "npm" && program != "pnpm" && program != "yarn" &&
+            program != "bun" && program != "cargo" && program != "pip" { continue }
         match name {
             "mkfs" | "fdisk" | "wipefs" | "shred" | "dd" | "shutdown" | "reboot" |
-            "launchctl" | "crontab" | "systemctl" | "at" | "batch" if first || wrapped || name != "at" => {
+            "launchctl" | "crontab" | "systemctl" | "at" | "batch" if first => {
                 if !service_query(name, next) {
                     return refuse_call("Disk operations and persistent system changes are blocked.")
                 }
             }
-            "rm" | "rmdir" | "unlink" | "trash" | "mv" | "clean" | "reset" | "rebase" | "restore" |
+            "rm" | "rmdir" | "unlink" | "trash" | "mv" if first => {
+                moving = name == "mv"
+                removes = true
+                deleting = true
+            }
+            "clean" | "reset" | "rebase" | "restore" |
             "truncate" | "-delete" | "drop" | "delete" | "destroy" | "checkout" | "revert" => deleting = true
             "push" | "publish" | "deploy" | "apply" | "merge" | "release" | "curl" | "wget" |
             "ssh" | "scp" | "rsync" | "sftp" | "kubectl" | "gh" | "glab" | "terraform" |
@@ -122,16 +168,8 @@ fn shell_danger(command: str) -> Risk {
             "install" | "uninstall" | "add" | "upgrade" | "ci" | "i" if !first => dependency = true
             _ => {}
         }
-        if first {
-            wrapped = match name {
-                "sudo" | "doas" | "su" | "env" | "command" | "exec" | "nohup" | "time" | "nice" |
-                "sh" | "bash" | "zsh" | "xargs" => true
-                _ => false
-            }
-        }
-        first = false
     }
-    if deleting && root { return refuse_call("Destructive changes at a project, home or filesystem root are blocked.") }
+    if removes && root { return refuse_call("Destructive changes at a project, home or filesystem root are blocked.") }
     if external { return ask_review("This command may contact a remote service or change external state.") }
     if deleting { return ask_review("Potentially destructive command. Check what would be deleted or overwritten.") }
     if privilege { return ask_review("This command could change permissions or run with elevated privileges.") }
@@ -306,4 +344,20 @@ test "remote, destructive and ambiguous actions ask and routine inspection remai
     assert path_risk(".github/workflows/build.yml", true).level == REVIEW
     assert path_risk("AGENTS.md", false).level == 0
     assert path_risk("src/main.rs", true).level == 0
+}
+
+test "shell review distinguishes command targets from arguments and later commands" {
+    // Policy fixtures only, never executed.
+    for line in ["echo delete .", "echo batch", "echo dd", "echo reboot", "echo push"] {
+        assert shell_risk(line).level == 0
+    }
+    for line in ["rg delete .", "git grep delete .", "npm run batch", "mv build/app .",
+        "rm tmp.log && go test .", "ls .; rm local.txt", "git reset --hard .", "rm build/ok && pwd"] {
+        assert shell_risk(line).level == REVIEW
+    }
+    for line in ["rm -rf /usr", "rm -rf /var/", "rm -rf /System", "rm -rf /etc/*", "mv . ../moved",
+        "LANG=C rm -rf /", "env LANG=C at now", "sudo -u user rm -rf /", "timeout 10 dd status=none",
+        "echo done; rm -rf /", "sudo rm -rf /home", "find . -delete"] {
+        assert shell_risk(line).level == REFUSE
+    }
 }

@@ -148,6 +148,7 @@ let state,
   panel = "",
   attachments = [],
   edit = null,
+  widgetDraft = null,
   busy = false;
 let model = "",
   level = "",
@@ -158,6 +159,7 @@ let model = "",
   connected = true;
 const drafts = new Map(),
   folded = new Set();
+let pendingSend = null;
 const row = (id) => state?.rows.find((r) => r.id === Number(id));
 const item = () => row(selected);
 const owner = () => state?.who === 1;
@@ -212,6 +214,7 @@ function run(task) {
   Promise.resolve().then(task).catch(showError);
 }
 function dialog(title, html, onSubmit = null, wide = false) {
+  widgetDraft = null;
   modalSubmit = onSubmit;
   modal.className = wide ? "wide" : "";
   modal.innerHTML =
@@ -246,6 +249,16 @@ modal.addEventListener("submit", (e) => {
     }
   });
 });
+function canLeaveWidget() {
+  if (widgetDraft?.saving) return false;
+  if (widgetDraft?.dirty && !confirm("Discard your unsaved widget changes?"))
+    return false;
+  widgetDraft = null;
+  return true;
+}
+modal.addEventListener("cancel", (e) => {
+  if (!canLeaveWidget()) e.preventDefault();
+});
 modal.addEventListener("click", (e) => {
   if (e.target === modal) {
     const b = modal.getBoundingClientRect();
@@ -255,7 +268,7 @@ modal.addEventListener("click", (e) => {
       e.clientY < b.top ||
       e.clientY > b.bottom
     )
-      modal.close();
+      if (canLeaveWidget()) modal.close();
   }
 });
 
@@ -267,12 +280,15 @@ async function api(op, body = {}) {
       ...(auth ? { Authorization: "Bearer " + auth } : {}),
     },
     body: JSON.stringify({ ...body, op }),
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(
+      op === "upload" || body.files?.length ? 60000 : 12000,
+    ),
   });
   if (r.status === 204) return null;
-  const data = await r
-    .json()
-    .catch(() => ({ error: "Server returned " + r.status }));
+  const data = await r.json().catch((error) => {
+    if (r.ok) throw error;
+    return { error: "Server returned " + r.status };
+  });
   if (!r.ok) {
     if (r.status === 401 && op !== "join") signOut();
     const e = new Error(data.error || "The request failed.");
@@ -283,6 +299,8 @@ async function api(op, body = {}) {
   return data;
 }
 function signOut() {
+  pendingSend = null;
+  widgetDraft = null;
   clearSuggestions();
   sequence++;
   closePanel();
@@ -407,6 +425,7 @@ async function refresh(force = false) {
       id: selected,
       after,
       token: instance,
+      cursor: state?.selected === selected ? state.cursor : "",
       name: frame,
     });
     if (seq !== sequence || !auth) return;
@@ -416,6 +435,10 @@ async function refresh(force = false) {
       $("#warning").hidden = true;
     }
     if (!next) return;
+    if (next.append)
+      next.events = next.events.length
+        ? state.events.concat(next.events)
+        : state.events;
     const old = row(state?.selected);
     const lost =
       state &&
@@ -424,6 +447,7 @@ async function refresh(force = false) {
           (r) => r.role > (next.rows.find((n) => n.id === r.id)?.role || 0),
         ));
     if (lost) {
+      widgetDraft = null;
       clearSuggestions();
       modal.close();
       modal.replaceChildren();
@@ -476,6 +500,10 @@ async function refresh(force = false) {
   }
 }
 async function navigate(id, replace = false) {
+  if (!canLeaveWidget()) {
+    history.replaceState(null, "", selected ? "/#" + selected : "/");
+    return;
+  }
   if (
     edit?.dirty &&
     !confirm("Leave this document and discard your unsaved changes?")
@@ -504,7 +532,7 @@ async function navigate(id, replace = false) {
   );
   await refresh(true);
   sizePrompt();
-  $("#transcript").scrollTop = $("#transcript").scrollHeight;
+  scrollToLatest();
 }
 window.addEventListener("popstate", () =>
   run(() => navigate(Number(location.hash.slice(1)) || 2, true)),
@@ -834,7 +862,11 @@ function renderComposer(p) {
     actions +=
       ib("compose-menu", "Attach or change message mode", "clip") +
       rule +
-      choice("model", model.split("/").at(-1) || "Default model") +
+      choice(
+        "model",
+        model.split("/").at(-1) ||
+          (state.missingDefault ? "Choose model" : "Default model"),
+      ) +
       rule +
       choice("thinking", level || "Thinking");
   else if (canRun || isRoom)
@@ -991,58 +1023,107 @@ function eventHTML(e, p) {
 // back to the bottom while they are reviewing an earlier message.
 const transcript = $("#transcript");
 let followTail = true;
+let transcriptWidth = 0;
+let transcriptHeight = 0;
+function scrollToLatest() {
+  followTail = true;
+  transcript.scrollTop = transcript.scrollHeight;
+}
 transcript.addEventListener("scroll", () => {
+  // WebKit can adjust scrollTop when text reflows and fire scroll before
+  // ResizeObserver. Preserve the reader's position from the previous size.
+  if (
+    transcript.clientWidth !== transcriptWidth ||
+    transcript.clientHeight !== transcriptHeight
+  )
+    return;
   followTail =
     transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <
     90;
 });
 new ResizeObserver(() => {
-  if (followTail) transcript.scrollTop = transcript.scrollHeight;
+  transcriptWidth = transcript.clientWidth;
+  transcriptHeight = transcript.clientHeight;
+  if (followTail) scrollToLatest();
 }).observe(transcript);
+function renderEvents(el, p) {
+  const actions = worker(p) + ":" + p.running;
+  if (el._events === state.events && el._actions === actions) return;
+  const existing = new Map(
+    [...el.children].map((node) => [Number(node.dataset.event), node]),
+  );
+  let cursor = el.firstElementChild;
+  for (const e of state.events) {
+    let node = existing.get(e.id);
+    existing.delete(e.id);
+    const controls = (e.kind === "request" && worker(p)) || canResend(e, p);
+    if (
+      !node ||
+      node._controls !== controls ||
+      (node._event !== e && Object.keys(e).some((k) => e[k] !== node._event[k]))
+    ) {
+      const t = document.createElement("template");
+      t.innerHTML = eventHTML(e, p);
+      const next = t.content.firstElementChild;
+      next._controls = controls;
+      if (node) {
+        if (node.open && next.matches("details")) next.open = true;
+        node.replaceWith(next);
+        if (cursor === node) cursor = next;
+      }
+      node = next;
+    }
+    node._event = e;
+    if (node !== cursor) el.insertBefore(node, cursor);
+    cursor = node.nextElementSibling;
+  }
+  for (const stale of existing.values()) stale.remove();
+  el._events = state.events;
+  el._actions = actions;
+}
+function streamText(el, text) {
+  const old = el.textContent;
+  if (text === old) return;
+  if (el.firstChild && text.startsWith(old))
+    el.firstChild.appendData(text.slice(old.length));
+  else el.textContent = text;
+}
 function renderChat(p) {
-  const el = $("#transcript"),
+  const el = transcript,
     live = state.live;
   const follow = el.scrollHeight - el.clientHeight - el.scrollTop < 90;
-  const expanded = [...el.querySelectorAll("details[open]")].map(
-    (e) => e.dataset.event,
-  );
-  const entries = state.events.map((e) => eventHTML(e, p)).join("");
-  let tail = "";
-  if (p.running) {
-    tail =
-      '<article class="entry"><div class="author"><span class="status busy"></span><strong>Bloodwaffle</strong><small>' +
-      esc(live.tool || "Working…") +
-      "</small></div>" +
-      '<div class="body">' +
-      esc(live.partial) +
-      "</div>" +
-      (live.progress
-        ? "<details><summary>Progress</summary><pre>" +
-          esc(live.progress) +
-          "</pre></details>"
-        : "") +
-      live.dialogs
-        .map((d) =>
-          button(
-            "agent-dialog",
-            d.title || "Approval required",
-            "chat",
-            d.id,
-            "outline",
-          ),
-        )
-        .join("") +
-      "</article>";
-  }
+  const layout =
+    '<div class="committed" data-room="' +
+    p.id +
+    '"></div><div class="blank">Start the conversation.</div>' +
+    '<article class="entry live"><div class="author"><span class="status busy"></span><strong>Bloodwaffle</strong><small></small></div>' +
+    '<div class="body"></div><details><summary>Progress</summary><pre></pre></details><div class="dialogs"></div></article>';
+  setHTML(el, layout);
+  renderEvents(el.firstElementChild, p);
+  el.querySelector(".blank").hidden = p.running || !!state.events.length;
+  const tail = el.lastElementChild;
+  tail.hidden = !p.running;
+  streamText(tail.querySelector("small"), live.tool || "Working…");
+  streamText(tail.querySelector(".body"), live.partial);
+  const progress = tail.querySelector("details");
+  progress.hidden = !live.progress;
+  if (progress.hidden) progress.open = false;
+  streamText(progress.querySelector("pre"), live.progress);
   setHTML(
-    el,
-    entries + tail || '<div class="blank">Start the conversation.</div>',
+    tail.querySelector(".dialogs"),
+    live.dialogs
+      .map((d) =>
+        button(
+          "agent-dialog",
+          d.title || "Approval required",
+          "chat",
+          d.id,
+          "outline",
+        ),
+      )
+      .join(""),
   );
-  for (const id of expanded) {
-    const detail = el.querySelector('[data-event="' + id + '"]');
-    if (detail) detail.open = true;
-  }
-  if (follow) el.scrollTop = el.scrollHeight;
+  if (follow) scrollToLatest();
 }
 function renderDocument(p) {
   const el = $("#document");
@@ -1086,7 +1167,12 @@ function renderDocument(p) {
   }
 }
 async function saveDoc() {
-  if (!edit) return;
+  if (!edit || edit.saving) return;
+  const current = edit;
+  current.saving = true;
+  const save = $('[data-act="save-doc"]');
+  save.disabled = true;
+  $("#docState").textContent = "Saving…";
   const draft = { ...edit };
   try {
     const r = await api("edit", {
@@ -1094,16 +1180,19 @@ async function saveDoc() {
       text: draft.text,
       version: draft.version,
     });
-    if (edit?.id === draft.id) {
-      if (edit.text === draft.text) edit = null;
-      else edit.version = r.version;
-    }
+    if (edit !== current) return;
+    edit.version = r.version;
     await refresh(true);
-    toast("Document saved");
+    if (edit === current && edit.text === draft.text) {
+      edit = null;
+      render();
+      toast("Document saved");
+    }
   } catch (e) {
     if (e.status !== 409) throw e;
     await refresh(true);
-    if (!edit) return;
+    if (edit !== current) return;
+    edit.compared = item().version;
     dialog(
       "Compare versions",
       '<p>The shared document changed. Your draft is still in the editor.</p><label>Latest shared version<textarea readonly rows="9">' +
@@ -1115,18 +1204,57 @@ async function saveDoc() {
       null,
       true,
     );
+  } finally {
+    current.saving = false;
+    save.disabled = false;
+    if (edit === current)
+      $("#docState").textContent =
+        edit.version !== item().version ? "Newer version available" : "Unsaved";
   }
 }
 window.addEventListener("beforeunload", (e) => {
-  if (edit?.dirty) {
+  if (edit?.dirty || widgetDraft?.dirty) {
     e.preventDefault();
     e.returnValue = "";
   }
 });
+async function sendOnce(p, text) {
+  const op = p.running && mode === "prompt" ? "follow_up" : mode;
+  const key = JSON.stringify([p.id, mode, text, model, level, attachments]);
+  if (pendingSend?.key !== key) {
+    pendingSend = {
+      key,
+      op,
+      body: {
+        id: p.id,
+        text,
+        model,
+        thinking: level,
+        kind: op === "message" && p.kind !== "session" ? "session" : "",
+        requestId: crypto.randomUUID(),
+        files:
+          op === "prompt" ? attachments.map(({ size, ...file }) => file) : [],
+      },
+    };
+  }
+  const request = pendingSend;
+  const ownerToken = auth;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const result = await api(request.op, request.body);
+      if (request === pendingSend) pendingSend = null;
+      return request.op === "prompt" ? result.id : result.destination || p.id;
+    } catch (error) {
+      if (attempt || error.status || auth !== ownerToken) throw error;
+    }
+  }
+}
 async function send() {
   const p = item(),
     text = prompt.value.trim();
   if (!p || busy || !text) return;
+  if (mode === "prompt" && pendingFiles.get(attachments)?.size)
+    return toast("Wait for your files to finish loading.");
   if (mode === "prompt" && !p.running && !state.models.length) {
     if (owner()) addProvider();
     else toast("Ask the owner to configure a model provider.");
@@ -1135,26 +1263,8 @@ async function send() {
   busy = true;
   renderComposer(p);
   try {
-    let id = p.id;
-    let op = mode;
-    if (p.running && op === "prompt") op = "follow_up";
-    if (p.kind !== "session" && op !== "prompt") {
-      id = (
-        await api("create", {
-          id,
-          kind: "session",
-          name: Array.from(text.replace(/\s+/g, " ")).slice(0, 36).join(""),
-        })
-      ).id;
-    }
-    const r = await api(op, {
-      id,
-      text,
-      model,
-      thinking: level,
-      files: op === "prompt" ? attachments : [],
-    });
-    if (op === "prompt") id = r.id;
+    const sentMode = mode;
+    const id = await sendOnce(p, text);
     if (p.id !== selected) {
       if (drafts.get(p.id)?.text.trim() === text) drafts.delete(p.id);
       await refresh(true);
@@ -1163,10 +1273,10 @@ async function send() {
     drafts.delete(selected);
     if (prompt.value.trim() === text) prompt.value = "";
     sizePrompt();
-    if (op === "prompt") attachments = [];
+    if (sentMode === "prompt") attachments = [];
     if (id !== selected) await navigate(id);
     else await refresh(true);
-    $("#transcript").scrollTop = $("#transcript").scrollHeight;
+    scrollToLatest();
     prompt.focus();
   } finally {
     busy = false;
@@ -1746,6 +1856,19 @@ function choices() {
   }
   dialog("Compose", '<div class="menu">' + list + "</div>");
 }
+function usageNote() {
+  const u = state.usage;
+  if (!u?.estimatedInput) return "";
+  const tokens =
+    u.inputTokens || u.outputTokens
+      ? u.inputTokens + " input · " + u.outputTokens + " output tokens"
+      : "About " + u.estimatedInput + " input tokens";
+  const details = ["Last request · " + tokens];
+  if (u.cachedTokens) details.push(u.cachedTokens + " cached");
+  if (u.omitted) details.push(u.omitted + " older messages omitted");
+  if (u.shortened) details.push(u.shortened + " tool results shortened");
+  return '<p class="dim">' + esc(details.join(" · ")) + "</p>";
+}
 async function models() {
   dialog("Choose a model", '<p class="dim">Reading configured models…</p>');
   await api("models");
@@ -1754,7 +1877,8 @@ async function models() {
   dialog(
     "Choose a model",
     '<div class="menu">' +
-      (state.models.length
+      usageNote() +
+      (state.models.length && !state.missingDefault
         ? button(
             "pick-model",
             "Default model",
@@ -1774,6 +1898,9 @@ async function models() {
           ),
         )
         .join("") +
+      (state.models.length && state.modelError && owner()
+        ? '<p class="error">' + esc(state.modelError) + "</p>"
+        : "") +
       (!state.models.length
         ? '<p class="dim">' +
           esc(
@@ -1932,7 +2059,7 @@ async function changes(commit = "", path = "") {
             "</button>",
         )
         .join("") || '<p class="blank">No changes</p>') +
-      (r.files.length === 2000
+      (r.truncated
         ? '<p class="blank">Showing the first 2,000 paths.</p>'
         : "") +
       (commit || !r.history.length
@@ -1990,6 +2117,8 @@ async function files(path = "") {
           ? button("attach-path", "Attach to prompt", "plus", path, "outline")
           : "") +
         "</div>";
+      const attachButton = el.querySelector('[data-act="attach-path"]');
+      if (attachButton) attachButton.dataset.size = r.size;
       const pre = document.createElement("pre");
       pre.textContent = r.preview || r.text;
       el.append(pre);
@@ -2034,40 +2163,73 @@ async function terminal() {
   const resize = new ResizeObserver(() => fit.fit());
   resize.observe(el);
   const s = (shell = { term, id, token, resize });
+  const heading = $("#panel .panelbar strong");
   let input = "",
     active = false,
+    ended = false,
+    packet = null,
+    serial = 0,
+    delay = 0,
     timer;
   term.onData((d) => {
+    if (ended || s !== shell) return;
+    if (input.length + d.length > 65536) {
+      toast("Terminal input is full. Wait for the connection to catch up.");
+      return;
+    }
     input += d;
+    if (delay) return;
     clearTimeout(timer);
     run(exchange);
   });
   async function exchange() {
-    if (s !== shell || active) return;
+    if (s !== shell || active || ended) return;
     active = true;
     try {
-      const text = input;
-      input = "";
-      const r = await api("term", {
-        id,
-        token,
-        text,
-        subject: term.cols,
-        version: term.rows,
-      });
+      if (!packet) {
+        packet = {
+          id,
+          token,
+          serial: ++serial,
+          text: input,
+          subject: term.cols,
+          version: term.rows,
+        };
+        input = "";
+      }
+      const r = await api("term", packet);
       if (s !== shell) return;
+      delay = 0;
+      heading.textContent = "Terminal";
       if (r.ended) {
+        ended = true;
         term.writeln("\r\n[Process exited]");
         return;
       }
+      if (r.serial !== serial) {
+        closePanel();
+        toast("Terminal response was out of order.");
+        return;
+      }
+      packet = null;
       if (r.data)
         term.write(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
       timer = setTimeout(() => run(exchange), input ? 0 : r.data ? 25 : 140);
     } catch (e) {
-      if (s === shell) {
-        closePanel();
-        throw e;
+      if (s !== shell) return;
+      if (
+        !e.status ||
+        e.status === 408 ||
+        e.status === 429 ||
+        e.status >= 500
+      ) {
+        heading.textContent = "Terminal · Reconnecting…";
+        delay = Math.min(5000, delay ? delay * 2 : 250);
+        timer = setTimeout(() => run(exchange), delay);
+        return;
       }
+      closePanel();
+      throw e;
     } finally {
       active = false;
     }
@@ -2082,12 +2244,12 @@ function selectList(title, rows, action) {
       "</div>",
   );
 }
-async function act(key, value) {
+async function act(key, value, size) {
   const id = Number(value),
     p = row(id) || item();
   switch (key) {
     case "close":
-      modal.close();
+      if (canLeaveWidget()) modal.close();
       break;
     case "rail":
       if (small.matches) setDrawer(!app.classList.contains("open"));
@@ -2257,6 +2419,19 @@ async function act(key, value) {
     case "add-provider":
       addProvider();
       break;
+    case "provider-limits": {
+      const provider = (await api("providers")).find((p) => p.name === value);
+      if (provider)
+        dialog(
+          "Model limits · " + value,
+          limitFields(provider) + submit("Save limits"),
+          async (d) => {
+            await update("provider-limits", { name: value, ...modelLimits(d) });
+            toast("Model limits updated");
+          },
+        );
+      break;
+    }
     case "remove-provider":
       if (
         await ask(
@@ -2342,7 +2517,7 @@ async function act(key, value) {
       selectSuggestion(id);
       break;
     case "attach-path":
-      attach([{ path: value }]);
+      attach([{ path: value, size }]);
       break;
     case "attach-device":
       chooseFiles(false);
@@ -2436,7 +2611,7 @@ async function act(key, value) {
       render();
       break;
     case "merge-doc":
-      edit.version = item().version;
+      edit.version = edit.compared;
       modal.close();
       $("#docState").textContent = "Unsaved";
       break;
@@ -2485,7 +2660,9 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (b) {
     e.preventDefault();
-    run(() => act(b.dataset.act, b.dataset.id || ""));
+    run(() =>
+      act(b.dataset.act, b.dataset.id || "", Number(b.dataset.size || 0)),
+    );
   }
 });
 document.addEventListener("keydown", (e) => {
@@ -2541,6 +2718,7 @@ function ask(title, text, accept) {
   });
 }
 async function widgetSend(p, text, alive) {
+  if (modal.open) return false;
   const chat = row(p.parent);
   if (!chat || chat.kind !== "session" || chat.role < 2 || !chat.active)
     throw new Error("This widget needs a writable session.");
@@ -2601,6 +2779,12 @@ function renderWidget(p) {
 function widgetEditor(p, source) {
   const creating = p.kind !== "widget",
     write = creating || (p.role >= 2 && p.active);
+  const draft = {
+    version: p.version,
+    dirty: false,
+    saving: false,
+    conflict: null,
+  };
   dialog(
     creating ? "New widget" : "Widget HTML",
     (creating ? input("Name") : "") +
@@ -2609,23 +2793,80 @@ function widgetEditor(p, source) {
       ' class="mono" name="text" rows="14" required spellcheck="false">' +
       esc(source ?? sampleWidget) +
       "</textarea></label>" +
+      '<div id="widgetConflict" hidden></div>' +
       "<p>Inline HTML, CSS and JavaScript run inside a sandbox. Everyone with access can interact with the shared state. Only enter data you trust the widget’s authors with.</p>" +
       (write ? submit(creating ? "Create" : "Save version") : ""),
     async (data) => {
-      if (!write) return;
-      if (creating) {
-        const { id } = await api("create", {
-          ...data,
-          id: p.id,
-          kind: "widget",
-        });
-        folded.delete(p.id);
-        await navigate(id);
-      } else
-        await update("edit", { text: data.text, id: p.id, version: p.version });
+      if (!write || draft.saving || draft.conflict) return;
+      draft.saving = true;
+      editor.readOnly = true;
+      if (name) name.readOnly = true;
+      try {
+        const { id } = creating
+          ? await api("create", { ...data, id: p.id, kind: "widget" })
+          : await api("edit", {
+              text: data.text,
+              id: p.id,
+              version: draft.version,
+            });
+        if (widgetDraft !== draft) return;
+        widgetDraft = null;
+        modal.close();
+        if (creating) {
+          folded.delete(p.id);
+          await navigate(id);
+        } else await refresh(true);
+      } catch (error) {
+        if (creating || error.status !== 409) throw error;
+        await refresh(true);
+        if (widgetDraft !== draft || selected !== p.id) return;
+        const shared = { version: item().version, text: state.text };
+        draft.conflict = shared;
+        save.hidden = true;
+        compare.hidden = false;
+        compare.innerHTML =
+          "<p>The shared widget changed. Compare your draft above with revision " +
+          shared.version +
+          ' before saving.</p><label>Latest shared version<textarea class="mono" readonly rows="6"></textarea></label>' +
+          '<button type="button" class="row" id="keepWidget">Continue editing my draft</button>' +
+          '<button type="button" class="row" id="reloadWidget">Use the shared version</button>';
+        compare.querySelector("textarea").value = shared.text;
+        const resume = (reload) => {
+          if (reload) {
+            if (!confirm("Discard your unsaved widget changes?")) return;
+            editor.value = shared.text;
+          }
+          editor.defaultValue = shared.text;
+          draft.dirty = editor.value !== shared.text;
+          // Bind the next save only to the version the author compared.
+          draft.version = shared.version;
+          draft.conflict = null;
+          save.hidden = false;
+          compare.hidden = true;
+          compare.replaceChildren();
+          editor.focus();
+        };
+        $("#keepWidget").onclick = () => resume(false);
+        $("#reloadWidget").onclick = () => resume(true);
+        compare.scrollIntoView({ block: "nearest" });
+      } finally {
+        draft.saving = false;
+        editor.readOnly = false;
+        if (name) name.readOnly = false;
+      }
     },
     true,
   );
+  if (!write) return;
+  widgetDraft = draft;
+  const form = $("#dialogForm"),
+    editor = form.elements.namedItem("text"),
+    name = form.elements.namedItem("name"),
+    compare = $("#widgetConflict"),
+    save = form.querySelector('[type="submit"]');
+  form.oninput = () => {
+    draft.dirty = editor.value !== editor.defaultValue || !!name?.value;
+  };
 }
 async function versions(p, version = 0) {
   const r = await api("history", { id: p.id, version });
@@ -2664,11 +2905,21 @@ async function versions(p, version = 0) {
   }
 }
 
+const pendingFiles = new WeakMap();
+function checkAttachments(files) {
+  const all = [...attachments, ...files];
+  for (const batch of pendingFiles.get(attachments) || []) all.push(...batch);
+  if (all.length > 8) throw new Error("Attach up to eight items.");
+  const bytes = all.reduce(
+    (n, f) => n + (f.document ? row(f.document)?.documentBytes || 0 : f.size),
+    0,
+  );
+  if (bytes > 4194304) throw new Error("Attachments exceed 4 MiB in total.");
+}
 function attach(files) {
   const p = item();
-  if (!worker(p) || p.running || $("#composer").hidden) return;
-  if (files.length + attachments.length > 8)
-    throw new Error("Attach up to eight items.");
+  if (!worker(p) || p.running || busy || $("#composer").hidden) return;
+  checkAttachments(files);
   attachments.push(...files);
   mode = "prompt";
   modal.close();
@@ -2682,7 +2933,7 @@ async function loadFile(file) {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 8192)
     binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return { name: file.name, data: btoa(binary) };
+  return { name: file.name, size: file.size, data: btoa(binary) };
 }
 function chooseFiles(upload) {
   const picker = document.createElement("input"),
@@ -2715,12 +2966,19 @@ function chooseFiles(upload) {
   picker.click();
 }
 async function attachLocal(files, id) {
-  if (files.length + attachments.length > 8)
-    throw new Error("Attach up to eight items.");
-  if (files.reduce((n, f) => n + f.size, 0) > 4194304)
-    throw new Error("Attachments exceed 4 MiB in total.");
-  const contents = await Promise.all(files.map(loadFile));
-  if (selected === id) attach(contents);
+  if (id !== selected || busy) return;
+  checkAttachments(files);
+  const target = attachments,
+    pending = pendingFiles.get(target) || new Set();
+  pendingFiles.set(target, pending);
+  pending.add(files);
+  let contents;
+  try {
+    contents = await Promise.all(files.map(loadFile));
+  } finally {
+    pending.delete(files);
+  }
+  if (selected === id && target === attachments) attach(contents);
 }
 async function downloadFile(path) {
   const id = selected;
@@ -2826,6 +3084,7 @@ async function providers() {
         esc(p.models.join(", ")) +
         (p.credential ? " · Key set" : "") +
         "</small></div>" +
+        button("provider-limits", "Limits", "", p.name, "outline") +
         button("remove-provider", "Remove", "", p.name, "danger") +
         "</div>",
     )
@@ -2836,13 +3095,14 @@ async function providers() {
   dialog(
     "Model providers",
     "<p>Choose a provider you trust with your project. It receives prompts, attachments and tool results. Switching providers can also send earlier session history to the new one.</p>" +
-      (state.models.length
+      (state.models.length && !state.missingDefault
         ? "<p>Server default · <strong>" +
           esc(state.models[0]) +
           "</strong></p>"
-        : '<p class="dim">' +
-          esc(state.modelError || "Add a provider to run the agent.") +
-          "</p>") +
+        : "") +
+      (state.modelError
+        ? '<p class="dim">' + esc(state.modelError) + "</p>"
+        : "") +
       (provisioned.length
         ? "<div><h3>From models.json</h3><p>" +
           esc(provisioned.join(", ")) +
@@ -2853,6 +3113,21 @@ async function providers() {
     null,
     true,
   );
+}
+function limitFields({ contextWindow = 32768, maxTokens = 8192 } = {}) {
+  return (
+    '<label>Context window (tokens)<input type="number" min="2048" max="2000000" name="contextWindow" required value="' +
+    contextWindow +
+    '"></label><label>Maximum output tokens<input type="number" min="64" max="128000" name="maxTokens" required value="' +
+    maxTokens +
+    '"></label><p class="dim">These limits apply to all models on this provider. Leave room for prompts, tools and history.</p>'
+  );
+}
+function modelLimits(d) {
+  return {
+    contextWindow: Number(d.contextWindow),
+    maxTokens: Number(d.maxTokens),
+  };
 }
 function addProvider() {
   const formats = [
@@ -2876,12 +3151,17 @@ function addProvider() {
       '<p class="dim">Use the base URL without the endpoint path. For local chat, try <code>http://127.0.0.1:1234/v1</code>.</p>' +
       input("Model IDs, separated by commas", "model") +
       '<p class="dim">Use the exact IDs from your provider. Choose models that support streaming and tool calls.</p>' +
+      limitFields() +
       '<label class="line"><input type="checkbox" name="reasoning">These models support thinking levels</label>' +
       '<label>API key or $VARIABLE (optional)<input name="text" type="password" autocomplete="new-password"></label>' +
       '<p class="dim">Enter a variable set on the server, such as <code>$MODEL_API_KEY</code>. Pasted keys are stored in plain text in <code>providers.json</code>.</p>' +
       submit("Save provider"),
     async (d) => {
-      await api("add-provider", { ...d, flag: !!d.reasoning });
+      await api("add-provider", {
+        ...d,
+        ...modelLimits(d),
+        flag: !!d.reasoning,
+      });
       modal.querySelector('[type="password"]').value = "";
       await refresh(true);
       modal.close();

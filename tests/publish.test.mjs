@@ -359,3 +359,17 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
   bundle(commit, false);
   assert.throws(() => renderCask(tagged, release, dir), /Bloodwaffle.app/);
 });
+
+test("Release Please tracks both Mac bundle versions in the source plist", () => {
+  const version = readFileSync("version.txt", "utf8").trim();
+  const plist = readFileSync("mac/Info.plist", "utf8");
+  for (const key of ["CFBundleShortVersionString", "CFBundleVersion"]) {
+    const line = plist
+      .split("\n")
+      .find((s) => s.includes("<key>" + key + "</key>"));
+    assert(line.includes("<string>" + version + "</string>"));
+    assert(line.includes("x-release-please-version"));
+  }
+  const config = JSON.parse(readFileSync("release-please-config.json", "utf8"));
+  assert(config.packages["."]["extra-files"].includes("mac/Info.plist"));
+});

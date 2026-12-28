@@ -20,6 +20,7 @@ fn launch_bash(mut job: Job, call: Call, opts: Settings, cfg: Config, now: u64) 
     let .Ok(child) = try std.sys.spawn_io(cmd, options) else { fail unavailable("Could not start Bash in the project folder.") }
     job.children.push_linear(move child)
     job.deadline = now + timeout * 1000
+    job.drainUntil = 0
     job.clipped = false
     job.output.clear()
     job.flow.progress = command
@@ -43,8 +44,9 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bo
     let .Ok(child) = try job.children.pop_linear() else { return false }
     let error = ""
     let complete = false
+    let eof = false
     let changed = false
-    if now >= job.deadline { error = "Command timed out." }
+    if now >= job.deadline && job.drainUntil == 0 { error = "Command timed out." }
     if error.is_empty() {
         for _ in 0..8 {
             let buf = std.bytes.Bytes.new()
@@ -53,23 +55,27 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bo
                 if !(e.kind is .TimedOut) && !(e.kind is .WouldBlock) { error = "Failed to read command output." }
                 break
             }
-            if buf.is_empty() {
-                if (child.try_wait() ?? .None) is .Some(exit) {
-                    match exit {
-                        .Code { code } => { if code != 0 { error = "Command exited with code $code." } }
-                        .Signal { number } => error = "Command stopped by signal $number."
-                        .Unknown => error = "Unknown command status."
-                    }
-                    complete = true
-                }
-                break
-            }
+            if buf.is_empty() { eof = true; break }
             changed = true
             job.output.push_bytes(buf.view_of())
             let end = job.output.len()
             if end > policy.maxBytes {
                 job.output = job.output.slice(end - policy.maxBytes, end)
                 job.clipped = true
+            }
+        }
+        // A background job can retain stdout after Bash exits. Poll the
+        // leader separately and drain briefly before closing its group.
+        if (child.try_wait() ?? .None) is .Some(exit) {
+            if job.drainUntil == 0 { job.drainUntil = now + 150 }
+            if eof || now >= job.drainUntil {
+                match exit {
+                    .Code { code } => { if code != 0 { error = "Command exited with code $code." } }
+                    .Signal { number } => error = "Command stopped by signal $number."
+                    .Unknown => error = "Unknown command status."
+                }
+                if !eof && changed { job.clipped = true }
+                complete = true
             }
         }
     }

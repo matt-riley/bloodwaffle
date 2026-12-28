@@ -28,30 +28,95 @@ void waffle_error(const char *p, size_t n) {
     }
 }
 
-@interface WaffleHost : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate>
+int32_t waffle_retry_handoff(void) {
+    @autoreleasepool {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Couldn’t keep the server running";
+        alert.informativeText = @"Check disk space and permissions. Stopping interrupts running tasks and disconnects other clients.";
+        [alert addButtonWithTitle:@"Try Again"];
+        [alert addButtonWithTitle:@"Stop Server and Quit"];
+        return [alert runModal] == NSAlertFirstButtonReturn;
+    }
+}
+
+@interface WaffleHost : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate, NSMenuItemValidation>
 @property NSURL *start;
 @property NSURL *home;
 @property WKWebsiteDataStore *store;
 @property NSMutableArray<NSWindow *> *windows;
+@property NSMapTable<WKWebView *, NSURL *> *destinations;
+@property NSHashTable<WKWebView *> *retrying;
 @property BOOL test;
+@property BOOL waitForQuit;
 @property BOOL loaded;
+@property BOOL ownsServer;
+@property BOOL confirmingQuit;
+@property BOOL keepRunning;
 @end
 
 @implementation WaffleHost
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _destinations = [NSMapTable weakToStrongObjectsMapTable];
+        _retrying = [NSHashTable weakObjectsHashTable];
+    }
+    return self;
+}
 - (void)stop {
     [NSApp stop:nil];
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
         modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
 }
+- (NSModalResponse)quitChoice:(NSAlert *)alert {
+    if (!self.test) return [alert runModal];
+    puts(alert.buttons.firstObject.title.UTF8String);
+    fflush(stdout);
+    return NSAlertFirstButtonReturn;
+}
+- (BOOL)confirmQuit {
+    if (!self.ownsServer) return YES;
+    if (self.confirmingQuit) return NO;
+    self.confirmingQuit = YES;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Keep the Bloodwaffle server running?";
+    alert.informativeText = @"This app started the local server. Stopping it interrupts coding turns and terminals, and disconnects everyone using it. You can keep it running in the background and use “bloodwaffle stop” later.";
+    [alert addButtonWithTitle:@"Keep Server Running"];
+    [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\e";
+    [alert addButtonWithTitle:@"Stop Server and Quit"].hasDestructiveAction = YES;
+    NSModalResponse choice = [self quitChoice:alert];
+    self.confirmingQuit = NO;
+    if (choice != NSAlertFirstButtonReturn && choice != NSAlertThirdButtonReturn) return NO;
+    self.keepRunning = choice == NSAlertFirstButtonReturn;
+    return YES;
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
-    [self stop];
+    if ([self confirmQuit]) [self stop];
     return NSTerminateCancel; // Return from -run so Blood can reap its server.
+}
+- (BOOL)windowShouldClose:(NSWindow *)window {
+    return self.windows.count > 1 || ![self.windows containsObject:window] || [self confirmQuit];
 }
 - (void)windowWillClose:(NSNotification *)note {
     [self.windows removeObject:note.object];
     if (!self.windows.count) [self stop];
 }
-- (WKWebView *)web { return (WKWebView *)NSApp.keyWindow.contentView; }
+- (WKWebView *)browserForWindow:(NSWindow *)window {
+    if (!window || ![self.windows containsObject:window]) return nil;
+    NSView *view = window.contentView;
+    return [view isKindOfClass:WKWebView.class] ? (WKWebView *)view : nil;
+}
+- (WKWebView *)web {
+    NSWindow *key = NSApp.keyWindow;
+    return key.attachedSheet ? nil : [self browserForWindow:key];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL action = item.action;
+    if (action == @selector(goBack:)) return self.web.canGoBack;
+    if (action == @selector(goForward:)) return self.web.canGoForward;
+    if (action == @selector(reload:) || action == @selector(goHome:)) return self.web != nil;
+    return YES;
+}
 - (void)goHome:(id)sender { [self.web loadRequest:[NSURLRequest requestWithURL:self.home]]; }
 - (void)goBack:(id)sender { [self.web goBack]; }
 - (void)goForward:(id)sender { [self.web goForward]; }
@@ -114,17 +179,76 @@ void waffle_error(const char *p, size_t n) {
 - (void)checkPage:(int)remaining {
     if (!remaining) { [self stop]; return; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        WKWebView *web = (WKWebView *)self.windows.firstObject.contentView;
+        WKWebView *web = [self browserForWindow:self.windows.firstObject];
+        if (!web) { [self stop]; return; }
         [web evaluateJavaScript:@"document.querySelector('#app')?.hidden === false && !!document.querySelector('#tree button')"
              completionHandler:^(id ok, NSError *error) {
-            if (!error && [ok boolValue]) { self.loaded = YES; [self stop]; }
-            else [self checkPage:remaining - 1];
+            if (error || ![ok boolValue]) { [self checkPage:remaining - 1]; return; }
+            self.loaded = YES;
+            if (!self.waitForQuit) { [self stop]; return; }
+            // The packaged-app test can hold multiple signed-in windows and
+            // request a normal application quit during an active turn.
+            puts("Desktop ready");
+            fflush(stdout);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                [NSFileHandle.fileHandleWithStandardInput availableData];
+                // The unattended app has no foreground window. Deliver the
+                // delegate callback directly instead of asking the desktop
+                // session to terminate a hidden application.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    puts("Desktop quit callback");
+                    fflush(stdout);
+                    [self applicationShouldTerminate:NSApp];
+                });
+            });
         }];
     });
 }
 - (BOOL)local:(NSURL *)url {
     return [url.scheme isEqual:self.home.scheme] && [url.host isEqual:self.home.host] &&
         [url.port isEqual:self.home.port] && !url.user && !url.password;
+}
+- (void)presentRetry:(NSAlert *)alert window:(NSWindow *)window reply:(void (^)(NSModalResponse))reply {
+    [alert beginSheetModalForWindow:window completionHandler:reply];
+}
+- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+    [self.destinations removeObjectForKey:web];
+}
+- (void)failedNavigation:(WKWebView *)web error:(NSError *)error {
+    if ([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
+    if ([self browserForWindow:web.window] != web || [self.retrying containsObject:web]) return;
+    NSURL *destination = [self.destinations objectForKey:web];
+    if (!destination) destination = [self local:web.URL] ? web.URL : self.home;
+    [self.destinations removeObjectForKey:web];
+    [self.retrying addObject:web];
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Couldn’t load Bloodwaffle";
+    // A failed initial URL can contain a one-use owner link. Never show
+    // the underlying URL or the network error's full description.
+    alert.informativeText = @"Check that the local server is running, then try again.";
+    [alert addButtonWithTitle:@"Retry"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [self presentRetry:alert window:web.window reply:^(NSModalResponse choice) {
+        [self.retrying removeObject:web];
+        if (choice == NSAlertFirstButtonReturn && [self browserForWindow:web.window] == web)
+            [web loadRequest:[NSURLRequest requestWithURL:destination]];
+    }];
+}
+- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self failedNavigation:web error:error];
+}
+- (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self failedNavigation:web error:error];
+}
+- (WKWebView *)webView:(WKWebView *)web createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+    forNavigationAction:(WKNavigationAction *)nav windowFeatures:(WKWindowFeatures *)features {
+    // Open a local link in the same signed-in view. Embedded content must
+    // never be able to navigate its host window via a popup.
+    if (!nav.targetFrame && nav.sourceFrame.isMainFrame && [self local:web.URL] &&
+        [self local:nav.request.URL] && [nav.request.HTTPMethod isEqual:@"GET"]) {
+        [web loadRequest:nav.request];
+    }
+    return nil;
 }
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)nav
     decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
@@ -134,18 +258,29 @@ void waffle_error(const char *p, size_t n) {
         decision(WKNavigationActionPolicyDownload);
         return;
     }
-    if ([self local:url]) { decision(WKNavigationActionPolicyAllow); return; }
+    if ([self local:url]) {
+        if (nav.targetFrame.isMainFrame && [nav.request.HTTPMethod isEqual:@"GET"])
+            [self.destinations setObject:url forKey:web];
+        decision(WKNavigationActionPolicyAllow);
+        return;
+    }
     if (nav.sourceFrame.isMainFrame && nav.navigationType == WKNavigationTypeLinkActivated &&
         ([@[@"https",@"http",@"mailto"] containsObject:url.scheme])) [NSWorkspace.sharedWorkspace openURL:url];
     decision(WKNavigationActionPolicyCancel);
 }
+- (void)presentFilePanel:(NSSavePanel *)panel window:(NSWindow *)window reply:(void (^)(NSModalResponse))reply {
+    // The file picker service may be unavailable or the window may have
+    // closed while the panel was being created. Always finish WebKit's request.
+    if (!panel || !window) { reply(NSModalResponseCancel); return; }
+    [panel beginSheetModalForWindow:window completionHandler:reply];
+}
 - (void)webView:(WKWebView *)web runOpenPanelWithParameters:(WKOpenPanelParameters *)options
     initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completion {
-    if (!frame.isMainFrame || ![self local:web.URL]) { completion(nil); return; }
+    if (!web.window || !frame.isMainFrame || ![self local:web.URL]) { completion(nil); return; }
     NSOpenPanel *panel = NSOpenPanel.openPanel;
     panel.allowsMultipleSelection = options.allowsMultipleSelection;
     panel.canChooseDirectories = NO;
-    [panel beginSheetModalForWindow:web.window completionHandler:^(NSModalResponse r) {
+    [self presentFilePanel:panel window:web.window reply:^(NSModalResponse r) {
         completion(r == NSModalResponseOK ? panel.URLs : nil);
     }];
 }
@@ -157,7 +292,7 @@ void waffle_error(const char *p, size_t n) {
     if (!download.webView.window) { completion(nil); return; }
     NSSavePanel *panel = NSSavePanel.savePanel;
     panel.nameFieldStringValue = name.lastPathComponent;
-    [panel beginSheetModalForWindow:download.webView.window completionHandler:^(NSModalResponse r) {
+    [self presentFilePanel:panel window:download.webView.window reply:^(NSModalResponse r) {
         completion(r == NSModalResponseOK ? panel.URL : nil);
     }];
 }
@@ -176,16 +311,19 @@ void waffle_error(const char *p, size_t n) {
 }
 @end
 
-int32_t waffle_window(const char *p, size_t n, int32_t smoke) {
+int32_t waffle_window(const char *p, size_t n, int32_t smoke, int32_t owner) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:smoke ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
         WaffleHost *host = [WaffleHost new];
-        host.test = smoke;
+        host.test = smoke != 0;
+        host.waitForQuit = smoke == 2;
+        host.ownsServer = owner != 0;
         host.start = [NSURL URLWithString:string(p,n)];
         host.home = [NSURL URLWithString:@"/" relativeToURL:host.start].absoluteURL;
         NSApp.delegate = host;
         [NSApp run];
-        return smoke && !host.loaded ? 1 : 0;
+        if (smoke && !host.loaded) return 1;
+        return host.keepRunning ? 2 : 0;
     }
 }

@@ -4,12 +4,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
+#include <libproc.h>
 #else
 #include <openssl/sha.h>
 #endif
@@ -152,7 +154,38 @@ int32_t bw_term_read(int32_t fd, char *buf, size_t n) {
     return r > 0 ? (int32_t)r : -1;
 }
 
+// Interactive shells give background jobs separate process groups. Only
+// signal a job still in this forkpty session, before reaping its leader.
+static void end_job(pid_t session, pid_t member) {
+    if (member <= 1 || getsid(member) != session) return;
+    pid_t group = getpgid(member);
+    if (group > 1 && group != session && group != getpgrp() && getsid(member) == session)
+        kill(-group, SIGKILL);
+}
+
+static void end_terminal_jobs(pid_t pid, int fd) {
+    end_job(pid, tcgetpgrp(fd));
+#ifdef __APPLE__
+    pid_t children[1024] = {0};
+    int count = proc_listchildpids(pid, children, sizeof(children));
+    for (int i = 0; i < count && i < 1024; ++i) end_job(pid, children[i]);
+#else
+    char path[96];
+    snprintf(path, sizeof(path), "/proc/%d/task/%d/children", pid, pid);
+    FILE *children = fopen(path, "re");
+    if (!children) return;
+    int child;
+    while (fscanf(children, "%d", &child) == 1) end_job(pid, child);
+    fclose(children);
+#endif
+}
+
 void bw_term_close(int32_t pid, int32_t fd) {
+    if (pid <= 1) { close(fd); return; }
+    if (getsid(pid) == pid) {
+        end_terminal_jobs(pid, fd);
+        kill(-pid, SIGKILL);
+    }
     close(fd);
     if (waitpid(pid, NULL, WNOHANG) == 0) {
         kill(pid, SIGKILL);

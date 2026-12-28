@@ -279,6 +279,8 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await p.getByLabel("Provider name").fill("localtest");
     await p.getByLabel("Base URL").fill(providerBase);
     await p.getByLabel("Model IDs").fill("test-model");
+    await p.getByLabel("Maximum output tokens").fill("4096");
+    await p.getByLabel("Context window").fill("16384");
     await click(p, "Save provider");
     await p.getByText("Provider added").waitFor();
     await p.getByText("Agent ready").waitFor();
@@ -289,7 +291,15 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Settings");
     await click(p, "Model providers");
     await p.getByText("localtest/test-model", { exact: true }).waitFor();
-    await click(p, "Close");
+    await click(p, "Limits");
+    assert.equal(
+      await p.getByLabel("Maximum output tokens").inputValue(),
+      "4096",
+    );
+    assert.equal(await p.getByLabel("Context window").inputValue(), "16384");
+    await p.getByLabel("Maximum output tokens").fill("2048");
+    await click(p, "Save limits");
+    await p.getByText("Model limits updated").waitFor();
     await click(p, "Workspace options");
     await click(p.locator("#modal"), "Settings");
     await p.getByLabel("Load project instructions").check();
@@ -680,4 +690,350 @@ test("mobile navigation, prompt ideas and draft audience survive resizing", asyn
   } finally {
     await browser.close();
   }
+});
+
+test("terminal retries a lost acknowledgement in the same shell exactly once", async (t) => {
+  const { base, link, folder } = await setup(t);
+  const browser = await pw[browserName].launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6500);
+    let opens = 0,
+      lost,
+      seen = false;
+    await page.route("**/api", async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.op === "term-open") opens++;
+      if (body.op === "term" && body.text.includes("\r")) {
+        if (!lost) {
+          lost = body;
+          await route.fetch();
+          return route.abort("failed");
+        }
+        if (body.serial === lost.serial) {
+          assert.deepEqual(body, lost);
+          seen = true;
+        }
+      }
+      return route.continue();
+    });
+    await page.goto(base + "/#owner=" + link);
+    await click(page, "Terminal");
+    await page.locator(".xterm-screen").waitFor();
+    await page.keyboard.type("printf x >> typed.txt");
+    await page.keyboard.press("Enter");
+    const end = Date.now() + 4000;
+    while (!seen && Date.now() < end) await page.waitForTimeout(50);
+    assert(seen, "The browser must retry the unacknowledged packet");
+    await page.keyboard.type("printf y >> typed.txt");
+    await page.keyboard.press("Enter");
+    const file = () =>
+      readFile(join(folder, "typed.txt"), "utf8").catch(() => "");
+    for (let i = 0; i < 50 && !(await file()).includes("y"); i++)
+      await page.waitForTimeout(50);
+    assert.equal(await file(), "xy");
+    assert.equal(opens, 1);
+    await click(page, "Close panel");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("the composer retries a lost team message response without creating a second session", async (t) => {
+  const { base, api, link } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const invite = await api(token, { op: "invite", id: 2, role: 2 });
+  const browser = await pw[browserName].launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    let dropped,
+      posts = 0,
+      creates = 0;
+    await page.route("**/api", async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.op === "create") creates++;
+      if (body.op === "message") {
+        posts++;
+        if (!dropped) {
+          dropped = body;
+          await route.fetch();
+          return route.abort("failed");
+        }
+        assert.deepEqual(body, dropped);
+      }
+      return route.continue();
+    });
+    await page.goto(base + "/#invite=" + invite.token);
+    await page.getByLabel("Your name").fill("Taylor");
+    await click(page, "Accept invitation");
+    await page.locator("#prompt").fill("One room only");
+    await click(page, "Send");
+    await page.locator(".entry.message").waitFor();
+    assert.equal(creates, 0);
+    assert.equal(posts, 2);
+    const sessions = (await api(token, { op: "state" })).rows.filter(
+      (p) => p.kind === "session",
+    );
+    assert.equal(sessions.length, 1);
+    assert.equal(
+      (await api(token, { op: "state", id: sessions[0].id })).events.length,
+      1,
+    );
+  } finally {
+    await browser.close();
+  }
+});
+
+async function ownerPage(t, options) {
+  const fixture = await setup(t, options);
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6500);
+  await page.goto(fixture.base + "/#owner=" + fixture.link);
+  await page.getByText("What shall we build?").waitFor();
+  return { ...fixture, page };
+}
+
+test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
+  const { page, folder } = await ownerPage(t, {
+    respond: () => ({
+      calls: [
+        {
+          name: "bash",
+          args: {
+            command:
+              "echo phase1; while test ! -f next; do sleep 0.05; done; echo phase2; while test ! -f finish; do sleep 0.05; done; echo phase3; sleep 20",
+          },
+        },
+      ],
+    }),
+  });
+  await page
+    .locator("#prompt")
+    .fill("Keep this selected\n" + "Context\n".repeat(60));
+  await click(page, "Send");
+  await click(page, "Allow bash?");
+  await click(page, "Confirm");
+  const summary = page.locator("#transcript summary", { hasText: "Progress" });
+  await summary.click();
+  await page
+    .locator("#transcript pre")
+    .filter({ hasText: /^phase1\s*$/ })
+    .waitFor();
+  await summary.evaluate((s) => {
+    s.focus();
+    const body = document.querySelector(".entry.prompt .body");
+    const range = document.createRange();
+    range.setStart(body.firstChild, 0);
+    range.setEnd(body.firstChild, 18);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.querySelector("#transcript").scrollTop = 0;
+  });
+  for (const [name, phase] of [
+    ["next", "phase2"],
+    ["finish", "phase3"],
+  ]) {
+    await writeFile(join(folder, name), "");
+    await page
+      .locator("#transcript pre")
+      .filter({ hasText: phase })
+      .waitFor({ state: "attached" });
+    assert.deepEqual(
+      await summary.evaluate((s) => [
+        getSelection().toString(),
+        document.activeElement === s,
+        s.parentNode.open,
+        document.querySelector("#transcript").scrollTop,
+      ]),
+      ["Keep this selected", true, true, 0],
+    );
+    // A narrower layout must not snap a reader back to the stream.
+    if (name === "next")
+      await page.setViewportSize({ width: 360, height: 690 });
+  }
+  await click(page, "Stop agent");
+});
+
+test("rapid document saves submit once and keep edits made during the save", async (t) => {
+  const { page } = await ownerPage(t);
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  const editor = page.locator("#editor");
+  const edits = [];
+  let release;
+  const hold = new Promise((resolve) => (release = resolve));
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "edit") return route.continue();
+    edits.push(body);
+    const response = await route.fetch();
+    if (edits.length === 1) await hold;
+    await route.fulfill({ response });
+  });
+  await editor.fill("First version");
+  try {
+    await Promise.all([
+      page.waitForRequest(
+        (r) => r.url().endsWith("/api") && r.postDataJSON().op === "edit",
+      ),
+      page.keyboard.press("Control+s"),
+    ]);
+    await editor.fill("Second version");
+    await page.keyboard.press("Meta+s");
+    assert(await btn(page, "Save").isDisabled());
+  } finally {
+    release();
+  }
+  await page.waitForFunction(
+    () => document.querySelector('[data-act="save-doc"]')?.disabled === false,
+  );
+  assert.equal(edits.length, 1);
+  assert.equal(await editor.inputValue(), "Second version");
+  assert.equal(await page.locator("#docState").textContent(), "Unsaved");
+  await click(page, "Save");
+  await page.getByText("Second version", { exact: true }).waitFor();
+  assert.deepEqual(
+    edits.map((e) => [e.version, e.text]),
+    [
+      [1, "First version"],
+      [2, "Second version"],
+    ],
+  );
+  assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
+test("widget drafts survive dismissals and compare concurrent edits before saving", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await page.evaluate(() =>
+    localStorage.getItem("bloodwaffle.auth"),
+  );
+  await click(page, "Workspace options");
+  await click(page, "New widget");
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("Team status");
+  const editor = page.getByLabel("HTML", { exact: true });
+  await editor.fill("<p>Original</p>");
+  await click(page, "Create");
+  await click(page, "Edit HTML");
+  const id = Number(new URL(page.url()).hash.slice(1));
+  await editor.fill("<p>Mine</p>");
+  const prompts = [];
+  page.on("dialog", async (d) => {
+    prompts.push(d.message());
+    await d.dismiss();
+  });
+  await page.keyboard.press("Escape");
+  assert.equal(prompts.length, 1);
+  await click(page, "Close");
+  assert.equal(prompts.length, 2);
+  assert.equal(await editor.inputValue(), "<p>Mine</p>");
+  const edit = (version, text) => api(token, { op: "edit", id, version, text });
+  await edit(1, "<p>Theirs</p>");
+  await click(page, "Save version");
+  const latest = page.getByLabel("Latest shared version");
+  await latest.waitFor();
+  assert.equal(await latest.inputValue(), "<p>Theirs</p>");
+  assert.equal(await editor.inputValue(), "<p>Mine</p>");
+  await click(page, "Continue editing my draft");
+  await editor.fill("<p>Both</p>");
+  await edit(2, "<p>Newer</p>");
+  await click(page, "Save version");
+  await latest.waitFor();
+  assert.equal(await latest.inputValue(), "<p>Newer</p>");
+  await click(page, "Continue editing my draft");
+  await click(page, "Save version");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  const final = await api(token, { op: "state", id });
+  assert.equal(final.text, "<p>Both</p>");
+  assert.equal(final.rows.find((r) => r.id === id).version, 4);
+});
+
+test("attachment limit covers earlier selections and concurrent file reads", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await writeFile(join(folder, "project.png"), Buffer.alloc(1800 * 1024));
+  const drop = (...files) =>
+    page.locator("#composer").evaluate((composer, files) => {
+      for (const [name, kib] of files) {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(
+          new File([new Uint8Array(kib * 1024)], name, { type: "image/png" }),
+        );
+        composer.dispatchEvent(
+          new DragEvent("drop", {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer,
+          }),
+        );
+      }
+    }, files);
+  await drop(["first.png", 2560]);
+  const chips = page.locator("#attachment button");
+  await chips.first().waitFor();
+  const error = page.getByText("Attachments exceed 4 MiB in total.", {
+    exact: true,
+  });
+  await click(page, "Files");
+  await click(page, "project.png");
+  await click(page, "Attach to prompt");
+  await error.waitFor();
+  assert.equal(await chips.count(), 1);
+  await click(page, "Close panel");
+  await error.evaluate((el) => (el.hidden = true));
+  await drop(["second.png", 2560]);
+  await error.waitFor();
+  assert.deepEqual(await chips.allTextContents(), ["first.png"]);
+  await drop(["fits.png", 1536]);
+  await chips.nth(1).waitFor();
+  await chips.first().click();
+  await chips.first().click();
+  await error.evaluate((el) => (el.hidden = true));
+  await drop(["third.png", 2560], ["fourth.png", 2560]);
+  await error.waitFor();
+  await chips.first().waitFor();
+  assert.equal(await chips.count(), 1);
+});
+
+test("the model picker explains an unavailable default and still offers working providers", async (t) => {
+  const { page, dir } = await ownerPage(t);
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  config.defaultModel = "unavailable/test-model";
+  config.providers.unavailable = {
+    ...config.providers.localtest,
+    apiKey: "$MISSING",
+  };
+  await writeFile(path, JSON.stringify(config));
+  await click(page, "Default model");
+  const dialog = page.getByRole("dialog");
+  await btn(dialog, "localtest/test-model").waitFor();
+  assert.match(await dialog.innerText(), /unavailable.*environment/i);
+  assert.equal(await btn(dialog, "Default model").count(), 0);
+  await click(dialog, "localtest/test-model");
+  await page.locator("#prompt").fill("Ready");
+  await click(page, "Send");
+  await page.locator(".entry.assistant").waitFor();
+});
+
+test("model picker distinguishes reported usage from the request budget", async (t) => {
+  const { page } = await ownerPage(t, {
+    onModel({ res }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(
+        'data: {"choices":[{"delta":{"content":"Checked."},"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":220,"completion_tokens":11}}\n\n',
+      );
+    },
+  });
+  await page.locator("#prompt").fill("Count the tokens");
+  await click(page, "Send");
+  await page.locator(".entry.assistant").waitFor();
+  await click(page, "Default model");
+  const dialog = page.getByRole("dialog");
+  await btn(dialog, "localtest/test-model").waitFor();
+  assert.match(await dialog.innerText(), /220 input.*11 output/i);
 });

@@ -6,6 +6,7 @@ struct Config {
     port: u16 = 8798
     host: str = ""
     web: str = ""
+    source: str = ""
     network: bool = false
     quiet: bool = false
     owner: str = "Owner"
@@ -26,9 +27,11 @@ struct Runtime {
     cfg: Config
     db: Site
     jobs: Vec<Job>
+    scans: Scans = Scans {}
     models: Vec<str> = []
     providers: Vec<Model> = []
     modelError: str = ""
+    missingDefault: bool = false
     online: Vec<Presence> = []
     revision: u64 = 1
     dirty: bool = false
@@ -45,6 +48,12 @@ struct Job {
     who: u64
     model: Model
     connection: i32 = 0
+    lastByte: u64 = 0
+    retryAt: u64 = 0
+    retries: u64 = 0
+    retryReason: str = ""
+    compact: bool = false
+    activeFrom: u64 = 0
     flow: Flow = Flow {}
     started: u64
     round: u64 = 0
@@ -57,9 +66,13 @@ struct Job {
     sending: Vec<u64> = []
     stopping: bool = false
     ended: bool = false
+    unsaved: bool = false
     error: str = ""
     children: Vec<std.sys.IoChild>
+    scan: u64 = 0
+    scanResult: Option<ScanResult> = .None
     deadline: u64 = 0
+    drainUntil: u64 = 0
     output: Vec<u8> = []
     clipped: bool = false
     decision: i32 = 0
@@ -124,6 +137,8 @@ fn can_run(db: Site, who: u64, id: u64) -> bool {
 
 fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { Native, std.sys.Fs } fails { Problem } {
     if !can_run(rt.db, who, a.id) { fail denied() }
+    let previous = replay_send(rt.db, who, a, now)?
+    if previous is .Some(result) { return result }
     let db = rt.db.clone()
     let id = a.id
     let i = locate(db, id)?
@@ -150,6 +165,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
             }
         } else { false }
         if !found { fail missing() }
+        db.places[i].eventVersion += 1
         // A collaborator can ask to plan a task. Approving that request
         // never delegates permission to approve a plan or exit the mode.
         let text = prompt.trim()
@@ -194,20 +210,22 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { 
     let drift = drift_note(mut db.places[i], opts, rt.cfg.dir)
     db.places[i].baseline = Sample {}
     if !drift.is_empty() { let _ = append_event(mut db, i, "drift", 0, "File changes", drift, now) }
-    db.places[i].recovery = ""
     db.places[i].journal = TurnJournal { active: true }
+    let activeFrom = db.places[i].conversation.len()
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
+    remember_send(mut db, who, a, Answer { id }, now)
     save(db, rt.cfg.dir)?
     rt.db = move db
-    rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, revisePlan: planning && doc != 0,
+    rt.jobs.push_linear(Job { id, who, model, recovery, drift, planVersion, activeFrom, revisePlan: planning && doc != 0,
         started: now, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     Answer { id }
 }
 
-fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { std.sys.Fs } fails { Problem } {
+fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { Native, std.sys.Fs } fails { Problem } {
     if !can_run(rt.db, who, a.id) { fail denied() }
+    if (a.op == "steer" || a.op == "follow_up") && replay_send(rt.db, who, a, now)?.is_some() { return }
     let i = locate(rt.db, a.id)?
     let u = person(rt.db, who)?
     for j in mut rt.jobs {
@@ -233,6 +251,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64) needs { std.sys.Fs } 
                 let name = db.people[u].name.clone()
                 let _ = append_event(mut db, i, a.op, who, name, a.text, now)
                 db.places[i].events[at].delivery = "queued"
+                remember_send(mut db, who, a, Answer {}, now)
                 save(db, rt.cfg.dir)?
                 rt.db = move db
                 if a.op == "steer" { j.steer.push(at) } else { j.follow.push(at) }
@@ -262,9 +281,23 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     job.flow.progress = ""
 }
 
-fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Process } {
+fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     let call = job.tools[job.next].clone()
     job.flow.tool = call.name.clone()
+    if job.scan != 0 {
+        if !opts.coding.read {
+            job.scan = 0
+            job.scanResult = .None
+            record_tool(mut db, i, mut job, "Reading was disabled during the search.", true, now)
+            return true
+        }
+        let .Some(result) = std.mem.take(mut job.scanResult) else { return false }
+        job.scan = 0
+        if opts.coding.maxBytes < result.coding.maxBytes || opts.coding.maxLines < result.coding.maxLines {
+            record_tool(mut db, i, mut job, "Output limits changed during the search. Retry.", true, now)
+        } else { record_tool(mut db, i, mut job, result.text, result.failed, now) }
+        return true
+    }
     if job.children.is_empty() {
         if !job.steer.is_empty() {
             record_tool(mut db, i, mut job, "Skipped before execution because a person steered the agent.", true, now)
@@ -286,29 +319,45 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
             record_tool(mut db, i, mut job, "Blocked. ${risk.reason}", true, now)
             return true
         }
-        let changing = call.name == "write" || call.name == "edit" || call.name == "bash"
-        if (risk.level == REVIEW || (changing && (opts.coding.confirm || !job.recovery.is_empty()))) && job.decision == 0 {
+        let writing = call.name == "write" || call.name == "edit"
+        let policy = opts.coding.confirm && (writing || call.name == "bash")
+        let recovering = !job.recovery.is_empty() && (writing || risk.level == REVIEW)
+        if (risk.level == REVIEW || policy || recovering) && job.decision == 0 {
             let id = "${job.started}-${job.round}-${job.next}"
             let reason = risk.reason.clone()
-            if !job.recovery.is_empty() { reason.push(" Inspect the project first. The previous run was interrupted.") }
+            if recovering { reason.push(" Inspect the project first. The previous run was interrupted.") }
             job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
+            return true
+        }
+        if search_tool(call.name) && scans.threads.len() >= 2 {
+            if job.flow.progress == "Waiting for a search slot…" { return false }
+            job.flow.progress = "Waiting for a search slot…"
             return true
         }
         if !record_start(mut db, i, call, cfg.dir) {
             job.error = "Cannot save the tool journal. The tool was not started."
             return true
         }
+        if search_tool(call.name) {
+            // A worker may outlive a tick. Give it a stateless filesystem
+            // provider instead of borrowing the caller's service frame.
+            job.scan = provide { std.sys.SystemFs } { start_scan(mut scans, call, opts, cfg.dir) }
+            if job.scan == 0 {
+                record_tool(mut db, i, mut job, "Could not start the search worker.", true, now)
+            } else { job.flow.progress = "Searching project…" }
+            return true
+        }
     }
     if call.name == "bash" && (!job.children.is_empty() || opts.coding.bash) {
         if job.children.is_empty() {
-            job.shellStart = sample_project(opts, cfg.dir, true)
+            job.shellStart = sample_project(opts, cfg.dir, true, db.places[i].observed)
             if (try launch_bash(mut job, call, opts, cfg, now)) is .Err(e) {
                 record_tool(mut db, i, mut job, e.error, true, now)
             }
             return true
         }
         let changed = poll_bash(mut db, i, mut job, opts.coding, now)
-        if job.children.is_empty() { shell_evidence(mut job, opts, cfg.dir, call) }
+        if job.children.is_empty() { shell_evidence(mut job, opts, cfg.dir, call, mut db.places[i].observed) }
         return changed
     }
     let result = try run_tool(call, opts, cfg.dir, mut db.places[i].observed, mut job.gate)
@@ -317,6 +366,11 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, 
         .Err(e) => record_tool(mut db, i, mut job, e.error, true, now)
     }
     true
+}
+
+fn set_delivery(mut p: Place, at: u64, status: str) {
+    p.events[at].delivery = status.clone()
+    p.eventVersion += 1
 }
 
 fn append_inputs(mut p: Place, positions: Vec<u64>) {
@@ -335,31 +389,52 @@ fn recheck_inputs(mut db: Site, i: u64, mut positions: Vec<u64>) -> bool {
         if can_run(db, db.places[i].events[at].author, db.places[i].id) {
             positions[kept] = at
             kept += 1
-        } else { db.places[i].events[at].delivery = "unsent" }
+        } else { set_delivery(mut db.places[i], at, "unsent") }
     }
     if kept == positions.len() { return false }
     positions.truncate(kept)
     true
 }
 
-fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs } {
-    let chunk = Vec.filled(65536, 0u8)
-    let n = Native.receive(job.connection, mut chunk)
-    if n == 0 { return false }
-    if n > 0 {
-        feed(mut job.flow, job.model.api, chunk.view_of()[0..n.to_u64()])
-        return true
+fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, HostControl, std.sys.Fs } {
+    let chunk = Vec.filled(262144, 0u8)
+    let n = HostControl.receive(job.connection, mut chunk)
+    if n == 0 {
+        job.error = model_timeout(job.started, job.lastByte, now)
+        return !job.error.is_empty()
     }
-    Native.disconnect(job.connection)
+    let status = HostControl.http_status(job.connection)
+    if n > 0 {
+        job.lastByte = now
+        let received = chunk.view_of()[0..n.to_u64()]
+        if status == 200 {
+            feed(mut job.flow, job.model.api, received)
+            if job.flow.error.is_empty() { return true }
+        } else if job.flow.buffer.len() + received.len() <= ERROR_BYTES {
+            job.flow.buffer.push_bytes(received)
+            if http_detail(job.flow.buffer).is_empty() { return true }
+        }
+    }
+    let delay = HostControl.retry_after(job.connection)
+    HostControl.disconnect(job.connection)
     job.connection = 0
-    if !job.flow.buffer.is_empty() { feed(mut job.flow, job.model.api, "\n") }
-    if n != -200 {
-        job.error = if n < -999 || n == -1 { "Model connection failed ($n). Check your provider URL and network." }
-            else { "Model provider returned HTTP ${0-n}." }
-        return true
+    if n == -200 && !job.flow.buffer.is_empty() {
+        if (try std.text.from_utf8(job.flow.buffer)) is .Ok(last) { stream_line(mut job.flow, job.model.api, last) }
+        else { job.flow.error = "Invalid UTF-8 in model stream." }
     }
     if !job.flow.error.is_empty() {
-        job.error = if job.model.key.is_empty() { job.flow.error.clone() } else { job.flow.error.replace(job.model.key, "[redacted]") }
+        job.error = provider_detail(job.flow.error, job.model.key)
+        if job.error.is_empty() { job.error = "The provider refused this request." }
+        return true
+    }
+    if n == -2 { job.error = "Model response exceeded 16 MiB."; return true }
+    if n != -200 {
+        model_failure(mut job, status, n, delay, now)
+        return true
+    }
+    db.places[i].usage = job.flow.usage.clone()
+    if job.flow.finish == "length" {
+        job.error = "The model reached its output limit (${job.model.maxTokens} tokens). Ask it to continue or increase the limit. Incomplete tools were not run."
         return true
     }
     if job.flow.finish != "stop" && job.flow.finish != "tool_calls" {
@@ -382,7 +457,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     // A complete provider reply confirms the queued inputs made it into
     // this request. Earlier failures leave them out of future model history.
     append_inputs(mut db.places[i], job.sending)
-    for at in job.sending { db.places[i].events[at].delivery = "sent" }
+    for at in job.sending { set_delivery(mut db.places[i], at, "sent") }
     job.sending.clear()
     // Tool rounds can intervene before a replacement answer arrives. Only
     // supersede the provisional message with another complete answer.
@@ -398,8 +473,13 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     for c in mut calls {
         c.args = inspect_arguments(c.args).text
     }
+    if !job.flow.chatField.is_empty() && (!job.model.reasoning || calls.is_empty()) {
+        job.flow.chatField = ""
+        job.flow.reasoning.clear()
+    }
     db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls,
-        provider: job.model.name.clone(), reasoning: job.flow.reasoning.clone() })
+        provider: job.model.scope.clone(), reasoning: job.flow.reasoning.clone(), chatField: job.flow.chatField.clone(),
+        thinking: job.flow.thinking.clone() })
     let settling = job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty()
     if settling && !job.gate.edits.is_empty() {
         let verdict = conclude(mut job.gate, settings(db, job.id, cfg.folder), cfg.dir)
@@ -428,21 +508,32 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     job.next = 0
     job.flow = Flow {}
     if job.tools.is_empty() && job.steer.is_empty() && job.follow.is_empty() { job.ended = true }
+    else { job.unsaved = true }
     true
 }
 
 // Each tick advances one bounded action in a session. Requests, tool batches,
 // steering and follow-ups run in order without blocking other sessions.
-fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, std.sys.Process, std.sys.Fs } {
+fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> bool needs { Native, HostControl, std.sys.Process, std.sys.Fs, std.sys.Threads } {
     let i = locate(db, job.id) ?? 0
     if !can_run(db, job.who, job.id) {
         job.error = "Machine access was revoked or this space was archived."
         return true
     }
     if now >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
+    if job.retryAt != 0 {
+        if !job.steer.is_empty() || !job.follow.is_empty() {
+            job.error = job.retryReason.clone()
+            return true
+        }
+        if now < job.retryAt { return false }
+        job.retryAt = 0
+        job.flow = Flow {}
+    }
     let steer_changed = recheck_inputs(mut db, i, mut job.steer)
     let follow_changed = recheck_inputs(mut db, i, mut job.follow)
     if steer_changed || follow_changed {
+        job.unsaved = true
         if job.connection == 0 && job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() &&
             job.steer.is_empty() && job.follow.is_empty() { job.ended = true }
         return true
@@ -451,7 +542,7 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     let opts = settings(db, job.id, cfg.folder)
     if job.next < job.tools.len() {
         let before = job.next
-        let changed = handle_tool(mut db, i, mut job, opts, cfg, now)
+        let changed = handle_tool(mut db, i, mut job, mut scans, opts, cfg, now)
         if before != job.next && !checkpoint(db, cfg.dir) {
             job.error = "Could not persist the tool result. Inspect the project before retrying."
         }
@@ -462,12 +553,14 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
         job.sending = std.mem.take(mut job.steer)
     } else if job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() && !job.follow.is_empty() {
         job.sending = std.mem.take(mut job.follow)
+        job.activeFrom = db.places[i].conversation.len()
+        job.compact = false
     }
     if !job.sending.is_empty() {
         job.revisePlan = false
-        for at in job.sending { db.places[i].events[at].delivery = "sending" }
+        for at in job.sending { set_delivery(mut db.places[i], at, "sending") }
         if !checkpoint(db, cfg.dir) {
-            for at in job.sending { db.places[i].events[at].delivery = "unsent" }
+            for at in job.sending { set_delivery(mut db.places[i], at, "unsent") }
             job.error = "Cannot save the message queue. The queued input was not sent."
             return true
         }
@@ -481,46 +574,57 @@ fn pump(mut db: Site, mut job: Job, cfg: Config, now: u64) -> bool needs { Nativ
     if !job.reminder.is_empty() {
         db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
     }
-    let result = try request_model(job.model, opts, db.places[i].conversation)
+    let result = try request_model(job.model, opts, db.places[i].conversation, job.activeFrom, job.compact, mut job.flow.usage)
     db.places[i].conversation.truncate(history)
     job.reminder = ""
     match result {
-        .Ok(handle) => job.connection = handle
+        .Ok(handle) => { job.connection = handle; job.lastByte = now }
         .Err(e) => {
-            for at in job.sending { db.places[i].events[at].delivery = "unsent" }
+            for at in job.sending { set_delivery(mut db.places[i], at, "unsent") }
             job.error = e.error
         }
     }
     true
 }
 
-fn close_job(move job: Job) needs { Native, std.sys.Process } {
-    if job.connection != 0 { Native.disconnect(job.connection) }
+fn close_job(move job: Job) needs { HostControl, std.sys.Process } {
+    if job.connection != 0 { HostControl.disconnect(job.connection) }
     let Job { children, .. } = move job
     for child in move children { std.sys.IoChild.abort(move child) }
 }
 
-fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, std.sys.Process, std.sys.Fs } {
+fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl, std.sys.Process, std.sys.Fs } {
     if (try locate(rt.db, job.id)) is .Ok(i) {
         rt.db.places[i].running = false
         repair_history(mut rt.db.places[i])
         let awaiting_verification = rt.db.places[i].journal.provisional != 0
         if job.stopping || !job.error.is_empty() {
             recovery_note(mut rt.db, i, now)
+            // Keep visible text and model history in sync, without replaying
+            // unfinished calls or replacing a saved answer under verification.
+            if !awaiting_verification && !job.flow.partial.trim().is_empty() {
+                let text = "[Interrupted response]\n\n${job.flow.partial}"
+                let _ = append_event(mut rt.db, i, "assistant", 0, "Bloodwaffle", text, now)
+                rt.db.places[i].conversation.push(Message { role: "assistant", text })
+            }
         } else {
+            rt.db.places[i].recovery = ""
             rt.db.places[i].journal = TurnJournal {}
             let opts = settings(rt.db, job.id, rt.cfg.folder)
             rt.db.places[i].baseline = sample_project(opts, rt.cfg.dir, false)
-        }
-        if !awaiting_verification && !job.flow.partial.is_empty() {
-            let _ = append_event(mut rt.db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now)
         }
         if job.stopping {
             let _ = append_event(mut rt.db, i, "notice", 0, "Bloodwaffle", "Stopped.", now)
         } else if !job.error.is_empty() {
             let _ = append_event(mut rt.db, i, "error", 0, "Bloodwaffle", job.error, now)
         }
-        rt.failed = !checkpoint(rt.db, rt.cfg.dir)
+        // A completed turn cannot be rolled back. On a backup failure
+        // preserve the complete untrimmed history and alert the operator.
+        rt.failed = false
+        if (try save_history(mut rt.db, rt.cfg.dir, i)) is .Err(e) {
+            let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
+            rt.failed = !checkpoint(rt.db, rt.cfg.dir)
+        }
         rt.dirty = rt.failed
     }
     close_job(move job)
@@ -546,7 +650,8 @@ fn repair_history(mut p: Place) {
     }
 }
 
-fn tick(mut rt: Runtime, now: u64) needs { Native, std.sys.Fs, std.sys.Process } {
+fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    collect_scans(mut rt)
     let count = rt.online.len()
     rt.online.retain { p => p.seen + 15000 >= now }
     if count != rt.online.len() { rt.revision += 1 }
@@ -554,9 +659,11 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, std.sys.Fs, std.sys.Process }
     while remaining > 0 {
         remaining -= 1
         let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
-        if !job.stopping && pump(mut rt.db, mut job, rt.cfg, now) {
+        if !job.stopping && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
             rt.revision += 1
-            rt.dirty = true
+            // Stream bytes, dialogs and shell progress live in Job, outside Site.
+            // Tool launches and results already have synchronous checkpoints.
+            if job.unsaved { rt.dirty = true; job.unsaved = false }
         }
         if job.ended || job.stopping || !job.error.is_empty() {
             finish(mut rt, move job, now)
@@ -569,14 +676,15 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, std.sys.Fs, std.sys.Process }
     }
 }
 
-fn close_runtime(move rt: Runtime) needs { Native, std.sys.Process } {
-    for t in rt.shells { Native.term_close(t.pid, t.fd) }
-    let Runtime { jobs, .. } = move rt
+fn close_runtime(move rt: Runtime) needs { HostControl, std.sys.Process } {
+    for t in rt.shells { HostControl.term_close(t.pid, t.fd) }
+    let Runtime { jobs, scans, .. } = move rt
     for job in move jobs { close_job(move job) }
+    close_scans(move scans)
 }
 
 test "a follow-up queued before the first request waits for the initial answer" {
-    provide { Native, std.sys.Host } {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
         provide { std.sys.MemFs } {
             let db = fresh("Owner", "/work", 1)
             let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 2)?
@@ -590,7 +698,9 @@ test "a follow-up queued before the first request waits for the initial answer" 
             let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
             let job = Job { id, who: OWNER, model, started: 2, follow: [0], children: Vec.new_linear<std.sys.IoChild>() }
             defer close_job(move job)
-            assert pump(mut db, mut job, cfg, 4)
+            let scans = Scans {}
+            defer close_scans(move scans)
+            assert pump(mut db, mut job, mut scans, cfg, 4)
             assert job.error == "Unsupported provider API."
             assert db.places[i].events[0].delivery == "queued"
         }
@@ -598,7 +708,7 @@ test "a follow-up queued before the first request waits for the initial answer" 
 }
 
 test "request limit returns queued inputs to their authors without adding to model history" {
-    provide { Native, std.sys.Host } {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
         provide { std.sys.MemFs } {
             let db = fresh("Owner", "/work", 1)
             let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 2)?

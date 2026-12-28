@@ -4,7 +4,8 @@ namespace desktop
 // The AppKit bridge only owns native menus, windows and an ephemeral WebKit store.
 extern service Mac {
     fn resources(mut out: [u8]) -> i32 = "waffle_resources"
-    fn window(url: [u8], smoke: i32) -> i32 = "waffle_window"
+    fn window(url: [u8], smoke: i32, owner: i32) -> i32 = "waffle_window"
+    fn retry_handoff() -> i32 = "waffle_retry_handoff"
     fn error(message: [u8]) = "waffle_error"
 }
 
@@ -28,10 +29,24 @@ fn failure(message: str, smoke: bool) -> u8 needs { Mac, std.sys.Stdio } {
     1
 }
 
-fn show(url: str, smoke: bool) -> u8 needs { Mac, std.sys.Stdio } {
+priv fn show(url: str, smoke: bool, owner: bool = false) -> u8 needs { Mac, std.sys.Stdio, std.sys.Env } {
     if url.is_empty() { return failure("The server did not return a local sign-in link.", smoke) }
-    if Mac.window(url, if smoke { 1 } else { 0 }) != 0 { return 1 }
-    0
+    let mode = if !smoke { 0 } else if std.os.args().contains("--wait-for-quit") { 2 } else { 1 }
+    match Mac.window(url, mode, if owner { 1 } else { 0 }) {
+        0 => 0
+        2 => 2
+        _ => 1
+    }
+}
+
+@derive(std.Json)
+struct ServerInfo { pid: u32, instance: str }
+
+fn owned_instance(dir: str, pid: u32) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text("$dir/server.json") ?? ""
+    let .Ok(info) = try std.json.decode<ServerInfo>(raw) else { return "" }
+    if pid == 0 || info.pid != pid || info.instance.len() != 64 || !std.enc.is_lower_hex(info.instance) { return "" }
+    info.instance
 }
 
 fn launch() -> u8 needs { Mac, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
@@ -76,17 +91,49 @@ fn launch() -> u8 needs { Mac, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.P
         let detail = err.to_str() ?? ""
         return failure("Unable to start Bloodwaffle on port $port.\n$detail", smoke)
     }
-    let status = show(url, smoke)
-    cmd.args = ["stop", "--dir", dir]
-    cmd.timeout_ns = 3_000_000_000
+    // Never issue an unqualified stop against a directory that another
+    // server might own by the time the last window closes.
+    let instance = owned_instance(dir, child.pid())
+    if instance.is_empty() {
+        std.sys.IoChild.abort(move child)
+        return failure("Could not verify the bundled server's identity.", smoke)
+    }
+    let status = show(url, smoke, true)
+    if status == 2 {
+        while (child.try_wait() ?? .None).is_none() {
+            if (try std.sys.Fs.write_atomic("$dir/keep-running", instance)).is_ok() {
+                match std.sys.IoChild.detach(move child) {
+                    .Ok(_) => return 0
+                    .Err(err) => {
+                        let std.sys.IoDetachError { child: orphan, .. } = move err
+                        std.sys.IoChild.abort(move orphan)
+                        return failure("Could not detach the bundled server.", smoke)
+                    }
+                }
+            }
+            if smoke || Mac.retry_handoff() == 0 { break }
+        }
+        status = if smoke { 1 } else { 0 }
+    }
     if (child.try_wait() ?? .None).is_none() {
-        let stopped: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-        if stopped.is_none() { std.sys.Stdio.eprintln("Could not request a graceful shutdown.") }
+        std.sys.Fs.write_atomic("$dir/stop", instance) ?? std.sys.Stdio.eprintln("Could not request a graceful shutdown.")
     }
     if (child.wait_within(4_000_000_000) ?? .None).is_some() {
         if (try std.sys.IoChild.close_exit(move child)).is_err() { std.sys.Stdio.eprintln("Server shutdown failed.") }
     } else { std.sys.IoChild.abort(move child) }
     status
+}
+
+test "server ownership is bound to the exact child" {
+    provide { std.sys.MemFs } {
+        let token = "a1".repeat(32)
+        let info = ServerInfo { pid: 16, instance: token.clone() }
+        std.sys.write_text("/server.json", std.json.encode(info))?
+        assert owned_instance("", 16) == token
+        assert owned_instance("", 17).is_empty()
+        std.sys.write_text("/server.json", "{}")?
+        assert owned_instance("", 16).is_empty()
+    }
 }
 
 pub fn main() -> u8 {

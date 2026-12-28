@@ -19,6 +19,8 @@ struct Message {
     error: bool = false
     provider: str = ""
     reasoning: Vec<str> = []
+    chatField: str = ""
+    thinking: Vec<Thought> = []
 }
 
 @derive(std.Json, Copy)
@@ -129,6 +131,9 @@ fn chat_message(m: Message) -> str {
         content = "[${std.text.join(parts, ",")}]"
     }
     let out = "{\"role\":${q(m.role)},\"content\":$content"
+    if (m.chatField == "reasoning_content" || m.chatField == "reasoning") && m.reasoning.len() == 1 {
+        out.push(",${q(m.chatField)}:${q(m.reasoning[0])}")
+    }
     if !m.ref.is_empty() { out.push(",\"tool_call_id\":${q(m.ref)}") }
     if !m.calls.is_empty() {
         let calls: Vec<str> = []
@@ -144,7 +149,7 @@ fn chat_message(m: Message) -> str {
 fn chat_body(m: Model, opts: Settings, history: Vec<Message>) -> str {
     let list: Vec<str> = [chat_message(Message { role: "system", text: system_prompt(opts) })]
     for message in history { list.push(chat_message(message)) }
-    let body = "{\"model\":${q(m.id)},\"stream\":true,\"messages\":[${std.text.join(list, ",")}]"
+    let body = "{\"model\":${q(m.id)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":${m.maxTokens},\"messages\":[${std.text.join(list, ",")}]"
     let tools: Vec<str> = []
     for spec in specifications(opts.coding) {
         tools.push("{\"type\":\"function\",\"function\":{\"name\":${q(spec.name)},\"description\":${q(spec.description)},\"parameters\":${spec.schema}}}")
@@ -157,19 +162,66 @@ fn chat_body(m: Model, opts: Settings, history: Vec<Message>) -> str {
     body
 }
 
-fn request_model(m: Model, opts: Settings, history: Vec<Message>) -> i32 needs { Native } fails { Problem } {
+fn portable_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 { return false }
+    }
+    true
+}
+
+// Translate only the outgoing copy. Reserve all native IDs first, then
+// allocate stable, collision-free aliases for incompatible historical IDs.
+fn adapt_history(mut history: Vec<Message>, model: Model) {
+    let reserved = std.Map.new<str, bool>()
+    for m in history {
+        for c in m.calls { reserved.insert(c.id.clone(), true) }
+    }
+    let used = std.Map.new<str, bool>()
+    let aliases = std.Map.new<str, str>()
+    let count: u64 = 0
+    for m in mut history {
+        let same = !model.scope.is_empty() && m.provider == model.scope
+        if !same { m.thinking.clear() }
+        if !same || !model.reasoning {
+            m.reasoning.clear()
+            m.chatField = ""
+        }
+        for c in mut m.calls {
+            let raw = c.id.clone()
+            if (!same && !portable_id(raw)) || (used.get(raw) ?? false) {
+                count += 1
+                while reserved.get("bw_$count") ?? false { count += 1 }
+                c.id = "bw_$count"
+            }
+            aliases.insert(raw, c.id.clone())
+            used.insert(c.id.clone(), true)
+        }
+        if m.role == "tool" && (try aliases.get(m.ref)) is .Ok(id) { m.ref = id }
+    }
+}
+
+fn request_model(m: Model, settings: Settings, original: Vec<Message>, active: u64, compact: bool,
+    mut usage: Usage) -> i32 needs { HostControl } fails { Problem } {
+    let opts = settings.clone()
+    let history = request_history(m, mut opts, original, active, compact, mut usage)?
+    adapt_history(mut history, m)
     let headers = "Content-Type: application/json\nAccept: text/event-stream\nExpect:\n"
     let body = ""
     if m.api == "openai-completions" || m.api == "openai-responses" {
         if !m.key.is_empty() { headers.push("Authorization: Bearer ${m.key}\n") }
         body = if m.api == "openai-responses" { responses_body(m, opts, history) } else { chat_body(m, opts, history) }
     } else if m.api == "anthropic-messages" {
+        if m.reasoning && !opts.thinking.is_empty() && opts.thinking != "off" && manual_thinking(m) && m.maxTokens <= 1024 {
+            fail invalid("Manual thinking requires an output limit above 1,024 tokens. Increase the limit or turn thinking off.")
+        }
         headers.push("anthropic-version: 2023-06-01\n")
         if !m.key.is_empty() { headers.push("x-api-key: ${m.key}\n") }
         body = anthropic_body(m, opts, history)
     } else { fail invalid("Unsupported provider API.") }
     if body.len() > 24 * 1024 * 1024 { fail invalid("The model request is too large. Start a new session.") }
-    let handle = Native.connect(m.url, headers, body)
+    let handle = HostControl.connect(m.url, headers, body)
     if handle <= 0 { fail unavailable("Could not start a model request.") }
     handle
 }

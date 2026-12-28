@@ -40,12 +40,23 @@ fn simple_path(path: str) -> bool {
     true
 }
 
+fn check_language(path: str) -> str {
+    match command_name(path) {
+        "package.blood" | "package.lock" => "Blood"
+        "Cargo.toml" | "Cargo.lock" => "Rust"
+        "go.mod" | "go.sum" => "Go"
+        "package.json" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" => "JavaScript"
+        "requirements.txt" | "pyproject.toml" => "Python"
+        _ => language(path)
+    }
+}
+
 fn check_hint(path: str, files: Vec<str>) -> str {
     if !simple_path(path) { return "" }
     if path.ends_with(".sh") || path.ends_with(".bash") { return "bash -n $path" }
     let command = ""
     let scope = ""
-    match language(path) {
+    match check_language(path) {
         "Blood" => { command = "blood test"; scope = scope_for(files, path, "package.blood") }
         "Rust" => { command = "cargo test"; scope = scope_for(files, path, "Cargo.toml") }
         "Go" => {
@@ -59,23 +70,54 @@ fn check_hint(path: str, files: Vec<str>) -> str {
             scope = scope_for(files, path, "tsconfig.json")
             if !scope.is_empty() || files.contains("tsconfig.json") { command = "tsc --noEmit -p tsconfig.json" }
         }
-        "JavaScript" => if !path.ends_with(".jsx") { command = "node --check $path" }
-        "Python" => command = "python -m py_compile $path"
+        "JavaScript" => {
+            if dependency_file(path) {
+                scope = scope_for(files, path, "package.json")
+                command = "npm test"
+            } else if !path.ends_with(".jsx") { command = "node --check $path" }
+        }
+        "Python" => {
+            if dependency_file(path) {
+                scope = scope_for(files, path, "pyproject.toml")
+                command = "python -m pytest"
+            } else { command = "python -m py_compile $path" }
+        }
         _ => {}
     }
-    if scope.is_empty() { return command }
+    if scope.is_empty() || command.is_empty() { return command }
     "cd $scope && $command"
+}
+
+// A named test is supporting project evidence, never proof of line coverage.
+fn related_test(target: str, rel: str, python: bool) -> bool {
+    if !simple_path(target) { return false }
+    let file = command_name(std.text.strip_prefix(target, "./") ?? target.clone())
+    let source = command_name(rel)
+    if python { return source.ends_with(".py") && (file == "test_$source" || file == "${source[0..source.len()-3]}_test.py") }
+    let stem = module_stem(source)
+    let name = module_stem(file)
+    (language(file) == "JavaScript" || language(file) == "TypeScript") && (name == "$stem.test" || name == "$stem.spec")
+}
+
+fn evidence_kind(command: str) -> str {
+    let cmd = command.trim()
+    if (try std.text.split_once(cmd, "&&")) is .Ok(pair) { cmd = pair.after.trim() }
+    if cmd.contains("lint") || cmd.contains("clippy") || cmd.contains(" vet") || cmd.starts_with("selene ") { return "lint" }
+    if cmd.contains("py_compile ") || cmd.starts_with("node --check ") || cmd.starts_with("node -c ") ||
+        cmd.starts_with("luac -p ") || cmd.starts_with("sh -n ") || cmd.starts_with("bash -n ") { return "syntax" }
+    if cmd.contains("test") || cmd.starts_with("jest") || cmd == "busted" { return "project tests" }
+    "project check"
 }
 
 fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool {
     if words.is_empty() || !in_scope(path, scope) { return false }
     let rel = std.text.strip_prefix(path, "$scope/") ?? path.clone()
-    let lang = language(path)
+    let lang = check_language(path)
     let cmd = std.text.join(words, " ")
     let n = words.len()
     if n == 3 {
         let target = std.text.strip_prefix(words[2], "./") ?? words[2].clone()
-        if target == rel && simple_path(target) {
+        if target == rel && simple_path(target) && !dependency_file(path) {
             if (words[0] == "bash" || words[0] == "sh") && words[1] == "-n" {
                 return path.ends_with(".sh") || path.ends_with(".bash")
             }
@@ -111,7 +153,11 @@ fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool 
                 (!scope.is_empty() || files.contains("tsconfig.json")) &&
                 (cmd == "tsc --noEmit" || cmd == "tsc --noEmit -p tsconfig.json" ||
                  cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit") { return true }
-            if scope != scope_for(files, path, "package.json") || (scope.is_empty() && !files.contains("package.json")) { return false }
+            if scope != scope_for(files, path, "package.json") { return false }
+            if cmd == "node --test" || cmd == "vitest" || cmd == "vitest run" || cmd == "jest" ||
+                cmd == "npx vitest run" || cmd == "npx jest" { return true }
+            if n == 3 && words[0] == "node" && words[1] == "--test" { return related_test(words[2], rel, false) }
+            if scope.is_empty() && !files.contains("package.json") && rel != "package.json" { return false }
             if words[0] != "npm" && words[0] != "pnpm" && words[0] != "yarn" && words[0] != "bun" { return false }
             if n != 2 && (n != 3 || words[1] != "run") { return false }
             match words[n-1] {
@@ -120,8 +166,17 @@ fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool 
             }
         }
         "Lua" => cmd == "busted" || cmd == "selene $rel"
-        "Python" => cmd == "python -m py_compile $rel" || cmd == "python3 -m py_compile $rel" ||
-            cmd == "pytest $rel" || cmd == "python -m pytest $rel"
+        "Python" => {
+            if !dependency_file(path) && (cmd == "python -m py_compile $rel" || cmd == "python3 -m py_compile $rel") { return true }
+            if scope != scope_for(files, path, "pyproject.toml") { return false }
+            let runner: u64 = 0
+            if words[0] == "pytest" { runner = 1 }
+            else if n >= 3 && (words[0] == "python" || words[0] == "python3") &&
+                words[1] == "-m" && words[2] == "pytest" { runner = 3 }
+            else { return false }
+            n == runner || (n == runner+1 && path.ends_with(".py") &&
+                (words[runner] == rel || related_test(words[runner], rel, true)))
+        }
         _ => false
     }
 }
@@ -166,4 +221,24 @@ test "checks must be relevant to the edit and report their own exit status" {
     assert !check_covers("bash -n a.sh", "c.ts", files)
     assert !check_covers("go test -run Nothing", "a.go", files)
     assert check_hint("file; echo bad.sh", files).is_empty()
+}
+
+test "verification recognises scoped suites, named tests and dependency manifests" {
+    let files: Vec<str> = ["package.json","lib/package.json","pkg/pyproject.toml","Cargo.toml","go.mod","package.blood"]
+    for command in ["pytest", "python -m pytest", "python3 -m pytest", "pytest tests/test_app.py"] {
+        assert check_covers(command, "src/app.py", files)
+        assert !check_covers(command, "pkg/src/app.py", files)
+    }
+    assert !check_covers("pytest tests/test_other.py", "src/app.py", files)
+    assert check_covers("cd pkg && pytest", "pkg/src/app.py", files)
+    for command in ["node --test","vitest run","jest","node --test tests/app.test.mjs"] {
+        assert check_covers(command, "src/app.mjs", files)
+        assert !check_covers(command, "lib/src/app.mjs", files)
+    }
+    assert !check_covers("node --test tests/unrelated.mjs","src/app.mjs",files)
+    assert !check_covers("pytest -k selected","src/app.py",files)
+    assert check_covers("npm test", "package.json", files)
+    assert check_covers("cargo test", "Cargo.toml", files)
+    assert check_covers("go test ./...", "go.mod", files)
+    assert check_covers("blood test", "package.blood", files)
 }

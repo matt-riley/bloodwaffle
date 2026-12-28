@@ -16,6 +16,8 @@ The browser keeps a 30-day bearer credential in local storage. Under **Settings 
 
 For the Mac app, `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` and `BLOODWAFFLE_PORT` override the defaults for a local launch. The app uses an ephemeral WebKit store. A running command-line server with the same data directory is reused. A Finder launch may have a different environment from your shell.
 
+Quitting or closing the last window of the app that started the server asks how to handle it, including when idle. **Keep Server Running** lets the app exit and leaves the same server and active turns available to everyone. Reopening attaches to that server. Use `bloodwaffle stop` with the same `--dir` to shut it down later. If you installed just the app, its CLI is under `Bloodwaffle.app/Contents/MacOS/bloodwaffle-server`. **Cancel** keeps the app open. **Stop Server and Quit** interrupts running turns and disconnects other clients. An attached app exits without stopping the server. An unexpected exit of the owning app still triggers shutdown.
+
 ## Model providers
 
 In **Settings → Model providers** add a unique provider name, API format, base URL, and one or more model IDs. Choose a model with streaming and tool calling. A vision model is needed for images. Select the model in the composer. Configure default models and instructions globally or per space. Use an exact `provider/model` name for a default.
@@ -40,13 +42,25 @@ Operators can instead place `models.json` in the data directory. The application
       "api": "openai-completions",
       "baseUrl": "http://127.0.0.1:1234/v1",
       "apiKey": "",
-      "models": [{ "id": "coder" }]
+      "models": [{ "id": "coder", "contextWindow": 32768, "maxTokens": 8192 }]
     }
   }
 }
 ```
 
-Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. A malformed configuration or missing key variable stops model selection. The owner can still remove a provider from Settings.
+Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+
+Under **Settings → Model providers → Limits**, set the context window and maximum output tokens for all models on a managed provider. Defaults are 32,768 and 8,192. For per-model limits, use `models.json`. The server sends the output limit as [`max_completion_tokens` for Chat](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [`max_output_tokens` for Responses](https://developers.openai.com/api/docs/guides/reasoning) or `max_tokens` for Messages. If a reply hits the limit, review the marked partial answer before asking the agent to continue. Unfinished tools never run.
+
+Open the model picker in a session to see the last request's reported token counts or an input estimate. The server reserves the output limit, counts the system instructions and tool definitions, and budgets 2,048 tokens per image. Estimates depend on the tokenizer and image dimensions. Bloodwaffle preserves current instructions and the latest tool batch, shortens long tool results when necessary and omits older turns as units. This affects only the outgoing request. If the current instructions cannot fit, the request stops locally. If the provider rejects the estimated context size on an opening request, Bloodwaffle can retry once without earlier turns.
+
+Enable thinking levels only on models that support them. In `models.json`, set `"reasoning": true` on the model. For Messages, Bloodwaffle selects [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/adaptive) by default and uses [manual budgets](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) for older Claude 3.7 and 4.0–4.5 IDs. Set `thinkingMode` to `manual` or `adaptive` to override detection for an alias. Manual thinking needs more than 1,024 output tokens.
+
+Provider-specific reasoning metadata, including [signed and redacted blocks](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks), can be stored in the private model history. Bloodwaffle only replays it to the same provider name, model, protocol and endpoint. It stays out of the shared transcript.
+
+A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. The entire agent turn still has a one-hour limit. Invalid streams and responses over 16 MiB are closed as soon as the parser detects the error.
+
+Bloodwaffle retries the opening request at most twice for connection failures before headers and HTTP 408, 429, 500, 502, 503, 504 or 529. Delays start at 0.5 and 1 second. It honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user. Output, pending instructions, or a completed model round disable automatic retries. Cancelling the turn cancels the wait. Structured provider errors include a short explanation with the configured key and recognised credentials redacted.
 
 ### Try a local model on Apple silicon
 
@@ -105,10 +119,42 @@ Run the second command in a different terminal. In Compose, append `--public-hos
 
 ## Storage and recovery
 
-Stop the server before taking a consistent copy. Use `bloodwaffle stop` and wait for exit, or `docker compose stop`. Keep `site.json`, `models.json` and `providers.json` if present, plus the project directories. Back up both volumes when using Compose. The site includes message history, attachments, document revisions, grants and hashed login tokens. Protect backups like the server account itself.
+### Back up and restore
 
-Restore to a private directory under the same user with the same project paths. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind. Start the server and issue a fresh owner link. An interrupted turn is recorded in the session. Inspect the project before resuming because writes and commands may already have completed.
+Run `bloodwaffle backup` while the server is running or stopped. It prints the path to a private snapshot of the last committed `site.json` in the data directory. Pass the same `--dir` as the server. A live backup excludes partial replies, open terminals and other in-memory state. It includes attachments, private model history, project paths, grants and hashed sign-in credentials. Keep a protected copy off the host. Manual backups remain until you remove them.
 
-Each session records tool starts before dispatch and completed results before the next call. If the start cannot be saved, the tool does not run. After interruption, **Recovery** lists the last 20 completed calls, a count of older calls and any unresolved operation. The next prompt includes a recovery note and changes require confirmation during that turn. Nothing is automatically retried.
+Restore only trusted snapshots. Use a new directory under the same account with the original project paths. To try a restore while the original server is running, use another port and avoid writing to the same projects from both servers.
+
+```sh
+snapshot=$(bloodwaffle backup)
+bloodwaffle restore --from "$snapshot" --dir "$HOME/bloodwaffle-restored"
+bloodwaffle server --dir "$HOME/bloodwaffle-restored" --port 8799
+```
+
+Restore refuses existing directories. It preserves people, spaces and grants, clears logins, pending links and send receipts, and issues a fresh owner link on normal startup. Turns in progress appear as interrupted. Inspect the project before continuing because commands or writes may already have completed.
+
+Back up `models.json`, `providers.json`, environment secrets and project folders separately. For a consistent copy across files, stop the server with `bloodwaffle stop` and wait for exit, or run `docker compose stop`. Back up both Compose volumes. For an online site snapshot in Compose, run `docker compose exec bloodwaffle bloodwaffle backup` and copy the printed path out of the data volume. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind.
+
+### Automatic retention
+
+Before trimming, Bloodwaffle durably saves the complete site, including the latest change, in a private file. The three most recent automatic snapshots rotate through `history-0.json`, `history-1.json` and `history-2.json`. Check modification times for the newest one. Restore any of them with `--from`. These copies share the site's disk and can still contain removed text.
+
+| Per item | Trim when either limit is exceeded | Keep up to |
+| --- | --- | --- |
+| Previous document or widget revisions | 50 or 8 MiB | 40 and 6 MiB, plus the current version |
+| Session events | 1,000 or 8 MiB | 800 and 6 MiB |
+| Private model messages | 512 or 16 MiB | 384 and 12 MiB |
+
+Sizes count content bytes before JSON encoding, including images, tool arguments and private reasoning. The newest transcript event and outstanding requests are protected even if this exceeds a target. Model history drops entire exchanges up to the next user message so tool calls stay paired with results. An oversized exchange can leave the next prompt with no prior model context. The transcript has its own limits.
+
+Trimming runs on edits, session messages and completed turns. A running job keeps its queue positions until the turn ends. Restoring or reading a large item leaves its history intact. If the snapshot fails, the edit or message fails without trimming. A finished turn keeps its full history and records the storage error. Allow room for the live site, the backup rotation and temporary files.
+
+Each account can have 32 pending sign-in links, each item 32 pending invitations and each session 32 outstanding requests. Use, withdraw or resolve one to free capacity. The site accepts up to 4,096 items including archived items. Existing items stay accessible on larger sites.
+
+### Interrupted turns
+
+Each session records tool starts before dispatch and completed results before the next call. If the start cannot be saved, the tool does not run. When a turn is interrupted after tools start, **Recovery** lists the last 20 completed calls, a count of older calls and any unresolved operation. The next prompt includes the recovery note. Changes need confirmation, while ordinary inspection commands follow the workspace policy. No tool is automatically replayed.
+
+Stopping a response before tools start does not trigger recovery. Bloodwaffle marks partial text as interrupted in the transcript and the model history, and discards incomplete tool calls. If verification was in progress, the last complete answer is retained.
 
 The journal stores call names, identifiers and completion status. The site also holds the separate model conversation with tool arguments and results, plan state, file paths and content fingerprints. Only people with machine access and Participant rights in a session can view its detailed recovery, file change and verification entries. Back up the site before upgrading. Existing sites acquire the new fields when loaded.

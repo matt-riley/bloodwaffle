@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile, symlink, writeFile, stat, mkdir } from "node:fs/promises";
+import {
+  readFile,
+  symlink,
+  writeFile,
+  stat,
+  mkdir,
+  rename,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { setup, until, repository } from "./fixture.mjs";
 
@@ -33,6 +40,90 @@ test("Git review compares a mixed worktree with HEAD and shows committed patches
     (await api(owner, { ...review, text: "../data/site.json" })).patch,
     "",
   );
+});
+
+test("Git review confines committed and working changes to a nested project", async (t) => {
+  const { call, folder } = await agent(t);
+  const git = await repository(folder);
+  for (const name of ["app", "app-2"]) {
+    await mkdir(join(folder, name));
+    await writeFile(join(folder, name, "readme"), "initial " + name + "\n");
+  }
+  git("add", "app", "app-2");
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-m",
+    "Two projects",
+  );
+  for (const name of ["app", "app-2"])
+    await writeFile(join(folder, name, "readme"), "updated " + name + "\n");
+  await call("defaults", { id: 2, folder: join(folder, "app") });
+  const work = await call("changes", { id: 2, text: "readme" });
+  assert.deepEqual(
+    work.history.map((h) => h.subject),
+    ["Two projects"],
+  );
+  assert.deepEqual(
+    work.files.map((f) => f.path),
+    ["readme"],
+  );
+  assert.match(work.patch, /\+updated app\n/);
+  const hash = work.history[0].oid;
+  const committed = await call("changes", {
+    id: 2,
+    name: hash,
+    text: "readme",
+  });
+  assert.deepEqual(
+    committed.files.map((f) => f.path),
+    ["readme"],
+  );
+  assert.match(committed.patch, /\+initial app\n/);
+  for (const name of ["", hash])
+    for (const text of ["note.txt", "app-2/readme", "../app-2/readme"])
+      assert.equal((await call("changes", { id: 2, name, text })).patch, "");
+});
+
+test("Git review marks a truncated commit list and still serves a requested patch", async (t) => {
+  const { call, folder } = await agent(t);
+  const git = await repository(folder);
+  // Use the index so this large commit needs only one blob on disk.
+  const oid = git("hash-object", "-w", "note.txt").toString().trim();
+  const lines = Array.from(
+    { length: 2001 },
+    (_, i) => "100644 " + oid + "\titem" + String(i).padStart(4, "0") + "\n",
+  ).join("");
+  execFileSync("git", ["update-index", "--index-info"], {
+    cwd: folder,
+    input: lines,
+    env: {
+      PATH: process.env.PATH,
+      HOME: folder,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    },
+  });
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-m",
+    "Many items",
+  );
+  const name = git("rev-parse", "HEAD").toString().trim();
+  const list = await call("changes", { id: 2, name, text: "item2000" });
+  assert.equal(list.files.length, 2000);
+  assert.equal(list.truncated, true);
+  assert.match(list.patch, /\+New line/);
+  const work = await call("changes", { id: 2 });
+  assert.equal(work.files.length, 2000);
+  assert.equal(work.truncated, true);
 });
 
 test("HTTP sign-in, shared places, edits, permission changes and restart", async (t) => {
@@ -1338,6 +1429,7 @@ test("a killed server remembers finished and uncertain tools exactly once withou
             ? {
                 calls: [
                   { name: "read", args: { path: "source.txt" } },
+                  { name: "bash", args: { command: "pwd" } },
                   {
                     name: "write",
                     args: { path: "after.txt", content: "review separately" },
@@ -1379,6 +1471,7 @@ test("a killed server remembers finished and uncertain tools exactly once withou
     async () => (await call("state", { id })).live.dialogs[0],
   );
   assert.match(decision.reason, /interrupted/i);
+  assert.equal(decision.title, "Allow write?");
   await call("dialog", { id, name: decision.id, flag: false });
   await done(id);
   const messages = requests[1];
@@ -2370,4 +2463,1603 @@ test("a participant can request read-only planning but cannot queue approval or 
   await api(token, approval, 409);
   await call("cancel-plan", { id });
   assert.equal(requests.length, 2);
+});
+
+test("shell changes are known to this session but do not authorise a stale file write", async (t) => {
+  const path = "message.txt";
+  const { folder, call, done, stop, start } = await agent(t, {
+    respond: (_, turn) => {
+      if (turn === 1)
+        return {
+          calls: [
+            { name: "read", args: { path } },
+            {
+              name: "bash",
+              args: { command: "printf reformatted > message.txt" },
+            },
+          ],
+        };
+      if (turn === 3)
+        return { calls: [{ name: "write", args: { path, content: "stale" } }] };
+      return { text: "Done." };
+    },
+  });
+  await writeFile(join(folder, path), "original");
+  const { id } = await call("prompt", { id: 2, text: "Format this" });
+  const prompt = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: prompt.id, flag: true });
+  await done(id);
+  await stop();
+  await start();
+  await call("prompt", { id, text: "Do not overwrite stale edits" });
+  const second = await done(id);
+  assert(!second.events.some((e) => e.kind === "drift"));
+  assert(
+    second.events.some(
+      (e) => e.kind === "tool-error" && /changed since/.test(e.text),
+    ),
+  );
+  assert.equal(await readFile(join(folder, path), "utf8"), "reformatted");
+  await writeFile(join(folder, path), "outside");
+  await call("prompt", { id, text: "Continue" });
+  const drift = (await done(id)).events.filter((e) => e.kind === "drift");
+  assert.equal(drift.length, 1);
+  assert.match(drift[0].text, /message\.txt/);
+});
+
+test("a CSS-only change reports unsupported verification without an extra provider round", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              {
+                name: "write",
+                args: { path: "style.css", content: "body { color: black }" },
+              },
+            ],
+          }
+        : { text: "Style updated." },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Change the styles" });
+  const state = await done(id);
+  assert.equal(requests.length, 2);
+  assert.match(
+    state.events.find((e) => e.kind === "verification").text,
+    /no recognised check.*style\.css/i,
+  );
+});
+
+test("a background child cannot hold a completed shell call open", async (t) => {
+  const { folder, call, done } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              {
+                name: "bash",
+                args: {
+                  command: "(sleep 2; printf late > orphan.txt) & printf ready",
+                  timeout: 1,
+                },
+              },
+            ],
+          }
+        : { text: "Done." },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Check shell lifetime" });
+  const approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  const state = await done(id);
+  const output = state.events.find((e) => e.name === "bash");
+  assert.equal(output.text, "ready");
+  assert.equal(output.kind, "tool");
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  await assert.rejects(stat(join(folder, "orphan.txt")), { code: "ENOENT" });
+});
+
+test("PTY handles belong to a single login and are cleaned up on sign-out or revocation", async (t) => {
+  const { call, api, folder } = await agent(t);
+  const pair = await call("pair", { subject: 1 });
+  const phone = await api("", {
+    op: "join",
+    kind: "login",
+    token: pair.token,
+    text: "other",
+  });
+  const desktop = await call("term-open", { id: 2 });
+  const open = await api(phone.token, { op: "term-open", id: 2 });
+  const terminal = {
+    op: "term",
+    id: 2,
+    subject: 80,
+    version: 24,
+    token: open.token,
+  };
+  await api(phone.token, { ...terminal, text: "echo $$ > device.pid\r" });
+  const pid = await until(async () =>
+    Number(await readFile(join(folder, "device.pid"), "utf8").catch(() => "")),
+  );
+  await api(phone.token, { ...terminal, token: desktop.token }, 404);
+  const device = (await call("devices")).find((d) => !d.current);
+  await call("revoke", { id: device.id });
+  await until(() => processClosed(pid), 2500);
+  await call("term", {
+    id: 2,
+    token: desktop.token,
+    text: "echo $$ > desktop.pid\r",
+  });
+  const own = await until(async () =>
+    Number(await readFile(join(folder, "desktop.pid"), "utf8").catch(() => "")),
+  );
+  await call("logoutAll");
+  await until(() => processClosed(own), 2500);
+});
+
+function processClosed(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    if (e.code === "ESRCH") return true;
+    throw e;
+  }
+}
+
+test("closing a PTY ends job-control groups that keep running after a hangup", async (t) => {
+  const { call, folder } = await agent(t);
+  const { token } = await call("term-open", { id: 2 });
+  const request = { id: 2, token, subject: 80, version: 24 };
+  await call("term", {
+    ...request,
+    text: "(trap '' HUP; echo ok > started; sleep 2; echo survived > orphan) &\r",
+  });
+  await until(() => stat(join(folder, "started")).catch(() => false));
+  await call("term-close", request);
+  await new Promise((resolve) => setTimeout(resolve, 2200));
+  await assert.rejects(stat(join(folder, "orphan")), { code: "ENOENT" });
+});
+
+test("terminal retries return the last reply without duplicating accepted input", async (t) => {
+  const { call, api, token, folder } = await agent(t);
+  const key = await call("term-open", { id: 2 });
+  const packet = {
+    id: 2,
+    token: key.token,
+    serial: 1,
+    subject: 80,
+    version: 24,
+    text: "printf x >> typed.txt\r",
+  };
+  const before = await call("term", packet);
+  assert.equal(before.serial, 1);
+  await until(() => stat(join(folder, "typed.txt")).catch(() => false));
+  const repeat = await call("term", packet);
+  assert.deepEqual(repeat, before);
+  await api(token, { ...packet, op: "term", serial: 3 }, 409);
+  await call("term", { ...packet, serial: 2, text: "printf y >> typed.txt\r" });
+  await api(token, { ...packet, op: "term" }, 409);
+  await until(async () =>
+    (await readFile(join(folder, "typed.txt"), "utf8")).includes("y"),
+  );
+  assert.equal(await readFile(join(folder, "typed.txt"), "utf8"), "xy");
+});
+
+test("an owner link survives a failed site commit and becomes single use on success", async (t) => {
+  const { dir, api, link, cli } = await setup(t);
+  const file = join(dir, "site.json");
+  const joinOwner = { op: "join", kind: "owner", token: link };
+  await rename(file, file + ".saved");
+  await mkdir(file);
+  try {
+    await api("", joinOwner, 503);
+  } finally {
+    await rename(file, file + ".blocked");
+    await rename(file + ".saved", file);
+  }
+  const { token } = await api("", joinOwner);
+  await api("", joinOwner, 410);
+  assert.equal((await api(token, { op: "devices" })).length, 1);
+  const fresh = cli("login").split("#owner=")[1];
+  await api("", { ...joinOwner, token: fresh });
+  await api("", { ...joinOwner, token: fresh }, 410);
+});
+
+test("send and create are one transaction and retries survive restart without duplicate sessions", async (t) => {
+  const { api, token, call, requests, start, stop, done } = await agent(t);
+  const packet = {
+    op: "message",
+    kind: "session",
+    id: 2,
+    text: "Chat here",
+    requestId: "first-chat",
+  };
+  await api(token, { ...packet, text: " " }, 400);
+  assert.equal(
+    (await call("state")).rows.filter((p) => p.kind === "session").length,
+    0,
+  );
+  const first = await api(token, packet);
+  assert(first.destination > 0);
+  await stop();
+  await start();
+  assert.deepEqual(await api(token, packet), first);
+  await api(token, { ...packet, text: "changed" }, 409);
+  const s = await call("state", { id: first.destination });
+  assert.equal(s.rows.filter((p) => p.kind === "session").length, 1);
+  assert.deepEqual(
+    s.events.map((e) => e.text),
+    ["Chat here"],
+  );
+  const prompt = {
+    op: "prompt",
+    id: 2,
+    text: "Question",
+    requestId: "first-prompt",
+  };
+  const answer = await api(token, prompt);
+  assert.deepEqual(await api(token, prompt), answer);
+  await done(answer.id);
+  assert.deepEqual(await api(token, prompt), answer);
+  assert.equal(requests.length, 1);
+});
+
+test("provider configuration failures stay isolated and never silently reroute an explicit default", async (t) => {
+  const { dir, call, done, providerBase, requests } = await agent(t);
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  config.providers = {
+    missing: {
+      ...config.providers.localtest,
+      apiKey: "$MISSING_PRIVATE_CREDENTIAL",
+    },
+    ...config.providers,
+    broken: { baseUrl: "http://remote.invalid", models: [{ id: "unused" }] },
+  };
+  await writeFile(path, JSON.stringify(config));
+  await call("models");
+  const ready = await call("state");
+  assert.deepEqual(ready.models, ["localtest/test-model"]);
+  assert.match(ready.modelError, /missing.*environment/i);
+  assert.match(ready.modelError, /broken.*HTTPS/);
+  assert(!ready.modelError.includes("MISSING_PRIVATE_CREDENTIAL"));
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Run with the valid default",
+  });
+  assert.equal((await done(id)).events.at(-1).kind, "assistant");
+  config.defaultModel = "missing/test-model";
+  await writeFile(path, JSON.stringify(config));
+  await call("models");
+  await assert.rejects(
+    call("prompt", { id: 2, text: "Stay on the configured default" }),
+    /default.*unavailable/i,
+  );
+  assert.equal(requests.length, 1);
+  const provider = {
+    name: "extra",
+    kind: "openai-completions",
+    folder: providerBase,
+    model: "coder",
+  };
+  await call("add-provider", provider);
+  await assert.rejects(
+    call("add-provider", { ...provider, name: "missing" }),
+    /different provider/,
+  );
+  await assert.rejects(
+    call("add-provider", { ...provider, name: "bad", text: "$MISSING" }),
+    /environment/,
+  );
+  const settings = join(dir, "providers.json");
+  const saved = JSON.parse(await readFile(settings, "utf8"));
+  saved.unshift({ ...saved[0], name: "unavailable", apiKey: "$MISSING" });
+  await writeFile(settings, JSON.stringify(saved));
+  await call("models");
+  const current = await call("state");
+  assert.deepEqual(current.models, ["localtest/test-model", "extra/coder"]);
+  assert.match(current.modelError, /unavailable.*environment/);
+  const other = await call("prompt", {
+    id,
+    model: "extra/coder",
+    text: "Explicit choice",
+  });
+  assert.equal((await done(other.id)).events.at(-1).kind, "assistant");
+  await call("remove-provider", { name: "unavailable" });
+  await writeFile(path, "{");
+  await call("models");
+  const partial = await call("state");
+  assert.deepEqual(partial.models, ["extra/coder"]);
+  assert.match(partial.modelError, /models.json/);
+  const malformed = JSON.stringify([{ name: "bad row" }, saved[1]]);
+  await writeFile(settings, malformed);
+  await call("models");
+  const usable = await call("state");
+  assert.deepEqual(usable.models, ["extra/coder"]);
+  assert.match(usable.modelError, /providers.json/);
+  await assert.rejects(call("remove-provider", { name: "extra" }), /settings/);
+  assert.equal(await readFile(settings, "utf8"), malformed);
+});
+
+test("stopping a reply preserves only marked text in both histories across restarts", async (t) => {
+  const { call, requests, done, stop, start, folder } = await agent(t, {
+    onModel({ res, turn }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (turn === 1) {
+        res.write(
+          "data: " +
+            JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    content: "Here is the first step.",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "unfinished",
+                        function: {
+                          name: "write",
+                          arguments: '{"path":"never.txt","content":"x"}',
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }) +
+            "\n\n",
+        );
+        return;
+      }
+      res.end(
+        'data: {"choices":[{"delta":{"content":"Second step."},"finish_reason":"stop"}]}\n\n',
+      );
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Begin" });
+  await until(async () =>
+    (await call("state", { id })).live.partial.includes("first step"),
+  );
+  await call("abort", { id });
+  const state = await done(id);
+  const partial = state.events.find((e) => e.kind === "assistant").text;
+  assert.match(partial, /Interrupted.*first step/s);
+  assert(!state.events.some((e) => e.kind === "recovery"));
+  await stop();
+  await start();
+  await call("prompt", { id, text: "Continue" });
+  await done(id);
+  assert.deepEqual(
+    requests[1].filter((m) => m.role === "assistant"),
+    [{ role: "assistant", content: partial }],
+  );
+  assert(!JSON.stringify(requests[1]).includes("unfinished"));
+  await assert.rejects(stat(join(folder, "never.txt")), { code: "ENOENT" });
+});
+
+test("a provider error before any tool does not require recovery approval", async (t) => {
+  const { call, done, requests, folder } = await agent(t, {
+    respond: ({ messages }) => {
+      const last = messages.at(-1);
+      if (last.content === "First") return { status: 400 };
+      if (last.content === "Retry")
+        return {
+          calls: [
+            { name: "write", args: { path: "later.txt", content: "ok" } },
+          ],
+        };
+      return { text: "Complete." };
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "First" });
+  const first = await done(id);
+  assert.equal(first.events.at(-1).kind, "error");
+  assert(!first.events.some((e) => e.kind === "recovery"));
+  await call("prompt", { id, text: "Retry" });
+  const next = await until(async () => {
+    const state = await call("state", { id });
+    return (
+      (state.live.dialogs.length ||
+        !state.rows.find((r) => r.id === id).running) &&
+      state
+    );
+  });
+  assert.deepEqual(next.live.dialogs, []);
+  assert.doesNotMatch(requests[1][0].content, /Interrupted run/);
+  assert.equal(await readFile(join(folder, "later.txt"), "utf8"), "ok");
+});
+
+const stream = (res, ...events) => {
+  res.writeHead(200, { "Content-Type": "text/event-stream" });
+  for (const e of events) res.write("data: " + JSON.stringify(e) + "\n\n");
+  res.end();
+};
+const chatEvent = (delta, finish_reason = null) => ({
+  choices: [{ delta, finish_reason }],
+});
+
+test("chat handles repeated and split tool names and keeps reasoning private to its model", async (t) => {
+  const seen = [];
+  const { call, done, providerBase, folder } = await agent(t, {
+    blank: true,
+    onModel({ body, res, turn }) {
+      seen.push(body);
+      if (turn === 1) {
+        const part = (index, name, args, id) => ({
+          index,
+          id,
+          type: "function",
+          function: { name, arguments: args },
+        });
+        return stream(
+          res,
+          chatEvent({
+            reasoning_content: "fixture-",
+            tool_calls: [
+              part(0, "read", '{"path":', "first"),
+              part(1, "re", '{"path":', "second"),
+            ],
+          }),
+          chatEvent(
+            {
+              reasoning_content: "metadata",
+              tool_calls: [
+                part(0, "read", '"fixture.txt"}'),
+                part(1, "ad", '"fixture.txt"}'),
+              ],
+            },
+            "tool_calls",
+          ),
+        );
+      }
+      stream(
+        res,
+        chatEvent(
+          { reasoning: { malformed: true }, content: "Completed." },
+          "stop",
+        ),
+      );
+    },
+  });
+  await writeFile(join(folder, "fixture.txt"), "test contents");
+  await call("add-provider", {
+    kind: "openai-completions",
+    name: "local",
+    folder: providerBase,
+    model: "first,other",
+    flag: true,
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Read twice",
+    model: "local/first",
+    thinking: "high",
+  });
+  const state = await done(id);
+  assert.deepEqual(
+    state.events.filter((e) => e.kind === "tool").map((e) => e.name),
+    ["read", "read"],
+  );
+  assert.equal(
+    seen[1].messages.find((m) => m.tool_calls).reasoning_content,
+    "fixture-metadata",
+  );
+  assert(!JSON.stringify(state).includes("fixture-metadata"));
+  await call("prompt", {
+    id,
+    model: "local/other",
+    text: "Check history",
+    thinking: "high",
+  });
+  await done(id);
+  assert(!JSON.stringify(seen[2]).includes("fixture-metadata"));
+  assert(!JSON.stringify(seen[2]).includes("malformed"));
+});
+
+test("cross-provider history preserves paired tool IDs and isolates protocol metadata in both directions", async (t) => {
+  const seen = [];
+  const ids = ["call:1.2/3", "call/1:2.3", "bw_1", "long".repeat(24)];
+  const { call, done, providerBase } = await agent(t, {
+    onModel({ body, res, turn }) {
+      seen.push(body);
+      if (turn === 1)
+        return stream(
+          res,
+          chatEvent(
+            {
+              tool_calls: ids.map((id, index) => ({
+                index,
+                id,
+                function: { name: "repo_map", arguments: "{}" },
+              })),
+            },
+            "tool_calls",
+          ),
+        );
+      if (turn === 3)
+        return stream(
+          res,
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: {
+              type: "tool_use",
+              id: "toolu_4",
+              name: "repo_map",
+              input: {},
+            },
+          },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "tool_use" } },
+          { type: "message_stop" },
+        );
+      if (turn === 4)
+        return stream(
+          res,
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "Mapped." },
+          },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "end_turn" } },
+          { type: "message_stop" },
+        );
+      if (turn === 5)
+        return stream(res, {
+          type: "response.completed",
+          response: {
+            status: "completed",
+            output: [
+              { type: "reasoning", encrypted_content: "opaque-fixture" },
+              {
+                type: "message",
+                content: [{ type: "output_text", text: "Ready." }],
+              },
+            ],
+          },
+        });
+      stream(res, chatEvent({ content: "Next." }, "stop"));
+    },
+  });
+  for (const [name, kind] of [
+    ["messages", "anthropic-messages"],
+    ["responses", "openai-responses"],
+  ])
+    await call("add-provider", {
+      name,
+      kind,
+      model: "coder",
+      folder: providerBase,
+      flag: true,
+    });
+  const { id } = await call("prompt", { id: 2, text: "Map it" });
+  await done(id);
+  assert.deepEqual(
+    seen[1].messages
+      .filter((m) => m.role === "tool")
+      .map((m) => m.tool_call_id),
+    ids,
+  );
+  for (const model of [
+    "messages/coder",
+    "responses/coder",
+    "localtest/test-model",
+  ]) {
+    await call("prompt", { id, model, text: "Check" });
+    await done(id);
+  }
+  const blocks = seen[2].messages.flatMap((m) => m.content);
+  const mapped = blocks.filter((b) => b.type === "tool_use").map((b) => b.id);
+  assert.equal(new Set(mapped).size, ids.length);
+  for (const name of mapped) assert.match(name, /^[A-Za-z0-9_-]{1,64}$/);
+  assert.deepEqual(
+    blocks.filter((b) => b.type === "tool_result").map((b) => b.tool_use_id),
+    mapped,
+  );
+  assert.deepEqual(
+    seen[3].messages
+      .flatMap((m) => m.content)
+      .filter((b) => b.type === "tool_use")
+      .map((b) => b.id),
+    [...mapped, "toolu_4"],
+  );
+  const input = seen[4].input;
+  for (const type of ["function_call", "function_call_output"])
+    assert.deepEqual(
+      input.filter((b) => b.type === type).map((b) => b.call_id),
+      [...mapped, "toolu_4"],
+    );
+  const chat = seen[5].messages;
+  assert.equal(chat.find((m) => m.tool_call_id === "toolu_4").role, "tool");
+  assert(!JSON.stringify(chat).includes("opaque-fixture"));
+});
+
+const blockStart = (index, content_block) => ({
+  type: "content_block_start",
+  index,
+  content_block,
+});
+const blockDelta = (index, delta) => ({
+  type: "content_block_delta",
+  index,
+  delta,
+});
+const blockStop = (index) => ({ type: "content_block_stop", index });
+const endMessage = (stop_reason = "end_turn") => [
+  { type: "message_delta", delta: { stop_reason } },
+  { type: "message_stop" },
+];
+
+test("Messages replays signed and redacted thinking only to the original endpoint and model", async (t) => {
+  const seen = [];
+  const signed = {
+    type: "thinking",
+    thinking: "fixture payload",
+    signature: "signed-block",
+  };
+  const hidden = { type: "redacted_thinking", data: "encrypted-fixture" };
+  const { call, done, providerBase, stop, start } = await agent(t, {
+    blank: true,
+    onModel({ res, body, turn }) {
+      seen.push(body);
+      if (turn === 1)
+        return stream(
+          res,
+          blockStart(0, { type: "thinking", thinking: "" }),
+          blockDelta(0, { type: "thinking_delta", thinking: "fixture " }),
+          blockDelta(0, { type: "thinking_delta", thinking: "payload" }),
+          blockDelta(0, {
+            type: "signature_delta",
+            signature: signed.signature,
+          }),
+          blockStop(0),
+          blockStart(1, hidden),
+          blockStop(1),
+          blockStart(2, { type: "text", text: "Inspecting." }),
+          blockStop(2),
+          blockStart(3, {
+            type: "tool_use",
+            id: "map",
+            name: "repo_map",
+            input: {},
+          }),
+          blockStop(3),
+          ...endMessage("tool_use"),
+        );
+      stream(
+        res,
+        blockStart(0, { type: "text", text: "Complete." }),
+        blockStop(0),
+        ...endMessage(),
+      );
+    },
+  });
+  const adaptive = "claude-sonnet-4-6",
+    manual = "claude-haiku-4-5-20251001";
+  const provider = {
+    name: "lab",
+    kind: "anthropic-messages",
+    folder: providerBase,
+    model: [adaptive, manual].join(","),
+    flag: true,
+  };
+  await call("add-provider", provider);
+  const { id } = await call("prompt", { id: 2, text: "Map", thinking: "high" });
+  const first = await done(id);
+  assert.deepEqual(seen[0].thinking, { type: "adaptive" });
+  assert.deepEqual(seen[0].output_config, { effort: "high" });
+  const blocks = seen[1].messages.find((m) => m.role === "assistant").content;
+  assert.deepEqual(blocks.slice(0, 2), [signed, hidden]);
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ["thinking", "redacted_thinking", "text", "tool_use"],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(first),
+    /fixture payload|signed-block|encrypted-fixture/,
+  );
+  await stop();
+  await start();
+  for (const [model, thinking] of [
+    [adaptive, "high"],
+    [manual, "medium"],
+    [adaptive, "off"],
+  ]) {
+    await call("prompt", {
+      id,
+      text: "Continue",
+      model: "lab/" + model,
+      thinking,
+    });
+    await done(id);
+  }
+  assert.deepEqual(
+    seen[2].messages.find((m) => m.role === "assistant").content.slice(0, 2),
+    [signed, hidden],
+  );
+  assert.equal(seen[3].thinking.type, "enabled");
+  assert(
+    seen[3].thinking.budget_tokens >= 1024 &&
+      seen[3].thinking.budget_tokens < seen[3].max_tokens,
+  );
+  assert(!seen[3].output_config);
+  assert.equal(seen[4].thinking.type, "disabled");
+  await call("remove-provider", { name: "lab" });
+  await call("add-provider", {
+    ...provider,
+    folder: providerBase + "/changed",
+  });
+  await call("prompt", {
+    id,
+    text: "Different endpoint",
+    model: "lab/" + adaptive,
+    thinking: "high",
+  });
+  await done(id);
+  assert.equal(seen.length, 6);
+  assert.doesNotMatch(
+    JSON.stringify(seen.slice(3)),
+    /fixture payload|signed-block|encrypted-fixture/,
+  );
+});
+
+for (const [kind, limit] of [
+  ["openai-completions", "max_completion_tokens"],
+  ["openai-responses", "max_output_tokens"],
+  ["anthropic-messages", "max_tokens"],
+]) {
+  test(
+    "output limit preserves interrupted text and never dispatches partial tools for " +
+      kind,
+    async (t) => {
+      const seen = [];
+      const { call, done, providerBase, folder, stop, start } = await agent(t, {
+        blank: true,
+        onModel({ body, res }) {
+          seen.push(body);
+          const args = { path: "never.txt", content: "never" };
+          if (kind === "anthropic-messages")
+            return stream(
+              res,
+              blockStart(0, { type: "text", text: "Not finished." }),
+              blockStop(0),
+              blockStart(1, {
+                type: "tool_use",
+                name: "write",
+                id: "unfinished",
+                input: {},
+              }),
+              blockDelta(1, {
+                type: "input_json_delta",
+                partial_json: '{"path":"nev',
+              }),
+              blockStop(1),
+              ...endMessage("max_tokens"),
+            );
+          if (kind === "openai-responses")
+            return stream(
+              res,
+              {
+                type: "response.output_item.done",
+                item: {
+                  type: "function_call",
+                  name: "write",
+                  call_id: "unfinished",
+                  arguments: JSON.stringify(args),
+                },
+              },
+              {
+                type: "response.incomplete",
+                response: {
+                  status: "incomplete",
+                  incomplete_details: { reason: "max_output_tokens" },
+                  output: [
+                    {
+                      type: "message",
+                      content: [{ type: "output_text", text: "Not finished." }],
+                    },
+                  ],
+                },
+              },
+            );
+          stream(
+            res,
+            chatEvent(
+              {
+                content: "Not finished.",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "unfinished",
+                    function: {
+                      name: "write",
+                      arguments: JSON.stringify(args),
+                    },
+                  },
+                ],
+              },
+              "length",
+            ),
+          );
+        },
+      });
+      const provider = {
+        name: "limited",
+        kind,
+        folder: providerBase,
+        model: "coder",
+        maxTokens: 1024,
+        contextWindow: 16384,
+      };
+      await call("add-provider", provider);
+      await assert.rejects(
+        call("provider-limits", {
+          name: "limited",
+          contextWindow: 2048,
+          maxTokens: 4096,
+        }),
+        /output.*context/i,
+      );
+      await call("provider-limits", {
+        name: "limited",
+        contextWindow: 8192,
+        maxTokens: 768,
+      });
+      await stop();
+      await start();
+      assert.equal((await call("providers"))[0].maxTokens, 768);
+      const { id } = await call("prompt", { id: 2, text: "Begin" });
+      const state = await done(id);
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0][limit], 768);
+      assert.match(state.events.at(-1).text, /output limit.*768.*continue/i);
+      assert.match(
+        state.events.find((e) => e.kind === "assistant").text,
+        /Interrupted.*Not finished/s,
+      );
+      assert(
+        !state.events.some((e) => e.kind === "tool" || e.kind === "recovery"),
+      );
+      await assert.rejects(stat(join(folder, "never.txt")), { code: "ENOENT" });
+    },
+  );
+}
+
+for (const [name, body, reason] of [
+  [
+    "provider error",
+    'data: {"error":{"message":"First reason"}}\n\ndata: broken\n\n',
+    /First reason/,
+  ],
+  ["invalid JSON", "data: broken\n\n", /Invalid model stream/],
+  ["an over-limit frame", null, /16 MiB/],
+]) {
+  test(
+    "a stream holding the socket open is disconnected after " + name,
+    async (t) => {
+      let closed = false;
+      const { call, done, requests } = await agent(t, {
+        onModel({ res }) {
+          res.on("close", () => {
+            closed = true;
+          });
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(body ?? Buffer.alloc(16 * 1024 * 1024 + 1, 65));
+        },
+      });
+      const { id } = await call("prompt", { id: 2, text: "Try once" });
+      await until(() => closed, body ? 1200 : 19000);
+      const state = await done(id);
+      assert.match(state.events.at(-1).text, reason);
+      assert.equal(requests.length, 1);
+    },
+  );
+}
+
+const httpFailure = (res, status, message, headers = {}) => {
+  res.writeHead(status, { "Content-Type": "application/json", ...headers });
+  res.end(JSON.stringify({ error: { message } }, null, 2));
+};
+
+test("provider errors include redacted detail and never retry a permanent HTTP rejection", async (t) => {
+  const { call, done, requests, dir, providerBase } = await agent(t, {
+    onModel({ res, turn }) {
+      const message =
+        "Unknown model. local-only sk-abcdefghijklmnopqrs token=private-fixture.";
+      if (turn === 3)
+        return stream(res, {
+          type: "response.failed",
+          response: { status: "failed", error: { message } },
+        });
+      httpFailure(res, turn === 1 ? 400 : 401, message);
+    },
+  });
+  for (const code of [400, 401]) {
+    const { id } = await call("prompt", { id: 2, text: "Check provider" });
+    const state = await done(id);
+    const error = state.events.at(-1).text;
+    assert.match(error, new RegExp("HTTP " + code + ".*Unknown model"));
+    assert.match(error, /\[redacted\]/);
+    assert.doesNotMatch(
+      JSON.stringify(state),
+      /local-only|abcdefghijklmnopqrs|private-fixture/,
+    );
+  }
+  assert.equal(requests.length, 2);
+  await call("add-provider", {
+    name: "responses",
+    kind: "openai-responses",
+    folder: providerBase,
+    model: "coder",
+    text: "local-only",
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    model: "responses/coder",
+    text: "Check nested reason",
+  });
+  assert.match((await done(id)).events.at(-1).text, /Unknown model.*redacted/);
+  assert.equal(requests.length, 3);
+  assert.doesNotMatch(
+    await readFile(join(dir, "site.json"), "utf8"),
+    /local-only|abcdefghijklmnopqrs|private-fixture/,
+  );
+});
+
+test("transient HTTP failures respect Retry-After and stop retrying after two attempts", async (t) => {
+  const times = [];
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      times.push(Date.now());
+      if (turn === 1)
+        return httpFailure(res, 429, "Busy", { "Retry-After": "1" });
+      if (turn === 2)
+        return stream(res, chatEvent({ content: "Ready." }, "stop"));
+      if (turn === 6)
+        return httpFailure(res, 429, "Long pause", { "Retry-After": "600" });
+      httpFailure(res, 503, "Try later");
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Once" });
+  const first = await done(id);
+  assert.equal(first.events.at(-1).text, "Ready.");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert(times[1] - times[0] >= 950);
+  assert.equal(first.events.filter((e) => e.kind === "prompt").length, 1);
+  assert(!first.events.some((e) => e.kind === "recovery"));
+  await call("prompt", { id, text: "Busy" });
+  const second = await done(id);
+  assert.equal(requests.length, 5);
+  assert.match(second.events.at(-1).text, /HTTP 503.*Try later/);
+  await call("prompt", { id, text: "Long delay" });
+  assert.match((await done(id)).events.at(-1).text, /HTTP 429.*Long pause/);
+  assert.equal(requests.length, 6);
+});
+
+test("a broken connection retries only before output, pending input or tool execution", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1) return res.destroy();
+      if (turn === 2)
+        return stream(res, chatEvent({ content: "Recovered." }, "stop"));
+      if (turn === 3) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write('data: {"choices":[{"delta":{"content":"Started."}}]}\n\n');
+        setTimeout(() => res.destroy(), 100);
+        return;
+      }
+      if (turn === 4)
+        return stream(
+          res,
+          chatEvent(
+            {
+              tool_calls: [
+                {
+                  id: "once",
+                  index: 0,
+                  function: { name: "repo_map", arguments: "{}" },
+                },
+              ],
+            },
+            "tool_calls",
+          ),
+        );
+      httpFailure(res, 502, "After tool");
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Try" });
+  assert.equal((await done(id)).events.at(-1).text, "Recovered.");
+  await call("prompt", { id, text: "Partial" });
+  const partial = await done(id);
+  assert.equal(requests.length, 3);
+  assert.match(partial.events.at(-2).text, /Interrupted.*Started/s);
+  assert.equal(partial.events.at(-1).kind, "error");
+  await call("prompt", { id, text: "Use tool" });
+  const final = await done(id);
+  assert.equal(requests.length, 5);
+  assert.match(final.events.at(-1).text, /HTTP 502.*After tool/);
+  assert.equal(final.events.filter((e) => e.kind === "tool").length, 1);
+});
+
+test("a retry wait is cancellable and never absorbs a new queued instruction", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res }) {
+      httpFailure(res, 429, "Slow down", { "Retry-After": "10" });
+    },
+  });
+  for (const op of ["abort", "steer"]) {
+    const { id } = await call("prompt", { id: 2, text: op });
+    await until(
+      async () => (await call("state", { id })).live.tool.includes("Retrying"),
+      3000,
+    );
+    await call(op, { id, text: "Keep pending" });
+    const state = await done(id);
+    if (op === "abort") assert.match(state.events.at(-1).text, /Stopped/);
+    else {
+      assert.match(state.events.at(-1).text, /HTTP 429/);
+      assert.equal(
+        state.events.find((e) => e.kind === "steer").delivery,
+        "unsent",
+      );
+    }
+  }
+  assert.equal(requests.length, 2);
+});
+
+test("context budgeting preserves recent prompts and complete tool pairs without rewriting the transcript", async (t) => {
+  const seen = [];
+  const { call, done, providerBase, folder, dir, stop, start } = await agent(
+    t,
+    {
+      blank: true,
+      onModel({ body, res, turn }) {
+        seen.push(body);
+        if (body.messages.at(-1).role === "user")
+          return stream(
+            res,
+            chatEvent(
+              {
+                tool_calls: [
+                  {
+                    id: "read_" + turn,
+                    index: 0,
+                    function: {
+                      name: "read",
+                      arguments: JSON.stringify({ path: "large.txt" }),
+                    },
+                  },
+                  {
+                    id: "map_" + turn,
+                    index: 1,
+                    function: { name: "repo_map", arguments: "{}" },
+                  },
+                ],
+              },
+              "tool_calls",
+            ),
+          );
+        stream(res, chatEvent({ content: "Checked." }, "stop"), {
+          choices: [],
+          usage: {
+            prompt_tokens: 3850,
+            completion_tokens: 24,
+            prompt_tokens_details: { cached_tokens: 56 },
+          },
+        });
+      },
+    },
+  );
+  await writeFile(join(folder, "large.txt"), "payload ".repeat(5000));
+  await call("add-provider", {
+    name: "small",
+    kind: "openai-completions",
+    folder: providerBase,
+    model: "coder",
+    contextWindow: 6144,
+    maxTokens: 1024,
+  });
+  let id = 2,
+    state;
+  for (const text of [
+    "First prompt",
+    "A second request",
+    "New question",
+    "Keep this latest instruction",
+  ]) {
+    ({ id } = await call("prompt", { id, text }));
+    state = await done(id);
+    assert.equal(state.events.at(-1).text, "Checked.");
+    assert(seen.at(-1).messages.some((m) => m.content === text));
+  }
+  assert.equal(seen.length, 8);
+  assert.equal(seen[0].stream_options.include_usage, true);
+  for (const request of seen) {
+    assert(
+      JSON.stringify(request).length / 3 + request.max_completion_tokens <=
+        6144,
+    );
+    const calls = request.messages.flatMap(
+      (m) => m.tool_calls?.map((c) => c.id) ?? [],
+    );
+    const results = request.messages
+      .filter((m) => m.role === "tool")
+      .map((m) => m.tool_call_id);
+    assert.deepEqual(results, calls);
+  }
+  const last = seen.at(-1).messages;
+  assert(!JSON.stringify(last).includes("First prompt"));
+  assert.match(last[0].content, /omitted/i);
+  assert.match(last.find((m) => m.role === "tool").content, /shortened/i);
+  assert.equal(last.filter((m) => m.role === "tool").length, 2);
+  assert.deepEqual(
+    [
+      state.usage.inputTokens,
+      state.usage.outputTokens,
+      state.usage.cachedTokens,
+    ],
+    [3850, 24, 56],
+  );
+  assert(state.usage.estimatedInput + state.usage.outputLimit <= 6144);
+  assert(state.usage.omitted > 0 && state.usage.shortened > 0);
+  await stop();
+  const room = JSON.parse(
+    await readFile(join(dir, "site.json"), "utf8"),
+  ).places.find((p) => p.id === id);
+  assert(room.conversation.some((m) => m.text === "First prompt"));
+  assert(
+    room.conversation.some((m) => m.role === "tool" && m.text.length > 30000),
+  );
+  await start();
+  assert.equal((await call("state", { id })).usage.inputTokens, 3850);
+});
+
+test("only an actual context rejection can request a single smaller history", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1 || turn === 3)
+        return stream(res, chatEvent({ content: "OK." }, "stop"));
+      httpFailure(res, 400, "maximum context length exceeded");
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Initial context" });
+  await done(id);
+  await call("prompt", { id, text: "Latest request" });
+  assert.equal((await done(id)).events.at(-1).text, "OK.");
+  assert.equal(requests.length, 3);
+  assert(requests[1].some((m) => m.content === "Initial context"));
+  assert(!requests[2].some((m) => m.content === "Initial context"));
+  assert.equal(requests[2].at(-1).content, "Latest request");
+  await call("prompt", { id, text: "Always refused" });
+  assert.match((await done(id)).events.at(-1).text, /HTTP 400/);
+  assert.equal(requests.length, 5);
+});
+
+test("oversize current prompts fail locally with a useful explanation", async (t) => {
+  const { call, done, requests, providerBase } = await agent(t, {
+    blank: true,
+  });
+  await call("add-provider", {
+    name: "small",
+    kind: "openai-completions",
+    folder: providerBase,
+    model: "coder",
+    contextWindow: 4096,
+    maxTokens: 512,
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Very large input. ".repeat(2200),
+  });
+  const state = await done(id);
+  assert.equal(requests.length, 0);
+  assert.match(state.events.at(-1).text, /context window.*shorten/i);
+  await call("prompt", { id, text: "Short prompt" });
+  assert.equal((await done(id)).events.at(-1).kind, "assistant");
+  assert.equal(requests.length, 1);
+});
+
+test("Responses and Messages track reported usage without exposing it to ordinary readers", async (t) => {
+  const { api, call, done, providerBase } = await agent(t, {
+    blank: true,
+    onModel({ res, body }) {
+      if (body.input)
+        return stream(res, {
+          type: "response.completed",
+          response: {
+            status: "completed",
+            usage: {
+              input_tokens: 422,
+              output_tokens: 17,
+              input_tokens_details: { cached_tokens: 80 },
+            },
+            output: [
+              {
+                type: "message",
+                content: [{ type: "output_text", text: "Complete." }],
+              },
+            ],
+          },
+        });
+      stream(
+        res,
+        {
+          type: "message_start",
+          message: {
+            usage: {
+              input_tokens: 90,
+              cache_read_input_tokens: 12,
+              cache_creation_input_tokens: 7,
+              output_tokens: 1,
+            },
+          },
+        },
+        blockStart(0, { type: "text", text: "Complete." }),
+        blockStop(0),
+        {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn" },
+          usage: { output_tokens: 9 },
+        },
+        { type: "message_stop" },
+      );
+    },
+  });
+  const invite = await call("invite", { id: 2, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Reader",
+  });
+  for (const [kind, input, output, cached] of [
+    ["openai-responses", 422, 17, 80],
+    ["anthropic-messages", 109, 9, 12],
+  ]) {
+    await call("add-provider", {
+      name: kind,
+      kind,
+      model: "model",
+      folder: providerBase,
+    });
+    const { id } = await call("prompt", {
+      id: 2,
+      model: kind + "/model",
+      text: "Count",
+    });
+    const { usage } = await done(id);
+    assert.deepEqual(
+      [usage.inputTokens, usage.outputTokens, usage.cachedTokens],
+      [input, output, cached],
+    );
+    const shared = await api(guest.token, { op: "state", id });
+    assert(!shared.usage?.inputTokens);
+  }
+});
+
+test("state sends only new visible events and invalidates cursors on edits, access changes and restart", async (t) => {
+  const { call, token, base, api, start, stop } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Cursors",
+  });
+  await call("message", { id, text: "History".repeat(8000) });
+  const guest = await api("", {
+    op: "join",
+    name: "Editor",
+    token: (await call("invite", { id, role: 3 })).token,
+  });
+  const { id: subject } = await api(guest.token, {
+    op: "request",
+    id,
+    text: "Review this",
+  });
+  const fetchState = async (key, previous = {}) => {
+    const response = await fetch(base + "/api", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + key,
+        Origin: base,
+      },
+      body: JSON.stringify({
+        op: "state",
+        id,
+        token: previous.instance,
+        cursor: previous.cursor,
+      }),
+    });
+    assert.equal(response.status, 200);
+    return {
+      ...(await response.json()),
+      instance: response.headers.get("x-instance"),
+    };
+  };
+  const initial = await fetchState(token);
+  assert.equal(initial.events.length, 2);
+  await call("message", { id, text: "New" });
+  const update = await fetchState(token, initial);
+  assert.equal(update.append, true);
+  assert.deepEqual(
+    update.events.map((e) => e.text),
+    ["New"],
+  );
+  assert(JSON.stringify(update).length < 4096);
+  const other = await fetchState(guest.token, update);
+  assert.equal(other.append, false);
+  assert.equal(other.events.length, 3);
+  await call("dismiss", { id, subject });
+  const changed = await fetchState(token, update);
+  assert.equal(changed.append, false);
+  assert.equal(changed.events[1].kind, "dismissed");
+  await call("work", { subject: guest.id, flag: true });
+  const machine = await fetchState(guest.token);
+  await call("work", { subject: guest.id, flag: false });
+  assert.equal((await fetchState(guest.token, machine)).append, false);
+  await stop();
+  await start();
+  assert.equal((await fetchState(token, changed)).append, false);
+});
+
+test("stream updates leave the durable prompt untouched until a checkpoint", async (t) => {
+  let sink;
+  const { call, dir, done } = await agent(t, {
+    onModel: ({ res }) => {
+      sink = res;
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(": start\n\n");
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Stream" });
+  await until(() => sink);
+  const path = join(dir, "site.json");
+  const { ino } = await stat(path);
+  for (let i = 1; i <= 3; i++) {
+    sink.write('data: {"choices":[{"delta":{"content":"x"}}]}\n\n');
+    await until(
+      async () => (await call("state", { id })).live.partial === "x".repeat(i),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 380));
+  }
+  assert.equal((await stat(path)).ino, ino);
+  sink.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n');
+  await done(id);
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  assert.equal(saved.places.find((p) => p.id === id).events.at(-1).text, "xxx");
+});
+
+test("retention rotates private pre-trim backups and refuses to drop revisions if backup fails", async (t) => {
+  const { dir, call, token, api } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "document",
+    name: "Versions",
+    text: "archived original",
+  });
+  for (let version = 1; version <= 50; version++)
+    await call("edit", { id, version, text: "draft " + version });
+  const file = join(dir, "history-0.json");
+  await mkdir(file);
+  const edit = { op: "edit", id, version: 51, text: "new draft" };
+  await api(token, edit, 503);
+  assert.equal(
+    (await call("history", { id, version: 1 })).text,
+    "archived original",
+  );
+  assert.equal((await call("state", { id })).text, "draft 50");
+  await rename(file, join(dir, "obstruction"));
+  await api(token, edit);
+  const backup = JSON.parse(await readFile(file, "utf8"));
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.equal(
+    backup.places.find((p) => p.id === id).editions[0].text,
+    "archived original",
+  );
+  const live = await call("history", { id });
+  assert.equal(live.versions.length, 41);
+  assert.equal(live.versions.at(-1).version, 52);
+  assert(
+    !(await readFile(join(dir, "site.json"), "utf8")).includes(
+      "archived original",
+    ),
+  );
+  await api(token, { op: "history", id, version: 1 }, 404);
+  for (let version = 52; version <= 84; version++)
+    await call("edit", { id, version, text: "draft " + version });
+  for (const [slot, current] of [
+    [0, 85],
+    [1, 63],
+    [2, 74],
+  ]) {
+    const db = JSON.parse(
+      await readFile(join(dir, "history-" + slot + ".json"), "utf8"),
+    );
+    assert.equal(db.places.find((p) => p.id === id).version, current);
+  }
+});
+
+test("online backup restores a committed running site once to a new directory without reactivating access", async (t) => {
+  const { dir, call, token, api, stop, start, cli } = await agent(t);
+  const { id } = await call("prompt", { id: 2, text: "wait here" });
+  await until(async () => (await call("state", { id })).live.partial);
+  const invite = await call("invite", { id: 2, role: 2 });
+  const path = cli("backup");
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.notEqual(cli("backup"), path);
+  assert.throws(() => cli("restore", "--from", path), /new directory/);
+  await call("message", { id, text: "Later" });
+  await stop();
+  const old = dir + "-source";
+  await rename(dir, old);
+  const source = join(old, path.split("/").at(-1));
+  await writeFile(join(old, "bad.json"), '{"schema":99}');
+  assert.throws(
+    () => cli("restore", "--from", join(old, "bad.json")),
+    /site|backup/i,
+  );
+  cli("restore", "--from", source);
+  assert.throws(() => cli("restore", "--from", source), /new directory/);
+  const link = await start();
+  await api(token, { op: "state", id }, 401);
+  await api("", { op: "join", name: "Invalid", token: invite.token }, 410);
+  const owner = await api("", { op: "join", kind: "owner", token: link });
+  const state = await api(owner.token, { op: "state", id });
+  assert.equal(state.events[0].text, "wait here");
+  assert(!state.events.some((e) => e.text === "Later"));
+  assert(
+    state.events.some((e) => e.kind === "error" && e.text.includes("stopped")),
+  );
+  assert(!state.rows.find((r) => r.id === id).running);
+  assert.equal((await api(owner.token, { op: "devices" })).length, 1);
+});
+
+test("session retention protects outstanding requests and can restore a pre-trim snapshot", async (t) => {
+  const { call, dir, stop, start, api, cli } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Events",
+  });
+  const { id: subject } = await call("request", { id, text: "Outstanding" });
+  await stop();
+  const site = join(dir, "site.json");
+  const db = JSON.parse(await readFile(site, "utf8"));
+  const room = db.places.find((p) => p.id === id);
+  for (let n = 1; n < 1000; n++) {
+    room.events.push({
+      id: db.next++,
+      name: "Owner",
+      kind: "message",
+      time: n,
+      text: "Old entry " + n,
+      author: 1,
+    });
+  }
+  for (let n = 0; n < 130; n++) {
+    room.conversation.push(
+      { role: "user", text: "Query " + n },
+      {
+        role: "assistant",
+        calls: [{ id: "tool" + n, name: "read", args: "{}" }],
+      },
+      { role: "tool", ref: "tool" + n, text: "Output" },
+      { role: "assistant", text: "ok" },
+    );
+  }
+  await writeFile(site, JSON.stringify(db));
+  await start();
+  await call("message", { id, text: "New message" });
+  const events = (await call("state", { id })).events;
+  assert.equal(events.length, 800);
+  assert.equal(events[0].id, subject);
+  assert.equal(events.at(-1).text, "New message");
+  assert(!events.some((e) => e.text === "Old entry 1"));
+  const saved = JSON.parse(await readFile(site, "utf8")).places.find(
+    (p) => p.id === id,
+  );
+  assert.equal(saved.conversation.length, 384);
+  assert.equal(saved.conversation[0].role, "user");
+  assert.equal(saved.conversation[1].calls[0].id, saved.conversation[2].ref);
+  await stop();
+  const old = dir + "-source";
+  await rename(dir, old);
+  cli("restore", "--from", join(old, "history-0.json"));
+  const owner = await api("", {
+    op: "join",
+    kind: "owner",
+    token: await start(),
+  });
+  const restored = await api(owner.token, { op: "state", id });
+  assert.equal(restored.events[1].text, "Old entry 1");
+  assert.equal(restored.events.length, 1001);
+});
+
+test("pending links and requests have limits and release capacity when used or dismissed", async (t) => {
+  const { api, token, call } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Pending",
+  });
+  const pair = { op: "pair", subject: 1 };
+  const invite = { op: "invite", role: 1, id };
+  const request = { op: "request", id, text: "Review" };
+  for (const action of [pair, invite, request]) {
+    const first = await api(token, action);
+    for (let n = 1; n < 32; n++) await api(token, action);
+    await api(token, action, 409);
+    if (action === request) await call("dismiss", { id, subject: first.id });
+    else
+      await api("", {
+        op: "join",
+        kind: action === pair ? "login" : "",
+        name: "Member",
+        token: first.token,
+      });
+    await api(token, action);
+  }
+});
+
+test("project scans yield to other clients and discard results when reads are disabled", async (t) => {
+  const { call, base, folder, requests, done } = await agent(t, {
+    respond: ({ messages }) =>
+      messages.at(-1).role === "user"
+        ? {
+            calls: [
+              {
+                name: "code_search",
+                args: { query: "SearchTerm", regex: true },
+              },
+            ],
+          }
+        : { text: "Finished" },
+  });
+  // Force a full traversal with only one match. Assert ordering, not a
+  // machine-dependent time limit, by changing policy before delivery.
+  const source = "const value = 'A normal line of project source';\n".repeat(
+    10000,
+  );
+  for (let i = 0; i < 8; i++)
+    await writeFile(
+      join(folder, i + ".ts"),
+      source + (i ? "" : "// SearchTerm private result\n"),
+    );
+  const { id } = await call("prompt", { id: 2, text: "Inspect project" });
+  const deadline = Date.now() + 10000;
+  while (true) {
+    assert(Date.now() < deadline, "search never started");
+    const s = await call("state", { id });
+    assert(
+      !s.events.some((e) => e.kind === "tool" || e.kind === "tool-error"),
+      "scan completed synchronously",
+    );
+    if (s.live.tool === "code_search" && s.live.progress.includes("Searching"))
+      break;
+    assert(s.rows.find((p) => p.id === id).running);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await call("coding", { id: 2, coding: { own: true, read: false } });
+  const health = await fetch(base + "/health");
+  assert.equal(health.status, 200);
+  await health.text();
+  const result = await done(id);
+  assert(
+    result.events.some(
+      (e) => e.kind === "tool-error" && /disabled|changed/.test(e.text),
+    ),
+  );
+  assert(!JSON.stringify([requests, result.events]).includes("private result"));
+  await call("coding", { id: 2, coding: { own: true, read: true } });
+  const next = await call("prompt", { id, text: "Try again" });
+  assert(
+    (await done(next.id)).events.some(
+      (e) => e.kind === "tool" && e.text.includes("private result"),
+    ),
+  );
 });

@@ -15,6 +15,7 @@ struct Row {
     version: u64
     running: bool
     pending: u64 = 0
+    documentBytes: u64 = 0
 }
 
 @derive(std.Json)
@@ -39,6 +40,7 @@ struct Snapshot {
     online: Vec<Peer> = []
     models: Vec<str> = []
     modelError: str = ""
+    missingDefault: bool = false
     loading: bool = false
     selected: u64 = 0
     text: str = ""
@@ -46,6 +48,9 @@ struct Snapshot {
     data: str = "{}"
     dataVersion: u64 = 0
     events: Vec<Event> = []
+    cursor: str = ""
+    append: bool = false
+    usage: Usage = Usage {}
     live: Live = Live {}
     actions: Vec<AgentAction> = []
     status: str = ""
@@ -65,12 +70,13 @@ fn visible_row(db: Site, who: u64, u: u64, i: u64, role: u64) -> Row {
         isolated: p.isolated, pinned: db.people[u].pins.contains(p.id), updated: p.updated,
         version: p.version, active: active(db, p.id), archived: p.archived, running: p.running,
     }
+    if p.kind == "document" { row.documentBytes = p.text.len() }
     for e in p.events { if e.kind == "request" { row.pending += 1 } }
     row
 }
 
 // Deliberately project fields. Never serialize Site, Job, Person or Ticket over HTTP.
-fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
+fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "") -> Snapshot fails { Problem } {
     let u = person(rt.db, who)?
     let work = has_work(rt.db, who)
     let out = Snapshot { revision: rt.revision, who, name: rt.db.people[u].name.clone(), work, failed: rt.failed }
@@ -82,6 +88,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
     if work {
         out.models = rt.models.clone()
         out.modelError = rt.modelError.clone()
+        out.missingDefault = rt.missingDefault
     }
     if id == 0 || access(rt.db, who, id) == 0 { return out }
     let idx = locate(rt.db, id)?
@@ -91,14 +98,40 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
     out.text = p.text.clone()
     if p.kind == "document" { out.html = md.to_html(p.text) }
     if p.kind == "widget" { out.data = p.data.clone(); out.dataVersion = p.dataVersion }
-    let machine = work && access(rt.db, who, id) >= PARTICIPATE
+    let role = access(rt.db, who, id)
+    let machine = work && role >= PARTICIPATE
     if machine {
+        out.usage = p.usage.clone()
         out.folder = settings(rt.db, id, rt.cfg.folder).folder
         out.model = p.model.clone()
         out.thinking = p.thinking.clone()
     }
-    for event in p.events {
+    // A cursor is only a hint about the last visible event. Scope it to
+    // this exact projection, and replace the transcript after any edit.
+    let prefix = "$who-$id-$role-$work-${p.eventVersion}-"
+    let from: u64 = 0
+    let last: u64 = 0
+    if (try std.text.strip_prefix(cursor, prefix)) is .Ok(tail) {
+        let parsed: Option<u64> = try std.num.parse_u64(tail)
+        if parsed is .Some(at) {
+            if at == 0 { out.append = true }
+            let n = p.events.len()
+            while n > 0 && at != 0 {
+                n -= 1
+                if p.events[n].id < at { break }
+                if p.events[n].id == at && (machine || !machine_event(p.events[n].kind)) {
+                    from = n + 1
+                    last = at
+                    out.append = true
+                    break
+                }
+            }
+        }
+    }
+    for j in from..p.events.len() {
+        let event = p.events[j]
         if !machine && machine_event(event.kind) { continue }
+        last = event.id
         let e = event.clone()
         // Attachment labels can reveal private document titles or file paths.
         if e.kind == "prompt" && (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
@@ -109,6 +142,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
         if e.kind == "assistant" { e.detail = md.to_html(e.text) }
         out.events.push(e)
     }
+    out.cursor = "$prefix$last"
     for job in rt.jobs.view_linear() {
         if job.id != id { continue }
         out.live.partial = job.flow.partial.clone()
@@ -246,7 +280,7 @@ fn search(db: Site, who: u64, query: str) -> Vec<Hit> fails { Problem } {
 struct FileInfo { name: str, directory: bool }
 
 @derive(std.Json)
-struct Files { files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false }
+struct Files { files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false, size: u64 = 0 }
 
 fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs } fails { Problem } {
     let path = project_path(rt, who, a.id, a.text)?
@@ -263,10 +297,11 @@ fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs 
         }
     } else {
         if !(stat.kind is .File) { fail missing() }
+        out.size = stat.len
         let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 512 * 1024)
-            else { return Files { preview: "Cannot preview this file. The preview limit is 512 KiB." } }
-        let .Ok(text) = try bytes.to_str() else { return Files { preview: "Binary file" } }
-        if text.contains("\u{0}") { return Files { preview: "Binary file" } }
+            else { out.preview = "Cannot preview this file. The preview limit is 512 KiB."; return out }
+        let .Ok(text) = try bytes.to_str() else { out.preview = "Binary file"; return out }
+        if text.contains("\u{0}") { out.preview = "Binary file"; return out }
         out.text = text
     }
     out

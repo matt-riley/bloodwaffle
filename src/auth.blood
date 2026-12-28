@@ -45,6 +45,11 @@ fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fai
         if a.role < VIEW || a.role > ADMIN { fail invalid("Choose an invitation role.") }
     }
     prune(mut db, now)
+    let pending: u64 = 0
+    for t in db.tickets {
+        if (place == 0 && t.person == a.subject) || (place != 0 && t.place == place) { pending += 1 }
+    }
+    if pending >= 32 { fail conflict("Revoke or use a pending link first. The limit is 32 per person or item.") }
     let id = mint(mut db)
     db.tickets.push(Ticket { id, place, role: a.role, person: a.subject,
         digest: digest.clone(), expires, issuedBy: who })
@@ -79,6 +84,12 @@ fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 f
 
 fn begin_login(mut db: Site, who: u64, digest: str, now: u64, device: str = "") {
     prune(mut db, now)
+    let active: Vec<u64> = []
+    for login in db.logins { if login.person == who { active.push(login.id) } }
+    if active.len() >= 32 {
+        let oldest = active[active.len()-32]
+        db.logins.retain { l => l.person != who || l.id > oldest }
+    }
     let id = mint(mut db)
     db.logins.push(Login { id, person: who, digest: digest.clone(), expires: now + 30 * DAY,
         created: now, device: clip(device, 100) })

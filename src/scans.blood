@@ -1,0 +1,68 @@
+namespace bloodwaffle
+
+// Bound concurrent filesystem work across all sessions, including cancelled
+// scans. Workers own just the query and its project boundary. No reference
+// to the server, model, credentials or session state crosses the thread.
+struct ScanTask { serial: u64, call: Call, folder: str, dir: str, coding: Coding }
+struct ScanResult { serial: u64, text: str, failed: bool, coding: Coding }
+
+struct Scans {
+    serial: u64 = 0
+    threads: Vec<std.sys.Thread<ScanResult>> = Vec.new_linear<std.sys.Thread<ScanResult>>()
+}
+
+fn scan_project(task: ScanTask) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    let opts = Settings { folder: task.folder.clone(), coding: task.coding }
+    let doc = std.json.Doc.parse(task.call.args) ?? fail invalid("Malformed tool arguments.")
+    search_project(task.call.name, doc.root(), opts, task.dir)?
+}
+
+fn start_scan(mut scans: Scans, call: Call, opts: Settings, dir: str) -> u64 needs { Native, std.sys.Fs, std.sys.Threads } {
+    scans.serial += 1
+    let task = ScanTask { serial: scans.serial, call: call.clone(), folder: opts.folder.clone(),
+        dir: dir.clone(), coding: opts.coding }
+    let spawned = std.sys.Thread.spawn(move task, { move input =>
+        let result = try scan_project(input)
+        match result {
+            .Ok(text) => ScanResult { serial: input.serial, text, failed: false, coding: input.coding }
+            .Err(e) => ScanResult { serial: input.serial, text: e.error, failed: true, coding: input.coding }
+        }
+    })
+    match spawned {
+        .Ok(thread) => { scans.threads.push_linear(move thread); scans.serial }
+        .Err(_) => 0
+    }
+}
+
+// Join only completed workers while servicing requests. A cancelled turn
+// has no matching ticket, even if the same session is already running again.
+fn collect_scans(mut rt: Runtime) {
+    let n = rt.scans.threads.len()
+    while n > 0 {
+        n -= 1
+        if !std.sys.Thread.is_finished(rt.scans.threads.view_linear()[n]) { continue }
+        let .Ok(thread) = try rt.scans.threads.swap_remove(n) else { continue }
+        let result = std.sys.Thread.join(move thread)
+        for job in mut rt.jobs {
+            if job.scan == result.serial {
+                job.scanResult = .Some(result.clone())
+                break
+            }
+        }
+    }
+}
+
+fn close_scans(move scans: Scans) {
+    let Scans { threads, .. } = move scans
+    for thread in move threads { let _ = std.sys.Thread.join(move thread) }
+}
+
+test "a failed worker spawn never consumes a search slot" {
+    provide { Native, std.sys.Host, std.sys.Threads.Denied } {
+        let scans = Scans {}
+        defer close_scans(move scans)
+        let call = Call { name: "repo_map", args: "{}" }
+        assert start_scan(mut scans, call, Settings { folder: "/project" }, "/data") == 0
+        assert scans.threads.is_empty()
+    }
+}

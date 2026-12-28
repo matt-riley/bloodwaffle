@@ -12,6 +12,9 @@ cleanup() {
   rm -rf "$root"
 }
 trap cleanup EXIT
+clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit -framework WebKit \
+  tests/mac-window.m -o "$root/mac-window"
+"$root/mac-window" "$PWD/bloodwaffle" "$root" "$BLOODWAFFLE_PORT"
 "$app" --smoke-test
 test -f "$root/data/site.json"
 test ! -e "$root/data/server.json"
@@ -27,3 +30,4 @@ test -s "$root/output"
 ./bloodwaffle status --dir "$root/data" | grep -F "(pid $pid)"
 curl -fsS "http://127.0.0.1:$BLOODWAFFLE_PORT/health"
 echo "An independently started server survived app exit"
+node --test tests/mac-lifecycle.mjs
