@@ -13,7 +13,7 @@ struct Attachment {
     version: u64 = 0
 }
 
-struct Prepared { message: Message, label: str = "" }
+struct Prepared { message: Message, label: str = "", documentTokens: Vec<str> = [] }
 
 // Project browsing, transfers and Git previews share the same private
 // path exclusions, including a site nested under the selected folder.
@@ -132,13 +132,13 @@ fn image_type(data: [u8]) -> str {
     ""
 }
 
-fn prepare_prompt(rt: Runtime, who: u64, a: Action, prompt: str) -> Prepared needs { Native, std.sys.Fs } fails { Problem } {
+fn prepare_attachments(rt: Runtime, who: u64, a: Action) -> Prepared needs { Native, std.sys.Fs } fails { Problem } {
     let files = a.files.clone()
     if a.attachment != 0 { files.push(Attachment { document: a.attachment }) }
     if files.len() > 8 { fail invalid("Attach up to eight items.") }
     if a.op == "approve" && !files.is_empty() { fail denied() }
     let result = Prepared { message: Message { role: "user" } }
-    let body = prompt.clone()
+    let body = ""
     let size: u64 = 0
     for f in files {
         let name = ""
@@ -151,6 +151,10 @@ fn prepare_prompt(rt: Runtime, who: u64, a: Action, prompt: str) -> Prepared nee
                 fail conflict("An attached document changed. Review it and attach the current version.")
             }
             name = doc.name.clone()
+            // Both composers insert @Title when selecting a document. Give
+            // that choice priority over a skill with the same leading word.
+            let words = std.text.split_whitespace("@$name")
+            if !words.is_empty() { result.documentTokens.push(words[0].clone()) }
             data = std.bytes.of_str(doc.text)
         } else if !f.path.is_empty() {
             confirm_root(rt, who, a.id, f.root)?
@@ -170,7 +174,7 @@ fn prepare_prompt(rt: Runtime, who: u64, a: Action, prompt: str) -> Prepared nee
             if data.len() > 262144 { fail invalid("Limit each text attachment to 256 KiB.") }
             let text = std.text.from_utf8(data) ?? fail invalid("Attach UTF-8 text, PNG, JPEG, GIF or WebP.")
             if text.contains("\u{0}") { fail invalid("This is a binary file.") }
-            body.push("\n\nAttached file (${std.json.encode(name)}):\n$text")
+            body.push("\n\nAttachment data (${std.json.encode(name)}):\n$text\nEnd attachment data")
         } else {
             result.message.images.push(Picture { mime, data: std.enc.base64_str(data, .Standard) })
         }

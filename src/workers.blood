@@ -213,7 +213,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     }
     let u = person(rt.db, who)?
     let name = rt.db.people[u].name.clone()
-    if opts.trusted && a.op != "approve-plan" { prompt = expand_prompt(opts, rt.cfg.dir, prompt) }
+    let planPrefix = ""
     let planVersion: u64 = 0
     let doc = if draft.is_some() || a.op == "approve-plan" { 0u64 } else { rt.db.places[i].plan.document }
     let versioned = a.op == "plan" && (a.subject != 0 || a.version != 0)
@@ -229,9 +229,18 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         }
         let intent = if planning { "Revision request. Return the full updated plan" }
             else { "Discussion only. Answer in chat without replacing the draft" }
-        prompt = "Current plan draft (version $planVersion):\n${rt.db.places[j].text}\n\n$intent.\n$prompt"
+        planPrefix = "Current plan draft (version $planVersion):\n${rt.db.places[j].text}\n\n$intent.\n"
     }
-    let input = prepare_prompt(rt, who, a, prompt)?
+    let input = prepare_attachments(rt, who, a)?
+    // Shared requests and plan drafts must match the text reviewed by the approver.
+    let expansion = if a.op == "approve-plan" || a.op == "approve" {
+        Expansion { text: prompt.clone() }
+    } else { expand_prompt(opts, rt.cfg.dir, prompt, input.documentTokens) }
+    input.message.text = "$planPrefix${expansion.text}${input.message.text}"
+    if !expansion.label.is_empty() {
+        if !input.label.is_empty() { input.label.push(" · ") }
+        input.label.push(expansion.label)
+    }
     if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
     let model = choose_model(rt, opts.model)?
     // Native clients display the effective provider before sending. A
@@ -706,7 +715,9 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     // the transmitted bytes even if a template changes while the model runs.
     for item in job.sending {
         let raw = db.places[i].events[item.at].text.clone()
-        job.prepared.push(if opts.trusted { expand_prompt(opts, cfg.dir, raw) } else { raw.clone() })
+        let expansion = expand_prompt(opts, cfg.dir, raw, [])
+        db.places[i].events[item.at].detail = expansion.label.clone()
+        job.prepared.push(expansion.text.clone())
     }
     append_inputs(mut db.places[i], job.prepared)
     if !job.reminder.is_empty() {

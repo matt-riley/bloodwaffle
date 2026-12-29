@@ -1252,7 +1252,9 @@ function eventHTML(e, p) {
   const meta =
     (tag ? " · " + tag : "") +
     (e.delivery ? " · " + deliveryLabels[e.delivery] : "") +
-    (e.kind === "prompt" && e.detail ? " · " + e.detail : "");
+    (["prompt", "steer", "follow_up"].includes(e.kind) && e.detail
+      ? " · " + e.detail
+      : "");
   return (
     '<article class="entry ' +
     esc(e.kind) +
@@ -3861,6 +3863,7 @@ prompt.addEventListener("input", () => {
           .filter(
             (c) =>
               (c.kind === "template") === (prefix === "/") &&
+              (c.kind !== "skill" || pos === 0) &&
               c.name.toLowerCase().includes(term),
           )
           .slice(0, 12);

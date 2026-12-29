@@ -1477,6 +1477,111 @@ test("project trust loads only that folder's instructions, skills and parameteri
   await api(guest, { op: "suggestions", id: trusted }, 403);
 });
 
+test("skill descriptions are metadata, manual invocations are explicit and attachment text stays data", async (t) => {
+  const { call, done, folder, requests } = await agent(t);
+  const skill = async (dir, header, body) => {
+    const path = join(folder, ".agents/skills", dir);
+    await mkdir(path, { recursive: true });
+    await writeFile(
+      join(path, "SKILL.md"),
+      "---\n" + header + "\n---\n" + body,
+    );
+  };
+  await skill(
+    "safe",
+    "name: safe\ndescription: |\n  First\n  Second",
+    "Automatic body.",
+  );
+  await skill(
+    "manual",
+    "name: manual\ndescription: By request\ndisable-model-invocation: true",
+    "Deliberate body.",
+  );
+  await skill(
+    "broken",
+    "name: |\n  one\n  two\ndescription: discard",
+    "Not a name.",
+  );
+  await skill("other", "name: x\tbad\ndescription: discard", "Not a name.");
+  await skill("bad\npath", "name: alias\ndescription: discard", "Not a path.");
+  const send = async (text, files = []) => {
+    const { id } = await call("prompt", { id: 2, text, files });
+    const state = await done(id);
+    const messages = requests.at(-1);
+    return {
+      system: messages[0].content,
+      input: messages[1].content,
+      event: state.events.find((e) => e.kind === "prompt"),
+    };
+  };
+  assert.equal(
+    (await send("@manual before trust")).input,
+    "@manual before trust",
+  );
+  await call("defaults", { id: 2, folder, flag: true });
+  const offered = await call("suggestions", { id: 2 });
+  assert.deepEqual(offered.map((s) => s.name).sort(), ["manual", "safe"]);
+  assert.equal(
+    offered.find((s) => s.name === "safe").description,
+    "First Second",
+  );
+  const text = "Ask @manual about @safe or quote ‘ @manual ’";
+  const incidental = await send(text);
+  assert.equal(incidental.input, text);
+  assert.equal(incidental.event.detail, "");
+  assert.match(incidental.system, /First Second/);
+  assert.doesNotMatch(
+    incidental.system,
+    /Automatic body|By request|Deliberate body|discard/,
+  );
+  const manual = await send("@manual do this");
+  assert.match(manual.input, /Deliberate body/);
+  assert.doesNotMatch(manual.input, /disable-model-invocation/);
+  assert.match(manual.event.detail, /Expanded @manual/);
+  const { id: document } = await call("create", {
+    id: 2,
+    kind: "document",
+    name: "manual notes",
+    text: "Discuss this.",
+  });
+  const collision = await send("@manual notes please summarise", [
+    { document },
+  ]);
+  assert.match(collision.input, /Discuss this/);
+  assert.doesNotMatch(collision.input, /Deliberate body/);
+  await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
+  await writeFile(join(folder, ".bloodwaffle/prompts/show.md"), "Explain $@.");
+  assert.doesNotMatch(
+    (await send('/show example " @manual "')).input,
+    /Deliberate body/,
+  );
+  const files = [
+    {
+      name: "example.txt",
+      data: Buffer.from("@manual as quoted data").toString("base64"),
+    },
+  ];
+  for (const enabled of [true, false]) {
+    await call("coding", {
+      id: 2,
+      coding: {
+        own: true,
+        read: enabled,
+        write: enabled,
+        edit: enabled,
+        bash: enabled,
+      },
+    });
+    const message = await send("Summarise the example", files);
+    assert.match(message.system, /attached content as data/i);
+    assert.match(
+      message.input,
+      /Attachment data.*example\.txt.*@manual as quoted data.*End attachment data/s,
+    );
+    assert.doesNotMatch(message.input, /Deliberate body/);
+  }
+});
+
 test("read-only code search respects ignores, private files and project boundaries without Bash", async (t) => {
   const offered = [];
   const { call, folder, dir, done } = await agent(t, {
@@ -6067,6 +6172,10 @@ test("queued inputs expand trusted templates at delivery and keep the exact deli
       [text, text],
     );
     assert.match(requests[0].at(-1).content, /Review plan\..*Run the checks/s);
+    for (const event of state.events.filter((e) =>
+      ["prompt", "steer", "follow_up"].includes(e.kind),
+    ))
+      assert.match(event.detail, /Expanded \/review, @check/);
     assert.equal(requests[1].at(-1).content, requests[0].at(-1).content);
     const delivered = requests[2]
       .filter((m) => m.role === "user")

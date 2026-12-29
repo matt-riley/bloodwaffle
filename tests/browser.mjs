@@ -824,6 +824,28 @@ async function ownerPage(t, options) {
   return { ...fixture, page };
 }
 
+test("manual skills are offered as leading commands and show their expansion in the transcript", async (t) => {
+  const { page, folder, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const path = join(folder, ".agents/skills/manual");
+  await mkdir(path, { recursive: true });
+  await writeFile(
+    join(path, "SKILL.md"),
+    "---\ndescription: Check the project\ndisable-model-invocation: true\n---\nRun the test suite.",
+  );
+  await api(token, { op: "defaults", id: 2, folder, flag: true });
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Discuss @");
+  await page.getByRole("option", { name: /Welcome/ }).waitFor();
+  assert.equal(await page.getByRole("option", { name: /manual/ }).count(), 0);
+  await prompt.fill("@man");
+  await page.getByRole("option", { name: /manual/ }).click();
+  assert.equal(await prompt.inputValue(), "@manual ");
+  await click(page, "Send");
+  await page.getByText(/Expanded @manual/).waitFor();
+  assert.equal(await page.getByText("Run the test suite.").count(), 0);
+});
+
 test("trusting instructions still shows the Git execution reason before running a local query", async (t) => {
   const { page, folder, api } = await ownerPage(t, {
     respond: (_, round) =>
