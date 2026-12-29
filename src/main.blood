@@ -123,11 +123,13 @@ fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock
 fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Threads } fails { Problem } {
     let now = timestamp()
     let web = assets(cfg.web)?
-    let db = load_site(cfg.dir, cfg.owner, cfg.folder, now)?
     let addr = "http://127.0.0.1:${cfg.port}"
     let bind = if cfg.network { http.ANY_ADDR } else { http.LOOPBACK }
     let listener = http.listen_on(bind, cfg.port) ?? fail unavailable("Cannot listen on $addr. Check the port.")
     defer { std.sys.Net.close(move listener) ?? () }
+    // Loading can create the workspace or reconcile an interrupted turn.
+    // Reserve the port first, while still holding the data directory lock.
+    let db = load_site(cfg.dir, cfg.owner, cfg.folder, now)?
     let signals = std.sys.Signals.open([.Int, .Term]) ?? fail unavailable("Cannot receive process signals.")
     defer signals.close() ?? ()
     let info = Info { pid: HostControl.pid(), base: addr.clone(), publicHost: cfg.host.clone(), started: now, instance: secret()?, version: VERSION, compatibility: 1 }
