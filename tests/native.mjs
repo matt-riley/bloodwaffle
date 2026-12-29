@@ -12,6 +12,12 @@ import { contracts } from "./request-contract.mjs";
 // Deliberately lose replies *after* the real server commits input. Never
 // log the forwarded bearer token or any prompt or shell data.
 async function unreliableLink(t, base) {
+  let suggestions = 0;
+  let profile = Promise.withResolvers();
+  const revoke = Promise.withResolvers();
+  let heldDevice = null;
+  let profileStarted = Promise.withResolvers();
+  const revokeStarted = Promise.withResolvers();
   const dropped = new Map(),
     recovered = new Set();
   const wire = new Map();
@@ -31,6 +37,45 @@ async function unreliableLink(t, base) {
       let raw = "";
       for await (const part of req) raw += part;
       const body = JSON.parse(raw);
+      if (body.op === "suggestions") suggestions++;
+      if (body.op === "count-suggestions") {
+        res.end(JSON.stringify({ id: suggestions, token: "" }));
+        return;
+      }
+      if (body.op === "release-profile" || body.op === "release-revoke") {
+        if (body.op === "release-profile") {
+          await profileStarted.promise;
+          profile.resolve();
+        } else {
+          await revokeStarted.promise;
+          revoke.resolve();
+        }
+        res.end(JSON.stringify({ id: 1, token: "" }));
+        return;
+      }
+      if (
+        body.op === "profile" &&
+        ["Reject profile", "Renamed again"].includes(body.name)
+      ) {
+        profileStarted.resolve();
+        await profile.promise;
+        profileStarted = Promise.withResolvers();
+        profile = Promise.withResolvers();
+        if (body.name === "Reject profile") {
+          res.writeHead(400);
+          res.end(JSON.stringify({ error: "Profile rejected" }));
+          return;
+        }
+      }
+      if (body.op === "hold-revoke") {
+        heldDevice = body.id;
+        res.end(JSON.stringify({ id: 1, token: "" }));
+        return;
+      }
+      if (body.op === "revoke" && body.id === heldDevice) {
+        revokeStarted.resolve();
+        await revoke.promise;
+      }
       if (body.op === "state" && body.id === 99116) {
         res.writeHead(503, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "Recovery destination unavailable" }));
@@ -117,6 +162,11 @@ async function unreliableLink(t, base) {
               recoveredDocument =
                 payload.text === "Native body" && payload.html === "";
             }
+          }
+          if (body.name === "large-response") {
+            // A correctly shaped snapshot that exceeds the API request limit.
+            payload.text = "x".repeat(9 * 1024 * 1024);
+            bytes = JSON.stringify(payload);
           }
           if (body.name === "missing-default") {
             payload.missingDefault = true;
@@ -274,6 +324,140 @@ test("native request contract matches shared fixtures and the live API", async (
         }),
       ),
     process.env.BW_NATIVE_SERVER,
+  );
+});
+
+test("native suggestions stay scoped to the current source", async (t) => {
+  const { base, link, folder } = await setup(t, {
+    executable: process.env.BW_NATIVE_SERVER,
+  });
+  const proxy = await unreliableLink(t, base);
+  const binary = await integrationBinary();
+  await new Promise((resolve, reject) => {
+    const child = execFile(
+      binary,
+      ["--suggestions"],
+      {
+        timeout: 30000,
+        env: {
+          ...process.env,
+          HOME: join(folder, ".."),
+          XDG_CONFIG_HOME: join(folder, "..", "config"),
+        },
+      },
+      (err, stdout, stderr) => {
+        if (err) return reject(new Error(stderr || stdout || err.message));
+        resolve();
+      },
+    );
+    child.stdin.end([proxy.url + "/#owner=" + link, folder, ""].join("\n"));
+  });
+});
+
+test("native connection lifetime and bounded responses", async (t) => {
+  const binary = await integrationBinary();
+  const cancelled = new Set();
+  const polls = [];
+  const waiting = Promise.withResolvers();
+  const proxy = createServer(async (req, res) => {
+    let raw = "";
+    for await (const part of req) raw += part;
+    const body = JSON.parse(raw);
+    const page = body.after ?? 0;
+    res.setHeader("Content-Type", "application/json");
+    if (body.op === "join") {
+      if (body.token === "unusable") {
+        res.writeHead(401);
+        return res.end("{}");
+      }
+      if (body.token === "invalid") {
+        res.writeHead(410);
+        return res.end("{}");
+      }
+      return res.end(JSON.stringify({ id: 1, token: "b".repeat(64) }));
+    }
+    if (body.op === "devices") return res.end("[]");
+    if (body.op === "barrier") {
+      await waiting.promise;
+      return res.end(JSON.stringify({ id: 1, token: "" }));
+    }
+    if (body.id === 3 || body.id === 4) {
+      if (body.kind === "cancel" && body.token === "ticket" + body.id) {
+        cancelled.add(body.id);
+        res.writeHead(204);
+        return res.end();
+      }
+      if (body.id === 4 && body.token) {
+        waiting.resolve();
+        return;
+      }
+      if (body.id === 3) polls.push(performance.now());
+      res.writeHead(202);
+      return res.end(JSON.stringify({ pending: "ticket" + body.id }));
+    }
+    if (body.id === 5) {
+      res.writeHead(200);
+      res.write("{");
+      return;
+    }
+    if (body.id === 6) {
+      res.writeHead(200, { "Content-Length": 1025 });
+      res.write(" ".repeat(512));
+      return;
+    }
+    if (body.id === 7) {
+      res.writeHead(200);
+      res.write(" ".repeat(512));
+      return res.end(" ".repeat(513));
+    }
+    res.end(
+      JSON.stringify({
+        history: [],
+        files: [],
+        patch: body.id === 8 ? "abc" : "x",
+        patchTruncated: page < 2,
+        patchCursor: body.id === 1 && page ? "different" : "first",
+        nextOffset: body.id === 2 ? 0 : page + (body.id === 8 ? 3 : 1),
+        repository: {
+          root: "/",
+          gitDir: "/.git",
+          branch: "main",
+          head: "h",
+          index: "i",
+          operation: "",
+          partial: false,
+        },
+      }),
+    );
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => {
+    proxy.closeAllConnections();
+    proxy.close();
+  });
+  await new Promise((resolve, reject) => {
+    const child = execFile(
+      binary,
+      ["--connections"],
+      { timeout: 30000 },
+      (err, stdout, stderr) => {
+        if (err) return reject(new Error(stderr || stdout || err.message));
+        resolve();
+      },
+    );
+    child.stdin.end(
+      "http://127.0.0.1:" +
+        proxy.address().port +
+        "/#owner=" +
+        "a".repeat(64) +
+        "\n",
+    );
+  });
+  assert.deepEqual(cancelled, new Set([3, 4]));
+  assert.ok(
+    polls.length >= 2 && polls.length <= 7,
+    "Poll with backoff and a total deadline",
   );
 });
 

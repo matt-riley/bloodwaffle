@@ -8,11 +8,19 @@ struct NativeIntegration {
             try encodeRequests()
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--connections", let link = readLine() {
+            try await verifyConnections(link)
+            return
+        }
         let key = String(repeating: "a", count: 64)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798@other.invalid/#owner=\(key)") == nil)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
+        if CommandLine.arguments.dropFirst().first == "--suggestions", let folder = readLine() {
+            try await verifySuggestions(api: api, project: folder)
+            return
+        }
         let store = WorkspaceStore(api: api)
         defer { store.close() }
         func wait(_ label: String, until condition: () -> Bool) async throws {
@@ -28,6 +36,8 @@ struct NativeIntegration {
         try await wait("blank workspace") { store.detail?.models.isEmpty == true }
         guard let server = readLine(), let space = store.detail?.current else { exit(1) }
         precondition(store.canSearchProject)
+        let largeSnapshot = try await api.read(id: space.id, frame: "large-response", revision: 0, instance: "")
+        precondition(largeSnapshot?.0.text.utf8.count == 9 * 1024 * 1024)
         let prior = try await api.read(id: space.id, frame: "old-server", revision: 0, instance: "")
         precondition(prior?.0.supportsProjectSearch == false)
         precondition(prior?.0.storageWarning == nil)
@@ -578,7 +588,6 @@ struct NativeIntegration {
         await store.send()
         precondition(store.error != nil && store.draft?.text.count == 65537)
         store.error = nil
-        try await verifySuggestions(api: api, project: project)
         try await verifyModels(api: api, server: server)
         try await verifyAttachments(api: api, project: project)
         try await verifyTurns(api: api, project: project)

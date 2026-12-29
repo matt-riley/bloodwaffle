@@ -115,11 +115,15 @@ extension NativeIntegration {
         await hints.update(PromptQuery(guest, cursor: NSRange(location: 1, length: 0)), store: guest)
         precondition(hints.items.compactMap(\.document) == [page.id])
         try guest.attachDocument(page.id)
-        guest.draft?.text = "Do not disclose this document"
         _ = try await api.perform(Command(op: "grant", id: page.id, subject: who, role: 0))
         guest.refresh()
         try await eventually("document revoked") { guest.detail?.place(page.id) == nil }
         precondition(guest.draft?.attachments.first?.source == .inaccessible)
+        do {
+            try await hints.choose(0, store: guest)
+            preconditionFailure("A revoked document remained available")
+        } catch ClientError.rejected {}
+        guest.draft?.text = "Do not disclose this document"
         await guest.send()
         precondition(guest.error != nil && guest.draft?.text == "Do not disclose this document")
         precondition(guest.detail?.events.contains { $0.text == "Do not disclose this document" } == false)

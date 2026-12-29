@@ -64,15 +64,21 @@ struct NewProvider {
         guard (1...60).contains(provider.utf8.count), !provider.contains("/") else {
             throw ClientError.rejected("Enter a provider name of up to 60 bytes without a slash.")
         }
-        let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parts = URLComponents(string: url), let host = parts.host, !host.isEmpty,
+        let raw = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parts = URLComponents(string: raw), let host = parts.host?.lowercased(), !host.isEmpty,
+              let scheme = parts.scheme?.lowercased(),
+              let address = raw.wholeMatch(of: #/[a-zA-Z]+://([^/]+)(/.*)?/#),
+              !address.1.hasSuffix(":"), !address.1.contains("%"), !raw.contains("@"),
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
-              !url.contains("\\"), !url.contains(where: \.isWhitespace),
+              !raw.contains("\\"), !raw.contains("\0"), !raw.contains(where: \.isWhitespace),
               parts.port.map({ (1...65535).contains($0) }) ?? true,
-              parts.scheme == "https" || (parts.scheme == "http" && parts.port != nil &&
+              scheme == "https" || (scheme == "http" && parts.port != nil &&
                 ["localhost", "127.0.0.1", "[::1]", "host.docker.internal"].contains(host)) else {
             throw ClientError.rejected("Use an HTTPS base URL or a local HTTP address with a port. Omit credentials, queries and fragments.")
         }
+        // Only scheme and host spelling are interchangeable. Keep a custom
+        // provider path, including case and percent escapes, byte for byte.
+        let url = scheme + "://" + address.1.lowercased() + String(address.2 ?? "")
         let ids = models.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard (1...64).contains(ids.count), ids.allSatisfy({ !$0.isEmpty }) else {
             throw ClientError.rejected("Enter one to 64 model IDs separated by commas.")
