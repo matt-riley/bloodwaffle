@@ -1,9 +1,17 @@
 import AppKit
 import Observation
 
+// Project tickets share a connection across windows but use the activity
+// of the particular window that opened their panel.
+@MainActor final class WindowActivity {
+    fileprivate(set) var visible = true
+}
+
 @MainActor @Observable
 final class WorkspaceStore {
     let api: WorkspaceAPI
+    let activity = WindowActivity()
+    @ObservationIgnored private var retrySeconds = 0
     private let frame = UUID().uuidString
     private(set) var instance = ""
     var canSearchProject: Bool {
@@ -172,6 +180,7 @@ final class WorkspaceStore {
         guard let state = detail, state.canReview, !closed, offline == nil else { return }
         closeTerminal()
         terminal = TerminalSession(api: api, id: state.selected, folder: state.folder, instance: instance)
+        terminal?.setVisible(activity.visible)
     }
 
     func closeTerminal() {
@@ -403,6 +412,13 @@ final class WorkspaceStore {
         return closing
     }
 
+    func setVisible(_ visible: Bool) {
+        guard activity.visible != visible, !closed else { return }
+        activity.visible = visible
+        terminal?.setVisible(visible)
+        if visible { refresh() }
+    }
+
     // Only one read loop owns the selection. Cancelling also invalidates any
     // response already decoded when the user switches between conversations.
     func refresh() {
@@ -426,6 +442,7 @@ final class WorkspaceStore {
             guard !Task.isCancelled else { return nil }
             let reconnecting = offline != nil
             offline = nil
+            retrySeconds = 0
             if let (next, server) = result {
                 if let terminal, !next.canReview || next.folder.pathBytes != terminal.folder.pathBytes ||
                     next.selected != terminal.id || instance != server { closeTerminal() }
@@ -469,6 +486,7 @@ final class WorkspaceStore {
                 if let pendingLayout { try await restore(pendingLayout, state: next) }
             }
             if result != nil || reconnecting { fileEditor?.watchFiles(self) }
+            if !activity.visible { return .seconds(6) }
             if !editing && checklistContext != nil { return .milliseconds(550) }
             return detail?.current?.running == true || detail?.loading == true ? .milliseconds(240) : .milliseconds(1800)
         } catch {
@@ -482,7 +500,8 @@ final class WorkspaceStore {
             }
             offline = error.localizedDescription
             fileEditor?.watchFiles(nil)
-            return .seconds(3)
+            retrySeconds = min(15, max(3, retrySeconds * 2))
+            return .seconds(activity.visible ? retrySeconds : max(6, retrySeconds))
         }
     }
 

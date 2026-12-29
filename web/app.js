@@ -826,11 +826,14 @@ async function refresh(force = false, route = null) {
   reads++;
   try {
     const after = force || state?.selected !== target ? 0 : state.revision;
+    const documentVersion =
+      after && row(target)?.kind === "document" ? row(target).version : 0;
     const next = await api("state", {
       id: target,
       kind: "delta",
       subject: state?.who || 0,
       after,
+      version: documentVersion,
       token: instance,
       cursor: state?.selected === target ? state.cursor : "",
       name: frame,
@@ -845,6 +848,25 @@ async function refresh(force = false, route = null) {
     if (next.live?.approvalMs)
       next.live.approvalDeadline = performance.now() + next.live.approvalMs;
     indexRows(next);
+    if (next.unchangedContent) {
+      const current = next.byId.get(target);
+      if (
+        !documentVersion ||
+        !next.partialRows ||
+        next.selected !== target ||
+        current?.kind !== "document" ||
+        current.version !== documentVersion ||
+        current.role !== row(target)?.role ||
+        next.work !== state.work ||
+        !next.append ||
+        next.cursor !== state.cursor
+      ) {
+        if (!force) return refresh(true, route);
+        throw new Error("Cannot reuse the previous document.");
+      }
+      next.text = state.text;
+      next.html = state.html;
+    }
     if (next.append)
       next.events = next.events.length
         ? state.events.concat(next.events)
@@ -939,6 +961,7 @@ async function refresh(force = false, route = null) {
         previous.selected === state.selected &&
         previous.name === state.name &&
         previous.work === state.work,
+      next.unchangedContent && !edit && old?.active === p?.active,
     );
   } catch (e) {
     if (seq !== sequence || !auth) return;
@@ -1009,17 +1032,30 @@ async function navigate(id, replace = false, attempt = 0) {
   }
 }
 window.addEventListener("popstate", () => run(boot));
-async function poll() {
+let pollTimer,
+  pollGeneration = 0,
+  offlineDelay = 0;
+async function poll(force = false) {
+  const generation = ++pollGeneration;
+  clearTimeout(pollTimer);
   if (state && !app.hidden && !document.hidden)
-    await refresh().catch(showError);
-  setTimeout(
-    poll,
-    item()?.running || state?.loading ? 240 : widget ? 550 : 1800,
-  );
+    await refresh(force).catch(showError);
+  if (generation !== pollGeneration || document.hidden) return;
+  offlineDelay =
+    connected || !state
+      ? 0
+      : Math.min(15000, offlineDelay ? offlineDelay * 2 : 2000);
+  const interval =
+    item()?.running || state?.loading ? 240 : widget ? 550 : 1800;
+  pollTimer = setTimeout(poll, offlineDelay || interval);
 }
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state) run(() => refresh(true));
-});
+function resumePolling() {
+  if (document.hidden) return;
+  shell?.wake();
+  run(() => poll(true));
+}
+document.addEventListener("visibilitychange", resumePolling);
+window.addEventListener("online", resumePolling);
 function sizePrompt() {
   trackPrompt();
   if (!prompt.value) {
@@ -1223,7 +1259,7 @@ const actionButton = (a) =>
     JSON.stringify(a),
     a.version ? "primary small" : "outline small",
   );
-function render(unchangedRows = false) {
+function render(unchangedRows = false, unchangedDocument = false) {
   if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
     modal.querySelector('[type="submit"]').disabled = true;
     toast(
@@ -1282,7 +1318,7 @@ function render(unchangedRows = false) {
               ? button("restore", "Restore", "archive", p.id, "outline")
               : "Restore its parent to continue."),
     );
-  if (doc) renderDocument(p);
+  if (doc && !unchangedDocument) renderDocument(p);
   if (applet) renderWidget(p);
   if (p.kind === "session") renderChat(p);
   if (!doc && !applet && canWrite) renderComposer(p);
@@ -3271,7 +3307,16 @@ async function changes(commit = "", path = "") {
         cursor,
       });
       while (r.pending) {
-        await new Promise((resolve) => setTimeout(resolve, 65));
+        await new Promise((resolve) => {
+          if (!document.hidden) return setTimeout(resolve, 65);
+          const wake = () => {
+            clearTimeout(timer);
+            document.removeEventListener("visibilitychange", wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, 1000);
+          document.addEventListener("visibilitychange", wake);
+        });
         if (!current()) {
           await api("changes", { id, token: r.pending, kind: "cancel" }).catch(
             () => {},
@@ -3456,6 +3501,7 @@ async function terminal() {
     previous.resize.observe(previous.el);
     previous.fit.fit();
     previous.term.focus();
+    previous.wake();
     return;
   }
   if (!window.Terminal) await loadScript("/xterm.js");
@@ -3495,6 +3541,10 @@ async function terminal() {
     ended: false,
     heading: $("#panel .panelbar strong"),
     cancel: () => clearTimeout(timer),
+    wake: () => {
+      clearTimeout(timer);
+      run(exchange);
+    },
   });
   terminals.set(id, s);
   let input = "",
@@ -3522,7 +3572,7 @@ async function terminal() {
         packet = {
           id,
           token,
-          kind: s === shell ? "" : "drain",
+          kind: s === shell && !document.hidden ? "" : "drain",
           serial: ++serial,
           text: input,
           subject: term.cols,
@@ -3549,12 +3599,14 @@ async function terminal() {
         toast("Terminal response was out of order.");
         return;
       }
+      const busy = r.data || packet.text;
       packet = null;
       if (r.data)
         term.write(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
+      const foreground = s === shell && !document.hidden;
       timer = setTimeout(
         () => run(exchange),
-        input ? 0 : r.data ? 25 : s === shell ? 140 : 1200,
+        input ? 0 : busy ? 25 : foreground ? 140 : 1200,
       );
     } catch (e) {
       if (terminals.get(id) !== s) return;

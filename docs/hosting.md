@@ -218,9 +218,13 @@ The Mac app checks the selected folder and the server’s opaque `root` from the
 
 When the Mac client starts a prompt, it supplies the model catalogue revision, effective model, thinking level and project folder it displayed. A changed destination requires another review. The server also checks the active turn identifier on steering, follow-ups, approvals and Stop. Retrying an unchanged submission after a lost response keeps the original request ID.
 
-The browser asks for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` option still receive complete rows.
+The browser and Mac app ask for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` or `native-delta` option still receive complete rows.
+
+When a client supplies the selected document’s version, the server can mark its content unchanged while still returning presence and sidebar updates. Reuse requires the same server instance, viewer, access level, item, version and transcript cursor. A mismatch requests a fresh projection. The Mac app renders Markdown locally and skips document HTML. Older clients that omit the version continue receiving the full document.
 
 For repeatable measurements of workspace size, save costs and interactive latency, see the [storage benchmark](storage-benchmark.md).
+
+The browser pauses state polling in a hidden tab. The Mac app polls an inactive or covered window every six seconds. Failed state reads back off to at most 15 seconds. Returning to a visible window or tab refreshes the state immediately. Terminal output continues to drain in the background, with slower polling when the shell is idle. After 20 minutes without foreground activity or new input, the server closes the shell. Background drainage and duplicate replies do not renew that deadline.
 
 ### Back up and restore
 

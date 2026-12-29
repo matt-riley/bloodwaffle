@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { setup, repository, until } from "./fixture.mjs";
+import { agent, setup, repository, until } from "./fixture.mjs";
 const browserName = process.env.BW_BROWSER || "chromium";
 const btn = (page, name) => page.getByRole("button", { name, exact: true });
 const click = (page, name) => btn(page, name).click();
@@ -87,6 +87,101 @@ const snap = async (page, name) => {
     ),
   );
 };
+test("a streaming turn leaves another client's document intact without repeated rendering", async (t) => {
+  let stream;
+  const { base, api, call } = await agent(t, {
+    onModel({ res }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      stream = (content) =>
+        res.write(
+          "data: " +
+            JSON.stringify({
+              choices: [{ delta: { content }, finish_reason: null }],
+            }) +
+            "\n\n",
+        );
+      stream("Start");
+    },
+  });
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id: 2, role: 1 })).token,
+  });
+  const text = "# Poll fixture\n\n" + "fixture-101 ".repeat(12000);
+  await call("edit", { id: 3, version: 1, text });
+  const browser = await pw[browserName].launch({ headless: true });
+  try {
+    const page = await newPage(t, browser, {});
+    await page.addInitScript((token) => {
+      localStorage.setItem("bloodwaffle.auth", token);
+      window.documentRenders = 0;
+      const { get, set } = Object.getOwnPropertyDescriptor(
+        Element.prototype,
+        "innerHTML",
+      );
+      Object.defineProperty(HTMLTemplateElement.prototype, "innerHTML", {
+        get,
+        set(value) {
+          if (value.includes("Poll fixture")) window.documentRenders++;
+          set.call(this, value);
+        },
+      });
+    }, guest.token);
+    const responses = [];
+    page.on("response", async (r) => {
+      if (r.status() !== 200 || !r.url().endsWith("/api")) return;
+      const request = r.request().postDataJSON();
+      if (request.op !== "state" || request.id !== 3) return;
+      const bytes = await r.body();
+      responses.push({ bytes: bytes.length, state: JSON.parse(bytes) });
+    });
+    await page.goto(base + "/#3");
+    const doc = page.locator("#document article");
+    await doc.locator("h1").waitFor();
+    assert.equal(await doc.locator("h1").textContent(), "Poll fixture");
+    const { id } = await call("prompt", { id: 2, text: "Stream here" });
+    await until(() => stream);
+    await until(() => responses.length >= 2);
+    for (const chunk of [" one", " two", " three"]) {
+      const before = responses.length;
+      stream(chunk);
+      await until(async () =>
+        (await call("state", { id })).live.partial.endsWith(chunk),
+      );
+      await until(() => responses.length > before);
+    }
+    const bytes = responses
+      .slice(1, 5)
+      .reduce((total, r) => total + r.bytes, 0);
+    const renders = await page.evaluate(() => window.documentRenders);
+    t.diagnostic(
+      "Four unrelated updates used " +
+        bytes +
+        " bytes, total document renders " +
+        renders,
+    );
+    assert.equal(await doc.locator("h1").textContent(), "Poll fixture");
+    assert(responses[1].state.rows.some((row) => row.id === id && row.running));
+    assert(
+      responses
+        .slice(1, 5)
+        .every(
+          (r) => r.state.unchangedContent && !r.state.html && !r.state.text,
+        ),
+    );
+    assert.equal(renders, 1);
+    await call("edit", { id: 3, version: 2, text: "# Replaced" });
+    await doc.getByText("Replaced", { exact: true }).waitFor();
+    await call("grant", { id: 2, subject: guest.id, role: 0 });
+    await page.getByText("No spaces are shared", { exact: false }).waitFor();
+    assert.equal(await page.locator("#document").textContent(), "");
+    await call("abort", { id });
+  } finally {
+    await browser.close();
+  }
+});
+
 test("owner and mobile guest collaborate through the browser", async (t) => {
   const { base, link, folder, requests } = await setup(t);
   await repository(folder);
@@ -851,6 +946,83 @@ test("mobile navigation, prompt ideas and draft audience survive resizing", asyn
   } finally {
     await browser.close();
   }
+});
+
+test("a hidden tab drains a busy PTY without keeping it active and resumes foreground input", async (t) => {
+  const { page } = await ownerPage(t);
+  const packets = [];
+  let output = "",
+    active = 0,
+    overlap = false;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "term") return route.continue();
+    if (++active > 1) overlap = true;
+    const packet = {
+      at: performance.now(),
+      kind: body.kind,
+      serial: body.serial,
+    };
+    packets.push(packet);
+    try {
+      const response = await route.fetch();
+      const reply = await response.json();
+      const chunk = Buffer.from(reply.data, "base64").toString();
+      output += chunk;
+      if (chunk.includes("echo=")) packet.echoAt = performance.now();
+      await route.fulfill({ response });
+    } finally {
+      active--;
+    }
+  });
+  const visibility = (hidden) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await page.keyboard.type("printf 'foreground=%s\\n' ready");
+  await page.keyboard.press("Enter");
+  await until(() => output.includes("foreground=ready"));
+  const idle = async () => {
+    const at = packets.length;
+    await page.waitForTimeout(1700);
+    return packets.slice(at);
+  };
+  const foreground = await idle();
+  await page.keyboard.type(
+    "sleep 2; head -c 131072 /dev/zero | tr '\\0' x; printf 'background=%s\\n' done",
+  );
+  await page.keyboard.press("Enter");
+  await visibility(true);
+  const hidden = await idle();
+  await until(() => output.includes("background=done"));
+  assert(output.includes("x".repeat(131072)));
+  await visibility(false);
+  const timings = [];
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.type("printf 'echo=%s\\n' " + i);
+    const start = performance.now();
+    await page.keyboard.press("Enter");
+    await until(() => output.includes("echo=" + i));
+    const packet = packets.find((p) => p.at >= start && p.echoAt);
+    assert(packet && packet.kind !== "drain");
+    timings.push((packet.echoAt - start).toFixed(2));
+  }
+  await click(page, "End terminal");
+  t.diagnostic(
+    "Idle exchanges in 1.7s foreground/hidden " +
+      foreground.length +
+      "/" +
+      hidden.length +
+      ", echo ms " +
+      timings.join(", "),
+  );
+  assert(!overlap);
+  assert(packets.every((p, i) => p.serial === i + 1));
+  assert(hidden.length > 0 && hidden.length < foreground.length);
+  assert(hidden.some((p) => p.kind === "drain"));
 });
 
 test("terminal retries a lost acknowledgement in the same shell exactly once", async (t) => {
@@ -3516,6 +3688,35 @@ test("hiding a terminal keeps its shell through Escape, a file attachment and na
   await click(page, "End terminal");
   await page.locator("#panel").waitFor({ state: "hidden" });
   assert.deepEqual(actions, ["term-open", "term-close"]);
+});
+
+test("offline state polls back off and an online event refreshes immediately", async (t) => {
+  const { page } = await ownerPage(t);
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fixturePolls = 0;
+    window.disconnected = true;
+    window.fetch = (...args) => {
+      if (JSON.parse(args[1]?.body || "{}").op === "state") {
+        window.fixturePolls++;
+        if (window.disconnected)
+          return Promise.reject(new TypeError("Connection unavailable"));
+      }
+      return fetch(...args);
+    };
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const warning = page.locator("#warning");
+  await warning.filter({ hasText: "Connection interrupted" }).waitFor();
+  await page.waitForTimeout(4400);
+  const count = await page.evaluate(() => window.fixturePolls);
+  t.diagnostic("Offline state requests over 4.4s " + count);
+  await page.evaluate(() => {
+    window.disconnected = false;
+    window.dispatchEvent(new Event("online"));
+  });
+  await warning.waitFor({ state: "hidden", timeout: 1500 });
+  assert.equal(count, 2);
 });
 
 test("reconnecting with no state changes keeps the last known disk warning", async (t) => {

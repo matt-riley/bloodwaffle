@@ -168,10 +168,16 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
     match a.op {
         "state" => {
             presence(mut rt, who, a.id, a.name, now)
-            if a.after == rt.revision && a.token == rt.instance { return http.Response.no_content() }
-            let cursor = if a.token == rt.instance { a.cursor.clone() } else { "" }
-            let after = if a.token == rt.instance && a.kind == "delta" && a.subject == who { a.after } else { 0 }
-            http.Response.json(200, snapshot(rt, who, a.id, cursor, after)?).with_header("X-Instance", rt.instance)
+            let native = a.kind == "native-delta"
+            let delta = native || a.kind == "delta"
+            let document = delta && a.version != 0
+            let matches = a.token == rt.instance && (!delta || who == a.subject) &&
+                (!document || same_document(rt, who, a))
+            if matches && a.after == rt.revision { return http.Response.no_content() }
+            let cursor = if matches { a.cursor.clone() } else { "" }
+            let after = if matches && delta { a.after } else { 0 }
+            let body: DocumentBody = if matches && document { .Unchanged } else if native { .Text } else { .Rendered }
+            http.Response.json(200, snapshot(rt, who, a.id, cursor, after, body)?).with_header("X-Instance", rt.instance)
         }
         "search" => http.Response.json(200, search(rt.db, who, a.text)?)
         "devices" => http.Response.json(200, devices(rt.db, who, digest, now))
