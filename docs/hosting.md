@@ -152,6 +152,10 @@ The supplied Compose file keeps the home and workspace volumes across restarts. 
 
 Keep the HTTP listener private. For access from another device, place an HTTPS reverse proxy on a trusted network in front of it. Preserve the original `Host` and `Origin` headers. Forward the whole site, including `/api`, without caching. Choose a dedicated hostname, allow request bodies of at least 6 MiB and protect the proxy with your normal access controls. Set the exact lowercase host with optional nonstandard port.
 
+On loopback, use `127.0.0.1:PORT` or `localhost:PORT` with the matching HTTP origin. For a public host the origin must match `https://HOST`, including a configured port. CLI and native clients can omit `Origin`. An empty, repeated or malformed origin is refused. Send one `Content-Type: application/json` header, optionally with `charset=utf-8`.
+
+The HTTP parser accepts up to 6 MiB (6,291,456 bytes) of request body for application validation. Invalid JSON at that size returns HTTP 400. A declared body one byte larger returns HTTP 413 before the workspace handles the request. Individual commands and attachments have their own smaller limits.
+
 ```sh
 bloodwaffle server --public-host workspace.example.org --no-login-link
 bloodwaffle login --public-host workspace.example.org

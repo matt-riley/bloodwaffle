@@ -1,5 +1,6 @@
 import test from "node:test";
 import { createServer } from "node:net";
+import { request } from "node:http";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -5827,8 +5828,170 @@ test("supported thinking options distinguish explicit off, provider defaults and
   assert.equal(seen[6].reasoning_effort, undefined);
 });
 
+// Use the pinned server and Node's HTTP client. Host and Origin are test
+// inputs only. Every connection goes directly to this fixture's loopback port.
+function admissionRequest(
+  base,
+  token,
+  headers,
+  body,
+  length = Buffer.byteLength(body),
+) {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        hostname: "127.0.0.1",
+        port: new URL(base).port,
+        path: "/api",
+        method: "POST",
+        agent: false,
+        setHost: false,
+        signal: AbortSignal.timeout(10000),
+        headers: [
+          ...headers,
+          "Authorization",
+          "Bearer " + token,
+          "Content-Length",
+          String(length),
+        ],
+      },
+      (res) => {
+        res.resume();
+        res.once("end", () =>
+          resolve({
+            status: res.statusCode,
+            application: Boolean(res.headers["content-security-policy"]),
+          }),
+        );
+        res.once("error", reject);
+      },
+    );
+    req.once("error", reject);
+    req.end(body);
+  });
+}
+
+test("HTTP admission accepts exact browser and native origins and refuses invalid headers without saving", async (t) => {
+  const proxy = "workspace.invalid:8443";
+  const { base, token, dir } = await agent(t, { host: proxy });
+  const { host, port } = new URL(base);
+  const local = "localhost:" + port;
+  const origin = "https://" + proxy;
+  const json = ["Content-Type", "application/json"];
+  const state = JSON.stringify({ op: "state" });
+  const edit = JSON.stringify({
+    op: "edit",
+    id: 3,
+    version: 1,
+    text: "Rejected",
+  });
+  for (const headers of [
+    ["Host", host, "Origin", base],
+    ["Host", local, "Origin", "http://" + local],
+    ["Host", proxy, "Origin", origin],
+    ["Host", host],
+    ["Host", local],
+    ["Host", proxy],
+  ])
+    assert.deepEqual(
+      await admissionRequest(base, token, [...headers, ...json], state),
+      { status: 200, application: true },
+    );
+
+  const path = join(dir, "site.json");
+  const original = await readFile(path);
+  for (const [label, headers, status, application] of [
+    ["missing host", json, 400, false],
+    ["empty host", ["Host", "", ...json], 400, false],
+    ["two hosts", ["Host", host, "Host", proxy, ...json], 400, false],
+    ["invalid port", ["Host", "localhost:0", ...json], 400, false],
+    ["wrong port", ["Host", "localhost:1", ...json], 403, true],
+    ["unconfigured host", ["Host", "other.invalid", ...json], 403, true],
+    ["host case", ["Host", proxy.toUpperCase(), ...json], 403, true],
+    ["local alias", ["Host", local, "Origin", base, ...json], 403, true],
+    [
+      "proxy scheme",
+      ["Host", proxy, "Origin", "http://" + proxy, ...json],
+      403,
+      true,
+    ],
+    [
+      "proxy port",
+      ["Host", proxy, "Origin", "https://workspace.invalid", ...json],
+      403,
+      true,
+    ],
+    ["path", ["Host", proxy, "Origin", origin + "/", ...json], 403, true],
+    ["opaque", ["Host", host, "Origin", "null", ...json], 403, true],
+    ["empty", ["Host", host, "Origin", "", ...json], 403, true],
+    ["blank", ["Host", host, "Origin", " \t ", ...json], 403, true],
+    ["invalid bytes", ["Host", host, "Origin", "\xff", ...json], 403, true],
+    [
+      "two origins",
+      ["Host", host, "Origin", base, "origin", "null", ...json],
+      403,
+      true,
+    ],
+    ["missing media type", ["Host", host], 400, true],
+    ["empty media type", ["Host", host, "Content-Type", ""], 400, true],
+    [
+      "two media types",
+      ["Host", host, ...json, "Content-Type", "text/plain"],
+      400,
+      true,
+    ],
+  ]) {
+    const reply = await admissionRequest(base, token, headers, edit);
+    assert.deepEqual(reply, { status, application }, label);
+    assert((await readFile(path)).equals(original), label);
+  }
+});
+
+test("HTTP body limit distinguishes parser rejection from application validation", async (t) => {
+  const { base, dir, token } = await agent(t);
+  const path = join(dir, "site.json");
+  const original = await readFile(path);
+  const headers = [
+    "Host",
+    new URL(base).host,
+    "Content-Type",
+    "application/json",
+  ];
+  const limit = 6 * 1024 * 1024;
+  assert.deepEqual(
+    await admissionRequest(
+      base,
+      token,
+      headers,
+      '{"op":"state"}'.padEnd(limit - 1),
+    ),
+    { status: 200, application: true },
+  );
+  // An oversized declaration is rejected before the server reads a body.
+  assert.deepEqual(
+    await admissionRequest(base, token, headers, "", limit + 1),
+    { status: 413, application: false },
+  );
+  assert.deepEqual(
+    await admissionRequest(base, token, headers, "{".padEnd(limit)),
+    { status: 400, application: true },
+  );
+  assert((await readFile(path)).equals(original));
+  const edit = JSON.stringify({
+    op: "edit",
+    id: 3,
+    version: 1,
+    text: "At the limit",
+  });
+  assert.deepEqual(
+    await admissionRequest(base, token, headers, edit.padEnd(limit)),
+    { status: 200, application: true },
+  );
+  assert.equal(JSON.parse(await readFile(path)).places[2].text, "At the limit");
+});
+
 test("API JSON media types accept explicit UTF-8 while rejecting unsupported payloads", async (t) => {
-  const { api, token } = await agent(t);
+  const { api, token, dir } = await agent(t);
   for (const type of [
     "application/json",
     "application/json; charset=utf-8",
@@ -5839,6 +6002,8 @@ test("API JSON media types accept explicit UTF-8 while rejecting unsupported pay
       1,
     );
   }
+  const path = join(dir, "site.json");
+  const original = await readFile(path);
   for (const type of [
     "text/plain",
     "application/jsonp",
@@ -5846,7 +6011,10 @@ test("API JSON media types accept explicit UTF-8 while rejecting unsupported pay
     "application/json; charset=utf-8; charset=ascii",
     "application/json; json",
   ]) {
-    await api(token, { op: "state" }, 400, { "Content-Type": type });
+    await api(token, { op: "edit", id: 3, version: 1, text: "Rejected" }, 400, {
+      "Content-Type": type,
+    });
+    assert((await readFile(path)).equals(original));
   }
 });
 
