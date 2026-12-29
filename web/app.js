@@ -694,6 +694,8 @@ async function refresh(force = false, route = null) {
       renderWarning();
     }
     if (!next) return;
+    if (next.live?.approvalMs)
+      next.live.approvalDeadline = performance.now() + next.live.approvalMs;
     indexRows(next);
     if (next.append)
       next.events = next.events.length
@@ -861,11 +863,19 @@ function branch(p, depth = 0) {
     depth +
     '">' +
     button("open", p.name, itemIcon(p), p.id, "item") +
-    (p.running
-      ? '<span class="status busy" title="Running"></span>'
-      : p.pending
-        ? "<small>" + p.pending + "</small>"
-        : "") +
+    (p.awaitingTool && worker(p)
+      ? ib(
+          "review-tool",
+          "Review tool in " + p.name,
+          "inbox",
+          p.id,
+          "reviewTool",
+        )
+      : p.running
+        ? '<span class="status busy" title="Running"></span>'
+        : p.pending
+          ? "<small>" + p.pending + "</small>"
+          : "") +
     ib("menu", p.name + " options", "more", p.id, "more") +
     "</div>"
   );
@@ -886,11 +896,40 @@ function tree(parent) {
   }
   return html.join("");
 }
+function approvalItems() {
+  const rows = state.rows.filter(worker);
+  return (
+    rows
+      .filter((r) => r.awaitingTool)
+      .map((r) =>
+        button("review-tool", "Tool approval · " + r.name, "inbox", r.id),
+      )
+      .join("") +
+      rows
+        .filter((r) => r.pending)
+        .map((r) =>
+          button(
+            "open",
+            r.name +
+              " · " +
+              r.pending +
+              (r.pending === 1 ? " request" : " requests"),
+            itemIcon(r),
+            r.id,
+          ),
+        )
+        .join("") || "<p>No outstanding approvals.</p>"
+  );
+}
 function renderRail() {
   const root = row(1),
     p = space();
   const pins = state.rows.filter((p) => p.pinned && p.active);
-  const pending = state.rows.some((p) => p.pending && worker(p));
+  const pending = state.rows.some(
+    (p) => (p.pending || p.awaitingTool) && worker(p),
+  );
+  const inbox = $("#approvalItems");
+  if (inbox && modal.open) setHTML(inbox, approvalItems());
   setHTML(
     $("#shortcuts"),
     (state.rows.some(
@@ -1097,6 +1136,7 @@ function renderWelcome(canRun, setup) {
   hint.hidden = !hint.textContent;
 }
 function composerStatus(p) {
+  if (p.awaitingTool && worker(p)) return "Tool approval needed";
   if (p.running) return '<span class="status busy"></span>Working…';
   if (!worker(p)) return names[p.role];
   if (mode === "message") return "Team chat";
@@ -2736,7 +2776,8 @@ function agentDialog(turn) {
   } catch {}
   dialog(
     d.title || "Approval required",
-    (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
+    '<p class="approvalTime" role="timer"></p>' +
+      (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
       '<pre class="review">' +
       esc(message) +
       "</pre>" +
@@ -2748,6 +2789,29 @@ function agentDialog(turn) {
     (data) => respond(true, data.text || ""),
   );
   const form = $("#dialogForm");
+  function showTime() {
+    if (!form.isConnected || !modal.open) return;
+    const timer = form.querySelector(".approvalTime");
+    if (
+      !currentTurn(turn) ||
+      !state.live.dialogs.some((entry) => entry.id === turn.name)
+    ) {
+      timer.textContent = "Review closed";
+      return;
+    }
+    const deadline = state.live.approvalDeadline;
+    if (!deadline) return;
+    const left = Math.ceil((deadline - performance.now()) / 1000);
+    timer.textContent =
+      left > 0
+        ? Math.floor(left / 60) +
+          ":" +
+          String(left % 60).padStart(2, "0") +
+          " left"
+        : "Expired";
+    if (left > 0) setTimeout(showTime, 1000);
+  }
+  showTime();
   form.querySelector("[data-act=agent-dialog-cancel]").onclick = (e) => {
     e.stopPropagation();
     run(() => respond(false));
@@ -3287,11 +3351,22 @@ async function act(key, value, size) {
       );
       break;
     case "inbox":
-      selectList(
+      dialog(
         "Awaiting approval",
-        state.rows.filter((r) => r.pending && worker(r)),
-        "open",
+        '<div class="menu" id="approvalItems">' + approvalItems() + "</div>",
       );
+      break;
+    case "review-tool":
+      if (!p?.awaitingTool || !worker(p)) return;
+      await navigate(id);
+      if (selected !== id) return;
+      if (!state.live.dialogs.length)
+        return toast("This approval is no longer active.");
+      agentDialog({
+        id,
+        token: state.live.turn,
+        name: state.live.dialogs[0].id,
+      });
       break;
     case "rename":
       dialog("Rename", input("Name", "name", p.name) + submit("Save"), (d) =>

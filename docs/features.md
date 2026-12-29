@@ -38,6 +38,8 @@ When all four tool settings are off, the agent uses a brief chat prompt. Workspa
 
 All four settings are initially on for machine users. **Read files and search code** controls `read` and all five navigation tools. Enable confirmation before writes, edits and commands in **Coding tools**. The server rechecks tool policy and machine access. Bash and the interactive terminal run with the operating system user's authority. Review [access and sharing](hosting.md#access-and-sharing) before granting machine access.
 
+When a tool needs approval, reviewers see it in the session list and in **Inbox** on the web or **Awaiting approval** on Mac. Open the session to review the tool and the time left. Each decision expires after 30 minutes. Requests from teammates are counted separately.
+
 Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
 
 On macOS, **Quick Open** (⌘P) and **Search project** (⇧⌘F) use the project file list available to people with machine access and Participant rights. They work without a model. The list respects .gitignore, .ignore and local Git exclusions, skips symlinks and common secret and dependency paths, and includes up to 4,096 files. Text search scans up to 16 MiB of saved UTF-8 source, up to 512 KiB per file, and shows the first match on each of up to 300 matching lines. Queries can contain up to 256 bytes on one line. The panel flags partial scans. Refresh after external changes to get current results.

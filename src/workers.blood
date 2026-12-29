@@ -299,6 +299,11 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     Answer { id }
 }
 
+fn awaiting_tool(job: Job, uptime: u64) -> bool {
+    !job.flow.dialogs.is_empty() && !job.stopping && !job.ended && job.error.is_empty()
+        && job.steer.is_empty() && uptime < job.waitingSince + APPROVAL_TTL
+}
+
 fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs { Native, std.sys.Fs } fails { Problem } {
     if a.op != "abort" { require_storage(rt)? }
     if !can_run(rt.db, who, a.id) { fail denied() }
@@ -314,6 +319,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
             "dialog" => {
                 if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
                 if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
+                if !awaiting_tool(j, rt.uptime) || !can_run(rt.db, j.who, j.id) { fail conflict("This approval is no longer available.") }
                 j.started += rt.uptime - j.waitingSince
                 j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
                 j.approvedBy = who
@@ -883,10 +889,11 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
             let same = (try choose_model(rt, selected)) is .Ok(model) && model == job.model
             if !same { job.error = "The provider changed while waiting to retry. Choose the model again." }
         }
+        let waiting = awaiting_tool(job, uptime)
         if !job.stopping && job.error.is_empty() && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
             rt.revision += 1
             let current = row_stamp(rt.db, job.id)
-            if prior != current {
+            if prior != current || waiting != awaiting_tool(job, uptime) {
                 row_changed(mut rt, job.id)
                 if current.plan != 0 { row_changed(mut rt, current.plan) }
             }
@@ -992,6 +999,35 @@ test "a calendar jump cannot consume an active turn or extend a stale approval" 
     }
 }
 
+test "a tool dialog by itself invalidates the session row" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            let db = fresh("Owner", canonical("/tmp")?, 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 2)?
+            let i = locate(db, id)?
+            db.places[i].running = true
+            db.places[1].coding = Coding { own: true, confirm: true }
+            let rt = Runtime { db, revision: 5, uptime: 100, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+            let call = Call { name:"write", id:"test", args:r#"{"path":"test.txt","content":"new"}"# }
+            rt.jobs.push_linear(Job { id, who: OWNER, model, tools: [call], started: 1, children: Vec.new_linear<std.sys.IoChild>() })
+            let before = row_stamp(rt.db, id)
+            tick(mut rt, 4)
+            assert row_stamp(rt.db, id) == before
+            let offscreen = snapshot(rt, OWNER, 2, "", 5)?
+            assert offscreen.partialRows && offscreen.rows.len() == 1
+            assert offscreen.rows[0].id == id && offscreen.rows[0].awaitingTool && offscreen.rows[0].pending == 0
+            assert offscreen.live.dialogs.is_empty() && offscreen.live.approvalMs == 0
+            let detail = snapshot(rt, OWNER, id)?
+            assert detail.live.approvalMs == APPROVAL_TTL && detail.live.dialogs.len() == 1
+            control(mut rt, OWNER, Action { op: "abort", id }, 5)?
+            let after = snapshot(rt, OWNER, id, "", offscreen.revision)?
+            assert after.partialRows && !after.rows[0].awaitingTool && after.live.dialogs.is_empty()
+        }
+    }
+}
+
 test "approval pauses the hour budget and rejects stale answers at the exact deadline" {
     provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
         provide { std.sys.MemFs } {
@@ -1008,6 +1044,9 @@ test "approval pauses the hour budget and rejects stale answers at the exact dea
                 rt.jobs.push_linear(Job { id, who:OWNER, model, flow, started:1, waitingSince:3599900,
                     retryAt:9000000, children:Vec.new_linear<std.sys.IoChild>() })
                 rt.uptime = 3599900 + wait
+                let state = snapshot(rt, OWNER, id)?
+                assert state.live.approvalMs == APPROVAL_TTL - wait
+                assert state.live.dialogs.is_empty() == (wait == APPROVAL_TTL)
                 if wait < APPROVAL_TTL {
                     control(mut rt, OWNER, answer, 4)?
                     tick(mut rt, 5)
