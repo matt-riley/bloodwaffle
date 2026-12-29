@@ -133,6 +133,51 @@ function fixture(
             : "fixture",
       );
     }
+    if (
+      !/^0\.(0\.\d+|1\.[0-5])$/.test(version) &&
+      fault !== "missing-resources"
+    ) {
+      const mac = join(dir, "Bloodwaffle.app/Contents/MacOS");
+      for (const name of ["Bloodwaffle", "bloodwaffle-server"])
+        chmodSync(join(mac, name), 0o755);
+      const root = join(dir, "Bloodwaffle.app/Contents/Resources");
+      const bundle = "GhosttyKit_GhosttyTerminal.bundle/Contents/";
+      const digest = createHash("sha256").update("fixture").digest("hex");
+      const manifest = {
+        schema_version: 1,
+        components: ["ghostty", "libghostty-spm"].map((name) => ({
+          name,
+          revision: "a".repeat(40),
+          notices: [{ path: name + "/LICENSE", sha256: digest }],
+          ...(name === "ghostty"
+            ? { source_patch: { path: "ghostty/source.patch", sha256: digest } }
+            : {}),
+        })),
+      };
+      for (const name of [
+        bundle + "Info.plist",
+        bundle + "Resources/en.lproj/Localizable.strings",
+        bundle + "Resources/terminfo/78/xterm-ghostty",
+        bundle + "Resources/Ghostty/shell-integration/bash/ghostty.bash",
+        "Licenses/ghostty/LICENSE",
+        "Licenses/ghostty/source.patch",
+        "Licenses/libghostty-spm/LICENSE",
+        "Licenses/DisplayLink.txt",
+        "Licenses/manifest.json",
+      ]) {
+        const file = join(root, name);
+        mkdirSync(join(file, ".."), { recursive: true });
+        if (name === fault) continue;
+        let content = name.endsWith("manifest.json")
+          ? JSON.stringify(manifest)
+          : "fixture";
+        if (fault === "empty" && name === "Licenses/manifest.json")
+          content = "";
+        if (fault === "mismatch" && name === "Licenses/ghostty/source.patch")
+          content = "wrong";
+        writeFileSync(file, content);
+      }
+    }
     const notice = [
       "LICENSE",
       "Blood-LICENSE",
@@ -206,6 +251,31 @@ test("publication rejects swapped architectures, invalid ELF files and lost exec
     assert.throws(
       () => verifyArchives(dir, commit, "0.1.0", ["linux"]),
       fault === "mode" ? /executable/ : /ELF/,
+    );
+  }
+});
+
+test("native releases require executable helpers, terminal resources and complete source notices", (t) => {
+  for (const fault of [
+    "missing-resources",
+    "empty",
+    "mismatch",
+    "Licenses/DisplayLink.txt",
+    "GhosttyKit_GhosttyTerminal.bundle/Contents/Resources/terminfo/78/xterm-ghostty",
+  ]) {
+    const { dir, bundle } = fixture(t, { version: "0.1.6" });
+    bundle(commit, true, fault);
+    assert.throws(
+      () => verifyArchives(dir, commit, "0.1.6", ["darwin"]),
+      /missing|empty|mismatch|executable/i,
+    );
+  }
+  for (const version of ["0.1.5", "0.1.6"]) {
+    const { dir, bundle } = fixture(t, { version });
+    bundle();
+    assert.equal(
+      verifyArchives(dir, commit, version, ["darwin"]).digests.size,
+      2,
     );
   }
 });

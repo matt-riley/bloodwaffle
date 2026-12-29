@@ -78,6 +78,12 @@ A push that discovers a release for a different commit requests an exact rebuild
 
 For signed retries, the launch jobs explicitly check cancellation and successful signing because [skipped dependencies affect the default job condition](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions). Each CPU must report the digest it actually launched before publication proceeds.
 
+## Release contents
+
+The CLI archive, app and container share the combined `NOTICE.txt`. The app also includes the Ghostty source patch, manifest and licences, DisplayLink notice, localisations, terminfo and shell integration. Beginning with v0.1.6 the publisher checks these native resources and the licence manifest’s file digests. The previous WebKit archives use their earlier layout. The container stores the CLI notices and originals under `/opt/bloodwaffle`.
+
+The packaging script resolves the selected `blood` compiler, following symbolic links and consulting mise only when that command is its shim. If the compiler is installed separately from its distribution files, set `BLOOD_TOOLCHAIN_DIR` to the matching directory containing `LICENSE`, `UNICODE-LICENSE.txt` and `THIRD-PARTY-NOTICES.md`. A missing or empty notice stops packaging.
+
 ## Verifying the packaged app
 
 With signing enabled, separate Intel and Apple Silicon jobs verify the signed archive checksums, code signature and Gatekeeper assessment, then launch the packaged app without signing credentials. Publication waits for both jobs. The ad-hoc release path still carries the Gatekeeper warning. The signing helper sends keychain passwords via standard input and limits notarization diagnostics to validated fields. Use the credential setup helper’s generated password. Distribution archives carry the compiler license as `notices/Blood-LICENSE`. The builder combines the project license and third-party notices into `NOTICE.txt`, which Homebrew copies into the CLI keg. An identical copy lives in `Bloodwaffle.app/Contents/Resources` before signing. CI stages a disposable keg and app to check these files.
