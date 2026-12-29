@@ -68,12 +68,18 @@ fn save_file(rt: Runtime, who: u64, a: Action) -> Answer needs { Native, std.sys
     let current = read_project_path(path, base, a.name, rt.cfg)?
     if current.editToken.is_empty() { fail invalid("Choose a writable text file without links.") }
     if a.token != current.editToken { fail conflict("The file changed. Review the latest version.") }
-    let nonce = secret()?
-    let temp = ".bloodwaffle-$nonce"
-    let result = Native.replace_file(path, current.text, a.text, temp)
-    if result == 1 { fail conflict("The file changed. Review the latest version.") }
-    if result != 0 { fail unavailable("Cannot replace this file. Check file permissions, links and free space.") }
+    replace_project(path, current.text, a.text)?
     Answer { id: a.id, token: file_token(path, a.text) }
+}
+
+// Both callers supply the exact bytes they checked. A directory sync
+// failure is reported separately because the rename has already happened.
+fn replace_project(path: str, prior: str, text: str) needs { Native, std.sys.Random } fails { Problem } {
+    let nonce = secret()?
+    let result = Native.replace_file(path, prior, text, ".bloodwaffle-$nonce")
+    if result == 1 { fail stale_file() }
+    if result == 2 { fail unavailable("The change is visible but the folder could not be synced. Check the file before taking further action. Do not retry the save.") }
+    if result != 0 { fail unavailable("Cannot replace this file. Check file permissions, links and free space.") }
 }
 
 fn file_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {

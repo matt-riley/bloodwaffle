@@ -8,6 +8,31 @@
 #include <sys/wait.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <stdio.h>
+static int read_fault, sync_fault, read_attempts, sync_calls;
+static const char *swap_from, *swap_to;
+static ssize_t test_read(int fd, void *data, size_t count) {
+    if (read_fault && !read_attempts++) {
+        errno = read_fault;
+        return -1;
+    }
+    return read(fd, data, count);
+}
+static int test_sync(int fd) {
+    struct stat st;
+    assert(!fstat(fd, &st));
+    ++sync_calls;
+    if (swap_from && !S_ISDIR(st.st_mode)) {
+        assert(!rename(swap_from, swap_to));
+        swap_from = NULL;
+    }
+    if (sync_fault == (S_ISDIR(st.st_mode) ? 2 : 1)) {
+        errno = EIO;
+        return -1;
+    }
+    return fsync(fd);
+}
 static int lock_error;
 static int waits;
 static int test_lock(int fd, int flags) {
@@ -31,6 +56,8 @@ static ssize_t test_write(int fd, const void *buf, size_t count) {
     }
     return write(fd, buf, count > 2 ? 2 : count);
 }
+#define read test_read
+#define fsync test_sync
 #define write test_write
 #define flock test_lock
 #define waitpid test_wait
@@ -38,6 +65,8 @@ static ssize_t test_write(int fd, const void *buf, size_t count) {
 #undef waitpid
 #undef flock
 #undef write
+#undef fsync
+#undef read
 #include "../src/transport.c"
 
 static int listener(int *port) {
@@ -103,6 +132,63 @@ static void staged_writes(const char *root) {
     }
 }
 
+static void replacement_faults(const char *root) {
+    char dir[PATH_MAX], path[PATH_MAX], temp[PATH_MAX];
+    assert(realpath(root, dir));
+    assert(snprintf(path, sizeof(path), "%s/file", dir) < PATH_MAX);
+    assert(snprintf(temp, sizeof(temp), "%s/staged", dir) < PATH_MAX);
+    struct example {
+        int read_error, sync_error;
+        const char *expected;
+        int result, syncs;
+    } table[] = {
+        {EINTR, 0, "old", 0, 2},
+        {EIO, 0, "old", -1, 1},
+        {0, 0, "bad", 1, 1},
+        {0, 1, "old", -1, 1},
+        {0, 2, "old", 2, 2},
+    };
+    for (size_t i = 0; i < sizeof(table) / sizeof(*table); ++i) {
+        struct example example = table[i];
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        assert(fd >= 0 && write(fd, "old", 3) == 3 && !close(fd));
+        read_fault = example.read_error;
+        sync_fault = example.sync_error;
+        read_attempts = sync_calls = 0;
+        int result = bw_replace_file(path, strlen(path), example.expected, 3, "new", 3, "staged", 6);
+        read_fault = sync_fault = 0;
+        assert(result == example.result && sync_calls == example.syncs);
+        if (example.read_error == EINTR) assert(read_attempts == 2);
+        assert(access(temp, F_OK) == -1 && errno == ENOENT);
+        char data[4] = {0};
+        fd = open(path, O_RDONLY);
+        assert(fd >= 0 && read(fd, data, sizeof data) == 3 && !close(fd));
+        assert(!strcmp(data, result == 0 || result == 2 ? "new" : "old"));
+        assert(!unlink(path));
+    }
+    // Replace the target or staging name after the original is opened.
+    // Neither publication nor cleanup may consume the competing inode.
+    char other[PATH_MAX];
+    assert(snprintf(other, sizeof(other), "%s/other", dir) < PATH_MAX);
+    for (int stage = 0; stage <= 1; stage++) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        assert(fd >= 0 && write(fd, "old", 3) == 3 && !close(fd));
+        fd = open(other, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        assert(fd >= 0 && write(fd, "own", 3) == 3 && !close(fd));
+        swap_from = other;
+        swap_to = stage ? temp : path;
+        assert(bw_replace_file(path, strlen(path), "old", 3, "new", 3, "staged", 6) == (stage ? -1 : 1));
+        assert(!swap_from);
+        char data[4] = {0};
+        fd = open(swap_to, O_RDONLY);
+        assert(fd >= 0 && read(fd, data, sizeof data) == 3 && !close(fd));
+        assert(!strcmp(data, "own"));
+        if (stage) assert(!unlink(temp));
+        else assert(access(temp, F_OK) == -1 && errno == ENOENT);
+        assert(!unlink(path));
+    }
+}
+
 int main(void) {
     Transfer transfer = {0};
     assert(receive(NULL, 1, 0, &transfer) == 0 && !transfer.bytes);
@@ -117,6 +203,7 @@ int main(void) {
     char root[] = "/tmp/bw-native-XXXXXX";
     assert(mkdtemp(root));
     staged_writes(root);
+    replacement_faults(root);
     lock_error = EWOULDBLOCK;
     assert(bw_private(root,strlen(root),1) == -2);
     lock_error = EIO;
