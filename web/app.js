@@ -2786,6 +2786,62 @@ function chooseModel(value) {
   renderComposer(item());
   prompt.focus();
 }
+// Display only the server's scrubbed strings. A malformed or withheld
+// preview must never fall back to raw arguments or a local file.
+function toolPreview(d) {
+  let args;
+  try {
+    args = JSON.parse(d.message);
+  } catch {
+    return null;
+  }
+  const text = (value) => typeof value === "string";
+  if (!args || typeof args !== "object" || "withheld" in args) return null;
+  if (d.title === "Allow bash?" && text(args.command) && args.command.trim()) {
+    const blocks = [["Command", args.command]];
+    if (args.timeout !== undefined) {
+      if (!Number.isSafeInteger(args.timeout)) return null;
+      blocks.push(["Timeout", args.timeout + " seconds"]);
+    }
+    return blocks;
+  }
+  if (!text(args.path) || !args.path) return null;
+  const blocks = [["Path", args.path]];
+  if (d.title === "Allow write?" && text(args.content))
+    return [...blocks, ["File contents", args.content]];
+  if (d.title !== "Allow edit?") return null;
+  const edits = args.edits === undefined ? [args] : args.edits;
+  if (!Array.isArray(edits) || !edits.length) return null;
+  for (const [index, edit] of edits.entries()) {
+    if (!text(edit?.oldText) || !text(edit?.newText)) return null;
+    const label = "Replacement " + (index + 1);
+    blocks.push(
+      [label + " · Old text", edit.oldText],
+      [label + " · New text", edit.newText],
+    );
+  }
+  return blocks;
+}
+function showToolPreview(container, blocks) {
+  if (!blocks) {
+    container.textContent =
+      "No safe preview is available. Decline this operation and ask for a new proposal.";
+    return;
+  }
+  for (const [label, text] of blocks) {
+    const title = document.createElement("strong");
+    title.textContent = label + (text ? "" : " (empty)");
+    const block = document.createElement("pre");
+    block.className = "review";
+    block.tabIndex = 0;
+    block.setAttribute("role", "region");
+    block.setAttribute("aria-label", label);
+    if (!text) block.setAttribute("aria-description", "Empty");
+    // Keep literal markup, CRLF and even a leading newline intact.
+    block.textContent = text;
+    container.append(title, block);
+  }
+}
 function agentDialog(turn) {
   const credential = auth;
   const d = state.live.dialogs.find((d) => d.id === turn.name);
@@ -2798,25 +2854,23 @@ function agentDialog(turn) {
       : d.method === "confirm"
         ? ""
         : '<textarea name="text" rows="4" aria-label="Response"></textarea>';
-  let message = d.message;
-  try {
-    message = JSON.stringify(JSON.parse(d.message), null, 2);
-  } catch {}
+  const confirm = d.method === "confirm";
+  const preview = confirm ? toolPreview(d) : [["Message", d.message]];
   dialog(
     d.title || "Approval required",
     '<p class="approvalTime" role="timer"></p>' +
       (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
-      '<pre class="review">' +
-      esc(message) +
-      "</pre>" +
+      '<div class="toolPreview"></div>' +
       control +
       '<div class="line">' +
       button("agent-dialog-cancel", "Decline", "close", "", "outline") +
-      submit(d.method === "confirm" ? "Confirm" : "Submit") +
+      (preview ? submit(confirm ? "Allow once" : "Submit") : "") +
       "</div>",
-    (data) => respond(true, data.text || ""),
+    preview ? (data) => respond(true, data.text || "") : null,
+    true,
   );
   const form = $("#dialogForm");
+  showToolPreview(form.querySelector(".toolPreview"), preview);
   function showTime() {
     if (!form.isConnected || !modal.open) return;
     const timer = form.querySelector(".approvalTime");
@@ -4165,7 +4219,7 @@ async function codingTools(p) {
     ["write", "Write files"],
     ["edit", "Edit files"],
     ["bash", "Run Bash commands"],
-    ["confirm", "Ask before writes, edits and commands"],
+    ["confirm", "Review every write, edit and Bash command"],
   ];
   const toggle = (key, label, on) =>
     '<label class="line"><input type="checkbox" name="' +
@@ -4184,7 +4238,8 @@ async function codingTools(p) {
       fields
         .map(([key, label]) => toggle(key, label, effective[key]))
         .join("") +
-      "<p>These settings apply only to the agent. Bash and the interactive terminal can reach files outside the project. Some agent actions always need approval or are blocked.</p>" +
+      "<p>Even when off, you must still approve changes to control files and dependency manifests, along with commands the server flags as risky. Approval applies once. You cannot override a server block.</p>" +
+      "<p>These settings apply only to the agent. Bash and the interactive terminal can reach files outside the project.</p>" +
       '<label>Maximum output lines<input name="maxLines" type="number" min="100" max="100000" value="' +
       effective.maxLines +
       '" required></label>' +

@@ -368,7 +368,11 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Workspace options");
     await click(p, "Coding tools");
     await p.getByLabel("Override inherited settings").check();
-    await p.getByLabel("Ask before writes").check();
+    await p.getByLabel("Review every write").check();
+    assert.match(
+      await p.getByRole("dialog").innerText(),
+      /Even when off.*control files/,
+    );
     await snap(p, "policy");
     await click(p, "Save tools");
     await p.getByText("Coding tools updated").waitFor();
@@ -393,7 +397,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Allow write?");
     await p.locator("pre.review").filter({ hasText: "proof.txt" }).waitFor();
     await snap(p, "approval");
-    await click(p, "Confirm");
+    await click(p, "Allow once");
     await p.locator("article.entry.assistant").waitFor();
     assert.match(await p.locator("#updates").textContent(), /Reply complete/);
     assert.equal(
@@ -645,7 +649,7 @@ test("a person can plan, review, revise and approve from the workspace", async (
     await click(page, "Allow write?");
     await d.getByText(/control file/).waitFor();
     await snap(page, "guardrail");
-    await click(d, "Confirm");
+    await click(d, "Allow once");
     await page.locator("details.tool").waitFor();
     assert.equal(
       await readFile(join(folder, "AGENTS.md"), "utf8"),
@@ -992,7 +996,7 @@ test("streaming keeps selected text, focus, open progress and the reader's scrol
     .fill("Keep this selected\n" + "Context\n".repeat(60));
   await click(page, "Send");
   await click(page, "Allow bash?");
-  await click(page, "Confirm");
+  await click(page, "Allow once");
   const summary = page.locator("#transcript summary", { hasText: "Progress" });
   // The pre-command project scan can briefly show its own Progress panel.
   // Wait for the shell's first line before expanding the stream under test.
@@ -1590,9 +1594,20 @@ async function pairedTurn(t, approval = false) {
       await fixture.stop();
       await fixture.start();
       for (const p of [page, peer]) await p.unroute("**/api", pause);
+      // Only the delayed Stop should come from the old instance. Reload
+      // the sending device so its model review belongs to the new server.
+      await peer.reload();
+      await btn(peer, "Send").waitFor();
     }
     await peer.locator("#prompt").fill("Replacement task");
+    const sent = apiResponse(peer, "prompt");
     await click(peer, "Send");
+    const reply = await sent;
+    assert.equal(reply.status(), 200);
+    assert.equal(
+      reply.request().postDataJSON().token,
+      (await snapshot()).modelCatalog,
+    );
     await ready(peer, 2);
     const live = (await snapshot()).live;
     assert.ok(live.turn && live.turn !== first.turn);
@@ -1602,6 +1617,160 @@ async function pairedTurn(t, approval = false) {
   };
   return { ...fixture, first, snapshot, replace, id };
 }
+
+test("tool previews preserve multiline commands, literal writes, separate edits and redaction", async (t) => {
+  const command = "printf '%s' '<b>Hello</b>'\nprintf '%s' 'line two'";
+  const content =
+    "\n\t<mark>literal</mark> & \\path\r\n" + "  line  \n".repeat(90);
+  const edits = [
+    { oldText: "before\n\t<em>hi</em>", newText: "after\n   \n" },
+    { oldText: "discard", newText: "" },
+  ];
+  const { page, api } = await ownerPage(t, {
+    respond(_, turn) {
+      if (turn === 1)
+        return {
+          calls: [
+            { name: "bash", args: { command, timeout: 5 } },
+            { name: "write", args: { path: "note.txt", content } },
+            { name: "edit", args: { path: "note.txt", edits } },
+            {
+              name: "write",
+              args: {
+                path: "config.txt",
+                content: "password='synthetic-value-only'",
+              },
+            },
+          ],
+        };
+      return { text: "Reviews complete" };
+    },
+  });
+  const token = await browserToken(page);
+  await api(token, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  const decisions = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
+      decisions.push(r.postDataJSON());
+  });
+  await page.locator("#prompt").fill("Preview these changes");
+  await click(page, "Send");
+  const review = page.getByRole("dialog");
+  const block = (name) => review.getByRole("region", { name, exact: true });
+  const decline = async () => {
+    assert.ok(await btn(review, "Allow once").isVisible());
+    await click(review, "Decline");
+    await review.waitFor({ state: "hidden" });
+  };
+  await click(page, "Allow bash?");
+  await review.getByText(/left$/).waitFor();
+  assert.match(await review.innerText(), /multi-line command/);
+  assert.equal(await block("Command").textContent(), command);
+  assert.match(await review.innerText(), /5 seconds/);
+  await decline();
+  await click(page, "Allow write?");
+  const write = block("File contents");
+  assert.match(
+    await review.innerText(),
+    /asks for approval before every write/,
+  );
+  assert.equal(await write.textContent(), content);
+  assert.equal(await block("Path").textContent(), "note.txt");
+  assert.equal(await review.locator("mark, b, em").count(), 0);
+  await write.focus();
+  await page.keyboard.press("PageDown");
+  await until(() => write.evaluate((el) => el.scrollTop > 0));
+  await decline();
+  await click(page, "Allow edit?");
+  for (const [index, edit] of edits.entries()) {
+    const label = "Replacement " + (index + 1);
+    assert.equal(
+      await block(label + " · Old text").textContent(),
+      edit.oldText,
+    );
+    assert.equal(
+      await block(label + " · New text").textContent(),
+      edit.newText,
+    );
+  }
+  assert.equal(await review.locator("em").count(), 0);
+  await snap(page, "tool-edits");
+  await page.setViewportSize({ width: 360, height: 690 });
+  assert.ok(await review.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  assert.ok(
+    await btn(review, "Decline").evaluate(
+      (el) =>
+        el.getBoundingClientRect().bottom <=
+        el.closest("dialog").getBoundingClientRect().bottom,
+    ),
+  );
+  await snap(page, "tool-edits-mobile");
+  await decline();
+  await click(page, "Allow write?");
+  assert.match(await block("File contents").textContent(), /\[redacted\]/);
+  assert.ok(!(await review.innerText()).includes("synthetic-value-only"));
+  await decline();
+  await page.getByText("Reviews complete", { exact: true }).waitFor();
+  assert.equal(decisions.length, 4);
+  assert.equal(new Set(decisions.map((d) => d.name)).size, 4);
+  assert.ok(decisions.every((d) => d.token && !d.flag && d.kind === "cancel"));
+});
+
+test("tool previews with malformed, withheld or unknown data support only decline", async (t) => {
+  const { page, api } = await ownerPage(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [0, 1, 2, 3].map((i) => ({
+              name: "write",
+              args: { path: "test.txt", content: String(i) },
+            })),
+          }
+        : { text: "Declined all" },
+  });
+  const token = await browserToken(page);
+  await api(token, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  const hidden = "never-render-this";
+  const samples = [
+    '{"secret":"' + hidden,
+    JSON.stringify({ withheld: true, path: "test.txt", content: hidden }),
+    JSON.stringify({ unsupported: hidden }),
+    JSON.stringify({ path: "test.txt", content: { other: hidden } }),
+  ];
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "state") return route.continue();
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const json = await response.json();
+    for (const d of json.live.dialogs)
+      d.message = samples[Number(JSON.parse(d.message).content)];
+    await route.fulfill({ response, json });
+  });
+  await page.locator("#prompt").fill("Review incomplete previews");
+  await click(page, "Send");
+  const review = page.getByRole("dialog");
+  for (const _ of samples) {
+    await click(page, "Allow write?");
+    await review.getByText(/No safe preview/).waitFor();
+    assert.ok(!(await review.innerText()).includes(hidden));
+    assert.equal(await review.locator('[type="submit"]').count(), 0);
+    await review.locator("form").evaluate((form) => form.requestSubmit());
+    const decision = apiResponse(page, "dialog");
+    await click(review, "Decline");
+    assert.equal((await decision).request().postDataJSON().flag, false);
+    await review.waitFor({ state: "hidden" });
+  }
+  await page.getByText("Declined all", { exact: true }).waitFor();
+});
 
 test("the session list and Inbox lead to live tool approvals from another space", async (t) => {
   const { page, base, id, snapshot } = await pairedTurn(t, true);
@@ -1638,7 +1807,7 @@ for (const [label, op] of [
   ["Steer agent", "steer"],
   ["Queue text", "follow_up"],
   ["Stop agent", "abort"],
-  ["Confirm", "dialog"],
+  ["Allow once", "dialog"],
   ["Decline", "dialog"],
 ])
   test(
@@ -1682,7 +1851,7 @@ for (const [label, op] of [
       assert.equal(body.token, first.turn);
       if (op === "dialog") {
         assert.equal(body.name, first.dialogs[0].id);
-        assert.equal(!!body.flag, label === "Confirm");
+        assert.equal(!!body.flag, label === "Allow once");
       }
       const after = await snapshot();
       assert.equal(after.live.turn, replacement.turn);
@@ -1708,12 +1877,12 @@ test("a stale approval cannot answer the next dialog and a valid decision settle
     .locator(".entry.prompt")
     .filter({ hasText: "Replacement task" })
     .waitFor();
-  await click(page, "Confirm");
+  await click(page, "Allow once");
   await page.getByText(/approval is no longer active/).waitFor();
   assert.deepEqual(decisions, []);
   await click(page, "Allow write?");
   await page.locator("pre.review").filter({ hasText: "Attempt 2" }).waitFor();
-  await btn(page, "Confirm").evaluate((button) => {
+  await btn(page, "Allow once").evaluate((button) => {
     button.click();
     button.click();
     button.form.querySelector("[data-act=agent-dialog-cancel]").click();
