@@ -33,6 +33,7 @@ private struct ChangesView: View {
     @State private var actionFailure: String?
     @State private var reload = 0
     @State private var watching = false
+    @State private var operation: Task<Void, Never>?
     private var writing: Bool { store.gitBusy }
     @State private var syncing = false
     @State private var message = ""
@@ -77,7 +78,13 @@ private struct ChangesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 16).frame(height: 56)
+            HStack {
+                header
+                if writing, let operation {
+                    Button("Cancel Git Operation") { operation.cancel() }
+                        .help("Stop Git and refresh the index. A commit may already exist.")
+                }
+            }.padding(.horizontal, 16).frame(height: 56)
             Divider()
             if let restriction { notice(restriction, icon: "lock") }
             else if review?.truncated == true { notice("Only the first 2,000 paths are shown.", icon: "info.circle") }
@@ -136,7 +143,13 @@ private struct ChangesView: View {
             failure = nil
             loaded = nil
         }
-        .onChange(of: active) { if !active && !writing { dismiss() } }
+        .onChange(of: active) {
+            if !active {
+                operation?.cancel()
+                if !writing { dismiss() }
+            }
+        }
+        .onDisappear { operation?.cancel() }
         .task(id: query) {
             let request = query
             guard active, !request.paused else { return }
@@ -332,8 +345,9 @@ private struct ChangesView: View {
     }
 
     private func perform(_ request: GitRequest) {
-        guard active, !writing else { return }
-        Task {
+        guard active, !writing, operation == nil else { return }
+        operation = Task {
+            defer { operation = nil }
             do {
                 switch try await store.applyGit(request) {
                 case .cancelled:
@@ -348,7 +362,7 @@ private struct ChangesView: View {
                 actionFailure = nil
             } catch {
                 receipt = nil
-                actionFailure = error.localizedDescription
+                actionFailure = error is CancellationError ? "Git cancelled. Review the refreshed changes." : error.localizedDescription
             }
             if active { reload += 1 } else { dismiss() }
         }

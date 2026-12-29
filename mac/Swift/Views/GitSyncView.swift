@@ -12,6 +12,8 @@ struct GitSyncView: View {
     @State private var filter = ""
     @State private var review: GitSyncRequest?
     @State private var progress: String?
+    @State private var operation: Task<Void, Never>?
+    @State private var presented = true
     @State private var failure: String?
     @State private var result: String?
 
@@ -37,8 +39,9 @@ struct GitSyncView: View {
                 if let progress {
                     ProgressView().controlSize(.small)
                     Text(progress).font(.callout).foregroundStyle(.secondary)
+                    Button("Cancel") { operation?.cancel() }.accessibilityLabel("Cancel Git operation")
                 }
-                Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }
+                Button { startReload() } label: { Image(systemName: "arrow.clockwise") }
                     .keyboardShortcut("r").accessibilityLabel("Refresh branches").help("Refresh local Git state (⌘R)")
                     .disabled(working || !inspectionAccepted)
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
@@ -105,14 +108,21 @@ struct GitSyncView: View {
         }
         .frame(minWidth: 785, idealWidth: 850, minHeight: 490, idealHeight: 555)
         .interactiveDismissDisabled(working)
-        .onChange(of: active) { if !active && !working { dismiss() } }
+        .onChange(of: active) {
+            if !active {
+                operation?.cancel()
+                if !working { dismiss() }
+            }
+        }
+        .onAppear { presented = true }
+        .onDisappear { presented = false; operation?.cancel() }
         .sheet(item: $review) { request in
             GitSyncReview(request: request) { confirmed in
                 review = nil
                 run(confirmed)
             }
         }
-        .task(id: inspectionAccepted) { if inspectionAccepted { await reload() } }
+        .onChange(of: inspectionAccepted) { if inspectionAccepted { startReload() } }
     }
 
     private func worktreeHint(_ state: GitSyncState) -> String? {
@@ -270,14 +280,16 @@ struct GitSyncView: View {
         case .pull where request.transfer == nil: progress = "Fetching upstream…"
         default: progress = request.action.title + "…"
         }
-        Task {
+        operation = Task {
             do {
                 let outcome = try await store.syncGit(request)
                 switch outcome {
                 case .review(let prepared):
+                    try Task.checkCancellation()
                     state = prepared.state
                     review = prepared
                     progress = nil
+                    operation = nil
                     return
                 case .done(let message):
                     result = message
@@ -285,17 +297,25 @@ struct GitSyncView: View {
                     selected = nil
                     if case .addRemote = request.action { remoteID = Data(request.name.utf8) }
                 }
-            } catch { failure = error.localizedDescription }
-            await reload(keepMessage: true)
+            } catch {
+                failure = error is CancellationError ? "Git cancelled. Review the refreshed repository." : error.localizedDescription
+            }
+            // Re-read local state in a fresh task even when the action was
+            // cancelled. Never repeat a transfer to determine its outcome.
+            state = nil
+            startReload(keepMessage: true)
         }
     }
 
-    private func reload(keepMessage: Bool = false) async {
-        guard inspectionAccepted else { return }
-        guard active else { progress = nil; dismiss(); return }
+    private func startReload(keepMessage: Bool = false) {
+        guard inspectionAccepted, presented, active else { progress = nil; operation = nil; dismiss(); return }
         if !keepMessage { failure = nil; result = nil }
         progress = "Reading branches…"
-        defer { progress = nil }
+        operation = Task { await reload() }
+    }
+
+    private func reload() async {
+        defer { progress = nil; operation = nil; if !active { dismiss() } }
         do {
             let fresh = try await store.gitBranches(project: project, folder: folder)
             guard active, !Task.isCancelled else { return }
@@ -306,7 +326,8 @@ struct GitSyncView: View {
             }
         } catch {
             state = nil
-            failure = [failure ?? result, error.localizedDescription].compactMap { $0 }.joined(separator: " ")
+            let detail = Task.isCancelled ? "Local refresh cancelled. Refresh to review the repository." : error.localizedDescription
+            failure = [failure ?? result, detail].compactMap { $0 }.joined(separator: " ")
         }
     }
 }

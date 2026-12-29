@@ -81,6 +81,8 @@ Open **Changes** (⇧⌘G), choose **Local changes**, then choose **Branches & S
 
 The app rechecks the project, checkout, relevant refs and destination before applying a review. After an external change or a rejected push, fetch and review again. Transfers use system Git, respect repository hooks and never request a force push, remote branch deletion, recursive submodule sync or an automatic stash.
 
+Use **Cancel Git Operation** in Changes or **Cancel** in Branches & Sync to stop a running command. Git commands time out after two minutes. Cancelling leaves completed work in place. Check the refreshed history and staged files before retrying a commit. If a transfer stops, the remote may already have changed. The app refreshes local state without repeating the transfer. Choose **Fetch** and review the destination before retrying.
+
 ### Plan before coding
 
 Choose **Plan** or send `/plan Add an export command`. The session allows only the owner's enabled read and search tools. This applies to follow-ups and survives restarts. A participant can request a plan. Approving that request starts the same read-only process.

@@ -8,6 +8,8 @@ struct GitProcess: Sendable {
     enum Transport { case local, transfer }
     let root: String
     var index: String?
+    var timeout: DispatchTimeInterval = .seconds(120)
+    var grace: DispatchTimeInterval = .milliseconds(500)
 
     // Private, unlinked descriptors avoid both pipe deadlocks (including hooks
     // with verbose output) and putting a commit message in process arguments.
@@ -19,16 +21,22 @@ struct GitProcess: Sendable {
             close(fd)
             throw ClientError.rejected("Cannot prepare private Git input or output.")
         }
+        // A GUI launch can leave standard descriptors closed. Keep all
+        // sources distinct from the targets of the spawn file actions.
+        if fd <= STDERR_FILENO {
+            let copy = fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1)
+            close(fd)
+            guard copy >= 0 else { throw ClientError.rejected("Cannot prepare private Git input or output.") }
+            return FileHandle(fileDescriptor: copy, closeOnDealloc: true)
+        }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
     @discardableResult
     func run(_ args: [String], allowAbsent: Bool = false, message: String? = nil,
-             identity: GitIdentity? = nil, transport: Transport = .local) throws -> Data {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.currentDirectoryURL = URL(fileURLWithPath: root, isDirectory: true)
-        process.arguments = ["--no-pager", "-c", "core.fsmonitor=false"] + args
+             identity: GitIdentity? = nil, transport: Transport = .local) async throws -> Data {
+        try Task.checkCancellation()
+        let arguments = ["--no-pager", "-c", "core.fsmonitor=false"] + args
         // In particular, never inherit GIT_DIR, GIT_WORK_TREE, injected Git
         // configuration, server credentials or model API keys from the launcher.
         let keys = ["HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK", "GNUPGHOME"]
@@ -49,38 +57,31 @@ struct GitProcess: Sendable {
                 env["GIT_\(role)_EMAIL"] = identity.email
             }
         }
-        process.environment = env
         let output = try temporaryFile()
         let errors = try temporaryFile()
-        process.standardOutput = output
-        process.standardError = errors
+        let input: FileHandle?
         if let message {
-            let input = try temporaryFile()
-            try input.write(contentsOf: Data(message.utf8))
-            try input.seek(toOffset: 0)
-            process.standardInput = input
+            let file = try temporaryFile()
+            try file.write(contentsOf: Data(message.utf8))
+            try file.seek(toOffset: 0)
+            input = file
         } else {
-            process.standardInput = FileHandle.nullDevice
+            input = nil
         }
-        let done = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in done.signal() }
-        do { try process.run() }
-        catch { throw ClientError.rejected("Cannot start /usr/bin/git. Check the installed Git command line tools.") }
-        if done.wait(timeout: .now() + 120) == .timedOut {
-            if process.isRunning { process.terminate() }
-            if done.wait(timeout: .now() + 3) == .timedOut && process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-                process.waitUntilExit()
-            }
-            if network { throw ClientError.rejected("Git timed out. The remote may have changed. Fetch and review its state before retrying.") }
-            throw ClientError.rejected("Git timed out. Check the current branch, hooks and signing settings before retrying.")
+        let status: Int32
+        do {
+            status = try await GitChild(timeout: timeout, grace: grace).run(root: root, arguments: arguments,
+                environment: env, input: input, output: output, errors: errors)
+        } catch let reason as GitChild.Stop {
+            if network { throw ClientError.rejected("Git transfer \(reason.rawValue). The remote may have changed. Fetch and review its state before retrying.") }
+            throw ClientError.rejected("Git \(reason.rawValue). Review the current branch and staged files before retrying.")
         }
-        if message != nil && process.terminationStatus == 0 { return Data() }
+        if message != nil && status == 0 { return Data() }
         try errors.seek(toOffset: 0)
         try output.seek(toOffset: 0)
-        guard process.terminationStatus == 0 else {
+        guard status == 0 else {
             let diagnostic = try errors.read(upToCount: 4096) ?? Data()
-            if allowAbsent && process.terminationStatus == 1 && diagnostic.isEmpty { return Data() }
+            if allowAbsent && status == 1 && diagnostic.isEmpty { return Data() }
             let text = try diagnostic.isEmpty ? output.read(upToCount: 4096) ?? Data() : diagnostic
             let detail = String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if message != nil && (detail.contains("identity unknown") || detail.contains("empty ident name")) {
