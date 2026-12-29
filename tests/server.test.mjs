@@ -161,10 +161,12 @@ test("operational event failures cannot block a commit or shutdown cleanup", asy
 });
 
 test("operational events report a failed snapshot load without copying diagnostics", async (t) => {
-  const { dir, stop, start } = await setup(t, { operationalEvents: true });
+  const { dir, stop, probeStartup } = await setup(t, {
+    operationalEvents: true,
+  });
   await stop();
   await writeFile(join(dir, "site.json"), "invalid private site body");
-  await assert.rejects(start(), /server startup/);
+  await assert.rejects(probeStartup(), /site|snapshot/i);
   const raw = await readFile(join(dir, "operations.json"), "utf8");
   assert.deepEqual(
     JSON.parse(raw).map(({ operation, outcome }) => [operation, outcome]),
@@ -8420,8 +8422,10 @@ test("another user's traffic cannot evict a valid send receipt", async (t) => {
 });
 
 test("unknown site metadata blocks startup and backup without changing the snapshots", async (t) => {
-  const { dir, start, stop, cli } = await setup(t);
+  const { dir, probeStartup, stop, cli } = await setup(t);
   await stop();
+  // Reproduce another fixture taking the port before validation begins.
+  const occupied = (await reservePort(t)).address().port;
   const source = join(dir, "site.json");
   const history = join(dir, "history-1.json");
   const original = JSON.parse(await readFile(source, "utf8"));
@@ -8436,7 +8440,7 @@ test("unknown site metadata blocks startup and backup without changing the snaps
     change(db);
     const bytes = JSON.stringify(db, null, 2);
     await writeFile(source, bytes);
-    await assert.rejects(start(), /site|snapshot/i);
+    await assert.rejects(probeStartup(occupied), /site|snapshot/i);
     assert.throws(() => cli("backup"), /site|snapshot/i);
     assert.equal(await readFile(source, "utf8"), bytes);
     assert.equal(await readFile(history, "utf8"), "original history");
