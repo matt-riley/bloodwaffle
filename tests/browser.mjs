@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { setup, repository } from "./fixture.mjs";
+import { setup, repository, until } from "./fixture.mjs";
 const browserName = process.env.BW_BROWSER || "chromium";
 const btn = (page, name) => page.getByRole("button", { name, exact: true });
 const click = (page, name) => btn(page, name).click();
@@ -1580,6 +1580,37 @@ async function pairedTurn(t, approval = false) {
   return { ...fixture, first, snapshot, replace, id };
 }
 
+test("the session list and Inbox lead to live tool approvals from another space", async (t) => {
+  const { page, base, id, snapshot } = await pairedTurn(t, true);
+  const row = (await snapshot()).rows.find((p) => p.id === id);
+  assert.equal(row.pending, 0);
+  await page.goto(base + "/#2");
+  await btn(page, "Review tool in " + row.name)
+    .first()
+    .waitFor();
+  await click(page, "Inbox");
+  await click(page.getByRole("dialog"), "Tool approval · " + row.name);
+  await page.waitForURL(base + "/#" + id);
+  const review = page.getByRole("dialog");
+  await review.getByText(/\d+:\d\d left/).waitFor();
+  assert.match(await review.innerText(), /Attempt 1/);
+  await click(review, "Decline");
+  await review.waitFor({ state: "hidden" });
+  await until(async () =>
+    (await snapshot()).live.dialogs[0]?.message.includes("Attempt 2"),
+  );
+  await page.goto(base + "/#2");
+  await btn(page, "Review tool in " + row.name)
+    .first()
+    .click();
+  await review.getByText(/\d+:\d\d left/).waitFor();
+  assert.match(await review.innerText(), /Attempt 2/);
+  await click(review, "Decline");
+  await btn(page, "Inbox").waitFor({ state: "detached" });
+  await btn(page, "Stop agent").waitFor();
+  await click(page, "Stop agent");
+});
+
 for (const [label, op] of [
   ["Steer agent", "steer"],
   ["Queue text", "follow_up"],
@@ -2633,7 +2664,11 @@ test("reconnecting with no state changes keeps the last known disk warning", asy
     });
     return route.fulfill({
       response,
-      json: { ...(await response.json()), failed: phase === 0 },
+      json: {
+        ...(await response.json()),
+        failed: phase === 0 || phase === 3,
+        syncPending: phase === 3,
+      },
     });
   });
   const warning = page.locator("#warning");
@@ -2646,6 +2681,9 @@ test("reconnecting with no state changes keeps the last known disk warning", asy
   );
   await warning.filter({ hasText: "Could not write to disk" }).waitFor();
   phase = 3;
+  await warning.filter({ hasText: "Waiting for disk sync" }).waitFor();
+  assert.doesNotMatch(await warning.innerText(), /Could not write/);
+  phase = 4;
   await warning.waitFor({ state: "hidden" });
 });
 

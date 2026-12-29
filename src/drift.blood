@@ -3,7 +3,15 @@ namespace bloodwaffle
 // One session's observations never refresh another session's write authority.
 // The key is a canonical path, so changing project folders changes the key.
 @derive(std.Json)
-struct Observation { path: str, hash: str, reported: str = "", complete: bool = false }
+struct Observation {
+    path: str
+    hash: str
+    reported: str = ""
+    complete: bool = false // Preserve old snapshots. Never grants permission.
+    readId: u64 = 0
+}
+
+struct DeliveredRead { id: u64, hash: str }
 
 fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
     let st = try std.sys.Fs.lstat(path)
@@ -21,27 +29,29 @@ fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
     fingerprint(text)
 }
 
-fn remember_file(mut seen: Vec<Observation>, path: str, hash: str, complete: bool = true) {
+fn remember_file(mut seen: Vec<Observation>, path: str, hash: str) {
     seen.retain { item => item.path != path }
     if seen.len() >= 256 { seen.drop_front(1) }
-    seen.push(Observation { path: path.clone(), hash: hash.clone(), complete })
+    seen.push(Observation { path: path.clone(), hash: hash.clone() })
 }
 
 fn stale_file() -> Problem {
     conflict("The file changed since it was read. Read it again and reconsider the change before retrying.")
 }
 
-fn check_revision(seen: Vec<Observation>, path: str, hash: str, replace: bool = false) -> bool fails { Problem } {
+// A drift hash alone permits only a targeted edit. Old snapshots, new
+// writes and partial reads have no matching complete result in the request.
+fn check_revision(seen: Vec<Observation>, path: str, hash: str, replace: bool = false, delivered: Vec<DeliveredRead> = []) fails { Problem } {
     for obs in seen {
         if obs.path != path { continue }
         if obs.hash != hash { fail stale_file() }
-        if replace && hash != "missing" && !obs.complete {
-            fail conflict("The read was incomplete or masked. Use a targeted edit, or read the complete file before replacing it.")
+        if !replace || hash == "missing" { return }
+        for read in delivered {
+            if obs.readId != 0 && read.id == obs.readId && read.hash == hash { return }
         }
-        return obs.complete
+        fail conflict("A complete unmasked read must be in this request. Read the file again and wait for the result, or use a targeted edit.")
     }
     if hash != "missing" { fail conflict("Read the existing file before editing or overwriting it.") }
-    true
 }
 
 fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, dir: str) -> str needs { Native, std.sys.Fs } {

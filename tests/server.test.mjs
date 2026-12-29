@@ -1243,6 +1243,46 @@ async function pendingWrite(t) {
   return { ...fixture, id, dialog };
 }
 
+test("tool approval rows are actionable only for current machine reviewers", async (t) => {
+  const { call, api, base, token, id, dialog, done } = await pendingWrite(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Collaborator",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const state = (key, selected = 2, previous) =>
+    workspaceUpdate(base, key, selected, previous);
+  const row = (s) => s.rows.find((p) => p.id === id);
+  const owner = await state(token);
+  assert.equal(row(owner).awaitingTool, true);
+  assert.equal(row(owner).pending, 0);
+  assert.deepEqual(owner.live.dialogs, []);
+  assert.equal(owner.live.approvalMs, 0);
+  const hidden = (s) => {
+    assert.equal(row(s).awaitingTool, false);
+    assert.deepEqual(s.live.dialogs, []);
+    assert.equal(s.live.approvalMs, 0);
+    assert.equal(s.live.tool, "");
+  };
+  hidden(await state(guest.token, id));
+  await call("work", { subject: guest.id, flag: true });
+  const allowed = await state(guest.token, id);
+  assert.equal(row(allowed).awaitingTool, true);
+  assert.deepEqual(allowed.live.dialogs, [dialog]);
+  assert(allowed.live.approvalMs > 0 && allowed.live.approvalMs <= 1800000);
+  await call("grant", { id, subject: guest.id, role: 1 });
+  hidden(await state(guest.token, id, allowed));
+  await call("work", { subject: guest.id, flag: false });
+  await call("grant", { id, subject: guest.id, role: 2 });
+  hidden(await state(guest.token, id));
+  const before = await state(token);
+  await call("dialog", { id, name: dialog.id, flag: false });
+  const cleared = await state(token, 2, before);
+  assert.equal(cleared.partialRows, true);
+  assert.equal(row(cleared).awaitingTool, false);
+  assert.equal(row(await done(id)).awaitingTool, false);
+});
+
 test("turning off future confirmations leaves an existing write pending", async (t) => {
   const { call, done, id, dialog, folder } = await pendingWrite(t);
   await call("coding", { id: 2, coding: { own: true, confirm: false } });
@@ -2363,6 +2403,12 @@ test("verification invalidates an earlier pass, reports a real failure, and boun
           calls: [
             { name: "write", args: { path: "lint.sh", content: "echo OK\n" } },
             { name: "bash", args: { command: "bash -n lint.sh" } },
+            { name: "read", args: { path: "lint.sh" } },
+          ],
+        };
+      if (turn === 2)
+        return {
+          calls: [
             { name: "write", args: { path: "lint.sh", content: "if then\n" } },
             { name: "bash", args: { command: "bash -n lint.sh" } },
           ],
@@ -2372,7 +2418,8 @@ test("verification invalidates an earlier pass, reports a real failure, and boun
   });
   const { id } = await call("prompt", { id: 2, text: "Edit twice" });
   const s = await done(id);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
+  assert.equal(requests[1].at(-1).content, "echo OK\n");
   assert.match(requests.at(-1).at(-1).content, /failed.*bash -n lint\.sh/i);
   const report = s.events.find((e) => e.kind === "verification").text;
   assert.match(report, /failed.*bash -n lint\.sh/i);
@@ -2383,35 +2430,43 @@ test("verification invalidates an earlier pass, reports a real failure, and boun
 
 test("verification skips prose, reverted changes and ignored code", async (t) => {
   const { call, requests, done, folder } = await agent(t, {
-    respond: (_, turn) =>
-      turn === 1
-        ? {
-            calls: [
-              { name: "write", args: { path: "guide.md", content: "notes" } },
-              {
-                name: "write",
-                args: { path: "ignore.rs", content: "ignored" },
-              },
-              { name: "read", args: { path: "init.lua" } },
-              {
-                name: "write",
-                args: { path: "init.lua", content: "return 2" },
-              },
-              {
-                name: "write",
-                args: { path: "init.lua", content: "return 1" },
-              },
-            ],
-          }
-        : undefined,
+    respond: (_, turn) => {
+      const read = { name: "read", args: { path: "init.lua" } };
+      if (turn === 1)
+        return {
+          calls: [
+            { name: "write", args: { path: "guide.md", content: "notes" } },
+            {
+              name: "write",
+              args: { path: "ignore.rs", content: "ignored" },
+            },
+            read,
+          ],
+        };
+      if (turn === 2)
+        return {
+          calls: [
+            { name: "write", args: { path: "init.lua", content: "return 2" } },
+            read,
+          ],
+        };
+      if (turn === 3)
+        return {
+          calls: [
+            { name: "write", args: { path: "init.lua", content: "return 1" } },
+          ],
+        };
+    },
   });
   await writeFile(join(folder, ".gitignore"), "ignore.rs\n");
   await writeFile(join(folder, "init.lua"), "return 1");
   const { id } = await call("prompt", { id: 2, text: "Update the guide." });
   const s = await done(id);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 4);
+  assert.equal(requests[1].at(-1).content, "return 1");
+  assert.equal(requests[2].at(-1).content, "return 2");
   assert(!s.events.some((e) => e.kind === "verification"));
-  assert.equal(s.events.filter((e) => e.kind === "tool").length, 5);
+  assert.equal(s.events.filter((e) => e.kind === "tool").length, 6);
 });
 
 test("verification detects shell changes and does not give credit for masked exit codes", async (t) => {
@@ -2682,14 +2737,15 @@ test("credential aliases, control file writes and tool output cannot leak recogn
 
 test("two sessions cannot use a stale read or approval to clobber the other writer", async (t) => {
   const path = "shared.txt";
-  const { call, done, folder } = await agent(t, {
+  const { call, done, folder, requests } = await agent(t, {
     respond: ({ messages }) => {
       const m = messages.at(-1);
-      if (m.role !== "user") return;
+      if (m.role === "user")
+        return { calls: [{ name: "read", args: { path } }] };
+      if (m.content !== "baseline") return { text: "Done." };
       return {
         calls: [
-          { name: "read", args: { path } },
-          { name: "write", args: { path, content: m.content } },
+          { name: "write", args: { path, content: messages.at(-3).content } },
         ],
       };
     },
@@ -2707,6 +2763,8 @@ test("two sessions cannot use a stale read or approval to clobber the other writ
   );
   const other = await call("prompt", { id: 2, text: "second" });
   await done(other.id);
+  assert.equal(requests[1].at(-1).content, "baseline");
+  assert.equal(requests[3].at(-1).content, "baseline");
   assert.equal(await readFile(join(folder, path), "utf8"), "second");
   await call("dialog", { id, name: decision.id, flag: true });
   const result = await done(id);
@@ -3211,24 +3269,89 @@ test("terminal retries return the last reply without duplicating accepted input"
   assert.equal(await readFile(join(folder, "typed.txt"), "utf8"), "xy");
 });
 
-test("an owner link survives a failed site commit and becomes single use on success", async (t) => {
-  const { dir, api, link, cli } = await setup(t);
+async function withBlockedSiteCommit(dir, operation) {
   const file = join(dir, "site.json");
-  const joinOwner = { op: "join", kind: "owner", token: link };
   await rename(file, file + ".saved");
   await mkdir(file);
   try {
-    await api("", joinOwner, 503);
+    await operation();
   } finally {
     await rename(file, file + ".blocked");
     await rename(file + ".saved", file);
   }
+}
+
+test("an owner link survives a failed site commit and becomes single use on success", async (t) => {
+  const { dir, api, link, cli } = await setup(t);
+  const joinOwner = { op: "join", kind: "owner", token: link };
+  await withBlockedSiteCommit(dir, () => api("", joinOwner, 503));
   const { token } = await api("", joinOwner);
   await api("", joinOwner, 410);
   assert.equal((await api(token, { op: "devices" })).length, 1);
   const fresh = cli("login").split("#owner=")[1];
   await api("", { ...joinOwner, token: fresh });
   await api("", { ...joinOwner, token: fresh }, 410);
+});
+
+test("owner-wide sign-out revokes host and device links with the account, even after restart", async (t) => {
+  const { dir, api, link, cli, stop, start } = await setup(t);
+  const redeem = (token, status) =>
+    api("", { op: "join", kind: "owner", token }, status);
+  const { token } = await redeem(link);
+  const { token: other } = await redeem(cli("login").split("#owner=")[1]);
+  const pair = await api(token, { op: "pair", subject: 1 });
+  const outstanding = cli("login").split("#owner=")[1];
+  const denied = async () => {
+    await api(token, { op: "devices" }, 401);
+    await api(other, { op: "devices" }, 401);
+    await api("", { op: "join", kind: "login", token: pair.token }, 410);
+    await redeem(outstanding, 410);
+  };
+  await api(token, { op: "logoutAll" });
+  await denied();
+  const site = JSON.parse(await readFile(join(dir, "site.json"), "utf8"));
+  const digest = createHash("sha256").update(outstanding).digest("hex");
+  assert.equal(site.ownerClaim, digest);
+  await stop();
+  await start();
+  await denied();
+  const fresh = cli("login").split("#owner=")[1];
+  assert.equal((await redeem(fresh)).id, 1);
+  await redeem(fresh, 410);
+});
+
+test("failed, single-device and guest sign-outs preserve the pending owner link", async (t) => {
+  const { dir, api, link, cli } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const invite = await api(token, { op: "invite", id: 3, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Guest",
+  });
+  const pending = {
+    op: "join",
+    kind: "owner",
+    token: cli("login").split("#owner=")[1],
+  };
+  await withBlockedSiteCommit(dir, () => api(token, { op: "logoutAll" }, 503));
+  assert.equal((await api(token, { op: "devices" })).length, 1);
+  await api(guest.token, { op: "logoutAll" });
+  await api(token, { op: "logout" });
+  assert.equal((await api("", pending)).id, 1);
+  await api("", pending, 410);
+});
+
+test("owner-wide sign-out tolerates a missing host link and refuses an unreadable generation", async (t) => {
+  const { dir, api, link } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const file = join(dir, "login.json");
+  await writeFile(file, "{");
+  await api(token, { op: "logoutAll" }, 503);
+  assert.equal((await api(token, { op: "devices" })).length, 1);
+  await rename(file, file + ".invalid");
+  await api(token, { op: "logoutAll" });
+  await api(token, { op: "devices" }, 401);
 });
 
 test("send and create are one transaction and retries survive restart without duplicate sessions", async (t) => {
@@ -4944,6 +5067,144 @@ test("omitted prompt options retain saved session settings, empty strings reset 
   assert.equal(bodies[2].model, "test-model");
 });
 
+test("a whole-file write needs the read in the request that proposed it", async (t) => {
+  const path = "whole.txt";
+  const read = { name: "read", args: { path } };
+  const write = (content) => ({ name: "write", args: { path, content } });
+  const { call, folder, done, requests } = await agent(t, {
+    respond: (_, turn) => {
+      if (turn === 1) return { calls: [read, write("too soon")] };
+      if (turn === 2) return { calls: [write("delivered"), write("twice")] };
+      return { text: "Done." };
+    },
+  });
+  await writeFile(join(folder, path), "original");
+  const { id } = await call("prompt", { id: 2, text: "Replace the file" });
+  const state = await done(id);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[1].at(-2).content, "original");
+  assert.match(requests[1].at(-1).content, /complete.*read|read.*complete/i);
+  assert.deepEqual(
+    state.events.filter((e) => e.name === "write").map((e) => e.kind),
+    ["tool-error", "tool", "tool-error"],
+  );
+  assert.equal(await readFile(join(folder, path), "utf8"), "delivered");
+});
+
+test("shortened and omitted reads cannot replace files, even after restart", async (t) => {
+  const big = "payload ".repeat(2500) + "last line\r\n";
+  const small = "small\r\n";
+  const write = (path) => ({
+    name: "write",
+    args: { path, content: "updated" },
+  });
+  const { call, folder, done, requests, stop, start, providerBase } =
+    await agent(t, {
+      blank: true,
+      respond: (_, turn) => {
+        if (turn === 1)
+          return {
+            calls: ["big.txt", "small.txt"].map((path) => ({
+              name: "read",
+              args: { path },
+            })),
+          };
+        if (turn === 2)
+          return { calls: [write("big.txt"), write("small.txt")] };
+        if (turn === 4 || turn === 6) return { calls: [write("big.txt")] };
+        return { text: "Done." };
+      },
+    });
+  for (const [name, contextWindow] of [
+    ["small", 6144],
+    ["large", 32768],
+  ]) {
+    await call("add-provider", {
+      name,
+      kind: "openai-completions",
+      folder: providerBase,
+      model: "coder",
+      contextWindow,
+      maxTokens: 1024,
+    });
+  }
+  const file = join(folder, "big.txt");
+  await writeFile(file, big);
+  await writeFile(join(folder, "small.txt"), small);
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Read both",
+    model: "small/coder",
+  });
+  await done(id);
+  assert.equal(requests.length, 3);
+  assert.match(requests[1].at(-2).content, /shortened/i);
+  assert(!JSON.stringify(requests[1]).includes("last line"));
+  assert.equal(requests[1].at(-1).content, small);
+  assert.match(requests[2].at(-2).content, /complete unmasked read/);
+  assert.equal(await readFile(file, "utf8"), big);
+  assert.equal(await readFile(join(folder, "small.txt"), "utf8"), "updated");
+  await stop();
+  await start();
+  await call("prompt", { id, text: "Retry", model: "small/coder" });
+  await done(id);
+  assert.equal(requests.length, 5);
+  assert.match(requests[3][0].content, /omitted/i);
+  assert(!requests[3].some((m) => m.role === "tool"));
+  assert.match(requests[4].at(-1).content, /complete unmasked read/);
+  assert.equal(await readFile(file, "utf8"), big);
+  await call("prompt", {
+    id,
+    text: "Try with the whole history",
+    model: "large/coder",
+  });
+  await done(id);
+  assert.equal(requests.length, 7);
+  assert.equal(requests[5].find((m) => m.role === "tool").content, big);
+  assert.equal(await readFile(file, "utf8"), "updated");
+});
+
+test("legacy read flags preserve drift checks without granting replacement", async (t) => {
+  const path = "old.txt";
+  const { call, dir, folder, done, stop, start, requests } = await agent(t, {
+    respond: (_, turn) => {
+      if (turn === 1) return { calls: [{ name: "read", args: { path } }] };
+      if (turn === 3)
+        return {
+          calls: [
+            { name: "write", args: { path, content: "unexpected" } },
+            {
+              name: "edit",
+              args: { path, edits: [{ oldText: "old", newText: "edited" }] },
+            },
+          ],
+        };
+      return { text: "Done." };
+    },
+  });
+  await writeFile(join(folder, path), "old contents");
+  const { id } = await call("prompt", { id: 2, text: "Read" });
+  await done(id);
+  await stop();
+  const snapshot = join(dir, "site.json");
+  const db = JSON.parse(await readFile(snapshot, "utf8"));
+  const session = db.places.find((p) => p.id === id);
+  assert.equal(session.observed.length, 1);
+  session.observed[0].complete = true;
+  delete session.observed[0].readId;
+  for (const msg of session.conversation) delete msg.readId;
+  await writeFile(snapshot, JSON.stringify(db));
+  await start();
+  await call("prompt", { id, text: "Update" });
+  await done(id);
+  assert.equal(
+    requests[2].find((m) => m.role === "tool").content,
+    "old contents",
+  );
+  assert.match(requests[3].at(-2).content, /complete unmasked read/);
+  assert.equal(await readFile(join(folder, path), "utf8"), "edited contents");
+});
+
 test("redaction precedes paging and incomplete reads never authorise whole-file replacement", async (t) => {
   const canary = "SYNTHETIC_MATERIAL_42";
   const config =
@@ -4966,7 +5227,6 @@ test("redaction precedes paging and incomplete reads never authorise whole-file 
               write("config.txt", "truncated"),
               write("copy.txt", "[redacted]"),
               read("source.ts"),
-              write("source.ts", src),
               read("page.txt"),
               write("page.txt", "part"),
               read("boundary.txt"),
@@ -4974,7 +5234,16 @@ test("redaction precedes paging and incomplete reads never authorise whole-file 
               write("wide.txt", "part"),
             ],
           }
-        : { text: "Done" },
+        : n === 2
+          ? {
+              calls: [
+                write("source.ts", src),
+                write("config.txt", "masked"),
+                write("page.txt", "part"),
+                write("wide.txt", "part"),
+              ],
+            }
+          : { text: "Done" },
   });
   const short = Array(2000).fill("a").join("\n");
   const files = {
@@ -4995,7 +5264,7 @@ test("redaction precedes paging and incomplete reads never authorise whole-file 
   });
   assert.equal(result.live.dialogs.length, 0);
   const entries = result.events.filter((e) => e.kind.startsWith("tool"));
-  assert.equal(entries.length, 11);
+  assert.equal(entries.length, 14);
   for (const body of [
     JSON.stringify(result),
     JSON.stringify(requests),
@@ -5006,11 +5275,13 @@ test("redaction precedes paging and incomplete reads never authorise whole-file 
   assert.match(entries[2].text, /incomplete|masked/);
   assert.match(entries[3].text, /placeholder/);
   assert.equal(entries[4].text, src);
-  assert.equal(entries[5].kind, "tool");
-  assert.match(entries[6].text, /Continue at offset 2001/);
-  assert.equal(entries[8].text, short);
-  assert.match(entries[9].text, /truncated/i);
-  for (const i of [2, 3, 7, 10]) assert.equal(entries[i].kind, "tool-error");
+  assert.equal(requests[1].find((m) => m.content === src)?.role, "tool");
+  assert.equal(entries[10].kind, "tool");
+  assert.match(entries[5].text, /Continue at offset 2001/);
+  assert.equal(entries[7].text, short);
+  assert.match(entries[8].text, /truncated/i);
+  for (const i of [2, 3, 6, 9, 11, 12, 13])
+    assert.equal(entries[i].kind, "tool-error");
   for (const [name, body] of Object.entries(files))
     assert.equal(await readFile(join(folder, name), "utf8"), body);
   await assert.rejects(readFile(join(folder, "copy.txt")), { code: "ENOENT" });
@@ -5756,18 +6027,21 @@ test("queued inputs expand trusted templates at delivery and keep the exact deli
 test("new edit revisions get bounded reminders, duplicate content does not, and follow-ups start fresh", async (t) => {
   let release;
   const wait = new Promise((resolve) => (release = resolve));
-  const write = (path, content) => ({
-    calls: [{ name: "write", args: { path, content } }],
+  const write = (path, content, reread = false) => ({
+    calls: [
+      { name: "write", args: { path, content } },
+      ...(reread ? [{ name: "read", args: { path } }] : []),
+    ],
   });
   const { call, requests, done } = await agent(t, {
     respond: async ({ messages }, turn) => {
       const last = messages.at(-1);
-      if (turn === 1) return write("a.sh", "echo first\n");
+      if (turn === 1) return write("a.sh", "echo first\n", true);
       if (turn === 3) return write("a.sh", "echo second\n");
       if (turn === 5) return write("b.sh", "echo third\n");
       if (turn === 7) return write("c.sh", "echo fourth\n");
       if (last.content === "Follow up")
-        return write("extra.sh", "echo extra\n");
+        return write("extra.sh", "echo extra\n", true);
       if (turn === 9) {
         await wait;
         return { text: "Starting over." };
@@ -5795,6 +6069,7 @@ test("new edit revisions get bounded reminders, duplicate content does not, and 
       /Verification reminder.*extra\.sh/s,
     );
     assert.equal(requests.length, 13);
+    assert.match(requests[12].at(-1).content, /Wrote .*extra\.sh/);
     assert.doesNotMatch(requests[12].at(-1).content, /Verification reminder/);
   } finally {
     release();
@@ -5959,7 +6234,9 @@ test("sign-out keeps authorised agent work but revocation stops just the selecte
       (r) => r.id === background,
     ).running,
   );
+  const outstanding = cli("login").split("#owner=")[1];
   await call("logoutAll");
+  await api("", { op: "join", kind: "owner", token: outstanding }, 410);
   const { token } = await api("", {
     op: "join",
     kind: "owner",

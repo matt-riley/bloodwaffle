@@ -12,7 +12,7 @@ bloodwaffle server --folder "$HOME/project" --no-login-link
 
 In another terminal use `bloodwaffle login`. Keep the resulting link private. It signs in as owner, works once and expires after 15 minutes. Issuing another owner link replaces the previous one. The server consumes the credential from the URL fragment. Use `--no-login-link` when a supervisor collects stdout.
 
-The browser keeps a 30-day bearer credential in local storage. Under **Settings → Devices and links**, pair an additional device with a one-use 15-minute link, check sessions, revoke a device or sign out everywhere. If the owner has lost browser access, issue a fresh link on the host.
+The browser keeps a 30-day bearer credential in local storage. Under **Settings → Devices and links**, pair an additional device with a one-use 15-minute link, check sessions, revoke a device or sign out everywhere. When the owner signs out everywhere, the server also invalidates the current owner link from the host. A new `bloodwaffle login` link still works once, so the owner can regain access from the host.
 
 Ordinary sign-out keeps already started agent runs going. Signing out another device from the device list stops the runs it started. **Sign out on all devices** stops every run started by that account, including runs left in the background. Every sign-out ends the affected terminals, discards instructions still queued on those devices and invalidates their unused tool approvals. Requests already sent to a provider and tools already started cannot be recalled. Use **Stop agent** to cancel a particular run.
 
@@ -164,6 +164,10 @@ Run the second command in a different terminal. In Compose, append `--public-hos
 Send retries use a request ID scoped to the account. Bloodwaffle keeps the most recent 256 accepted IDs per account for up to 24 hours across restarts. Earlier receipts expire when either limit is reached. The server rechecks current access on a retry. If the receipt has expired or a backup was restored, check the transcript before sending again. Reusing an ID outside that window can create a second message or run.
 
 Each durable save replaces the complete `site.json` atomically. Document edits and widget updates keep a rollback copy of the affected item. Consecutive saves to the same item on an idle site can reuse the unchanged JSON around it. The server keeps this cache for one item and only builds it for snapshots between 128 KiB and 32 MiB. A different site revision invalidates it. Allow disk space and write time for a complete snapshot even on a small edit.
+
+If a save fails before the rename, the previous snapshot remains in place. If **Waiting for disk sync** appears, the new snapshot is already visible and its access changes apply immediately. The server cannot yet confirm that the rename will survive a crash. It pauses further changes, checks the visible snapshot against memory and retries the directory sync. Stop and terminal close remain available. Do not repeat the action. Refresh and check the item or transcript when the warning clears.
+
+If the warning persists, check the storage device, permissions and available space. The server leaves a missing, unreadable or divergent snapshot untouched. Keep a protected copy of the data directory before investigating. A sign-in link may already have been used. Issue a new one after recovery. An interrupted tool or prompt is never replayed automatically.
 
 The Mac app checks the selected folder and the server’s opaque `root` from the file listing for each project transfer. Downloads and uploads create new files only. A document attachment includes the version you selected. The server checks its current visibility and version again when it prepares the prompt.
 

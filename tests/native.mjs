@@ -83,8 +83,14 @@ async function unreliableLink(t, base) {
           }
           if (body.name === "old-server") {
             delete payload.capabilities;
+            delete payload.syncPending;
             bytes = JSON.stringify(payload);
             res.setHeader("X-Instance", "old-instance");
+          }
+          if (body.name === "pending-sync") {
+            payload.syncPending = true;
+            payload.failed = true;
+            bytes = JSON.stringify(payload);
           }
         }
         if (

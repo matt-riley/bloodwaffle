@@ -26,7 +26,7 @@ fn grant_space(db: Site) fails { Problem } {
 
 // A block is reversible. Retirement needs a second, explicit owner action.
 // Event names and author IDs are historical records. Never recycle an ID.
-fn retire(mut db: Site, who: u64, a: Action) fails { Problem } {
+fn retirement_target(db: Site, who: u64, a: Action) -> u64 fails { Problem } {
     if who != OWNER || a.subject == OWNER { fail denied() }
     let subject = a.subject
     match a.kind {
@@ -35,20 +35,27 @@ fn retire(mut db: Site, who: u64, a: Action) fails { Problem } {
             if !db.people[i].blocked || db.people[i].name != a.name {
                 fail conflict("Check the account and block it before removal.")
             }
-            db.logins.retain { l => l.person != subject }
-            db.tickets.retain { t => t.person != subject && t.issuedBy != subject }
-            db.sends.retain { s => s.who != subject }
-            for team in mut db.groups { team.members.retain { id => id != subject } }
-            let _ = db.people.remove(i) ?? fail missing()
+            i
         }
         "group" => {
             let i = group(db, subject)?
             if !db.groups[i].members.is_empty() || db.groups[i].name != a.name {
                 fail conflict("Check the group and remove its members first.")
             }
-            let _ = db.groups.remove(i) ?? fail missing()
+            i
         }
         _ => fail invalid("Choose a blocked account or an empty group.")
     }
+}
+
+fn retire(mut db: Site, a: Action, i: u64) fails { Problem } {
+    let subject = a.subject
+    if a.kind == "person" {
+        db.logins.retain { l => l.person != subject }
+        db.tickets.retain { t => t.person != subject && t.issuedBy != subject }
+        db.sends.retain { s => s.who != subject }
+        for team in mut db.groups { team.members.retain { id => id != subject } }
+        let _ = db.people.remove(i) ?? fail missing()
+    } else { let _ = db.groups.remove(i) ?? fail missing() }
     db.grants.retain { g => g.subject != subject }
 }

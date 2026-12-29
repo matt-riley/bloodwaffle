@@ -38,6 +38,8 @@ When all four tool settings are off, the agent uses a brief chat prompt. Workspa
 
 All four settings are initially on for machine users. **Read files and search code** controls `read` and all five navigation tools. Enable confirmation before writes, edits and commands in **Coding tools**. The server rechecks tool policy and machine access. Bash and the interactive terminal run with the operating system user's authority. Review [access and sharing](hosting.md#access-and-sharing) before granting machine access.
 
+When a tool needs approval, reviewers see it in the session list and in **Inbox** on the web or **Awaiting approval** on Mac. Open the session to review the tool and the time left. Each decision expires after 30 minutes. Requests from teammates are counted separately.
+
 Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
 
 On macOS, **Quick Open** (⌘P) and **Search project** (⇧⌘F) use the project file list available to people with machine access and Participant rights. They work without a model. The list respects .gitignore, .ignore and local Git exclusions, skips symlinks and common secret and dependency paths, and includes up to 4,096 files. Text search scans up to 16 MiB of saved UTF-8 source, up to 512 KiB per file, and shows the first match on each of up to 300 matching lines. Queries can contain up to 256 bytes on one line. The panel flags partial scans. Refresh after external changes to get current results.
@@ -105,7 +107,9 @@ Bloodwaffle checks agent calls locally. It rejects recognised credential paths, 
 
 The server blocks writes containing recognised key formats. An assignment that might contain a credential prompts for review. Previews and tool results mask sensitive values with `[redacted]`. Decline the request if you cannot verify the intended change. The checks can miss secrets and cannot interpret every shell command. Keep secrets out of the project.
 
-The agent must read an existing file before replacing or editing it. Bloodwaffle compares its content with the session's last observation and checks again before publishing a replacement. If another editor changes it, the agent must read it again. A partial or masked read permits targeted edits only. The agent cannot write a redaction placeholder. A replacement must preserve the file owner, group and permissions or the operation fails. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
+The agent must read an existing file before replacing or editing it. A whole-file write requires the complete, unmasked read of the current file in the model request that proposed the write. A read in the same response is too late. If context limits shorten or omit the result, the agent can read again or use targeted edits. Bloodwaffle checks for changes after approval and again before publication. A successful write or edit requires a fresh read before another whole-file replacement.
+
+The agent cannot write a redaction placeholder. A replacement must preserve the file owner, group and permissions or the operation fails. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
 
 With read access, the next prompt can report changed files and Git HEAD movement. The session tracks up to 256 directly observed files and samples up to 512 project files at a Git root between successful turns. The notice names up to 12 changed paths. Reverted changes and files outside the sample may go unnoticed.
 

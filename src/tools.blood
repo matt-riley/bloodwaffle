@@ -31,7 +31,9 @@ fn resolve_operand(opts: Settings, dir: str, path: str, intent: Operand) -> str 
     dest
 }
 
-fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mut gate: Verification) -> str needs { Native, std.sys.Fs } fails { Problem } {
+struct FileResult { text: str, fullRead: str = "" }
+
+fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mut gate: Verification, delivered: Vec<DeliveredRead>) -> FileResult needs { Native, std.sys.Fs } fails { Problem } {
     if !coding_enabled(opts.coding, call.name) { fail denied() }
     let doc = std.json.Doc.parse(call.args) ?? fail invalid("Malformed tool arguments.")
     let n = doc.root()
@@ -42,7 +44,7 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         let .Some(text) = value.as_str() else { fail invalid("Expected text content.") }
         let path = tool_path(opts, dir, requested, false)?
         let expected = disk_hash(path)?
-        let _ = check_revision(seen, path, expected, true)?
+        check_revision(seen, path, expected, true, delivered)?
         reject_placeholder(text)?
         if tool_path(opts, dir, requested, true)? != path { fail stale_file() }
         let prior: Vec<str> = []
@@ -53,7 +55,7 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         let hash = fingerprint(text)
         remember_file(mut seen, path, hash)
         mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash, prior)
-        return "Wrote ${text.len()} bytes to $label"
+        return FileResult { text: "Wrote ${text.len()} bytes to $label" }
     }
     if call.name == "read" || call.name == "edit" {
         let path = tool_path(opts, dir, requested, false)?
@@ -73,17 +75,22 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
             // first while keeping source line numbers stable.
             let safe = inspect_credentials(original, .Source)
             let result = read_lines(safe.text, offset, limit, opts.coding)?
-            remember_file(mut seen, path, fingerprint(original), result.complete && safe.level == 0)
-            return result.text
+            remember_file(mut seen, path, fingerprint(original))
+            // Line paging normalises separators. A full read must also
+            // preserve the final newline and the original CRLF bytes.
+            if result.complete && safe.level == 0 && original.len() <= opts.coding.maxBytes {
+                return FileResult { text: original, fullRead: path }
+            }
+            return FileResult { text: result.text }
         }
         let expected = fingerprint(original)
-        let complete = check_revision(seen, path, expected)?
+        check_revision(seen, path, expected)?
         let updated = edit_content(original, n)?
         write_project(path, updated, expected)?
         let hash = fingerprint(updated)
-        remember_file(mut seen, path, hash, complete)
+        remember_file(mut seen, path, hash)
         mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash, debug_lines(original))
-        return "Edited $label"
+        return FileResult { text: "Edited $label" }
     }
     fail invalid("Unknown tool.")
 }

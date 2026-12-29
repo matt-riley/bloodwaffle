@@ -26,6 +26,9 @@ struct NativeIntegration {
         precondition(store.canSearchProject)
         let prior = try await api.read(id: space.id, frame: "old-server", revision: 0, instance: "")
         precondition(prior?.0.supportsProjectSearch == false)
+        precondition(prior?.0.storageWarning == nil)
+        let pending = try await api.read(id: space.id, frame: "pending-sync", revision: 0, instance: "")
+        precondition(pending?.0.storageWarning?.contains("Waiting for disk sync") == true)
         let current = try await api.read(id: space.id, frame: "current", revision: 0, instance: "old-instance")
         precondition(current?.0.supportsProjectSearch == true && current?.1 != prior?.1)
         let root = try await api.files(id: space.id, path: "")
@@ -316,9 +319,17 @@ struct NativeIntegration {
         precondition(arguments.editPatch.contains("-Another\n+Second\n"))
         let before = try await api.changes(id: reviewID, path: "note.txt")
         precondition(before.patch == initial.patch)
+        precondition((1...1800).contains(store.detail?.live.approvalSeconds ?? 0))
         store.select(2)
         await store.respond(in: reviewID, to: edit, allow: true)
-        store.select(reviewID)
+        try await wait("tool review from another session") {
+            store.detail?.selected == 2 && store.detail?.awaitingReview.contains {
+                $0.id == reviewID && $0.needsToolReview && $0.pending == 0
+            } == true
+        }
+        guard let waiting = store.detail?.awaitingReview.first(where: { $0.id == reviewID }) else { exit(1) }
+        precondition(store.detail?.live.approvalSeconds == nil)
+        store.openRequest(waiting)
         try await wait("still waiting after navigation") { store.detail?.pendingDecision == edit }
         // The actual approved tool call writes behind another window's open
         // buffer. The watcher must preserve its unsaved text for review.

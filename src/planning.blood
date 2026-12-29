@@ -124,18 +124,14 @@ fn plan_actions(mut out: Snapshot, db: Site, who: u64, index: u64, fallback: str
     }
 }
 
-fn exit_plan(mut db: Site, who: u64, id: u64, now: u64) -> Answer fails { Problem } {
+fn exit_plan_target(db: Site, who: u64, id: u64) -> u64 fails { Problem } {
     if !can_run(db, who, id) { fail denied() }
     let i = locate(db, id)?
     if !db.places[i].plan.active || db.places[i].running { fail conflict("Choose an idle planning session.") }
-    db.places[i].plan = Plan {}
-    let u = person(db, who)?
-    let name = db.people[u].name.clone()
-    let _ = append_event(mut db, i, "notice", who, name, "Exited planning without implementing the plan.", now)
-    Answer { id }
+    i
 }
 
-fn approve_plan(mut db: Site, who: u64, i: u64, a: Action, folder: str) -> str fails { Problem } {
+fn approved_plan_prompt(db: Site, who: u64, i: u64, a: Action, folder: str) -> str fails { Problem } {
     let plan = db.places[i].plan.clone()
     if !plan.active || a.subject == 0 || a.subject != plan.document || folder != plan.folder {
         fail conflict("Review the current plan for this project first.")
@@ -149,9 +145,7 @@ fn approve_plan(mut db: Site, who: u64, i: u64, a: Action, folder: str) -> str f
         fail conflict("The plan changed. Review the latest version before implementing it.")
     }
     if !has_verification(doc.text) { fail invalid("Add a Verification heading and checks to the plan.") }
-    let prompt = "Implement this approved plan (version ${doc.version}). Follow the listed verification steps and report their results.\n\n${doc.text}"
-    db.places[i].plan = Plan {}
-    prompt
+    "Implement this approved plan (version ${doc.version}). Follow the listed verification steps and report their results.\n\n${doc.text}"
 }
 
 fn save_plan(mut db: Site, i: u64, job: Job, text: str, now: u64) fails { Problem } {
