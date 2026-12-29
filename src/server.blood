@@ -8,6 +8,9 @@ fn admitted(cfg: Config, host: str, origin: str) -> bool {
 }
 
 fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, HostControl, std.sys.Random, std.sys.Fs } fails { Problem } {
+    if a.op == "widget-state" && !a.root.is_empty() && a.root != rt.instance {
+        fail conflict("The server restarted. Open the checklist again.")
+    }
     if a.op == "edit" || a.op == "widget-state" { return save_content(mut rt, who, a, now)? }
     let sending = a.op == "message" || a.op == "request"
     if sending && !a.requestId.is_empty() {
@@ -39,7 +42,7 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             for t in db.tickets {
                 if t.digest != hash { continue }
                 if (t.person != 0) != (a.kind == "login") { fail invalid("Use the link exactly as issued.") }
-                result.destination = t.place
+                result.destination = if t.person != 0 { t.widget } else { t.place }
             }
             user = redeem(mut db, hash, who, a.name, now)?
         }

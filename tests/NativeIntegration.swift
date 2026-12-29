@@ -536,6 +536,7 @@ struct NativeIntegration {
         try await verifyTransfers(api: api, project: project)
         try await verifyWorkspaceRoutes(api: api, project: project)
         try await verifyAccounts(api: api, project: project)
+        try await verifyWidgets(api: api)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }

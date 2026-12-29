@@ -700,6 +700,64 @@ test("PTY is scoped to a person and closes on machine revocation", async (t) => 
   await api(guest, read, 403);
 });
 
+test("a queued native checklist edit cannot cross a server restart", async (t) => {
+  const { api, link } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "widget",
+    name: "Checklist",
+  });
+  const edit = { op: "widget-state", id, subject: 1, version: 1, text: "{}" };
+  await api(token, { ...edit, root: "previous-server" }, 409);
+  assert.equal((await api(token, edit)).version, 2);
+});
+
+test("a widget handoff opens only the reviewed revision for the initiating device account", async (t) => {
+  const { api, link } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "widget",
+    name: "Browser example",
+    text: "<p>Example</p>",
+  });
+  const invite = await api(token, { op: "invite", id, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    kind: "invite",
+    name: "Guest",
+    token: invite.token,
+  });
+  const handoff = {
+    op: "pair",
+    id,
+    subject: guest.id,
+    kind: "widget",
+    version: 1,
+  };
+  const redeem = (ticket, code = 200) =>
+    api("", { op: "join", kind: "login", token: ticket.token }, code);
+  const issued = await api(guest.token, handoff);
+  const other = await redeem(issued);
+  assert.equal(other.destination, id);
+  assert.equal(other.id, guest.id);
+  await redeem(issued, 410);
+  await api(token, handoff, 403);
+  const old = await api(guest.token, handoff);
+  await api(token, { op: "edit", id, version: 1, text: "<p>New source</p>" });
+  await redeem(old, 409);
+  await api(guest.token, handoff, 409);
+  const current = await api(guest.token, { ...handoff, version: 2 });
+  await api(token, { op: "grant", id, subject: guest.id, role: 0 });
+  await redeem(current, 404);
+  const remaining = await api(guest.token, { op: "devices" });
+  assert.equal(remaining.filter((d) => !d.pending).length, 2);
+  assert.equal((await api(token, { op: "share", id })).invites.length, 0);
+});
+
 test("sign-in links pair only the right account, can be withdrawn and expire on sign-out", async (t) => {
   const { api, link } = await setup(t);
   const { token: owner } = await api("", {

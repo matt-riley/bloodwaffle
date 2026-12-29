@@ -77,27 +77,33 @@ struct DocumentView: View {
     let place: Place
     @State private var history = false
     @State private var source = false
+    private var widget: Bool { place.kind == "widget" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("v\(place.version)").monospacedDigit().foregroundStyle(.secondary)
+                Text(widget ? "Source v\(place.version)" : "v\(place.version)").monospacedDigit().foregroundStyle(.secondary)
                 Button("History", systemImage: "clock.arrow.circlepath") { history = true }
                     .disabled(store.offline != nil)
                 Spacer()
                 Toggle("Source", isOn: $source).toggleStyle(.button)
-                if place.canEditDocument {
+                if place.canEditSource {
                     Button("Edit", systemImage: "pencil") {
-                        store.editor = DocumentDraft(id: place.id, version: place.version, name: place.name, text: state.text)
+                        store.editor = DocumentDraft(id: place.id, kind: widget ? .widget : .document,
+                                                     version: place.version, name: place.name, text: state.text)
                     }.keyboardShortcut("e").disabled(store.busy)
                 }
             }
-            PlanControls(store: store, state: state)
+            if !widget { PlanControls(store: store, state: state) }
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
         .sheet(isPresented: $history) { HistoryView(store: store, place: place) }
         Divider()
-        if source {
+        if widget && source {
+            WidgetSource(text: state.text)
+        } else if widget {
+            WidgetView(store: store, state: state)
+        } else if source {
             SourceText(text: state.text)
         } else {
             ScrollView {
@@ -156,10 +162,13 @@ struct HistoryView: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
             }
             if current == nil { ContentUnavailableView("Item unavailable", systemImage: "lock") }
-            else if let text { SourceText(text: text) }
+            else if let text {
+                if place.kind == "widget" { WidgetSource(text: text) }
+                else { SourceText(text: text) }
+            }
             else if failure == nil { ProgressView(); Spacer() }
             if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
-            if let item = current, item.canEditDocument, let text, let version, version < item.version {
+            if let item = current, item.canEditSource, let text, let version, version < item.version {
                 HStack {
                     Text("Current revision is v\(item.version)").foregroundStyle(.secondary)
                     Spacer()
@@ -186,7 +195,10 @@ struct HistoryView: View {
                 }
             }
         } message: { selection in
-            Text("Copy v\(selection.version) of “\(place.name)” into a new revision after v\(selection.target). All intervening versions stay in History. This won’t approve or run a plan.")
+            Text("Copy v\(selection.version) of “\(place.name)” into a new revision after v\(selection.target). All intervening versions stay in History.")
+            if place.kind == "widget" {
+                Text("Shared data stays at its current version. Browser participants can run the restored code.")
+            } else { Text("This won’t approve or run a plan.") }
         }
         .task(id: [version ?? 0, current?.version ?? 0]) {
             failure = nil
