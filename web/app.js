@@ -149,7 +149,47 @@ const input = (label, name = "name", value = "", required = true) =>
 const roleSelect = (current, extra = false) =>
   names.map((name, i) => (i || extra ? opt(i, name, current) : "")).join("");
 const storageKey = "bloodwaffle.auth";
-let auth = localStorage.getItem(storageKey) || "";
+// An inaccessible storage area is different from an empty one.
+function readLocal(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return undefined;
+  }
+}
+function writeLocal(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function removeLogin(credential) {
+  if (!credential) return true;
+  const saved = readLocal(storageKey);
+  if (saved === undefined) return false;
+  if (saved !== credential) return true;
+  try {
+    localStorage.removeItem(storageKey);
+    return true;
+  } catch {
+    if (readLocal(storageKey) === credential) writeLocal(storageKey, "");
+    return false;
+  }
+}
+let auth = readLocal(storageKey) || "",
+  memoryOnly = false,
+  joining = null;
+function currentCredential(credential) {
+  if (credential !== auth) return false;
+  if (!auth || memoryOnly) return true;
+  const saved = readLocal(storageKey);
+  if (saved !== undefined) return saved === credential;
+  memoryOnly = true;
+  renderWarning();
+  return true;
+}
 const frame = crypto.randomUUID();
 let widget,
   reads = 0;
@@ -327,28 +367,29 @@ modal.addEventListener("click", (e) => {
   }
 });
 
-async function api(op, body = {}) {
-  const credential = auth;
-  const r = await fetch("/api", {
+function post(op, body, credential) {
+  return fetch("/api", {
     method: "POST",
+    keepalive: op === "logout" || op === "logoutAll",
     headers: {
       "Content-Type": "application/json",
-      ...(auth ? { Authorization: "Bearer " + auth } : {}),
+      ...(credential ? { Authorization: "Bearer " + credential } : {}),
     },
     body: JSON.stringify({ ...body, op }),
     signal: AbortSignal.timeout(
       op === "upload" || body.files?.length ? 60000 : 12000,
     ),
   });
+}
+async function api(op, body = {}) {
+  const credential = auth;
+  const r = await post(op, body, credential);
   if (r.status === 204) return null;
   const data = await r.json().catch((error) => {
     if (r.ok) throw error;
     return { error: "Server returned " + r.status };
   });
-  if (
-    credential !== auth ||
-    (credential && credential !== localStorage.getItem(storageKey))
-  ) {
+  if (!currentCredential(credential)) {
     throw new DOMException("Account changed.", "AbortError");
   }
   if (!r.ok) {
@@ -365,13 +406,21 @@ async function api(op, body = {}) {
 }
 const draftKey = "bloodwaffle.tabDrafts";
 let restoreDrafts = false,
+  recoverDrafts = !!auth,
   draftOwner = 0;
 function clearTabDrafts() {
   restoreDrafts = false;
+  recoverDrafts = false;
   draftOwner = 0;
   try {
     sessionStorage.removeItem(draftKey);
-  } catch {}
+    return true;
+  } catch {
+    try {
+      sessionStorage.setItem(draftKey, "");
+    } catch {}
+    return false;
+  }
 }
 function saveTabDrafts() {
   if (!restoreDrafts || !state || state.who !== draftOwner) return;
@@ -394,7 +443,7 @@ function saveTabDrafts() {
   }
 }
 function loadTabDrafts() {
-  if (draftOwner) return;
+  if (!recoverDrafts || draftOwner) return;
   try {
     const value = JSON.parse(sessionStorage.getItem(draftKey));
     if (!value) return;
@@ -419,17 +468,28 @@ prompt.addEventListener("input", () => {
 });
 window.addEventListener("pagehide", saveTabDrafts);
 window.addEventListener("storage", (e) => {
-  if (
-    (e.key === storageKey || e.key === null) &&
-    (localStorage.getItem(storageKey) || "") !== auth
-  ) {
+  if (e.key === storageKey || e.key === null) {
+    const saved = readLocal(storageKey);
+    if ((saved ?? e.newValue ?? "") === auth) return;
     signOut("This browser signed out. Local drafts have been cleared.", false);
-    if (localStorage.getItem(storageKey)) location.replace("/");
+    if (saved) location.replace("/");
   }
 });
+function unsavedWork() {
+  return (
+    edit?.dirty ||
+    widgetDraft?.dirty ||
+    prompt.value ||
+    attachments.length ||
+    drafts.size ||
+    pendingSend
+  );
+}
+const lossWarning =
+  "You will lose unsaved edits, messages and attachments in this browser.";
 function signOut(message = "", remove = true) {
   const credential = auth;
-  clearTabDrafts();
+  const clearedDrafts = clearTabDrafts();
   $("#updates").textContent = "";
   pendingSend = null;
   overrides = {};
@@ -443,6 +503,7 @@ function signOut(message = "", remove = true) {
   for (const session of terminals.values()) disposeTerminal(session);
   stopWidget();
   auth = "";
+  memoryOnly = false;
   state = null;
   selected = 0;
   edit = null;
@@ -459,6 +520,9 @@ function signOut(message = "", remove = true) {
     "#document",
     "#tree",
     "#account",
+    "#contextActions",
+    "#warning",
+    "#toast",
     "#actions",
     "#where",
     "#attachment",
@@ -469,11 +533,32 @@ function signOut(message = "", remove = true) {
   modal.replaceChildren();
   modalSubmit = null;
   approvalIsCurrent = null;
-  if (remove && credential && credential === localStorage.getItem(storageKey))
-    localStorage.removeItem(storageKey);
+  const cleanup =
+    (remove && !removeLogin(credential)) || !clearedDrafts
+      ? " Could not verify browser storage cleanup. Clear site data before sharing this device."
+      : "";
   history.replaceState(null, "", "/");
   modal.close();
-  login(message);
+  login(message + cleanup);
+  return cleanup;
+}
+async function logout(op, credential) {
+  // Start revocation with the old token but clear local access immediately.
+  // A delayed response may update only this sign-out notice.
+  const pending = post(op, {}, credential);
+  const cleanup = signOut("Signed out locally. Checking server sign-out…");
+  const notice = $("#gate .error");
+  const confirmed = await pending
+    .then(async (r) => r.ok && typeof (await r.json()).id === "number")
+    .catch(() => false);
+  if (!auth && notice?.isConnected)
+    notice.textContent =
+      (confirmed
+        ? op === "logoutAll"
+          ? "Signed out on all devices."
+          : "Signed out on this device."
+        : "Signed out locally. Could not confirm sign-out on the server. Review your devices from another session.") +
+      cleanup;
 }
 function login(message = "", link = null) {
   app.hidden = true;
@@ -522,7 +607,17 @@ function parseLink(hash) {
   return m && { kind: m[1], token: m[2] };
 }
 async function join(link, name = "") {
+  if (joining === link) return;
+  const prior = auth;
+  joining = link;
   try {
+    if (
+      auth &&
+      unsavedWork() &&
+      !(await ask("Discard unsaved work?", lossWarning, "Discard and continue"))
+    )
+      return;
+    if (!currentCredential(prior) || joining !== link) return;
     const browser = /Firefox/.test(navigator.userAgent)
       ? "Firefox"
       : /Edg/.test(navigator.userAgent)
@@ -537,18 +632,24 @@ async function join(link, name = "") {
       name,
       text: browser + " · " + navigator.platform,
     });
-    if (auth) signOut();
+    if (joining !== link) return;
+    if (auth) signOut("", false);
     else clearTabDrafts();
     auth = r.token;
-    localStorage.setItem(storageKey, auth);
+    // Replace the token in one write so other tabs never see a spurious logout.
+    memoryOnly =
+      readLocal(storageKey) === undefined || !writeLocal(storageKey, auth);
+    if (memoryOnly && prior) removeLogin(prior);
     history.replaceState(null, "", "/");
     await navigate(r.destination || 2, true);
   } catch (e) {
-    if (e.name === "AbortError") return;
+    if (e.name === "AbortError" || joining !== link || prior !== auth) return;
     if (e.status === 401 && link.kind === "invite") {
       signOut();
       login(e.message, link);
     } else login(e.message);
+  } finally {
+    if (joining === link) joining = null;
   }
 }
 function routeUrl() {
@@ -661,6 +762,10 @@ function purgeRevoked(next) {
 function renderWarning() {
   const warning = $("#warning");
   const messages = [];
+  if (memoryOnly)
+    messages.push(
+      "Browser storage unavailable. This sign-in is in memory only. Reloading will require a new link.",
+    );
   if (!connected) messages.push("Connection interrupted. Retrying…");
   if (state?.syncPending)
     messages.push(
@@ -3319,7 +3424,7 @@ async function act(key, value, size) {
             ? "#bar .collapse"
             : "#rail [data-act=rail]",
         ).focus();
-        localStorage.setItem(
+        writeLocal(
           "collapsed",
           app.classList.contains("collapsed") ? "1" : "0",
         );
@@ -3535,21 +3640,14 @@ async function act(key, value, size) {
       break;
     case "logout":
     case "logoutAll": {
-      const unsaved =
-        edit?.dirty ||
-        widgetDraft?.dirty ||
-        prompt.value ||
-        attachments.length ||
-        drafts.size ||
-        pendingSend;
-      const warning =
-        " You will lose unsaved edits, messages and attachments in this browser.";
+      const credential = auth;
+      const unsaved = unsavedWork();
       if (
         key === "logout" &&
         unsaved &&
         !(await ask(
           "Discard unsaved work?",
-          warning.trim(),
+          lossWarning,
           "Discard and sign out",
         ))
       )
@@ -3559,13 +3657,12 @@ async function act(key, value, size) {
         !(await ask(
           "Sign out on all devices?",
           "This includes this device. All your agent runs and terminals will stop, and unused device links will stop working." +
-            (unsaved ? warning : ""),
+            (unsaved ? " " + lossWarning : ""),
           "Sign out everywhere",
         ))
       )
         return;
-      await api(key);
-      signOut();
+      if (currentCredential(credential)) await logout(key, credential);
       break;
     }
     case "compose-menu":
@@ -3787,7 +3884,7 @@ document.addEventListener("keydown", (e) => {
 });
 for (const elem of document.querySelectorAll("[data-icon]"))
   elem.innerHTML = icon(elem.dataset.icon);
-app.classList.toggle("collapsed", localStorage.getItem("collapsed") === "1");
+app.classList.toggle("collapsed", readLocal("collapsed") === "1");
 run(boot);
 poll();
 

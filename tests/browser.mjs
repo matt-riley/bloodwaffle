@@ -1309,6 +1309,182 @@ test(
     );
   },
 );
+for (const failure of ["denied reads", "quota exceeded"])
+  test("a single sign-in works in memory with " + failure, async (t) => {
+    const browser = await pw[browserName].launch();
+    t.after(() => browser.close());
+    const { base, link, requests } = await setup(t);
+    const page = await newPage(t, browser);
+    page.setDefaultTimeout(6500);
+    await page.addInitScript((failure) => {
+      if (failure === "denied reads") {
+        for (const key of ["localStorage", "sessionStorage"])
+          Object.defineProperty(window, key, {
+            get() {
+              throw new DOMException("Storage denied", "SecurityError");
+            },
+          });
+      } else {
+        Storage.prototype.setItem = () => {
+          throw new DOMException("Storage full", "QuotaExceededError");
+        };
+      }
+    }, failure);
+    let joins = 0;
+    page.on("request", (r) => {
+      if (r.url().endsWith("/api") && r.postDataJSON().op === "join") joins++;
+    });
+    await page.goto(base + "/#owner=" + link);
+    await page.locator("#prompt").waitFor();
+    await page
+      .locator("#warning")
+      .getByText(/in memory/i)
+      .waitFor();
+    assert.equal(page.url(), base + "/#2");
+    await page.locator("#rail [data-act=rail]").click();
+    await click(page, "Show sidebar");
+    await page.locator("#prompt").fill("Memory only");
+    await click(page, "Send");
+    await page.locator(".entry.assistant").waitFor();
+    assert.equal(joins, 1);
+    assert.equal(requests.length, 1);
+    await click(page, "Settings");
+    await click(page, "Sign out");
+    await page
+      .locator("#gate")
+      .getByText(/signed out on this device/i)
+      .waitFor();
+    assert.equal(await page.locator("#transcript").innerText(), "");
+  });
+
+test("invitation replacement warns before clearing drafts and rotates storage once across tabs", async (t) => {
+  const { page, base, api } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const invitation = await api(owner, { op: "invite", id: 2, role: 2 });
+  const peer = await page.context().newPage();
+  peer.setDefaultTimeout(6500);
+  await peer.addInitScript(() => {
+    window.addEventListener("storage", (e) => {
+      if (e.key === "bloodwaffle.auth") {
+        const values = JSON.parse(
+          sessionStorage.getItem("observations") || "[]",
+        );
+        values.push(!!e.newValue);
+        sessionStorage.setItem("observations", JSON.stringify(values));
+      }
+    });
+  });
+  await peer.goto(base + "/#2");
+  await click(peer, "Settings");
+  await peer.getByLabel("Restore draft text in this tab").check();
+  await click(peer, "Close");
+  await peer.locator("#prompt").fill("Private from the other tab");
+  await page.bringToFront();
+  await page.locator("#prompt").fill("Keep this until confirmed");
+  await page.evaluate((token) => {
+    location.hash = "#invite=" + token;
+  }, invitation.token);
+  await click(page, "Accept invitation");
+  await click(page, "Cancel");
+  assert.equal(
+    await page.locator("#prompt").inputValue(),
+    "Keep this until confirmed",
+  );
+  assert.equal(await browserToken(page), owner);
+  await click(page, "Accept invitation");
+  await click(page, "Discard and continue");
+  await page.locator("#prompt").waitFor();
+  assert.notEqual(await browserToken(page), owner);
+  await peer.bringToFront();
+  await until(() =>
+    peer
+      .evaluate(() => !sessionStorage.getItem("bloodwaffle.tabDrafts"))
+      .catch(() => false),
+  );
+  await peer.locator("#prompt").waitFor();
+  assert.equal(await peer.locator("#prompt").inputValue(), "");
+  assert.deepEqual(
+    await peer.evaluate(() =>
+      JSON.parse(sessionStorage.getItem("observations")),
+    ),
+    [true],
+  );
+});
+
+test("offline sign out clears local work and distinguishes failed server and storage cleanup", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const original = await browserToken(page);
+  await click(page, "Settings");
+  await page.getByLabel("Restore draft text in this tab").check();
+  await click(page, "Close");
+  await page.locator("#prompt").fill("Private offline draft");
+  await page.route("**/api", (route) =>
+    route.request().postDataJSON().op === "logoutAll"
+      ? route.abort("failed")
+      : route.continue(),
+  );
+  await page.evaluate(() => {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key) {
+      if (key === "bloodwaffle.auth")
+        throw new DOMException("Storage blocked", "SecurityError");
+      return remove.call(this, key);
+    };
+  });
+  allowApiFailure(page, "logoutAll");
+  await click(page, "Settings");
+  await click(page, "Devices and links");
+  await click(page, "Sign out on all devices");
+  await click(page, "Sign out everywhere");
+  const gate = page.locator("#gate");
+  await gate.getByText(/could not confirm.*server/i).waitFor();
+  assert.match(await gate.innerText(), /clear site data/i);
+  assert.ok(!(await browserToken(page)));
+  assert.equal(await page.locator("#prompt").inputValue(), "");
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem("bloodwaffle.tabDrafts")),
+    null,
+  );
+  assert.equal(await page.locator("#tree").textContent(), "");
+  await api(original, { op: "state", id: 2 });
+});
+
+test("a delayed logout response leaves the replacement account and draft intact", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const link = await api(owner, { op: "invite", id: 2, role: 2 });
+  let release;
+  const hold = new Promise((ok) => {
+    release = ok;
+  });
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op !== "logout") return route.continue();
+    const response = await route.fetch();
+    await hold;
+    return route.fulfill({ response });
+  });
+  const pending = apiResponse(page, "logout");
+  await click(page, "Settings");
+  await click(page, "Sign out");
+  try {
+    await page.locator("#gate").waitFor();
+    assert.equal(await browserToken(page), null);
+    await page.evaluate((token) => {
+      location.hash = "#invite=" + token;
+    }, link.token);
+    await page.getByLabel("Your name").fill("Second account");
+    await click(page, "Accept invitation");
+    await page.locator("#prompt").fill("Replacement draft");
+  } finally {
+    release();
+  }
+  await (await pending).finished();
+  const current = await browserToken(page);
+  assert.equal((await api(current, { op: "state" })).name, "Second account");
+  assert.equal(await page.locator("#prompt").inputValue(), "Replacement draft");
+  assert.ok(await page.locator("#gate").isHidden());
+});
+
 test("private drafts are opt-in, reload only text and clear on logout", async (t) => {
   const { page: p } = await ownerPage(t);
   const field = p.locator("#prompt");
