@@ -102,12 +102,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 guard status == 0, mode == 2 || mode == 3 else { stop(); return }
                 Self.report("Desktop ready")
                 if mode == 2 {
-                    DispatchQueue.global().async { [weak self] in
+                    let handle: @MainActor @Sendable (String) -> Void = { [weak self] command in
+                        if command == "close" { self?.orderedWindows.first?.performClose(nil) }
+                        else { NSApp.terminate(nil) }
+                    }
+                    DispatchQueue.global().async {
                         while let command = readLine() {
-                            DispatchQueue.main.async {
-                                if command == "close" { self?.orderedWindows.first?.performClose(nil) }
-                                else { NSApp.terminate(nil) }
-                            }
+                            DispatchQueue.main.async { handle(command) }
                         }
                     }
                 }
