@@ -286,6 +286,23 @@ test("the browser and Mac checks depend only on their own builds", () => {
   }
 });
 
+test("only Linux amd64 pull requests fetch history for release recovery", () => {
+  const steps = jobs.linux.steps;
+  const checkout = steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  const upgrade = steps.find((step) => step.run === "sh tests/upgrade.sh");
+  assert.equal(checkout.with["persist-credentials"], false);
+  const depth = checkout.with["fetch-depth"].match(/^\$\{\{(.*)\}\}$/)[1];
+  for (const event_name of ["pull_request", "push", "workflow_dispatch"])
+    for (const platform of ["linux_amd64", "linux_arm64", "darwin_arm64"]) {
+      const context = { github: { event_name }, matrix: { platform } };
+      const runs = platform === "linux_amd64" && event_name === "pull_request";
+      assert.equal(evaluate(depth, context), runs ? "0" : "1");
+      assert.equal(evaluate(upgrade.if, context), String(runs));
+    }
+});
+
 test("Mac archive jobs run the matching prebuilt quit test without publishing it", () => {
   const upload = jobs.mac.steps.find((step) =>
     step.with?.name?.startsWith("mac-window-"),

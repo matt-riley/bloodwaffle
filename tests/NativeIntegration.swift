@@ -361,10 +361,18 @@ struct NativeIntegration {
         guard let write = store.detail?.pendingDecision else { exit(1) }
         precondition(write.id != edit.id && write.message.contains("[redacted]") && !write.message.contains("fixture_value"))
         precondition(ToolInput.parse(write.message)?.path == "declined.txt")
+        precondition(write.reason.contains("Possible credential assignment"))
         await store.respond(in: reviewID, to: edit, allow: true)
         precondition(store.error == nil && store.detail?.pendingDecision == write)
         await store.respond(in: reviewID, to: write, allow: false)
         await store.respond(in: reviewID, to: write, allow: true)
+        try await wait("control file approval") {
+            guard let next = store.detail?.pendingDecision else { return false }
+            return next.id != write.id && ToolInput.parse(next.message)?.path == "AGENTS.md"
+        }
+        guard let instruction = store.detail?.pendingDecision else { exit(1) }
+        precondition(instruction.reason.contains("control file"))
+        await store.respond(in: reviewID, to: instruction, allow: false)
         try await wait("tool results") { store.detail?.current?.running == false }
         let events = store.detail?.events ?? []
         precondition(events.contains { $0.kind == "tool" && $0.name == "edit" && $0.text == "Edited note.txt" })

@@ -164,12 +164,30 @@ The supplied Compose file keeps the home and workspace volumes across restarts. 
 
 Keep the HTTP listener private. For access from another device, place an HTTPS reverse proxy on a trusted network in front of it. Preserve the original `Host` and `Origin` headers. Forward the whole site, including `/api`, without caching. Choose a dedicated hostname, allow request bodies of at least 6 MiB and protect the proxy with your normal access controls. Set the exact lowercase host with optional nonstandard port.
 
+On loopback, use `127.0.0.1:PORT` or `localhost:PORT` with the matching HTTP origin. For a public host the origin must match `https://HOST`, including a configured port. CLI and native clients can omit `Origin`. An empty, repeated or malformed origin is refused. Send one `Content-Type: application/json` header, optionally with `charset=utf-8`.
+
+The HTTP parser accepts up to 6 MiB (6,291,456 bytes) of request body for application validation. Invalid JSON at that size returns HTTP 400. A declared body one byte larger returns HTTP 413 before the workspace handles the request. Individual commands and attachments have their own smaller limits.
+
 ```sh
 bloodwaffle server --public-host workspace.example.org --no-login-link
 bloodwaffle login --public-host workspace.example.org
 ```
 
 Run the second command in a different terminal. In Compose, append `--public-host` and the hostname to the existing container command, keeping `--host 0.0.0.0 --no-login-link --folder /workspace` and the loopback port mapping. Use `docker compose exec bloodwaffle bloodwaffle login --public-host workspace.example.org`. Binding to all interfaces on a host without isolation exposes cleartext HTTP. The host check is an additional application check and cannot replace transport protection.
+
+## Private operational events
+
+Start the server with `--operational-events` to keep local diagnostics. The default is off. Only the server’s operating system account should have access to `operations.json` in the private data directory. The server writes the file with mode `0600` and exposes no web or native endpoint for it. To inspect the newest entries on the host, use the data directory you supplied to `--dir` or the default shown here.
+
+```sh
+jq '.[-10:]' "$HOME/.bloodwaffle/operations.json"
+```
+
+The JSON array is in recording order. Each entry has a Unix timestamp in milliseconds (`time`), a local person ID (`actor`, or 0 for the server), an `operation`, an `outcome` and numeric IDs (`target` and `subject`, or 0 when unused). A grant targets an item and identifies the person or group as its subject. A device revocation targets a login or link ID. No prompt, command, file content, path, credential, link token or person name is included.
+
+The server records successful startup and failed workspace loads, access and coding policy changes, sign-ins, sign-outs, links, request and plan approvals, tool decisions and snapshot failures. A tool decision records permission only. Inspect the session to determine whether the tool ran. An access change marked `committed` completed its ordered save. A `failed` save leaves the previous snapshot in place. A `sync-pending` change is visible, and `sync` with outcome `confirmed` means the same snapshot passed a subsequent sync check.
+
+The file retains the latest 256 records across restarts, bounded to 64 KiB. Disabling the option leaves the file in place. Remove it with the server stopped to discard the records. The server skips unreadable, malformed or oversized logs. These best-effort diagnostics can have gaps after a crash or storage fault. They provide no tamper protection, are separate from site backups and never leave the host through the server.
 
 ## Storage and recovery
 
@@ -187,6 +205,8 @@ When the Mac client starts a prompt, it supplies the model catalogue revision, e
 
 The browser asks for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` option still receive complete rows.
 
+For repeatable measurements of workspace size, save costs and interactive latency, see the [storage benchmark](storage-benchmark.md).
+
 ### Back up and restore
 
 Run `bloodwaffle backup` while the server is running or stopped. It prints the path to a private snapshot of the last committed `site.json` in the data directory. Pass the same `--dir` as the server. A live backup excludes partial replies, open terminals and other in-memory state. It includes attachments, private model history, project paths, grants and hashed sign-in credentials. Keep a protected copy off the host. Manual backups remain until you remove them.
@@ -202,6 +222,26 @@ bloodwaffle server --dir "$HOME/bloodwaffle-restored" --port 8799
 Restore refuses existing directories. It preserves people, spaces and grants, clears logins, pending links and send receipts, and issues a fresh owner link on normal startup. Turns in progress appear as interrupted. Inspect the project before continuing because commands or writes may already have completed.
 
 Back up `models.json`, `providers.json`, environment secrets and project folders separately. For a consistent copy across files, stop the server with `bloodwaffle stop` and wait for exit, or run `docker compose stop`. Back up both Compose volumes. For an online site snapshot in Compose, run `docker compose exec bloodwaffle bloodwaffle backup` and copy the printed path out of the data volume. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind.
+
+### Recover after an upgrade
+
+On startup, if the current format adds fields to an existing site, Bloodwaffle first saves the original bytes in a private `pre-upgrade-<digest>.json` alongside `site.json`. This happens before expired links are removed or interrupted turns are reconciled. The same original always uses the same filename. A compatible restart or patch release with no format changes creates no extra copy. A failed backup or unsupported newer field stops startup with the original intact.
+
+These copies are separate from rotating history. They contain private data and can include credentials in hashed form. Allow room for the original, backup and replacement. Keep an independent protected copy of the site, provider settings, secrets and project files before upgrading. Keep the matching earlier binary.
+
+To recover, stop the upgraded server, wait for it to exit and keep its directory intact. Select the matching pre-upgrade file and a **new** directory. Run the earlier release’s restore command under the same account. For example, replace the binary path and digest below with the actual values.
+
+```sh
+old="$HOME/releases/bloodwaffle-0.1.6/bloodwaffle"
+snapshot="$HOME/.bloodwaffle/pre-upgrade-<digest>.json"
+target="$HOME/bloodwaffle-recovered"
+"$old" restore --from "$snapshot" --dir "$target"
+"$old" server --dir "$target" --port 8799 --no-login-link
+```
+
+In another terminal run `"$HOME/releases/bloodwaffle-0.1.6/bloodwaffle" login --dir "$HOME/bloodwaffle-recovered"`. Check the workspace, grants, plans, attachments and interrupted turns. Restore clears logins, sign-in links, invitations and send receipts. No tool resumes automatically. Inspect the project separately for work already performed. Keep the earlier binary away from the upgraded directory.
+
+Restore `models.json`, `providers.json` and environment secrets separately if needed, using versions compatible with the earlier server. Recheck project paths before enabling tools. Browser session drafts, Mac drafts and unsent attachments live on the client and are outside the site snapshot.
 
 ### Automatic retention
 
@@ -228,6 +268,8 @@ Stopping a response before tools start does not trigger recovery. Bloodwaffle ma
 The journal stores call names, identifiers and completion status. The site also holds the separate model conversation with tool arguments and results, plan state, file paths and content fingerprints. Only people with machine access and Participant rights in a session can view its detailed recovery, file change and verification entries. Back up the site before upgrading. Existing sites acquire the new fields when loaded.
 
 ## Project files and drafts
+
+Uploads and new agent files are written and synced in the destination directory before appearing under their final name. This requires hard-link support. A competing file keeps its contents, and a symlink in the destination path is refused. If the server reports that the new file is visible but folder sync or cleanup failed, inspect the destination before taking any further action.
 
 Agent writes and browser uploads create files with mode `0600`. In a group-writable parent directory they use `0660` when the new file belongs to the directory’s group. Set the setgid bit on shared directories where needed for group inheritance. Edits preserve existing file modes. Server data stays private. Shell commands and terminals inherit the restrictive `0077` umask because they can change directories.
 

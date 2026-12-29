@@ -235,6 +235,10 @@ test("native store drives an isolated Blood server and streaming model", async (
                 content: "api_key=fixture_value\n",
               },
             },
+            {
+              name: "write",
+              args: { path: "AGENTS.md", content: "review only" },
+            },
           ],
         };
       }
@@ -316,6 +320,7 @@ test("native store drives an isolated Blood server and streaming model", async (
     Buffer.from([0, 1, 2]),
   );
   await assert.rejects(stat(join(folder, "declined.txt")), { code: "ENOENT" });
+  await assert.rejects(stat(join(folder, "AGENTS.md")), { code: "ENOENT" });
   assert.equal(
     requests.filter((messages) => messages.at(-1).content === "Review tools")
       .length,
