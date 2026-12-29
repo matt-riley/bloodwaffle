@@ -13,11 +13,13 @@ struct Observation {
 
 struct DeliveredRead { id: u64, hash: str }
 
-fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+struct FileVersion { hash: str, text: str = "" }
+
+fn disk_version(path: str) -> FileVersion needs { Native, std.sys.Fs } fails { Problem } {
     let st = try std.sys.Fs.lstat(path)
     match st {
         .Err(e) => {
-            if e.kind is .NotFound { return "missing" }
+            if e.kind is .NotFound { return FileVersion { hash: "missing" } }
             fail invalid("Cannot check the current file.")
         }
         .Ok(info) => {
@@ -26,7 +28,11 @@ fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
     }
     let bytes = file_bytes(path)?
     let text = std.text.from_utf8(bytes) ?? fail invalid("Expected a UTF-8 file.")
-    fingerprint(text)
+    FileVersion { hash: fingerprint(text), text }
+}
+
+fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    disk_version(path)?.hash
 }
 
 fn remember_file(mut seen: Vec<Observation>, path: str, hash: str) {

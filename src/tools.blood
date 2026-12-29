@@ -1,11 +1,11 @@
 namespace bloodwaffle
 
-fn tool_path(opts: Settings, dir: str, path: str, create: bool) -> str needs { Native, std.sys.Fs } fails { Problem } {
-    resolve_operand(opts, dir, path, if create { .Create } else { .File })?
+fn tool_path(opts: Settings, dir: str, path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    resolve_operand(opts, dir, path, .File)?
 }
 
 @derive(Copy)
-enum Operand { File, Create, Inspect }
+enum Operand { File, Inspect, Modify }
 
 fn resolve_operand(opts: Settings, dir: str, path: str, intent: Operand) -> str needs { Native, std.sys.Fs } fails { Problem } {
     let base = canonical(opts.folder)?
@@ -21,10 +21,10 @@ fn resolve_operand(opts: Settings, dir: str, path: str, intent: Operand) -> str 
         dest.push("/$part")
         if dest == dir || dest.starts_with("$dir/") { fail denied() }
         if std.sys.Fs.exists(dest) ?? false {
-            dest = canonical(dest)?
+            let actual = canonical(dest)?
+            if intent is .Modify && actual != dest { fail invalid("Cannot edit through a link.") }
+            dest = actual
             if !dest.starts_with("$base/") || dest == dir || dest.starts_with("$dir/") { fail denied() }
-        } else if intent is .Create && j+1 < parts.len() {
-            std.sys.Fs.create_dir(dest) ?? fail unavailable("Cannot make the parent directory.")
         }
     }
     if dest == base && !(intent is .Inspect) { fail invalid("Expected a file path.") }
@@ -33,7 +33,7 @@ fn resolve_operand(opts: Settings, dir: str, path: str, intent: Operand) -> str 
 
 struct FileResult { text: str, fullRead: str = "" }
 
-fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mut gate: Verification, delivered: Vec<DeliveredRead>) -> FileResult needs { Native, std.sys.Fs } fails { Problem } {
+fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mut gate: Verification, delivered: Vec<DeliveredRead>) -> FileResult needs { Native, std.sys.Fs, std.sys.Random } fails { Problem } {
     if !coding_enabled(opts.coding, call.name) { fail denied() }
     let doc = std.json.Doc.parse(call.args) ?? fail invalid("Malformed tool arguments.")
     let n = doc.root()
@@ -42,23 +42,25 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
     if call.name == "write" {
         let .Some(value) = n.get("content") else { fail invalid("Missing content.") }
         let .Some(text) = value.as_str() else { fail invalid("Expected text content.") }
-        let path = tool_path(opts, dir, requested, false)?
-        let expected = disk_hash(path)?
+        let path = resolve_operand(opts, dir, requested, .Modify)?
+        let current = disk_version(path)?
+        let expected = current.hash
         check_revision(seen, path, expected, true, delivered)?
         reject_placeholder(text)?
-        if tool_path(opts, dir, requested, true)? != path { fail stale_file() }
         let prior: Vec<str> = []
-        if opts.coding.read && expected != "missing" {
-            if (try file_bytes(path)) is .Ok(bytes) { prior = debug_lines(std.text.from_utf8(bytes) ?? "") }
+        if expected == "missing" {
+            create_project(opts.folder, path, text)?
+        } else {
+            if opts.coding.read { prior = debug_lines(current.text) }
+            replace_project(path, current.text, text)?
         }
-        write_project(path, text, expected)?
         let hash = fingerprint(text)
         remember_file(mut seen, path, hash)
         mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash, prior)
         return FileResult { text: "Wrote ${text.len()} bytes to $label" }
     }
     if call.name == "read" || call.name == "edit" {
-        let path = tool_path(opts, dir, requested, false)?
+        let path = resolve_operand(opts, dir, requested, if call.name == "edit" { .Modify } else { .File })?
         if call.name == "read" && (try std.sys.Fs.lstat(path)) is .Err(err) {
             if err.kind is .NotFound {
                 remember_file(mut seen, path, "missing")
@@ -86,57 +88,13 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         let expected = fingerprint(original)
         check_revision(seen, path, expected)?
         let updated = edit_content(original, n)?
-        write_project(path, updated, expected)?
+        replace_project(path, original, updated)?
         let hash = fingerprint(updated)
         remember_file(mut seen, path, hash)
         mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash, debug_lines(original))
         return FileResult { text: "Edited $label" }
     }
     fail invalid("Unknown tool.")
-}
-
-// Stage beside the target so a failed write never truncates the original.
-// Restore the original permission bits after the server's restrictive umask.
-fn write_project(path: str, text: str, expected: str) needs { Native, std.sys.Fs } fails { Problem } {
-    let mode: u32 = 384
-    if (try std.sys.Fs.stat(path)) is .Ok(st) {
-        if !(st.kind is .File) { fail invalid("Choose a regular file.") }
-        mode = st.mode.to_u32() & 511
-    }
-    let file = std.sys.AtomicFile.create(path, 384) ?? fail unavailable("Cannot stage this change.")
-    if expected == "missing" && Native.project_group(directory(path), file.temp_path().to_str() ?? "") == 1 {
-        mode = 432 // 0660
-    }
-    if expected != "missing" && Native.preserve_group(path, file.temp_path().to_str() ?? "", mode) != 1 {
-        std.sys.AtomicFile.abort(move file)
-        fail conflict("Cannot safely preserve file ownership and permissions. Check the owner and group.")
-    }
-    let result = try stage_text(file, text, mode)
-    if result is .Err(e) {
-        std.sys.AtomicFile.abort(move file)
-        fail e
-    }
-    if expected == "missing" {
-        // Publish without replacing a file that appeared during staging.
-        let linked = try std.sys.Fs.link_os(file.temp_path(), std.path.OsPath.from_str(path))
-        std.sys.AtomicFile.abort(move file)
-        if linked.is_err() { fail conflict("Could not create the file exclusively. Read it before retrying.") }
-        return
-    }
-    if (disk_hash(path) ?? "") != expected {
-        std.sys.AtomicFile.abort(move file)
-        fail stale_file()
-    }
-    std.sys.AtomicFile.commit(move file) ?? fail unavailable("Could not publish the change.")
-}
-
-fn stage_text(file: std.sys.AtomicFile, text: str, mode: u32) needs { std.sys.Fs } fails { Problem } {
-    file.write_all(text) ?? fail unavailable("Could not write the file.")
-    if mode != 384 {
-        let fd = std.sys.Fs.open_os(file.temp_path(), .WriteOnlyNoFollow) ?? fail unavailable("Could not open the staged file.")
-        defer { std.sys.Fs.close(move fd) ?? () }
-        std.sys.set_file_mode(fd, mode) ?? fail unavailable("Cannot restore file permissions.")
-    }
 }
 
 struct FilePage { text: str, complete: bool }
@@ -178,6 +136,7 @@ fn replacement(content: str, args: std.json.DocNode) -> Replacement fails { Prob
     let old = field(args, "oldText").replace("\r\n", "\n")
     let .Some(value) = args.get("newText") else { fail invalid("newText is required.") }
     let .Some(new_text) = value.as_str() else { fail invalid("newText must be a string.") }
+    reject_placeholder(old)?
     reject_placeholder(new_text)?
     if old.is_empty() { fail invalid("oldText cannot be empty.") }
     let start = std.text.find(content, old) ?? fail invalid("oldText was not found. Read the file and retry.")

@@ -170,7 +170,8 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) ->
         last = event.id
         let e = event.clone()
         // Attachment labels can reveal private document titles or file paths.
-        if e.kind == "prompt" && (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
+        if (e.kind == "prompt" || e.kind == "steer" || e.kind == "follow_up") &&
+            (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
         if !machine && (e.kind == "tool" || e.kind == "tool-error" || e.kind == "error") {
             e.detail = ""
             e.text = if e.kind == "error" { "The agent encountered an error. Ask the host for details." } else { "" }
@@ -362,7 +363,7 @@ fn read_project_path(path: str, base: str, relative: str, cfg: Config) -> Files 
         let rows = std.sys.Fs.list(path) ?? fail missing()
         out.directory = true
         for row in rows {
-            if private_path(row.name) || inside_data("$path/${row.name}", cfg.dir) { continue }
+            if private_path("${path[base.len()..]}/${row.name}") || inside_data("$path/${row.name}", cfg.dir) { continue }
             if row.kind is .Dir || row.kind is .File {
                 out.files.push(FileInfo { name: row.name.clone(), directory: row.kind is .Dir })
             }

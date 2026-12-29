@@ -977,6 +977,48 @@ async function ownerPage(t, options) {
   return { ...fixture, page };
 }
 
+test("manual skills are offered as leading commands and show their expansion in the transcript", async (t) => {
+  const { page, folder, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const path = join(folder, ".agents/skills/manual");
+  await mkdir(path, { recursive: true });
+  await writeFile(
+    join(path, "SKILL.md"),
+    "---\ndescription: Check the project\ndisable-model-invocation: true\n---\nRun the test suite.",
+  );
+  await api(token, { op: "defaults", id: 2, folder, flag: true });
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Discuss @");
+  await page.getByRole("option", { name: /Welcome/ }).waitFor();
+  assert.equal(await page.getByRole("option", { name: /manual/ }).count(), 0);
+  await prompt.fill("@man");
+  await page.getByRole("option", { name: /manual/ }).click();
+  assert.equal(await prompt.inputValue(), "@manual ");
+  await click(page, "Send");
+  await page.getByText(/Expanded @manual/).waitFor();
+  assert.equal(await page.getByText("Run the test suite.").count(), 0);
+});
+
+test("trusting instructions still shows the Git execution reason before running a local query", async (t) => {
+  const { page, folder, api } = await ownerPage(t, {
+    respond: (_, round) =>
+      round === 1
+        ? { calls: [{ name: "bash", args: { command: "git status" } }] }
+        : { text: "Done." },
+  });
+  const token = await browserToken(page);
+  await api(token, { op: "defaults", id: 2, folder, flag: true });
+  await page.locator("#prompt").fill("Check this checkout");
+  await click(page, "Send");
+  await click(page, "Allow bash?");
+  const review = page.getByRole("dialog");
+  await review
+    .getByText(/Git may run commands from project configuration/)
+    .waitFor();
+  await click(review, "Decline");
+  await page.getByText("Done.", { exact: true }).waitFor();
+});
+
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
     respond: () => ({

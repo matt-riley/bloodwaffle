@@ -40,17 +40,21 @@ fn read_usage(mut usage: Usage, api: str, node: std.json.DocNode) {
 // Estimate ordinary text at two ASCII bytes per token. Count non-ASCII
 // bytes and escaped characters separately. These are planning estimates,
 // not a replacement for the provider's tokenizer.
-fn text_cost(value: str) -> u64 {
-    let bytes: [u8] = value
-    let cost = bytes.len
-    for b in bytes {
-        if b >= 128 || b < 32 || b == 34 || b == 92 { cost += 1 }
-    }
-    (cost + 1) / 2
+fn byte_units(b: u8) -> u64 {
+    if b >= 128 || b < 32 || b == 34 || b == 92 { 2 } else { 1 }
 }
 
+fn text_units(value: str) -> u64 {
+    let bytes: [u8] = value
+    let units: u64 = 0
+    for b in bytes { units += byte_units(b) }
+    units
+}
+
+fn text_cost(value: str) -> u64 { (text_units(value) + 1) / 2 }
+
 fn fixed_cost(opts: Settings) -> u64 {
-    // Includes the request envelope, formatting and possible omission note.
+    // Includes the request envelope and formatting.
     let total = 128 + text_cost(system_prompt(opts))
     for s in specifications(opts.coding) {
         total += 32 + (s.name.len() + s.description.len() + s.schema.len() + 2) / 3
@@ -96,41 +100,63 @@ fn preceding_batch(history: Vec<Message>, end: u64) -> u64 {
     first
 }
 
+const SHORTENED: str = "\n[Tool result shortened for context. Reread if needed.]"
+
+// Keep the rounding shared with the marker, then retreat to a whole scalar.
+fn shortened_text(value: str, tokens: u64) -> str fails { Problem } {
+    let units = text_units(SHORTENED)
+    if units > 2 * tokens { fail invalid("The latest tool batch exceeds the context window. Reduce tool output or select a larger model.") }
+    let end: u64 = 0
+    let bytes: [u8] = value
+    for b in bytes {
+        units += byte_units(b)
+        if units > 2 * tokens { break }
+        end += 1
+    }
+    let prefix = clip(value, end)
+    prefix.push(SHORTENED)
+    prefix
+}
+
+@derive(Copy)
+struct ToolCost { index: u64, tokens: u64 }
+
 // Keep every ID and argument of the current batch, even when the combined
 // tool output is too large. Bound only the outgoing text, never the journal.
 fn fit_latest(mut batch: Vec<Message>, mut room: Cost, model: Model, mut usage: Usage) fails { Problem } {
     let cost = history_cost(batch, 0, batch.len(), model)
     if fit(mut room, cost) { return }
-    let tools: u64 = 0
-    for m in batch {
-        if m.role != "tool" { continue }
-        cost.tokens -= text_cost(m.text)
-        tools += 1
+    let tools: Vec<ToolCost> = []
+    for i in 0..batch.len() {
+        if batch[i].role != "tool" { continue }
+        let tokens = text_cost(batch[i].text)
+        cost.tokens -= tokens
+        tools.push(ToolCost { index: i, tokens })
     }
-    if tools == 0 || cost.tokens + tools * 64 > room.tokens || cost.images > room.images {
+    if tools.is_empty() || cost.tokens > room.tokens || cost.images > room.images {
         fail invalid("The latest tool batch exceeds the context window. Reduce tool output or select a larger model.")
     }
-    let limit = (room.tokens - cost.tokens) / tools
-    for m in mut batch {
-        if m.role != "tool" || text_cost(m.text) <= limit { continue }
-        m.text = clip(m.text, limit - 56)
-        m.readId = 0
-        m.text.push("\n[Tool result shortened for context. Reread if needed.]")
+    // Spend only the actual cost of small results. Redistribute the
+    // remainder among larger siblings without reordering the messages.
+    tools.sort_by_key { tool => tool.tokens }
+    let left = room.tokens - cost.tokens
+    for j in 0..tools.len() {
+        let limit = left / (tools.len() - j)
+        if tools[j].tokens <= limit { left -= tools[j].tokens; continue }
+        let i = tools[j].index
+        batch[i].text = shortened_text(batch[i].text, limit)?
+        batch[i].readId = 0
+        left -= text_cost(batch[i].text)
         usage.shortened += 1
     }
     if !fit(mut room, history_cost(batch, 0, batch.len(), model)) { fail invalid("Tool output exceeds the context window.") }
 }
 
-fn request_history(model: Model, mut opts: Settings, history: Vec<Message>, active: u64, compact: bool,
+fn fit_history(model: Model, history: Vec<Message>, active: u64, compact: bool, mut room: Cost,
     mut usage: Usage) -> Vec<Message> fails { Problem } {
-    usage.contextWindow = model.context
-    usage.outputLimit = model.maxTokens
-    let fixed = fixed_cost(opts)
-    if fixed + model.maxTokens >= model.context {
-        fail invalid("The system instructions, tools and output limit fill the context window. Shorten the instructions or reduce the output limit.")
-    }
-    let budget = model.context - model.maxTokens
-    let room = Cost { tokens: budget - fixed, images: 16 * 1024 * 1024 }
+    usage.shortened = 0
+    usage.omitted = 0
+    usage.previous = 0
     let end = history.len()
     if end == 0 { return [] }
     // Steering can add several user messages while a large tool result is
@@ -173,11 +199,44 @@ fn request_history(model: Model, mut opts: Settings, history: Vec<Message>, acti
     }
     for item in latest { result.push(item.clone()) }
     for i in suffix..end { result.push(history[i].clone()) }
-    usage.estimatedInput = budget - room.tokens
     usage.previous = current - first
     usage.omitted = end - result.len()
+    result
+}
+
+fn context_notice(omitted: u64, shortened: u64) -> str {
+    "\nContext limits omitted $omitted older messages and shortened $shortened tool results. Check current project state before relying on missing details."
+}
+
+fn request_history(model: Model, mut opts: Settings, history: Vec<Message>, active: u64, compact: bool,
+    mut usage: Usage) -> Vec<Message> fails { Problem } {
+    usage.contextWindow = model.context
+    usage.outputLimit = model.maxTokens
+    let fixed = fixed_cost(opts)
+    if fixed + model.maxTokens >= model.context {
+        fail invalid("The system instructions, tools and output limit fill the context window. Shorten the instructions or reduce the output limit.")
+    }
+    let budget = model.context - model.maxTokens
+    let room = Cost { tokens: budget - fixed, images: 16 * 1024 * 1024 }
+    let result = fit_history(model, history, active, compact, mut room, mut usage)?
     if usage.omitted > 0 || usage.shortened > 0 {
-        opts.instructions.push("\nContext limits omitted ${usage.omitted} older messages and shortened ${usage.shortened} tool results. Check current project state before relying on missing details.")
+        // Only shortened requests pay for the notice and any new system
+        // heading. Reserve enough digits even if fitting drops another turn.
+        let reserved = opts.clone()
+        reserved.instructions.push(context_notice(history.len(), history.len()))
+        let withNotice = fixed_cost(reserved)
+        if withNotice >= budget { fail invalid("The context window cannot fit the instructions and omission notice.") }
+        if room.tokens < withNotice - fixed {
+            room = Cost { tokens: budget - withNotice, images: 16 * 1024 * 1024 }
+            result = fit_history(model, history, active, compact, mut room, mut usage)?
+        }
+        opts.instructions.push(context_notice(usage.omitted, usage.shortened))
+    }
+    adapt_history(mut result, model)
+    let actual = history_cost(result, 0, result.len(), model)
+    usage.estimatedInput = fixed_cost(opts) + actual.tokens
+    if usage.estimatedInput > budget || actual.images > 16 * 1024 * 1024 {
+        fail invalid("The final model request exceeds the context window. Shorten the prompt or select a larger model.")
     }
     result
 }
