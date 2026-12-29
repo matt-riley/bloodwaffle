@@ -1,0 +1,93 @@
+namespace bloodwaffle
+
+// Advance collection independently of delivery. The worker must have read
+// the original content before we make an intervening edit or policy change.
+priv fn barrier_root() -> str needs { Native, std.sys.Env, std.sys.Random, std.sys.Fs } fails { Problem } {
+    let path = "${canonical(std.sys.temp_dir())?}/bw-worker-${secret()?}"
+    std.sys.Fs.make_dir_all("$path/project") ?? fail unavailable("Could not create fixture project.")
+    std.sys.Fs.make_dir_all("$path/site") ?? fail unavailable("Could not create fixture site.")
+    path
+}
+
+test "worker barrier holds a completed Git review before a conflicting edit" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
+        let root = barrier_root()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        std.sys.Fs.make_dir_all("$folder/.git/objects")?
+        std.sys.Fs.make_dir_all("$folder/.git/refs/heads")?
+        std.sys.Fs.write_atomic("$folder/.git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.Fs.write_atomic("$folder/note.txt", "Before review\n")?
+        let rt = Runtime { db: fresh("Owner", folder, 1), cfg: Config { dir: "$root/site", folder }, jobs: Vec.new_linear<Job>() }
+        defer close_runtime(move rt)
+        let request = Action { op: "changes", id: 2, text: "note.txt" }
+        let _ = review_request(mut rt, OWNER, 1, request)?
+        request.token = rt.reviews.queue[0].token.clone()
+        let deadline = monotonic_ms() + 10000
+        while rt.reviews.queue[0].done.is_none() {
+            assert monotonic_ms() < deadline
+            poll_reviews(mut rt.reviews, rt.uptime)
+        }
+        let .Some(done) = rt.reviews.queue[0].done else { assert false; return }
+        assert done.error.is_none() && done.encoded.contains("Before review")
+        assert rt.reviews.workers.is_empty()
+        std.sys.Fs.write_atomic("${rt.cfg.folder}/note.txt", "Changed after the worker completed\n")?
+        let .Err(problem) = try review_request(mut rt, OWNER, 1, request) else { assert false; return }
+        assert problem.status == 409 && problem.error.contains("repository changed")
+    }
+}
+
+test "worker barrier holds search and shell samples until permission changes" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
+        for name in ["code_search", "bash"] {
+            let root = barrier_root()?
+            defer { std.sys.Fs.remove_tree(root) ?? () }
+            let folder = "$root/project"
+            std.sys.Fs.write_atomic("$folder/note.ts", "// SearchTerm private result\n")?
+            let db = fresh("Owner", folder, 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Run" }, 2)?
+            let i = locate(db, id)?
+            db.places[i].running = true
+            begin_login(mut db, OWNER, "test", 2)
+            let login = db.logins[0].id
+            let rt = Runtime { db, cfg: Config { dir: "$root/site", folder }, jobs: Vec.new_linear<Job>(), uptime: 3 }
+            defer close_runtime(move rt)
+            let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+            let shell = name == "bash"
+            let args = if shell { r#"{"command":"echo ran > proof.txt"}"# } else { r#"{"query":"SearchTerm","regex":true}"# }
+            let call = Call { name: name.clone(), id: "sample", args }
+            rt.jobs.push_linear(Job { id, who: OWNER, login, model, tools: [call], started: 2, round: 1,
+                decision: 1, approvedBy: OWNER, approvedLogin: login, children: Vec.new_linear<std.sys.IoChild>() })
+
+            tick(mut rt, 3)
+            if shell { tick(mut rt, 3) }
+            let deadline = monotonic_ms() + 10000
+            while !rt.scans.threads.is_empty() || !rt.scans.inspections.is_empty() {
+                assert monotonic_ms() < deadline
+                collect_scans(mut rt)
+                collect_inspections(mut rt)
+            }
+
+            let before = snapshot(rt, OWNER, id)?
+            assert before.events.is_empty() && before.live.tool == name
+            if shell {
+                assert before.live.progress == "Sampling project before command…"
+                let .Some(sample) = rt.jobs.view_linear()[0].inspected else { assert false; return }
+                assert sample.kind == .BeforeShell && sample.baseline.files[0].path == "note.ts"
+            } else {
+                assert before.live.progress == "Searching project…"
+                let .Some(result) = rt.jobs.view_linear()[0].scanResult else { assert false; return }
+                assert !result.failed && result.text.contains("private result")
+            }
+
+            let coding = Coding { own: true, read: shell, bash: !shell }
+            let _ = transact(mut rt, OWNER, "test", Action { op: "coding", id: 2, coding }, 4)?
+            tick(mut rt, 5)
+            if shell { tick(mut rt, 6) }
+            let after = snapshot(rt, OWNER, id)?
+            assert after.events.len() == 1 && after.events[0].kind == "tool-error"
+            assert after.events[0].text.contains("disabled") && !std.json.encode(after).contains("private result")
+            assert !std.sys.Fs.exists("$root/project/proof.txt")?
+        }
+    }
+}

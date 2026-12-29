@@ -5281,10 +5281,18 @@ test("pending links and requests have limits and release capacity when used or d
   }
 });
 
-test("project scans yield to other clients and discard results when reads are disabled", async (t) => {
+test("a pending search respects a change in read policy and a fresh search can proceed", async (t) => {
+  // Hold the tool request at the model boundary. The companion Blood test
+  // holds an actual search result after the worker finishes, before delivery.
+  const release = Promise.withResolvers();
+  let pending = false;
   const { call, base, folder, requests, done } = await agent(t, {
-    respond: ({ messages }) =>
-      messages.at(-1).role === "user"
+    respond: async ({ messages }, round) => {
+      if (round === 1) {
+        pending = true;
+        await release.promise;
+      }
+      return messages.at(-1).role === "user"
         ? {
             calls: [
               {
@@ -5293,36 +5301,25 @@ test("project scans yield to other clients and discard results when reads are di
               },
             ],
           }
-        : { text: "Finished" },
+        : { text: "Finished" };
+    },
   });
-  // Force a full traversal with only one match. Assert ordering, not a
-  // machine-dependent time limit, by changing policy before delivery.
-  const source = "const value = 'A normal line of project source';\n".repeat(
-    10000,
-  );
-  for (let i = 0; i < 8; i++)
-    await writeFile(
-      join(folder, i + ".ts"),
-      source + (i ? "" : "// SearchTerm private result\n"),
-    );
+  await writeFile(join(folder, "note.ts"), "// SearchTerm private result\n");
   const { id } = await call("prompt", { id: 2, text: "Inspect project" });
-  const deadline = Date.now() + 10000;
-  while (true) {
-    assert(Date.now() < deadline, "search never started");
+  try {
+    await until(() => pending);
     const s = await call("state", { id });
-    assert(
-      !s.events.some((e) => e.kind === "tool" || e.kind === "tool-error"),
-      "scan completed synchronously",
-    );
-    if (s.live.tool === "code_search" && s.live.progress.includes("Searching"))
-      break;
     assert(s.rows.find((p) => p.id === id).running);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert(!s.events.some((e) => e.kind === "tool" || e.kind === "tool-error"));
+    await call("coding", { id: 2, coding: { own: true, read: false } });
+    const health = await fetch(base + "/health", {
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(health.status, 200);
+    await health.text();
+  } finally {
+    release.resolve();
   }
-  await call("coding", { id: 2, coding: { own: true, read: false } });
-  const health = await fetch(base + "/health");
-  assert.equal(health.status, 200);
-  await health.text();
   const result = await done(id);
   assert(
     result.events.some(
@@ -7221,9 +7218,12 @@ test("Git review binds results to the requesting device and current file revisio
   const request = { op: "changes", id: 2, text: "note.txt" };
   const { pending } = await api(token, request, 202);
   await api(other, { ...request, token: pending }, 403);
-  await new Promise((resolve) => setTimeout(resolve, 450));
-  await writeFile(join(folder, "note.txt"), "This changed after the review\n");
+  // A completed HTTP fetch consumes the ticket. The worker barrier test
+  // additionally edits between completion and collection of an unused ticket.
+  const first = await api(token, { ...request, token: pending });
+  assert.match(first.patch, /\+Another/);
   await api(token, { ...request, token: pending }, 409);
+  await writeFile(join(folder, "note.txt"), "This changed after the review\n");
   assert.match((await call("changes", request)).patch, /\+This changed/);
 });
 
