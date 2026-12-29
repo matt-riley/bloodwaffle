@@ -948,6 +948,83 @@ test("mobile navigation, prompt ideas and draft audience survive resizing", asyn
   }
 });
 
+test("a hidden tab drains a busy PTY without keeping it active and resumes foreground input", async (t) => {
+  const { page } = await ownerPage(t);
+  const packets = [];
+  let output = "",
+    active = 0,
+    overlap = false;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "term") return route.continue();
+    if (++active > 1) overlap = true;
+    const packet = {
+      at: performance.now(),
+      kind: body.kind,
+      serial: body.serial,
+    };
+    packets.push(packet);
+    try {
+      const response = await route.fetch();
+      const reply = await response.json();
+      const chunk = Buffer.from(reply.data, "base64").toString();
+      output += chunk;
+      if (chunk.includes("echo=")) packet.echoAt = performance.now();
+      await route.fulfill({ response });
+    } finally {
+      active--;
+    }
+  });
+  const visibility = (hidden) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await page.keyboard.type("printf 'foreground=%s\\n' ready");
+  await page.keyboard.press("Enter");
+  await until(() => output.includes("foreground=ready"));
+  const idle = async () => {
+    const at = packets.length;
+    await page.waitForTimeout(1700);
+    return packets.slice(at);
+  };
+  const foreground = await idle();
+  await page.keyboard.type(
+    "sleep 2; head -c 131072 /dev/zero | tr '\\0' x; printf 'background=%s\\n' done",
+  );
+  await page.keyboard.press("Enter");
+  await visibility(true);
+  const hidden = await idle();
+  await until(() => output.includes("background=done"));
+  assert(output.includes("x".repeat(131072)));
+  await visibility(false);
+  const timings = [];
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.type("printf 'echo=%s\\n' " + i);
+    const start = performance.now();
+    await page.keyboard.press("Enter");
+    await until(() => output.includes("echo=" + i));
+    const packet = packets.find((p) => p.at >= start && p.echoAt);
+    assert(packet && packet.kind !== "drain");
+    timings.push((packet.echoAt - start).toFixed(2));
+  }
+  await click(page, "End terminal");
+  t.diagnostic(
+    "Idle exchanges in 1.7s foreground/hidden " +
+      foreground.length +
+      "/" +
+      hidden.length +
+      ", echo ms " +
+      timings.join(", "),
+  );
+  assert(!overlap);
+  assert(packets.every((p, i) => p.serial === i + 1));
+  assert(hidden.length > 0 && hidden.length < foreground.length);
+  assert(hidden.some((p) => p.kind === "drain"));
+});
+
 test("terminal retries a lost acknowledgement in the same shell exactly once", async (t) => {
   const { base, link, folder } = await setup(t);
   const browser = await pw[browserName].launch({ headless: true });
@@ -2941,6 +3018,35 @@ test("hiding a terminal keeps its shell through Escape, a file attachment and na
   await click(page, "End terminal");
   await page.locator("#panel").waitFor({ state: "hidden" });
   assert.deepEqual(actions, ["term-open", "term-close"]);
+});
+
+test("offline state polls back off and an online event refreshes immediately", async (t) => {
+  const { page } = await ownerPage(t);
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fixturePolls = 0;
+    window.disconnected = true;
+    window.fetch = (...args) => {
+      if (JSON.parse(args[1]?.body || "{}").op === "state") {
+        window.fixturePolls++;
+        if (window.disconnected)
+          return Promise.reject(new TypeError("Connection unavailable"));
+      }
+      return fetch(...args);
+    };
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const warning = page.locator("#warning");
+  await warning.filter({ hasText: "Connection interrupted" }).waitFor();
+  await page.waitForTimeout(4400);
+  const count = await page.evaluate(() => window.fixturePolls);
+  t.diagnostic("Offline state requests over 4.4s " + count);
+  await page.evaluate(() => {
+    window.disconnected = false;
+    window.dispatchEvent(new Event("online"));
+  });
+  await warning.waitFor({ state: "hidden", timeout: 1500 });
+  assert.equal(count, 2);
 });
 
 test("reconnecting with no state changes keeps the last known disk warning", async (t) => {

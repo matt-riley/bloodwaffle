@@ -183,6 +183,8 @@ When a client supplies the selected document’s version, the server can mark it
 
 For repeatable measurements of workspace size, save costs and interactive latency, see the [storage benchmark](storage-benchmark.md).
 
+The browser pauses state polling in a hidden tab. The Mac app polls an inactive or covered window every six seconds. Failed state reads back off to at most 15 seconds. Returning to a visible window or tab refreshes the state immediately. Terminal output continues to drain in the background, with slower polling when the shell is idle. After 20 minutes without foreground activity or new input, the server closes the shell. Background drainage and duplicate replies do not renew that deadline.
+
 ### Back up and restore
 
 Run `bloodwaffle backup` while the server is running or stopped. It prints the path to a private snapshot of the last committed `site.json` in the data directory. Pass the same `--dir` as the server. A live backup excludes partial replies, open terminals and other in-memory state. It includes attachments, private model history, project paths, grants and hashed sign-in credentials. Keep a protected copy off the host. Manual backups remain until you remove them.

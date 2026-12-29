@@ -369,7 +369,8 @@ private struct ChangesView: View {
         case .commit(let oid): commit = oid; kind = nil
         }
         do {
-            let result = try await store.api.changes(id: id, commit: commit, path: path, folder: folder, kind: kind)
+            let result = try await store.api.changes(id: id, commit: commit, path: path, folder: folder,
+                                                     kind: kind, activity: store.activity)
             guard !Task.isCancelled, active, request == query else { return }
             if !request.comparison.historical { history = result.history }
             failure = nil

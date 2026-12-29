@@ -14,6 +14,11 @@ async function unreliableLink(t, base) {
   const dropped = new Map(),
     recovered = new Set();
   const wire = new Map();
+  const idle = { foreground: [], hidden: [] },
+    echo = [];
+  let disconnected,
+    offlineReads = 0;
+  let phase, phaseStart, echoStart, echoIndex, drainRetry;
   let appended = false,
     documentDelta = false,
     recoveredDocument = false,
@@ -25,6 +30,34 @@ async function unreliableLink(t, base) {
       let raw = "";
       for await (const part of req) raw += part;
       const body = JSON.parse(raw);
+      if (body.op === "state") {
+        if (body.name === "disconnected") disconnected = body.id;
+        else if (body.name === "reconnected") disconnected = null;
+        else if (disconnected && body.id === disconnected) {
+          offlineReads++;
+          res.writeHead(503, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "Connection unavailable" }));
+        }
+      }
+      if (body.op === "term") {
+        const label = body.text.match(/'idle=%s\\n' (foreground|hidden)/)?.[1];
+        if (label) {
+          phase = label;
+          phaseStart = performance.now();
+        } else if (phase && performance.now() - phaseStart < 1700) {
+          idle[phase].push(body.kind);
+        }
+        const marker = body.text.match(/'latency=%s\\n' (\d+)/)?.[1];
+        if (marker) {
+          echoStart = performance.now();
+          echoIndex = marker;
+        }
+        if (drainRetry && body.serial === drainRetry.serial) {
+          if (JSON.stringify(body) !== JSON.stringify(drainRetry))
+            return res.destroy();
+          drainRetry = null;
+        }
+      }
       if (
         !raced &&
         body.op === "widget-state" &&
@@ -114,6 +147,20 @@ async function unreliableLink(t, base) {
           checklist = body.text;
         let target;
         if (body.op === "term") {
+          const output = Buffer.from(payload.data, "base64").toString();
+          if (echoIndex && output.includes("latency=" + echoIndex)) {
+            echo.push(performance.now() - echoStart);
+            echoIndex = null;
+          }
+          if (
+            body.kind === "drain" &&
+            output.includes("xxxx") &&
+            drainRetry === undefined
+          ) {
+            drainRetry = body;
+            res.writeHead(200, { "Content-Type": "application/json" });
+            return res.end("{");
+          }
           if (body.text?.includes("terminal-proof")) target = "input";
           else if (body.text?.includes("sleep 30")) target = "resize";
           else if (
@@ -155,6 +202,21 @@ async function unreliableLink(t, base) {
   return {
     url: "http://127.0.0.1:" + proxy.address().port,
     verify() {
+      console.log("Native offline state requests over 7s", offlineReads);
+      assert.equal(offlineReads, 2);
+      console.log(
+        "Native idle exchanges in 1.7s foreground/hidden",
+        idle.foreground.length,
+        idle.hidden.length,
+        "echo ms",
+        echo.map((n) => n.toFixed(2)),
+      );
+      assert.equal(echo.length, 3);
+      assert(
+        idle.hidden.length > 0 && idle.hidden.length < idle.foreground.length,
+      );
+      assert(idle.hidden.some((kind) => kind === "drain"));
+      assert.equal(drainRetry, null);
       assert(
         documentDelta && recoveredDocument,
         "Native document deltas recover with a full read",

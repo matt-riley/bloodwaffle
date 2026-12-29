@@ -185,7 +185,8 @@ private struct ProjectNavigator: View {
         do {
             if input.mode == .files {
                 if catalog == nil {
-                    let result = try await store.api.searchProject(id: id, folder: folder, query: ProjectQuery(mode: .files), panel: panel, instance: instance)
+                    let result = try await store.api.searchProject(id: id, folder: folder, query: ProjectQuery(mode: .files),
+                                                                   panel: panel, instance: instance, activity: store.activity)
                     guard !Task.isCancelled, active, query == input else { return }
                     catalog = result
                 }
@@ -195,7 +196,8 @@ private struct ProjectNavigator: View {
                 }
             } else if !input.text.isEmpty {
                 try await Task.sleep(for: .milliseconds(250))
-                let result = try await store.api.searchProject(id: id, folder: folder, query: input, panel: panel, instance: instance)
+                let result = try await store.api.searchProject(id: id, folder: folder, query: input,
+                                                               panel: panel, instance: instance, activity: store.activity)
                 guard !Task.isCancelled, active, query == input else { return }
                 rows = result.hits.map { Row(path: $0.path, hit: $0) }
                 partial = result.partial

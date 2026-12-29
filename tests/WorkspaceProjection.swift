@@ -7,15 +7,29 @@ extension NativeIntegration {
         let reader = try await api.joinInvitation(link.token, name: "Projection reader")
         let (initial, instance) = try await api.read(id: doc.id, frame: "projection", revision: 0, instance: "")!
         precondition(initial.text == "Native body" && initial.rows.count > 1)
+        let window = WorkspaceStore(api: api)
+        defer { window.close() }
+        window.select(doc.id)
+        try await eventually("window with document") { window.detail?.selected == doc.id }
+        _ = try await api.read(id: doc.id, frame: "disconnected", revision: 0, instance: "")
+        window.refresh()
+        try await eventually("offline window") { window.offline != nil }
+        try await Task.sleep(for: .seconds(7))
+        window.setVisible(false)
+        _ = try await api.read(id: doc.id, frame: "reconnected", revision: 0, instance: "")
+        window.setVisible(true)
+        try await eventually("reconnected window") { window.offline == nil }
+        window.close()
         _ = try await api.perform(Command(op: "rename", id: doc.id, name: "Renamed"))
         let changed = try await api.read(id: doc.id, frame: "projection", revision: initial.revision,
                                          instance: instance, previous: initial)!.0
         precondition(changed.partialRows == true && changed.unchangedContent == true)
         precondition(changed.rows.map(\.id) == initial.rows.map(\.id))
         precondition(changed.text == initial.text && changed.current?.name == "Renamed")
+        _ = try await api.perform(Command(op: "rename", id: doc.id, name: "Latest"))
         let recovered = try await api.read(id: doc.id, frame: "projection-mismatch", revision: changed.revision,
                                            instance: instance, previous: changed)!.0
-        precondition(recovered.partialRows == false && recovered.text == initial.text)
+        precondition(recovered.partialRows == false && recovered.text == initial.text && recovered.current?.name == "Latest")
         let shared = try await reader.read(id: doc.id, frame: "guest", revision: recovered.revision,
                                            instance: instance, previous: recovered)!.0
         precondition(shared.who != recovered.who && shared.rows.map(\.id) == [doc.id])

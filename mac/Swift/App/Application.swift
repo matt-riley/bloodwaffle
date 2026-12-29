@@ -181,6 +181,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         windows[window] = store
         if !hidden { window.makeKeyAndOrderFront(nil) }
+        updatePolling(window)
         if let id = connection?.destination, id != 0 { store.openAccepted(id) }
         else { store.refresh() }
     }
@@ -216,13 +217,24 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationDidBecomeActive(_ notification: Notification) {
         guard ready, !smoke else { return }
+        for window in windows.keys { updatePolling(window) }
         for store in windows.values where store.fileEditor != nil {
             Task { await store.fileEditor?.checkFiles(store) }
         }
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        for window in windows.keys { updatePolling(window) }
         saveLayout()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { updatePolling(window) }
+    }
+
+    private func updatePolling(_ window: NSWindow) {
+        guard !smoke else { return }
+        windows[window]?.setVisible(NSApp.isActive && window.occlusionState.contains(.visible))
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

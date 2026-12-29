@@ -14,6 +14,7 @@ final class TerminalSession {
     private(set) var connected = false
     private(set) var failure: String?
     @ObservationIgnored private var stopped = false
+    @ObservationIgnored private var visible = true
     @ObservationIgnored private var pending = ""
     @ObservationIgnored private var cols: UInt64 = 80
     @ObservationIgnored private var rows: UInt64 = 24
@@ -33,10 +34,22 @@ final class TerminalSession {
         loop = Task { await run() }
     }
 
+    func setVisible(_ value: Bool) {
+        guard visible != value else { return }
+        visible = value
+        if visible { idle?.cancel() }
+    }
+
+    private func pause(_ milliseconds: Int) async {
+        idle = Task { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+        await idle?.value
+        idle = nil
+    }
+
     func resize(columns: Int, rows: Int) {
         cols = UInt64(min(500, max(10, columns)))
         self.rows = UInt64(min(250, max(2, rows)))
-        idle?.cancel()
+        if retry == 0 { idle?.cancel() }
     }
 
     func send(_ text: String) {
@@ -47,7 +60,7 @@ final class TerminalSession {
             return
         }
         pending += text
-        idle?.cancel()
+        if retry == 0 { idle?.cancel() }
     }
 
     @discardableResult
@@ -64,6 +77,7 @@ final class TerminalSession {
     private func exchange(_ command: Command) async throws -> ShellOutput {
         retry = 0
         defer { retry = 0 }
+        let expiry = ContinuousClock.now + .seconds(1200)
         while !stopped {
             do {
                 let response = try await api.terminal(command)
@@ -72,9 +86,10 @@ final class TerminalSession {
             } catch {
                 // A server rejection or a mismatched serial ends the shell.
                 // Only an incomplete response can be replayed safely.
-                guard !stopped, retry < 3, error is URLError || error is DecodingError else { throw error }
-                retry += 1
-                try await Task.sleep(for: .milliseconds(200 << (retry - 1)))
+                let transient = error is URLError && ContinuousClock.now < expiry
+                guard !stopped, transient || (retry < 3 && error is DecodingError) else { throw error }
+                retry = min(6, retry + 1)
+                await pause(min(5000, 200 << (retry - 1)))
             }
         }
         throw CancellationError()
@@ -90,7 +105,7 @@ final class TerminalSession {
             connected = !stopped
             while !stopped {
                 serial += 1
-                let command = Command(op: "term", id: id, subject: cols, version: rows,
+                let command = Command(op: "term", id: id, subject: cols, version: rows, kind: visible ? nil : "drain",
                                       text: pending, token: token, serial: serial)
                 pending = ""
                 let result = try await exchange(command)
@@ -98,10 +113,10 @@ final class TerminalSession {
                 if stopped { break }
                 if !result.data.isEmpty { output?(result.data) }
                 if pending.isEmpty && command.subject == cols && command.version == rows {
-                    let delay = result.data.isEmpty ? 120 : 15
-                    idle = Task { try? await Task.sleep(for: .milliseconds(delay)) }
-                    await idle?.value
-                    idle = nil
+                    // A PTY can return much less than the read buffer.
+                    // Drain a burst promptly, then slow only idle shells.
+                    if !result.data.isEmpty || command.text?.isEmpty == false { await pause(15) }
+                    else { await pause(visible ? 120 : 1200) }
                 }
             }
         } catch {

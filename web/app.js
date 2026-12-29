@@ -846,17 +846,30 @@ async function navigate(id, replace = false) {
   }
 }
 window.addEventListener("popstate", () => run(boot));
-async function poll() {
+let pollTimer,
+  pollGeneration = 0,
+  offlineDelay = 0;
+async function poll(force = false) {
+  const generation = ++pollGeneration;
+  clearTimeout(pollTimer);
   if (state && !app.hidden && !document.hidden)
-    await refresh().catch(showError);
-  setTimeout(
-    poll,
-    item()?.running || state?.loading ? 240 : widget ? 550 : 1800,
-  );
+    await refresh(force).catch(showError);
+  if (generation !== pollGeneration || document.hidden) return;
+  offlineDelay =
+    connected || !state
+      ? 0
+      : Math.min(15000, offlineDelay ? offlineDelay * 2 : 2000);
+  const interval =
+    item()?.running || state?.loading ? 240 : widget ? 550 : 1800;
+  pollTimer = setTimeout(poll, offlineDelay || interval);
 }
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state) run(() => refresh(true));
-});
+function resumePolling() {
+  if (document.hidden) return;
+  shell?.wake();
+  run(() => poll(true));
+}
+document.addEventListener("visibilitychange", resumePolling);
+window.addEventListener("online", resumePolling);
 function sizePrompt() {
   trackPrompt();
   if (!prompt.value) {
@@ -3021,7 +3034,16 @@ async function changes(commit = "", path = "") {
         cursor,
       });
       while (r.pending) {
-        await new Promise((resolve) => setTimeout(resolve, 65));
+        await new Promise((resolve) => {
+          if (!document.hidden) return setTimeout(resolve, 65);
+          const wake = () => {
+            clearTimeout(timer);
+            document.removeEventListener("visibilitychange", wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, 1000);
+          document.addEventListener("visibilitychange", wake);
+        });
         if (!current()) {
           await api("changes", { id, token: r.pending, kind: "cancel" }).catch(
             () => {},
@@ -3201,6 +3223,7 @@ async function terminal() {
     previous.resize.observe(previous.el);
     previous.fit.fit();
     previous.term.focus();
+    previous.wake();
     return;
   }
   if (!window.Terminal) await loadScript("/xterm.js");
@@ -3235,6 +3258,10 @@ async function terminal() {
     ended: false,
     heading: $("#panel .panelbar strong"),
     cancel: () => clearTimeout(timer),
+    wake: () => {
+      clearTimeout(timer);
+      run(exchange);
+    },
   });
   terminals.set(id, s);
   let input = "",
@@ -3262,7 +3289,7 @@ async function terminal() {
         packet = {
           id,
           token,
-          kind: s === shell ? "" : "drain",
+          kind: s === shell && !document.hidden ? "" : "drain",
           serial: ++serial,
           text: input,
           subject: term.cols,
@@ -3289,12 +3316,14 @@ async function terminal() {
         toast("Terminal response was out of order.");
         return;
       }
+      const busy = r.data || packet.text;
       packet = null;
       if (r.data)
         term.write(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
+      const foreground = s === shell && !document.hidden;
       timer = setTimeout(
         () => run(exchange),
-        input ? 0 : r.data ? 25 : s === shell ? 140 : 1200,
+        input ? 0 : busy ? 25 : foreground ? 140 : 1200,
       );
     } catch (e) {
       if (terminals.get(id) !== s) return;
