@@ -10,12 +10,14 @@ struct ThreeWayMerge: Sendable {
 
     struct Change: Identifiable, Sendable {
         let id: Int
+        let jumpID = UUID()
         let line: Int
         let original, mine, disk: String
         // UTF-16 ranges in the three complete source views.
         let originalRange, mineRange, diskRange: NSRange
         let automatic: Choice?
         fileprivate let preceding: String
+        fileprivate let separator: String
 
         func resolved(_ choice: Choice) -> String {
             switch choice {
@@ -23,7 +25,7 @@ struct ThreeWayMerge: Sendable {
             case .mine: mine
             case .disk: disk
             case .both:
-                mine + (mine.isEmpty || disk.isEmpty || mine.utf8.last == 10 ? "" : "\n") + disk
+                mine + (mine.isEmpty || disk.isEmpty || mine.utf8.last == 10 ? "" : separator) + disk
             }
         }
     }
@@ -79,6 +81,14 @@ struct ThreeWayMerge: Sendable {
     }
 
     init(base: String, mine: String, disk: String) {
+        // Only an unterminated final local line needs a separator. Match
+        // its nearest line break, including in buffers with mixed endings.
+        func lastBreak(_ text: String) -> String? {
+            let bytes = text.utf8
+            guard let lf = bytes.lastIndex(of: 10) else { return nil }
+            return lf != bytes.startIndex && bytes[bytes.index(before: lf)] == 13 ? "\r\n" : "\n"
+        }
+        let separator = lastBreak(mine) ?? lastBreak(base) ?? lastBreak(disk) ?? "\n"
         let source = Self.lines(base)
         let local = Self.edits(source, Self.lines(mine))
         let incoming = Self.edits(source, Self.lines(disk))
@@ -128,7 +138,8 @@ struct ThreeWayMerge: Sendable {
             }
             chunks.append(Change(id: chunks.count, line: start + 1, original: original, mine: ours, disk: theirs,
                                  originalRange: nextRange(original, &baseOffset), mineRange: nextRange(ours, &mineOffset),
-                                 diskRange: nextRange(theirs, &diskOffset), automatic: automatic, preceding: preceding))
+                                 diskRange: nextRange(theirs, &diskOffset), automatic: automatic,
+                                 preceding: preceding, separator: separator))
             cursor = end
         }
         changes = chunks

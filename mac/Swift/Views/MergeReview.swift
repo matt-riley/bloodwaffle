@@ -46,7 +46,7 @@ struct MergeReview: View {
                     comparison(plan.changes[index])
                     if review.merging {
                         Divider()
-                        preview(plan)
+                        preview(plan, jumpID: plan.changes[index].jumpID)
                     }
                 } else {
                     ContentUnavailableView("No text differences", systemImage: "equal")
@@ -107,13 +107,13 @@ struct MergeReview: View {
             }
             HStack(spacing: 10) {
                 version(review.merging ? "Original" : "Before", text: review.original, range: change.originalRange,
-                        selected: selected == .base)
+                        selected: selected == .base, jumpID: change.jumpID)
                 if review.merging {
                     version("Your draft", text: review.mine, range: change.mineRange,
-                            selected: selected == .mine || selected == .both)
+                            selected: selected == .mine || selected == .both, jumpID: change.jumpID)
                 }
                 version("On disk", text: review.disk.text, range: change.diskRange,
-                        selected: review.merging && (selected == .disk || selected == .both))
+                        selected: review.merging && (selected == .disk || selected == .both), jumpID: change.jumpID)
             }
             if review.merging {
                 HStack(spacing: 8) {
@@ -134,7 +134,7 @@ struct MergeReview: View {
         }.padding(14).frame(maxHeight: .infinity)
     }
 
-    private func version(_ title: String, text: String, range: NSRange, selected: Bool) -> some View {
+    private func version(_ title: String, text: String, range: NSRange, selected: Bool, jumpID: UUID) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(title).font(.callout.bold())
@@ -154,7 +154,7 @@ struct MergeReview: View {
             } else {
                 EditorTextView(text: .constant(text), vim: false, mode: .constant(""),
                                focusOnOpen: false, path: review.disk.path, readOnly: true,
-                               jump: SourceJump(range: range), focusOnJump: false)
+                               jump: SourceJump(range: range, id: jumpID), focusOnJump: false)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: 7))
@@ -162,7 +162,7 @@ struct MergeReview: View {
                 .stroke(selected ? Color.accentColor : Color.secondary.opacity(0.26)))
     }
 
-    private func preview(_ plan: ThreeWayMerge) -> some View {
+    private func preview(_ plan: ThreeWayMerge, jumpID: UUID) -> some View {
         let preview = plan.preview(choices, at: index)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -174,8 +174,7 @@ struct MergeReview: View {
             }.padding(.horizontal, 14).padding(.top, 10)
             EditorTextView(text: .constant(preview.text), vim: false, mode: .constant(""),
                            focusOnOpen: false, path: review.disk.path, readOnly: true,
-                           jump: SourceJump(range: preview.range), focusOnJump: false)
-                .id(choices)
+                           jump: SourceJump(range: preview.range, id: jumpID), focusOnJump: false)
         }.frame(maxHeight: .infinity)
     }
 
