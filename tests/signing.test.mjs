@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +11,28 @@ import {
   signAndNotarise,
   checkDistribution,
 } from "../scripts/sign-macos.mjs";
+
+test("standalone Mac staging rejects invalid tag and commit inputs before creating a staging directory", (t) => {
+  const script = resolve("scripts/sign-macos.mjs");
+  const valid = "a".repeat(40);
+  for (const [TAG, RELEASE_SHA] of [
+    ["0.1.6", valid],
+    ["v0.1.6-rc.1", valid],
+    ["v0.1.6", "short"],
+    ["v0.1.6", undefined],
+  ]) {
+    const cwd = mkdtempSync(join(tmpdir(), "bw-invalid-signing-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const result = spawnSync(process.execPath, [script, "stage"], {
+      cwd,
+      encoding: "utf8",
+      env: { TAG, RELEASE_SHA },
+    });
+    assert.notEqual(result.status, 0);
+    assert.equal(existsSync(join(cwd, "staged")), false);
+    assert.match(result.stderr, /release identity/i);
+  }
+});
 
 test("credential upload requires an environment restricted to the main branch", () => {
   const settings = {

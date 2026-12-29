@@ -1,0 +1,409 @@
+[
+  {
+    "case": "Omitted options keep saved defaults and document version",
+    "input": {
+      "op": "prompt",
+      "id": 9,
+      "text": "Read 🧇",
+      "requestId": "send-a",
+      "target": {
+        "catalog": "catalog-a",
+        "model": "test/model",
+        "thinking": "low",
+        "folder": "/code"
+      },
+      "files": [
+        { "document": 3, "version": 2 },
+        { "path": "a.txt", "root": "transfer" },
+        { "name": "note", "data": "eA==" }
+      ]
+    },
+    "expected": {
+      "op": "prompt",
+      "id": 9,
+      "text": "Read 🧇",
+      "requestId": "send-a",
+      "kind": "reviewed-model",
+      "token": "catalog-a",
+      "name": "test/model",
+      "cursor": "low",
+      "folder": "/code",
+      "files": [
+        { "document": 3, "version": 2 },
+        { "path": "a.txt", "root": "transfer" },
+        { "name": "note", "data": "eA==" }
+      ]
+    }
+  },
+  {
+    "case": "Explicit empty options reset inheritance",
+    "input": {
+      "op": "prompt",
+      "id": 9,
+      "text": "Reset",
+      "requestId": "send-b",
+      "target": {
+        "catalog": "catalog-a",
+        "model": "test/parent",
+        "thinking": "",
+        "folder": "/code"
+      },
+      "model": "",
+      "thinking": ""
+    },
+    "expected": {
+      "op": "prompt",
+      "id": 9,
+      "text": "Reset",
+      "requestId": "send-b",
+      "kind": "reviewed-model",
+      "token": "catalog-a",
+      "name": "test/parent",
+      "cursor": "",
+      "folder": "/code",
+      "model": "",
+      "thinking": ""
+    }
+  },
+  {
+    "case": "Plan revision captures a changed model and a reviewed document",
+    "input": {
+      "op": "plan",
+      "id": 9,
+      "text": "Add checks",
+      "requestId": "send-c",
+      "target": {
+        "catalog": "catalog-b",
+        "model": "other/model",
+        "thinking": "high",
+        "folder": "/new"
+      },
+      "model": "other/model",
+      "thinking": "high",
+      "revision": { "subject": 12, "version": 3 }
+    },
+    "expected": {
+      "op": "plan",
+      "id": 9,
+      "text": "Add checks",
+      "requestId": "send-c",
+      "kind": "reviewed-model",
+      "token": "catalog-b",
+      "name": "other/model",
+      "cursor": "high",
+      "folder": "/new",
+      "model": "other/model",
+      "thinking": "high",
+      "subject": 12,
+      "version": 3
+    }
+  },
+  {
+    "case": "Approve the reviewed plan for implementation",
+    "input": {
+      "op": "approve-plan",
+      "approval": {
+        "id": 9,
+        "document": 12,
+        "version": 3,
+        "planning": true,
+        "catalog": "catalog-b",
+        "model": "test/model",
+        "thinking": "low",
+        "folder": "/code",
+        "draft": "Private text"
+      }
+    },
+    "expected": {
+      "op": "approve-plan",
+      "id": 9,
+      "subject": 12,
+      "version": 3,
+      "flag": true,
+      "serial": 12,
+      "kind": "reviewed-model",
+      "token": "catalog-b",
+      "name": "test/model",
+      "cursor": "low",
+      "folder": "/code"
+    }
+  },
+  {
+    "case": "Approve a shared request without copying its draft",
+    "input": {
+      "op": "approve",
+      "subject": 27,
+      "approval": {
+        "id": 9,
+        "document": 12,
+        "version": 3,
+        "planning": true,
+        "catalog": "catalog-b",
+        "model": "test/model",
+        "thinking": "low",
+        "folder": "/code",
+        "draft": "Private text"
+      }
+    },
+    "expected": {
+      "op": "approve",
+      "id": 9,
+      "subject": 27,
+      "version": 3,
+      "flag": true,
+      "serial": 12,
+      "kind": "reviewed-model",
+      "token": "catalog-b",
+      "name": "test/model",
+      "cursor": "low",
+      "folder": "/code"
+    }
+  },
+  {
+    "case": "Retain the original turn even if it is stale",
+    "input": {
+      "op": "steer",
+      "id": 9,
+      "turn": "old:1",
+      "text": "Change course",
+      "requestId": "send-d"
+    },
+    "expected": {
+      "op": "steer",
+      "id": 9,
+      "token": "old:1",
+      "text": "Change course",
+      "requestId": "send-d"
+    }
+  },
+  {
+    "case": "Queue text for a turn",
+    "input": {
+      "op": "follow_up",
+      "id": 9,
+      "turn": "new:2",
+      "text": "Later",
+      "requestId": "send-e"
+    },
+    "expected": {
+      "op": "follow_up",
+      "id": 9,
+      "token": "new:2",
+      "text": "Later",
+      "requestId": "send-e"
+    }
+  },
+  {
+    "case": "Stop the displayed turn",
+    "input": { "op": "abort", "id": 9, "turn": "old:1" },
+    "expected": { "op": "abort", "id": 9, "token": "old:1" }
+  },
+  {
+    "case": "Allow one decision",
+    "input": {
+      "op": "dialog",
+      "id": 9,
+      "turn": "old:1",
+      "name": "confirm-2",
+      "flag": true,
+      "text": "yes"
+    },
+    "expected": {
+      "op": "dialog",
+      "id": 9,
+      "token": "old:1",
+      "name": "confirm-2",
+      "flag": true,
+      "text": "yes"
+    }
+  },
+  {
+    "case": "Declining cannot send entered text",
+    "input": {
+      "op": "dialog",
+      "id": 9,
+      "turn": "new:2",
+      "name": "confirm-3",
+      "flag": false,
+      "text": "ignored"
+    },
+    "expected": {
+      "op": "dialog",
+      "id": 9,
+      "token": "new:2",
+      "name": "confirm-3",
+      "flag": false,
+      "kind": "cancel",
+      "text": ""
+    }
+  },
+  {
+    "case": "Grant None",
+    "input": {
+      "op": "grant",
+      "id": 9,
+      "subject": 5,
+      "role": 0,
+      "stamp": "place"
+    },
+    "expected": {
+      "op": "grant",
+      "id": 9,
+      "subject": 5,
+      "role": 0,
+      "token": "place"
+    }
+  },
+  {
+    "case": "Inherit",
+    "input": { "op": "inherit", "id": 9, "subject": 5, "stamp": "place" },
+    "expected": { "op": "inherit", "id": 9, "subject": 5, "token": "place" }
+  },
+  {
+    "case": "Invite",
+    "input": { "op": "invite", "id": 9, "role": 2, "stamp": "place" },
+    "expected": { "op": "invite", "id": 9, "role": 2, "token": "place" }
+  },
+  {
+    "case": "Withdraw",
+    "input": { "op": "withdraw", "id": 9, "subject": 6, "stamp": "place" },
+    "expected": { "op": "withdraw", "id": 9, "subject": 6, "token": "place" }
+  },
+  {
+    "case": "Sharing boundary",
+    "input": { "op": "privacy", "id": 9, "flag": true, "stamp": "place" },
+    "expected": { "op": "privacy", "id": 9, "flag": true, "token": "place" }
+  },
+  {
+    "case": "Device pairing",
+    "input": { "op": "pair", "subject": 5, "stamp": "directory" },
+    "expected": { "op": "pair", "subject": 5, "token": "directory" }
+  },
+  {
+    "case": "Machine permission",
+    "input": {
+      "op": "work",
+      "subject": 5,
+      "flag": false,
+      "stamp": "directory"
+    },
+    "expected": {
+      "op": "work",
+      "subject": 5,
+      "flag": false,
+      "token": "directory"
+    }
+  },
+  {
+    "case": "Block",
+    "input": {
+      "op": "block",
+      "subject": 5,
+      "flag": true,
+      "stamp": "directory"
+    },
+    "expected": {
+      "op": "block",
+      "subject": 5,
+      "flag": true,
+      "token": "directory"
+    }
+  },
+  {
+    "case": "Group",
+    "input": { "op": "group", "name": "Reviewers", "stamp": "directory" },
+    "expected": { "op": "group", "name": "Reviewers", "token": "directory" }
+  },
+  {
+    "case": "Membership",
+    "input": {
+      "op": "member",
+      "id": 7,
+      "subject": 5,
+      "flag": true,
+      "stamp": "directory"
+    },
+    "expected": {
+      "op": "member",
+      "id": 7,
+      "subject": 5,
+      "flag": true,
+      "token": "directory"
+    }
+  },
+  {
+    "case": "Retire",
+    "input": {
+      "op": "retire",
+      "subject": 7,
+      "name": "Reviewers",
+      "kind": "group",
+      "stamp": "directory"
+    },
+    "expected": {
+      "op": "retire",
+      "subject": 7,
+      "name": "Reviewers",
+      "kind": "group",
+      "token": "directory"
+    }
+  },
+  {
+    "case": "Missing turn must fail",
+    "input": { "op": "abort", "id": 9 },
+    "expected": null
+  },
+  {
+    "case": "Missing permission guard must fail",
+    "input": { "op": "work", "subject": 5, "flag": true },
+    "expected": null
+  },
+  {
+    "case": "Missing permission decision must not default to false",
+    "input": { "op": "work", "subject": 5, "stamp": "directory" },
+    "expected": null
+  },
+  {
+    "case": "Missing grant recipient must fail",
+    "input": { "op": "grant", "id": 9, "role": 1, "stamp": "place" },
+    "expected": null
+  },
+  {
+    "case": "Missing plan version must fail",
+    "input": {
+      "op": "plan",
+      "id": 9,
+      "text": "Revise",
+      "requestId": "send-g",
+      "target": {
+        "catalog": "catalog-a",
+        "model": "test/model",
+        "thinking": "",
+        "folder": "/code"
+      },
+      "revision": { "subject": 12, "version": 0 }
+    },
+    "expected": null
+  },
+  {
+    "case": "Empty catalogue must fail",
+    "input": {
+      "op": "prompt",
+      "id": 9,
+      "text": "stop",
+      "requestId": "send-f",
+      "target": {
+        "catalog": "",
+        "model": "test/model",
+        "thinking": "",
+        "folder": "/code"
+      }
+    },
+    "expected": null
+  },
+  {
+    "case": "Invitation role zero is invalid",
+    "input": { "op": "invite", "id": 9, "role": 0, "stamp": "place" },
+    "expected": null
+  }
+]

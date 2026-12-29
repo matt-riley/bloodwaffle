@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
 import { setup, repository } from "./fixture.mjs";
+import { contracts } from "./request-contract.mjs";
 
 // Deliberately lose replies *after* the real server commits input. Never
 // log the forwarded bearer token or any prompt or shell data.
@@ -255,6 +256,27 @@ async function unreliableLink(t, base) {
   };
 }
 
+async function integrationBinary() {
+  if (!process.env.BW_NATIVE_EXECUTABLE) await import("./native-build.mjs");
+  return process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
+}
+
+test("native request contract matches shared fixtures and the live API", async (t) => {
+  const binary = await integrationBinary();
+  await contracts(
+    t,
+    (inputs) =>
+      JSON.parse(
+        execFileSync(binary, ["--request-contract"], {
+          input: JSON.stringify(inputs),
+          encoding: "utf8",
+          timeout: 15000,
+        }),
+      ),
+    process.env.BW_NATIVE_SERVER,
+  );
+});
+
 test("native store drives an isolated Blood server and streaming model", async (t) => {
   const turns = [];
   const checks = [];
@@ -342,8 +364,7 @@ test("native store drives an isolated Blood server and streaming model", async (
   await writeFile(join(folder, "recovery.swift"), "let original = true\r\n");
   await writeFile(join(folder, "watch.swift"), "original\r\n");
   const proxy = await unreliableLink(t, base);
-  const binary = process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
-  if (!process.env.BW_NATIVE_EXECUTABLE) await import("./native-build.mjs");
+  const binary = await integrationBinary();
   await new Promise((resolve, reject) => {
     // Pass the one-use credential over stdin, never in argv or test output.
     const child = execFile(

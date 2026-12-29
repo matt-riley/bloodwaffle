@@ -10,6 +10,8 @@ The GitHub Actions repository variable [`MACOS_SIGNING`](https://github.com/matt
 
 The Homebrew workflow inspects the public archives again. It shows the warning for ad-hoc downloads even if the repository setting has since changed. It stops on mixed signing identities or failed validation. Enabling signing affects future releases. It does not change previously published downloads.
 
+Review [the terminal library and its provenance](terminal-dependency.md) before approving wider signed distribution.
+
 ## Prepare a signing identity
 
 Public distribution with Developer ID requires [Apple Developer Program membership](https://developer.apple.com/programs/). A free Apple developer account supports local builds. You can leave `MACOS_SIGNING` set to `disabled` indefinitely.
@@ -75,6 +77,12 @@ The **Verify publication and report unresolved drafts** job checks all stable dr
 A push that discovers a release for a different commit requests an exact rebuild on `main` and waits for the [workflow run returned by GitHub](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event). Rebuilds run separately from pushes so the parent cannot block its own child. Publication is serialized. The workflow compares stable version numbers before setting [Latest](https://docs.github.com/en/rest/releases/releases#update-a-release). Repairing an older draft keeps the newer release as Latest and skips both Homebrew updates. A new latest release waits for the tap workflow to finish.
 
 For signed retries, the launch jobs explicitly check cancellation and successful signing because [skipped dependencies affect the default job condition](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions). Each CPU must report the digest it actually launched before publication proceeds.
+
+## Release contents
+
+The CLI archive, app and container share the combined `NOTICE.txt`. The app also includes the Ghostty source patch, manifest and licences, DisplayLink notice, localisations, terminfo and shell integration. Beginning with v0.1.6 the publisher checks these native resources and the licence manifest’s file digests. The previous WebKit archives use their earlier layout. The container stores the CLI notices and originals under `/opt/bloodwaffle`.
+
+The packaging script resolves the selected `blood` compiler, following symbolic links and consulting mise only when that command is its shim. If the compiler is installed separately from its distribution files, set `BLOOD_TOOLCHAIN_DIR` to the matching directory containing `LICENSE`, `UNICODE-LICENSE.txt` and `THIRD-PARTY-NOTICES.md`. A missing or empty notice stops packaging.
 
 ## Verifying the packaged app
 

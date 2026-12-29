@@ -2,7 +2,7 @@ import Foundation
 
 // Encode only the reference or payload intended for the server. In
 // particular, no local URL or Finder path becomes part of a prompt.
-struct PromptFile: Encodable, Sendable {
+struct PromptFile: Codable, Sendable {
     var name: String?
     var data: Data?
     var path: String?

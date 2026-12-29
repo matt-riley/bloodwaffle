@@ -1,4 +1,10 @@
 import { sandbox, sampleWidget } from "./widgets.js";
+import {
+  accessRequest,
+  approvalRequest,
+  promptRequest,
+  turnRequest,
+} from "./requests.js";
 // All mutations and access decisions run on the Blood server. This adapter
 // renders its per-person snapshot and keeps transient browser state.
 const $ = (selector) => document.querySelector(selector);
@@ -406,6 +412,9 @@ async function api(op, body = {}) {
   if (op === "state") data.instance = r.headers.get("x-instance") || "";
   return data;
 }
+function execute({ op, ...fields }) {
+  return api(op, fields);
+}
 const draftKey = "bloodwaffle.tabDrafts";
 let restoreDrafts = false,
   recoverDrafts = !!auth,
@@ -766,8 +775,8 @@ function purgeRevoked(next) {
   if (
     pendingSend &&
     (lost(pendingSend.body.id) ||
-      (machine && !["message", "request"].includes(pendingSend.op)) ||
-      pendingSend.body.files.some(inaccessible))
+      (machine && !["message", "request"].includes(pendingSend.body.op)) ||
+      pendingSend.body.files?.some(inaccessible))
   )
     pendingSend = null;
   clearSuggestions();
@@ -1810,15 +1819,14 @@ function blockedQueue(p) {
 function destination(snapshot, choices = {}) {
   const space = snapshot.byId.get(snapshot.selected)?.kind !== "session";
   return {
-    kind: "reviewed-model",
-    token: snapshot.modelCatalog,
+    catalog: snapshot.modelCatalog,
     folder: snapshot.folder,
-    name:
+    model:
       (choices.model ?? snapshot.model) ||
       (space && snapshot.model) ||
       snapshot.inheritedModel ||
       (snapshot.missingDefault ? "" : snapshot.models[0]),
-    cursor:
+    thinking:
       (choices.thinking ?? snapshot.thinking) ||
       (space && snapshot.thinking) ||
       snapshot.inheritedThinking ||
@@ -1839,9 +1847,9 @@ function trackPrompt() {
 }
 function destinationText(target) {
   return [
-    "Model · " + (target.name || "Unavailable"),
+    "Model · " + (target.model || "Unavailable"),
     "Thinking · " +
-      (target.cursor ? thinkingLabel(target.cursor) : "Provider default"),
+      (target.thinking ? thinkingLabel(target.thinking) : "Provider default"),
     "Project · " + target.folder,
   ].join("\n");
 }
@@ -1860,18 +1868,7 @@ function reviewApproval(action, request) {
     );
   const id = selected,
     credential = auth;
-  const body = {
-    id: target.id,
-    subject: action.subject,
-    version: target.version,
-    flag: target.planning,
-    serial: target.document,
-    kind: "reviewed-model",
-    token: target.catalog,
-    name: target.model,
-    cursor: target.thinking,
-    folder: target.folder,
-  };
+  const body = approvalRequest(target, request?.id);
   const current = () =>
     id === selected &&
     credential === auth &&
@@ -1904,7 +1901,7 @@ function reviewApproval(action, request) {
     "</pre>";
   dialog(
     request ? "Run shared request?" : action.label + "?",
-    preview(row(target.id).name, destinationText(body)) +
+    preview(row(target.id).name, destinationText(target)) +
       "<p>" +
       access +
       "</p>" +
@@ -1926,7 +1923,7 @@ function reviewApproval(action, request) {
         return toast("The review changed. Close this dialog and review again.");
       modal.close();
       try {
-        const result = await api(action.op, body);
+        const result = await execute(body);
         if (selected === id && result.id !== selected)
           await navigate(result.id);
         else await refresh(true);
@@ -1941,7 +1938,11 @@ function reviewApproval(action, request) {
 }
 function reviewPrompt() {
   const current = destination(state, overrides);
-  if (!current.token || !current.name || !state.models.includes(current.name))
+  if (
+    !current.catalog ||
+    !current.model ||
+    !state.models.includes(current.model)
+  )
     throw new Error("Choose an available model before sending.");
   if (!promptReview || JSON.stringify(promptReview) === JSON.stringify(current))
     return current;
@@ -1972,13 +1973,13 @@ function reviewPrompt() {
 // original envelope once, while this sender still owns it.
 const definitive = (error) =>
   error.status >= 400 && error.status < 500 && error.status !== 408;
-async function deliver({ op, body }, current) {
+async function deliver(body, current) {
   const ownerToken = auth;
   try {
-    return await api(op, body);
+    return await execute(body);
   } catch (error) {
     if (definitive(error) || auth !== ownerToken || !current()) throw error;
-    return api(op, body);
+    return execute(body);
   }
 }
 async function sendOnce(p, text) {
@@ -1996,7 +1997,7 @@ async function sendOnce(p, text) {
   // A poll may also change model defaults. They have no bearing on the
   // identity of a queued text retry, even after its turn has finished.
   const retryQueue =
-    queuedMode(pendingSend?.op) &&
+    queuedMode(pendingSend?.body.op) &&
     pendingSend.mode === mode &&
     pendingSend.body.id === p.id &&
     pendingSend.body.text === text;
@@ -2012,35 +2013,38 @@ async function sendOnce(p, text) {
       );
     const target = op === "prompt" ? reviewPrompt() : null;
     if (op === "prompt" && !target) return null;
-    pendingSend = {
-      key,
-      op,
-      mode,
-      body: {
-        id: p.id,
-        text,
-        ...(queuedMode(op) && { token }),
-        ...revision,
-        kind: op === "message" && p.kind !== "session" ? "session" : "",
-        ...target,
-        ...(target && overrides),
-        requestId: crypto.randomUUID(),
-        files:
-          op === "prompt" ? attachments.map(({ size, ...file }) => file) : [],
-      },
-    };
+    const message = { id: p.id, text, requestId: crypto.randomUUID() };
+    const body = target
+      ? promptRequest(op, {
+          ...message,
+          target,
+          revision,
+          ...overrides,
+          files: attachments,
+        })
+      : queuedMode(op)
+        ? turnRequest(op, { ...message, turn: token })
+        : {
+            op,
+            ...message,
+            kind: op === "message" && p.kind !== "session" ? "session" : "",
+            files: [],
+          };
+    pendingSend = { key, mode, body };
   }
   const request = pendingSend;
   try {
-    const result = await deliver(request, () => request === pendingSend);
+    const result = await deliver(request.body, () => request === pendingSend);
     if (request === pendingSend) pendingSend = null;
-    return request.op === "prompt" ? result.id : result.destination || p.id;
+    return request.body.op === "prompt"
+      ? result.id
+      : result.destination || p.id;
   } catch (error) {
     if (definitive(error)) {
       if (request === pendingSend) pendingSend = null;
       if (
         error.status === 409 &&
-        request.op === "prompt" &&
+        request.body.op === "prompt" &&
         p.id === selected
       ) {
         await refresh(true);
@@ -2395,7 +2399,7 @@ function accessChanges(id, data, render) {
     }
     let result, error;
     try {
-      result = await api(op, { ...body, token: data.stamp });
+      result = await execute(accessRequest(op, body, data.stamp));
     } catch (e) {
       error = e;
     }
@@ -3043,8 +3047,9 @@ function chooseModel(value) {
     level = overrides.thinking = "default";
   if (promptReview) {
     const choice = destination(state, overrides);
-    promptReview.name = choice.name;
-    if (overrides.thinking !== undefined) promptReview.cursor = choice.cursor;
+    promptReview.model = choice.model;
+    if (overrides.thinking !== undefined)
+      promptReview.thinking = choice.thinking;
   }
   modal.close();
   renderComposer(item());
@@ -3176,12 +3181,15 @@ function agentDialog(turn) {
     }
     form.inert = true;
     try {
-      await api("dialog", {
-        ...turn,
-        flag,
-        text,
-        ...(flag ? {} : { kind: "cancel" }),
-      });
+      await execute(
+        turnRequest("dialog", {
+          id: turn.id,
+          turn: turn.token,
+          name: turn.name,
+          flag,
+          text,
+        }),
+      );
     } finally {
       if (form.isConnected) modal.close();
     }
@@ -4004,7 +4012,7 @@ async function act(key, value, size) {
     case "level":
       level = overrides.thinking = value;
       if (promptReview)
-        promptReview.cursor = destination(state, overrides).cursor;
+        promptReview.thinking = destination(state, overrides).thinking;
       modal.close();
       renderComposer(item());
       prompt.focus();
@@ -4027,7 +4035,7 @@ async function act(key, value, size) {
       const turn = JSON.parse(value);
       if (!currentTurn(turn))
         return toast("This turn has finished. Review the current turn.");
-      await api("abort", turn);
+      await execute(turnRequest("abort", { id: turn.id, turn: turn.token }));
       await refresh(true);
       break;
     }
@@ -4242,13 +4250,15 @@ async function widgetSend(p, text, alive) {
     !alive()
   )
     return false;
-  const body = {
+  const fields = {
     id: chat.id,
     text: message,
-    ...target,
     requestId: crypto.randomUUID(),
   };
-  await deliver({ op, body }, alive);
+  const body = target
+    ? promptRequest(op, { ...fields, target })
+    : { op, ...fields };
+  await deliver(body, alive);
   toast(op === "prompt" ? "Sent to the agent" : "Sent for approval");
   await refresh(true);
   return true;

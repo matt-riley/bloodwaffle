@@ -17,10 +17,7 @@ struct RunApproval: Identifiable {
     var id: UInt64 { request?.id ?? target.document }
 
     var command: Command {
-        Command(op: request == nil ? "approve-plan" : "approve", id: target.id, subject: id,
-                version: target.version, name: target.model, kind: "reviewed-model",
-                flag: target.planning, token: target.catalog, cursor: target.thinking,
-                folder: target.folder, serial: target.document)
+        get throws { try Command.approval(target, event: request?.id) }
     }
 
     func matches(_ state: Snapshot?) -> Bool {

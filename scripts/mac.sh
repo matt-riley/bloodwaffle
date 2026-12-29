@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build both executables for the same architecture. The server embeds the UI.
 set -eu
+node scripts/verify-terminal.mjs --lock-only
 mkdir -p build
 exec 9>>build/mac-build.lock
 lockf -st 0 9 || { echo "A Mac build or package is already in progress in this checkout." >&2; exit 1; }
@@ -66,6 +67,7 @@ else
   build_ui
 fi
 products="$(build_ui --show-bin-path)"
+node scripts/verify-terminal.mjs
 ghostty=build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64
 cp "$products/libWaffleUI.a" mac/build/libWaffleUI.a
 install -m 644 "$ghostty/libghostty.a" mac/build/libghostty.a
