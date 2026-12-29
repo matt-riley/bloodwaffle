@@ -486,4 +486,25 @@ test("both archive jobs exercise the bundled server and Intel downloads its nati
     integration.run,
     /Bloodwaffle.app\/Contents\/MacOS\/bloodwaffle-server/,
   );
+  assert.match(
+    integration.run,
+    /lipo build\/native-integration -verify_arch x86_64/,
+  );
+  const steps = jobs["mac-test"].steps;
+  assert(
+    steps.some((step) =>
+      step.run?.includes("lipo build/mac-window -verify_arch"),
+    ),
+  );
+  const native = steps.find((step) => step.run?.includes("tests/native.c"));
+  assert.match(native.if, /matrix.arch == 'amd64'/);
+  const signed = jobs["signed-smoke"];
+  const sparse = signed.steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(sparse.with["persist-credentials"], false);
+  assert.match(sparse.with["sparse-checkout"], /tests\/fixture-port.mjs/);
+  const launch = signed.steps.find((step) => step.id === "smoke").run;
+  assert.match(launch, /tests\/mac-smoke.mjs/);
+  assert.doesNotMatch(launch, /BLOODWAFFLE_PORT=\d/);
 });
