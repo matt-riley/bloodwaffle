@@ -116,11 +116,82 @@ fn block_at(blocks: Vec<ToolInput>, index: u64) -> Option<u64> {
     .None
 }
 
+fn start_block(mut f: Flow, index: u64, block: std.json.DocNode) {
+    if block_at(f.inputs, index).is_some() || block_at(f.thoughtBlocks, index).is_some() || (try f.textBlocks.get(index)).is_ok() {
+        f.error = "Duplicate content block index."; return
+    }
+    let tag = field(block, "type")
+    if tag == "thinking" || tag == "redacted_thinking" {
+        if f.thinking.len() >= 256 { f.error = "Too many thinking blocks."; return }
+        let thought = Thought {}
+        if tag == "thinking" {
+            thought.thinking = field(block, "thinking")
+            thought.signature = field(block, "signature")
+        } else {
+            thought.data = field(block, "data")
+            if thought.data.is_empty() { f.error = "Missing redacted thinking data."; return }
+        }
+        f.thoughtBlocks.push(ToolInput { index })
+        f.thinking.push(thought)
+    } else if tag == "tool_use" {
+        let .Some(input) = block.get("input") else { f.error = "Missing tool input."; return }
+        if !input.is_object() { f.error = "Invalid tool input."; return }
+        let args = if input.len() > 0 { input.encode() } else { "" }
+        f.inputs.push(ToolInput { index })
+        call_delta(mut f, f.calls.len(), field(block, "id"), field(block, "name"), args)
+    } else if tag == "text" {
+        f.textBlocks.insert(index, false)
+        f.openText += 1
+        f.partial.push(field(block, "text"))
+    }
+}
+
+fn stop_block(mut f: Flow, index: u64) {
+    if (try f.textBlocks.get(index)) is .Ok(closed) {
+        if closed { f.error = "Text block already closed."; return }
+        f.textBlocks.insert(index, true)
+        f.openText -= 1
+        return
+    }
+    if block_at(f.thoughtBlocks, index) is .Some(i) {
+        if f.thoughtBlocks[i].closed || (f.thinking[i].signature.is_empty() && f.thinking[i].data.is_empty()) {
+            f.error = "Invalid or unsigned thinking block."; return
+        }
+        f.thoughtBlocks[i].closed = true
+        return
+    }
+    let .Some(i) = block_at(f.inputs, index) else { return }
+    if f.inputs[i].closed { f.error = "Tool input already closed."; return }
+    f.inputs[i].closed = true
+    if f.calls[i].args.is_empty() { f.calls[i].args = "{}"; return }
+    // max_tokens can close a tool block in the middle of JSON.
+    // Wait for the stop reason before classifying this failure.
+    let .Ok(doc) = try std.json.Doc.parse(f.calls[i].args) else { f.truncatedInput = true; return }
+    if !doc.root().is_object() { f.error = "Expected a tool input object." }
+}
+
+fn finish_message(mut f: Flow) {
+    if f.stopReason == "max_tokens" { f.finish = "length"; return }
+    if f.truncatedInput { f.error = "Malformed tool arguments."; return }
+    if f.openText != 0 { f.error = "Unfinished text block."; return }
+    for block in f.thoughtBlocks {
+        if !block.closed { f.error = "Unfinished thinking block."; return }
+    }
+    for input in f.inputs {
+        if !input.closed { f.error = "Incomplete tool input."; return }
+    }
+    f.finish = match f.stopReason {
+        "end_turn" | "stop_sequence" if f.calls.is_empty() => "stop"
+        "tool_use" if !f.calls.is_empty() => "tool_calls"
+        _ => "incomplete"
+    }
+}
+
 fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
     if !f.error.is_empty() { return }
     let kind = field(n, "type")
-    if !f.finish.is_empty() && (kind.starts_with("content_block_") || kind.starts_with("message_")) {
-        f.error = "Unexpected data after the end of the message."
+    if !f.stopReason.is_empty() && (kind.starts_with("content_block_") || kind == "message_start") {
+        f.error = "Unexpected content after the message stop reason."
         return
     }
     let index: u64 = 0
@@ -132,29 +203,7 @@ fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
     match kind {
         "content_block_start" => {
             let .Some(block) = n.get("content_block") else { f.error = "Missing content block."; return }
-            if block_at(f.inputs, index).is_some() || block_at(f.thoughtBlocks, index).is_some() {
-                f.error = "Duplicate content block index."; return
-            }
-            let tag = field(block, "type")
-            if tag == "thinking" || tag == "redacted_thinking" {
-                if f.thinking.len() >= 256 { f.error = "Too many thinking blocks."; return }
-                let thought = Thought {}
-                if tag == "thinking" {
-                    thought.thinking = field(block, "thinking")
-                    thought.signature = field(block, "signature")
-                } else {
-                    thought.data = field(block, "data")
-                    if thought.data.is_empty() { f.error = "Missing redacted thinking data."; return }
-                }
-                f.thoughtBlocks.push(ToolInput { index })
-                f.thinking.push(thought)
-            } else if tag == "tool_use" {
-                let .Some(input) = block.get("input") else { f.error = "Missing tool input."; return }
-                if !input.is_object() { f.error = "Invalid tool input."; return }
-                let args = if input.len() > 0 { input.encode() } else { "" }
-                f.inputs.push(ToolInput { index })
-                call_delta(mut f, f.calls.len(), field(block, "id"), field(block, "name"), args)
-            } else if field(block, "type") == "text" { f.partial.push(field(block, "text")) }
+            start_block(mut f, index, block)
         }
         "content_block_delta" => {
             let .Some(delta) = n.get("delta") else { f.error = "Missing content block delta."; return }
@@ -174,44 +223,37 @@ fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
                 let .Some(text) = part.as_str() else { f.error = "Invalid tool arguments."; return }
                 f.calls[i].args.push(text)
             } else if change == "input_json_delta" { f.error = "Unexpected tool arguments." }
-            else if change == "text_delta" { f.partial.push(field(delta, "text")) }
-        }
-        "content_block_stop" => {
-            if block_at(f.thoughtBlocks, index) is .Some(i) {
-                if f.thoughtBlocks[i].closed || (f.thinking[i].signature.is_empty() && f.thinking[i].data.is_empty()) {
-                    f.error = "Invalid or unsigned thinking block."; return
-                }
-                f.thoughtBlocks[i].closed = true
-                return
+            else if change == "text_delta" {
+                let .Ok(closed) = try f.textBlocks.get(index) else { f.error = "Unexpected text delta."; return }
+                if closed { f.error = "Text block already closed."; return }
+                f.partial.push(field(delta, "text"))
             }
-            let .Some(i) = block_at(f.inputs, index) else { return }
-            if f.inputs[i].closed { f.error = "Tool input already closed."; return }
-            f.inputs[i].closed = true
-            if f.calls[i].args.is_empty() { f.calls[i].args = "{}"; return }
-            // max_tokens can close a tool block in the middle of JSON.
-            // Wait for the stop reason before classifying this failure.
-            let .Ok(doc) = try std.json.Doc.parse(f.calls[i].args) else { f.truncatedInput = true; return }
-            if !doc.root().is_object() { f.error = "Expected a tool input object." }
         }
+        "content_block_stop" => stop_block(mut f, index)
         "message_delta" => {
             // Only message_stop can complete a response. A provider's raw
             // stop reason must never be treated as a normalized finish.
-            if n.get("delta") is .Some(delta) { f.stopReason = field(delta, "stop_reason") }
+            if n.get("delta") is .Some(delta) {
+                let reason = field(delta, "stop_reason")
+                if reason.is_empty() { return }
+                if !f.stopReason.is_empty() { f.error = "Duplicate message stop reason."; return }
+                f.stopReason = reason
+            }
         }
-        "message_stop" => {
-            if f.stopReason == "max_tokens" { f.finish = "length"; return }
-            if f.truncatedInput { f.error = "Malformed tool arguments."; return }
-            for block in f.thoughtBlocks {
-                if !block.closed { f.error = "Unfinished thinking block."; return }
+        "message_stop" => finish_message(mut f)
+        "message" => {
+            if !(f.framing is .Json) { f.error = "Unexpected standalone message in event stream."; return }
+            let .Some(parts) = n.get("content") else { f.error = "Missing message content."; return }
+            if !parts.is_array() { f.error = "Invalid message content."; return }
+            for i in 0..parts.len() {
+                let .Some(block) = parts.at(i) else { continue }
+                start_block(mut f, i, block)
+                if !f.error.is_empty() { return }
+                stop_block(mut f, i)
+                if !f.error.is_empty() { return }
             }
-            for input in f.inputs {
-                if !input.closed { f.error = "Incomplete tool input."; return }
-            }
-            f.finish = match f.stopReason {
-                "end_turn" | "stop_sequence" if f.calls.is_empty() => "stop"
-                "tool_use" if !f.calls.is_empty() => "tool_calls"
-                _ => "incomplete"
-            }
+            f.stopReason = field(n, "stop_reason")
+            finish_message(mut f)
         }
         "error" => f.error = "The Messages request did not complete."
         _ => {}
