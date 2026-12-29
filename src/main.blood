@@ -1,6 +1,6 @@
 namespace bloodwaffle
 
-const VERSION: str = "0.1.6" // x-release-please-version
+const VERSION: str = "0.1.7" // x-release-please-version
 const HELP: str = """
 Bloodwaffle · a self-hosted coding workspace
 
@@ -47,7 +47,12 @@ fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { HostCont
         if key == "--version" { return ("version", cfg) }
         if key == "--no-login-link" { cfg.quiet = true; i += 1; continue }
         if key == "--operational-events" { cfg.operationalEvents = true; i += 1; continue }
-        if key == "--watch-parent" { cfg.parent = HostControl.parent_pid(); i += 1; continue }
+        if key == "--watch-parent" {
+            cfg.parent = HostControl.parent_pid()
+            if cfg.parent <= 1 { fail invalid("The launcher already exited.") }
+            i += 1
+            continue
+        }
         let value = args.get(i + 1) ?? fail invalid("Missing value for $key.")
         if value.is_empty() { fail invalid("Missing value for $key.") }
         match key {
@@ -55,6 +60,13 @@ fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { HostCont
             "--from" => cfg.source = value
             "--owner" => cfg.owner = clean_name(value)?
             "--folder" => cfg.folder = value
+            "--parent-pid" => {
+                let expected = std.num.parse_u64(value) ?? 0
+                if expected <= 1 || expected > 2147483647 || expected.to_i32() != HostControl.parent_pid() {
+                    fail invalid("The owning launcher is no longer the parent of this server.")
+                }
+                cfg.parent = expected.to_i32()
+            }
             "--web" => cfg.web = value
             "--host" => {
                 if value != "127.0.0.1" && value != "0.0.0.0" { fail invalid("Use --host 127.0.0.1 or --host 0.0.0.0.") }

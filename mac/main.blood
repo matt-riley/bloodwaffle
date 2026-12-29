@@ -3,6 +3,7 @@ namespace desktop
 // Keep the server lifecycle and the owner credential inside the Blood process.
 // SwiftUI exchanges the one-use owner link for a shared in-memory session.
 extern service Mac {
+    fn pid() -> i32 = "waffle_launcher_pid"
     fn resources(mut out: [u8]) -> i32 = "waffle_resources"
     fn window(url: [u8], smoke: i32, owner: i32) -> i32 = "waffle_window"
     fn version(mut out: [u8]) -> i32 = "waffle_version"
@@ -102,6 +103,12 @@ struct Owner {
     dir: str
 }
 
+fn cancel_handoff(dir: str, instance: str) needs { std.sys.Fs } {
+    let path = "$dir/keep-running"
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 64) else { return }
+    if (bytes.to_str() ?? "") == instance { std.sys.Fs.remove(path) ?? () }
+}
+
 fn cleanup(move task: Owner) -> u8 needs { Shutdown, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let Owner { child, instance, dir } = move task
     let choice = Shutdown.choice()
@@ -117,6 +124,9 @@ fn cleanup(move task: Owner) -> u8 needs { Shutdown, std.sys.Fs, std.sys.Stdio, 
                 }
             }
         }
+        // A failed detach returns ownership. The marker must not turn a
+        // subsequent crash during the retry prompt into a successful handoff.
+        cancel_handoff(dir, instance)
         Shutdown.completed(2)
         choice = Shutdown.choice()
     }
@@ -147,7 +157,8 @@ fn launch() -> u8 needs { std.sys.Clock, Mac, Shutdown, std.sys.Env, std.sys.Fs,
     let folder = std.sys.Env.var("BLOODWAFFLE_FOLDER") ?? "$home/Bloodwaffle"
     if (try std.sys.Fs.make_dir_all(folder)).is_err() { return failure("Could not create $folder.", smoke) }
     let port = std.sys.Env.var("BLOODWAFFLE_PORT") ?? "8798"
-    cmd.args = ["server", "--dir", dir.clone(), "--port", port.clone(), "--folder", folder, "--watch-parent", "--no-login-link"]
+    cmd.args = ["server", "--dir", dir.clone(), "--port", port.clone(), "--folder", folder,
+        "--parent-pid", "${Mac.pid()}", "--no-login-link"]
     cmd.timeout_ns = 0
     // Never pipe a long-lived server into a launcher blocked in AppKit.
     // No sign-in links or provider diagnostics can reach a startup alert.
@@ -208,6 +219,18 @@ test "attachment distinguishes matching, older, unknown and incompatible servers
     assert notice(info, "1.2.3").contains("does not report")
     info.compatibility = 2
     assert notice(info, "1.2.3").contains("unsupported")
+}
+
+test "failed handoff clears only the matching child marker before retry" {
+    provide { std.sys.MemFs } {
+        let token = "a1".repeat(32)
+        std.sys.Fs.write_atomic("/keep-running", token)?
+        cancel_handoff("", "b2".repeat(32))
+        assert std.sys.Fs.read_text("/keep-running")? == token
+        cancel_handoff("", token)
+        assert (try std.sys.Fs.lstat("/keep-running")).is_err()
+        cancel_handoff("", token)
+    }
 }
 
 test "server ownership is bound to the exact child" {
