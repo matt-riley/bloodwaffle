@@ -50,6 +50,7 @@ export function sandbox(
       try {
         const { version } = await api("widget-state", {
           id: p.id,
+          root: initial.instance,
           subject: p.version,
           version: r.version,
           text: r.text,
@@ -159,6 +160,7 @@ export function sandbox(
   container.append(iframe);
   return {
     id: p.id,
+    instance: initial.instance,
     version: p.version,
     update(state) {
       current = state;

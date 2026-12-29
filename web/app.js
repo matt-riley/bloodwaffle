@@ -3198,10 +3198,28 @@ function panelBase(kind, title, back = false) {
   $("#panel [data-act=panel-close]").focus();
   return $("#panelbody");
 }
-let reviewCommit = "",
+async function panelError(el, error) {
+  if (!el.isConnected) return;
+  if (error.status !== 409) {
+    el.textContent = error.message;
+    return;
+  }
+  const id = selected,
+    credential = auth;
+  closePanel();
+  try {
+    await refresh(true);
+  } catch (e) {
+    return showError(e);
+  }
+  if (id === selected && credential === auth) toast(error.message);
+}
+let reviewFolder = "",
+  reviewCommit = "",
   reviewPath = "";
 async function changes(commit = "", path = "") {
-  const id = selected;
+  const id = selected,
+    folder = reviewFolder;
   closePanel();
   reviewCommit = commit;
   reviewPath = path;
@@ -3216,6 +3234,7 @@ async function changes(commit = "", path = "") {
     async function read(after = 0, cursor = "") {
       let r = await api("changes", {
         id,
+        folder,
         name: commit,
         text: path,
         after,
@@ -3284,7 +3303,7 @@ async function changes(commit = "", path = "") {
               pages.push(page);
               display(index + 1);
             } catch (e) {
-              el.textContent = e.message;
+              await panelError(el, e);
             }
           };
       }
@@ -3330,11 +3349,14 @@ async function changes(commit = "", path = "") {
             )
             .join(""));
   } catch (e) {
-    el.textContent = e.message;
+    await panelError(el, e);
   }
 }
 async function files(path = "") {
   const id = selected;
+  // Carry the folder shown in Files through all subsequent Changes views.
+  // Use the separate folderRoot token for file transfers.
+  reviewFolder = state.folder;
   closePanel();
   const el = panelBase("files", path || "Files", !!path);
   folderPath = path;
@@ -3393,6 +3415,8 @@ function loadScript(src) {
 async function terminal() {
   closePanel();
   const id = selected,
+    folder = state.folder,
+    root = instance,
     el = panelBase("terminal", "Terminal");
   const previous = terminals.get(id);
   if (previous) {
@@ -3407,7 +3431,12 @@ async function terminal() {
   if (!window.Terminal) await loadScript("/xterm.js");
   if (!window.FitAddon) await loadScript("/fit.js");
   if (!el.isConnected) return;
-  const { token } = await api("term-open", { id });
+  let token;
+  try {
+    ({ token } = await api("term-open", { id, folder, root }));
+  } catch (e) {
+    return panelError(el, e);
+  }
   if (!el.isConnected) {
     await api("term-close", { id, token });
     return;
@@ -4130,8 +4159,10 @@ async function widgetSend(p, text, alive) {
   return true;
 }
 function renderWidget(p) {
+  const restarted = widget?.id === p.id && widget.instance !== state.instance;
   if (
     widget?.id === p.id &&
+    !restarted &&
     widget.version === p.version &&
     widget.active === p.active &&
     widget.role === p.role
@@ -4164,6 +4195,8 @@ function renderWidget(p) {
   });
   widget.active = p.active;
   widget.role = p.role;
+  if (restarted && !modal.open)
+    toast("Server restarted. The widget has been reloaded.");
 }
 function widgetEditor(p, source) {
   const creating = p.kind !== "widget",

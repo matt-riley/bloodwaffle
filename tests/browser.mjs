@@ -3147,6 +3147,185 @@ test("thinking menu follows the selected model and distinguishes inheritance fro
   assert.equal(await btn(page, "xhigh").count(), 0);
 });
 
+async function prepareProjectChange(t, { page, api }) {
+  const token = await browserToken(page);
+  const { folder } = await api(token, { op: "state", id: 2 });
+  const other = join(folder, "replacement");
+  await mkdir(other);
+  const login = await api("", {
+    op: "join",
+    kind: "login",
+    token: (await api(token, { op: "pair", subject: 1 })).token,
+  });
+  const peer = await anotherDevice(t, page, page.url(), login.token);
+  await click(peer, "Workspace options");
+  await click(peer.locator("#modal"), "Settings");
+  await peer.getByLabel("Project folder (absolute path)").fill(other);
+  const change = async () => {
+    const saved = apiResponse(peer, "defaults");
+    await click(peer, "Save settings");
+    assert.equal((await saved).status(), 200);
+    await page.bringToFront();
+    await page.locator('#where [title$="/replacement"]').waitFor();
+  };
+  return { folder, other, change };
+}
+
+test("terminal opening keeps the original folder while loading scripts across a project change", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page } = fixture;
+  const { folder, other, change } = await prepareProjectChange(t, fixture);
+  await page.route("**/xterm.js", async (route) => {
+    await change();
+    await route.continue();
+  });
+  allowApiFailure(page, "term-open", 409);
+  const rejected = apiResponse(page, "term-open");
+  await click(page, "Terminal");
+  const first = await rejected;
+  assert.equal(first.status(), 409);
+  assert.equal(first.request().postDataJSON().folder, folder);
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  await page.getByText(/Reopen the terminal/).waitFor();
+  const opened = apiResponse(page, "term-open");
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  assert.equal((await opened).request().postDataJSON().folder, other);
+  await click(page, "End terminal");
+});
+
+for (const stage of ["selection", "ticket"])
+  test(
+    "Changes requires a new action after a project switch during " + stage,
+    async (t) => {
+      const fixture = await ownerPage(t);
+      const { page } = fixture;
+      const { folder, other, change } = await prepareProjectChange(t, fixture);
+      await repository(folder);
+      await repository(other);
+      const starts = [];
+      let switchAtPoll = stage === "ticket";
+      await page.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.op === "changes") {
+          if (!body.token) starts.push(body.folder);
+          else if (switchAtPoll) {
+            switchAtPoll = false;
+            await change();
+          }
+        }
+        await route.continue();
+      });
+      await click(page, "Files");
+      await btn(page, "Upload here").waitFor();
+      if (stage === "selection") await change();
+      allowApiFailure(page, "changes", 409);
+      await click(page, "Changes");
+      await page.locator("#panel").waitFor({ state: "hidden" });
+      await page
+        .locator("#toast")
+        .filter({ hasText: /project/i })
+        .waitFor();
+      assert.deepEqual(starts, [folder]);
+      await click(page, "Files");
+      await click(page, "Changes");
+      await page.locator('[data-act="patch"][data-id="note.txt"]').click();
+      await page.locator(".added").filter({ hasText: "+Another" }).waitFor();
+      assert.deepEqual(starts, [folder, other, other]);
+    },
+  );
+
+async function restartBeforeAction({ page, stop, start }, op) {
+  const posts = [];
+  let restarting = true;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "state" && restarting)
+      return route.fulfill({ status: 204 });
+    if (body.op === op) {
+      posts.push(body);
+      if (restarting) {
+        await stop();
+        await start();
+        restarting = false;
+      }
+    }
+    await route.continue();
+  });
+  allowApiFailure(page, op, 409);
+  return posts;
+}
+
+test("terminal opening cannot start a shell on a replacement server", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page } = fixture;
+  const original = (await nextState(page, 2)).postDataJSON().token;
+  assert.ok(original);
+  const posts = await restartBeforeAction(fixture, "term-open");
+  const rejected = apiResponse(page, "term-open");
+  await click(page, "Terminal");
+  assert.equal((await rejected).status(), 409);
+  await page.getByText(/Reopen the terminal/).waitFor();
+  assert.deepEqual(
+    posts.map((body) => body.root),
+    [original],
+  );
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  assert.ok(posts[1].root && posts[1].root !== original);
+  await click(page, "End terminal");
+});
+
+test("widget state keeps both versions and requires a fresh action on a replacement server", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page, api } = fixture;
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "widget",
+    name: "Counter",
+    text: "<p>Zero</p>",
+  });
+  await api(token, { op: "edit", id, version: 1, text: "<p>Ready</p>" });
+  const initial = nextState(page, id);
+  await click(page, "Counter");
+  const response = await (await initial).response();
+  const original = response.headers()["x-instance"];
+  const { dataVersion, data } = await response.json();
+  assert.ok(original);
+  const frame = page.frameLocator("#widget iframe").locator("p");
+  await frame.waitFor();
+  const firstFrame = await page.locator("#widget iframe").elementHandle();
+  const posts = await restartBeforeAction(fixture, "widget-state");
+  const change = async () => {
+    const result = apiResponse(page, "widget-state");
+    await frame.evaluate(() => {
+      void window.bloodwaffle.state.change((draft) => {
+        draft.count = 1;
+      });
+    });
+    return (await result).status();
+  };
+  assert.equal(await change(), 409);
+  await firstFrame.waitForElementState("hidden");
+  await frame.waitFor();
+  await page
+    .getByText("Server restarted. The widget has been reloaded.")
+    .waitFor();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].root, original);
+  assert.equal(posts[0].subject, 2);
+  assert.equal(posts[0].version, dataVersion);
+  assert.equal((await api(token, { op: "state", id })).data, data);
+  assert.equal(await change(), 200);
+  assert.ok(posts[1].root && posts[1].root !== original);
+  assert.equal(
+    JSON.parse((await api(token, { op: "state", id })).data).count,
+    1,
+  );
+});
+
 test("hiding a terminal keeps its shell through Escape, a file attachment and navigation until explicitly ended", async (t) => {
   const { page, folder } = await ownerPage(t);
   await writeFile(join(folder, "note.txt"), "Attached text");
