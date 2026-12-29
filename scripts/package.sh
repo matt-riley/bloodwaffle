@@ -5,7 +5,14 @@ case "${TARGET:-}" in
   linux_amd64|linux_arm64|darwin_amd64|darwin_arm64) ;;
   *) echo "Set TARGET to the release platform." >&2; exit 1 ;;
 esac
-stage="$(mktemp -d)"
+case "$TARGET" in
+  darwin_*)
+    exec 9>>build/mac-build.lock
+    lockf -st 0 9 || { echo "A Mac build or package is already in progress in this checkout." >&2; exit 1; }
+    ;;
+esac
+mkdir -p dist
+stage="$(mktemp -d dist/package.XXXXXX)"
 trap 'rm -rf "$stage"' EXIT
 cp "${BW_BINARY:-bloodwaffle}" "$stage/bloodwaffle"
 cp -R docs "$stage/"
@@ -18,14 +25,10 @@ case "$TARGET" in
   darwin_*)
     arch=arm64
     if [ "$TARGET" = darwin_amd64 ]; then arch=x86_64; fi
-    for binary in "$stage/bloodwaffle" build/Bloodwaffle.app/Contents/MacOS/*; do
-      lipo "$binary" -verify_arch "$arch"
-    done
-    cmp "$stage/NOTICE.txt" build/Bloodwaffle.app/Contents/Resources/NOTICE.txt
     cp -R build/Bloodwaffle.app "$stage/"
-    codesign --verify --strict --deep "$stage/Bloodwaffle.app"
+    sh scripts/check-mac-bundle.sh "$stage/Bloodwaffle.app" "$arch" "$stage/bloodwaffle" "$stage/NOTICE.txt"
     set -- "$@" Bloodwaffle.app
     ;;
 esac
-mkdir -p dist
-COPYFILE_DISABLE=1 tar -czf "dist/bloodwaffle_$TARGET.tar.gz" -C "$stage" "$@"
+COPYFILE_DISABLE=1 tar -czf "$stage/archive.tar.gz" -C "$stage" "$@"
+mv "$stage/archive.tar.gz" "dist/bloodwaffle_$TARGET.tar.gz"

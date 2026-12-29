@@ -2,8 +2,11 @@
 # Build both executables for the same architecture. The server embeds the UI.
 set -eu
 mkdir -p build
+exec 9>>build/mac-build.lock
+lockf -st 0 9 || { echo "A Mac build or package is already in progress in this checkout." >&2; exit 1; }
 stage="$(mktemp -d build/bundle.XXXXXX)"
 trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
 dest=build/Bloodwaffle.app
 app="$stage/Bloodwaffle.app"
 contents="$app/Contents"
@@ -24,6 +27,25 @@ case "${TARGET:-$host}" in
     if [ "$host" != arm64 ]; then set -- "$@" --target aarch64-apple-darwin; fi ;;
   *) echo "Choose darwin_arm64 or darwin_amd64 for TARGET." >&2; exit 2 ;;
 esac
+# Snapshot the binary before verification. A concurrent standalone build
+# can publish a replacement while Swift is compiling.
+stage_server() {
+  cp "${BW_BINARY:-bloodwaffle}" "$stage/bloodwaffle"
+  lipo "$stage/bloodwaffle" -verify_arch "$arch"
+  version=$(cat version.txt)
+  digest=$(shasum -a 256 "$stage/bloodwaffle" | cut -d' ' -f1)
+  if [ "$host" = "$arch" ]; then
+    if [ "$("$stage/bloodwaffle" --version)" != "bloodwaffle $version" ]; then
+      echo "Wrong server version. Run npm run build:mac for $version." >&2
+      exit 1
+    fi
+  elif [ ! -f "build/$TARGET.cli" ] || [ "$(cat "build/$TARGET.cli")" != "$digest $version" ]; then
+    echo "Unverified cross-built server version. Run TARGET=$TARGET npm run build:mac." >&2
+    exit 1
+  fi
+  printf '%s\n' "$digest" > "$contents/Resources/BuildInput.sha256"
+  cp "$stage/bloodwaffle" "$contents/MacOS/bloodwaffle-server"
+}
 # Archive the Swift targets and link the macOS slice of the pinned XCFramework.
 build_ui() {
   xcrun swift build --package-path mac/Swift --scratch-path build/ghostty \
@@ -38,7 +60,9 @@ if [ "$mode" = --build-cli ]; then
   npm run build || cli_status=$?
   wait "$ui_pid"
   if [ "$cli_status" -ne 0 ]; then exit "$cli_status"; fi
+  stage_server
 else
+  stage_server
   build_ui
 fi
 products="$(build_ui --show-bin-path)"
@@ -56,22 +80,15 @@ swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
 (cd mac && LIBRARY_PATH="$swift_lib${LIBRARY_PATH:+:$LIBRARY_PATH}" blood build "$@" -o "../$contents/MacOS/Bloodwaffle")
 cp mac/Info.plist "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"
-for key in CFBundleShortVersionString CFBundleVersion; do
-  test "$(plutil -extract "$key" raw "$contents/Info.plist")" = "$(cat version.txt)"
-done
 sh scripts/notices.sh "$stage/legal"
 cp mac/Bloodwaffle.icns "$stage/legal/NOTICE.txt" "$contents/Resources/"
-cp "${BW_BINARY:-bloodwaffle}" "$contents/MacOS/bloodwaffle-server"
-for binary in "$contents/MacOS/"*; do
-  lipo "$binary" -verify_arch "$arch"
-done
 codesign --force --sign - --timestamp=none "$contents/MacOS/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$app"
-codesign --verify --strict --deep "$app"
-# Replace the generated bundle only after a clean build passes verification.
-if [ -e "$dest" ] || [ -L "$dest" ]; then mv "$dest" "$stage/previous"; fi
-if ! mv "$app" "$dest"; then
-  if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then mv "$stage/previous" "$dest"; fi
+sh scripts/check-mac-bundle.sh "$app" "$arch" "$stage/bloodwaffle" "$stage/legal/NOTICE.txt"
+if [ -L "$dest" ] || { [ -e "$dest" ] && [ "$(plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist")" != me.mattriley.bloodwaffle ]; }; then
+  echo "Refusing to replace an unexpected app at $dest" >&2
   exit 1
 fi
+xcrun clang -Wall -Wextra -Werror scripts/install-mac.c -o "$stage/install"
+"$stage/install" "$app" "$dest"
 echo "Built $dest"
