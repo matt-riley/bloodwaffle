@@ -1622,6 +1622,387 @@ test(
     );
   },
 );
+for (const failure of ["denied reads", "quota exceeded"])
+  test("a single sign-in works in memory with " + failure, async (t) => {
+    const browser = await pw[browserName].launch();
+    t.after(() => browser.close());
+    const { base, link, requests } = await setup(t);
+    const page = await newPage(t, browser);
+    page.setDefaultTimeout(6500);
+    await page.addInitScript((failure) => {
+      if (failure === "denied reads") {
+        for (const key of ["localStorage", "sessionStorage"])
+          Object.defineProperty(window, key, {
+            get() {
+              throw new DOMException("Storage denied", "SecurityError");
+            },
+          });
+      } else {
+        Storage.prototype.setItem = () => {
+          throw new DOMException("Storage full", "QuotaExceededError");
+        };
+      }
+    }, failure);
+    let joins = 0;
+    page.on("request", (r) => {
+      if (r.url().endsWith("/api") && r.postDataJSON().op === "join") joins++;
+    });
+    await page.goto(base + "/#owner=" + link);
+    await page.locator("#prompt").waitFor();
+    await page
+      .locator("#warning")
+      .getByText(/in memory/i)
+      .waitFor();
+    assert.equal(page.url(), base + "/#2");
+    await page.locator("#rail [data-act=rail]").click();
+    await click(page, "Show sidebar");
+    await page.locator("#prompt").fill("Memory only");
+    await click(page, "Send");
+    await page.locator(".entry.assistant").waitFor();
+    assert.equal(joins, 1);
+    assert.equal(requests.length, 1);
+    await click(page, "Settings");
+    await click(page, "Sign out");
+    await page
+      .locator("#gate")
+      .getByText(/signed out on this device/i)
+      .waitFor();
+    assert.equal(await page.locator("#transcript").innerText(), "");
+  });
+
+test("invitation replacement warns before clearing drafts and rotates storage once across tabs", async (t) => {
+  const { page, base, api } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const invitation = await api(owner, { op: "invite", id: 2, role: 2 });
+  const peer = await page.context().newPage();
+  peer.setDefaultTimeout(6500);
+  await peer.addInitScript(() => {
+    window.addEventListener("storage", (e) => {
+      if (e.key === "bloodwaffle.auth") {
+        const values = JSON.parse(
+          sessionStorage.getItem("observations") || "[]",
+        );
+        values.push(!!e.newValue);
+        sessionStorage.setItem("observations", JSON.stringify(values));
+      }
+    });
+  });
+  await peer.goto(base + "/#2");
+  await click(peer, "Settings");
+  await peer.getByLabel("Restore draft text in this tab").check();
+  await click(peer, "Close");
+  await peer.locator("#prompt").fill("Private from the other tab");
+  await page.bringToFront();
+  await page.locator("#prompt").fill("Keep this until confirmed");
+  await page.evaluate((token) => {
+    location.hash = "#invite=" + token;
+  }, invitation.token);
+  await click(page, "Accept invitation");
+  await click(page, "Cancel");
+  assert.equal(
+    await page.locator("#prompt").inputValue(),
+    "Keep this until confirmed",
+  );
+  assert.equal(await browserToken(page), owner);
+  await click(page, "Accept invitation");
+  await click(page, "Discard and continue");
+  await page.locator("#prompt").waitFor();
+  assert.notEqual(await browserToken(page), owner);
+  await peer.bringToFront();
+  await until(() =>
+    peer
+      .evaluate(() => !sessionStorage.getItem("bloodwaffle.tabDrafts"))
+      .catch(() => false),
+  );
+  await peer.locator("#prompt").waitFor();
+  assert.equal(await peer.locator("#prompt").inputValue(), "");
+  assert.deepEqual(
+    await peer.evaluate(() =>
+      JSON.parse(sessionStorage.getItem("observations")),
+    ),
+    [true],
+  );
+});
+
+test("offline sign out clears local work and distinguishes failed server and storage cleanup", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const original = await browserToken(page);
+  await click(page, "Settings");
+  await page.getByLabel("Restore draft text in this tab").check();
+  await click(page, "Close");
+  await page.locator("#prompt").fill("Private offline draft");
+  await page.route("**/api", (route) =>
+    route.request().postDataJSON().op === "logoutAll"
+      ? route.abort("failed")
+      : route.continue(),
+  );
+  await page.evaluate(() => {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key) {
+      if (key === "bloodwaffle.auth")
+        throw new DOMException("Storage blocked", "SecurityError");
+      return remove.call(this, key);
+    };
+  });
+  allowApiFailure(page, "logoutAll");
+  await click(page, "Settings");
+  await click(page, "Devices and links");
+  await click(page, "Sign out on all devices");
+  await click(page, "Sign out everywhere");
+  const gate = page.locator("#gate");
+  await gate.getByText(/could not confirm.*server/i).waitFor();
+  assert.match(await gate.innerText(), /clear site data/i);
+  assert.ok(!(await browserToken(page)));
+  assert.equal(await page.locator("#prompt").inputValue(), "");
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem("bloodwaffle.tabDrafts")),
+    null,
+  );
+  assert.equal(await page.locator("#tree").textContent(), "");
+  await api(original, { op: "state", id: 2 });
+});
+
+test("a delayed logout response leaves the replacement account and draft intact", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const link = await api(owner, { op: "invite", id: 2, role: 2 });
+  let release;
+  const hold = new Promise((ok) => {
+    release = ok;
+  });
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op !== "logout") return route.continue();
+    const response = await route.fetch();
+    await hold;
+    return route.fulfill({ response });
+  });
+  const pending = apiResponse(page, "logout");
+  await click(page, "Settings");
+  await click(page, "Sign out");
+  try {
+    await page.locator("#gate").waitFor();
+    assert.equal(await browserToken(page), null);
+    await page.evaluate((token) => {
+      location.hash = "#invite=" + token;
+    }, link.token);
+    await page.getByLabel("Your name").fill("Second account");
+    await click(page, "Accept invitation");
+    await page.locator("#prompt").fill("Replacement draft");
+  } finally {
+    release();
+  }
+  await (await pending).finished();
+  const current = await browserToken(page);
+  assert.equal((await api(current, { op: "state" })).name, "Second account");
+  assert.equal(await page.locator("#prompt").inputValue(), "Replacement draft");
+  assert.ok(await page.locator("#gate").isHidden());
+});
+
+test("cold navigation retries the requested document, pauses and allows a manual retry", async (t) => {
+  const { page, base } = await ownerPage(t);
+  const targets = [];
+  let online = false;
+  await page.goto("about:blank");
+  await page.route("**/api", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "state") return route.continue();
+    targets.push(body.id);
+    if (online) return route.continue();
+    allowApiFailure(page, "state", 503);
+    return route.fulfill({
+      status: 503,
+      json: { error: "Workspace unavailable" },
+    });
+  });
+  await page.goto(base + "/#3");
+  await page.getByText(/automatic retries paused/i).waitFor();
+  assert.deepEqual(targets, [3, 3, 3]);
+  assert.equal(page.url(), base + "/#3");
+  online = true;
+  await click(page, "Retry now");
+  await page.locator("#document h1").waitFor();
+  assert.equal(page.url(), base + "/#3");
+  assert.equal(targets[3], 3);
+});
+
+test("retry after a completed sign-in never reuses a one-use link or retries an expired one", async (t) => {
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
+  const { base, link } = await setup(t);
+  const page = await newPage(t, browser);
+  page.setDefaultTimeout(6500);
+  let joins = 0,
+    states = 0;
+  await page.route("**/api", (route) => {
+    const op = route.request().postDataJSON().op;
+    if (op === "join") joins++;
+    if (op === "state" && ++states === 1) {
+      allowApiFailure(page, "state", 503);
+      return route.fulfill({ status: 503, json: { error: "Try again" } });
+    }
+    return route.continue();
+  });
+  await page.goto(base + "/#owner=" + link);
+  await page.locator("#prompt").waitFor();
+  assert.equal(page.url(), base + "/#2");
+  assert.equal(joins, 1);
+  assert.ok(states >= 2);
+  allowApiFailure(page, "join", 410);
+  await page.evaluate((token) => {
+    location.hash = "#owner=" + token;
+  }, link);
+  await page
+    .locator("#gate")
+    .getByText(/expired|was used/i)
+    .waitFor();
+  assert.equal(joins, 2);
+  assert.equal(page.url(), base + "/");
+  assert.equal(await btn(page, "Retry now").count(), 0);
+});
+
+async function restoreText(page) {
+  await click(page, "Settings");
+  await page.getByLabel("Restore draft text in this tab").check();
+  await click(page, "Close");
+}
+
+test("an opted-in request retains its audience when machine access changes before reload", async (t) => {
+  const { page, api, base, requests } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const { id } = await api(owner, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Request drafts",
+  });
+  const invite = await api(owner, { op: "invite", id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Team",
+  });
+  const peer = await anotherDevice(t, page, base + "/#" + id, guest.token);
+  await restoreText(peer);
+  await peer.locator("#prompt").fill("Ask for help");
+  await click(peer, "Message");
+  await click(peer, "Request a run");
+  assert.match(
+    await peer.evaluate(() => sessionStorage.getItem("bloodwaffle.tabDrafts")),
+    /request/,
+  );
+  await api(owner, { op: "work", subject: guest.id, flag: true });
+  await peer.reload();
+  await btn(peer, "Request a run").waitFor();
+  const sent = apiResponse(peer, "request");
+  await click(peer, "Send");
+  assert.equal((await sent).request().postDataJSON().text, "Ask for help");
+  await peer.locator(".entry.request").waitFor();
+  assert.equal(requests.length, 0);
+});
+
+test("restored plan and attachment intent require separate review before sending text", async (t) => {
+  const { page, api, requests } = await ownerPage(t, {
+    respond: () => ({
+      text: "# Project\nPlan this.\n## Verification\nTry it.",
+    }),
+  });
+  const token = await browserToken(page);
+  const { id } = await api(token, { op: "plan", id: 2, text: "Existing plan" });
+  await click(page, "Existing plan");
+  await btn(page, "Revise plan").waitFor();
+  await restoreText(page);
+  await click(page, "Revise plan");
+  await page.locator("#prompt").fill("/plan Add a check");
+  await click(page, "Attach or change message mode");
+  await click(page.getByRole("dialog"), "Welcome");
+  const saved = await page.evaluate(() =>
+    sessionStorage.getItem("bloodwaffle.tabDrafts"),
+  );
+  assert.doesNotMatch(saved, /Welcome|documentBytes|modelCatalog/);
+  const doc = (await api(token, { op: "state", id })).actions.find(
+    (a) => a.op === "open",
+  ).id;
+  await api(token, {
+    op: "edit",
+    id: doc,
+    version: 1,
+    text: "# Revised\nCheck twice.",
+  });
+  await page.reload();
+  await btn(page, "Revise plan").waitFor();
+  await click(page, "Send");
+  await page.getByText(/review the current plan/i).waitFor();
+  assert.equal(requests.length, 1);
+  await click(page, "Revise plan");
+  await page.getByText(/open the plan/i).waitFor();
+  await click(page, "Review plan");
+  await page.locator("#document article").getByText("Check twice.").waitFor();
+  await click(page, "Back to session");
+  await click(page, "Revise plan");
+  await click(page, "Send");
+  const review = page.getByRole("dialog");
+  await review.getByText(/attachments were not restored/i).waitFor();
+  assert.equal(requests.length, 1);
+  await click(review, "Use text only");
+  assert.equal(await page.locator("#prompt").inputValue(), "/plan Add a check");
+  const sent = apiResponse(page, "prompt");
+  await click(page, "Send");
+  const command = (await sent).request().postDataJSON();
+  assert.equal(command.subject, doc);
+  assert.equal(command.version, 2);
+  assert.deepEqual(command.files, []);
+  await page.locator(".entry.assistant").nth(1).waitFor();
+  assert.ok(requests[1].at(-1).content.includes("Check twice."));
+});
+
+for (const status of [200, 503])
+  test(
+    "a delayed document save preserves newer typing after status " + status,
+    async (t) => {
+      const { page } = await ownerPage(t);
+      await click(page, "Welcome");
+      await click(page, "Edit");
+      const editor = page.getByLabel("Edit document");
+      await editor.fill("First edit");
+      let release, started;
+      const hold = new Promise((ok) => {
+        release = ok;
+      });
+      const pending = new Promise((ok) => {
+        started = ok;
+      });
+      await page.route("**/api", async (route) => {
+        if (route.request().postDataJSON().op !== "edit")
+          return route.continue();
+        started();
+        await hold;
+        if (status === 200) return route.continue();
+        allowApiFailure(page, "edit", 503);
+        return route.fulfill({ status, json: { error: "Not saved" } });
+      });
+      const response = apiResponse(page, "edit");
+      await click(page, "Save");
+      await pending;
+      try {
+        assert.ok(await btn(page, "Cancel").isDisabled());
+        await editor.fill("Still typing");
+        await click(page, "Workspace");
+        assert.equal(await editor.inputValue(), "Still typing");
+      } finally {
+        release();
+      }
+      assert.equal((await response).status(), status);
+      await until(async () => !(await btn(page, "Cancel").isDisabled()));
+      assert.equal(await editor.inputValue(), "Still typing");
+      await page.unroute("**/api");
+      await click(page, "Save");
+      await page
+        .locator("#document article")
+        .getByText("Still typing")
+        .waitFor();
+    },
+  );
+
 test("private drafts are opt-in, reload only text and clear on logout", async (t) => {
   const { page: p } = await ownerPage(t);
   const field = p.locator("#prompt");
@@ -3077,6 +3458,185 @@ test("thinking menu follows the selected model and distinguishes inheritance fro
   await click(page, "Provider default");
   assert(await btn(page, "off").isVisible());
   assert.equal(await btn(page, "xhigh").count(), 0);
+});
+
+async function prepareProjectChange(t, { page, api }) {
+  const token = await browserToken(page);
+  const { folder } = await api(token, { op: "state", id: 2 });
+  const other = join(folder, "replacement");
+  await mkdir(other);
+  const login = await api("", {
+    op: "join",
+    kind: "login",
+    token: (await api(token, { op: "pair", subject: 1 })).token,
+  });
+  const peer = await anotherDevice(t, page, page.url(), login.token);
+  await click(peer, "Workspace options");
+  await click(peer.locator("#modal"), "Settings");
+  await peer.getByLabel("Project folder (absolute path)").fill(other);
+  const change = async () => {
+    const saved = apiResponse(peer, "defaults");
+    await click(peer, "Save settings");
+    assert.equal((await saved).status(), 200);
+    await page.bringToFront();
+    await page.locator('#where [title$="/replacement"]').waitFor();
+  };
+  return { folder, other, change };
+}
+
+test("terminal opening keeps the original folder while loading scripts across a project change", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page } = fixture;
+  const { folder, other, change } = await prepareProjectChange(t, fixture);
+  await page.route("**/xterm.js", async (route) => {
+    await change();
+    await route.continue();
+  });
+  allowApiFailure(page, "term-open", 409);
+  const rejected = apiResponse(page, "term-open");
+  await click(page, "Terminal");
+  const first = await rejected;
+  assert.equal(first.status(), 409);
+  assert.equal(first.request().postDataJSON().folder, folder);
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  await page.getByText(/Reopen the terminal/).waitFor();
+  const opened = apiResponse(page, "term-open");
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  assert.equal((await opened).request().postDataJSON().folder, other);
+  await click(page, "End terminal");
+});
+
+for (const stage of ["selection", "ticket"])
+  test(
+    "Changes requires a new action after a project switch during " + stage,
+    async (t) => {
+      const fixture = await ownerPage(t);
+      const { page } = fixture;
+      const { folder, other, change } = await prepareProjectChange(t, fixture);
+      await repository(folder);
+      await repository(other);
+      const starts = [];
+      let switchAtPoll = stage === "ticket";
+      await page.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.op === "changes") {
+          if (!body.token) starts.push(body.folder);
+          else if (switchAtPoll) {
+            switchAtPoll = false;
+            await change();
+          }
+        }
+        await route.continue();
+      });
+      await click(page, "Files");
+      await btn(page, "Upload here").waitFor();
+      if (stage === "selection") await change();
+      allowApiFailure(page, "changes", 409);
+      await click(page, "Changes");
+      await page.locator("#panel").waitFor({ state: "hidden" });
+      await page
+        .locator("#toast")
+        .filter({ hasText: /project/i })
+        .waitFor();
+      assert.deepEqual(starts, [folder]);
+      await click(page, "Files");
+      await click(page, "Changes");
+      await page.locator('[data-act="patch"][data-id="note.txt"]').click();
+      await page.locator(".added").filter({ hasText: "+Another" }).waitFor();
+      assert.deepEqual(starts, [folder, other, other]);
+    },
+  );
+
+async function restartBeforeAction({ page, stop, start }, op) {
+  const posts = [];
+  let restarting = true;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "state" && restarting)
+      return route.fulfill({ status: 204 });
+    if (body.op === op) {
+      posts.push(body);
+      if (restarting) {
+        await stop();
+        await start();
+        restarting = false;
+      }
+    }
+    await route.continue();
+  });
+  allowApiFailure(page, op, 409);
+  return posts;
+}
+
+test("terminal opening cannot start a shell on a replacement server", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page } = fixture;
+  const original = (await nextState(page, 2)).postDataJSON().token;
+  assert.ok(original);
+  const posts = await restartBeforeAction(fixture, "term-open");
+  const rejected = apiResponse(page, "term-open");
+  await click(page, "Terminal");
+  assert.equal((await rejected).status(), 409);
+  await page.getByText(/Reopen the terminal/).waitFor();
+  assert.deepEqual(
+    posts.map((body) => body.root),
+    [original],
+  );
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  assert.ok(posts[1].root && posts[1].root !== original);
+  await click(page, "End terminal");
+});
+
+test("widget state keeps both versions and requires a fresh action on a replacement server", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page, api } = fixture;
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "widget",
+    name: "Counter",
+    text: "<p>Zero</p>",
+  });
+  await api(token, { op: "edit", id, version: 1, text: "<p>Ready</p>" });
+  const initial = nextState(page, id);
+  await click(page, "Counter");
+  const response = await (await initial).response();
+  const original = response.headers()["x-instance"];
+  const { dataVersion, data } = await response.json();
+  assert.ok(original);
+  const frame = page.frameLocator("#widget iframe").locator("p");
+  await frame.waitFor();
+  const firstFrame = await page.locator("#widget iframe").elementHandle();
+  const posts = await restartBeforeAction(fixture, "widget-state");
+  const change = async () => {
+    const result = apiResponse(page, "widget-state");
+    await frame.evaluate(() => {
+      void window.bloodwaffle.state.change((draft) => {
+        draft.count = 1;
+      });
+    });
+    return (await result).status();
+  };
+  assert.equal(await change(), 409);
+  await firstFrame.waitForElementState("hidden");
+  await frame.waitFor();
+  await page
+    .getByText("Server restarted. The widget has been reloaded.")
+    .waitFor();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].root, original);
+  assert.equal(posts[0].subject, 2);
+  assert.equal(posts[0].version, dataVersion);
+  assert.equal((await api(token, { op: "state", id })).data, data);
+  assert.equal(await change(), 200);
+  assert.ok(posts[1].root && posts[1].root !== original);
+  assert.equal(
+    JSON.parse((await api(token, { op: "state", id })).data).count,
+    1,
+  );
 });
 
 test("hiding a terminal keeps its shell through Escape, a file attachment and navigation until explicitly ended", async (t) => {
