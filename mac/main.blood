@@ -3,6 +3,8 @@ namespace desktop
 // Keep the server lifecycle and the owner credential inside the Blood process.
 // SwiftUI exchanges the one-use owner link for a shared in-memory session.
 extern service Mac {
+    fn report(stage: [u8], status: i32) = "waffle_launch_report"
+    fn pid() -> i32 = "waffle_launcher_pid"
     fn resources(mut out: [u8]) -> i32 = "waffle_resources"
     fn window(url: [u8], smoke: i32, owner: i32) -> i32 = "waffle_window"
     fn version(mut out: [u8]) -> i32 = "waffle_version"
@@ -31,7 +33,8 @@ fn link(text: str) -> str {
     ""
 }
 
-fn failure(message: str, smoke: bool) -> u8 needs { Mac, std.sys.Stdio } {
+fn failure(message: str, smoke: bool, stage: str = "attachment", status: i32 = -1) -> u8 needs { Mac, std.sys.Stdio } {
+    Mac.report(stage, status)
     if smoke { std.sys.Stdio.eprintln(message) }
     else { Mac.error(message) }
     1
@@ -102,6 +105,12 @@ struct Owner {
     dir: str
 }
 
+fn cancel_handoff(dir: str, instance: str) needs { std.sys.Fs } {
+    let path = "$dir/keep-running"
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 64) else { return }
+    if (bytes.to_str() ?? "") == instance { std.sys.Fs.remove(path) ?? () }
+}
+
 fn cleanup(move task: Owner) -> u8 needs { Shutdown, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let Owner { child, instance, dir } = move task
     let choice = Shutdown.choice()
@@ -117,6 +126,9 @@ fn cleanup(move task: Owner) -> u8 needs { Shutdown, std.sys.Fs, std.sys.Stdio, 
                 }
             }
         }
+        // A failed detach returns ownership. The marker must not turn a
+        // subsequent crash during the retry prompt into a successful handoff.
+        cancel_handoff(dir, instance)
         Shutdown.completed(2)
         choice = Shutdown.choice()
     }
@@ -133,7 +145,7 @@ fn launch() -> u8 needs { std.sys.Clock, Mac, Shutdown, std.sys.Env, std.sys.Fs,
     let smoke = std.os.args().contains("--smoke-test")
     let buf = Vec.filled(4096, 0u8)
     let n = Mac.resources(mut buf)
-    if n < 1 { return failure("The app's resources could not be found.", smoke) }
+    if n < 1 { return failure("The app's resources could not be found.", smoke, "resources") }
     let resources = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? ""
     let exe = "$resources/../MacOS/bloodwaffle-server"
     let home = std.sys.Env.var("HOME") ?? ""
@@ -145,9 +157,11 @@ fn launch() -> u8 needs { std.sys.Clock, Mac, Shutdown, std.sys.Env, std.sys.Fs,
     let running: Option<std.sys.Output> = try std.sys.Process.run(cmd)
     if running.is_some() { return attach(exe, dir, smoke) }
     let folder = std.sys.Env.var("BLOODWAFFLE_FOLDER") ?? "$home/Bloodwaffle"
-    if (try std.sys.Fs.make_dir_all(folder)).is_err() { return failure("Could not create $folder.", smoke) }
+    if (try std.sys.Fs.make_dir_all(folder)).is_err() { return failure("Could not create the project folder.", smoke, "project") }
     let port = std.sys.Env.var("BLOODWAFFLE_PORT") ?? "8798"
-    cmd.args = ["server", "--dir", dir.clone(), "--port", port.clone(), "--folder", folder, "--watch-parent", "--no-login-link"]
+    cmd.args = ["server", "--dir", dir.clone(), "--port", port.clone(), "--folder", folder,
+        "--parent-pid", "${Mac.pid()}", "--no-login-link"]
+    if (std.sys.Env.var("BLOODWAFFLE_OPERATIONAL_EVENTS") ?? "") == "1" { cmd.args.push("--operational-events") }
     cmd.timeout_ns = 0
     // Never pipe a long-lived server into a launcher blocked in AppKit.
     // No sign-in links or provider diagnostics can reach a startup alert.
@@ -156,19 +170,28 @@ fn launch() -> u8 needs { std.sys.Clock, Mac, Shutdown, std.sys.Env, std.sys.Fs,
     streams.stdout = .Null
     streams.stderr = .Null
     let .Ok(child) = try std.sys.spawn_io(cmd, streams) else {
-        return failure("Could not start the bundled server.", smoke)
+        return failure("Could not start the bundled server.", smoke, "spawn")
     }
     let instance = ""
+    let stage = "startup-timeout"
+    let status = -1i32
     let until = std.sys.Clock.now() + 12_000_000_000
     while std.sys.Clock.now() < until {
-        if (child.try_wait() ?? .None).is_some() { break }
+        if (child.try_wait() ?? .None) is .Some(exit) {
+            match exit {
+                .Code { code } => { stage = "server-exited"; status = code.to_i32() }
+                .Signal { number } => { stage = "server-signalled"; status = number.to_i32() }
+                .Unknown => stage = "server-exited"
+            }
+            break
+        }
         instance = owned_instance(dir, child.pid())
         if !instance.is_empty() { break }
         std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
     }
     if instance.is_empty() {
         std.sys.IoChild.abort(move child)
-        return failure("Could not start the local server. Check the port, project folder and private data directory.", smoke)
+        return failure("Could not start the local server. Check the port, project folder and private data directory.", smoke, stage, status)
     }
     cmd.args = ["login", "--dir", dir.clone()]
     cmd.timeout_ns = 5_000_000_000
@@ -176,7 +199,7 @@ fn launch() -> u8 needs { std.sys.Clock, Mac, Shutdown, std.sys.Env, std.sys.Fs,
     let url = if login is .Some(reply) { link(reply.stdout) } else { "" }
     if url.is_empty() || instance != owned_instance(dir, child.pid()) {
         std.sys.IoChild.abort(move child)
-        return failure("Could not sign in to the bundled server.", smoke)
+        return failure("Could not sign in to the bundled server.", smoke, "login")
     }
     let owner = Owner { child: move child, instance, dir }
     let worker = std.sys.Thread.spawn(move owner, { move task =>
@@ -189,12 +212,12 @@ fn launch() -> u8 needs { std.sys.Clock, Mac, Shutdown, std.sys.Env, std.sys.Fs,
             let std.sys.Thread.SpawnError { arg: original, .. } = move err
             let Owner { child: orphan, .. } = move original
             std.sys.IoChild.abort(move orphan)
-            failure("Could not start the server shutdown worker.", smoke)
+            failure("Could not start the server shutdown worker.", smoke, "shutdown-worker")
         }
         .Ok(handle) => {
             let status = show(url, smoke, true)
             let result = std.sys.Thread.join(move handle)
-            if result != 0 { return failure("Could not detach the bundled server.", smoke) }
+            if result != 0 { return failure("Could not detach the bundled server.", smoke, "shutdown-worker") }
             status
         }
     }
@@ -208,6 +231,18 @@ test "attachment distinguishes matching, older, unknown and incompatible servers
     assert notice(info, "1.2.3").contains("does not report")
     info.compatibility = 2
     assert notice(info, "1.2.3").contains("unsupported")
+}
+
+test "failed handoff clears only the matching child marker before retry" {
+    provide { std.sys.MemFs } {
+        let token = "a1".repeat(32)
+        std.sys.Fs.write_atomic("/keep-running", token)?
+        cancel_handoff("", "b2".repeat(32))
+        assert std.sys.Fs.read_text("/keep-running")? == token
+        cancel_handoff("", token)
+        assert (try std.sys.Fs.lstat("/keep-running")).is_err()
+        cancel_handoff("", token)
+    }
 }
 
 test "server ownership is bound to the exact child" {

@@ -29,6 +29,17 @@ extension Place {
 }
 
 extension Snapshot {
+    static func writableScopes(_ rows: [Place], from selection: UInt64) -> [Place] {
+        let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var scopes = [Place](), seen = Set<UInt64>()
+        var id = selection
+        while id != 0, seen.insert(id).inserted, let item = byID[id] {
+            if item.canWrite { scopes.append(item) }
+            id = item.parent
+        }
+        return scopes
+    }
+
     func place(_ id: UInt64) -> Place? { rows.first { $0.id == id } }
 
     func canRestore(_ item: Place) -> Bool {

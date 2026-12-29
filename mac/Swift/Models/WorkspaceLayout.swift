@@ -1,5 +1,11 @@
 import Foundation
 
+// Swift String equality normalizes Unicode. The server identifies files by
+// their original UTF-8 bytes, including names with equivalent spellings.
+extension String {
+    var pathBytes: Data { Data(utf8) }
+}
+
 // Only navigation metadata is Codable. Buffers, undo stacks, server credentials,
 // file edit tokens and terminal state are never part of this archive.
 struct EditorLocation: Codable, Equatable {
@@ -8,6 +14,11 @@ struct EditorLocation: Codable, Equatable {
     let length: Int
     let scrollY: Double?
     let draftRevision: UUID?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.path.pathBytes == rhs.path.pathBytes && lhs.offset == rhs.offset && lhs.length == rhs.length &&
+            lhs.scrollY == rhs.scrollY && lhs.draftRevision == rhs.draftRevision
+    }
 
     init(path: String, range: NSRange, scrollY: Double? = nil, draftRevision: UUID? = nil) {
         self.path = path
@@ -77,12 +88,12 @@ struct EditorLayout: Codable, Equatable {
     // Reload through the same authenticated, folder-bound endpoint as Quick
     // Open. A single missing file must not prevent the other tabs from opening.
     func loadFiles(api: WorkspaceAPI, id: UInt64) async throws -> [ProjectDraft] {
-        var seen = Set<String>()
+        var seen = Set<Data>()
         var files = [ProjectDraft]()
         for location in tabs {
             try Task.checkCancellation()
             let path = location.path
-            guard location.isProjectPath, seen.insert(path).inserted else { continue }
+            guard location.isProjectPath, seen.insert(path.pathBytes).inserted else { continue }
             do {
                 let file = try await api.files(id: id, path: path, folder: folder)
                 if let draft = ProjectDraft(id: id, folder: folder, path: path, file: file, allowReadOnly: true) {
@@ -122,20 +133,26 @@ struct WorkspaceArchive {
                                    isDirectory: true))
     }
 
-    func load() -> [WindowLayout] {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? Int, size <= Self.limit,
-              let data = try? Data(contentsOf: url), data.count <= Self.limit,
-              let windows = try? JSONDecoder().decode([WindowLayout].self, from: data) else { return [] }
+    func load() -> [WindowLayout] { (try? readLayout()) ?? [] }
+
+    private func readLayout() throws -> [WindowLayout] {
+        let data = try PrivateRecovery.read(url, limit: Self.limit)
+        let windows = try JSONDecoder().decode([WindowLayout].self, from: data)
         // Bound automatic window creation to the server's per-person presence limit.
         return Array(windows.lazy.filter { $0.selection != 0 && $0.who == 1 }.prefix(Self.windowLimit))
     }
 
+    func restore() -> (windows: [RestoredWindow], warning: String?) {
+        do { return drafts.restore(try readLayout()) }
+        catch CocoaError.fileReadNoSuchFile { return drafts.restore([]) }
+        catch {
+            let recovered = drafts.restore([])
+            let warning = "Couldn’t open native-workspace-v1.json. Check the layout and its permissions."
+            return (recovered.windows, [warning, recovered.warning].compactMap { $0 }.joined(separator: " "))
+        }
+    }
+
     func save(_ windows: [WindowLayout]) throws {
-        let data = try JSONEncoder().encode(windows)
-        guard data.count <= Self.limit else { throw CocoaError(.fileWriteOutOfSpace) }
-        try data.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try PrivateRecovery.write(JSONEncoder().encode(windows), to: url, limit: Self.limit)
     }
 }

@@ -51,6 +51,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var windows: [NSWindow: WorkspaceStore] = [:]
     private var ready = false
     private var stopping = false
+    private var cleanupStarted = false
+    private var launchTask: Task<Void, Never>?
     private var savingToQuit = false
     private var checkpoint: Task<Void, Never>?
     private let archive = WorkspaceArchive.local
@@ -80,12 +82,16 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationDidFinishLaunching(_ notification: Notification) {
         if smoke { Self.report("Desktop signing in") }
         installMenus()
-        Task { [self] in
+        if mode == 2 { listenForTestCommands() }
+        launchTask = Task { [self] in
+            defer { launchTask = nil }
             do {
                 try await api.signIn()
+                guard !stopping, !Task.isCancelled else { return }
+                StartupReport.record(.ready)
                 ready = true
                 if !smoke {
-                    let resume = archive.drafts.restore(archive.load())
+                    let resume = archive.restore()
                     let restored = messages.addingOrphans(to: resume.windows)
                     if restored.isEmpty { newWindow() }
                     // Order back-to-front so the previously focused window wins.
@@ -101,6 +107,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 newWindow()
                 guard let (window, store) = windows.first else { stop(); return }
                 for _ in 0..<160 {
+                    guard !stopping, !Task.isCancelled else { return }
                     if let state = store.detail, !state.rows.isEmpty, state.current != nil {
                         window.contentView?.layoutSubtreeIfNeeded()
                         if let view = window.contentView, !view.bounds.isEmpty, !view.subviews.isEmpty {
@@ -121,21 +128,25 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 }
                 guard status == 0, mode == 2 || mode == 3 else { stop(); return }
                 Self.report("Desktop ready")
-                if mode == 2 {
-                    let handle: @MainActor @Sendable (String) -> Void = { [weak self] command in
-                        if command == "close" { self?.orderedWindows.first?.performClose(nil) }
-                        else { NSApp.terminate(nil) }
-                    }
-                    DispatchQueue.global().async {
-                        while let command = readLine() {
-                            DispatchQueue.main.async { handle(command) }
-                        }
-                    }
-                }
             } catch {
-                if smoke { print(error.localizedDescription) }
+                guard !stopping, !Task.isCancelled else { return }
+                StartupReport.record(.signIn)
+                if smoke { print("Desktop sign-in failed") }
                 else { NSAlert(error: error).runModal() }
                 stop()
+            }
+        }
+    }
+
+    // Install before sign-in so a fixture can exercise a quit during launch.
+    private func listenForTestCommands() {
+        let handle: @MainActor @Sendable (String) -> Void = { [weak self] command in
+            if command == "close" { self?.orderedWindows.first?.performClose(nil) }
+            else { NSApp.terminate(nil) }
+        }
+        DispatchQueue.global().async {
+            while let command = readLine() {
+                DispatchQueue.main.async { handle(command) }
             }
         }
     }
@@ -148,7 +159,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func openWindow(restoring windowState: RestoredWindow?, connection: WorkspaceConnection? = nil) {
-        guard ready, !savingToQuit else { return }
+        guard ready, !savingToQuit, !stopping else { return }
         let endpoint = connection?.api ?? api
         let persistent = !smoke && endpoint === api
         let store = WorkspaceStore(api: endpoint, restoring: windowState?.layout, recovery: persistent ? archive.drafts : nil,
@@ -323,12 +334,16 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         alert.runModal()
     }
 
+    private func blocksClose(_ window: NSWindow) -> Bool {
+        windows[window]?.closeBlocked == true || window.attachedSheet?.attachedSheet != nil
+    }
+
     private func reviewClosing(window: NSWindow?) -> Bool {
         guard !savingToQuit, !stopping else { return false }
         let targets = window.map { [$0] } ?? orderedWindows
         let stores = targets.compactMap { windows[$0] }
         guard stores.count == targets.count else { return false }
-        if let blocked = targets.first(where: { windows[$0]?.closeBlocked == true || $0.attachedSheet?.attachedSheet != nil }) {
+        if let blocked = targets.first(where: { blocksClose($0) }) {
             blocked.makeKeyAndOrderFront(nil)
             explain("Finish the current operation or close the open review or settings sheet before trying again.")
             return false
@@ -377,6 +392,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private func stop() {
         guard !stopping else { return }
         stopping = true
+        launchTask?.cancel()
         checkpoint?.cancel()
         ready = false
         for store in windows.values {
@@ -402,7 +418,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func finish() {
-        guard stopping else { return }
+        guard stopping, !cleanupStarted else { return }
+        cleanupStarted = true
         if smoke { Self.report("Desktop requesting server cleanup") }
         serverQuit.begin { [self] in
             if smoke { Self.report("Desktop server cleanup complete") }
@@ -448,6 +465,14 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(quitFromMenu) {
+            return !savingToQuit && !stopping && !windows.keys.contains { blocksClose($0) }
+        }
+        guard ready, !savingToQuit, !stopping else { return false }
+        if item.action == #selector(showSettings) || item.action == #selector(joinWorkspace) {
+            guard let store = commandTarget else { return false }
+            return !store.busy && !store.closed && !store.reviewingClose
+        }
         guard item.action == #selector(command(_:)) else { return true }
         guard let store = commandTarget, let action = WorkspaceCommand(rawValue: item.tag) else { return false }
         return action.enabled(in: store)

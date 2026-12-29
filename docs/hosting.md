@@ -32,6 +32,8 @@ Quitting or closing the last window of the app that started the server asks how 
 
 The Mac app stores navigation details, project folders and relative filenames in `native-workspace-v1.json` under the private data directory (`~/.bloodwaffle` by default). Automatic restoration opens up to 24 windows, matching the server’s presence limit.
 
+The layout and both kinds of drafts are plaintext. Keep their backups private too. Recovery requires owner-only directories (0700) and regular, individually owned files (0600) without links. On a warning, close the app and check the owner and permissions before restoring a trusted copy. The app writes a private temporary file, syncs it, replaces the record and syncs its directory. A failed final sync can leave the new copy visible. Keep the editor open and retry until it confirms the checkpoint. Removing a local record leaves any copies in backups.
+
 In **Settings → Drafts**, the local owner can enable recovery of unsent conversation text. The app saves the text, audience and whether a plan action or missing attachments need review in plain text under `native-conversations-v1/owner.json`, grouped by window and item. Treat the directory and backups as sensitive. The app excludes attachment data, sign-in links, model settings and approval decisions. A draft can contain up to 64 KiB of text and the archive can occupy up to 8 MiB. Keep a window open if a warning says the latest text could not be saved.
 
 Sending successfully, discarding a draft or losing write access removes its saved copy. Signing out clears recovery for that account. **Disable and Clear Saved Drafts** removes the file and keeps the open drafts in memory. An archived item can recover its drafts once you restore access. The browser has its own separate draft setting.
@@ -185,9 +187,22 @@ jq '.[-10:]' "$HOME/.bloodwaffle/operations.json"
 
 The JSON array is in recording order. Each entry has a Unix timestamp in milliseconds (`time`), a local person ID (`actor`, or 0 for the server), an `operation`, an `outcome` and numeric IDs (`target` and `subject`, or 0 when unused). A grant targets an item and identifies the person or group as its subject. A device revocation targets a login or link ID. No prompt, command, file content, path, credential, link token or person name is included.
 
-The server records successful startup and failed workspace loads, access and coding policy changes, sign-ins, sign-outs, links, request and plan approvals, tool decisions and snapshot failures. A tool decision records permission only. Inspect the session to determine whether the tool ran. An access change marked `committed` completed its ordered save. A `failed` save leaves the previous snapshot in place. A `sync-pending` change is visible, and `sync` with outcome `confirmed` means the same snapshot passed a subsequent sync check.
+The server records successful startup, failed port binding and failed workspace loads, access and coding policy changes, sign-ins, sign-outs, links, request and plan approvals, tool decisions and snapshot failures. A tool decision records permission only. Inspect the session to determine whether the tool ran. An access change marked `committed` completed its ordered save. A `failed` save leaves the previous snapshot in place. A `sync-pending` change is visible, and `sync` with outcome `confirmed` means the same snapshot passed a subsequent sync check.
 
 The file retains the latest 256 records across restarts, bounded to 64 KiB. Disabling the option leaves the file in place. Remove it with the server stopped to discard the records. The server skips unreadable, malformed or oversized logs. These best-effort diagnostics can have gaps after a crash or storage fault. They provide no tamper protection, are separate from site backups and never leave the host through the server.
+
+### Mac launch diagnostics
+
+For a single launch, quit the app and run the installed executable from Terminal with diagnostics enabled.
+
+```sh
+BLOODWAFFLE_OPERATIONAL_EVENTS=1 /Applications/Bloodwaffle.app/Contents/MacOS/Bloodwaffle
+jq '.[-10:]' "$HOME/.bloodwaffle-logs/native-startup.json"
+```
+
+The launcher records a timestamp in milliseconds, a fixed stage and, when available, the bundled server’s exit status or signal number. `site-unavailable` means the data directory failed the private directory check after the server exited. For `server-exited`, look for `listen-failed` or a failed workspace load in the server’s `operations.json`. This option enables server events only for a newly started server. Attaching leaves the running server’s options unchanged. The launcher discards both server output streams and records no process arguments or sign-in links.
+
+The separate owner-only file in `~/.bloodwaffle-logs` remains available even if the workspace cannot open. It holds up to 32 entries across sites and launches, capped at 16 KiB. An unsafe or unreadable log is skipped. Quit the app and remove the file to clear it. A normal launch leaves existing records in place.
 
 ## Storage and recovery
 

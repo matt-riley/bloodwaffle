@@ -73,12 +73,18 @@ final class WorkspaceStore {
             return
         }
         pendingLayout = saved.layout
-        pendingDrafts = saved.drafts
+        refreshGroup(first.group, copies: saved.drafts)
         restoring = true
         refresh()
     }
     private let recovery: DraftArchive?
     private(set) var restoring = false
+    var canSkipRestore: Bool { pendingLayout != nil && (restoring || offline != nil) }
+
+    private func refreshGroup(_ id: UUID, copies: [FileRecovery]) {
+        pendingDrafts.removeAll { $0.group == id }
+        pendingDrafts.append(contentsOf: copies)
+    }
     var restoreNotice: String?
     var closeTabRequest = 0
     var editing: Bool { editor != nil || fileEditor != nil }
@@ -236,6 +242,7 @@ final class WorkspaceStore {
     func skipRestore() {
         pendingLayout = nil
         restoring = false
+        if offline != nil && snapshot == nil { selection = 2 }
         workspaceChanged?()
         refresh()
     }
@@ -244,6 +251,7 @@ final class WorkspaceStore {
         guard api.localOwner, state.who == 1, let editor = layout.editor, state.selected == layout.selection, state.who == layout.who,
               state.canReview, !state.folder.isEmpty, state.folder.utf8.elementsEqual(editor.folder.utf8) else {
             pendingLayout = nil
+            restoring = false
             if layout.editor != nil { restoreNotice = "The project or your access changed. Previous tabs were skipped." }
             workspaceChanged?()
             return
@@ -259,9 +267,10 @@ final class WorkspaceStore {
         pendingLayout = nil
         restoring = false
         fileEditor = EditorTabs(restoring: editor, files: files, drafts: copies)
-        let opened = Set(fileEditor?.tabs.map(\.path) ?? [])
-        pendingDrafts.removeAll { $0.group == editor.group && opened.contains($0.location.path) }
-        let skipped = editor.tabs.filter { !opened.contains($0.path) }
+        let opened = Set(fileEditor?.tabs.map(\.path.pathBytes) ?? [])
+        let consumed = Set(copies.filter { opened.contains($0.location.path.pathBytes) }.map(\.id))
+        pendingDrafts.removeAll { consumed.contains($0.id) }
+        let skipped = editor.tabs.filter { !opened.contains($0.path.pathBytes) }
         if let first = skipped.first {
             let more = skipped.count > 1 ? " and \(skipped.count - 1) more" : ""
             restoreNotice = "Couldn’t reopen \(first.path)\(more)."
@@ -335,7 +344,7 @@ final class WorkspaceStore {
             if let editor = fileEditor, let recovery, api.localOwner, state.who == 1 {
                 if editor.finishRecovery(discard: false) {
                     let copies = recovery.restore([]).windows.first { $0.layout.editor?.group == editor.id }
-                    if let copies { pendingDrafts = copies.drafts }
+                    if let copies { refreshGroup(editor.id, copies: copies.drafts) }
                     fileEditor = nil
                 } else {
                     restoreNotice = "Your project is unavailable. Copy your unsaved edits before closing."
@@ -435,7 +444,7 @@ final class WorkspaceStore {
             offline = nil
             retrySeconds = 0
             if let (next, server) = result {
-                if let terminal, !next.canReview || next.folder != terminal.folder ||
+                if let terminal, !next.canReview || next.folder.pathBytes != terminal.folder.pathBytes ||
                     next.selected != terminal.id || instance != server { closeTerminal() }
                 if let previous = snapshot?.who, next.who != previous {
                     clearAccount()
@@ -447,7 +456,7 @@ final class WorkspaceStore {
                 }
                 instance = server
                 snapshot = next
-                if !api.localOwner && (!next.canReview || fileEditor?.active.base.folder != next.folder) {
+                if !api.localOwner && (!next.canReview || fileEditor?.active.base.folder.pathBytes != next.folder.pathBytes) {
                     fileEditor = nil
                 }
                 if let shareItem, next.place(shareItem.id)?.canShare != true { self.shareItem = nil }
