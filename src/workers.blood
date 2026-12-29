@@ -9,6 +9,7 @@ struct Config {
     source: str = ""
     network: bool = false
     quiet: bool = false
+    operationalEvents: bool = false
     owner: str = "Owner"
     parent: i32 = 0
     shell_env: Vec<str> = []
@@ -31,6 +32,7 @@ struct Runtime {
     reviews: Reviews = Reviews {}
     models: Vec<str> = []
     providers: Vec<Model> = []
+    probe: ProviderProbe = ProviderProbe {}
     modelGeneration: u64 = 0
     modelError: str = ""
     missingDefault: bool = false
@@ -292,7 +294,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
     remember_send(mut db, who, a, Answer { id }, now)
-    let saved = published(checkpoint(db, rt.cfg.dir))?
+    let saved = checked_save(rt.cfg, now, who, db)?
     rt.db = move db
     rt.contentCache = ContentCache {}
     // Every turn above appends a newly minted event. Include the instance
@@ -304,6 +306,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     rt.revision += 1
     row_changed(mut rt, id)
     saved_site(mut rt, saved)
+    note_change(rt.cfg, now, who, a, Answer { id }, saved)
     if saved == .Pending { fail sync_warning() }
     Answer { id }
 }
@@ -338,6 +341,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 let label = if j.decision == 1 { "Approved" } else { "Declined" }
                 let _ = append_event(mut rt.db, i, "notice", who, name, "$label ${j.flow.tool}.", now)
                 rt.dirty = true
+                operation(rt.cfg, now, who, "tool-approval", if j.decision == 1 { "approved" } else { "declined" }, a.id)
             }
             "steer" | "follow_up" => {
                 if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
@@ -356,7 +360,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 let _ = append_event(mut db, i, a.op, who, name, a.text, now)
                 db.places[i].events[at].delivery = "queued"
                 remember_send(mut db, who, a, Answer {}, now)
-                let result = published(checkpoint(db, rt.cfg.dir))?
+                let result = checked_save(rt.cfg, now, who, db)?
                 rt.db = move db
                 saved = .Some(result)
                 rt.contentCache = ContentCache {}
@@ -440,6 +444,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         if !job.flow.dialogs.is_empty() { return false }
         if job.decision == 1 && (!can_run(db, job.approvedBy, job.id) ||
             !has_login(db, job.approvedBy, job.approvedLogin, now)) {
+            operation(cfg, now, job.approvedBy, "tool-approval", "revoked", job.id)
             record_tool(mut db, i, mut job, "The approving device or account no longer has access.", true, now)
             return true
         }
@@ -472,7 +477,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             return true
         }
         db.places[i].journal.pending.push(ToolMark { name: call.name.clone(), id: call.id.clone() })
-        if !job_checkpoint(db, mut job, cfg.dir, .Intent) {
+        if !job_checkpoint(db, mut job, cfg, .Intent, now) {
             if job.pendingSave.is_none() { db.places[i].journal.pending.clear() }
             return true
         }
@@ -549,7 +554,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         let received = chunk.view_of()[0..n.to_u64()]
         if status == 200 {
             feed(mut job.flow, job.model.api, received)
-            db.places[i].usage = job.flow.usage.clone()
+            db.places[i].usage = reported_usage(job.flow.usage)
             if job.flow.error.is_empty() { return true }
         } else if job.flow.buffer.len() + received.len() <= ERROR_BYTES {
             job.flow.buffer.push_bytes(received)
@@ -561,7 +566,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     HostControl.disconnect(job.connection)
     job.connection = 0
     if n == -200 { end_stream(mut job.flow, job.model.api) }
-    db.places[i].usage = job.flow.usage.clone()
+    db.places[i].usage = reported_usage(job.flow.usage)
     if !job.flow.error.is_empty() {
         job.error = provider_detail(job.flow.error, job.model.key)
         if job.error.is_empty() { job.error = "The provider refused this request." }
@@ -650,7 +655,7 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
             job.flow = Flow {}
             job.tools.clear()
             job.next = 0
-            let _ = job_checkpoint(db, mut job, cfg.dir, .Answer)
+            let _ = job_checkpoint(db, mut job, cfg, .Answer, now)
             return true
         }
         if !verdict.report.is_empty() {
@@ -724,6 +729,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     }
     if !job.flow.dialogs.is_empty() {
         if job.uptime >= job.waitingSince + APPROVAL_TTL {
+            operation(cfg, now, 0, "tool-approval", "expired", job.id)
             job.error = "Approval expired after 30 minutes. The tool was not started."
             return true
         }
@@ -752,7 +758,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     if job.next < job.tools.len() {
         let before = job.next
         let changed = handle_tool(mut db, i, mut job, mut scans, opts, cfg, now)
-        if before != job.next { let _ = job_checkpoint(db, mut job, cfg.dir, .Result) }
+        if before != job.next { let _ = job_checkpoint(db, mut job, cfg, .Result, now) }
         return changed
     }
     if job.round >= 80 { job.error = "The agent reached its 80-request limit."; return true }
@@ -770,7 +776,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
             job.revisePlan = false
         }
         for item in job.sending { set_delivery(mut db.places[i], item.at, "sending") }
-        if !job_checkpoint(db, mut job, cfg.dir, .Queue) {
+        if !job_checkpoint(db, mut job, cfg, .Queue, now) {
             if job.pendingSave.is_none() { mark_unsent(mut db.places[i], job.sending) }
             return true
         }
@@ -781,7 +787,9 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         .Ok(handle) => {
             job.connection = handle
             job.lastByte = job.uptime
-            db.places[i].usage = job.flow.usage.clone()
+            if job.round > 1 { job.flow.usage.turn = db.places[i].usage.turn.clone() }
+            job.flow.usage.session = db.places[i].usage.session.clone()
+            db.places[i].usage = reported_usage(job.flow.usage)
         }
         .Err(e) => {
             mark_unsent(mut db.places[i], job.sending)
@@ -817,7 +825,28 @@ fn stop_pending_work(mut rt: Runtime) needs { HostControl, std.sys.Process } {
 }
 
 fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl, std.sys.Process, std.sys.Fs } {
+    let actor = job.who
+    let id = job.id
+    if finish_in_memory(mut rt, move job, now) is .Some(i) {
+        // A completed turn cannot be rolled back. On a backup failure
+        // preserve the complete untrimmed history and alert the operator.
+        let saved = match try save_history(mut rt.db, rt.cfg.dir, i) {
+            .Ok(result) => result
+            .Err(e) => {
+                note_save(rt.cfg, now, actor, .Unpublished, id)
+                let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
+                checkpoint(rt.db, rt.cfg.dir)
+            }
+        }
+        saved_site(mut rt, saved)
+        note_save(rt.cfg, now, actor, saved, id)
+    }
+}
+
+fn finish_in_memory(mut rt: Runtime, move job: Job, now: u64) -> Option<u64> needs { Native, HostControl, std.sys.Process } {
+    let changed: Option<u64> = .None
     if (try locate(rt.db, job.id)) is .Ok(i) {
+        changed = .Some(i)
         rt.db.places[i].running = false
         // The live job knows these calls never left the server. A crash
         // before this point conservatively leaves recovery to the journal.
@@ -844,20 +873,11 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl,
         } else if !job.error.is_empty() {
             let _ = append_event(mut rt.db, i, "error", 0, "Bloodwaffle", job.error, now)
         }
-        // A completed turn cannot be rolled back. On a backup failure
-        // preserve the complete untrimmed history and alert the operator.
-        let saved = match try save_history(mut rt.db, rt.cfg.dir, i) {
-            .Ok(result) => result
-            .Err(e) => {
-                let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
-                checkpoint(rt.db, rt.cfg.dir)
-            }
-        }
-        saved_site(mut rt, saved)
     }
     rt.revision += 1
     row_changed(mut rt, job.id)
     close_job(move job)
+    changed
 }
 
 // A cancelled or interrupted batch must still have a result for every call.
@@ -885,6 +905,7 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
     if rt.syncPending {
         stop_pending_work(mut rt)
         if rt.uptime < rt.saved + 1000 || !confirm_site(mut rt) { return }
+        operation(rt.cfg, now, 0, "sync", "confirmed")
     }
     let count = rt.online.len()
     let uptime = rt.uptime
@@ -927,12 +948,14 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
         let before = rt.failed
         let saved = checkpoint(rt.db, rt.cfg.dir)
         saved_site(mut rt, saved)
+        if !before || rt.syncPending { note_save(rt.cfg, now, 0, saved) }
         if rt.failed != before || rt.syncPending { rt.revision += 1 }
         rt.saved = uptime
     }
 }
 
 fn close_runtime(move rt: Runtime) needs { Native, HostControl, std.sys.Process } {
+    close_probe(mut rt.probe)
     for t in rt.shells { Native.term_close(t.pid, t.fd) }
     let Runtime { jobs, scans, reapers, reviews, .. } = move rt
     drain_reapers(move reapers)

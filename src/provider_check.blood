@@ -1,0 +1,89 @@
+namespace bloodwaffle
+
+// Only an owner who explicitly opens the check sees provider destinations.
+// A changed endpoint or credential invalidates the displayed catalogue.
+@derive(std.Json)
+struct ProviderTarget { name: str, endpoint: str, catalog: str }
+
+fn provider_targets(rt: Runtime) -> Vec<ProviderTarget> {
+    let targets: Vec<ProviderTarget> = []
+    for model in rt.providers {
+        targets.push(ProviderTarget { name: model.name.clone(), endpoint: model.url.clone(), catalog: model_catalog(rt) })
+    }
+    targets
+}
+
+struct ProviderProbe {
+    handle: i32 = 0
+    login: u64 = 0
+    ticket: str = ""
+    api: str = ""
+    deadline: u64 = 0
+    flow: Flow = Flow {}
+}
+
+@derive(std.Json)
+struct CheckStatus { pending: str = "" }
+
+fn close_probe(mut probe: ProviderProbe) needs { HostControl } {
+    if probe.handle != 0 { HostControl.disconnect(probe.handle) }
+    probe = ProviderProbe {}
+}
+
+// A fixed, independent request. Never pass an agent context, tools,
+// project instructions or conversation history into the check.
+fn probe_body(model: Model) -> str {
+    let limit = match model.api {
+        "openai-responses" => "max_output_tokens"
+        "anthropic-messages" => "max_tokens"
+        _ => "max_completion_tokens"
+    }
+    let input = if model.api == "openai-responses" { "input" } else { "messages" }
+    "{\"model\":${q(model.id)},\"stream\":true,\"$limit\":16,\"$input\":[{\"role\":\"user\",\"content\":\"Reply OK.\"}]}"
+}
+
+// Drain at most one bounded chunk per poll. Never relay provider text,
+// headers or any tool call back to the owner, even on an error.
+fn probe_ready(mut probe: ProviderProbe) -> bool needs { HostControl } fails { Problem } {
+    let chunk = Vec.filled(16384, 0u8)
+    let n = HostControl.receive(probe.handle, mut chunk)
+    if n == 0 { return false }
+    let status = HostControl.http_status(probe.handle)
+    if status != 0 && status != 200 { fail invalid("The provider returned HTTP $status. Check the credentials and model ID.") }
+    if n > 0 {
+        if probe.flow.bytes + n.to_u64() > 65536 { fail invalid("The provider check exceeded 64 KiB.") }
+        feed(mut probe.flow, probe.api, chunk.view_of()[0..n.to_u64()])
+    } else if n == -200 { end_stream(mut probe.flow, probe.api) }
+    else { fail unavailable("Could not connect to the provider. Check the URL and network.") }
+    if !probe.flow.error.is_empty() || !probe.flow.calls.is_empty() ||
+        (n == -200 && probe.flow.finish != "stop" && probe.flow.finish != "length") {
+        fail invalid("The provider did not return a valid model response. Check the API format.")
+    }
+    n == -200
+}
+
+fn check_provider(mut rt: Runtime, login: u64, a: Action) -> CheckStatus
+    needs { Native, HostControl, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem } {
+    if rt.uptime >= rt.probe.deadline && rt.probe.handle != 0 { close_probe(mut rt.probe) }
+    if a.kind == "status" {
+        if rt.probe.handle == 0 || rt.probe.login != login || rt.probe.ticket != a.token {
+            fail conflict("The provider check expired. Review the destination before trying again.")
+        }
+        let ready = try probe_ready(mut rt.probe)
+        if ready is .Ok(false) { return CheckStatus { pending: rt.probe.ticket.clone() } }
+        close_probe(mut rt.probe)
+        if ready is .Err(e) { fail e }
+        return CheckStatus {}
+    }
+    if a.kind != "start" || a.name.is_empty() { fail invalid("Choose a model to check.") }
+    if rt.probe.handle != 0 { fail conflict("A provider check is already in progress.") }
+    reload_models(mut rt)
+    if a.token != model_catalog(rt) { fail conflict("The provider changed. Review the destination again.") }
+    let model = choose_model(rt, a.name)?
+    if model.url != a.folder { fail conflict("The provider changed. Review the destination again.") }
+    let ticket = secret()?
+    let handle = HostControl.connect(model.url, model_headers(model), probe_body(model))
+    if handle <= 0 { fail unavailable("Could not start the provider check.") }
+    rt.probe = ProviderProbe { handle, login, ticket: ticket.clone(), api: model.api.clone(), deadline: rt.uptime + 20000 }
+    CheckStatus { pending: ticket }
+}

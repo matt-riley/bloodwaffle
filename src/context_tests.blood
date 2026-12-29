@@ -59,3 +59,27 @@ test "context counts every image, active input and the actual shortening notice"
     model.context = 6144
     assert (try request_history(model, mut few, history, 0, false, mut usage)).is_err()
 }
+
+test "partial cache reports preserve prior components and repeated final usage replaces counters" {
+    let flow = Flow {}
+    let api = "anthropic-messages"
+    stream_line(mut flow, api, r#"{"type":"message_start","message":{"usage":{"input_tokens":90,"cache_creation_input_tokens":7,"output_tokens":1}}}"#)
+    stream_line(mut flow, api, r#"{"usage":{"cache_read_input_tokens":12}}"#)
+    assert flow.usage.inputTokens == 109 && flow.usage.cachedTokens == 12
+    for _ in 0..2 {
+        stream_line(mut flow, api, r#"{"usage":{"input_tokens":90,"cache_creation_input_tokens":null,"output_tokens":9}}"#)
+        assert flow.usage.inputTokens == 109 && flow.usage.outputTokens == 9
+        let current = reported_usage(flow.usage)
+        assert current.turn.requests == 1 && current.turn.inputTokens == 109 && current.turn.outputTokens == 9
+        assert current.turn.cachedReports == 1 && current.turn.cachedTokens == 12
+        assert current.turn.creationReports == 1 && current.turn.creationTokens == 7
+    }
+    let chat = Flow {}
+    stream_line(mut chat, "openai-completions", r#"{"usage":{"prompt_tokens":42}}"#)
+    stream_line(mut chat, "openai-completions", r#"{"usage":{"prompt_tokens_details":{"cached_tokens":13}}}"#)
+    assert chat.usage.inputTokens == 42 && chat.usage.cachedTokens == 13
+    assert reported_usage(chat.usage).session.outputReports == 0
+    stream_line(mut chat, "openai-completions", r#"{"usage":{"completion_tokens":0}}"#)
+    let totals = reported_usage(chat.usage).session
+    assert totals.outputTokens == 0 && totals.outputReports == 1
+}

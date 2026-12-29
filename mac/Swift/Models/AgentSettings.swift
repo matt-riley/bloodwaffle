@@ -35,6 +35,13 @@ struct ProviderCard: Decodable, Identifiable {
     let models: [String]
     let credential: Bool
     let contextWindow, maxTokens: Int?
+    let reasoning: Bool?
+    let thinkingMode: String?
+    var id: String { name }
+}
+
+struct ProviderTarget: Decodable, Identifiable {
+    let name, endpoint, catalog: String
     var id: String { name }
 }
 
@@ -44,7 +51,13 @@ struct NewProvider {
     var baseURL = ProviderFormat.chat.baseURL
     var models = ""
     var reasoning = false
+    var thinkingMode = ""
     var limits = ProviderLimits()
+
+    mutating func selectFormat(_ next: ProviderFormat) {
+        if baseURL == format.baseURL { baseURL = next.baseURL }
+        format = next
+    }
 
     func command(key: String) throws -> Command {
         let provider = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,9 +77,13 @@ struct NewProvider {
         guard (1...64).contains(ids.count), ids.allSatisfy({ !$0.isEmpty }) else {
             throw ClientError.rejected("Enter one to 64 model IDs separated by commas.")
         }
+        guard Set(ids).count == ids.count else {
+            throw ClientError.rejected("Choose unique model IDs for each provider.")
+        }
         let values = try limits.validated()
         return Command(op: "add-provider", name: provider, kind: format.rawValue, text: key,
-                       model: ids.joined(separator: ","), flag: reasoning, folder: url,
+                       model: ids.joined(separator: ","), thinking: reasoning && format == .messages ? thinkingMode : nil,
+                       flag: reasoning, folder: url,
                        contextWindow: values.context, maxTokens: values.output)
     }
 }
@@ -120,6 +137,7 @@ struct AgentSettings: Decodable, Equatable {
 }
 
 struct ProviderLimits: Equatable {
+    static let compact = ProviderLimits(context: "8192", output: "2048")
     var context = "32768"
     var output = "8192"
 
@@ -133,9 +151,10 @@ struct ProviderLimits: Equatable {
         return (context, output)
     }
 
-    func command(provider: String) throws -> Command {
+    func command(provider: String, thinking: String? = nil) throws -> Command {
         let values = try validated()
-        return Command(op: "provider-limits", name: provider, contextWindow: values.context, maxTokens: values.output)
+        return Command(op: "provider-limits", name: provider, thinking: thinking,
+                       contextWindow: values.context, maxTokens: values.output)
     }
 }
 
@@ -152,18 +171,61 @@ extension ModelOptions {
     }
 }
 
+struct UsageTotals: Decodable {
+    let requests, inputReports, outputReports, cachedReports, creationReports: UInt64
+    let inputTokens, outputTokens, cachedTokens, creationTokens: UInt64
+
+    func details(_ title: String, last: Bool = false) -> UsageDetails {
+        var items: [String] = []
+        if !last { items.append("\(requests) " + (requests == 1 ? "request" : "requests")) }
+        func add(_ name: String, _ count: UInt64, _ reports: UInt64, required: Bool = false) {
+            if reports == 0 {
+                if required { items.append("unknown " + name) }
+                return
+            }
+            let coverage = reports < requests ? " (\(reports)/\(requests) reported)" : ""
+            items.append("\(count) \(name)" + coverage)
+        }
+        add("input", inputTokens, inputReports, required: true)
+        add("output", outputTokens, outputReports, required: true)
+        add("cached", cachedTokens, cachedReports)
+        add("cache creation", creationTokens, creationReports)
+        return UsageDetails(title: title, items: items)
+    }
+}
+
+struct UsageDetails {
+    let title: String
+    let items: [String]
+}
+
 struct ModelUsage: Decodable {
     let inputTokens, outputTokens, cachedTokens, contextWindow, outputLimit: UInt64
     let estimatedInput, omitted, shortened: UInt64
+    let creationTokens: UInt64?
+    let inputKnown, outputKnown, cachedKnown, creationKnown: Bool?
+    let turn, session: UsageTotals?
+
+    var details: [UsageDetails] {
+        let latest = UsageTotals(requests: 1,
+                                 inputReports: inputKnown == true || inputTokens > 0 ? 1 : 0,
+                                 outputReports: outputKnown == true || outputTokens > 0 ? 1 : 0,
+                                 cachedReports: cachedKnown == true || cachedTokens > 0 ? 1 : 0,
+                                 creationReports: creationKnown == true || (creationTokens ?? 0) > 0 ? 1 : 0,
+                                 inputTokens: inputTokens, outputTokens: outputTokens,
+                                 cachedTokens: cachedTokens, creationTokens: creationTokens ?? 0)
+        var lines = [latest.details("Last request", last: true)]
+        if let turn, turn.requests > 0 { lines.append(turn.details("Turn")) }
+        if let session, session.requests > 0 { lines.append(session.details("Session")) }
+        var budget = ["\(estimatedInput)", "\(contextWindow) context", "\(outputLimit) output limit"]
+        if omitted != 0 { budget.append("\(omitted) older messages omitted") }
+        if shortened != 0 { budget.append("\(shortened) tool results shortened") }
+        lines.append(UsageDetails(title: "Estimated input", items: budget))
+        return lines
+    }
 
     var summary: String {
-        var parts = [inputTokens == 0 ? "\(estimatedInput) estimated input" : "\(inputTokens) input (provider)"]
-        if outputTokens != 0 { parts.append("\(outputTokens) output (provider)") }
-        if cachedTokens != 0 { parts.append("\(cachedTokens) cached") }
-        if omitted != 0 { parts.append("\(omitted) messages omitted") }
-        if shortened != 0 { parts.append("\(shortened) results shortened") }
-        parts.append("\(contextWindow) context · \(outputLimit) output limit")
-        return parts.joined(separator: " · ")
+        details.map { ([$0.title] + $0.items).joined(separator: " · ") }.joined(separator: "\n")
     }
 }
 

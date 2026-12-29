@@ -1,12 +1,32 @@
 namespace bloodwaffle
 
-// The last model request for a session. Provider counts and the local
-// estimate are distinct, since compatible endpoints can omit usage.
+// Each counter has its own coverage. A provider can report just one field
+// or explicitly report zero. A missing value is never a measured zero.
+@derive(std.Json)
+struct UsageTotals {
+    requests: u64 = 0
+    inputReports: u64 = 0
+    outputReports: u64 = 0
+    cachedReports: u64 = 0
+    creationReports: u64 = 0
+    inputTokens: u64 = 0
+    outputTokens: u64 = 0
+    cachedTokens: u64 = 0
+    creationTokens: u64 = 0
+}
+
 @derive(std.Json)
 struct Usage {
     inputTokens: u64 = 0
     outputTokens: u64 = 0
     cachedTokens: u64 = 0
+    creationTokens: u64 = 0
+    inputKnown: bool = false
+    outputKnown: bool = false
+    cachedKnown: bool = false
+    creationKnown: bool = false
+    turn: UsageTotals = UsageTotals {}
+    session: UsageTotals = UsageTotals {}
     contextWindow: u64 = 0
     outputLimit: u64 = 0
     estimatedInput: u64 = 0
@@ -15,26 +35,55 @@ struct Usage {
     previous: u64 = 0
 }
 
-fn usage_count(n: std.json.DocNode, key: str) -> u64 {
-    std.num.min(number(n, key), 100000000u64)
+fn usage_count(n: std.json.DocNode, key: str) -> Option<u64> {
+    let .Some(field) = n.get(key) else { return .None }
+    let .Some(value) = field.as_u64() else { return .None }
+    .Some(std.num.min(value, 100000000u64))
 }
 
 fn read_usage(mut usage: Usage, api: str, node: std.json.DocNode) {
     let .Some(data) = node.get("usage") else { return }
     if !data.is_object() { return }
     let chat = api == "openai-completions"
+    let messages = api == "anthropic-messages"
     let input = if chat { "prompt_tokens" } else { "input_tokens" }
     let output = if chat { "completion_tokens" } else { "output_tokens" }
-    if data.get(input) is .Some(incoming) && incoming.as_u64().is_some() {
-        usage.inputTokens = usage_count(data, input)
-        if api == "anthropic-messages" {
-            usage.cachedTokens = std.num.min(number(data, "cache_read_input_tokens", usage.cachedTokens), 100000000u64)
-            usage.inputTokens += usage.cachedTokens + usage_count(data, "cache_creation_input_tokens")
-        } else if data.get("${input}_details") is .Some(details) {
-            usage.cachedTokens = std.num.min(number(details, "cached_tokens", usage.cachedTokens), 100000000u64)
+    // Messages reports uncached input separately. Remove the old cache
+    // contributions before folding in the latest values for each component.
+    if messages && usage.inputKnown { usage.inputTokens -= usage.cachedTokens + usage.creationTokens }
+    if usage_count(data, input) is .Some(value) { usage.inputTokens = value; usage.inputKnown = true }
+    if usage_count(data, output) is .Some(value) { usage.outputTokens = value; usage.outputKnown = true }
+    if messages {
+        if usage_count(data, "cache_read_input_tokens") is .Some(value) {
+            usage.cachedTokens = value
+            usage.cachedKnown = true
         }
+        if usage_count(data, "cache_creation_input_tokens") is .Some(value) {
+            usage.creationTokens = value
+            usage.creationKnown = true
+        }
+        if usage.inputKnown { usage.inputTokens += usage.cachedTokens + usage.creationTokens }
+    } else if data.get("${input}_details") is .Some(details) && usage_count(details, "cached_tokens") is .Some(value) {
+        usage.cachedTokens = value
+        usage.cachedKnown = true
     }
-    if data.get(output) is .Some(outgoing) && outgoing.as_u64().is_some() { usage.outputTokens = usage_count(data, output) }
+}
+
+fn add_request(mut totals: UsageTotals, current: Usage) {
+    totals.requests += 1
+    if current.inputKnown { totals.inputReports += 1; totals.inputTokens += current.inputTokens }
+    if current.outputKnown { totals.outputReports += 1; totals.outputTokens += current.outputTokens }
+    if current.cachedKnown { totals.cachedReports += 1; totals.cachedTokens += current.cachedTokens }
+    if current.creationKnown { totals.creationReports += 1; totals.creationTokens += current.creationTokens }
+}
+
+// The stream keeps the pre-request totals until it ends. Always project
+// from that baseline so partial and repeated reports replace each other.
+fn reported_usage(current: Usage) -> Usage {
+    let result = current.clone()
+    add_request(mut result.turn, current)
+    add_request(mut result.session, current)
+    result
 }
 
 // Estimate ordinary text at two ASCII bytes per token. Count non-ASCII

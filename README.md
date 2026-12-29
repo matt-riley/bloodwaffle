@@ -54,7 +54,7 @@ Choose the matching archive from [Releases](https://github.com/matt-riley/bloodw
 
 The first start creates **Workspace** with that folder and prints a private owner link. For a long-lived process use `--no-login-link` and run `./bloodwaffle login` in another terminal. `status`, `paths` and `stop` work from any directory with the same data directory. Use `--dir` with each command for a separate installation.
 
-Bloodwaffle backs up the site before trimming older revisions and session history. Run `./bloodwaffle backup` to keep an independent snapshot while the server is running. See [retention limits and restore instructions](docs/hosting.md#storage-and-recovery) before upgrading.
+Bloodwaffle backs up the site before trimming history or upgrading its stored format. Run `./bloodwaffle backup` to keep an independent snapshot while the server is running. See [storage and recovery](docs/hosting.md#storage-and-recovery) for separate provider backups and [how to restore with an earlier release](docs/hosting.md#recover-after-an-upgrade).
 
 The macOS archives also include **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. When you quit the app that started the server, choose whether to keep it running for other clients and active turns. A client that attached to a running server exits without stopping it. The release archive and cask contain the same app. Ordinary CI builds are always ad-hoc signed.
 

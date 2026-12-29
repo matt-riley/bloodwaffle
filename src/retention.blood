@@ -67,13 +67,30 @@ fn old_events(p: Place) -> u64 {
 // Only the changed item and its plan are candidates. A restored site can
 // be inspected before editing, and active jobs keep stable queue positions.
 fn save_history(mut db: Site, dir: str, i: u64) -> Publication needs { std.sys.Fs } fails { Problem } {
-    if db.places[i].running || db.places[i].journal.active { return published(checkpoint(db, dir))? }
-    let doc = db.places[i].plan.document
-    let j = if doc == 0 { i } else { locate(db, doc) ?? i }
-    let editions = old_editions(db.places[j])
-    let messages = old_messages(db.places[i])
-    let through = old_events(db.places[i])
-    if editions == 0 && messages == 0 && through == 0 { return published(checkpoint(db, dir))? }
+    published(history_checkpoint(mut db, dir, [i])?)?
+}
+
+@derive(Copy)
+struct HistoryTrim { i: u64, j: u64, editions: u64, messages: u64, through: u64 }
+
+// Several turns may stop together at shutdown. Preserve their complete
+// histories in one backup before trimming anything. Only a backup failure
+// throws here, so the caller can still checkpoint the untrimmed site.
+fn history_checkpoint(mut db: Site, dir: str, indices: Vec<u64>) -> Publication needs { std.sys.Fs } fails { Problem } {
+    let trims: Vec<HistoryTrim> = []
+    let documents: Vec<u64> = []
+    for i in indices {
+        if db.places[i].running || db.places[i].journal.active { continue }
+        let doc = db.places[i].plan.document
+        let j = if doc == 0 { i } else { locate(db, doc) ?? i }
+        let editions = if documents.contains(j) { 0 } else { old_editions(db.places[j]) }
+        let messages = old_messages(db.places[i])
+        let through = old_events(db.places[i])
+        if editions == 0 && messages == 0 && through == 0 { continue }
+        if editions > 0 { documents.push(j) }
+        trims.push(HistoryTrim { i, j, editions, messages, through })
+    }
+    if trims.is_empty() { return checkpoint(db, dir) }
     let slot = db.historySlot % 3
     match write_snapshot(db, "$dir/history-$slot.json") {
         .Unpublished => fail unavailable("Could not back up the site before trimming history. Check disk space and permissions.")
@@ -82,14 +99,17 @@ fn save_history(mut db: Site, dir: str, i: u64) -> Publication needs { std.sys.F
     }
     let staged = db.clone()
     staged.historySlot = (slot + 1) % 3
-    if editions > 0 { staged.places[j].editions.drop_front(editions) }
-    if messages > 0 { staged.places[i].conversation.drop_front(messages) }
-    if through != 0 {
-        staged.places[i].events.retain { e => e.id > through || keep_event(e) }
-        staged.places[i].eventVersion += 1
+    for trim in trims {
+        let HistoryTrim { i, j, editions, messages, through } = trim
+        if editions > 0 { staged.places[j].editions.drop_front(editions) }
+        if messages > 0 { staged.places[i].conversation.drop_front(messages) }
+        if through != 0 {
+            staged.places[i].events.retain { e => e.id > through || keep_event(e) }
+            staged.places[i].eventVersion += 1
+        }
     }
-    let result = published(checkpoint(staged, dir))?
-    db = move staged
+    let result = checkpoint(staged, dir)
+    if result != .Unpublished { db = move staged }
     result
 }
 

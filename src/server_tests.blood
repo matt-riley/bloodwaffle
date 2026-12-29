@@ -217,3 +217,15 @@ test "link validation avoids a site copy and never consumes a credential" {
         }
     }
 }
+
+test "an abandoned provider check expires even when there are no jobs or online clients" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            let rt = Runtime { db: fixture(), jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" },
+                instance: "test", probe: ProviderProbe { handle: -1, ticket: "pending" } }
+            defer close_runtime(move rt)
+            let _ = pulse(mut rt)
+            assert rt.probe.handle == 0 && rt.probe.ticket.is_empty()
+        }
+    }
+}
