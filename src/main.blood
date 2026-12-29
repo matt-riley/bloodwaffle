@@ -111,13 +111,23 @@ fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sy
 
 fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
     if !confirm_site(mut rt) { fail sync_warning() }
+    if rt.jobs.is_empty() && !rt.dirty { return }
+    let stopped: Vec<u64> = []
+    let now = timestamp()
     for _ in 0..rt.jobs.len() {
         let .Ok(job) = try rt.jobs.pop_linear() else { break }
         job.stopping = true
-        finish(mut rt, move job, timestamp())
-        if !confirm_site(mut rt) { fail sync_warning() }
+        if finish_in_memory(mut rt, move job, now) is .Some(i) { stopped.push(i) }
     }
-    save(rt.db, rt.cfg.dir)?
+    let saved = match try history_checkpoint(mut rt.db, rt.cfg.dir, stopped) {
+        .Ok(result) => result
+        .Err(e) => {
+            for i in stopped { let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now) }
+            checkpoint(rt.db, rt.cfg.dir)
+        }
+    }
+    saved_site(mut rt, saved)
+    if published(saved)? == .Pending { fail sync_warning() }
 }
 
 fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Threads } fails { Problem } {

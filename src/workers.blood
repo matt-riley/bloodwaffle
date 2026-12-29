@@ -750,7 +750,24 @@ fn stop_pending_work(mut rt: Runtime) needs { HostControl, std.sys.Process } {
 }
 
 fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl, std.sys.Process, std.sys.Fs } {
+    if finish_in_memory(mut rt, move job, now) is .Some(i) {
+        // A completed turn cannot be rolled back. On a backup failure
+        // preserve the complete untrimmed history and alert the operator.
+        let saved = match try save_history(mut rt.db, rt.cfg.dir, i) {
+            .Ok(result) => result
+            .Err(e) => {
+                let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
+                checkpoint(rt.db, rt.cfg.dir)
+            }
+        }
+        saved_site(mut rt, saved)
+    }
+}
+
+fn finish_in_memory(mut rt: Runtime, move job: Job, now: u64) -> Option<u64> needs { Native, HostControl, std.sys.Process } {
+    let changed: Option<u64> = .None
     if (try locate(rt.db, job.id)) is .Ok(i) {
+        changed = .Some(i)
         rt.db.places[i].running = false
         // The live job knows these calls never left the server. A crash
         // before this point conservatively leaves recovery to the journal.
@@ -779,20 +796,11 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl,
         } else if !job.error.is_empty() {
             let _ = append_event(mut rt.db, i, "error", 0, "Bloodwaffle", job.error, now)
         }
-        // A completed turn cannot be rolled back. On a backup failure
-        // preserve the complete untrimmed history and alert the operator.
-        let saved = match try save_history(mut rt.db, rt.cfg.dir, i) {
-            .Ok(result) => result
-            .Err(e) => {
-                let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
-                checkpoint(rt.db, rt.cfg.dir)
-            }
-        }
-        saved_site(mut rt, saved)
     }
     rt.revision += 1
     row_changed(mut rt, job.id)
     close_job(move job)
+    changed
 }
 
 // A cancelled or interrupted batch must still have a result for every call.
