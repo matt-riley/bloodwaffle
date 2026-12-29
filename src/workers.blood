@@ -75,6 +75,7 @@ struct Job {
     round: u64 = 0
     next: u64 = 0
     tools: Vec<Call> = []
+    delivered: Vec<DeliveredRead> = []
     // Positions in the session's append-only event log. The log holds the
     // durable text and delivery state, including across a server restart.
     steer: Vec<QueuedInput> = []
@@ -328,13 +329,19 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
     fail conflict("This turn has finished.")
 }
 
-fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, now: u64) {
+fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, now: u64, fullRead: str = "") {
     let call = job.tools[job.next].clone()
     let kind = if failed { "tool-error" } else { "tool" }
     let detail = clip(inspect_arguments(call.args).text, 8192)
-    let safe = safe_result(output)
-    let _ = append_event(mut db, i, kind, 0, call.name, clip(safe, 51200), now, detail)
-    db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: safe, error: failed })
+    let safe = inspect_credentials(output)
+    let id = append_event(mut db, i, kind, 0, call.name, clip(safe.text, 51200), now, detail)
+    let readId: u64 = 0
+    if !failed && call.name == "read" && !fullRead.is_empty() && safe.level == 0 {
+        for obs in mut db.places[i].observed {
+            if obs.path == fullRead { obs.readId = id; readId = id; break }
+        }
+    }
+    db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: safe.text, error: failed, readId })
     record_finish(mut db.places[i].journal, failed)
     job.lastFailed = failed
     job.shellReady = false
@@ -438,9 +445,9 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         }
         return changed
     }
-    let result = try run_tool(call, opts, cfg.dir, mut db.places[i].observed, mut job.gate)
+    let result = try run_tool(call, opts, cfg.dir, mut db.places[i].observed, mut job.gate, job.delivered)
     match result {
-        .Ok(msg) => record_tool(mut db, i, mut job, msg, false, now)
+        .Ok(msg) => record_tool(mut db, i, mut job, msg.text, false, now, msg.fullRead)
         .Err(e) => record_tool(mut db, i, mut job, e.error, true, now)
     }
     true
@@ -682,7 +689,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     if !job.reminder.is_empty() {
         db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
     }
-    let result = try request_model(job.model, opts, db.places[i].conversation, job.activeFrom, job.compact, mut job.flow)
+    let result = try request_model(job.model, opts, db.places[i].conversation, job.activeFrom, job.compact, mut job.flow, mut job.delivered)
     db.places[i].conversation.truncate(history)
     match result {
         .Ok(handle) => { job.connection = handle; job.lastByte = job.uptime }

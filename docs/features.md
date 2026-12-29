@@ -105,7 +105,9 @@ Bloodwaffle checks agent calls locally. It rejects recognised credential paths, 
 
 The server blocks writes containing recognised key formats. An assignment that might contain a credential prompts for review. Previews and tool results mask sensitive values with `[redacted]`. Decline the request if you cannot verify the intended change. The checks can miss secrets and cannot interpret every shell command. Keep secrets out of the project.
 
-The agent must read an existing file before replacing or editing it. Bloodwaffle compares its content with the session's last observation and checks again before publishing a replacement. If another editor changes it, the agent must read it again. A partial or masked read permits targeted edits only. The agent cannot write a redaction placeholder. A replacement must preserve the file owner, group and permissions or the operation fails. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
+The agent must read an existing file before replacing or editing it. A whole-file write requires the complete, unmasked read of the current file in the model request that proposed the write. A read in the same response is too late. If context limits shorten or omit the result, the agent can read again or use targeted edits. Bloodwaffle checks for changes after approval and again before publication. A successful write or edit requires a fresh read before another whole-file replacement.
+
+The agent cannot write a redaction placeholder. A replacement must preserve the file owner, group and permissions or the operation fails. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
 
 With read access, the next prompt can report changed files and Git HEAD movement. The session tracks up to 256 directly observed files and samples up to 512 project files at a Git root between successful turns. The notice names up to 12 changed paths. Reverted changes and files outside the sample may go unnoticed.
 
