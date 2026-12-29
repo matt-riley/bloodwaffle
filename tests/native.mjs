@@ -12,6 +12,7 @@ import { setup, repository } from "./fixture.mjs";
 async function unreliableLink(t, base) {
   const dropped = new Map(),
     recovered = new Set();
+  const wire = new Map();
   let appended = false;
   const proxy = createServer(async (req, res) => {
     try {
@@ -33,6 +34,21 @@ async function unreliableLink(t, base) {
         const payload = JSON.parse(bytes);
         if (body.op === "state") {
           if (body.cursor && payload.append) appended = true;
+          if (body.name === "missing-default") {
+            payload.missingDefault = true;
+            payload.model = "";
+            payload.inheritedModel = "";
+            payload.thinking = "";
+            payload.usage = {
+              ...payload.usage,
+              contextWindow: 16384,
+              inputTokens: 300,
+              cachedTokens: 45,
+              omitted: 2,
+              shortened: 3,
+            };
+            bytes = JSON.stringify(payload);
+          }
           if (body.name === "old-server") {
             delete payload.capabilities;
             bytes = JSON.stringify(payload);
@@ -52,18 +68,17 @@ async function unreliableLink(t, base) {
           target = "team";
         if (body.op === "prompt" && body.text === "wait here")
           target = "prompt";
+        if (body.op === "prompt" && body.text === "Review attachments")
+          target = "mixed";
         if (target) {
           if (!dropped.has(target)) {
             dropped.set(target, body);
+            wire.set(target, raw);
             // The status arrives but the body is cut short.
             res.writeHead(200, { "Content-Type": "application/json" });
             return res.end("{");
           }
-          if (
-            JSON.stringify(sorted(body)) ===
-            JSON.stringify(sorted(dropped.get(target)))
-          )
-            recovered.add(target);
+          if (wire.get(target) === raw) recovered.add(target);
         }
       }
       res.writeHead(response.status, { "Content-Type": "application/json" });
@@ -72,9 +87,6 @@ async function unreliableLink(t, base) {
       res.destroy();
     }
   });
-  function sorted(value) {
-    return Object.fromEntries(Object.entries(value).sort());
-  }
   proxy.listen(0, "127.0.0.1");
   await once(proxy, "listening");
   t.after(() => {
@@ -84,7 +96,7 @@ async function unreliableLink(t, base) {
   return {
     url: "http://127.0.0.1:" + proxy.address().port,
     verify() {
-      for (const key of ["input", "resize", "team", "prompt"])
+      for (const key of ["input", "resize", "team", "prompt", "mixed"])
         assert.ok(recovered.has(key), "Missing exact retry for " + key);
       if (dropped.has("output")) assert.ok(recovered.has("output"));
       assert.ok(dropped.get("input").serial > 0);
@@ -111,6 +123,22 @@ test("native store drives an isolated Blood server and streaming model", async (
         tools: body.tools?.map((tool) => tool.function.name) ?? [],
       });
       const prompt = body.messages.at(-1).content;
+      if (Array.isArray(prompt)) return { text: "Mixed attachments received" };
+      if (prompt === "Review steering")
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "steer-pending.txt", content: "never" },
+            },
+            {
+              name: "write",
+              args: { path: "steer-second.txt", content: "never" },
+            },
+          ],
+        };
+      if (prompt === "Change course") return { text: "Direction changed" };
+      if (prompt === "Deliver later") return { text: "Later delivered" };
       if (prompt === "Plan the release") return { text: "# Release\n\nDraft" };
       if (prompt.endsWith("Revise the release")) {
         return { text: "# Release\n\n## Verification\n- Test again" };
@@ -162,7 +190,7 @@ test("native store drives an isolated Blood server and streaming model", async (
     const child = execFile(
       binary,
       {
-        timeout: 120000,
+        timeout: 180000,
         env: {
           ...process.env,
           HOME: join(folder, ".."),
@@ -242,7 +270,25 @@ test("native store drives an isolated Blood server and streaming model", async (
     /^Implement this approved plan \(version 7\)[\s\S]*Test again\n- Native check 🧇$/,
   );
   assert.ok(turns[planning + 2].tools.includes("edit"));
-  assert.equal(prompts.length, planning + 4);
+  assert.equal(prompts.length, planning + 10);
+  assert.deepEqual(prompts.slice(-4), [
+    "Review steering",
+    "Change course",
+    "Deliver later",
+    "wait here before stop",
+  ]);
+  for (const name of ["steer-pending.txt", "steer-second.txt"])
+    await assert.rejects(stat(join(folder, name)), { code: "ENOENT" });
+  assert.equal(prompts.at(-6), "wait here with attachments");
+  const mixed = JSON.stringify(prompts.at(-5));
+  assert.match(mixed, /Review attachments/);
+  assert.match(mixed, /Shared document contents/);
+  assert.match(mixed, /Local private contents/);
+  assert.match(mixed, /A λ and a waffle 🧇/);
+  assert.match(mixed, /image\/png;base64,iVBORw0KGgoAAAAN/);
+  await assert.rejects(stat(join(folder, "only-local.txt")), {
+    code: "ENOENT",
+  });
   assert.ok(prompts.includes("Accepted request"));
   assert.ok(!prompts.includes("Declined request"));
   assert.ok(!JSON.stringify(requests).includes("fixture_value"));

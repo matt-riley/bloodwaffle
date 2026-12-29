@@ -291,6 +291,7 @@ struct NativeIntegration {
             store.detail?.events.last?.text == "Hello **from Bloodwaffle**."
         }
         precondition(store.selection != session && store.draft?.text == "")
+        precondition(store.detail?.usage?.summary.contains("estimated") == true)
         let reviewID = store.selection
         let initial = try await api.changes(id: reviewID, path: "note.txt")
         precondition(initial.files.contains { $0.path == "note.txt" && $0.status == "MM" })
@@ -521,12 +522,17 @@ struct NativeIntegration {
         await store.send()
         precondition(store.error != nil && store.draft?.text.count == 65537)
         store.error = nil
+        try await verifySuggestions(api: api, project: project)
+        try await verifyModels(api: api, server: server)
+        try await verifyAttachments(api: api, project: project)
+        try await verifyTurns(api: api, project: project)
         try await store.configure(Command(op: "remove-provider", name: "localtest"))
         try await wait("provider removal") { store.snapshot?.models.isEmpty == true }
         let remaining = try await api.providers()
         precondition(remaining.isEmpty)
         try await verifyGitChanges(api: api, project: project)
         try await verifyGitSync(api: api, project: project)
+        try await verifyTransfers(api: api, project: project)
         try await verifyWorkspaceRoutes(api: api, project: project)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)

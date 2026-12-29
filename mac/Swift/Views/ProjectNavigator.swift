@@ -24,6 +24,7 @@ struct ProjectNavigationButtons: View {
         }
         .buttonStyle(.borderless)
         .disabled(!store.canSearchProject || store.busy || store.detail?.folder != folder)
+        .onChange(of: store.focusComposer) { mode = nil }
         .onChange(of: store.instance) { destination = nil; mode = nil }
         .onChange(of: store.canSearchProject) { if !store.canSearchProject { destination = nil; mode = nil } }
         .sheet(item: $mode, onDismiss: {

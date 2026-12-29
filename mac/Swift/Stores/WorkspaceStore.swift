@@ -10,7 +10,7 @@ final class WorkspaceStore {
         !closed && !expired && offline == nil && !instance.isEmpty &&
         detail?.canReview == true && detail?.supportsProjectSearch == true
     }
-    private var closed = false
+    private(set) var closed = false
     private(set) var selection: UInt64 = 2
     private(set) var snapshot: Snapshot?
     private(set) var offline: String?
@@ -20,9 +20,10 @@ final class WorkspaceStore {
     private var submitted: [UInt64: String] = [:]
     private var drafts: [UInt64: Draft] = [:]
     private var pendingSends: [UInt64: Command] = [:]
-    private var navigation = UUID()
+    private(set) var navigation = UUID()
     private var history = WorkspaceHistory()
     var showSearch = false
+    var focusComposer = 0
     var sidebarVisible = true
     var retryingSend: Bool { pendingSends[selection] != nil }
     @ObservationIgnored private var poll: Task<Void, Never>?
@@ -83,16 +84,16 @@ final class WorkspaceStore {
     var closeBlocked: Bool {
         busy || gitBusy || fileEditor?.saving == true || fileEditor?.review != nil || settingsPage != nil
     }
-    var unsentDrafts: [UInt64: Draft] { drafts.filter { !$0.value.text.isEmpty } }
+    var unsentDrafts: [UInt64: Draft] { drafts.filter { $0.value.hasContent } }
     var hasUnsent: Bool {
-        drafts.values.contains { !$0.text.isEmpty } || !(messages?.copies(for: windowID).isEmpty ?? true)
+        drafts.values.contains { $0.hasContent } || !(messages?.copies(for: windowID).isEmpty ?? true)
     }
 
     var unprotectedMessages: Bool {
         guard let messages, messages.enabled, messages.warning == nil else { return hasUnsent }
         let stored = messages.copies(for: windowID)
         return drafts.contains { id, draft in
-            !draft.text.isEmpty && (stored[id] != ConversationCopy(draft) ||
+            !draft.attachments.isEmpty || !draft.text.isEmpty && (stored[id] != ConversationCopy(draft) ||
                 stored[id]?.text.utf8.elementsEqual(draft.text.utf8) != true)
         }
     }
@@ -129,12 +130,13 @@ final class WorkspaceStore {
         messages.restrict(to: state)
         guard let item = state.current, item.canWrite, drafts[item.id] == nil,
               let copy = messages.copies(for: windowID)[item.id],
-              copy.audience != .agent || state.work else { return }
+              copy.audience == .team || state.work else { return }
         var restored = Draft(state)
         restored.text = copy.text
         restored.audience = copy.audience
         // Never reconstruct a plan revision or grant approval on relaunch.
         restored.needsPlanReview = copy.planning
+        restored.needsAttachmentReview = copy.hadAttachments == true
         drafts[item.id] = restored
     }
 
@@ -169,9 +171,7 @@ final class WorkspaceStore {
         }
         if command.op == "defaults", let id = command.id {
             // Keep unsent text and audience while adopting the saved defaults.
-            pendingSends[id] = nil
-            drafts[id]?.model = command.model ?? ""
-            drafts[id]?.thinking = command.thinking ?? ""
+            drafts[id]?.refreshSettings(model: command.model ?? "", thinking: command.thinking ?? "")
         }
         refresh()
     }
@@ -404,7 +404,8 @@ final class WorkspaceStore {
                 if submitted[next.selected] != next.pendingDecision?.id { submitted[next.selected] = nil }
                 let writable = Set(next.rows.filter(\.canKeepDraft).map(\.id))
                 let before = unsentDrafts.count
-                drafts = drafts.filter { writable.contains($0.key) && (next.work || $0.value.audience != .agent) }
+                drafts = drafts.filter { writable.contains($0.key) && (next.work || $0.value.audience == .team) }
+                for id in drafts.keys where drafts[id]?.attachments.isEmpty == false { drafts[id]?.checkDocuments(next) }
                 pendingSends = pendingSends.filter { drafts[$0.key] != nil }
                 if before > unsentDrafts.count {
                     restoreNotice = "Access changed. Unsent drafts in conversations you can no longer write to were cleared."
@@ -414,6 +415,9 @@ final class WorkspaceStore {
                     restoreNotice = "Document access was removed. Its editor and unsaved draft were cleared."
                 }
                 restoreConversation(next)
+                if pendingSends[next.selected] == nil {
+                    drafts[next.selected]?.refreshSettings(model: next.model, thinking: next.thinking)
+                }
                 if !accept(next) { return navigating ? nil : .seconds(2) }
                 if let pendingLayout { try await restore(pendingLayout, state: next) }
             }
@@ -674,6 +678,7 @@ final class WorkspaceStore {
         outgoing.audience = .agent
         outgoing.plan = action
         outgoing.needsPlanReview = false
+        outgoing.targetTurn = nil
         draft = outgoing
     }
 
@@ -702,8 +707,55 @@ final class WorkspaceStore {
         }
     }
 
-    func send() async {
+    func chooseMode(_ mode: Audience) {
+        guard let state = detail, var value = draft, !busy,
+              mode == .team || state.canReview,
+              !mode.duringTurn || (state.current?.running == true && state.live.turn?.isEmpty == false) else { return }
+        value.audience = mode
+        value.targetTurn = mode.duringTurn ? state.live.turn : nil
+        if mode != .agent { value.plan = nil; value.needsPlanReview = false }
+        draft = value
+        focusComposer += 1
+    }
+
+    func canResend(_ entry: Entry) -> Bool {
+        guard let state = detail, !busy, !closed, offline == nil, !reviewingClose, state.canReview,
+              state.current?.running == false, entry.author == state.who,
+              entry.kind == "steer" || entry.kind == "follow_up",
+              entry.delivery == "unsent" || entry.delivery == "unconfirmed",
+              draft?.hasContent == false, draft?.plan == nil, !retryingSend else { return false }
+        return state.events.contains {
+            $0.id == entry.id && $0.author == entry.author && $0.delivery == entry.delivery &&
+            $0.kind == entry.kind && $0.text.utf8.elementsEqual(entry.text.utf8)
+        }
+    }
+
+    func editForResend(_ entry: Entry) {
+        guard canResend(entry) else { return }
+        chooseMode(.agent)
+        draft?.text = entry.text
+    }
+
+    func stop(displayed: Snapshot) async {
+        guard let state = detail, state.canReview, state.selected == displayed.selected,
+              state.current?.running == true, displayed.current?.running == true,
+              state.live.turn == displayed.live.turn else { return }
+        await control(Command(op: "abort", id: state.selected, token: state.live.turn))
+    }
+
+    func send(displayed: Snapshot? = nil) async {
         guard let state = detail, let item = state.current, item.canWrite, let outgoing = draft else { return }
+        if let displayed, !retryingSend {
+            guard displayed.selected == item.id, displayed.who == state.who,
+                  outgoing.audience == .team || (displayed.current?.running == item.running &&
+                    displayed.live.turn == state.live.turn && displayed.modelCatalog == state.modelCatalog &&
+                    displayed.folder.utf8.elementsEqual(state.folder.utf8) &&
+                    displayed.effectiveModel(outgoing.selectedModel ?? displayed.model) == state.effectiveModel(outgoing.model) &&
+                    displayed.effectiveThinking(outgoing.selectedThinking ?? displayed.thinking) == state.effectiveThinking(outgoing.thinking)) else {
+                error = "The destination or active turn changed. Review it before sending."
+                return
+            }
+        }
         let text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard text.utf8.count <= 65536 else {
@@ -734,6 +786,10 @@ final class WorkspaceStore {
             }
             guard !closed, pendingSends[item.id]?.requestId == command.requestId else { return }
             pendingSends[item.id] = nil
+            if command.files != nil {
+                drafts[item.id]?.attachments = []
+                drafts[item.id]?.attachmentTarget = nil
+            }
             drafts[item.id]?.text = ""
             drafts[item.id]?.plan = nil
             messages?.record(nil, in: windowID, item: item.id)
@@ -744,13 +800,17 @@ final class WorkspaceStore {
     }
 
     private func submission(_ outgoing: Draft, text: String, item: Place, state: Snapshot) throws -> Command {
+        if let problem = outgoing.deliveryProblem(in: state) { throw ClientError.rejected(problem) }
         let requestID = UUID().uuidString
         switch outgoing.audience {
         case .team:
             return Command(op: "message", id: item.id, kind: item.isSpace ? "session" : nil,
                            text: text, requestId: requestID)
+        case .steer, .followUp:
+            guard state.canReview else { throw ClientError.rejected("Agent access changed.") }
+            return Command(op: outgoing.audience == .steer ? "steer" : "follow_up", id: item.id,
+                           text: text, token: state.live.turn, requestId: requestID)
         case .agent:
-            guard state.work, !state.models.isEmpty else { throw ClientError.rejected("Choose a model first.") }
             guard !outgoing.needsPlanReview else {
                 throw ClientError.rejected("Choose a planning action or explicitly switch message mode first.")
             }
@@ -758,20 +818,30 @@ final class WorkspaceStore {
             if let plan, !state.actions.contains(plan) {
                 throw ClientError.rejected("This planning action is no longer available. Review the session first.")
             }
-            let operation = plan != nil ? "plan" : item.running ? "follow_up" : "prompt"
-            return Command(op: operation, id: item.id, subject: plan?.subject, version: plan?.version,
-                           text: text, model: outgoing.model, thinking: outgoing.thinking, requestId: requestID)
+            if !outgoing.attachments.isEmpty {
+                if ["/plan","/plan edit","/plan approve","/plan off","/plan exit","/plan cancel"].contains(text) {
+                    throw ClientError.rejected("Remove attachments before using this plan control.")
+                }
+            }
+            let files = try outgoing.promptFiles(in: state, instance: instance)
+            let reviewed = state.modelCatalog != nil
+            return Command(op: plan == nil ? "prompt" : "plan", id: item.id, subject: plan?.subject,
+                           version: plan?.version, name: reviewed ? state.effectiveModel(outgoing.model) : nil,
+                           kind: reviewed ? "reviewed-model" : nil, text: text, model: outgoing.selectedModel,
+                           thinking: outgoing.selectedThinking, token: state.modelCatalog,
+                           cursor: reviewed ? state.effectiveThinking(outgoing.thinking) : nil,
+                           folder: reviewed || files != nil ? state.folder : nil, requestId: requestID, files: files)
         }
     }
 
     // A second window can resolve a dialog while this window is reviewing it.
     // Only send the exact decision still on screen, once per server acknowledgment.
-    func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "") async {
+    func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil) async {
         guard selection == id, detail?.pendingDecision == decision,
-              submitted[id] != decision.id else { return }
+              turn == nil || turn == detail?.live.turn, submitted[id] != decision.id else { return }
         await write {
             _ = try await api.perform(Command(op: "dialog", id: id, name: decision.id,
-                                              text: allow ? text : "", flag: allow))
+                                              text: allow ? text : "", flag: allow, token: detail?.live.turn))
             submitted[id] = decision.id
         }
     }
@@ -783,8 +853,14 @@ final class WorkspaceStore {
         await control(Command(op: run ? "approve" : "dismiss", id: id, subject: event))
     }
 
-    func control(_ command: Command) async {
-        guard command.id == selection, detail?.current?.canWrite == true else { return }
+    func control(_ request: Command) async {
+        guard request.id == selection, let state = detail, state.current?.canWrite == true else { return }
+        var command = request
+        if command.op == "abort" {
+            guard state.canReview, state.current?.running == true,
+                  command.token == nil || command.token == state.live.turn else { return }
+            command.token = state.live.turn
+        }
         await write { _ = try await api.perform(command) }
     }
 
@@ -793,6 +869,107 @@ final class WorkspaceStore {
         await write {
             let link = try await api.browserLogin(who: who)
             guard NSWorkspace.shared.open(link) else { throw ClientError.rejected("Could not open the browser.") }
+        }
+    }
+}
+
+extension WorkspaceStore {
+    func attachmentTarget() throws -> AttachmentTarget {
+        guard !busy, !closed, !expired, !reviewingClose, offline == nil, let state = detail,
+              state.canReview, state.current?.running == false, var value = draft else {
+            throw ClientError.rejected("Choose an idle, writable conversation to attach files.")
+        }
+        let target = AttachmentTarget(item: selection, window: windowID, draft: value.id,
+                                      folder: state.folder, instance: instance)
+        if let prior = value.attachmentTarget, !value.attachments.isEmpty, prior != target {
+            throw ClientError.rejected("The project changed. Remove the earlier attachments first.")
+        }
+        if drafts[selection] == nil {
+            value.attachmentTarget = target
+            drafts[selection] = value
+        }
+        return target
+    }
+
+    private func append(_ item: PromptAttachment, to target: AttachmentTarget) throws {
+        guard try attachmentTarget() == target, var value = draft else {
+            throw ClientError.rejected("The draft changed. Choose the file again.")
+        }
+        try PromptAttachment.validate(value.attachments + [item])
+        value.attachmentTarget = target
+        value.attachments.append(item)
+        value.audience = .agent
+        value.targetTurn = nil
+        draft = value
+    }
+
+    func attachDocument(_ id: UInt64) throws {
+        let target = try attachmentTarget()
+        guard let row = detail?.place(id), row.active, row.kind == "document" else {
+            throw ClientError.rejected("That document is no longer available.")
+        }
+        if draft?.attachments.contains(where: { $0.source == .document(id, row.version) }) == true { return }
+        guard let size = row.documentBytes, size <= 262144 else {
+            throw ClientError.rejected("Choose a shared document up to 256 KiB.")
+        }
+        try append(PromptAttachment(name: row.name, size: Int(size), source: .document(id, row.version)), to: target)
+    }
+
+    func removeAttachment(_ id: UUID) {
+        guard !busy, var value = draft else { return }
+        value.attachments.removeAll { $0.id == id }
+        if value.attachments.isEmpty { value.attachmentTarget = nil }
+        draft = value
+    }
+
+    // Reserve slots before starting I/O and bytes before reading the open
+    // descriptor. Completion updates only the draft that initiated the read,
+    // even if another window navigates or this one changes its audience.
+    private func updateImport(_ id: UUID, _ target: AttachmentTarget, size: Int, source: PromptAttachment.Source?) throws {
+        guard !closed, target.window == windowID, var value = drafts[target.item], target.draft == value.id,
+              let index = value.attachments.firstIndex(where: { $0.id == id && $0.pending }) else { throw CancellationError() }
+        if let source {
+            value.attachments[index].size = size
+            value.attachments[index].source = source
+            try PromptAttachment.validate(value.attachments)
+        } else {
+            value.attachments.remove(at: index)
+            if value.attachments.isEmpty { value.attachmentTarget = nil }
+        }
+        drafts[target.item] = value
+    }
+
+    func attachLocal(_ file: URL, to target: AttachmentTarget) async throws {
+        let item = PromptAttachment(name: file.lastPathComponent, size: 0, source: .pending)
+        try append(item, to: target)
+        do {
+            let bytes = try await LocalImport.read(file) { [self] size in
+                try updateImport(item.id, target, size: size, source: .pending)
+            }
+            try updateImport(item.id, target, size: bytes.count, source: .local(bytes))
+        } catch {
+            try? updateImport(item.id, target, size: 0, source: nil)
+            throw error
+        }
+    }
+
+    func attachProject(_ file: ProjectSelection) async throws {
+        try file.check(self)
+        let target = try attachmentTarget()
+        let item = PromptAttachment(name: file.path, size: 0, source: .pending)
+        try append(item, to: target)
+        do {
+            let info = try await api.files(id: file.id, path: file.path, folder: file.folder)
+            guard !info.directory, info.root == file.root, let size = info.size, size <= LocalImport.limit else {
+                throw ClientError.rejected("Choose a file up to 4 MiB in the current project.")
+            }
+            try updateImport(item.id, target, size: Int(size), source: .pending)
+            let bytes = try await file.bytes(in: self)
+            try PromptAttachment.validate(bytes)
+            try updateImport(item.id, target, size: bytes.count, source: .project(file.path, file.root))
+        } catch {
+            try? updateImport(item.id, target, size: 0, source: nil)
+            throw error
         }
     }
 }

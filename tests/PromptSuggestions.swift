@@ -1,0 +1,72 @@
+import Foundation
+
+extension NativeIntegration {
+    static func verifySuggestions(api: WorkspaceAPI, project: String) async throws {
+        let fm = FileManager.default
+        let path = URL(fileURLWithPath: project).appendingPathComponent("Suggestions")
+        let prompts = path.appendingPathComponent(".bloodwaffle/prompts")
+        let skills = path.appendingPathComponent(".agents/skills/check")
+        try fm.createDirectory(at: prompts, withIntermediateDirectories: true)
+        try fm.createDirectory(at: skills, withIntermediateDirectories: true)
+        try "---\ndescription: Check files\n---\nReview $1".write(to: prompts.appendingPathComponent("review.md"), atomically: true, encoding: .utf8)
+        try "---\nname: check\ndescription: Inspect changes\n---\nRun tests".write(to: skills.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        let made = try await api.perform(Command(op: "create", id: 2, name: "Hints", kind: "project", folder: path.path))
+        _ = try await api.perform(Command(op: "defaults", id: made.id, flag: true, folder: path.path))
+        let page = try await api.perform(Command(op: "create", id: made.id, name: "Design", kind: "document", text: "Some text"))
+        let store = WorkspaceStore(api: api)
+        store.select(made.id)
+        defer { store.close() }
+        try await eventually("suggestions folder") { store.detail?.selected == made.id }
+        for starter in PromptStarter.allCases {
+            store.insertStarter(starter)
+            precondition(store.draft?.text == starter.prompt)
+            store.draft?.text = "keep"
+            store.insertStarter(starter)
+            precondition(store.draft?.text == "keep")
+            store.discardComposer()
+        }
+        let menu = PromptSuggestions()
+        try await verifyPromptInput(store: store, menu: menu, sample: prompts.appendingPathComponent("review.md"))
+        func show(_ input: String, _ prefix: String? = nil) async {
+            store.draft?.text = input
+            let length = (prefix ?? input).utf16.count
+            let query = PromptQuery(store, cursor: NSRange(location: length, length: 0))
+            await menu.update(query, store: store)
+        }
+        await show("🧇 @ch ok", "🧇 @ch")
+        precondition(menu.items.contains { $0.name == "check" && $0.kind == "skill" })
+        menu.cancel()
+        precondition(menu.items.isEmpty && store.draft?.text == "🧇 @ch ok")
+        await show("🧇 @Des tail", "🧇 @Des")
+        precondition(menu.items.first?.document == page.id)
+        let cursor = try menu.choose(0, store: store)
+        precondition(store.draft?.text == "🧇 @Design  tail" && cursor == "🧇 @Design ".utf16.count)
+        precondition(store.draft?.attachments.count == 1)
+        await show("@des")
+        _ = try menu.choose(0, store: store)
+        precondition(store.draft?.attachments.count == 1)
+        await show("/rev")
+        precondition(menu.items.map(\.name) == ["review"])
+        _ = try menu.choose(0, store: store)
+        precondition(store.draft?.text == "/review ")
+        await show("a /rev")
+        precondition(menu.items.isEmpty)
+        await show("/plan")
+        precondition(menu.items.isEmpty && store.draft?.text == "/plan")
+        await show("@")
+        precondition(menu.move(1) && menu.index == 1)
+        store.draft?.audience = .team
+        do {
+            _ = try menu.choose(0, store: store)
+            preconditionFailure("An outdated suggestion was inserted")
+        } catch ClientError.rejected {}
+        store.discardComposer()
+        _ = try await api.perform(Command(op: "defaults", id: made.id, flag: false, folder: path.path))
+        store.refresh()
+        await show("/rev")
+        precondition(menu.items.isEmpty)
+        await show("@check")
+        precondition(!menu.items.contains { $0.kind == "skill" })
+        precondition(store.detail?.events.isEmpty == true)
+    }
+}

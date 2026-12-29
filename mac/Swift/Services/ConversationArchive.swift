@@ -7,12 +7,14 @@ struct ConversationCopy: Codable, Equatable {
     let text: String
     let audience: Audience
     let planning: Bool
+    let hadAttachments: Bool?
 
     init?(_ draft: Draft) {
         guard !draft.text.isEmpty, draft.text.utf8.count <= 65536,
               !Self.containsCredential(draft.text) else { return nil }
         text = draft.text
         audience = draft.audience
+        hadAttachments = draft.needsAttachmentReview || !draft.attachments.isEmpty ? true : nil
         planning = draft.audience == .agent && (draft.plan != nil || draft.needsPlanReview)
     }
 
@@ -125,7 +127,7 @@ final class ConversationArchive {
         let allowed = Set(state.rows.filter(\.canKeepDraft).map(\.id))
         var changed = false
         for (window, drafts) in contents.windows {
-            let kept = drafts.filter { allowed.contains($0.key) && ($0.value.audience != .agent || state.work) }
+            let kept = drafts.filter { allowed.contains($0.key) && ($0.value.audience == .team || state.work) }
             guard kept.count != drafts.count else { continue }
             contents.windows[window] = kept.isEmpty ? nil : kept
             changed = true

@@ -27,6 +27,7 @@ execFileSync(
     ...files("mac/Swift/Services"),
     ...files("mac/Swift/Stores"),
     "mac/Swift/Views/EditorTextView.swift",
+    "mac/Swift/Views/PromptEditor.swift",
     "mac/Swift/Views/ProjectEditorHost.swift",
     ...files("tests").filter((file) => file !== "tests/mac-window.swift"),
     "-o",

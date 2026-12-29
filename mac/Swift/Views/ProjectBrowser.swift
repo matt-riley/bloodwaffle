@@ -13,6 +13,9 @@ struct ProjectBrowser: View {
     @State private var failure: String?
     @State private var reload = 0
     @State private var previewRevision = 0
+    @State private var location: ProjectSelection?
+    @State private var uploading = false
+    @State private var report: String?
 
     private var directory: String { components.joined(separator: "/") }
     private var visible: [ProjectFiles.Item] {
@@ -36,10 +39,22 @@ struct ProjectBrowser: View {
                 .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
                 .help(folder + "/" + directory)
                 Spacer()
+                if let location, location.current(in: store) {
+                    Button("Upload Here…", systemImage: "square.and.arrow.up") { upload(to: location) }
+                        .disabled(uploading).help("Upload new files to " + location.displayPath)
+                    if uploading { ProgressView().controlSize(.small) }
+                }
                 Button { reload += 1; previewRevision += 1 } label: { Image(systemName: "arrow.clockwise") }
                     .help("Refresh files").accessibilityLabel("Refresh files")
             }.buttonStyle(.borderless).padding(.horizontal, 12).frame(height: 36)
             Divider()
+            if let report {
+                HStack {
+                    Text(verbatim: report).textSelection(.enabled).lineLimit(4).help(report)
+                    Spacer()
+                    Button("Dismiss") { self.report = nil }
+                }.padding(9).background(.secondary.opacity(0.06))
+            }
             HSplitView {
                 VStack(spacing: 0) {
                     TextField("Filter files", text: $query).textFieldStyle(.roundedBorder).padding(8)
@@ -73,7 +88,7 @@ struct ProjectBrowser: View {
                                                description: Text(failure))
                     } else if let selected, !loading {
                         let path = (components + [selected]).joined(separator: "/")
-                        FilePreview(store: store, id: id, folder: folder, path: path)
+                        FilePreview(store: store, id: id, folder: folder, path: path, listed: location?.child(selected))
                             .id(Listing(path: path, reload: store.fileRevision + previewRevision))
                     } else {
                         ContentUnavailableView("Select a file", systemImage: "doc.text.magnifyingglass",
@@ -82,13 +97,15 @@ struct ProjectBrowser: View {
                 }.frame(minWidth: 214, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .onChange(of: store.instance) { navigate([]) }
         .task(id: directory) {
+            guard store.api.localOwner else { return }
             await ProjectFileWatcher.observe(folder: folder, path: directory, initial: false) {
                 reload += 1
             }
         }
         .task(id: selected) {
-            guard let selected else { return }
+            guard store.api.localOwner, let selected else { return }
             let path = (components + [selected]).joined(separator: "/")
             await ProjectFileWatcher.observe(folder: folder, path: path, initial: false) {
                 previewRevision += 1
@@ -103,11 +120,13 @@ struct ProjectBrowser: View {
                 let listing = try await store.api.files(id: id, path: directory, folder: folder)
                 guard !Task.isCancelled else { return }
                 guard listing.directory else { throw ClientError.rejected("This path is no longer a folder.") }
+                location = ProjectSelection(store, directory: directory, root: listing.root)
                 items = listing.ordered
                 if !items.contains(where: { !$0.directory && $0.name == selected }) { selected = nil }
             } catch {
                 guard !Task.isCancelled else { return }
                 items = []
+                location = nil
                 failure = error.localizedDescription
                 if case ClientError.expired = error { store.refresh() }
             }
@@ -115,7 +134,43 @@ struct ProjectBrowser: View {
         }
     }
 
+    private func upload(to target: ProjectSelection) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.resolvesAliases = false
+        panel.message = "Upload to \(target.displayPath)\nNew files only, up to 4 MiB each."
+        panel.prompt = "Upload Here"
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        let urls = panel.urls
+        uploading = true
+        Task {
+            defer { uploading = false }
+            var failures = [String]()
+            var count = 0
+            for file in urls {
+                do {
+                    guard location == target else { throw ClientError.rejected("The open folder changed.") }
+                    try await target.upload(file, in: store)
+                    count += 1
+                } catch {
+                    if case ClientError.expired = error { store.refresh() }
+                    failures.append("\(file.lastPathComponent) · \(error.localizedDescription)")
+                }
+            }
+            if location == target && count != 0 { reload += 1 }
+            let summary = "Uploaded \(count) of \(urls.count) to \(target.displayPath)"
+            if target.current(in: store) && location == target {
+                report = ([summary] + failures).joined(separator: "\n")
+            } else if !store.closed && !failures.isEmpty {
+                store.error = "The destination changed. Uploaded \(count) of \(urls.count) files."
+            }
+        }
+    }
+
     private func navigate(_ path: [String]) {
+        location = nil
+        report = nil
         selected = nil
         items = []
         query = ""
@@ -134,6 +189,11 @@ struct FilePreview: View {
     let id: UInt64
     let folder: String
     let path: String
+    var listed: ProjectSelection?
+    @State private var location: ProjectSelection?
+    @State private var downloading = false
+    @State private var transferable = false
+    @State private var transferNote: String?
     @State private var jump: SourceJump?
     @State private var editable: ProjectDraft?
     @State private var text: String?
@@ -145,6 +205,21 @@ struct FilePreview: View {
             HStack {
                 Text(verbatim: path).lineLimit(1).truncationMode(.middle).help(path)
                 Spacer()
+                if let location, transferable && location.current(in: store) {
+                    if store.detail?.current?.running == false {
+                        Button {
+                            Task {
+                                do {
+                                    try await store.attachProject(location)
+                                    store.focusComposer += 1
+                                } catch { transferNote = error.localizedDescription }
+                            }
+                        } label: { Image(systemName: "paperclip") }
+                        .help("Attach to prompt").accessibilityLabel("Attach to prompt")
+                    }
+                    Button { download(location) } label: { Image(systemName: "square.and.arrow.down") }
+                        .help("Download…").accessibilityLabel("Download").disabled(downloading)
+                }
                 if let text, !text.isEmpty {
                     LineJumpButton(text: text, jump: $jump)
                 }
@@ -167,6 +242,13 @@ struct FilePreview: View {
                 .buttonStyle(.borderless).help("Copy relative path").accessibilityLabel("Copy relative path")
             }.padding(.horizontal, 12).frame(height: 38)
             Divider()
+            if let transferNote {
+                HStack {
+                    Text(verbatim: transferNote).textSelection(.enabled).lineLimit(3).help(transferNote)
+                    Spacer()
+                    Button("Dismiss") { self.transferNote = nil }
+                }.padding(8)
+            }
             Group {
                 if let image {
                     Image(decorative: image, scale: 1).resizable().scaledToFit().padding(12)
@@ -185,13 +267,24 @@ struct FilePreview: View {
             do {
                 let file = try await store.api.files(id: id, path: path, folder: folder)
                 try Task.checkCancellation()
+                guard store.selection == id, store.detail?.folder.utf8.elementsEqual(folder.utf8) == true else { return }
+                // A Quick Open preview has its own files response instead of a parent listing.
+                location = listed ?? ProjectSelection(store, directory: path, root: file.root)
+                if let location {
+                    try location.check(store)
+                    guard location.root == file.root else {
+                        throw ClientError.rejected("The project changed. Refresh Files before opening the item.")
+                    }
+                    transferable = !file.directory && (file.size ?? 0) <= LocalImport.limit
+                }
                 if file.directory { message = "This file is now a directory." }
                 else if file.preview.isEmpty {
                     text = file.text
                     editable = ProjectDraft(id: id, folder: folder, path: path, file: file)
                 }
                 else if ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"].contains((path as NSString).pathExtension.lowercased()) {
-                    let data = try await store.api.download(id: id, path: path, root: file.root)
+                    guard let location, transferable else { message = file.preview; return }
+                    let data = try await location.bytes(in: store)
                     try Task.checkCancellation()
                     image = await Self.thumbnail(data)
                     if image == nil { message = file.preview }
@@ -200,6 +293,26 @@ struct FilePreview: View {
                 guard !Task.isCancelled else { return }
                 message = error.localizedDescription
                 if case ClientError.expired = error { store.refresh() }
+            }
+        }
+    }
+
+    private func download(_ file: ProjectSelection) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = (path as NSString).lastPathComponent
+        panel.message = "Download \(file.displayPath) to a new file. Existing files are protected."
+        panel.prompt = "Download"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        downloading = true
+        Task {
+            defer { downloading = false }
+            do {
+                try await file.download(to: url, in: store)
+                transferNote = "Downloaded to \(url.path)"
+            } catch {
+                if case ClientError.expired = error { store.refresh() }
+                transferNote = error.localizedDescription
+                if !store.closed && !file.current(in: store) { store.error = "The download stopped because the project changed." }
             }
         }
     }

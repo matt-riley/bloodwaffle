@@ -461,6 +461,64 @@ test("a collaborator's queued instructions stay unsent if their machine access i
   assert.equal(state.events.at(-1).text, "Finished.");
 });
 
+test("native turn controls reject a stale run even when a new one is active", async (t) => {
+  const { call, api, token, done, requests } = await agent(t);
+  const { id } = await call("prompt", { id: 2, text: "wait here" });
+  const first = await until(async () => {
+    const { live } = await call("state", { id });
+    return live.partial && live;
+  });
+  assert.ok(first.turn);
+  await call("abort", { id, token: first.turn });
+  await done(id);
+  await call("prompt", { id, text: "wait here again" });
+  const next = await until(async () => {
+    const { live } = await call("state", { id });
+    return live.partial && live;
+  });
+  assert.notEqual(first.turn, next.turn);
+  for (const op of ["steer", "follow_up", "abort", "dialog"])
+    await api(token, { op, id, text: "obsolete", token: first.turn }, 409);
+  const state = await call("state", { id });
+  assert.equal(state.live.turn, next.turn);
+  assert(!state.events.some((event) => event.text === "obsolete"));
+  await call("abort", { id, token: next.turn });
+  await done(id);
+  assert.equal(requests.length, 2);
+});
+
+test("native model review protects inherited settings, limits and project destination", async (t) => {
+  const { call, api, token, folder, requests } = await agent(t, {
+    reasoning: true,
+  });
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Review",
+  });
+  const state = await call("state", { id });
+  const model = state.modelOptions[0];
+  assert.ok(state.modelCatalog && model.contextWindow && model.maxTokens);
+  const command = {
+    op: "prompt",
+    id,
+    text: "Private notes",
+    kind: "reviewed-model",
+    name: model.name,
+    token: state.modelCatalog,
+    folder,
+    cursor: state.inheritedThinking,
+  };
+  await api(token, { ...command, name: "replaced/model" }, 409);
+  await api(token, { ...command, folder: folder + "/other" }, 409);
+  await call("defaults", { id: 2, folder, thinking: "medium" });
+  await api(token, command, 409);
+  await call("models");
+  await api(token, { ...command, cursor: "medium" }, 409);
+  assert.equal(requests.length, 0);
+  assert.deepEqual((await call("state", { id })).events, []);
+});
+
 test("steering finishes the running call, skips unstarted calls and delivers before follow-ups", async (t) => {
   const { call, done, requests, folder } = await agent(t, {
     respond: (_, turn) => {
@@ -733,6 +791,23 @@ test("project transfers never overwrite, and the agent gets authorized documents
     },
     403,
   );
+  await api(owner, {
+    op: "edit",
+    id: doc,
+    version: 1,
+    text: "Changed after selection",
+  });
+  await api(
+    owner,
+    {
+      op: "prompt",
+      id: 2,
+      text: "Never send",
+      files: [{ document: doc, version: 1 }],
+    },
+    409,
+  );
+  assert.equal(requests.length, 0);
   const { id } = await api(owner, {
     op: "prompt",
     id: 2,
@@ -4606,7 +4681,8 @@ test("redaction precedes paging and incomplete reads never authorise whole-file 
 });
 
 test("uploads, downloads and file attachments require the root that the person reviewed", async (t) => {
-  const { folder, call, api, token, done, requests } = await agent(t);
+  const { folder, call, api, token, done, requests, stop, start } =
+    await agent(t);
   const other = join(folder, "alternative");
   await mkdir(other);
   for (const p of [folder, other])
@@ -4648,6 +4724,12 @@ test("uploads, downloads and file attachments require the root that the person r
   await done(id);
   assert.equal(requests.length, 1);
   assert.match(JSON.stringify(requests[0]), /second/);
+  await stop();
+  await start();
+  assert.notEqual((await call("files", { id })).root, next);
+  await api(token, { op: "download", id, folder: "same.txt", root: next }, 409);
+  await api(token, { ...upload, root: next, name: "stale.txt" }, 409);
+  await assert.rejects(stat(join(other, "stale.txt")), { code: "ENOENT" });
 });
 test("priority project instructions distinguish missing and empty files from unusable ones", async (t) => {
   const { folder, call, done, requests, providerBase } = await agent(t);

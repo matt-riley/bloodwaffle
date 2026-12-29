@@ -31,6 +31,7 @@ struct Runtime {
     reviews: Reviews = Reviews {}
     models: Vec<str> = []
     providers: Vec<Model> = []
+    modelGeneration: u64 = 0
     modelError: str = ""
     missingDefault: bool = false
     online: Vec<Presence> = []
@@ -56,6 +57,7 @@ struct QueuedInput { at: u64, login: u64 }
 
 struct Job {
     id: u64
+    turn: str = ""
     who: u64
     login: u64 = 0
     model: Model
@@ -239,6 +241,12 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     }
     if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
     let model = choose_model(rt, opts.model)?
+    // Native clients display the effective provider before sending. A
+    // concurrent settings or endpoint change requires another review.
+    if a.kind == "reviewed-model" && (a.token != model_catalog(rt) || a.name != model.name ||
+        a.cursor != opts.thinking || a.folder != opts.folder) {
+        fail conflict("The provider, thinking level or project changed. Review the current settings before sending.")
+    }
     check_thinking(model, opts.thinking)?
     let recovery = db.places[i].recovery.clone()
     let baseline = db.places[i].baseline.clone()
@@ -254,7 +262,10 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     save(db, rt.cfg.dir)?
     rt.db = move db
     rt.contentCache = ContentCache {}
-    rt.jobs.push_linear(Job { id, who, login, model, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
+    // Every turn above appends a newly minted event. Include the instance
+    // so controls from a previous server cannot target a replacement job.
+    let turn = "${rt.instance}:${rt.db.next}"
+    rt.jobs.push_linear(Job { id, turn, who, login, model, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
         started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     row_changed(mut rt, id)
@@ -268,6 +279,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
     let u = person(rt.db, who)?
     for j in mut rt.jobs {
         if j.id != a.id || j.ended || j.stopping { continue }
+        if !a.token.is_empty() && j.turn != a.token { fail conflict("This turn has finished. Review the current turn.") }
         match a.op {
             "abort" => j.stopping = true
             "dialog" => {
