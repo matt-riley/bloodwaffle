@@ -281,3 +281,26 @@ test("the browser and Mac checks depend only on their own builds", () => {
     assert(!allows(job, pr, true, false));
   }
 });
+
+test("Mac archive jobs run the matching prebuilt quit test without publishing it", () => {
+  const upload = jobs.mac.steps.find((step) =>
+    step.with?.name?.startsWith("mac-window-"),
+  );
+  const download = jobs["mac-test"].steps.find((step) =>
+    step.with?.name?.startsWith("mac-window-"),
+  );
+  assert(upload && download);
+  for (const { arch } of jobs["mac-test"].strategy.matrix.include) {
+    const platform = "darwin_" + arch;
+    assert.equal(
+      upload.with.name.replace("${{ matrix.platform }}", platform),
+      download.with.name.replace("${{ matrix.arch }}", arch),
+    );
+  }
+  assert.equal(upload.with.path, "build/mac-window");
+  assert(
+    jobs["mac-test"].steps.some((step) =>
+      step.run?.includes("BW_WINDOW_TEST="),
+    ),
+  );
+});

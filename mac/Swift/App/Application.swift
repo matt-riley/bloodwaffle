@@ -14,6 +14,7 @@ public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke:
         return 1
     }
     return MainActor.assumeIsolated {
+        if smoke != 0 { Application.report("Desktop starting AppKit") }
         let app = NSApplication.shared
         let host = Application(api: api, mode: smoke, owner: owner != 0)
         app.setActivationPolicy(host.smoke ? .accessory : .regular)
@@ -50,11 +51,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    private static func report(_ message: String) {
+    fileprivate static func report(_ message: String) {
         FileHandle.standardOutput.write(Data((message + "\n").utf8))
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if smoke { Self.report("Desktop signing in") }
         installMenus()
         Task {
             do {
@@ -72,6 +74,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                     NSApp.activate(ignoringOtherApps: true)
                     return
                 }
+                Self.report("Desktop signed in, opening workspace")
                 newWindow()
                 guard let (window, store) = windows.first else { stop(); return }
                 for _ in 0..<160 {
@@ -85,7 +88,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                     if store.offline != nil { break }
                     try await Task.sleep(for: .milliseconds(100))
                 }
-                if status != 0 { print(store.offline ?? "The native workspace did not load.") }
+                if status != 0 { Self.report(store.offline ?? "The native workspace did not load.") }
+                else { Self.report("Desktop workspace loaded") }
                 guard status == 0, mode == 2 || mode == 3 else { stop(); return }
                 Self.report("Desktop ready")
                 if mode == 2 {
@@ -318,7 +322,9 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func finish() {
         guard stopping else { return }
+        if smoke { Self.report("Desktop requesting server cleanup") }
         serverQuit.begin { [self] in
+            if smoke { Self.report("Desktop server cleanup complete") }
             if replyingToQuit { NSApp.reply(toApplicationShouldTerminate: true) }
             else { stopRunLoop() }
         }

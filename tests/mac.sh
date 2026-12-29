@@ -20,9 +20,12 @@ grep -q ' _ghostty_surface_write_buffer$' "$root/symbols"
 test -d build/Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle
 test -f build/Bloodwaffle.app/Contents/Resources/Licenses/manifest.json
 if grep -q 'WebKit.framework/' "$root/libraries"; then exit 1; fi
-xcrun swiftc -swift-version 6 -parse-as-library mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o "$root/mac-window"
-"$root/mac-window"
-"$app" --smoke-test
+if [ -z "${BW_WINDOW_TEST:-}" ]; then
+  BW_WINDOW_TEST="$root/mac-window"
+  xcrun swiftc -swift-version 6 -parse-as-library mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o "$BW_WINDOW_TEST"
+fi
+"$BW_WINDOW_TEST"
+node tests/mac-smoke.mjs "$app"
 test -f "$root/data/site.json"
 test ! -e "$root/data/native-workspace-v1.json"
 test ! -e "$root/data/native-drafts-v1"
@@ -39,7 +42,7 @@ test -s "$root/output"
 printf '%s' '[{"selection":1,"who":1}]' > "$root/data/native-workspace-v1.json"
 mkdir -m 700 "$root/data/native-drafts-v1"
 printf '%s' 'untouched' > "$root/data/native-drafts-v1/sentinel.json"
-"$app" --smoke-test
+node tests/mac-smoke.mjs "$app"
 test "$(cat "$root/data/native-drafts-v1/sentinel.json")" = 'untouched'
 test "$(cat "$root/data/native-workspace-v1.json")" = '[{"selection":1,"who":1}]'
 ./bloodwaffle status --dir "$root/data" | grep -F "(pid $pid)"

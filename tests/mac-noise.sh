@@ -20,7 +20,7 @@ codesign --force --sign - --timestamp=none "$bin/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$root/Bloodwaffle.app"
 export BLOODWAFFLE_DIR="$root/data" BLOODWAFFLE_FOLDER="$root/project"
 export BLOODWAFFLE_PORT="${BLOODWAFFLE_PORT:-18793}"
-if ! "$bin/Bloodwaffle" --smoke-test >"$root/stdout" 2>"$root/stderr"; then
+if ! node tests/mac-smoke.mjs "$bin/Bloodwaffle" >"$root/stdout" 2>"$root/stderr"; then
   if grep -aq '#owner=' "$root/stderr"; then echo "Launcher leaked a link" >&2; fi
   echo "Noisy server smoke failed" >&2
   exit 1

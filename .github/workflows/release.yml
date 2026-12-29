@@ -205,6 +205,22 @@ jobs:
       - name: Verify the notices in a disposable Homebrew keg and app
         if: matrix.platform == 'darwin_arm64'
         run: sh tests/homebrew.sh
+      # Cross-compile the test with the app so the Intel runner only has
+      # to execute it. Older tagged builds used an Objective-C test instead.
+      - name: Build the Mac quit-dialog test
+        if: hashFiles('tests/mac-window.swift') != ''
+        run: |
+          arch=arm64
+          if [ "$TARGET" = darwin_amd64 ]; then arch=x86_64; fi
+          xcrun swiftc -swift-version 6 -parse-as-library -target "$arch-apple-macosx15.0" \
+            mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o build/mac-window
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: hashFiles('tests/mac-window.swift') != ''
+        with:
+          name: mac-window-${{ matrix.platform }}
+          path: build/mac-window
+          retention-days: 1
+          if-no-files-found: error
       - *upload
 
   mac-test:
@@ -212,7 +228,7 @@ jobs:
     needs: mac
     if: "!cancelled() && needs.mac.result == 'success'"
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -238,8 +254,18 @@ jobs:
           mv "staged/${{ matrix.arch }}" build
           cp build/bloodwaffle .
       - *integration
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: hashFiles('tests/mac-window.swift') != ''
+        with:
+          name: mac-window-darwin_${{ matrix.arch }}
+          path: build
       - name: Test Mac sign-in and shutdown
-        run: sh tests/mac.sh
+        run: |
+          if [ -f tests/mac-window.swift ]; then
+            chmod +x build/mac-window
+            export BW_WINDOW_TEST=build/mac-window
+          fi
+          sh tests/mac.sh
       - name: Test noisy startup and request macOS termination of the owner and client
         if: matrix.arch == 'arm64'
         run: |
