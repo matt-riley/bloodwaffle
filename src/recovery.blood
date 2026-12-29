@@ -23,28 +23,87 @@ fn provisional_answer(p: Place) -> str {
     answer.text.clone()
 }
 
-fn checkpoint(db: Site, dir: str) -> bool needs { std.sys.Fs } {
+// A failed directory sync leaves the new file visible. The staged API
+// distinguishes this from every error before the atomic rename.
+@derive(Copy, Eq)
+enum Publication { Unpublished, Pending, Durable }
+
+fn checkpoint(db: Site, dir: str) -> Publication needs { std.sys.Fs } {
     write_snapshot(db, "$dir/site.json")
 }
 
-fn write_snapshot(db: Site, path: str) -> bool needs { std.sys.Fs } {
+fn write_snapshot(db: Site, path: str) -> Publication needs { std.sys.Fs } {
     write_parts(path, std.json.encode(db))
 }
 
-fn write_parts(path: str, body: str, cache: ContentCache = ContentCache {}) -> bool needs { std.sys.Fs } {
-    let .Ok(file) = try std.sys.AtomicFile.create(path, 384) else { return false }
+fn write_parts(path: str, body: str, cache: ContentCache = ContentCache {}) -> Publication needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.AtomicFile.create(path, 384) else { return .Unpublished }
     if (!cache.before.is_empty() && (try file.write_all(cache.before)).is_err()) ||
         (try file.write_all(body)).is_err() || (!cache.after.is_empty() && (try file.write_all(cache.after)).is_err()) {
         std.sys.AtomicFile.abort(move file)
-        return false
+        return .Unpublished
     }
-    (try std.sys.AtomicFile.commit_durable(move file, .Ordered)).is_ok()
+    match try std.sys.AtomicFile.commit_durable_staged(move file, .Ordered) {
+        .Ok(_) => .Durable
+        .Err(e) => if e.is_published() { .Pending } else { .Unpublished }
+    }
 }
 
-fn record_start(mut db: Site, i: u64, call: Call, dir: str) -> bool needs { std.sys.Fs } {
-    db.places[i].journal.pending.push(ToolMark { name: call.name.clone(), id: call.id.clone() })
-    if checkpoint(db, dir) { return true }
-    db.places[i].journal.pending.clear()
+// Only this failure permits a caller to discard its candidate generation.
+fn published(result: Publication) -> Publication fails { Problem } {
+    if result == .Unpublished { fail unavailable("Cannot save the site. Check disk space and permissions.") }
+    result
+}
+
+fn sync_warning() -> Problem {
+    unavailable("The change is visible, but disk sync failed. Do not repeat the action. Refresh to check the latest state.")
+}
+
+fn require_storage(rt: Runtime) fails { Problem } {
+    if rt.syncPending { fail unavailable("Waiting for disk sync. Refresh before making changes.") }
+}
+
+// Called only after installing the published generation and applying the
+// corresponding invalidations, while holding the runtime mutex.
+fn saved_site(mut rt: Runtime, result: Publication) {
+    rt.dirty = result == .Unpublished
+    rt.failed = result != .Durable
+    rt.syncPending = result == .Pending
+    if rt.failed {
+        rt.contentCache = ContentCache {}
+        rt.saved = rt.uptime
+    }
+}
+
+fn confirm_site(mut rt: Runtime) -> bool needs { std.sys.Fs } {
+    if !rt.syncPending { return true }
+    rt.saved = rt.uptime
+    let dir = rt.cfg.dir
+    // Nothing may change the site while waiting. If the file is absent,
+    // unreadable, or has diverged, never replace it from memory.
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow("$dir/site.json", std.sys.MAX_FILE_LEN) else { return false }
+    if (bytes.to_str() ?? "") != std.json.encode(rt.db) { return false }
+    if (try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))).is_err() { return false }
+    saved_site(mut rt, .Durable)
+    rt.revision += 1
+    true
+}
+
+@derive(Copy, Eq)
+enum JobSave { Intent, Result, Queue, Answer }
+
+// Keep a published journal intact while the directory sync is pending.
+// The job will finish with an error, never repeat the action.
+fn job_checkpoint(db: Site, mut job: Job, dir: str, kind: JobSave) -> bool needs { std.sys.Fs } {
+    let result = checkpoint(db, dir)
+    if result == .Durable { return true }
+    if result == .Pending { job.pendingSave = .Some(kind) }
+    job.error = match kind {
+        .Intent => "Cannot confirm the tool journal on disk. The tool was not started."
+        .Result => "Could not confirm the tool result on disk. Inspect the project before retrying."
+        .Queue => "Cannot confirm the message queue on disk. The queued input was not sent."
+        .Answer => "Cannot confirm the answer on disk before verification."
+    }
     false
 }
 

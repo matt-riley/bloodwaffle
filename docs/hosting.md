@@ -165,6 +165,10 @@ Send retries use a request ID scoped to the account. Bloodwaffle keeps the most 
 
 Each durable save replaces the complete `site.json` atomically. Document edits and widget updates keep a rollback copy of the affected item. Consecutive saves to the same item on an idle site can reuse the unchanged JSON around it. The server keeps this cache for one item and only builds it for snapshots between 128 KiB and 32 MiB. A different site revision invalidates it. Allow disk space and write time for a complete snapshot even on a small edit.
 
+If a save fails before the rename, the previous snapshot remains in place. If **Waiting for disk sync** appears, the new snapshot is already visible and its access changes apply immediately. The server cannot yet confirm that the rename will survive a crash. It pauses further changes, checks the visible snapshot against memory and retries the directory sync. Stop and terminal close remain available. Do not repeat the action. Refresh and check the item or transcript when the warning clears.
+
+If the warning persists, check the storage device, permissions and available space. The server leaves a missing, unreadable or divergent snapshot untouched. Keep a protected copy of the data directory before investigating. A sign-in link may already have been used. Issue a new one after recovery. An interrupted tool or prompt is never replayed automatically.
+
 The Mac app checks the selected folder and the server’s opaque `root` from the file listing for each project transfer. Downloads and uploads create new files only. A document attachment includes the version you selected. The server checks its current visibility and version again when it prepares the prompt.
 
 When the Mac client starts a prompt, it supplies the model catalogue revision, effective model, thinking level and project folder it displayed. A changed destination requires another review. The server also checks the active turn identifier on steering, follow-ups, approvals and Stop. Retrying an unchanged submission after a lost response keeps the original request ID.

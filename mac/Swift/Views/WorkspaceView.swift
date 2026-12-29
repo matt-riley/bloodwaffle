@@ -10,7 +10,7 @@ struct WorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let warning = store.offline ?? (store.snapshot?.failed == true ? "Changes could not be saved to disk." : nil) {
+            if let warning = store.offline ?? store.snapshot?.storageWarning {
                 HStack {
                     Label(warning, systemImage: "exclamationmark.triangle")
                     Spacer()

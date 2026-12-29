@@ -4,19 +4,22 @@ namespace bloodwaffle
 // its old value until the ordered rename completes, without cloning Site.
 // The caller holds the state mutex throughout validation and commit.
 fn save_content(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { std.sys.Fs } fails { Problem } {
+    require_storage(rt)?
     if a.op != "edit" && a.op != "widget-state" { fail invalid("Expected a content change.") }
     let i = locate(rt.db, a.id)?
     let prior = rt.db.places[i].clone()
     let result = change(mut rt.db, who, a, now)?
-    let saved = try commit_content(mut rt, i)
-    if saved is .Err(e) {
-        rt.db.places[i] = move prior
-        fail e
+    let saved = match try commit_content(mut rt, i) {
+        .Ok(state) => state
+        .Err(e) => {
+            rt.db.places[i] = move prior
+            fail e
+        }
     }
     rt.revision += 1
     row_changed(mut rt, a.id)
-    rt.failed = false
-    rt.dirty = false
+    saved_site(mut rt, saved)
+    if saved == .Pending { fail sync_warning() }
     result
 }
 
@@ -30,36 +33,32 @@ struct ContentCache {
     after: str = ""
 }
 
-fn commit_content(mut rt: Runtime, i: u64) needs { std.sys.Fs } fails { Problem } {
+fn commit_content(mut rt: Runtime, i: u64) -> Publication needs { std.sys.Fs } fails { Problem } {
     // Retention can also change the backup slot. Use the normal path for
     // it and for interleaved model work with unsaved journal entries.
     if !rt.jobs.is_empty() || rt.dirty || rt.failed || old_editions(rt.db.places[i]) != 0 {
         rt.contentCache = ContentCache {}
-        save_history(mut rt.db, rt.cfg.dir, i)?
-        return
+        return save_history(mut rt.db, rt.cfg.dir, i)?
     }
     let id = rt.db.places[i].id
     let path = "${rt.cfg.dir}/site.json"
     if rt.contentCache.id == id && rt.contentCache.revision == rt.revision {
         let item = std.json.encode(rt.db.places[i])
-        if !write_parts(path, item, rt.contentCache) {
-            fail unavailable("Cannot save the site. Check disk space and permissions.")
-        }
+        let saved = published(write_parts(path, item, rt.contentCache))?
         rt.contentCache.revision += 1
-        return
+        return saved
     }
     rt.contentCache = ContentCache {}
     let encoded = std.json.encode(rt.db)
-    if !write_parts(path, encoded) {
-        fail unavailable("Cannot save the site. Check disk space and permissions.")
-    }
-    if encoded.len() < 131072 || encoded.len() > 32 * MIB { return }
+    let saved = published(write_parts(path, encoded))?
+    if saved == .Pending || encoded.len() < 131072 || encoded.len() > 32 * MIB { return saved }
     // A Place is a whole JSON object with a unique ID. Encoded strings
     // containing JSON cannot match the unescaped keys of this object.
     let item = std.json.encode(rt.db.places[i])
-    let .Ok(pair) = try std.text.split_once(encoded, item) else { return }
-    if pair.after.contains(item) { return }
+    let .Ok(pair) = try std.text.split_once(encoded, item) else { return saved }
+    if pair.after.contains(item) { return saved }
     rt.contentCache = ContentCache { id, revision: rt.revision + 1, before: pair.before.clone(), after: pair.after.clone() }
+    saved
 }
 
 test "cached content snapshots remain byte-equivalent to a complete Site encoding" {

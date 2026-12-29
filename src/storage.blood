@@ -53,9 +53,11 @@ fn folder_path(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } 
 }
 
 fn save(db: Site, dir: str) needs { std.sys.Fs } fails { Problem } {
-    // Other requests may save the site while a tool is pending. They must
-    // preserve the same durability as the original journal checkpoint.
-    if !checkpoint(db, dir) { fail unavailable("Cannot save the site. Check disk space and permissions.") }
+    // Startup, restore and orderly shutdown all require a durable save.
+    // Live requests instead install any published generation in Runtime.
+    if published(checkpoint(db, dir))? == .Pending {
+        fail unavailable("The snapshot is visible, but disk sync failed. Check storage before continuing.")
+    }
 }
 
 fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys.Fs } fails { Problem } {
@@ -148,7 +150,11 @@ fn backup_site(dir: str) -> str needs { Native, HostControl, std.sys.Fs, std.sys
     let db = read_snapshot("$dir/site.json")?
     let suffix = secret()?
     let path = "${canonical(dir)?}/backup-${timestamp()}-${suffix[0..16]}.json"
-    if !write_snapshot(db, path) { fail unavailable("Cannot write the backup.") }
+    match write_snapshot(db, path) {
+        .Unpublished => fail unavailable("Cannot write the backup.")
+        .Pending => fail unavailable("The backup was written, but its disk sync failed. Check storage before relying on it.")
+        .Durable => ()
+    }
     path
 }
 
