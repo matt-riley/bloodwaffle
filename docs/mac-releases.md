@@ -10,6 +10,8 @@ The GitHub Actions repository variable [`MACOS_SIGNING`](https://github.com/matt
 
 The Homebrew workflow inspects the public archives again. It shows the warning for ad-hoc downloads even if the repository setting has since changed. It stops on mixed signing identities or failed validation. Enabling signing affects future releases. It does not change previously published downloads.
 
+Review [the terminal library and its provenance](terminal-dependency.md) before approving wider signed distribution.
+
 ## Prepare a signing identity
 
 Public distribution with Developer ID requires [Apple Developer Program membership](https://developer.apple.com/programs/). A free Apple developer account supports local builds. You can leave `MACOS_SIGNING` set to `disabled` indefinitely.

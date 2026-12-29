@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build both executables for the same architecture. The server embeds the UI.
 set -eu
+node scripts/verify-terminal.mjs --lock-only
 mkdir -p build
 stage="$(mktemp -d build/bundle.XXXXXX)"
 trap 'rm -rf "$stage"' EXIT
@@ -42,6 +43,7 @@ else
   build_ui
 fi
 products="$(build_ui --show-bin-path)"
+node scripts/verify-terminal.mjs
 ghostty=build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64
 cp "$products/libWaffleUI.a" mac/build/libWaffleUI.a
 install -m 644 "$ghostty/libghostty.a" mac/build/libghostty.a
