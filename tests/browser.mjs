@@ -1412,6 +1412,82 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   assert.equal(await chips.count(), 8);
 });
 
+test("provider form keeps a custom URL and checks the chosen model only after confirmation", async (t) => {
+  const checks = [];
+  const { page, providerBase, requests } = await ownerPage(t, {
+    respond(body, _n, req) {
+      checks.push({
+        body,
+        authorized:
+          req.headers.authorization === "Bearer disposable-server-only",
+      });
+      return body.model === "reject" ? { status: 401 } : { text: "OK" };
+    },
+  });
+  await click(page, "Settings");
+  await click(page, "Model providers");
+  await click(page, "Add provider");
+  await page.getByLabel("Provider name").fill("custom");
+  const format = page.getByLabel("API format");
+  const url = page.getByLabel("Base URL", { exact: true });
+  await format.selectOption("anthropic-messages");
+  assert.equal(await url.inputValue(), "https://api.anthropic.com");
+  await url.fill(providerBase);
+  await format.selectOption("openai-responses");
+  assert.equal(await url.inputValue(), providerBase);
+  await format.selectOption("anthropic-messages");
+  await page.getByLabel("These models support thinking levels").check();
+  await page.getByLabel("Thinking mode").selectOption("manual");
+  await page.getByLabel("Apply token preset").selectOption("compact");
+  assert.equal(await page.getByLabel("Context window").inputValue(), "8192");
+  assert.equal(
+    await page.getByLabel("Maximum output tokens").inputValue(),
+    "2048",
+  );
+  await page.getByLabel("Context window").fill("16384");
+  await format.selectOption("openai-responses");
+  await format.selectOption("openai-completions");
+  assert.equal(await url.inputValue(), providerBase);
+  assert.equal(await page.getByLabel("Context window").inputValue(), "16384");
+  assert(!(await page.getByLabel("Thinking mode").isVisible()));
+  await page.getByLabel("Model IDs").fill("alias,reject");
+  await page.getByLabel("API key or").fill("$BW_TEST_PROVIDER_KEY");
+  await click(page, "Save provider");
+  await page.getByText("Provider added").waitFor();
+  await click(page, "Settings");
+  await click(page, "Model providers");
+  await click(page, "Check connection");
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByText(providerBase + "/chat/completions", { exact: true })
+    .waitFor();
+  assert.match(await dialog.innerText(), /may charge/i);
+  assert.match(await dialog.innerText(), /No workspace content/i);
+  assert.equal(requests.length, 0);
+  const picker = dialog.getByRole("combobox", { name: "Model", exact: true });
+  await picker.selectOption("custom/reject");
+  allowApiFailure(page, "check-provider", 400);
+  await click(dialog, "Send check");
+  await dialog
+    .getByText(
+      "The provider returned HTTP 401. Check the credentials and model ID.",
+    )
+    .waitFor();
+  await picker.selectOption("custom/alias");
+  await click(dialog, "Send check");
+  await page.getByText("Connection verified").waitFor();
+  assert.equal(checks.length, 2);
+  assert.deepEqual(checks[1], {
+    authorized: true,
+    body: {
+      model: "alias",
+      stream: true,
+      max_completion_tokens: 16,
+      messages: [{ role: "user", content: "Reply OK." }],
+    },
+  });
+});
+
 test("the model picker explains an unavailable default and still offers working providers", async (t) => {
   const { page, dir } = await ownerPage(t);
   const path = join(dir, "models.json");
@@ -1435,8 +1511,12 @@ test("the model picker explains an unavailable default and still offers working 
 
 test("model picker distinguishes reported usage from the request budget", async (t) => {
   const { page } = await ownerPage(t, {
-    onModel({ res }) {
+    onModel({ res, turn }) {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (turn === 2)
+        return res.end(
+          'data: {"choices":[{"delta":{"content":"Uncounted."},"finish_reason":"stop"}]}\n\n',
+        );
       res.end(
         'data: {"choices":[{"delta":{"content":"Checked."},"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":220,"completion_tokens":11}}\n\n',
       );
@@ -1449,6 +1529,25 @@ test("model picker distinguishes reported usage from the request budget", async 
   const dialog = page.getByRole("dialog");
   await btn(dialog, "localtest/test-model").waitFor();
   assert.match(await dialog.innerText(), /220 input.*11 output/i);
+  assert.match(
+    await dialog.innerText(),
+    /Turn · 1 request · 220 input · 11 output/,
+  );
+  assert.match(await dialog.innerText(), /Estimated input · [1-9]/);
+  await page.keyboard.press("Escape");
+  await page.locator("#prompt").fill("No counts");
+  await click(page, "Send");
+  await page.getByText("Uncounted.", { exact: true }).waitFor();
+  await click(page, "Default model");
+  await btn(dialog, "localtest/test-model").waitFor();
+  const usage = await dialog.innerText();
+  assert.match(usage, /Last request · unknown input · unknown output/);
+  assert.match(usage, /Turn · 1 request · unknown input · unknown output/);
+  assert.match(
+    usage,
+    /Session · 2 requests · 220 input \(1\/2 reported\) · 11 output \(1\/2 reported\)/,
+  );
+  await snap(page, "usage");
 });
 test(
   "widget reconciles a remote update during a failed commit and isolates watchers",
@@ -1785,9 +1884,20 @@ async function pairedTurn(t, approval = false) {
       await fixture.stop();
       await fixture.start();
       for (const p of [page, peer]) await p.unroute("**/api", pause);
+      // Only the delayed Stop should come from the old instance. Reload
+      // the sending device so its model review belongs to the new server.
+      await peer.reload();
+      await btn(peer, "Send").waitFor();
     }
     await peer.locator("#prompt").fill("Replacement task");
+    const sent = apiResponse(peer, "prompt");
     await click(peer, "Send");
+    const reply = await sent;
+    assert.equal(reply.status(), 200);
+    assert.equal(
+      reply.request().postDataJSON().token,
+      (await snapshot()).modelCatalog,
+    );
     await ready(peer, 2);
     const live = (await snapshot()).live;
     assert.ok(live.turn && live.turn !== first.turn);

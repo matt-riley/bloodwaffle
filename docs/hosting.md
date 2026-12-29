@@ -56,6 +56,8 @@ Replace the local port and model ID with those on your inference server. For a m
 
 Prefer a key reference such as `$MODEL_API_KEY`. The variable must exist in the **server process**. Set it before startup and restart the service after changing it. An empty key works for local providers that allow unauthenticated connections. Keys typed literally into the form are stored as plain text in `providers.json`. The settings response only indicates whether a credential exists.
 
+The owner can choose **Check connection** in provider settings. Select a saved model and review its full endpoint before choosing **Send check**. Only this last step contacts the provider. It sends the configured credential and “Reply OK.” with a limit of 16 output tokens. Your provider may charge for the request. The check runs outside the session, sends no workspace content or tool definitions, and leaves session usage unchanged. A successful response verifies the connection and response format. It cannot confirm which thinking levels or tools a model supports.
+
 Operators can instead place `models.json` in the data directory. The application reads it separately from settings saved by either client and leaves it untouched.
 
 ```json
@@ -72,11 +74,17 @@ Operators can instead place `models.json` in the data directory. The application
 }
 ```
 
-Use distinct provider names in the two files. After editing the file, choose **Settings → Providers → Reload models** in the Mac app or open the model picker in the browser. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+Use distinct provider names in the two files and unique model IDs within each provider. The `defaultModel` can refer to a validated model from either file. After editing the file, choose **Settings → Providers → Reload models** in the Mac app or open the model picker in the browser. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+
+**Apply token preset** fills in either 8,192 context and 2,048 output tokens or 32,768 context and 8,192 output tokens. Both fields stay editable. Check the limits against the provider’s documentation. Changing API format preserves a custom base URL and the current limits. For Messages providers with thinking enabled, **Thinking mode** lets you choose automatic detection, adaptive thinking or manual budgets. You can change that choice later under **Limits**.
 
 Under **Settings → Providers → Limits** on macOS or **Settings → Model providers → Limits** in the browser, set the context window and maximum output tokens for all models on a managed provider. Defaults are 32,768 and 8,192. For per-model limits, use `models.json`. Supply `contextWindow` and `maxTokens` as positive JSON integers. Missing values use defaults. An invalid limit disables that provider and leaves its siblings available. The server sends the output limit as [`max_completion_tokens` for Chat](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [`max_output_tokens` for Responses](https://developers.openai.com/api/docs/guides/reasoning) or `max_tokens` for Messages. If a reply hits the limit, review the marked partial answer before asking the agent to continue. Unfinished tools never run.
 
-Open the model picker in a session to see the last request's reported token counts or an input estimate. The server reserves the output limit, counts the system instructions and tool definitions, and budgets 2,048 tokens per image. Estimates depend on the tokenizer and image dimensions. Bloodwaffle preserves current instructions and the latest tool batch, shortens long tool results when necessary and omits older turns as units. This affects only the outgoing request. If the current instructions cannot fit, the request stops locally. Once per turn, a provider rejection explicitly identifying the context limit can trigger a smaller request without earlier turns. This counts towards the retry limit. The current instructions and every recent tool batch that still fits stay together.
+Open the session model picker to see token counts for the last request, the current or most recent agent turn and the session. A turn includes tool rounds, queued inputs and retries. Every dispatched attempt counts as a request. Only provider reports contribute tokens. For example, “220 input (1/2 reported)” means one of two attempts reported input. Missing counts appear as unknown. Cache reads and creation are included in reported input when supplied by Messages. These counts do not estimate cost.
+
+Session totals start with the first request tracked by this version. Earlier reports are not reconstructed. Saved totals survive restarts and history trimming. Restoring a backup restores its totals, and an interrupted request can lose reports received since the last save. Only session participants with machine access see usage.
+
+The local input estimate is separate. The server reserves the output limit, counts the system instructions and tool definitions, and budgets 2,048 tokens per image. Estimates depend on the tokenizer and image dimensions. Bloodwaffle preserves current instructions and the latest tool batch, shortens long tool results when necessary and omits older turns as units. This affects only the outgoing request. If the current instructions cannot fit, the request stops locally. Once per turn, a provider rejection explicitly identifying the context limit can trigger a smaller request without earlier turns. This counts towards the retry limit. The current instructions and every recent tool batch that still fits stay together.
 
 Enable thinking levels only on models that support them. In `models.json`, set `"reasoning": true` on the model. For Messages, Bloodwaffle selects [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/adaptive) by default and uses [manual budgets](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) for older Claude 3.7 and 4.0–4.5 IDs. Set `thinkingMode` to `manual` or `adaptive` to override detection for an alias. Manual thinking needs more than 1,024 output tokens.
 
@@ -156,12 +164,30 @@ The supplied Compose file keeps the home and workspace volumes across restarts. 
 
 Keep the HTTP listener private. For access from another device, place an HTTPS reverse proxy on a trusted network in front of it. Preserve the original `Host` and `Origin` headers. Forward the whole site, including `/api`, without caching. Choose a dedicated hostname, allow request bodies of at least 6 MiB and protect the proxy with your normal access controls. Set the exact lowercase host with optional nonstandard port.
 
+On loopback, use `127.0.0.1:PORT` or `localhost:PORT` with the matching HTTP origin. For a public host the origin must match `https://HOST`, including a configured port. CLI and native clients can omit `Origin`. An empty, repeated or malformed origin is refused. Send one `Content-Type: application/json` header, optionally with `charset=utf-8`.
+
+The HTTP parser accepts up to 6 MiB (6,291,456 bytes) of request body for application validation. Invalid JSON at that size returns HTTP 400. A declared body one byte larger returns HTTP 413 before the workspace handles the request. Individual commands and attachments have their own smaller limits.
+
 ```sh
 bloodwaffle server --public-host workspace.example.org --no-login-link
 bloodwaffle login --public-host workspace.example.org
 ```
 
 Run the second command in a different terminal. In Compose, append `--public-host` and the hostname to the existing container command, keeping `--host 0.0.0.0 --no-login-link --folder /workspace` and the loopback port mapping. Use `docker compose exec bloodwaffle bloodwaffle login --public-host workspace.example.org`. Binding to all interfaces on a host without isolation exposes cleartext HTTP. The host check is an additional application check and cannot replace transport protection.
+
+## Private operational events
+
+Start the server with `--operational-events` to keep local diagnostics. The default is off. Only the server’s operating system account should have access to `operations.json` in the private data directory. The server writes the file with mode `0600` and exposes no web or native endpoint for it. To inspect the newest entries on the host, use the data directory you supplied to `--dir` or the default shown here.
+
+```sh
+jq '.[-10:]' "$HOME/.bloodwaffle/operations.json"
+```
+
+The JSON array is in recording order. Each entry has a Unix timestamp in milliseconds (`time`), a local person ID (`actor`, or 0 for the server), an `operation`, an `outcome` and numeric IDs (`target` and `subject`, or 0 when unused). A grant targets an item and identifies the person or group as its subject. A device revocation targets a login or link ID. No prompt, command, file content, path, credential, link token or person name is included.
+
+The server records successful startup and failed workspace loads, access and coding policy changes, sign-ins, sign-outs, links, request and plan approvals, tool decisions and snapshot failures. A tool decision records permission only. Inspect the session to determine whether the tool ran. An access change marked `committed` completed its ordered save. A `failed` save leaves the previous snapshot in place. A `sync-pending` change is visible, and `sync` with outcome `confirmed` means the same snapshot passed a subsequent sync check.
+
+The file retains the latest 256 records across restarts, bounded to 64 KiB. Disabling the option leaves the file in place. Remove it with the server stopped to discard the records. The server skips unreadable, malformed or oversized logs. These best-effort diagnostics can have gaps after a crash or storage fault. They provide no tamper protection, are separate from site backups and never leave the host through the server.
 
 ## Storage and recovery
 
@@ -200,6 +226,26 @@ bloodwaffle server --dir "$HOME/bloodwaffle-restored" --port 8799
 Restore refuses existing directories. It preserves people, spaces and grants, clears logins, pending links and send receipts, and issues a fresh owner link on normal startup. Turns in progress appear as interrupted. Inspect the project before continuing because commands or writes may already have completed.
 
 Back up `models.json`, `providers.json`, environment secrets and project folders separately. For a consistent copy across files, stop the server with `bloodwaffle stop` and wait for exit, or run `docker compose stop`. Back up both Compose volumes. For an online site snapshot in Compose, run `docker compose exec bloodwaffle bloodwaffle backup` and copy the printed path out of the data volume. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind.
+
+### Recover after an upgrade
+
+On startup, if the current format adds fields to an existing site, Bloodwaffle first saves the original bytes in a private `pre-upgrade-<digest>.json` alongside `site.json`. This happens before expired links are removed or interrupted turns are reconciled. The same original always uses the same filename. A compatible restart or patch release with no format changes creates no extra copy. A failed backup or unsupported newer field stops startup with the original intact.
+
+These copies are separate from rotating history. They contain private data and can include credentials in hashed form. Allow room for the original, backup and replacement. Keep an independent protected copy of the site, provider settings, secrets and project files before upgrading. Keep the matching earlier binary.
+
+To recover, stop the upgraded server, wait for it to exit and keep its directory intact. Select the matching pre-upgrade file and a **new** directory. Run the earlier release’s restore command under the same account. For example, replace the binary path and digest below with the actual values.
+
+```sh
+old="$HOME/releases/bloodwaffle-0.1.6/bloodwaffle"
+snapshot="$HOME/.bloodwaffle/pre-upgrade-<digest>.json"
+target="$HOME/bloodwaffle-recovered"
+"$old" restore --from "$snapshot" --dir "$target"
+"$old" server --dir "$target" --port 8799 --no-login-link
+```
+
+In another terminal run `"$HOME/releases/bloodwaffle-0.1.6/bloodwaffle" login --dir "$HOME/bloodwaffle-recovered"`. Check the workspace, grants, plans, attachments and interrupted turns. Restore clears logins, sign-in links, invitations and send receipts. No tool resumes automatically. Inspect the project separately for work already performed. Keep the earlier binary away from the upgraded directory.
+
+Restore `models.json`, `providers.json` and environment secrets separately if needed, using versions compatible with the earlier server. Recheck project paths before enabling tools. Browser session drafts, Mac drafts and unsent attachments live on the client and are outside the site snapshot.
 
 ### Automatic retention
 
