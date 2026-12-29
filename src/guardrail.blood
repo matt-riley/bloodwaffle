@@ -12,14 +12,15 @@ fn refuse_call(reason: str) -> Risk { Risk { level: REFUSE, reason: reason.clone
 
 fn path_risk(path: str, writing: bool) -> Risk {
     let lower = std.text.lower(path)
-    if lower.contains(".bloodwaffle/site.json") || lower.contains(".bloodwaffle/providers.json") ||
-        lower.contains(".bloodwaffle/models.json") || lower.contains(".bloodwaffle/login.json") ||
-        lower.contains(".config/gh/hosts.yml") || lower.contains(".config/gcloud/") || lower == "/etc/shadow" {
+    let bounded = "/$lower/"
+    if bounded.contains("/.bloodwaffle/site.json") || bounded.contains("/.bloodwaffle/providers.json") ||
+        bounded.contains("/.bloodwaffle/models.json") || bounded.contains("/.bloodwaffle/login.json") ||
+        bounded.contains("/.config/gh/hosts.yml") || bounded.contains("/.config/gcloud/") || lower == "/etc/shadow" {
         return refuse_call("Access to credential stores is blocked.")
     }
     let control = false
     for part in lower.split("/") {
-        if secret_name(part) || part == ".bloodwaffle-data" {
+        if secret_name(part) {
             return refuse_call("Access to a credential or private key file is blocked.")
         }
         if part == ".git" { return refuse_call("Direct access to Git internals is blocked.") }
@@ -104,8 +105,9 @@ fn shell_danger(command: str) -> Risk {
     if obvious_secret(command) { return refuse_call("The command appears to include a credential. Use a credential manager outside this session.") }
     let lower = std.text.lower(command).replace("$${home}", "$$home")
     if (lower.contains("$$") && (lower.contains("_token") || lower.contains("_key") ||
-        lower.contains("password") || lower.contains("secret"))) || lower.contains("/environ") ||
-        lower.contains("git credential") || lower.contains("find-generic-password") || lower.contains("find-internet-password") {
+        lower.contains("password") || lower.contains("secret"))) ||
+        (lower.contains("/proc/") && lower.contains("/environ")) ||
+        lower.contains("find-generic-password") || lower.contains("find-internet-password") {
         return refuse_call("Commands requesting credentials are blocked.")
     }
     let words = shell_words(lower, true)
@@ -145,6 +147,10 @@ fn invocation_risk(words: Vec<str>) -> Risk {
         let next = if i+1 < words.len() { words[i+1].clone() } else { "" }
         let operand = if (try std.text.split_once(word, "=")) is .Ok(pair) { pair.after.clone() } else { word.clone() }
         let normalized = normal_operand(operand)
+        if normalized.ends_with("/environ") || name == "git-credential" || name.starts_with("git-credential-") ||
+            (program == "git" && (word == "credential" || word.starts_with("credential-"))) {
+            return refuse_call("Commands requesting credentials are blocked.")
+        }
         let path = path_risk(normalized, true)
         if path.level == REFUSE { return path }
         if path.level == REVIEW { control = true }
@@ -231,6 +237,9 @@ fn invocation_risk(words: Vec<str>) -> Risk {
     if deleting { return ask_review("Potentially destructive command. Check what would be deleted or overwritten.") }
     if privilege { return ask_review("This command could change permissions or run with elevated privileges.") }
     if control { return ask_review("Check the command's access to project instructions or control files.") }
+    // Even local Git queries can start configured programs. Trusting
+    // project instructions never authorises those programs.
+    if program == "git" { return ask_review("Git may run commands from project configuration. Review the command before running.") }
     if dependency { return ask_review("Check dependency changes and installation scripts before running.") }
     Risk {}
 }
@@ -255,18 +264,6 @@ fn simple_inspection(statement: str) -> bool {
             true
         }
         "sh" | "bash" => words.len() == 3 && words[1] == "-n" && simple_path(words[2])
-        "git" => {
-            if words.len() < 2 { return false }
-            for word in words {
-                if simple_path(word) { continue }
-                let .Ok(parts) = try std.text.split_once(word, ":") else { return false }
-                if parts.after.is_empty() || !simple_path(parts.before) || !simple_path(parts.after) { return false }
-            }
-            match words[1] {
-                "status" | "log" | "show" | "diff" | "ls-files" | "rev-parse" => true
-                _ => false
-            }
-        }
         _ => false
     }
 }
@@ -373,9 +370,6 @@ fn tool_risk(call: Call, opts: Settings, cfg: Config) -> Risk needs { Native, st
             let file = path_risk(std.text.strip_prefix(resolved, "${opts.folder}/") ?? resolved.clone(), false)
             if file.level == REFUSE { return file }
         }
-        if !opts.trusted && words.contains("git") && risk.level == 0 {
-            return ask_review("Git may run commands from project configuration. Review this untrusted project first.")
-        }
         return risk
     }
     let requested = field(n, "path")
@@ -450,11 +444,41 @@ test "shell policy checks each command and every Git revision path before review
         assert shell_risk(command).level == REFUSE
     }
     for command in ["systemctl status service", "launchctl list", "launchctl print service", "crontab -l",
-        "echo hi | cat", "git show HEAD:path:other", "git show 'HEAD:some path'"] {
+        "echo hi | cat", "git show HEAD:path:other", "git show 'HEAD:some path'",
+        "git show HEAD:README.md", "git show HEAD:.env.example", "git status"] {
         assert shell_risk(command).level == REVIEW
     }
-    for command in ["echo meet at noon", "git show HEAD:README.md", "git show HEAD:.env.example", "git status"] {
-        assert shell_risk(command).level == 0
+    assert shell_risk("echo meet at noon").level == 0
+}
+
+test "review reasons distinguish source paths from credentials and Git execution" {
+    for path in ["src/environment.ts", "lib/environ_test.go", "environment.md", "docs/environment/example"] {
+        assert shell_risk("cat $path").level == 0
+    }
+    for command in ["npm run build", "go test ./...", "blood test", "cat src/*.ts"] {
+        let risk = shell_risk(command)
+        assert risk.level == REVIEW && !risk.reason.contains("credential")
+    }
+    for command in ["cat /proc/self/environ", "git credential fill", "git credential-store get",
+        "echo $$APP_SECRET", "cat .config/gcloud/account", "cat .config/gh/hosts.yml"] {
+        assert shell_risk(command).level == REFUSE
+    }
+    for path in [".config/gcloud", "sub/.config/gh/hosts.yml", ".bloodwaffle/providers.json",
+        "a/.bloodwaffle/login.json", ".git/config", ".env.local", "src/Credentials.JSON"] {
+        assert private_path(path) && path_risk(path, false).level == REFUSE
+    }
+    for path in ["app.config/gcloud/sdk.go", "src/environment.ts", "credentials.ts", ".env.example"] {
+        assert !private_path(path) && path_risk(path, false).level == 0
+    }
+    provide { Native, std.sys.MemFs } {
+        let folder = canonical("/tmp")?
+        for trusted in [false, true] {
+            for command in ["git status", "git log", "git diff", "git show HEAD:README.md", "git custom-alias"] {
+                let call = Call { name: "bash", id: "fixture", args: "{\"command\":${q(command)}}" }
+                let risk = tool_risk(call, Settings { folder: folder.clone(), trusted }, Config { dir: "/site", folder: folder.clone() })
+                assert risk.level == REVIEW && risk.reason.contains("Git")
+            }
+        }
     }
 }
 

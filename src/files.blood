@@ -18,10 +18,7 @@ struct Prepared { message: Message, label: str = "" }
 // Project browsing, transfers and Git previews share the same private
 // path exclusions, including a site nested under the selected folder.
 fn private_path(relative: str) -> bool {
-    for component in relative.split("/") {
-        if secret_name(component) || std.text.lower(component) == ".git" { return true }
-    }
-    false
+    path_risk(relative, false).level == REFUSE
 }
 
 fn verified_folder(rt: Runtime, who: u64, id: u64) -> str needs { Native } fails { Problem } {
@@ -104,8 +101,8 @@ fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.
     if name.contains("/") || name.contains("\\") || name == "." || name == ".." || name != a.name {
         fail invalid("Choose a filename without a path.")
     }
-    if private_path(name) || inside_data("$path/$name", rt.cfg.dir) { fail denied() }
     let base = settings(rt.db, a.id, rt.cfg.folder).folder
+    if private_path("${path[base.len()..]}/$name") || inside_data("$path/$name", rt.cfg.dir) { fail denied() }
     let selected = if a.folder.is_empty() { base.clone() } else if base == "/" { "/${a.folder}" } else { "$base/${a.folder}" }
     if path != selected { fail denied() }
     let bytes = decoded(a.text)?

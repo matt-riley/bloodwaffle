@@ -824,6 +824,26 @@ async function ownerPage(t, options) {
   return { ...fixture, page };
 }
 
+test("trusting instructions still shows the Git execution reason before running a local query", async (t) => {
+  const { page, folder, api } = await ownerPage(t, {
+    respond: (_, round) =>
+      round === 1
+        ? { calls: [{ name: "bash", args: { command: "git status" } }] }
+        : { text: "Done." },
+  });
+  const token = await browserToken(page);
+  await api(token, { op: "defaults", id: 2, folder, flag: true });
+  await page.locator("#prompt").fill("Check this checkout");
+  await click(page, "Send");
+  await click(page, "Allow bash?");
+  const review = page.getByRole("dialog");
+  await review
+    .getByText(/Git may run commands from project configuration/)
+    .waitFor();
+  await click(review, "Decline");
+  await page.getByText("Done.", { exact: true }).waitFor();
+});
+
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
     respond: () => ({

@@ -125,6 +125,8 @@ Bloodwaffle saves the last complete answer before asking for verification. A com
 
 The owner can explicitly enable **Load project instructions, skills and templates** for a folder. Only the configured folder is scanned. Choose this after reviewing its contents. A different folder needs its own decision.
 
+This setting only controls what the agent reads as project guidance. Agent Git commands still require review, including local queries such as `git status`. Project configuration can cause Git to run other programs. A shell or interactive terminal has the authority of the server account.
+
 - Instructions use the first non-empty file, starting with `AGENTS.override.md`, `AGENTS.md`, then the supported casing variants and `CLAUDE.md`. A higher-priority file that cannot be read as UTF-8 within 64 KiB stops the run and names the file. Fix it or remove it before retrying.
 - `.bloodwaffle/prompts/review.md` defines `/review`. Templates accept `$1`, `$2`, `$@` and `$ARGUMENTS`. Expansion treats the arguments as text.
 - `.bloodwaffle/skills/check/SKILL.md` or `.agents/skills/check/SKILL.md` defines `@check`. Include a front matter `description` and optionally `name`. Use `disable-model-invocation: true` to omit a skill from automatic suggestions to the model. An explicit mention includes the skill text.

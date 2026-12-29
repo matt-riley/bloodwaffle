@@ -6908,12 +6908,20 @@ test("project search tickets coalesce by panel, cancel and recheck machine acces
 });
 
 test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
-  const { dir, folder, call, token, api } = await agent(t);
+  const { folder, call, token, api } = await agent(t);
   const root = await realpath(join(folder, ".."));
   const git = await repository(root);
-  await writeFile(join(root, ".env"), "private-marker");
-  await writeFile(join(dir, "note"), "private-marker");
-  git("add", ".env", "data/note");
+  await mkdir(join(root, ".config/gh"), { recursive: true });
+  await mkdir(join(root, ".bloodwaffle"));
+  const protectedPaths = [
+    ".env",
+    "data/note",
+    ".config/gh/hosts.yml",
+    ".bloodwaffle/providers.json",
+  ];
+  for (const path of protectedPaths)
+    await writeFile(join(root, path), "private-marker");
+  git("add", ...protectedPaths);
   git(
     "-c",
     "user.email=test@example.org",
@@ -6923,8 +6931,8 @@ test("nested private data and credential paths stay out of listings, edits, sear
     "-m",
     "Nested files",
   );
-  await writeFile(join(root, ".env"), "private-marker-2");
-  await writeFile(join(dir, "note"), "private-marker-2");
+  for (const path of protectedPaths)
+    await writeFile(join(root, path), "private-marker-2");
   await call("defaults", { id: 2, folder: root });
   const listing = await call("files", { id: 2 });
   assert(!listing.files.some((f) => [".git", ".env", "data"].includes(f.name)));
@@ -6937,7 +6945,19 @@ test("nested private data and credential paths stay out of listings, edits, sear
   assert.equal(search.hits.length, 0);
   const local = await call("changes", { ...query, kind: "local" });
   assert(local.repository.partial);
-  for (const path of [".env", "data/note"]) {
+  for (const path of protectedPaths) {
+    const parts = path.split("/");
+    const name = parts.pop();
+    const folder = parts.join("/");
+    if (folder && folder !== "data") {
+      const contents = await call("files", { id: 2, text: folder });
+      assert(!contents.files.some((f) => f.name === name));
+      await api(
+        token,
+        { op: "upload", id: 2, folder, name, text: "YQ==", root: listing.root },
+        403,
+      );
+    }
     await api(token, { op: "files", id: 2, text: path }, 403);
     await api(
       token,
