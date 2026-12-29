@@ -20,11 +20,24 @@ static pid_t test_wait(pid_t pid, int *status, int flags) {
     if (!waits++) { errno = EINTR; return -1; }
     return pid;
 }
+static int write_scenario, write_calls;
+static ssize_t test_write(int fd, const void *buf, size_t count) {
+    if (!write_scenario) return write(fd, buf, count);
+    assert(++write_calls <= 8);
+    if (write_calls == 2) {
+        if (write_scenario == 2) return 0;
+        errno = write_scenario == 1 ? EINTR : ENOSPC;
+        return -1;
+    }
+    return write(fd, buf, count > 2 ? 2 : count);
+}
+#define write test_write
 #define flock test_lock
 #define waitpid test_wait
 #include "../src/host.c"
 #undef waitpid
 #undef flock
+#undef write
 #include "../src/transport.c"
 
 static int listener(int *port) {
@@ -65,6 +78,31 @@ static void proxy_route(const char *host, const char *bypass, int direct) {
     close(pair[1].fd);
 }
 
+static void staged_writes(const char *root) {
+    char dir[PATH_MAX], path[PATH_MAX], temp[PATH_MAX];
+    assert(realpath(root, dir));
+    assert(snprintf(path, sizeof(path), "%s/file", dir) < PATH_MAX);
+    assert(snprintf(temp, sizeof(temp), "%s/staged", dir) < PATH_MAX);
+    for (int scenario = 1; scenario <= 3; ++scenario) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        assert(fd >= 0 && !fchmod(fd, 0751) && write(fd, "old", 3) == 3 && !close(fd));
+        write_scenario = scenario;
+        write_calls = 0;
+        int result = bw_replace_file(path, strlen(path), "old", 3, "new bytes", 9, "staged", 6);
+        write_scenario = 0;
+        assert(result == (scenario == 1 ? 0 : -1));
+        assert(write_calls == (scenario == 1 ? 6 : 2));
+        assert(access(temp, F_OK) == -1 && errno == ENOENT);
+        char buf[16] = {0};
+        struct stat st;
+        fd = open(path, O_RDONLY);
+        assert(fd >= 0 && !fstat(fd, &st) && (st.st_mode & 07777) == 0751);
+        assert(read(fd, buf, sizeof(buf)) == (scenario == 1 ? 9 : 3));
+        assert(!strcmp(buf, scenario == 1 ? "new bytes" : "old"));
+        assert(!close(fd) && !unlink(path));
+    }
+}
+
 int main(void) {
     Transfer transfer = {0};
     assert(receive(NULL, 1, 0, &transfer) == 0 && !transfer.bytes);
@@ -78,6 +116,7 @@ int main(void) {
     proxy_route("127.0.0.1", "other.invalid", 1);
     char root[] = "/tmp/bw-native-XXXXXX";
     assert(mkdtemp(root));
+    staged_writes(root);
     lock_error = EWOULDBLOCK;
     assert(bw_private(root,strlen(root),1) == -2);
     lock_error = EIO;

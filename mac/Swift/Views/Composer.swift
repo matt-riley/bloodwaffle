@@ -19,9 +19,13 @@ struct Composer: View {
         let available = state.work && !state.models.isEmpty
         let missingModel = !draft.model.isEmpty && !state.models.contains(draft.model)
         let plan = agent ? draft.plan : nil
-        let sendTitle = plan?.label ?? (agent && place.running ? "Queue follow-up" : "Send")
+        let sendTitle = store.retryingSend ? "Retry original send" : plan?.label ?? (agent && place.running ? "Queue follow-up" : "Send")
         VStack(alignment: .leading, spacing: 10) {
             PlanControls(store: store, state: state) { focused = true }
+            if store.retryingSend && !store.busy {
+                Label("Delivery unconfirmed. Retry the original send or edit to start a new message.",
+                      systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+            }
             if !available && state.work {
                 HStack {
                     Text(state.loading ? "Loading models…" : state.modelError.isEmpty ? "Connect a model to ask the agent." : state.modelError)

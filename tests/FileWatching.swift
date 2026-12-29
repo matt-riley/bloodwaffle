@@ -137,9 +137,15 @@ extension NativeIntegration {
         precondition(clean.result([:]) == "local\nmiddle\nexternal\n")
         // This write races Apply, before the next filesystem event is handled.
         try write("remote\nmiddle\nexternal\n")
+        // The watcher or a focus refresh can supersede Apply's authenticated
+        // read before the server replies. Exercise that overlap deliberately.
+        let refresh = Task { await tab.checkDisk(store) }
         let stale = await tab.applyMerge(review, plan: clean, choices: [:], store: store)
-        precondition(!stale && !review.current && tab.text == draft)
+        precondition(!stale && tab.text == draft, "A stale merge changed the draft")
+        _ = await refresh.value
         try await wait("new comparison") { tab.latest?.text.hasPrefix("remote") == true }
+        precondition(!review.current && tab.text == draft && !tab.canSave(store),
+                     "The last read must invalidate the old comparison and preserve the draft")
         let saved = archive.restore([store.windowLayout]).windows[0]
         precondition(saved.drafts.first?.baseText == updated)
         // A pre-merge copy has a version but no recoverable ancestor. Do

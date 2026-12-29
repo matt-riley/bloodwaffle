@@ -81,6 +81,7 @@ int32_t bw_replace_file(const char *src, size_t n, const char *prior, size_t pri
     if (out < 0) goto done;
     for (size_t at = 0; at < len; ) {
         ssize_t w = write(out, text + at, len - at);
+        if (w < 0 && errno == EINTR) continue;
         if (w <= 0) goto done;
         at += w;
     }

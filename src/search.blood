@@ -240,24 +240,36 @@ struct ProjectResults {
     partial: bool = false
 }
 
-fn project_search(rt: Runtime, who: u64, a: Action) -> ProjectResults needs { Native, std.sys.Fs } fails { Problem } {
-    if !can_run(rt.db, who, a.id) { fail denied() }
-    let root = settings(rt.db, a.id, rt.cfg.folder).folder
-    if root != a.folder { fail conflict("The project folder changed. Reopen search.") }
-    let catalog = project_catalog(root, rt.cfg.dir)
-    if a.kind == "files" { return ProjectResults { files: catalog.files.clone(), partial: catalog.partial } }
-    if a.kind != "text" { fail invalid("Choose file or text search.") }
-    let pattern = code_matcher(a.text, a.caseSensitive, a.wholeWord, a.useRegex)?
+@derive(Copy)
+struct ProjectQuery { files: bool, caseSensitive: bool, wholeWord: bool, useRegex: bool }
+
+fn project_search(a: ReviewInput, query: ProjectQuery, cancelled: std.sync.Atomic<bool>) -> ProjectResults needs { Native, std.sys.Fs } fails { Problem } {
+    let root = a.base
+    if query.files {
+        let catalog = project_catalog(root, a.dir, cancelled)
+        let result = ProjectResults { partial: catalog.partial }
+        let bytes: u64 = 0
+        for path in catalog.files {
+            bytes += path.len()
+            if bytes > MIB { result.partial = true; break }
+            result.files.push(path.clone())
+        }
+        return result
+    }
+    let pattern = code_matcher(a.text, query.caseSensitive, query.wholeWord, query.useRegex)?
+    let catalog = project_catalog(root, a.dir, cancelled)
     let out = ProjectResults { partial: catalog.partial }
     let total: u64 = 0
     for path in catalog.files {
-        let .Some(source) = source_text(root, path, rt.cfg.dir, EDIT_FILE_LIMIT) else { continue }
+        if cancelled.load(.Relaxed) { break }
+        let .Some(source) = source_text(root, path, a.dir, EDIT_FILE_LIMIT) else { continue }
         total += source.len()
         if total > SCAN_BYTES { out.partial = true; break }
-        if !a.useRegex && !regex.is_match(pattern, source) { continue }
+        if !query.useRegex && !regex.is_match(pattern, source) { continue }
         let lines = source.lines()
         let hash = file_token("$root/$path", source)
         for i in 0..lines.len() {
+            if cancelled.load(.Relaxed) { return out }
             let .Some(span) = regex.find(pattern, lines[i]) else { continue }
             if out.hits.len() >= 300 { out.partial = true; return out }
             let from = if span.lo > 96 { lines[i].floor_char_boundary(span.lo - 96) } else { 0u64 }

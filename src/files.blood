@@ -14,11 +14,26 @@ struct Attachment {
 
 struct Prepared { message: Message, label: str = "" }
 
+// Project browsing, transfers and Git previews share the same private
+// path exclusions, including a site nested under the selected folder.
+fn private_path(relative: str) -> bool {
+    for component in relative.split("/") {
+        if secret_name(component) || std.text.lower(component) == ".git" { return true }
+    }
+    false
+}
+
+fn verified_folder(rt: Runtime, who: u64, id: u64) -> str needs { Native } fails { Problem } {
+    if !can_run(rt.db, who, id) { fail denied() }
+    let base = settings(rt.db, id, rt.cfg.folder).folder
+    if canonical(base)? != base || inside_data(base, rt.cfg.dir) { fail denied() }
+    base
+}
+
 // Bind each transfer to the project root returned by the listing. Inherited
 // folder changes and server restarts both invalidate the selection.
 fn project_root(rt: Runtime, who: u64, id: u64) -> str needs { Native } fails { Problem } {
-    if !can_run(rt.db, who, id) { fail denied() }
-    let base = canonical(settings(rt.db, id, rt.cfg.folder).folder)?
+    let base = verified_folder(rt, who, id)?
     fingerprint("${rt.instance}:$who:$id:$base")
 }
 
@@ -28,12 +43,11 @@ fn confirm_root(rt: Runtime, who: u64, id: u64, root: str) needs { Native } fail
 }
 
 fn project_path(rt: Runtime, who: u64, id: u64, relative: str) -> str needs { Native } fails { Problem } {
-    if !can_run(rt.db, who, id) { fail denied() }
-    let base = canonical(settings(rt.db, id, rt.cfg.folder).folder)?
-    if relative.starts_with("/") || relative.split("/").contains("..") || relative.contains("\u{0}") { fail denied() }
+    let base = verified_folder(rt, who, id)?
+    if private_path(relative) || relative.starts_with("/") || relative.split("/").contains("..") || relative.contains("\u{0}") { fail denied() }
     let path = canonical("$base/$relative")?
     if path != base && base != "/" && !path.starts_with("$base/") { fail denied() }
-    if path == rt.cfg.dir || path.starts_with("${rt.cfg.dir}/") { fail denied() }
+    if inside_data(path, rt.cfg.dir) || private_path(path[base.len()..]) { fail denied() }
     path
 }
 
@@ -50,7 +64,7 @@ fn save_file(rt: Runtime, who: u64, a: Action) -> Answer needs { Native, std.sys
     }
     let base = settings(rt.db, a.id, rt.cfg.folder).folder
     if a.folder != base { fail conflict("The project folder changed. Reopen the file.") }
-    let current = read_project_path(path, base, a.name)?
+    let current = read_project_path(path, base, a.name, rt.cfg)?
     if current.editToken.is_empty() { fail invalid("Choose a writable text file without links.") }
     if a.token != current.editToken { fail conflict("The file changed. Review the latest version.") }
     let nonce = secret()?
@@ -83,6 +97,7 @@ fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.
     if name.contains("/") || name.contains("\\") || name == "." || name == ".." || name != a.name {
         fail invalid("Choose a filename without a path.")
     }
+    if private_path(name) || inside_data("$path/$name", rt.cfg.dir) { fail denied() }
     let bytes = decoded(a.text)?
     // O_EXCL refuses existing paths including symlinks. Never truncate a file
     // which appeared in the destination after the folder was listed.

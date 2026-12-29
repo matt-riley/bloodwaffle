@@ -56,6 +56,7 @@ export async function setup(
     onModel,
     reasoning = false,
     toolPath = false,
+    executable = process.env.BW_BINARY,
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "bloodwaffle-integration-"));
@@ -200,7 +201,7 @@ export async function setup(
       }),
     );
   const base = "http://127.0.0.1:" + port;
-  const exe = resolve(process.env.BW_BINARY || "bloodwaffle");
+  const exe = resolve(executable || "bloodwaffle");
   const env = {
     HOME: root,
     PATH: (toolPath ? join(root, "tools") + ":" : "") + "/usr/bin:/bin",
@@ -264,13 +265,17 @@ export async function setup(
       signal: AbortSignal.timeout(5000),
     });
     const text = await r.text();
-    if (r.status === 202 && body.op === "changes" && status !== 202) {
+    if (
+      r.status === 202 &&
+      ["changes", "project-search"].includes(body.op) &&
+      status !== 202
+    ) {
       const { pending } = JSON.parse(text);
       assert.ok(pending && polls < 500, "Review did not complete");
       await delay(35);
       return api(
         token,
-        { op: "changes", id: body.id, token: pending },
+        { op: body.op, id: body.id, token: pending },
         status,
         extra,
         polls + 1,

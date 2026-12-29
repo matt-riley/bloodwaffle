@@ -14,6 +14,8 @@ struct RepositoryReview: Decodable, Sendable {
     let history: [Commit]
     let files: [File]
     var patch: String
+    let truncated: Bool?
+    let historyIncomplete: Bool?
     let patchTruncated: Bool?
     let patchCursor: String?
     let nextOffset: UInt64?
@@ -48,7 +50,9 @@ struct RepositoryReview: Decodable, Sendable {
         guard repository.root.utf8.elementsEqual(folder.utf8) else {
             return "Open the repository root as your project to stage files and commit."
         }
-        if repository.partial { return "Only the first 2,000 changes are shown. Reduce the list before staging or committing." }
+        if repository.partial || truncated == true || patchTruncated == true {
+            return "The review is incomplete. Some paths are excluded or the list is too large to stage or commit safely."
+        }
         if !repository.operation.isEmpty { return "Finish the current Git operation (\(repository.operation)) first." }
         if changes(split: true).contains(where: { $0.scope == .conflict }) {
             return "Resolve the unmerged Git entries before staging or committing."
@@ -60,6 +64,7 @@ struct RepositoryReview: Decodable, Sendable {
 struct GitSnapshot: Decodable, Sendable {
     let root, gitDir, branch, head, index, operation: String
     let partial: Bool
+    let identity: String?
 
     var destination: String {
         if branch.isEmpty { return "Detached HEAD · \(head.prefix(8))" }
@@ -69,7 +74,7 @@ struct GitSnapshot: Decodable, Sendable {
     func matches(_ other: Self) -> Bool {
         root.utf8.elementsEqual(other.root.utf8) && gitDir.utf8.elementsEqual(other.gitDir.utf8) &&
         branch.utf8.elementsEqual(other.branch.utf8) && head == other.head && index == other.index &&
-        operation == other.operation && partial == other.partial
+        identity == other.identity && operation == other.operation && partial == other.partial
     }
 }
 

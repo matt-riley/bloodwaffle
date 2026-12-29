@@ -11,6 +11,11 @@ struct ProjectNavigationButtons: View {
 
     var body: some View {
         HStack(spacing: 12) {
+            if store.detail?.supportsProjectSearch == false {
+                Label("Search unavailable", systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .help("Quick Open and project search require an updated server. The sidebar filter is still available.")
+            }
             Button { mode = .files } label: { Image(systemName: "doc.text.magnifyingglass") }
                 .accessibilityLabel("Quick Open").keyboardShortcut("p").help("Quick Open (⌘P)")
             Button { mode = .text } label: { Image(systemName: "magnifyingglass") }
@@ -18,16 +23,18 @@ struct ProjectNavigationButtons: View {
                 .help("Search project (⇧⌘F)")
         }
         .buttonStyle(.borderless)
-        .disabled(store.offline != nil || store.busy || store.detail?.folder != folder || store.detail?.canReview != true)
+        .disabled(!store.canSearchProject || store.busy || store.detail?.folder != folder)
+        .onChange(of: store.instance) { destination = nil; mode = nil }
+        .onChange(of: store.canSearchProject) { if !store.canSearchProject { destination = nil; mode = nil } }
         .sheet(item: $mode, onDismiss: {
             if let destination {
                 self.destination = nil
-                if store.selection == id && store.detail?.folder == folder && store.detail?.canReview == true {
+                if store.canSearchProject && store.selection == id && store.detail?.folder == folder {
                     open(destination)
                 }
             }
         }) { initial in
-            ProjectNavigator(store: store, id: id, folder: folder, query: ProjectQuery(mode: initial),
+            ProjectNavigator(store: store, id: id, folder: folder, instance: store.instance, query: ProjectQuery(mode: initial),
                              draftText: draftText) {
                 destination = $0
                 mode = nil
@@ -40,6 +47,9 @@ private struct ProjectNavigator: View {
     let store: WorkspaceStore
     let id: UInt64
     let folder: String
+    let instance: String
+    @State private var panel = UUID().uuidString
+    @State private var visible = true
     @State var query: ProjectQuery
     var draftText: ((String) -> String?)? = nil
     let open: (ProjectDraft) -> Void
@@ -54,13 +64,16 @@ private struct ProjectNavigator: View {
     @State private var preview: String?
     @State private var refresh = 0
 
+    private struct SearchKey: Equatable { let query: ProjectQuery; let revision: Int }
+
     private struct Row {
         let path: String
         var hit: ProjectResults.Hit?
     }
 
     private var active: Bool {
-        store.detail?.selected == id && store.detail?.folder == folder && store.detail?.canReview == true
+        visible && store.canSearchProject && store.selection == id && store.instance == instance &&
+            store.detail?.folder.utf8.elementsEqual(folder.utf8) == true
     }
 
     var body: some View {
@@ -120,8 +133,8 @@ private struct ProjectNavigator: View {
         .padding(18).frame(width: 660, height: 470)
         .disabled(opening)
         .onChange(of: active) { if !active { dismiss() } }
-        .task(id: query) { await load(query) }
-        .id(refresh)
+        .task(id: SearchKey(query: query, revision: refresh)) { await load(query) }
+        .onDisappear { visible = false }
     }
 
     private var results: some View {
@@ -161,6 +174,7 @@ private struct ProjectNavigator: View {
     }
 
     private func load(_ input: ProjectQuery) async {
+        guard active else { return }
         loaded = nil
         failure = nil
         preview = nil
@@ -170,8 +184,8 @@ private struct ProjectNavigator: View {
         do {
             if input.mode == .files {
                 if catalog == nil {
-                    let result = try await store.api.searchProject(id: id, folder: folder, query: ProjectQuery(mode: .files))
-                    try Task.checkCancellation()
+                    let result = try await store.api.searchProject(id: id, folder: folder, query: ProjectQuery(mode: .files), panel: panel, instance: instance)
+                    guard !Task.isCancelled, active, query == input else { return }
                     catalog = result
                 }
                 if let catalog {
@@ -180,14 +194,14 @@ private struct ProjectNavigator: View {
                 }
             } else if !input.text.isEmpty {
                 try await Task.sleep(for: .milliseconds(250))
-                let result = try await store.api.searchProject(id: id, folder: folder, query: input)
-                try Task.checkCancellation()
+                let result = try await store.api.searchProject(id: id, folder: folder, query: input, panel: panel, instance: instance)
+                guard !Task.isCancelled, active, query == input else { return }
                 rows = result.hits.map { Row(path: $0.path, hit: $0) }
                 partial = result.partial
             }
             loaded = input
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, active, query == input else { return }
             loaded = input
             failure = error.localizedDescription
             if case ClientError.expired = error { store.refresh() }

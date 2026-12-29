@@ -109,7 +109,12 @@ jobs:
           # A tagged rebuild may predate the concurrent runner or SwiftUI.
           set -- tests/server.test.mjs
           if [ -f tests/ci-server.mjs ]; then set -- tests/ci-server.mjs tests/sampling.test.mjs; fi
-          if [ "$TARGET" = darwin_arm64 ] && [ -f mac/Swift/Package.swift ]; then
+          if [ "$TARGET" = darwin_amd64 ] && [ -f tests/native-build.mjs ]; then
+            chmod +x build/native-integration
+            export BW_NATIVE_EXECUTABLE=build/native-integration
+          fi
+          if [ -f mac/Swift/Package.swift ] && { [ "$TARGET" = darwin_arm64 ] || [ -n "${BW_NATIVE_EXECUTABLE:-}" ]; }; then
+            export BW_NATIVE_SERVER="$PWD/build/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server"
             set -- "$@" tests/native.mjs
           fi
           node --test --test-concurrency=3 "$@"
@@ -196,8 +201,9 @@ jobs:
         if: matrix.platform == 'darwin_arm64'
         run: |
           touch build/Bloodwaffle.app/Contents/Resources/stale-test-file
-          sh scripts/mac.sh
+          env -u TARGET sh scripts/mac.sh
           test ! -e build/Bloodwaffle.app/Contents/Resources/stale-test-file
+          if [ -f tests/mac-rebuild.sh ]; then sh tests/mac-rebuild.sh; fi
       - name: Package the Mac build
         run: sh scripts/package.sh
       - name: Verify the notices in a disposable Homebrew keg and app
@@ -217,6 +223,16 @@ jobs:
         with:
           name: mac-window-${{ matrix.platform }}
           path: build/mac-window
+          retention-days: 1
+          if-no-files-found: error
+      - name: Cross-compile the Intel native integration tests
+        if: matrix.platform == 'darwin_amd64' && hashFiles('tests/native-build.mjs') != ''
+        run: node tests/native-build.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.platform == 'darwin_amd64' && hashFiles('tests/native-build.mjs') != ''
+        with:
+          name: mac-integration-intel
+          path: build/native-integration
           retention-days: 1
           if-no-files-found: error
       - *upload
@@ -253,6 +269,11 @@ jobs:
           RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs stage
           mv "staged/${{ matrix.arch }}" build
           cp build/bloodwaffle .
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: matrix.arch == 'amd64' && hashFiles('tests/native-build.mjs') != ''
+        with:
+          name: mac-integration-intel
+          path: build
       - *integration
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: hashFiles('tests/mac-window.swift') != ''

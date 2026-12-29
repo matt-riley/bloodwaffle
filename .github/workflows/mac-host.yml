@@ -1,0 +1,106 @@
+name: Mac host build
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mac-host.yml'
+      - 'mise.toml'
+      - 'scripts/mac.sh'
+      - 'scripts/build.mjs'
+      - 'tests/mac-rebuild.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-host-${{ github.ref }}
+  cancel-in-progress: true
+
+# Archive builds use an explicit cross-target. Exercise the local default
+# on a real Intel host when the build scripts change.
+jobs:
+  # Blood 0.0.23 only publishes a macOS compiler for Apple silicon. Cross-build
+  # the compiler, then create its sealed standard library on the Intel runner.
+  compiler:
+    name: Bootstrap the Intel Blood compiler
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
+        with:
+          github_token: ${{ github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: anomalyco/blood
+          ref: f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+          path: upstream
+          persist-credentials: false
+          sparse-checkout: |
+            tools
+            std
+            compiler
+            pkg
+      - name: Cross-build the compiler and package its matching library sources
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood --json --version | jq -er .version > version
+          sh upstream/tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/workspace"
+          mkdir toolchain
+          cp version upstream/LICENSE upstream/*-LICENSE.txt upstream/THIRD-PARTY-NOTICES.md toolchain
+          cp -R upstream/std toolchain/
+          printf 'Workspace { members: ["std"] }\n' > toolchain/workspace.blood
+          bin="$PWD/toolchain/blood"
+          # Only the disposable compiler omits trap source locations. That
+          # removes cross-object Mach-O relocations so it can link without
+          # full LTO. The app and server keep their normal release settings.
+          (cd "$RUNNER_TEMP/workspace" && BLOOD_STD_STORE=0 blood build blood.drive.main \
+            --release --target x86_64-apple-darwin --strip-blame --lto off --opt 1 -o "$bin")
+          lipo "$bin" -verify_arch x86_64
+          codesign --force --sign - --timestamp=none "$bin"
+          tar -czf toolchain.tar.gz toolchain
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: intel-compiler
+          path: toolchain.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  intel:
+    name: Verify the Intel developer build
+    needs: compiler
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    env:
+      BLOOD_CPU: generic
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: intel-compiler
+          path: ${{ runner.temp }}
+      - name: Prepare the Intel toolchain
+        working-directory: ${{ runner.temp }}
+        run: |
+          test "$(uname -m)" = x86_64
+          tar -xzf toolchain.tar.gz
+          cd toolchain
+          test "$(./blood --json --version | jq -er .version)" = "$(cat version)"
+          BLOOD_STD_STORE=0 ./blood build --std-store "$PWD/std-store"
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Build without an explicit target
+        run: |
+          blood pkg fetch
+          npm ci --ignore-scripts --no-audit --no-fund
+          env -u TARGET npm run build:mac
+          for f in build/Bloodwaffle.app/Contents/MacOS/* mac/build/*.a; do
+            lipo "$f" -verify_arch x86_64
+          done
+          touch build/Bloodwaffle.app/Contents/Resources/stale-test-file
+          env -u TARGET sh scripts/mac.sh
+          test ! -e build/Bloodwaffle.app/Contents/Resources/stale-test-file
+          sh tests/mac-rebuild.sh

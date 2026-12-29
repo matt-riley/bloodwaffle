@@ -34,6 +34,7 @@ struct ModelOptions { name: str, levels: Vec<str> }
 
 @derive(std.Json)
 struct Snapshot {
+    capabilities: Vec<str> = ["project-search"]
     revision: u64
     who: u64
     name: str
@@ -299,7 +300,7 @@ fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs 
     let path = project_path(rt, who, a.id, a.text)?
     let base = settings(rt.db, a.id, rt.cfg.folder).folder
     if !a.folder.is_empty() && a.folder != base { fail conflict("The project folder changed. Reopen search.") }
-    let result = read_project_path(path, base, a.text)?
+    let result = read_project_path(path, base, a.text, rt.cfg)?
     result.root = project_root(rt, who, a.id)?
     if !a.token.is_empty() && (result.directory || !result.preview.is_empty() || file_token(path, result.text) != a.token) {
         fail conflict("The file changed. Refresh your search results.")
@@ -307,13 +308,14 @@ fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs 
     result
 }
 
-fn read_project_path(path: str, base: str, relative: str) -> Files needs { Native, std.sys.Fs } fails { Problem } {
+fn read_project_path(path: str, base: str, relative: str, cfg: Config) -> Files needs { Native, std.sys.Fs } fails { Problem } {
     let stat = std.sys.Fs.stat(path) ?? fail missing()
     let out = Files {}
     if stat.kind is .Dir {
         let rows = std.sys.Fs.list(path) ?? fail missing()
         out.directory = true
         for row in rows {
+            if private_path(row.name) || inside_data("$path/${row.name}", cfg.dir) { continue }
             if row.kind is .Dir || row.kind is .File {
                 out.files.push(FileInfo { name: row.name.clone(), directory: row.kind is .Dir })
             }

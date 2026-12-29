@@ -17,7 +17,7 @@ public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke:
         if smoke != 0 { Application.report("Desktop starting AppKit") }
         let app = NSApplication.shared
         let host = Application(api: api, mode: smoke, owner: owner != 0)
-        app.setActivationPolicy(host.smoke ? .accessory : .regular)
+        app.setActivationPolicy(host.hidden ? .accessory : .regular)
         app.delegate = host
         app.run()
         app.delegate = nil
@@ -32,6 +32,9 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private let serverQuit: ServerQuit
     private var replyingToQuit = false
     var smoke: Bool { mode != 0 }
+    // A loginwindow test needs the same foreground application policy as
+    // a normal launch. Other automated tests leave the desktop undisturbed.
+    var hidden: Bool { smoke && !(mode == 3 && CommandLine.arguments.contains("--show-window")) }
     var status: Int32 = 1
     private var windows: [NSWindow: WorkspaceStore] = [:]
     private var ready = false
@@ -44,10 +47,16 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     init(api: WorkspaceAPI, mode: Int32, owner: Bool) {
         self.api = api
         self.mode = mode
+        var choices = (ProcessInfo.processInfo.environment["BLOODWAFFLE_SMOKE_CHOICES"] ?? "").split(separator: ",")
         serverQuit = ServerQuit(owner: owner) { alert in
             if mode == 0 { return alert.runModal() }
+            let retry = alert.buttons.count == 2
+            let choice = choices.isEmpty ? (retry ? "stop" : "keep") : String(choices.removeFirst())
             Self.report(alert.buttons[0].title)
-            return .alertFirstButtonReturn
+            Self.report("Desktop choice " + choice)
+            if retry { return choice == "retry" ? .alertFirstButtonReturn : .alertSecondButtonReturn }
+            if choice == "cancel" { return .alertSecondButtonReturn }
+            return choice == "stop" ? .alertThirdButtonReturn : .alertFirstButtonReturn
         }
     }
 
@@ -58,7 +67,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationDidFinishLaunching(_ notification: Notification) {
         if smoke { Self.report("Desktop signing in") }
         installMenus()
-        Task {
+        Task { [self] in
             do {
                 try await api.signIn()
                 ready = true
@@ -93,9 +102,14 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 guard status == 0, mode == 2 || mode == 3 else { stop(); return }
                 Self.report("Desktop ready")
                 if mode == 2 {
+                    let handle: @MainActor @Sendable (String) -> Void = { [weak self] command in
+                        if command == "close" { self?.orderedWindows.first?.performClose(nil) }
+                        else { NSApp.terminate(nil) }
+                    }
                     DispatchQueue.global().async {
-                        _ = FileHandle.standardInput.availableData
-                        DispatchQueue.main.async { NSApp.terminate(nil) }
+                        while let command = readLine() {
+                            DispatchQueue.main.async { handle(command) }
+                        }
                     }
                 }
             } catch {
@@ -135,7 +149,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX + 22, y: previous.frame.maxY - 22))
         }
         windows[window] = store
-        if !smoke { window.makeKeyAndOrderFront(nil) }
+        if !hidden { window.makeKeyAndOrderFront(nil) }
         store.refresh()
     }
 
@@ -189,11 +203,20 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if smoke { Self.report("Desktop quit callback") }
+        if smoke {
+            // kAEQuitReason ('why?') distinguishes loginwindow logout from
+            // an ordinary app quit in disposable-session test logs.
+            let reason = NSAppleEventManager.shared().currentAppleEvent?
+                .paramDescriptor(forKeyword: 0x7768793F)?.enumCodeValue ?? 0
+            Self.report("Desktop quit callback (reason " + String(reason, radix: 16) + ")")
+        }
         if replyingToQuit { return .terminateLater }
         guard !savingToQuit, !stopping else { return .terminateCancel }
         requestQuit()
-        guard stopping || savingToQuit else { return .terminateCancel }
+        guard stopping || savingToQuit else {
+            if smoke { Self.report("Desktop cancelled termination") }
+            return .terminateCancel
+        }
         replyingToQuit = true
         return .terminateLater
     }

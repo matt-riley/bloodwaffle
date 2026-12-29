@@ -23,6 +23,11 @@ struct NativeIntegration {
         store.refresh()
         try await wait("blank workspace") { store.detail?.models.isEmpty == true }
         guard let server = readLine(), let space = store.detail?.current else { exit(1) }
+        precondition(store.canSearchProject)
+        let prior = try await api.read(id: space.id, frame: "old-server", revision: 0, instance: "")
+        precondition(prior?.0.supportsProjectSearch == false)
+        let current = try await api.read(id: space.id, frame: "current", revision: 0, instance: "old-instance")
+        precondition(current?.0.supportsProjectSearch == true && current?.1 != prior?.1)
         let root = try await api.files(id: space.id, path: "")
         precondition(root.directory && root.ordered.first?.directory == true)
         precondition(root.files.contains { $0.directory && $0.name == "Samples" })
@@ -188,7 +193,7 @@ struct NativeIntegration {
         func output() -> String { String(decoding: buffer, as: UTF8.self) }
         shell.resize(columns: 95, rows: 32)
         shell.start()
-        shell.send("pwd; stty size; printf 'value=%s\\n' ")
+        shell.send("echo once >> terminal-proof; pwd; stty size; printf 'value=%s\\n' ")
         shell.send("$((9+2)); cat Samples/résumé.txt\r")
         try await wait("terminal input, size and UTF-8 output") {
             output().contains("value=11") && output().contains("32 95") && output().contains("A λ and a waffle 🧇")
@@ -202,7 +207,7 @@ struct NativeIntegration {
         try await wait("interrupt") { output().contains("resumed=yes") }
         shell.send("exit\r")
         try await wait("process exit") { shell.ended }
-        precondition(shell.failure == nil)
+        precondition(shell.failure == nil && output().components(separatedBy: "value=11").count == 2)
         store.openTerminal()
         guard let replacement = store.terminal else { exit(1) }
         replacement.start()
@@ -247,6 +252,9 @@ struct NativeIntegration {
         store.draft?.text = "First message"
         store.draft?.audience = .team
         await store.send()
+        precondition(store.error != nil && store.draft?.text == "First message" && store.selection == space.id)
+        store.error = nil
+        await store.send()
         try await wait("team session") { store.detail?.events.last?.text == "First message" }
         guard let room = store.detail?.current else { exit(1) }
         let inherited = try await api.settings(for: room)
@@ -264,8 +272,12 @@ struct NativeIntegration {
         store.draft?.model = "localtest/test-model"
         store.draft?.text = "wait here"
         await store.send()
+        precondition(store.error != nil && store.draft?.text == "wait here")
+        store.error = nil
         try await wait("streaming") { store.detail?.live.partial == "Hello " }
         precondition(store.detail?.current?.running == true)
+        await store.send()
+        precondition(store.error == nil && store.draft?.text.isEmpty == true)
         await store.control(Command(op: "abort", id: session))
         try await wait("stop") { store.detail?.current?.running == false }
         store.select(2)
@@ -459,23 +471,30 @@ struct NativeIntegration {
         try await wait("revise option") { action("compose")?.label == "Revise plan" }
         store.composePlan(action("compose")!)
         store.draft?.text = "Revise the release"
+        let remotePlan = oldText + "\n- Check latest revision"
+        _ = try await api.perform(Command(op: "edit", id: planID, version: 2, text: remotePlan))
+        await store.send()
+        precondition(store.error != nil && store.draft?.text == "Revise the release")
+        store.error = nil
+        try await wait("newer plan action") { action("compose")?.version == 3 }
+        store.composePlan(action("compose")!)
         await store.send()
         try await wait("revised plan") {
-            store.detail?.rows.first { $0.id == planID }?.version == 3 && action("open") != nil
+            store.detail?.rows.first { $0.id == planID }?.version == 4 && action("open") != nil
         }
         await store.planAction(action("open")!)
-        try await wait("review revision") { action("approve-plan")?.version == 3 }
+        try await wait("review revision") { action("approve-plan")?.version == 4 }
         await store.planAction(old, reviewedText: oldText)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
         let changed = store.detail!.text + "\n- Native check 🧇"
         let reviewed = action("approve-plan")!
         let displayed = store.detail!.text
-        _ = try await api.perform(Command(op: "edit", id: planID, version: 3, text: changed))
+        _ = try await api.perform(Command(op: "edit", id: planID, version: 4, text: changed))
         await store.planAction(reviewed, reviewedText: displayed)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
-        try await wait("concurrent plan change") { action("approve-plan")?.version == 4 }
+        try await wait("concurrent plan change") { action("approve-plan")?.version == 5 }
         await store.planAction(action("approve-plan")!, reviewedText: changed)
         try await wait("implementation") {
             store.selection == destination && store.detail?.events.last?.kind == "assistant" && action("cancel-plan") == nil

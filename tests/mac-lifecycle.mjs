@@ -208,6 +208,10 @@ test(
     assert.match(prompt, /Keep Server Running/);
     assert((await state()).rows.find((p) => p.id === id).running);
     phase("original server and coding turn survived the handoff");
+    const reopen = await launch("reopened client");
+    assert.doesNotMatch(await reopen(), /Keep Server Running/);
+    assert.equal(cli("status"), before);
+    assert((await state()).rows.find((p) => p.id === id).running);
     sink.end(
       'data: {"choices":[{"delta":{"content":"and finished"},"finish_reason":"stop"}]}\n\n',
     );
@@ -223,5 +227,66 @@ test(
       1,
       "the handoff must preserve the original model request",
     );
+  },
+);
+
+test(
+  "cancelling the last window preserves the server and a failed handoff offers retry",
+  { timeout: 60000 },
+  async (t) => {
+    if (process.env.BW_SYSTEM_QUIT)
+      return t.skip("Covered by the last-window launch");
+    const root = await mkdtemp(join(tmpdir(), "bw-close-"));
+    const dir = join(root, "data");
+    const probe = createServer();
+    probe.listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    const port = String(probe.address().port);
+    await new Promise((resolve) => probe.close(resolve));
+    const app = spawn(
+      resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
+      ["--smoke-test", "--wait-for-quit"],
+      {
+        env: {
+          ...process.env,
+          BLOODWAFFLE_DIR: dir,
+          BLOODWAFFLE_PORT: port,
+          BLOODWAFFLE_FOLDER: join(root, "project"),
+          BLOODWAFFLE_SMOKE_CHOICES: "cancel,keep,retry,stop",
+        },
+      },
+    );
+    const exit = once(app, "close");
+    t.after(async () => {
+      if (app.exitCode === null && !app.signalCode) app.kill("SIGTERM");
+      try {
+        execFileSync(resolve("bloodwaffle"), ["stop", "--dir", dir], {
+          stdio: "ignore",
+          timeout: 5000,
+        });
+      } catch {}
+      await rm(root, { force: true, recursive: true });
+    });
+    let log = "";
+    app.stdout.on("data", (chunk) => (log += chunk));
+    const wait = (line) =>
+      until(() => {
+        if (log.includes(line)) return true;
+        assert.equal(app.exitCode, null, "Desktop ended before " + line);
+        return false;
+      }, 20000);
+    await wait("Desktop ready");
+    const metadata = join(dir, "server.json");
+    const before = await readFile(metadata, "utf8");
+    app.stdin.write("close\n");
+    await wait("Desktop choice cancel");
+    assert.equal(await readFile(metadata, "utf8"), before);
+    await mkdir(join(dir, "keep-running"));
+    app.stdin.end("close\n");
+    await wait("Desktop choice retry");
+    assert.deepEqual(await exit, [0, null]);
+    assert.match(log, /Desktop choice stop/);
+    assert.match(log, /Desktop server cleanup complete/);
+    await assert.rejects(readFile(metadata), { code: "ENOENT" });
   },
 );

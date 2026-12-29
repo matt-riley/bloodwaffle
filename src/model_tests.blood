@@ -218,3 +218,16 @@ test "accepted v0.1.4 sends still replay after upgrade without accepting changed
         assert (try replay_send(db, OWNER, prompt, 4)).is_err()
     }
 }
+
+test "search options do not change the v0.1.5 send wire format" {
+    provide { Native } {
+        let message = Action { op: "message", id: 2, kind: "session", requestId: "early", text: "Once" }
+        // A receipt recorded by the tagged v0.1.5 binary.
+        let prior = "v2:96db5d6088787ea31b06f109580cb0db8c8c7566fea77bb76bc55ce7ef92cf5b"
+        let preview = "v2:fdabe76e4a65b73b51e43998155677a5848809faf8a4346b214bccf8002cfce9"
+        assert receipt_hash(message) == prior && matches_receipt(prior, message)
+        assert matches_receipt(preview, message)
+        message.text = "Changed"
+        assert !matches_receipt(prior, message)
+    }
+}

@@ -25,13 +25,33 @@ struct LegacySend {
     after: u64, cursor: str, serial: u64, requestId: str, maxTokens: u64, contextWindow: u64
 }
 
+// Keep the v0.1.5 wire shape stable as unrelated operations gain fields.
+// This type is also used to recognise receipts from the first native build.
+@derive(std.Json)
+struct SendPayload {
+    op: str, coding: Coding, id: u64, subject: u64, role: u64, version: u64
+    name: str, kind: str, text: str, folder: str, model: Option<str>, thinking: Option<str>
+    flag: bool, token: str, attachment: u64, files: Vec<Attachment>
+    after: u64, cursor: str, serial: u64, requestId: str, root: str, maxTokens: u64, contextWindow: u64
+}
+
 fn receipt_hash(a: Action) -> str needs { Native } {
-    let digest = fingerprint(std.json.encode(a))
+    let payload = SendPayload {
+        op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
+        name: a.name.clone(), kind: a.kind.clone(), text: a.text.clone(), folder: a.folder.clone(),
+        model: a.model.clone(), thinking: a.thinking.clone(), flag: a.flag, token: a.token.clone(),
+        attachment: a.attachment, files: a.files.clone(), after: a.after, cursor: a.cursor.clone(),
+        serial: a.serial, requestId: a.requestId.clone(), root: a.root.clone(), maxTokens: a.maxTokens, contextWindow: a.contextWindow,
+    }
+    let digest = fingerprint(std.json.encode(payload))
     "v2:$digest"
 }
 
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
-    if hash.starts_with("v2:") { return hash == receipt_hash(a) }
+    if hash.starts_with("v2:") {
+        // The first native preview included three project search flags.
+        return hash == receipt_hash(a) || hash == "v2:${fingerprint(std.json.encode(a))}"
+    }
     if hash.len() != 64 || !a.root.is_empty() { return false }
     let files: Vec<LegacySendFile> = []
     for f in a.files {

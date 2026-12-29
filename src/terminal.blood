@@ -72,7 +72,10 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
     if a.op == "term-open" {
         if rt.shells.len() + rt.reapers.pending.len() + rt.reapers.workers.len() >= 16 { fail unavailable("Close another terminal first.") }
         let key = secret()?
-        let folder = settings(rt.db, a.id, rt.cfg.folder).folder
+        let folder = verified_folder(rt, who, a.id)?
+        if (!a.folder.is_empty() && folder != a.folder) || (!a.root.is_empty() && a.root != rt.instance) {
+            fail conflict("The server or project changed. Reopen the terminal.")
+        }
         let fd: Vec<i32> = [0]
         let pid = HostControl.term_open(folder, mut fd)
         if pid <= 0 { fail unavailable("Could not open a shell.") }

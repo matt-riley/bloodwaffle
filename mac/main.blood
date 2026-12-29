@@ -100,25 +100,23 @@ struct Owner {
     child: std.sys.IoChild
     instance: str
     dir: str
-    smoke: bool
 }
 
 fn cleanup(move task: Owner) -> u8 needs { Shutdown, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
-    let Owner { child, instance, dir, smoke } = move task
+    let Owner { child, instance, dir } = move task
     let choice = Shutdown.choice()
-    let status = 0u8
     while choice == 2 && (child.try_wait() ?? .None).is_none() {
         if (try std.sys.Fs.write_atomic("$dir/keep-running", instance)).is_ok() {
             match std.sys.IoChild.detach(move child) {
                 .Ok(_) => return 0
                 .Err(err) => {
                     let std.sys.IoDetachError { child: orphan, .. } = move err
-                    std.sys.IoChild.abort(move orphan)
-                    return 1
+                    // Detach failures return the owned handle. Retain it
+                    // while AppKit offers Try Again or an explicit stop.
+                    child = move orphan
                 }
             }
         }
-        if smoke { status = 1; break }
         Shutdown.completed(2)
         choice = Shutdown.choice()
     }
@@ -128,7 +126,7 @@ fn cleanup(move task: Owner) -> u8 needs { Shutdown, std.sys.Fs, std.sys.Stdio, 
     if (child.wait_within(4_000_000_000) ?? .None).is_some() {
         if (try std.sys.IoChild.close_exit(move child)).is_err() { std.sys.Stdio.eprintln("Server shutdown failed.") }
     } else { std.sys.IoChild.abort(move child) }
-    status
+    0
 }
 
 fn launch() -> u8 needs { std.sys.Clock, Mac, Shutdown, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Threads } {
@@ -180,7 +178,7 @@ fn launch() -> u8 needs { std.sys.Clock, Mac, Shutdown, std.sys.Env, std.sys.Fs,
         std.sys.IoChild.abort(move child)
         return failure("Could not sign in to the bundled server.", smoke)
     }
-    let owner = Owner { child: move child, instance, dir, smoke }
+    let owner = Owner { child: move child, instance, dir }
     let worker = std.sys.Thread.spawn(move owner, { move task =>
         let status = cleanup(move task)
         Shutdown.completed(status.to_i32())
