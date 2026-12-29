@@ -163,6 +163,8 @@ let state,
   busy = false;
 let model = "",
   level = "",
+  overrides = {},
+  promptReview = null,
   mode = "prompt",
   modeTurn = "",
   modalSubmit,
@@ -428,6 +430,8 @@ function signOut(message = "", remove = true) {
   clearTabDrafts();
   $("#updates").textContent = "";
   pendingSend = null;
+  overrides = {};
+  promptReview = null;
   modeTurn = "";
   widgetDraft = null;
   clearSuggestions();
@@ -596,13 +600,8 @@ function purgeRevoked(next) {
   if (!reduced.size && !machine) return false;
   const lost = (id) => (roles.get(id)?.role || 0) < 2;
   const inaccessible = (file) => file.document && !roles.has(file.document);
-  const prune = (list) => {
-    if (machine) return [];
-    if (!list) return list;
-    for (let i = list.length - 1; i >= 0; i--)
-      if (inaccessible(list[i])) list.splice(i, 1);
-    return list;
-  };
+  // Keep the opaque document reference so a later send cannot silently
+  // omit it. Labels are resolved only against the current visible rows.
   for (const [id, revision] of revisions) {
     if (machine || lost(id) || lost(revision.subject)) revisions.delete(id);
   }
@@ -612,7 +611,11 @@ function purgeRevoked(next) {
       (machine && draft.mode !== "message" && draft.mode !== "request")
     )
       drafts.delete(id);
-    else draft.attachments = prune(draft.attachments);
+    else if (machine) {
+      draft.attachments = [];
+      draft.overrides = {};
+      draft.promptReview = null;
+    }
   }
   if (
     pendingSend &&
@@ -641,12 +644,14 @@ function purgeRevoked(next) {
     setHTML($("#transcript"), "");
     $("#updates").textContent = "";
     model = level = "";
+    overrides = {};
+    promptReview = null;
   }
   if (revoked || (machine && mode !== "message" && mode !== "request")) {
     prompt.value = "";
     attachments = [];
     setHTML($("#attachment"), "");
-  } else attachments = prune(attachments);
+  } else if (machine) attachments = [];
   return revoked;
 }
 function renderWarning() {
@@ -696,6 +701,8 @@ async function refresh(force = false, route = null) {
             attachments,
             mode,
             modeTurn,
+            overrides,
+            promptReview,
           });
         else drafts.delete(selected);
       }
@@ -746,14 +753,13 @@ async function refresh(force = false, route = null) {
     if (!state.selected) selected = 0;
     const p = item();
     if (route || !old || old.id !== p?.id) {
-      model = state.model;
-      level = state.thinking;
+      overrides = drafts.get(selected)?.overrides || {};
+      promptReview = drafts.get(selected)?.promptReview || null;
       mode = drafts.get(selected)?.mode || (worker(p) ? "prompt" : "message");
       modeTurn = drafts.get(selected)?.modeTurn || "";
-    } else {
-      if (model === previous.model) model = state.model;
-      if (level === previous.thinking) level = state.thinking;
     }
+    model = overrides.model ?? state.model;
+    level = overrides.thinking ?? state.thinking;
     if (!worker(p) && panel) closePanel();
     saveTabDrafts();
     if (
@@ -819,6 +825,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state) run(() => refresh(true));
 });
 function sizePrompt() {
+  trackPrompt();
   if (!prompt.value) {
     prompt.style.height = "";
     return;
@@ -1106,6 +1113,7 @@ function renderComposer(p) {
   if (!isRoom && mode === "request") mode = "message";
   if (!p.running && queuedMode(mode) && !prompt.value) mode = "prompt";
   if (!prompt.value && mode === "prompt") modeTurn = "";
+  trackPrompt();
   const setup = mode === "prompt" && !p.running && !state.models.length;
   if (!isRoom) renderWelcome(canRun, setup);
   const ideas = $("#starters");
@@ -1190,7 +1198,7 @@ function renderComposer(p) {
       .map((f, i) =>
         button(
           "detach",
-          f.path || f.name || row(f.document)?.name || "Document",
+          f.path || f.name || row(f.document)?.name || "Unavailable document",
           "close",
           i,
           "",
@@ -1525,6 +1533,88 @@ function blockedQueue(p) {
     (attachments.length || pendingFiles.get(attachments)?.size)
   );
 }
+// A new session inherits the settings of the space in which it is created.
+// On an existing session, an explicit empty choice falls back to its parent.
+function destination(snapshot, choices = {}) {
+  const space = snapshot.byId.get(snapshot.selected)?.kind !== "session";
+  return {
+    kind: "reviewed-model",
+    token: snapshot.modelCatalog,
+    folder: snapshot.folder,
+    name:
+      (choices.model ?? snapshot.model) ||
+      (space && snapshot.model) ||
+      snapshot.inheritedModel ||
+      (snapshot.missingDefault ? "" : snapshot.models[0]),
+    cursor:
+      (choices.thinking ?? snapshot.thinking) ||
+      (space && snapshot.thinking) ||
+      snapshot.inheritedThinking ||
+      "",
+  };
+}
+function trackPrompt() {
+  if (!prompt.value && !attachments.length) promptReview = null;
+  else if (
+    state &&
+    !promptReview &&
+    mode === "prompt" &&
+    worker(item()) &&
+    !item().running &&
+    state.models.length
+  )
+    promptReview = destination(state, overrides);
+}
+function destinationText(target) {
+  return [
+    "Model · " + (target.name || "Unavailable"),
+    "Thinking · " +
+      (target.cursor ? thinkingLabel(target.cursor) : "Provider default"),
+    "Project · " + target.folder,
+  ].join("\n");
+}
+function reviewPrompt() {
+  const current = destination(state, overrides);
+  if (!current.token || !current.name || !state.models.includes(current.name))
+    throw new Error("Choose an available model before sending.");
+  if (!promptReview || JSON.stringify(promptReview) === JSON.stringify(current))
+    return current;
+  const id = selected,
+    credential = auth;
+  dialog(
+    "Review changed destination",
+    "<p>The provider, thinking level or project changed. Review these settings before sending your draft.</p>" +
+      '<pre class="review">' +
+      esc(destinationText(current)) +
+      "</pre>" +
+      submit("Use current settings"),
+    () => {
+      if (selected !== id || credential !== auth) return;
+      modal.close();
+      if (
+        JSON.stringify(current) !==
+        JSON.stringify(destination(state, overrides))
+      )
+        return reviewPrompt();
+      promptReview = current;
+      prompt.focus();
+    },
+  );
+  return null;
+}
+// A transport or gateway failure may hide a committed send. Retry the
+// original envelope once, while this sender still owns it.
+const definitive = (error) =>
+  error.status >= 400 && error.status < 500 && error.status !== 408;
+async function deliver({ op, body }, current) {
+  const ownerToken = auth;
+  try {
+    return await api(op, body);
+  } catch (error) {
+    if (definitive(error) || auth !== ownerToken || !current()) throw error;
+    return api(op, body);
+  }
+}
 async function sendOnce(p, text) {
   const op = p.running && mode === "prompt" ? "follow_up" : mode;
   const revision =
@@ -1533,8 +1623,7 @@ async function sendOnce(p, text) {
     p.id,
     mode,
     text,
-    model,
-    level,
+    overrides,
     attachments,
     revision,
   ]);
@@ -1546,6 +1635,7 @@ async function sendOnce(p, text) {
     pendingSend.body.id === p.id &&
     pendingSend.body.text === text;
   if (!retryQueue && pendingSend?.key !== key) {
+    if (op === "prompt") checkAttachments([]);
     const token = mode === "prompt" ? modeTurn || state.live.turn : modeTurn;
     if (
       (queuedMode(op) || (mode === "prompt" && modeTurn)) &&
@@ -1554,6 +1644,8 @@ async function sendOnce(p, text) {
       throw new Error(
         "This turn has finished. Choose a message mode for your draft.",
       );
+    const target = op === "prompt" ? reviewPrompt() : null;
+    if (op === "prompt" && !target) return null;
     pendingSend = {
       key,
       op,
@@ -1563,9 +1655,9 @@ async function sendOnce(p, text) {
         text,
         ...(queuedMode(op) && { token }),
         ...revision,
-        ...(model !== state.model && { model }),
-        ...(level !== state.thinking && { thinking: level }),
         kind: op === "message" && p.kind !== "session" ? "session" : "",
+        ...target,
+        ...(target && overrides),
         requestId: crypto.randomUUID(),
         files:
           op === "prompt" ? attachments.map(({ size, ...file }) => file) : [],
@@ -1573,22 +1665,23 @@ async function sendOnce(p, text) {
     };
   }
   const request = pendingSend;
-  const ownerToken = auth;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const result = await api(request.op, request.body);
+  try {
+    const result = await deliver(request, () => request === pendingSend);
+    if (request === pendingSend) pendingSend = null;
+    return request.op === "prompt" ? result.id : result.destination || p.id;
+  } catch (error) {
+    if (definitive(error)) {
       if (request === pendingSend) pendingSend = null;
-      return request.op === "prompt" ? result.id : result.destination || p.id;
-    } catch (error) {
-      // Only a definitive rejection lets the next submit resolve a new
-      // operation. A gateway or transport failure may hide a committed send.
-      if (error.status >= 400 && error.status < 500 && error.status !== 408) {
-        if (request === pendingSend) pendingSend = null;
-        throw error;
+      if (
+        error.status === 409 &&
+        request.op === "prompt" &&
+        p.id === selected
+      ) {
+        await refresh(true);
+        if (p.id === selected && !modal.open && !reviewPrompt()) return null;
       }
-      if (attempt || auth !== ownerToken || pendingSend !== request)
-        throw error;
     }
+    throw error;
   }
 }
 async function send() {
@@ -1611,6 +1704,7 @@ async function send() {
   try {
     const sentMode = mode;
     const id = await sendOnce(p, text);
+    if (id === null) return;
     revisions.delete(p.id);
     if (p.id !== selected || navigation) {
       const draft = drafts.get(p.id);
@@ -2433,7 +2527,11 @@ function choices() {
     if (docs.length)
       list +=
         '<hr><p class="dim">Attach a document</p>' +
-        docs.map((d) => button("attach", d.name, "file", d.id)).join("");
+        docs
+          .map((d) =>
+            button("attach", d.name, "file", JSON.stringify(documentFile(d))),
+          )
+          .join("");
   }
   dialog("Compose", '<div class="menu">' + list + "</div>");
 }
@@ -2500,8 +2598,14 @@ async function models() {
   );
 }
 function chooseModel(value) {
-  model = value;
-  if (!thinkingLevels(model).includes(level)) level = "default";
+  model = overrides.model = value;
+  if (!thinkingLevels(model).includes(level))
+    level = overrides.thinking = "default";
+  if (promptReview) {
+    const choice = destination(state, overrides);
+    promptReview.name = choice.name;
+    if (overrides.thinking !== undefined) promptReview.cursor = choice.cursor;
+  }
   modal.close();
   renderComposer(item());
   prompt.focus();
@@ -3252,7 +3356,7 @@ async function act(key, value, size) {
       break;
     }
     case "attach":
-      attach([{ document: id }]);
+      attach([JSON.parse(value)]);
       break;
     case "suggestion":
       selectSuggestion(id);
@@ -3302,7 +3406,9 @@ async function act(key, value, size) {
       );
       break;
     case "level":
-      level = value;
+      level = overrides.thinking = value;
+      if (promptReview)
+        promptReview.cursor = destination(state, overrides).cursor;
       modal.close();
       renderComposer(item());
       prompt.focus();
@@ -3515,19 +3621,28 @@ async function widgetSend(p, text, alive) {
   if (!chat || chat.kind !== "session" || chat.role < 2 || !chat.active)
     throw new Error("This widget needs a writable session.");
   const op = worker(chat) ? "prompt" : "request";
+  // The target is the parent session. Ignore settings on the widget itself.
+  const target =
+    op === "prompt" ? destination({ ...state, model: "", thinking: "" }) : null;
   const message = "From " + p.name + " · Revision " + p.version + "\n" + text;
   if (
     !(await askWidget(
       (op === "prompt" ? "Run the agent in " : "Request a run in ") +
         chat.name +
         "?",
-      message,
+      target ? destinationText(target) + "\n\n" + message : message,
       op === "prompt" ? "Run request" : "Request",
     )) ||
     !alive()
   )
     return false;
-  await api(op, { id: chat.id, text: message });
+  const body = {
+    id: chat.id,
+    text: message,
+    ...target,
+    requestId: crypto.randomUUID(),
+  };
+  await deliver({ op, body }, alive);
   toast(op === "prompt" ? "Sent to the agent" : "Sent for approval");
   await refresh(true);
   return true;
@@ -3699,10 +3814,19 @@ async function versions(p, version = 0) {
 }
 
 const pendingFiles = new WeakMap();
+const documentFile = (doc) => ({ document: doc.id, version: doc.version });
 function checkAttachments(files) {
   const all = [...attachments, ...files];
   for (const batch of pendingFiles.get(attachments) || []) all.push(...batch);
   if (all.length > 8) throw new Error("Attach up to eight items.");
+  for (const file of all) {
+    if (!file.document) continue;
+    const doc = row(file.document);
+    if (!doc?.active || !file.version || doc.version !== file.version)
+      throw new Error(
+        "An attached document changed or is unavailable. Remove it and review the current version.",
+      );
+  }
   const bytes = all.reduce(
     (n, f) => n + (f.document ? row(f.document)?.documentBytes || 0 : f.size),
     0,
@@ -4005,13 +4129,14 @@ function highlight(step) {
 function selectSuggestion(index) {
   const pick = choicesAtCursor[index];
   if (!pick) return;
-  if (pick.kind === "document") checkAttachments([{ document: pick.id }]);
+  const file = pick.kind === "document" && documentFile(pick);
+  if (file) checkAttachments([file]);
   const inserted = (pick.kind === "template" ? "/" : "@") + pick.name + " ";
   prompt.setRangeText(inserted, mentionStart, prompt.selectionStart, "end");
   saveTabDrafts();
   clearSuggestions();
   sizePrompt();
-  if (pick.kind === "document") attach([{ document: pick.id }]);
+  if (file) attach([file]);
   prompt.focus();
 }
 prompt.addEventListener("blur", clearSuggestions);

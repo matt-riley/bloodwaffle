@@ -374,6 +374,10 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await p.getByRole("option", { name: /Welcome/ }).click();
     await btn(p, "Welcome").last().waitFor();
     await click(p, "Send");
+    // Saving provider limits changed the catalogue while the draft was open.
+    await click(p, "Use current settings");
+    assert.equal(requests.length, 0);
+    await click(p, "Send");
     await btn(p, "Allow write?").waitFor();
     assert.match(
       await p.locator("#updates").textContent(),
@@ -2020,6 +2024,180 @@ test("losing access elsewhere preserves this draft, widget and document attachme
   assert.equal(await page.locator("#attachment button").innerText(), "Welcome");
 });
 
+for (const source of ["attachment menu", "mention"])
+  test(
+    "the " + source + " pins the document revision until reattached",
+    async (t) => {
+      const { page, api, requests } = await ownerPage(t);
+      const token = await browserToken(page);
+      const prompt = page.locator("#prompt");
+      const menu = async () => {
+        await click(page, "Attach or change message mode");
+        await click(page.getByRole("dialog"), "Welcome");
+      };
+      if (source === "mention") {
+        await prompt.fill("@Wel");
+        await page.getByRole("option", { name: /Welcome/ }).waitFor();
+        await prompt.press("Tab");
+      } else await menu();
+      const chip = page.locator("#attachment button");
+      await chip.waitFor();
+      await prompt.fill("/plan Review this attachment");
+      const sends = [];
+      await page.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.op === "prompt") {
+          sends.push(body);
+          if (sends.length === 1)
+            await api(token, {
+              op: "edit",
+              id: 3,
+              version: 1,
+              text: "Updated shared content",
+            });
+        }
+        return route.continue();
+      });
+      allowApiFailure(page, "prompt", 409);
+      const rejected = apiResponse(page, "prompt");
+      await click(page, "Send");
+      assert.equal((await rejected).status(), 409);
+      await page.getByText(/attached document changed/i).waitFor();
+      assert.equal(requests.length, 0);
+      assert.equal(await prompt.inputValue(), "/plan Review this attachment");
+      assert.deepEqual(sends[0].files, [{ document: 3, version: 1 }]);
+      await chip.click();
+      await menu();
+      await click(page, "Send");
+      await page.locator(".entry.assistant").waitFor();
+      assert.equal(sends.length, 2);
+      assert.notEqual(sends[0].requestId, sends[1].requestId);
+      assert.deepEqual(sends[1].files, [{ document: 3, version: 2 }]);
+      assert.equal(requests.length, 1);
+      assert.match(requests[0].at(-1).content, /Updated shared content/);
+      assert.match(
+        (
+          await api(token, {
+            op: "state",
+            id: Number(page.url().split("#")[1]),
+          })
+        ).status,
+        /Read-only/,
+      );
+    },
+  );
+
+test("a new session reviews the provider, level and folder before an in-flight settings change", async (t) => {
+  const { page, api, requests } = await ownerPage(t, {
+    reasoning: true,
+  });
+  const token = await browserToken(page);
+  const before = await api(token, { op: "state", id: 2 });
+  const folder = before.folder;
+  const other = join(folder, "new project");
+  await mkdir(other);
+  const prompt = page.locator("#prompt");
+  await prompt.fill("/plan Keep my intent");
+  const sends = [];
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "prompt") {
+      sends.push(body);
+      if (sends.length === 1)
+        await api(token, {
+          op: "defaults",
+          id: 2,
+          folder: other,
+          thinking: "low",
+        });
+    }
+    return route.continue();
+  });
+  allowApiFailure(page, "prompt", 409);
+  const rejected = apiResponse(page, "prompt");
+  await click(page, "Send");
+  assert.equal((await rejected).status(), 409);
+  assert.equal(requests.length, 0);
+  const review = page.getByRole("dialog");
+  await review.getByText(/new project/).waitFor();
+  assert.match(await review.innerText(), /localtest\/test-model/);
+  assert.match(await review.innerText(), /low/);
+  await click(review, "Use current settings");
+  assert.equal(requests.length, 0);
+  assert.equal(await prompt.inputValue(), "/plan Keep my intent");
+  await click(page, "Send");
+  await page.locator(".entry.assistant").waitFor();
+  assert.equal(sends.length, 2);
+  assert.equal(sends[0].kind, "reviewed-model");
+  assert.equal(sends[0].name, "localtest/test-model");
+  assert.equal(sends[0].token, before.modelCatalog);
+  assert.equal(sends[0].folder, folder);
+  assert.equal(sends[0].cursor, "");
+  assert.equal(sends[1].folder, other);
+  assert.equal(sends[1].cursor, "low");
+  assert.ok(!("thinking" in sends[1]) && !("model" in sends[1]));
+  assert.notEqual(sends[0].requestId, sends[1].requestId);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].at(-1).content, /Keep my intent/);
+});
+
+test("an inherited model change requires fresh review and empty overrides remain explicit", async (t) => {
+  const { page, api, providerBase, requests } = await ownerPage(t, {
+    reasoning: true,
+  });
+  const token = await browserToken(page);
+  await api(token, {
+    op: "add-provider",
+    name: "second",
+    kind: "openai-completions",
+    model: "alternative",
+    folder: providerBase,
+    flag: true,
+  });
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Inherited",
+  });
+  await click(page, "Inherited");
+  await page.waitForURL("**/#" + id);
+  await page.locator("#prompt").fill("Review inherited settings");
+  const changed = page.waitForResponse(
+    async (r) =>
+      r.url().endsWith("/api") &&
+      r.status() === 200 &&
+      r.request().postDataJSON().op === "state" &&
+      (await r.json()).inheritedModel === "second/alternative",
+  );
+  await api(token, {
+    op: "defaults",
+    id: 2,
+    model: "second/alternative",
+    thinking: "medium",
+  });
+  await changed;
+  await click(page, "Send");
+  const review = page.getByRole("dialog");
+  await review.getByText(/second\/alternative/).waitFor();
+  assert.equal(requests.length, 0);
+  await click(review, "Use current settings");
+  await click(page, "Default model");
+  await click(page.getByRole("dialog"), "Default model");
+  await click(page, "Thinking");
+  await click(page, "Inherit");
+  const response = apiResponse(page, "prompt");
+  await click(page, "Send");
+  const sent = (await response).request().postDataJSON();
+  assert.equal(sent.id, id);
+  assert.equal(sent.name, "second/alternative");
+  assert.equal(sent.cursor, "medium");
+  assert.equal(sent.model, "");
+  assert.equal(sent.thinking, "");
+  await page.locator(".entry.assistant").waitFor();
+  assert.equal(requests.length, 1);
+});
+
 test("saved options refresh the composer without overwriting explicit changes", async (t) => {
   const { page, api } = await ownerPage(t, { reasoning: true });
   const token = await browserToken(page);
@@ -2044,6 +2222,14 @@ test("saved options refresh the composer without overwriting explicit changes", 
   await api(token, { op: "defaults", id, model: "", thinking: "medium" });
   await btn(page, "Default model").waitFor();
   assert(await btn(page, "high").isVisible());
+  await page.locator("#prompt").fill("Use my explicit thinking level");
+  const response = apiResponse(page, "prompt");
+  await click(page, "Send");
+  const sent = (await response).request().postDataJSON();
+  assert.equal(sent.thinking, "high");
+  assert.equal(sent.cursor, "high");
+  assert.ok(!("model" in sent));
+  await page.locator(".entry.assistant").waitFor();
 });
 test("document markdown retains ordered starts, task state and image descriptions without active content", async (t) => {
   const { page, api } = await ownerPage(t);
@@ -2111,10 +2297,22 @@ test("widget requests need fresh confirmation after presentation", async (t) => 
   });
   const accept = btn(page, "Run request");
   await accept.waitFor();
+  const target = await api(token, { op: "state", id });
+  const summary = await page.getByRole("dialog").innerText();
+  assert.ok(summary.includes(target.folder));
+  assert.ok(summary.includes(target.models[0]));
   await page.locator("#dialogForm").evaluate((form) => form.requestSubmit());
   assert(await accept.isVisible());
   assert.equal(requests.length, 0);
+  const response = apiResponse(page, "prompt");
   await accept.click();
+  const signed = (await response).request().postDataJSON();
+  assert.equal(signed.kind, "reviewed-model");
+  assert.equal(signed.name, target.models[0]);
+  assert.equal(signed.token, target.modelCatalog);
+  assert.equal(signed.folder, target.folder);
+  assert.equal(signed.cursor, "");
+  assert.ok(signed.requestId);
   await btn(page, "Run request").waitFor({ state: "detached" });
   await click(page, "Requests");
   await page.locator(".entry.assistant").waitFor();
@@ -2173,7 +2371,7 @@ test("a gateway timeout retains the committed prompt's request id", async (t) =>
   await page.route("**/api", async (route) => {
     const body = route.request().postDataJSON();
     if (body.op === "prompt") {
-      sends.push(body);
+      sends.push(route.request().postData());
       if (sends.length === 1) {
         const response = await route.fetch();
         assert(response.ok());
@@ -2190,8 +2388,23 @@ test("a gateway timeout retains the committed prompt's request id", async (t) =>
   await click(page, "Send");
   await page.locator(".entry.assistant").waitFor();
   assert.equal(sends.length, 2);
-  assert.deepEqual(sends[0], sends[1]);
+  assert.equal(sends[0], sends[1]);
+  const first = JSON.parse(sends[0]);
+  assert.equal(first.kind, "reviewed-model");
+  assert.ok(first.token && first.requestId);
   assert.equal(requests.length, 1);
+  const id = Number(page.url().split("#")[1]);
+  const prompts = async () =>
+    (await api(token, { op: "state", id })).events.filter(
+      (e) => e.kind === "prompt",
+    );
+  assert.equal((await prompts()).length, 1);
+  await page.locator("#prompt").fill("Exactly once");
+  await click(page, "Send");
+  await page.locator(".entry.assistant").nth(1).waitFor();
+  assert.equal(sends.length, 3);
+  assert.notEqual(first.requestId, JSON.parse(sends[2]).requestId);
+  assert.equal((await prompts()).length, 2);
   assert.equal(
     (await api(token, { op: "state" })).rows.filter((r) => r.kind === "session")
       .length,
