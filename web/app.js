@@ -91,7 +91,7 @@ function icon(key) {
 }
 const esc = escapeText;
 const ell = (value) => '<span class="ellipsis">' + esc(value) + "</span>";
-const button = (act, text, glyph = "", id = "", cls = "row") =>
+const button = (act, text, glyph = "", id = "", cls = "row", pressed) =>
   '<button type="button" data-act="' +
   act +
   '" data-id="' +
@@ -99,6 +99,8 @@ const button = (act, text, glyph = "", id = "", cls = "row") =>
   '" class="' +
   cls +
   '"' +
+  (pressed === undefined ? "" : ' aria-pressed="' + pressed + '"') +
+  (act === "fold" ? ' aria-expanded="' + !folded.has(id) + '"' : "") +
   (act === "open"
     ? ' title="' +
       esc(text) +
@@ -305,8 +307,12 @@ function markdown(html) {
   }
   return t.innerHTML;
 }
-function toast(message) {
-  const el = modal.open ? $("#modalError") : $("#toast");
+function toast(message, error = false) {
+  let el = $("#toast");
+  if (modal.open) {
+    $(error ? "#modalStatus" : "#modalError").hidden = true;
+    el = $(error ? "#modalError" : "#modalStatus");
+  } else el.setAttribute("role", error ? "alert" : "status");
   el.textContent = message;
   el.hidden = false;
   if (!modal.open) {
@@ -315,7 +321,7 @@ function toast(message) {
   }
 }
 function showError(error) {
-  if (error.name !== "AbortError") toast(error.message || String(error));
+  if (error.name !== "AbortError") toast(error.message || String(error), true);
 }
 function run(task) {
   Promise.resolve().then(task).catch(showError);
@@ -332,6 +338,7 @@ function dialog(title, html, onSubmit = null, wide = false) {
     ib("close", "Close", "close", "", "end") +
     '</div><form id="dialogForm">' +
     html +
+    '<p id="modalStatus" role="status" hidden></p>' +
     '<p id="modalError" role="alert" class="error" hidden></p></form>';
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
@@ -1081,8 +1088,23 @@ function sizePrompt() {
     Math.min(prompt.scrollHeight, window.innerHeight * 0.25) + "px";
 }
 prompt.addEventListener("input", sizePrompt);
+function syncRail() {
+  const visible = small.matches
+    ? app.classList.contains("open")
+    : !app.classList.contains("collapsed");
+  for (const toggle of [
+    $("#rail .brand button"),
+    $("#scrim"),
+    $("#bar .collapse"),
+  ]) {
+    if (!toggle) continue;
+    toggle.setAttribute("aria-controls", "rail");
+    toggle.setAttribute("aria-expanded", String(visible));
+  }
+}
 function setDrawer(open) {
   app.classList.toggle("open", open);
+  syncRail();
   $("#work").inert = open;
   if (open) $("#rail [data-act=rail]").focus();
   else if (small.matches && $("#rail").contains(document.activeElement))
@@ -1263,6 +1285,16 @@ function renderBar(p) {
       sharing +
       tools,
   );
+  syncRail();
+  for (const toggle of $("#bar").querySelectorAll(
+    '[data-act="files"],[data-act="terminal"]',
+  )) {
+    toggle.setAttribute("aria-controls", "panel");
+    toggle.setAttribute(
+      "aria-expanded",
+      String(toggle.classList.contains("on")),
+    );
+  }
 }
 // The server supplies the available actions and the exact version reviewed.
 const actionButton = (a) =>
@@ -2243,7 +2275,7 @@ function itemMenu(p) {
       add("new-doc", "New document", "file");
       add("new-widget", "New widget", "widget");
     }
-    if (state.rows.some((r) => r.parent === p.id))
+    if (state.children.has(p.id))
       add("fold", folded.has(p.id) ? "Expand" : "Collapse", "down");
     add("pin", p.pinned ? "Unpin" : "Pin", "pin");
     if (p.role >= 3 && p.id !== 1) add("rename", "Rename", "edit");
@@ -2260,6 +2292,21 @@ function itemMenu(p) {
   } else if (p.archived && p.role >= 3) add("restore", "Restore", "archive");
   else list = "<p>Restore the parent space to access this item.</p>";
   dialog(p.name, '<div class="menu">' + list + "</div>");
+  $("#dialogForm").onclick = (event) => {
+    const current = row(p.id);
+    if (
+      current &&
+      current.active === p.active &&
+      current.role === p.role &&
+      current.name === p.name &&
+      current.pinned === p.pinned &&
+      current.isolated === p.isolated
+    )
+      return;
+    event.stopPropagation();
+    modal.close();
+    toast("This item has changed. Reopen its options.");
+  };
 }
 async function update(op, data) {
   const r = await api(op, data);
@@ -2397,7 +2444,13 @@ function accessChanges(id, data, render) {
       const decision = ask(...confirmation);
       active = $("#dialogForm");
       if (!(await decision)) {
-        if (op === "retire" && current()) render(data);
+        if (op === "retire" && current()) {
+          render(data);
+          modal
+            .querySelector('[data-act=retire][data-id="' + body.subject + '"]')
+            ?.focus({ preventScroll: true });
+          modal.scrollTop = scroll;
+        }
         return;
       }
       if (!current()) return;
@@ -2678,6 +2731,7 @@ function people(data, selectedGroup = 0, draft = "") {
     const { act, id } = button.dataset;
     const subject = Number(id);
     const target = data.rows.find((row) => row.id === subject);
+    if (!target) return;
     const focus = '[data-id="' + subject + '"]';
     switch (act) {
       case "work":
@@ -3013,6 +3067,7 @@ async function models() {
             "terminal",
             "",
             "row " + (!model ? "chosen" : ""),
+            !model,
           )
         : "") +
       state.models
@@ -3023,6 +3078,7 @@ async function models() {
             m === model ? "check" : "",
             m,
             "row " + (m === model ? "chosen" : ""),
+            m === model,
           ),
         )
         .join("") +
@@ -3346,16 +3402,19 @@ async function changes(commit = "", path = "") {
       const pages = [r];
       function display(index) {
         const r = pages[index];
+        let inHunk = index > 0 && pages[index - 1].inHunk;
         const lines = r.patch.split("\n").map((line) => {
+          if (line.startsWith("@@")) inHunk = true;
           const style = line.startsWith("@@")
             ? "hunk"
-            : line.startsWith("+")
+            : inHunk && line.startsWith("+")
               ? "added"
-              : line.startsWith("-")
+              : inHunk && line.startsWith("-")
                 ? "removed"
                 : "";
           return '<span class="' + style + '">' + esc(line) + "</span>";
         });
+        r.inHunk = inHunk;
 
         const controls =
           r.patchTruncated || index > 0
@@ -3652,10 +3711,32 @@ function selectList(title, rows, action) {
       "</div>",
   );
 }
+const placeActions = new Set([
+  "open",
+  "menu",
+  "fold",
+  "pin",
+  "restore",
+  "archive-item",
+  "review-tool",
+  "rename",
+  "new-project",
+  "new-chat",
+  "new-doc",
+  "new-widget",
+  "widget-code",
+  "versions",
+  "defaults",
+  "coding",
+  "privacy",
+  "share",
+]);
 async function act(key, value, size) {
   if (navigation) return;
   const id = Number(value),
-    p = row(id) || item();
+    p = placeActions.has(key) ? row(id) : item();
+  if (!p && placeActions.has(key))
+    return toast("This item is no longer available.");
   switch (key) {
     case "retry-route":
       if (startupRetry && auth) await navigate(startupRetry.id, true);
@@ -3667,6 +3748,7 @@ async function act(key, value, size) {
       if (small.matches) setDrawer(!app.classList.contains("open"));
       else {
         app.classList.toggle("collapsed");
+        syncRail();
         $(
           app.classList.contains("collapsed")
             ? "#bar .collapse"
@@ -3738,6 +3820,7 @@ async function act(key, value, size) {
       itemMenu(p);
       break;
     case "fold":
+      if (!state.children.has(id)) return modal.close();
       if (folded.has(id)) folded.delete(id);
       else folded.add(id);
       modal.close();
@@ -4008,6 +4091,7 @@ async function act(key, value, size) {
                 t === level ? "check" : "",
                 t,
                 "row " + (t === level ? "chosen" : ""),
+                t === level,
               ),
             )
             .join("") +
@@ -4060,9 +4144,12 @@ async function act(key, value, size) {
       prompt.focus();
       break;
     }
-    case "copy-event":
-      await copy(state.events.find((e) => e.id === id).text);
+    case "copy-event": {
+      const event = state.events.find((e) => e.id === id);
+      if (!event) return toast("This message is no longer available.");
+      await copy(event.text);
       break;
+    }
     case "edit":
       beginEditing();
       break;
@@ -4843,6 +4930,7 @@ function clearSuggestions() {
   choicesAtCursor = [];
   $("#mentions").hidden = true;
   $("#mentions").replaceChildren();
+  prompt.setAttribute("aria-expanded", "false");
   prompt.removeAttribute("aria-activedescendant");
 }
 function highlight(step) {
@@ -4911,7 +4999,7 @@ prompt.addEventListener("input", () => {
               i +
               '" id="pick' +
               i +
-              '" role="option">' +
+              '" role="option" tabindex="-1">' +
               icon(
                 c.kind === "document"
                   ? "file"
@@ -4927,6 +5015,7 @@ prompt.addEventListener("input", () => {
           )
           .join("");
         box.hidden = false;
+        prompt.setAttribute("aria-expanded", "true");
         highlight(0);
       }),
     90,

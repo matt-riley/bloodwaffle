@@ -2864,6 +2864,16 @@ test("membership changes preserve keyboard focus, scroll and pending group text 
   await name.fill("Later");
   const picker = page.getByLabel("Manage group");
   await picker.selectOption(String(second.id));
+  await btn(page, "Remove group").press("Enter");
+  await click(page, "Cancel");
+  await btn(page, "Remove group").waitFor();
+  assert.ok(
+    await btn(page, "Remove group").evaluate(
+      (el) => document.activeElement === el,
+    ),
+  );
+  assert.equal(await picker.inputValue(), String(second.id));
+  assert.equal(await name.inputValue(), "Later");
   const member = page.getByRole("checkbox", { name: "Member" });
   await member.focus();
   // Checking the first member hides Remove group, reducing the scroll range.
@@ -3240,6 +3250,220 @@ test("document markdown retains ordered starts, task state and image description
   assert.match(await article.innerText(), /Example image/);
   assert.equal(await article.locator("input,img,a[href],script").count(), 0);
 });
+test("touch and keyboard menus expose actions and omit folds for archived children", async (t) => {
+  const { base, link, api } = await setup(t);
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, {
+    viewport: { width: 1024, height: 768 },
+    hasTouch: true,
+  });
+  page.setDefaultTimeout(6500);
+  await page.goto(base + "/#owner=" + link);
+  const options = btn(page, "Welcome options");
+  assert.equal(
+    await options.evaluate((el) => getComputedStyle(el).opacity),
+    "1",
+  );
+  await options.tap();
+  await btn(page, "Rename").waitFor();
+  await btn(page, "Close").tap();
+  const toggle = btn(page, "Workspace options");
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await btn(page, "Collapse").press("Enter");
+  await options.waitFor({ state: "hidden" });
+  assert(await toggle.evaluate((el) => document.activeElement === el));
+  await page.keyboard.press("Enter");
+  await btn(page, "Expand").press("Enter");
+  await options.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const show = btn(page, "Show sidebar");
+  await show.tap();
+  await options.tap();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await page.keyboard.press("Escape");
+  assert.equal(await show.getAttribute("aria-expanded"), "false");
+  await show.press("Enter");
+  await btn(page, "Hide sidebar").waitFor();
+  assert.equal(
+    await page.locator("#bar .collapse").getAttribute("aria-expanded"),
+    "true",
+  );
+  await api(await browserToken(page), { op: "archive", id: 3, flag: true });
+  await options.waitFor({ state: "hidden" });
+  await toggle.press("Enter");
+  await btn(page, "New document").waitFor();
+  assert.equal(await btn(page, "Collapse").count(), 0);
+  await page.keyboard.press("Escape");
+  assert(await toggle.evaluate((el) => document.activeElement === el));
+});
+
+test("panel toggles and prompt combobox follow keyboard selection and dismissal", async (t) => {
+  const { page, api } = await ownerPage(t);
+  await api(await browserToken(page), {
+    op: "create",
+    id: 2,
+    kind: "document",
+    name: "Welcome notes",
+  });
+  await btn(page, "Welcome notes").waitFor();
+  const files = btn(page, "Files");
+  assert.equal(await files.getAttribute("aria-expanded"), "false");
+  await files.press("Enter");
+  await btn(page, "Close panel").waitFor();
+  assert.equal(await files.getAttribute("aria-expanded"), "true");
+  assert.equal(
+    await btn(page, "Terminal").getAttribute("aria-expanded"),
+    "false",
+  );
+  await page.keyboard.press("Escape");
+  assert.equal(await files.getAttribute("aria-expanded"), "false");
+  await page.locator('#actions [data-act="model"]').press("Enter");
+  const active = page.locator("#modal .chosen");
+  await active.waitFor();
+  assert.equal(await active.getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("Escape");
+  await page.locator('#actions [data-act="thinking"]').press("Enter");
+  await active.waitFor();
+  assert.equal(await active.getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("Escape");
+  const input = page.getByRole("combobox", { name: "Message", exact: true });
+  await input.fill("@Wel");
+  const selected = page.getByRole("option", { selected: true });
+  await selected.waitFor();
+  assert.equal(await input.getAttribute("aria-expanded"), "true");
+  assert.equal(await input.getAttribute("aria-activedescendant"), "pick0");
+  assert.equal(await selected.getAttribute("id"), "pick0");
+  await input.press("ArrowDown");
+  assert.equal(await input.getAttribute("aria-activedescendant"), "pick1");
+  assert.equal(await selected.getAttribute("id"), "pick1");
+  await input.press("Escape");
+  assert.equal(await input.getAttribute("aria-expanded"), "false");
+  assert.equal(await input.getAttribute("aria-activedescendant"), null);
+  await input.fill("@Welco");
+  await selected.waitFor();
+  await input.press("Enter");
+  assert.equal(await input.getAttribute("aria-expanded"), "false");
+  assert.equal(await input.getAttribute("aria-activedescendant"), null);
+  assert.match(await input.inputValue(), /^@Welcome/);
+});
+
+test("dialog copy success is announced as status without a visible alert", async (t) => {
+  const { page } = await ownerPage(t);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async () => {} },
+    });
+  });
+  await click(page, "Settings");
+  await click(page, "Devices and links");
+  await click(page, "Sign in on another device");
+  await click(page, "Copy link");
+  await page.getByText("Copied", { exact: true }).waitFor();
+  const modal = page.getByRole("dialog");
+  assert.equal(await modal.getByRole("alert").count(), 0);
+  assert.equal(await modal.getByRole("status").innerText(), "Copied");
+});
+
+test("Changes keeps metadata separate from repeated signs in a hunk", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  const git = await repository(folder);
+  await writeFile(join(folder, "note.txt"), "--- old\n");
+  git("add", "note.txt");
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-qm",
+    "Signs",
+  );
+  await writeFile(join(folder, "note.txt"), "+++ new\n");
+  await click(page, "Files");
+  await click(page, "Changes");
+  await page.locator('[data-act="patch"][data-id="note.txt"]').click();
+  await page.locator(".diff .hunk").waitFor();
+  assert.deepEqual(await page.locator(".diff .removed").allTextContents(), [
+    "---- old",
+  ]);
+  assert.deepEqual(await page.locator(".diff .added").allTextContents(), [
+    "++++ new",
+  ]);
+  const text = await page.locator(".diff").innerText();
+  assert.match(text, /^--- .*note\.txt$/m);
+  assert.match(text, /^\+\+\+ .*note\.txt$/m);
+});
+
+test("a trimmed event cannot copy a missing or newer message", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const { destination: id } = await api(token, {
+    op: "message",
+    kind: "session",
+    id: 2,
+    text: "First post",
+    requestId: "first",
+  });
+  await click(page, "First post");
+  const old = await btn(page, "Copy message").elementHandle();
+  await page.evaluate(() => {
+    window.copied = [];
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (s) => window.copied.push(s) },
+    });
+  });
+  // Simulate the server returning a replacement projection after retention.
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "state" || body.id !== id) return route.continue();
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const data = await response.json();
+    if (data) {
+      data.append = false;
+      data.events = data.events.filter((e) => e.text !== "First post");
+    }
+    await route.fulfill({ response, json: data });
+  });
+  await api(token, {
+    op: "message",
+    id,
+    text: "Newer post",
+    requestId: "newer",
+  });
+  await page
+    .locator(".entry .body")
+    .filter({ hasText: "Newer post" })
+    .waitFor();
+  await old.evaluate((button) => {
+    document.body.append(button);
+    button.click();
+    button.remove();
+  });
+  await page.getByText("This message is no longer available.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.copied), []);
+  await click(page, "Copy message");
+  await page.getByText("Copied", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.copied), ["Newer post"]);
+});
+
+test("a superseded item menu cannot act on a newly archived row", async (t) => {
+  const { page, api } = await ownerPage(t);
+  await click(page, "Welcome options");
+  await btn(page, "Rename").waitFor();
+  await api(await browserToken(page), { op: "archive", id: 3, flag: true });
+  await page
+    .locator('#tree [data-id="3"]')
+    .first()
+    .waitFor({ state: "detached" });
+  await click(page, "Rename");
+  await page.getByText("This item has changed. Reopen its options.").waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
 test("sidebar refresh retains keyboard focus on the same action", async (t) => {
   const { page, api } = await ownerPage(t);
   const token = await browserToken(page);
