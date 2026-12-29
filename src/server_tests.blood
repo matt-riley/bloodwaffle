@@ -105,11 +105,15 @@ test "invalid turns are rejected before copying history and approved requests re
                 rejected(mut rt, OWNER, Action { op: "approve-plan", id, subject: 999 }, 409)
                 rejected(mut rt, OWNER, Action { op: "approve", id: 2, subject }, 400)
                 rejected(mut rt, OWNER, Action { op: "approve", id, subject: message }, 404)
-                rejected(mut rt, OWNER, Action { op: "approve", id, subject, attachment: 3 }, 403)
+                rejected(mut rt, OWNER, Action { op: "approve", id, subject }, 409)
+                let approve = Action { op: "approve", id, subject, requestId: "approve-once",
+                    kind: "reviewed-model", token: model_catalog(rt), name: "fixture/test", folder: "/work" }
+                let attached = approve.clone()
+                attached.attachment = 3
+                rejected(mut rt, OWNER, attached, 403)
                 rejected(mut rt, OWNER, Action { op: "dismiss", id, subject: message }, 404)
                 assert snapshot == std.json.encode(rt.db)
                 assert std.sys.Fs.read_text("/site/site.json")? == "untouched"
-                let approve = Action { op: "approve", id, subject, requestId: "approve-once" }
                 assert start_turn(mut rt, OWNER, approve, 4, 0)?.id == id
                 assert rt.db.places[i].events[1].kind == "approved" && rt.db.places[i].pending == 0
                 assert rt.db.places[i].conversation[0].text == "Question"
