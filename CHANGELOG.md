@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.6](https://github.com/matt-riley/bloodwaffle/compare/v0.1.5...v0.1.6) (2026-12-29)
+
+
+### Native Mac workspace
+
+* Set up providers, review tool calls and approve plans in SwiftUI. Edit files with Vim motions, split panes and draft recovery. Use the embedded Ghostty terminal and Git controls for staging, commits, branches and sync. The browser client remains available. ([#59](https://github.com/matt-riley/bloodwaffle/pull/59))
+* Keep the server running when you quit, or stop it after reviewing active work. Recover from lost replies without sending a message or typing terminal input twice. ([#61](https://github.com/matt-riley/bloodwaffle/pull/61))
+* Organize spaces, search messages with ⌘K and go back through each window’s history. Restore a document revision or opt in to recovery for unsent conversation drafts. ([#62](https://github.com/matt-riley/bloodwaffle/pull/62))
+* Transfer files, attach project context and steer a running agent. Check the effective model, thinking level and token usage. ([#63](https://github.com/matt-riley/bloodwaffle/pull/63))
+* Share an individual item, manage groups and devices, and open an invitation with ⌘O. Request a run or plan and review pending requests across sessions. ([#64](https://github.com/matt-riley/bloodwaffle/pull/64))
+* Work on shared checklists with browser participants. Edit and restore widget source without replacing live data. Custom HTML stays as text in the Mac app and runs only in the browser sandbox. ([#65](https://github.com/matt-riley/bloodwaffle/pull/65))
+
+### Upgrade notes
+
+* Back up your workspace, let active turns finish and restart the server to enable the new features. Keep project files and provider configuration in a separate backup.
+* The Mac app requires macOS 15 or later. The Apple silicon and Intel downloads are ad-hoc signed and have no Apple notarization. Gatekeeper may block the app. Linux downloads target Ubuntu 24.04 on x86-64 and ARM64.
+
 ## [0.1.5](https://github.com/matt-riley/bloodwaffle/compare/v0.1.4...v0.1.5) (2026-12-28)
 
 
