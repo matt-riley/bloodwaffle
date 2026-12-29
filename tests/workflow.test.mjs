@@ -286,6 +286,24 @@ test("the browser and Mac checks depend only on their own builds", () => {
   }
 });
 
+test("both Linux architectures run ordinary and instrumented native checks", () => {
+  const { strategy, steps } = jobs.linux;
+  assert.deepEqual(
+    strategy.matrix.include.map(({ platform }) => platform).sort(),
+    ["linux_amd64", "linux_arm64"],
+  );
+  const native = steps.filter((step) => step.run?.includes("tests/native.c"));
+  assert.equal(native.length, 2);
+  for (const step of native) {
+    assert(!step.if && !step["continue-on-error"]);
+    assert.match(step.run, /\n"\$RUNNER_TEMP\/native.*"/);
+  }
+  assert.doesNotMatch(native[0].run, /-fsanitize/);
+  assert.match(native[1].run, /-fsanitize=address,undefined/);
+  assert.match(native[1].run, /-fno-sanitize-recover=all/);
+  assert.match(native[1].env.ASAN_OPTIONS, /detect_leaks=1/);
+});
+
 test("only Linux amd64 pull requests fetch history for release recovery", () => {
   const steps = jobs.linux.steps;
   const checkout = steps.find((step) =>

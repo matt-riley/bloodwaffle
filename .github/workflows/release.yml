@@ -83,13 +83,22 @@ jobs:
       - name: Install Linux development headers
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y clang libcurl4-openssl-dev libssl-dev
+          sudo apt-get install --no-install-recommends -y clang libclang-rt-dev libcurl4-openssl-dev libssl-dev
       - name: Test native error paths
         run: &native-errors |
           set -- -lcurl
           if [ "$RUNNER_OS" = Linux ]; then set -- "$@" -lcrypto -lutil; fi
           clang -Wall -Wextra -Werror tests/native.c "$@" -o "$RUNNER_TEMP/native"
           "$RUNNER_TEMP/native"
+      - name: Check native memory safety and undefined behaviour
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          clang -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            tests/native.c -lcurl -lcrypto -lutil -o "$RUNNER_TEMP/native-sanitized"
+          "$RUNNER_TEMP/native-sanitized"
       - &dependencies
         name: Fetch locked dependencies
         run: |

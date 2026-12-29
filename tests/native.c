@@ -77,7 +77,59 @@ static ssize_t test_write(int fd, const void *buf, size_t count) {
 #undef write
 #undef fsync
 #undef read
+#include <curl/curl.h>
+static int fail_add;
+static CURLMcode test_add(CURLM *multi, CURL *easy) {
+    if (fail_add) return CURLM_OUT_OF_MEMORY;
+    return curl_multi_add_handle(multi, easy);
+}
+#define curl_multi_add_handle test_add
 #include "../src/transport.c"
+#undef curl_multi_add_handle
+
+static void check_empty(int id) {
+    Transfer *t = &transfers[id - 1];
+    assert(!t->multi && !t->easy && !t->headers && !t->bytes);
+    assert(!t->size && !t->capacity && !t->offset && !t->done);
+    assert(!bw_status(id) && !bw_retry_after(id));
+    char out;
+    assert(bw_receive(id, &out, 1) == -1);
+}
+
+static void transfer_faults(void) {
+    const char url[] = "http://127.0.0.1:1/model", headers[] = "First: 1\nSecond: 2";
+    fail_add = 1; // Fail after libcurl has copied the request and allocated both handles.
+    assert(!bw_connect(url, strlen(url), headers, strlen(headers), "{}", 2));
+    check_empty(1);
+    fail_add = 0;
+    for (int id = 1; id <= slots; ++id) {
+        assert(bw_connect(url, strlen(url), headers, strlen(headers), "{}", 2) == id);
+    }
+    assert(!bw_connect(url, strlen(url), headers, strlen(headers), "{}", 2));
+    Transfer *t = &transfers[0];
+    assert(!receive(NULL, 0, 1, t) && !receive(NULL, SIZE_MAX, 2, t) && !t->bytes);
+    const size_t limit = 16u * 1024 * 1024;
+    char fragment[64 * 1024] = {0};
+    for (size_t n = 0; n < limit; n += sizeof(fragment)) {
+        fragment[0] = (char)(n / sizeof(fragment));
+        assert(receive(fragment, 1, sizeof(fragment), t) == sizeof(fragment));
+        assert(t->capacity >= t->size && t->capacity <= limit);
+    }
+    assert(t->size == limit && !t->done);
+    for (size_t n = 0; n < limit; n += sizeof(fragment)) {
+        assert(bw_receive(1, fragment, sizeof(fragment)) == sizeof(fragment));
+        assert(fragment[0] == (char)(n / sizeof(fragment)));
+    }
+    assert(!t->offset && !t->size);
+    for (size_t n = 0; n < limit; n += sizeof(fragment))
+        assert(receive(fragment, 1, sizeof(fragment), t) == sizeof(fragment));
+    assert(!receive("x", 1, 1, t) && t->done == -2 && t->size == limit);
+    for (int id = 1; id <= slots; ++id) {
+        bw_disconnect(id);
+        bw_disconnect(id);
+        check_empty(id);
+    }
+}
 
 static int listener(int *port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -112,6 +164,7 @@ static void proxy_route(const char *host, const char *bypass, int direct) {
     assert(pair[direct ? 0 : 1].revents & POLLIN);
     assert(!pair[direct ? 1 : 0].revents);
     bw_disconnect(id);
+    check_empty(id);
     curl_slist_free_all(resolve);
     close(pair[0].fd);
     close(pair[1].fd);
@@ -269,6 +322,8 @@ static void creation_faults(const char *root) {
 }
 
 int main(void) {
+    transfer_faults();
+    assert(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_THREADSAFE);
     Transfer transfer = {0};
     assert(receive(NULL, 1, 0, &transfer) == 0 && !transfer.bytes);
     assert(receive("ok", 1, 2, &transfer) == 2);
@@ -300,5 +355,6 @@ int main(void) {
     assert((fcntl(fd,F_GETFL) & (O_APPEND|O_NONBLOCK))==(O_APPEND|O_NONBLOCK));
     assert(fcntl(fd,F_GETFD) & FD_CLOEXEC);
     close(fd);
+    curl_global_cleanup();
     puts("Native lock and protocol checks passed");
 }

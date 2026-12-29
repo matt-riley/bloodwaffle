@@ -4866,6 +4866,38 @@ test("provider errors include redacted detail and never retry a permanent HTTP r
   );
 });
 
+test("provider redirects do not replay a model request", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn > 1)
+        return stream(res, chatEvent({ content: "Unexpected replay" }, "stop"));
+      httpFailure(res, 307, "Redirect", { Location: "/other-endpoint" });
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Try once" });
+  assert.match((await done(id)).events.at(-1).text, /HTTP 307/);
+  assert.equal(requests.length, 1);
+});
+
+test("fragmented model replies count framing across reads up to exactly 16 MiB", async (t) => {
+  const reply =
+    "data: " + JSON.stringify(chatEvent({ content: "OK" }, "stop")) + "\n\n";
+  const comment = ":" + " ".repeat(65534) + "\n";
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      for (let i = 0; i < 255; ++i) res.write(comment);
+      res.write(comment.slice(0, -reply.length - 1) + "\n");
+      res.end(reply + (turn === 1 ? "" : "\n"));
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "At the limit" });
+  assert.equal((await done(id)).events.at(-1).text, "OK");
+  await call("prompt", { id, text: "One extra byte" });
+  assert.match((await done(id)).events.at(-1).text, /16 MiB/);
+  assert.equal(requests.length, 2);
+});
+
 test("transient HTTP failures respect Retry-After and stop retrying after two attempts", async (t) => {
   const times = [];
   const { call, done, requests } = await agent(t, {

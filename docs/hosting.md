@@ -96,7 +96,9 @@ Streaming providers should separate SSE records with a blank line. The server jo
 
 The transport honours libcurl’s proxy settings and `NO_PROXY` or `no_proxy` exclusions for remote providers. Localhost, 127.0.0.1, ::1 and host.docker.internal connections always bypass the proxy. The workspace API accepts `application/json` with an optional UTF-8 charset.
 
-A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget. Invalid streams and responses over 16 MiB are closed as soon as the parser detects the error.
+A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget.
+
+The native adapter buffers at most 16 MiB per transfer between reads. Draining the buffer frees space for the next burst. The stream parser separately counts the entire response body, including framing and heartbeats, and closes invalid streams and responses over 16 MiB. Provider redirects are never followed.
 
 Bloodwaffle allows two automatic retries across the entire turn, within the 80-request and one-hour limits. Delays start at 0.5 and 1 second. The server honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user.
 
