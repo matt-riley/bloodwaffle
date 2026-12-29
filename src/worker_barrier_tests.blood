@@ -1,0 +1,341 @@
+namespace bloodwaffle
+
+fn project_fixture() -> str needs { Native, std.sys.Env, std.sys.Random, std.sys.Fs } fails { Problem } {
+    let path = "${canonical(std.sys.temp_dir())?}/bw-worker-${secret()?}"
+    std.sys.Fs.make_dir_all("$path/project") ?? fail unavailable("Could not create fixture project.")
+    std.sys.Fs.make_dir_all("$path/site") ?? fail unavailable("Could not create fixture site.")
+    path
+}
+
+// Advance collection independently of delivery. The worker must have read
+// the original content before we make an intervening edit or policy change.
+test "worker barrier holds a completed Git review before a conflicting edit" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        std.sys.Fs.make_dir_all("$folder/.git/objects")?
+        std.sys.Fs.make_dir_all("$folder/.git/refs/heads")?
+        std.sys.Fs.write_atomic("$folder/.git/HEAD", "ref: refs/heads/main\n")?
+        std.sys.Fs.write_atomic("$folder/note.txt", "Before review\n")?
+        let rt = Runtime { db: fresh("Owner", folder, 1), cfg: Config { dir: "$root/site", folder }, jobs: Vec.new_linear<Job>() }
+        defer close_runtime(move rt)
+        let request = Action { op: "changes", id: 2, text: "note.txt" }
+        let _ = review_request(mut rt, OWNER, 1, request)?
+        request.token = rt.reviews.queue[0].token.clone()
+        let deadline = monotonic_ms() + 10000
+        while rt.reviews.queue[0].done.is_none() {
+            assert monotonic_ms() < deadline
+            poll_reviews(mut rt.reviews, rt.uptime)
+        }
+        let .Some(done) = rt.reviews.queue[0].done else { assert false; return }
+        assert done.error.is_none() && done.encoded.contains("Before review")
+        assert rt.reviews.workers.is_empty()
+        std.sys.Fs.write_atomic("${rt.cfg.folder}/note.txt", "Changed after the worker completed\n")?
+        let .Err(problem) = try review_request(mut rt, OWNER, 1, request) else { assert false; return }
+        assert problem.status == 409 && problem.error.contains("repository changed")
+    }
+}
+
+test "worker barrier holds search and shell samples until permission changes" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
+        for scenario in ["code_search", "bash", "restore"] {
+            let name = if scenario == "restore" { "code_search" } else { scenario.clone() }
+            let root = project_fixture()?
+            defer { std.sys.Fs.remove_tree(root) ?? () }
+            let folder = "$root/project"
+            std.sys.Fs.write_atomic("$folder/note.ts", "// SearchTerm private result\n")?
+            let db = fresh("Owner", folder, 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Run" }, 2)?
+            let i = locate(db, id)?
+            db.places[i].running = true
+            begin_login(mut db, OWNER, "test", 2)
+            let login = db.logins[0].id
+            let rt = Runtime { db, cfg: Config { dir: "$root/site", folder }, jobs: Vec.new_linear<Job>(), uptime: 3 }
+            defer close_runtime(move rt)
+            let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+            let shell = name == "bash"
+            let args = if shell { r#"{"command":"echo ran > proof.txt"}"# } else { r#"{"query":"SearchTerm","regex":true}"# }
+            let call = Call { name: name.clone(), id: "sample", args }
+            rt.jobs.push_linear(Job { id, who: OWNER, login, model, tools: [call], started: 2, round: 1,
+                decision: 1, approvedBy: OWNER, approvedLogin: login, children: Vec.new_linear<std.sys.IoChild>() })
+
+            tick(mut rt, 3)
+            if shell { tick(mut rt, 3) }
+            let deadline = monotonic_ms() + 10000
+            while !rt.scans.threads.is_empty() || !rt.scans.inspections.is_empty() {
+                assert monotonic_ms() < deadline
+                collect_scans(mut rt)
+                collect_inspections(mut rt)
+            }
+
+            let before = snapshot(rt, OWNER, id)?
+            assert before.events.is_empty() && before.live.tool == name
+            if shell {
+                assert before.live.progress == "Sampling project before command…"
+                let .Some(sample) = rt.jobs.view_linear()[0].inspected else { assert false; return }
+                assert sample.kind == .BeforeShell && sample.baseline.files[0].path == "note.ts"
+            } else {
+                assert before.live.progress == "Searching project…"
+                let .Some(result) = rt.jobs.view_linear()[0].scanResult else { assert false; return }
+                assert !result.failed && result.text.contains("private result")
+            }
+
+            let coding = Coding { own: true, read: shell, bash: !shell }
+            let _ = transact(mut rt, OWNER, "test", Action { op: "coding", id: 2, coding }, 4)?
+            if scenario == "restore" {
+                let _ = transact(mut rt, OWNER, "test", Action { op: "coding", id: 2, coding: Coding { own: true } }, 4)?
+            }
+            tick(mut rt, 5)
+            if shell { tick(mut rt, 6) }
+            let after = snapshot(rt, OWNER, id)?
+            assert after.events.len() == 1 && after.events[0].kind == "tool-error"
+            let reason = if scenario == "restore" { "changed" } else { "disabled" }
+            assert after.events[0].text.contains(reason) && !std.json.encode(after).contains("private result")
+            assert !std.sys.Fs.exists("$root/project/proof.txt")?
+        }
+    }
+}
+
+test "cancelled Git work exits at entry before reading a repository" {
+    provide { Native, std.sys.Host } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let task = ReviewInput { token: "task", base: "$root/project", dir: "$root/site",
+            name: "", text: "", cursor: "", after: 0, kind: "" }
+        let .Err(problem) = try run_review(task, std.sync.Atomic.new(true)) else { assert false; return }
+        assert problem.status == 409 && problem.error.contains("cancelled")
+    }
+}
+
+// Hold an in-progress directory listing until the test changes ownership.
+// Recording a nested listing distinguishes stopping at the first safe
+// boundary from finishing the work and merely discarding its result.
+priv fn claim_marker(root: str, prefix: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..4 {
+        let result = try std.sys.Fs.create_dir("$root/$prefix-$i")
+        if result is .Ok(_) { return }
+        if result is .Err(e) && !(e.kind is .Exists) { fail e }
+    }
+}
+
+priv layer HeldListing: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let rows = std.sys.Fs.list(dir)?
+        if dir.ends_with("/project") {
+            let root = directory(dir)
+            claim_marker(root, "held")?
+            let deadline = monotonic_ms() + 10000
+            while !std.sys.Fs.exists("$root/release")? {
+                if monotonic_ms() >= deadline { fail std.sys.IoError { path: dir.clone(), kind: .TimedOut } }
+            }
+        } else if dir.ends_with("/project/source") {
+            claim_marker(directory(directory(dir)), "visited")?
+        }
+        rows
+    }
+    ..
+}
+
+test "obsolete workers release search and inspection slots at the next directory boundary" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
+        for scenario in ["cancel", "supersede", "policy"] {
+            let root = project_fixture()?
+            defer { std.sys.Fs.remove_tree(root) ?? () }
+            let folder = "$root/project"
+            std.sys.Fs.make_dir_all("$folder/source")?
+            std.sys.Fs.write_atomic("$folder/source/test.ts", "private result")?
+            provide { HeldListing } {
+                let rt = Runtime { db: fresh("Owner", folder, 1), cfg: Config { dir: "$root/site", folder: folder.clone() },
+                    jobs: Vec.new_linear<Job>() }
+                defer close_runtime(move rt)
+                let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+                let opts = Settings { folder: folder.clone() }
+                let call = Call { name: "code_search", args: r#"{"query":"private"}"# }
+                let job = Job { id: 2, who: OWNER, login: 1, model, started: 1, inspection: .BeforeShell,
+                    children: Vec.new_linear<std.sys.IoChild>() }
+                job.scan = start_scan(mut rt.scans, call, opts, rt.cfg.dir)
+                job.inspectionId = start_inspection(mut rt.scans, job, rt.db.places[1], opts, rt.cfg.dir)
+                rt.jobs.push_linear(move job)
+                assert rt.scans.threads.len() == 1 && rt.scans.inspections.len() == 1
+                let deadline = monotonic_ms() + 10000
+                while !std.sys.Fs.exists("$root/held-1")? { assert monotonic_ms() < deadline }
+                for active in mut rt.jobs {
+                    if scenario == "cancel" { active.stopping = true }
+                    if scenario == "supersede" { active.scan = 3; active.inspectionId = 4 }
+                }
+                if scenario == "policy" { rt.scans.epoch += 1 }
+                collect_scans(mut rt)
+                collect_inspections(mut rt)
+                assert rt.scans.threads.len() == 1 && rt.scans.inspections.len() == 1
+                std.sys.Fs.write_atomic("$root/release", "")?
+                while !rt.scans.threads.is_empty() || !rt.scans.inspections.is_empty() {
+                    assert monotonic_ms() < deadline
+                    collect_scans(mut rt)
+                    collect_inspections(mut rt)
+                }
+                assert !std.sys.Fs.exists("$root/visited-0")?
+                assert rt.jobs.view_linear()[0].scanResult.is_none() && rt.jobs.view_linear()[0].inspected.is_none()
+            }
+        }
+    }
+}
+
+test "cancelled and superseded panels let a queued project search progress" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live, HeldListing } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        std.sys.Fs.make_dir_all("$folder/source")?
+        std.sys.Fs.write_atomic("$folder/source/file.ts", "new")?
+        let rt = Runtime { db: fresh("Owner", folder, 1), cfg: Config { dir: "$root/site", folder: folder.clone() },
+            jobs: Vec.new_linear<Job>() }
+        defer close_runtime(move rt)
+        let first = Action { op: "project-search", kind: "files", folder: folder.clone(), name: "first", id: 2 }
+        let second = Action { op: "project-search", kind: "text", folder: folder.clone(), name: "second", text: "old", id: 2 }
+        let _ = review_request(mut rt, OWNER, 1, first)?
+        let _ = review_request(mut rt, OWNER, 1, second)?
+        poll_reviews(mut rt.reviews, rt.uptime)
+        let deadline = monotonic_ms() + 10000
+        while !std.sys.Fs.exists("$root/held-1")? { assert monotonic_ms() < deadline }
+        assert rt.reviews.workers.len() == 2
+        first.kind = "cancel"
+        first.token = rt.reviews.queue[0].token.clone()
+        let old = rt.reviews.queue[1].token.clone()
+        let _ = review_request(mut rt, OWNER, 1, first)?
+        second.text = "new"
+        let _ = review_request(mut rt, OWNER, 1, second)?
+        poll_reviews(mut rt.reviews, rt.uptime)
+        assert rt.reviews.queue.len() == 1 && rt.reviews.queue[0].task.is_some()
+        assert rt.reviews.queue[0].token != old && rt.reviews.workers.len() == 2
+        std.sys.Fs.write_atomic("$root/release", "")?
+        while rt.reviews.queue[0].done.is_none() {
+            assert monotonic_ms() < deadline
+            poll_reviews(mut rt.reviews, rt.uptime)
+        }
+        let .Some(done) = rt.reviews.queue[0].done else { assert false; return }
+        assert done.token == rt.reviews.queue[0].token && done.encoded.contains("source/file.ts")
+        assert rt.reviews.workers.is_empty() && std.sys.Fs.exists("$root/visited-0")?
+        assert !std.sys.Fs.exists("$root/visited-1")?
+    }
+}
+
+priv struct ShutdownObserver {
+    root: str
+    scan: std.sync.Shared<std.sync.Atomic<bool>>
+    inspection: std.sync.Shared<std.sync.Atomic<bool>>
+    review: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+priv fn release_observer(move observer: ShutdownObserver) {
+    let ShutdownObserver { scan, inspection, review, .. } = move observer
+    std.sync.Shared.release_atomic(move scan)
+    std.sync.Shared.release_atomic(move inspection)
+    std.sync.Shared.release_atomic(move review)
+}
+
+priv fn all_signalled(observer: ShutdownObserver) -> bool {
+    let scan = observer.scan.with { c => c.load(.Relaxed) }
+    let inspection = observer.inspection.with { c => c.load(.Relaxed) }
+    let review = observer.review.with { c => c.load(.Relaxed) }
+    scan && inspection && review
+}
+
+test "shutdown signals every worker pool before joining and drops the shared handles" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live, HeldListing } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        std.sys.Fs.make_dir_all("$folder/source")?
+        let rt = Runtime { db: fresh("Owner", folder, 1), cfg: Config { dir: "$root/site", folder: folder.clone() },
+            jobs: Vec.new_linear<Job>() }
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        let job = Job { id: 2, who: OWNER, login: 1, model, started: 1, inspection: .BeforeShell,
+            children: Vec.new_linear<std.sys.IoChild>() }
+        let opts = Settings { folder: folder.clone() }
+        job.scan = start_scan(mut rt.scans, Call { name: "repo_map", args: "{}" }, opts, rt.cfg.dir)
+        job.inspectionId = start_inspection(mut rt.scans, job, rt.db.places[1], opts, rt.cfg.dir)
+        rt.jobs.push_linear(move job)
+        let request = Action { op: "project-search", kind: "files", folder: folder.clone(), name: "panel", id: 2 }
+        let result = try review_request(mut rt, OWNER, 1, request)
+        assert result.is_ok()
+        poll_reviews(mut rt.reviews, rt.uptime)
+        let deadline = monotonic_ms() + 10000
+        while !(std.sys.Fs.exists("$root/held-2") ?? false) { assert monotonic_ms() < deadline }
+        let observer = ShutdownObserver { root: root.clone(),
+            scan: rt.scans.threads.view_linear()[0].flag.share(),
+            inspection: rt.scans.inspections.view_linear()[0].flag.share(),
+            review: rt.reviews.workers.view_linear()[0].flag.share() }
+        let release = std.sys.Thread.spawn(move observer, { move signals =>
+            let until = monotonic_ms() + 5000
+            while monotonic_ms() < until {
+                if all_signalled(signals) { break }
+            }
+            std.sys.Fs.write_atomic("${signals.root}/release", "") ?? ()
+            signals
+        })
+        close_runtime(move rt)
+        match move release {
+            .Ok(thread) => {
+                let proof = std.sys.Thread.join(move thread)
+                defer release_observer(move proof)
+                assert proof.scan.strong_count() == 1 && proof.inspection.strong_count() == 1 && proof.review.strong_count() == 1
+                assert all_signalled(proof)
+                assert !std.sys.Fs.exists("$root/visited-0")?
+            }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg: original, .. } = move e
+                release_observer(move original)
+                assert false
+            }
+        }
+    }
+}
+
+// Pause the index stamp in review(), before the packed-refs stamp.
+priv layer HeldIndex: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn stat(name: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if name.ends_with("/project/.git/index") || name.ends_with("/project/.git/packed-refs") {
+            let root = directory(directory(directory(name)))
+            if name.ends_with("/index") {
+                std.sys.Fs.write_atomic("$root/index", "")?
+                let deadline = monotonic_ms() + 10000
+                while !std.sys.Fs.exists("$root/release")? {
+                    if monotonic_ms() >= deadline { fail std.sys.IoError { path: name.clone(), kind: .TimedOut } }
+                }
+            } else if std.sys.Fs.exists("$root/release")? {
+                std.sys.Fs.write_atomic("$root/continued", "")?
+            }
+        }
+        std.sys.Fs.stat(name)?
+    }
+    ..
+}
+
+test "an outdated Git review stops between metadata reads" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live, HeldIndex } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        std.sys.Fs.make_dir_all("$folder/.git/objects")?
+        std.sys.Fs.make_dir_all("$folder/.git/refs/heads")?
+        std.sys.Fs.write_atomic("$folder/.git/HEAD", "ref: refs/heads/main\n")?
+        let rt = Runtime { db: fresh("Owner", folder, 1), cfg: Config { dir: "$root/site", folder }, jobs: Vec.new_linear<Job>() }
+        defer close_runtime(move rt)
+        let _ = review_request(mut rt, OWNER, 1, Action { op: "changes", id: 2 })?
+        poll_reviews(mut rt.reviews, rt.uptime)
+        let deadline = monotonic_ms() + 10000
+        while !std.sys.Fs.exists("$root/index")? {
+            assert monotonic_ms() < deadline && !std.sys.Thread.is_finished(rt.reviews.workers.view_linear()[0].thread)
+        }
+        rt.reviews.epoch += 1
+        poll_reviews(mut rt.reviews, rt.uptime)
+        assert rt.reviews.queue.is_empty() && rt.reviews.workers.len() == 1
+        std.sys.Fs.write_atomic("$root/release", "")?
+        while !rt.reviews.workers.is_empty() {
+            assert monotonic_ms() < deadline
+            poll_reviews(mut rt.reviews, rt.uptime)
+        }
+        assert !std.sys.Fs.exists("$root/continued")?
+    }
+}

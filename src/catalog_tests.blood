@@ -1,0 +1,86 @@
+namespace bloodwaffle
+
+test "catalog coverage distinguishes known binaries from incomplete shell samples" {
+    provide { Native, std.sys.Host } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        let dir = "$root/site"
+        let opts = Settings { folder: folder.clone() }
+        std.sys.Fs.write_atomic("$folder/.ignore", "ignored.ts\n")?
+        std.sys.Fs.write_atomic("$folder/ignored.ts", "secret")?
+        std.sys.Fs.write_atomic("$folder/data.ts", [255u8, 0u8])?
+        std.sys.Fs.write_atomic("$folder/first.ts", "normal")?
+        let before = sample_project(opts, dir, true)
+        assert !before.partial && before.files.len() == 1 && before.files[0].path == "first.ts"
+        std.sys.Fs.write_atomic("$folder/next.ts", "new")?
+        let changes = differences(before, sample_project(opts, dir, true))
+        assert changes.len() == 1 && changes[0].path == "next.ts" && changes[0].before == "missing"
+        std.sys.Fs.write_atomic("$folder/big.ts", std.text.repeat("x", SCAN_FILE_BYTES + 1))?
+        let limited = sample_project(opts, dir, true)
+        assert limited.partial
+        std.sys.Fs.write_atomic("$folder/big.ts", "small")?
+        assert differences(limited, sample_project(opts, dir, true)).is_empty()
+        std.sys.Fs.write_atomic("$folder/.ignore", [255u8])?
+        let blocked = sample_project(opts, dir, true)
+        assert blocked.partial && blocked.files.is_empty() && differences(before, blocked).is_empty()
+        std.sys.Fs.write_atomic("$folder/.ignore", "ignored.ts\n")?
+        std.sys.Fs.make_dir_all("$folder/.git/info")?
+        std.sys.Fs.write_atomic("$folder/.git/info/exclude", "first.ts\u{0}")?
+        let invalid = project_catalog(folder, dir)
+        assert invalid.partial && invalid.files.is_empty()
+    }
+}
+
+test "catalog coverage reports skipped files once per search and suggests a fallback" {
+    provide { Native, std.sys.Host } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        let dir = "$root/site"
+        let opts = Settings { folder: folder.clone() }
+        std.sys.Fs.write_atomic("$folder/file.ts", "export function needle() {}\nneedle({ok: true});")?
+        std.sys.Fs.write_atomic("$folder/binary.ts", "needle\u{0}")?
+        std.sys.Fs.write_atomic("$folder/encoding.ts", [255u8])?
+        std.sys.Fs.write_atomic("$folder/huge.ts", std.text.repeat("x", SCAN_FILE_BYTES + 1))?
+        std.sys.Fs.write_atomic("$folder/ignored.ts", "needle")?
+        std.sys.Fs.write_atomic("$folder/.gitignore", "ignored.ts\n")?
+        let c = project_catalog(folder, dir)
+        c.files.push("vanished.ts")
+        let args = std.json.Doc.parse(r#"{"query":"needle","symbol":"needle","file":"file.ts"}"#)?
+        let search = search_text(args.root(), opts, dir, c, "")?
+        let refs = navigate_symbol("find_references", args.root(), opts, dir, c, "")?
+        for text in [search.clone(), refs.clone()] {
+            for reason in ["1 binary", "1 oversized", "1 unsupported encoding", "1 unreadable"] {
+                assert text.contains(reason)
+            }
+            assert text.contains("file.ts:2") && !text.contains("ignored") && !text.contains("vanished")
+        }
+        assert search.contains("2 matching lines") && search.contains("partial scan")
+        assert refs.contains("Partial") && refs.contains("code_search")
+        let outline = navigate_symbol("file_outline", args.root(), opts, dir, c, ".gitignore")?
+        assert outline.contains("unsupported language") && outline.contains("code_search")
+        let bad = std.json.Doc.parse(r#"{"symbol":"missing"}"#)?
+        let empty = navigate_symbol("find_definition", bad.root(), opts, dir, Catalog {}, "")?
+        assert empty.contains("code_search")
+        std.sys.Fs.write_atomic("$folder/long.ts", "function cook() {}\n${std.text.repeat("x", 16385)}")?
+        let long = navigate_symbol("file_outline", bad.root(), opts, dir, Catalog { files: ["long.ts"] }, "long.ts")?
+        assert long.contains("long.ts:1") && long.contains("Partial") && long.contains("code_search")
+    }
+}
+
+test "catalog coverage recognizes Blood modifiers and distinguishes JavaScript method calls" {
+    for line in ["priv fn cook() {}", "pub fn cook() {}", "shareable service cook {}", "linear struct cook {}"] {
+        let parser = SourceParser { lexer: source_lexer("Blood") }
+        assert parse_line(mut parser, line, "Blood").name == "cook"
+    }
+    for lang in ["JavaScript", "TypeScript"] {
+        let parser = SourceParser { lexer: source_lexer(lang) }
+        for line in ["cook({ hot: true });", "cook(() => { return 1; });", "cook(); if (hot) {", "if (cook()) {"] {
+            assert parse_line(mut parser, line, lang).kind.is_empty()
+        }
+        assert parse_line(mut parser, "async cook({ hot } = {}) {", lang).kind == "method"
+    }
+    let typed = SourceParser { lexer: source_lexer("TypeScript") }
+    assert parse_line(mut typed, "cook(flavor: string): void {", "TypeScript").kind == "method"
+}

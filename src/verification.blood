@@ -25,10 +25,11 @@ struct Verdict { report: str = "", reminder: str = "", revision: str = "" }
 
 // Compare a bounded multiset of line hashes, so moved lines do not
 // trigger reminders and no source text is retained for comparison.
-fn debug_lines(body: str) -> Vec<str> needs { Native } {
+fn debug_lines(body: str, cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> Vec<str> needs { Native } {
     let out: Vec<str> = []
     if !body.contains("[DEBUG-") { return out }
     for line in body.lines() {
+        if cancelled.load(.Relaxed) { break }
         if line.contains("[DEBUG-") { out.push(fingerprint(line.trim())) }
         if out.len() == 64 { break }
     }
@@ -67,12 +68,15 @@ fn go_package(path: str, files: Vec<str>, opts: Settings, dir: str) -> str needs
     ""
 }
 
-fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Settings, dir: str, call: Call, output: str, mut observed: Vec<Observation>) needs { Native, std.sys.Fs } {
-    let now = sample_project(opts, dir, true, observed)
-    let updates = differences(start, now)
+fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Settings, dir: str, call: Call, output: str,
+    mut observed: Vec<Observation>, cancelled: std.sync.Atomic<bool>) needs { Native, std.sys.Fs } {
+    let now = sample_project(opts, dir, true, observed, cancelled)
+    let updates = differences(start, now, cancelled)
+    if cancelled.load(.Relaxed) { return }
     if start.partial || now.partial { gate.partial = true }
     let markers = start.markers.clone()
     for delta in updates {
+        if cancelled.load(.Relaxed) { return }
         // Suppress only this observed transition. Keep the last read hash
         // intact so a shell edit never authorises a stale file-tool write.
         let path = "${opts.folder}/${delta.path}"
@@ -91,12 +95,13 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
     let files: Vec<str> = []
     for file in now.files { files.push(file.path.clone()) }
     // Config files can be outside the set of changed code files.
-    if opts.coding.read { files = project_catalog(opts.folder, dir).files }
+    if opts.coding.read { files = project_catalog(opts.folder, dir, cancelled).files }
     let tests = evidence_kind(command) == "project tests"
     let summary = if tests { test_activity(output) } else { TestActivity.Unknown }
     let relevant = false
     let broken = failed
     for entry in mut gate.edits {
+        if cancelled.load(.Relaxed) { return }
         if !check_covers(command, entry.path, files) { continue }
         let hash = disk_hash("${opts.folder}/${entry.path}") ?? ""
         if hash != entry.current { continue }
@@ -123,9 +128,9 @@ fn add_summary(mut list: Vec<str>, value: str) {
     list.push(clip(value, 256))
 }
 
-fn conclude(mut gate: Verification, opts: Settings, dir: str) -> Verdict needs { Native, std.sys.Fs } {
+fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> Verdict needs { Native, std.sys.Fs } {
     if gate.edits.is_empty() { return Verdict {} }
-    let catalog = if opts.coding.read { project_catalog(opts.folder, dir) } else { Catalog { partial: true } }
+    let catalog = if opts.coding.read { project_catalog(opts.folder, dir, cancelled) } else { Catalog { partial: true } }
     let reports: Vec<str> = []
     let unsupported: Vec<str> = []
     let pending: Vec<str> = []
@@ -135,6 +140,7 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str) -> Verdict needs {
     let failed = false
     let revisions = ""
     for entry in mut gate.edits {
+        if cancelled.load(.Relaxed) { return Verdict {} }
         let path = entry.path.clone()
         let hash = disk_hash("${opts.folder}/$path") ?? "unknown"
         if hash == entry.original { continue }
@@ -161,6 +167,7 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str) -> Verdict needs {
                     let before = entry.debugBefore.clone()
                     let n: u64 = 0
                     for line in body.lines() {
+                        if cancelled.load(.Relaxed) { return Verdict {} }
                         n += 1
                         if !line.contains("[DEBUG-") { continue }
                         let key = fingerprint(line.trim())

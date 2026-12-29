@@ -60,7 +60,7 @@ fn check_revision(seen: Vec<Observation>, path: str, hash: str, replace: bool = 
     if hash != "missing" { fail conflict("Read the existing file before editing or overwriting it.") }
 }
 
-fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, dir: str) -> str needs { Native, std.sys.Fs } {
+fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, dir: str, cancelled: std.sync.Atomic<bool>) -> str needs { Native, std.sys.Fs } {
     if !opts.coding.read { return "" }
     let changed: Vec<str> = []
     let more: u64 = 0
@@ -68,6 +68,7 @@ fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, 
     let partial = false
     let known: Vec<str> = []
     for obs in mut observed {
+        if cancelled.load(.Relaxed) { return "" }
         let .Ok(rel) = try std.text.strip_prefix(obs.path, "${opts.folder}/") else { continue }
         known.push(rel.clone())
         let current = disk_hash(obs.path) ?? "unavailable"
@@ -77,10 +78,11 @@ fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, 
         if changed.len() < 12 { changed.push(q(rel)) } else { more += 1 }
     }
     if baseline.root == opts.folder {
-        let current = sample_project(opts, dir, false)
+        let current = sample_project(opts, dir, false, [], cancelled)
         moved = !current.head.is_empty() && current.head != baseline.head
         partial = current.partial || baseline.partial
-        for delta in differences(baseline, current) {
+        for delta in differences(baseline, current, cancelled) {
+            if cancelled.load(.Relaxed) { return "" }
             if known.contains(delta.path) { continue }
             if changed.len() < 12 { changed.push(q(delta.path)) } else { more += 1 }
         }

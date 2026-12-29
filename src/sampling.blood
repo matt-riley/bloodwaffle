@@ -27,24 +27,32 @@ fn project_head(root: str) -> str needs { std.sys.Fs } {
 
 // The idle baseline is deliberately smaller since it survives a restart.
 // Shell samples track code and previously observed non-code files.
-fn sample_project(opts: Settings, dir: str, shell: bool, observed: Vec<Observation> = []) -> Sample needs { Native, std.sys.Fs } {
+fn sample_project(opts: Settings, dir: str, shell: bool, observed: Vec<Observation> = [],
+    cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> Sample needs { Native, std.sys.Fs } {
     let root = opts.folder
+    if cancelled.load(.Relaxed) { return Sample { partial: true } }
     if !opts.coding.read || inside_data(root, dir) || (canonical(root) ?? "") != root { return Sample {} }
     if !shell && (canonical("$root/.git") ?? "") != "$root/.git" { return Sample {} }
-    let c = project_catalog(root, dir)
+    let c = project_catalog(root, dir, cancelled)
+    if cancelled.load(.Relaxed) { return Sample { partial: true } }
     let result = Sample { root: root.clone(), partial: c.partial }
     let watched = std.Map.new<str, bool>()
     for obs in observed { watched.insert(obs.path.clone(), true) }
     if !shell { result.head = project_head(root) }
     let used: u64 = 0
     for path in c.files {
+        if cancelled.load(.Relaxed) { result.partial = true; break }
         if shell && !code_file(path) && !(watched.get("$root/$path") ?? false) { continue }
         if !shell && result.files.len() >= 512 { result.partial = true; break }
-        let .Some(body) = source_text(root, path, dir) else { result.partial = true; continue }
+        let body = match try read_source(root, path, dir) {
+            .Ok(text) => text
+            .Err(.Binary) => continue
+            .Err(_) => { result.partial = true; continue }
+        }
         used += body.len()
         if used > SCAN_BYTES { result.partial = true; break }
         if shell {
-            for hash in debug_lines(body) {
+            for hash in debug_lines(body, cancelled) {
                 if result.markers.len() >= 512 { result.partial = true; break }
                 result.markers.push(Stamp { path: path.clone(), hash: hash.clone() })
             }
@@ -54,13 +62,14 @@ fn sample_project(opts: Settings, dir: str, shell: bool, observed: Vec<Observati
     result
 }
 
-fn differences(old: Sample, current: Sample) -> Vec<Delta> needs { std.sys.Fs } {
+fn differences(old: Sample, current: Sample, cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> Vec<Delta> needs { std.sys.Fs } {
     let changes: Vec<Delta> = []
     if old.root.is_empty() || old.root != current.root { return changes }
     let prior = std.Map.new<str, str>()
     let present = std.Map.new<str, bool>()
     for file in old.files { prior.insert(file.path.clone(), file.hash.clone()) }
     for file in current.files {
+        if cancelled.load(.Relaxed) { return [] }
         present.insert(file.path.clone(), true)
         // A path may simply have moved into the bounded sample.
         let known: Option<str> = try prior.get(file.path)
@@ -71,6 +80,7 @@ fn differences(old: Sample, current: Sample) -> Vec<Delta> needs { std.sys.Fs } 
         }
     }
     for file in old.files {
+        if cancelled.load(.Relaxed) { return [] }
         if present.get(file.path) ?? false { continue }
         // Losing visibility through ignores or a scan limit is not a deletion.
         if (try std.sys.Fs.lstat("${current.root}/${file.path}")) is .Err(e) {

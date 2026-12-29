@@ -94,6 +94,7 @@ struct Job {
     error: str = ""
     children: Vec<std.sys.IoChild>
     scan: u64 = 0
+    scanEpoch: u64 = 0
     scanResult: Option<ScanResult> = .None
     deadline: u64 = 0
     drainUntil: u64 = 0
@@ -417,10 +418,12 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
     let call = job.tools[job.next].clone()
     job.flow.tool = call.name.clone()
     if job.scan != 0 {
-        if !opts.coding.read {
+        if !opts.coding.read || job.scanEpoch != scans.epoch {
             job.scan = 0
             job.scanResult = .None
-            record_tool(mut db, i, mut job, "Reading was disabled during the search.", true, now)
+            let reason = if !opts.coding.read { "Reading was disabled during the search." }
+                else { "Project permissions or settings changed during the search. Retry." }
+            record_tool(mut db, i, mut job, reason, true, now)
             return true
         }
         let .Some(result) = std.mem.take(mut job.scanResult) else { return false }
@@ -485,6 +488,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             // A worker may outlive a tick. Give it a stateless filesystem
             // provider instead of borrowing the caller's service frame.
             job.scan = provide { std.sys.SystemFs } { start_scan(mut scans, call, opts, cfg.dir) }
+            job.scanEpoch = scans.epoch
             if job.scan == 0 {
                 record_tool(mut db, i, mut job, "Could not start the search worker.", true, now)
             } else { job.flow.progress = "Searching project…" }
@@ -955,6 +959,9 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
 }
 
 fn close_runtime(move rt: Runtime) needs { Native, HostControl, std.sys.Process } {
+    // Signal all pools before waiting on any outstanding process or thread.
+    cancel_reviews(rt.reviews)
+    cancel_scans(rt.scans)
     close_probe(mut rt.probe)
     for t in rt.shells { Native.term_close(t.pid, t.fd) }
     let Runtime { jobs, scans, reapers, reviews, .. } = move rt
