@@ -12,6 +12,11 @@ import { contracts } from "./request-contract.mjs";
 // Deliberately lose replies *after* the real server commits input. Never
 // log the forwarded bearer token or any prompt or shell data.
 async function unreliableLink(t, base) {
+  let profile = Promise.withResolvers();
+  const revoke = Promise.withResolvers();
+  let heldDevice = null;
+  let profileStarted = Promise.withResolvers();
+  const revokeStarted = Promise.withResolvers();
   const dropped = new Map(),
     recovered = new Set();
   const wire = new Map();
@@ -31,6 +36,40 @@ async function unreliableLink(t, base) {
       let raw = "";
       for await (const part of req) raw += part;
       const body = JSON.parse(raw);
+      if (body.op === "release-profile" || body.op === "release-revoke") {
+        if (body.op === "release-profile") {
+          await profileStarted.promise;
+          profile.resolve();
+        } else {
+          await revokeStarted.promise;
+          revoke.resolve();
+        }
+        res.end(JSON.stringify({ id: 1, token: "" }));
+        return;
+      }
+      if (
+        body.op === "profile" &&
+        ["Reject profile", "Renamed again"].includes(body.name)
+      ) {
+        profileStarted.resolve();
+        await profile.promise;
+        profileStarted = Promise.withResolvers();
+        profile = Promise.withResolvers();
+        if (body.name === "Reject profile") {
+          res.writeHead(400);
+          res.end(JSON.stringify({ error: "Profile rejected" }));
+          return;
+        }
+      }
+      if (body.op === "hold-revoke") {
+        heldDevice = body.id;
+        res.end(JSON.stringify({ id: 1, token: "" }));
+        return;
+      }
+      if (body.op === "revoke" && body.id === heldDevice) {
+        revokeStarted.resolve();
+        await revoke.promise;
+      }
       if (body.op === "state" && body.id === 99116) {
         res.writeHead(503, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "Recovery destination unavailable" }));
@@ -294,6 +333,10 @@ test("native connection lifetime and bounded responses", async (t) => {
     const page = body.after ?? 0;
     res.setHeader("Content-Type", "application/json");
     if (body.op === "join") {
+      if (body.token === "unusable") {
+        res.writeHead(401);
+        return res.end("{}");
+      }
       if (body.token === "invalid") {
         res.writeHead(410);
         return res.end("{}");

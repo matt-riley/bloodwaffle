@@ -3,11 +3,29 @@ import Synchronization
 
 extension NativeIntegration {
     static func verifyConnections(_ link: String) async throws {
+        let key = String(repeating: "a", count: 64)
+        let remote = try WorkspaceLink("HtTpS://MY-Team.Example:8443/#invite=" + key)
+        precondition(remote.origin == "https://my-team.example:8443")
+        let local = try WorkspaceLink("HTTP://LOCALHOST:8123/#login=" + key)
+        precondition(local.local && local.origin == "http://localhost:8123")
+        for host in ["HTTP://other.invalid:80", "http://LOCALHOST", "HTTP://localhost:0", "HTTP://localhost:65536",
+                     "HTTPS://safe.invalid@other.invalid", "HTTPS://safe.invalid/path", "HTTPS://safe.invalid?query"] {
+            precondition((try? WorkspaceLink(host + "/#login=" + key)) == nil)
+        }
+        let source = NewProvider(name: "test", baseURL: "HTTP://LOCALHOST:8000/V1/Case", models: "model")
+        let command = try source.command(key: "")
+        precondition(command.folder == "http://localhost:8000/V1/Case")
+        for address in ["HTTP://other.invalid:80", "HTTP://localhost:0", "HTTP://localhost:65536",
+                        "HTTPS://safe.invalid@other.invalid", "HTTPS://safe.invalid/path?query", "https://safe.invalid:"] {
+            var invalid = source
+            invalid.baseURL = address
+            precondition((try? invalid.command(key: "")) == nil)
+        }
         let releases = Mutex(0)
         let policy = ConnectionPolicy(responseBytes: 1024, patchBytes: 4, reviewTime: .milliseconds(1500),
                                       onInvalidation: { releases.withLock { $0 += 1 } })
         try await exerciseConnection(link, policy: policy)
-        try await eventually("all independent sessions invalidated") { releases.withLock { $0 == 9 } }
+        try await eventually("all independent sessions invalidated") { releases.withLock { $0 == 10 } }
     }
 
     private static func exerciseConnection(_ link: String, policy: ConnectionPolicy) async throws {
@@ -25,6 +43,10 @@ extension NativeIntegration {
             let window = WorkspaceStore(api: joined)
             window.close()
         }
+        do {
+            _ = try await sibling.api.joinInvitation("unusable", name: "Retry")
+            preconditionFailure("An unusable link was accepted.")
+        } catch ClientError.rejected(let message) { precondition(message.contains("new link")) }
         let devices = try await sibling.api.devices()
         precondition(devices.isEmpty)
 

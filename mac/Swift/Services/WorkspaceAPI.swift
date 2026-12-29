@@ -49,7 +49,7 @@ enum ClientError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .timeout: "The server took too long to respond. Check the connection and try again."
+        case .timeout: "The server took too long to respond. Check the connection and review the current state before retrying."
         case .responseTooLarge: "The response is too large to open safely. Narrow the selection or open a smaller item."
         case .patchTooLarge: "The patch is too large to review here. Review the file locally."
         case .expired: "Sign-in expired. Quit and reopen Bloodwaffle to sign in again."
@@ -129,7 +129,12 @@ actor WorkspaceAPI {
         req.httpBody = try Command.encoder().encode(command)
         let (data, http) = try await responses.read(req, using: session)
         try Task.checkCancellation()
-        if http.statusCode == 401 { throw ClientError.expired }
+        if http.statusCode == 401 {
+            if command.op == "join" {
+                throw ClientError.rejected("This sign-in link is no longer usable. Ask for a new link.")
+            }
+            throw ClientError.expired
+        }
         if command.op == "join" || command.op == "accept-invitation" {
             if http.statusCode == 410 {
                 throw ClientError.rejected("The link expired, was already used or was withdrawn. Ask for a new link.")
@@ -374,7 +379,7 @@ struct WorkspaceLink: Sendable, CustomStringConvertible, CustomDebugStringConver
     init(_ raw: String) throws {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 512,
-              let match = text.wholeMatch(of: #/(https?://[^#/]+)/?#(invite|login)=([a-f0-9]{64})/#),
+              let match = text.wholeMatch(of: #/([A-Za-z]+://[^#/]+)/?#(invite|login)=([a-f0-9]{64})/#),
               let kind = Kind(rawValue: String(match.2)) else {
             throw ClientError.rejected("Paste a complete Bloodwaffle invitation or sign-in link.")
         }
@@ -387,17 +392,18 @@ struct WorkspaceLink: Sendable, CustomStringConvertible, CustomDebugStringConver
 
     static func destination(_ base: String) throws -> (origin: String, local: Bool) {
         guard base.utf8.count <= 430,
-              let match = base.wholeMatch(of: #/(https?)://([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?/#),
+              let match = base.wholeMatch(of: #/([A-Za-z]+)://([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?/#),
               let components = URLComponents(string: base), let host = components.host?.lowercased(),
               host == match.2.lowercased(), !host.contains(".."), !host.hasPrefix("."), !host.hasSuffix("."),
               components.port.map({ (1...65535).contains($0) }) ?? true else {
             throw ClientError.rejected("Check the server address and port.")
         }
         let local = host == "127.0.0.1" || host == "localhost"
-        guard components.scheme == "https" || (local && components.port != nil) else {
+        let scheme = match.1.lowercased()
+        guard scheme == "https" || (scheme == "http" && local && components.port != nil) else {
             throw ClientError.rejected("Use HTTPS for another computer. HTTP links only work on this Mac.")
         }
-        return (String(match.1) + "://" + host + (components.port.map { ":" + String($0) } ?? ""), local)
+        return (scheme + "://" + host + (components.port.map { ":" + String($0) } ?? ""), local)
     }
 }
 
