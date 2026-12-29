@@ -1,4 +1,9 @@
-import { sandbox, sampleWidget } from "./widgets.js";
+import {
+  downloadName,
+  saveDownload,
+  sandbox,
+  sampleWidget,
+} from "./widgets.js";
 import {
   accessRequest,
   approvalRequest,
@@ -4162,6 +4167,7 @@ run(boot);
 poll();
 
 function stopWidget() {
+  if (modal.querySelector("[data-widget-proposal]")) modal.close();
   if (widget) widget.close();
   widget = null;
   $("#widget").replaceChildren();
@@ -4172,42 +4178,60 @@ function askWidget(title, text, accept) {
   const result = ask(title, text, accept);
   const control = modal.querySelector('[type="submit"]');
   const form = control.form;
+  form.dataset.widgetProposal = "";
   control.disabled = true;
-  let armed = false;
+  let pointer = false,
+    confirmed = false;
   const timer = setTimeout(() => {
     control.disabled = false;
   }, 500);
   modal.addEventListener("close", () => clearTimeout(timer), { once: true });
   control.addEventListener("pointerdown", (e) => {
-    armed = !control.disabled && e.isTrusted && e.button === 0 && e.isPrimary;
+    pointer = !control.disabled && e.isTrusted && e.button === 0 && e.isPrimary;
   });
   control.addEventListener("keydown", (e) => {
-    armed =
-      !control.disabled &&
-      e.isTrusted &&
-      !e.repeat &&
-      !e.isComposing &&
-      ["Enter", " "].includes(e.key);
+    if ((e.repeat || e.isComposing) && ["Enter", " "].includes(e.key))
+      e.preventDefault();
   });
   control.addEventListener("blur", () => {
-    armed = false;
+    pointer = false;
   });
   control.addEventListener("pointercancel", () => {
-    armed = false;
+    pointer = false;
   });
-  form.addEventListener("submit", (e) => {
+  // Keyboard and assistive activation can produce a trusted click without
+  // pointer events. A script cannot authorise a submit using a held pointer.
+  control.addEventListener("click", (e) => {
+    e.preventDefault();
+    const fresh = e.detail === 0 || pointer;
+    pointer = false;
+    const box = control.getBoundingClientRect();
+    const visible = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2,
+    );
     if (
-      !armed ||
-      e.submitter !== control ||
+      !fresh ||
+      !e.isTrusted ||
+      control.disabled ||
+      !control.isConnected ||
+      !control.contains(visible) ||
       !document.hasFocus() ||
       document.hidden ||
       !modal.open ||
       navigation
-    ) {
+    )
+      return;
+    confirmed = true;
+    form.requestSubmit(control);
+    confirmed = false;
+  });
+  form.addEventListener("submit", (e) => {
+    if (!confirmed || e.submitter !== control) {
       e.preventDefault();
       e.stopPropagation();
     }
-    armed = false;
+    confirmed = false;
   });
   return result;
 }
@@ -4530,13 +4554,7 @@ async function downloadFile(path) {
   const r = await api("download", { id, root: folderRoot, folder: path });
   if (id !== selected || !worker(item())) return;
   const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(
-    new Blob([bytes], { type: "application/octet-stream" }),
-  );
-  a.download = path.split("/").at(-1);
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  saveDownload(bytes, downloadName(path.split("/").at(-1)));
 }
 prompt.addEventListener("paste", (e) => {
   if (!worker(item()) || !e.clipboardData?.files.length || item().running)

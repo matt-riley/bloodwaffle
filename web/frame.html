@@ -20,7 +20,8 @@
     let count = 0,
       { data, version, people, html } = e.data,
       pending = false;
-    let chain = Promise.resolve(),
+    let queued = 0,
+      chain = Promise.resolve(),
       remote;
     function deliver(cb, ...args) {
       try {
@@ -108,7 +109,16 @@
           return () => watchers.delete(cb);
         },
         change(fn) {
-          const result = chain.then(() => commit(fn));
+          if (typeof fn !== "function")
+            return Promise.reject(
+              new Error("Expected a state change callback."),
+            );
+          if (queued >= 16)
+            return Promise.reject(
+              new Error("Too many pending changes. Wait for them to finish."),
+            );
+          queued++;
+          const result = chain.then(() => commit(fn)).finally(() => queued--);
           chain = result.catch(() => {});
           return result;
         },

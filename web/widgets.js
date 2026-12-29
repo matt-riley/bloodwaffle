@@ -2,6 +2,29 @@
 // one frame and one version. A frame may never choose an operation on another
 // item, the account used, a destination session, or a host file path.
 const size = (text) => new TextEncoder().encode(text).length;
+export function downloadName(value) {
+  const clean = value
+    .replace(/[\\/:*?"<>|\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "_")
+    .replace(/^[.\s]+/, "");
+  let name = "",
+    bytes = 0;
+  for (const point of clean) {
+    bytes += size(point);
+    if (bytes > 120) break;
+    name += point;
+  }
+  return name.replace(/[.\s]+$/, "") || "download.bin";
+}
+
+export function saveDownload(blob, name) {
+  const a = document.createElement("a");
+  a.download = name;
+  a.href = URL.createObjectURL(
+    new Blob([blob], { type: "application/octet-stream" }),
+  );
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
 function checkJSON(text, limit) {
   if (typeof text !== "string" || text.length > limit || size(text) > limit)
     throw new Error("Value too large.");
@@ -98,17 +121,16 @@ export function sandbox(
         return await send(p, r.text, alive);
       }
       if (r.op === "download") {
-        if (!(r.blob instanceof Blob) || typeof r.name !== "string")
+        if (
+          !(r.blob instanceof Blob) ||
+          typeof r.name !== "string" ||
+          r.name.length > 4096 ||
+          size(r.name) > 4096
+        )
           throw new Error("Expected a Blob and a filename.");
-        const name =
-          r.name
-            .replace(
-              /[\\/:*?"<>|\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
-              "_",
-            )
-            .replace(/^[.\s]+/, "")
-            .trim()
-            .slice(0, 120) || "widget.bin";
+        if (r.blob.size > 4194304)
+          throw new Error("Save a file of up to 4 MiB.");
+        const name = downloadName(r.name);
         if (
           !(await ask(
             "Save this file?",
@@ -121,13 +143,7 @@ export function sandbox(
           !alive()
         )
           return false;
-        const a = document.createElement("a");
-        a.download = name;
-        a.href = URL.createObjectURL(
-          new Blob([r.blob], { type: "application/octet-stream" }),
-        );
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        saveDownload(r.blob, name);
         return true;
       }
       throw new Error("Unknown widget request.");
@@ -163,8 +179,12 @@ export function sandbox(
     instance: initial.instance,
     version: p.version,
     update(state) {
+      const changed =
+        current.dataVersion !== state.dataVersion ||
+        current.who !== state.who ||
+        JSON.stringify(current.online) !== JSON.stringify(state.online);
       current = state;
-      if (opened) port.postMessage({ ...snapshot(), update: true });
+      if (opened && changed) port.postMessage({ ...snapshot(), update: true });
     },
     close() {
       port.close();

@@ -167,6 +167,8 @@ Choose **Open web client** to run a custom widget. The Mac app requests a one-us
 
 The bridge also provides `state.get()`, `presence.set(value)`, `presence.watch(callback)`, `send(value)` and `download(blob, name)`. State is a versioned JSON object of at most 256 KiB. Presence is transient. Sending to a session and saving a file require user confirmation.
 
+Await each `state.change` before submitting more work. A frame accepts up to 16 pending changes. An identical update keeps the existing version, and a stale source or data version still conflicts. Downloads accept a Blob of up to 4 MiB and a proposed filename up to 4 KiB. The browser removes unsafe characters and displays the suggested filename before saving. Wait for the confirmation button to become available, then activate it once. Escape cancels the proposal.
+
 ## Source map and limits
 
 | Area | Source |

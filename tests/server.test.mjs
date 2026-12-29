@@ -1081,6 +1081,32 @@ test("PTY is scoped to a person and closes on machine revocation", async (t) => 
   await api(guest, read, 403);
 });
 
+test("unchanged widget data retains its version only after source, instance and data checks", async (t) => {
+  const { call, api, token } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "widget",
+    name: "Updates",
+  });
+  const edit = {
+    op: "widget-state",
+    id,
+    subject: 1,
+    version: 1,
+    text: '{"n":1}',
+  };
+  assert.equal((await api(token, edit)).version, 2);
+  const before = await call("state", { id });
+  const same = { ...edit, version: 2 };
+  assert.equal((await api(token, same)).version, 2);
+  const after = await call("state", { id });
+  assert.equal(after.revision, before.revision);
+  await api(token, edit, 409);
+  await api(token, { ...same, subject: 2 }, 409);
+  await api(token, { ...same, root: "previous" }, 409);
+  assert.equal((await api(token, { ...same, text: '{"n":2}' })).version, 3);
+});
+
 test("a queued native checklist edit cannot cross a server restart", async (t) => {
   const { api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
@@ -1090,7 +1116,13 @@ test("a queued native checklist edit cannot cross a server restart", async (t) =
     kind: "widget",
     name: "Checklist",
   });
-  const edit = { op: "widget-state", id, subject: 1, version: 1, text: "{}" };
+  const edit = {
+    op: "widget-state",
+    id,
+    subject: 1,
+    version: 1,
+    text: '{"checked":true}',
+  };
   await api(token, { ...edit, root: "previous-server" }, 409);
   assert.equal((await api(token, edit)).version, 2);
 });

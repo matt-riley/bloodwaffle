@@ -3262,6 +3262,228 @@ test("sidebar refresh retains keyboard focus on the same action", async (t) => {
     .getByRole("heading", { name: "Welcome" })
     .waitFor();
 });
+async function widgetProposal(t) {
+  const fixture = await ownerPage(t);
+  const { page, api } = fixture;
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "widget",
+    name: "Exports",
+    text: "<p>Export</p>",
+  });
+  await click(page, "Exports");
+  const frame = page.frameLocator("#widget iframe").locator("p");
+  await frame.click();
+  const offer = async (size = 1, name = "report.txt") => {
+    await frame.evaluate(
+      (_, args) => {
+        const file = new Blob([new Uint8Array(args.size)]);
+        void window.bloodwaffle.download(file, args.name);
+      },
+      { size, name },
+    );
+    const save = btn(page.getByRole("dialog"), "Save");
+    await save.waitFor();
+    await until(() => save.isEnabled());
+    return save;
+  };
+  return { ...fixture, frame, token, id, offer };
+}
+
+test("a fresh keyboard gesture saves a widget download once after review", async (t) => {
+  const { page, offer } = await widgetProposal(t);
+  const downloads = [];
+  page.on("download", (file) => downloads.push(file));
+  for (const key of ["Enter", "Space"]) {
+    const save = await offer();
+    await save.focus();
+    const accepted = page.waitForEvent("download");
+    await page.keyboard.press(key);
+    assert.equal((await accepted).suggestedFilename(), "report.txt");
+    await save.waitFor({ state: "hidden" });
+  }
+  assert.equal(downloads.length, 2);
+});
+
+test("a synthetic or obscured widget activation cannot spend a pending pointer gesture", async (t) => {
+  const { page, offer } = await widgetProposal(t);
+  const downloads = [];
+  page.on("download", (file) => downloads.push(file));
+  const save = await offer();
+  await save.hover();
+  await page.mouse.down();
+  await save.evaluate((button) => {
+    button.click();
+    button.form.requestSubmit(button);
+  });
+  assert.ok(await save.isVisible());
+  await page.getByRole("heading", { name: "Save this file?" }).hover();
+  await page.mouse.up();
+  assert.ok(await save.isVisible());
+  assert.equal(downloads.length, 0);
+  await save.focus();
+  await save.evaluate((button) => {
+    const cover = document.createElement("span");
+    cover.style.cssText =
+      "position:fixed;inset:0;z-index:9999;background:white";
+    button.parentElement.append(cover);
+  });
+  await page.keyboard.press("Enter");
+  assert.ok(await save.isVisible());
+  assert.equal(downloads.length, 0);
+  await page.keyboard.press("Escape");
+  await save.waitFor({ state: "hidden" });
+});
+
+test("widget downloads bound file and name sizes, render plain text and keep the reviewed filename", async (t) => {
+  const { page, frame, offer } = await widgetProposal(t);
+  for (const [problem, message] of [
+    ["blob", /Blob/],
+    ["name", /filename/],
+    ["size", /4 MiB/],
+  ]) {
+    const refusal = frame.evaluate(async (_, problem) => {
+      const file =
+        problem === "blob"
+          ? null
+          : new Blob([new Uint8Array(problem === "size" ? 4194305 : 1)]);
+      const name = problem === "name" ? "x".repeat(4097) : "invalid";
+      return window.bloodwaffle
+        .download(file, name)
+        .catch((error) => error.message);
+    }, problem);
+    const outcome = await Promise.race([
+      refusal,
+      btn(page, "Save")
+        .waitFor()
+        .then(() => "Unexpected confirmation"),
+    ]);
+    assert.match(outcome, message);
+    assert.ok(await page.getByRole("dialog").isHidden());
+  }
+  const save = await offer(4194304, " . .<b>hi</b>\u202e?.txt ");
+  const dialog = page.getByRole("dialog");
+  assert.equal(await dialog.locator("b").count(), 0);
+  assert.match(await dialog.innerText(), /_b_hi__b___\.txt · 4194304 bytes/);
+  const event = page.waitForEvent("download");
+  await save.click();
+  const saved = await event;
+  assert.equal(saved.suggestedFilename(), "_b_hi__b___.txt");
+  assert.equal((await readFile(await saved.path())).length, 4194304);
+});
+
+test("widget state bounds queued changes, coalesces repeats and retries a real conflict", async (t) => {
+  const { page, frame, api, token, id } = await widgetProposal(t);
+  const updates = [];
+  let race = false;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "widget-state") {
+      updates.push(body.version);
+      if (race) {
+        race = false;
+        await api(token, {
+          ...body,
+          text: JSON.stringify({ count: 3, other: true }),
+        });
+      }
+    }
+    await route.continue();
+  });
+  const result = await frame.evaluate(async () => {
+    const writes = Array.from({ length: 80 }, () =>
+      window.bloodwaffle.state.change((draft) => {
+        draft.count = 1;
+      }),
+    );
+    const outcomes = await Promise.allSettled(writes);
+    return outcomes.map((r) =>
+      r.status === "fulfilled" ? "" : r.reason.message,
+    );
+  });
+  assert.equal(result.filter((message) => message === "").length, 16);
+  assert.ok(result.slice(16).every((message) => /pending/.test(message)));
+  assert.deepEqual(updates, [1]);
+  race = true;
+  allowApiFailure(page, "widget-state", 409);
+  const saved = await frame.evaluate(async () => {
+    const { state } = window.bloodwaffle;
+    await state.change((draft) => {
+      draft.count++;
+    });
+    return state.value;
+  });
+  assert.deepEqual(updates, [1, 2, 3]);
+  assert.deepEqual(saved, { count: 4, other: true });
+  assert.deepEqual(
+    JSON.parse((await api(token, { op: "state", id })).data),
+    saved,
+  );
+});
+
+test("replacing widget markup dismisses a stale download proposal", async (t) => {
+  const { page, frame, offer, api, token, id } = await widgetProposal(t);
+  const downloads = [];
+  page.on("download", (file) => downloads.push(file));
+  const save = await offer();
+  await save.focus();
+  await api(token, {
+    op: "edit",
+    id,
+    version: 1,
+    text: "<p>Updated export</p>",
+  });
+  await frame.filter({ hasText: "Updated export" }).waitFor();
+  await save.waitFor({ state: "hidden" });
+  await page.keyboard.press("Enter");
+  assert.equal(downloads.length, 0);
+});
+
+test("widget keeps its original channel and skips unchanged data on unrelated polls", async (t) => {
+  const { page, frame, api, token, id } = await widgetProposal(t);
+  await page.locator("#widget iframe").evaluate((iframe) => {
+    const { port1, port2 } = new MessageChannel();
+    iframe.contentWindow.postMessage(
+      {
+        html: "<strong>Replacement</strong>",
+        people: [],
+        data: { changed: true },
+        version: 3,
+      },
+      "*",
+      [port2],
+    );
+    port1.close();
+    window.projections = 0;
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (...args) {
+      if (args[0]?.update) window.projections++;
+      return post.apply(this, args);
+    };
+  });
+  await api(token, { op: "rename", id: 2, name: "Reorganised" });
+  await btn(page, "Reorganised options").waitFor();
+  assert.equal(await frame.innerText(), "Export");
+  assert.deepEqual(
+    await frame.evaluate(() => window.bloodwaffle.state.value),
+    {},
+  );
+  assert.equal(await page.evaluate(() => window.projections), 0);
+  await api(token, {
+    op: "widget-state",
+    id,
+    subject: 1,
+    version: 1,
+    text: '{"count":3}',
+  });
+  await until(() =>
+    frame.evaluate(() => window.bloodwaffle.state.value.count === 3),
+  );
+  assert.equal(await page.evaluate(() => window.projections), 1);
+});
+
 test("widget requests need fresh confirmation after presentation", async (t) => {
   const { page, api, requests } = await ownerPage(t);
   const token = await browserToken(page);
