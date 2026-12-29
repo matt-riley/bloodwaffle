@@ -187,9 +187,22 @@ jq '.[-10:]' "$HOME/.bloodwaffle/operations.json"
 
 The JSON array is in recording order. Each entry has a Unix timestamp in milliseconds (`time`), a local person ID (`actor`, or 0 for the server), an `operation`, an `outcome` and numeric IDs (`target` and `subject`, or 0 when unused). A grant targets an item and identifies the person or group as its subject. A device revocation targets a login or link ID. No prompt, command, file content, path, credential, link token or person name is included.
 
-The server records successful startup and failed workspace loads, access and coding policy changes, sign-ins, sign-outs, links, request and plan approvals, tool decisions and snapshot failures. A tool decision records permission only. Inspect the session to determine whether the tool ran. An access change marked `committed` completed its ordered save. A `failed` save leaves the previous snapshot in place. A `sync-pending` change is visible, and `sync` with outcome `confirmed` means the same snapshot passed a subsequent sync check.
+The server records successful startup, failed port binding and failed workspace loads, access and coding policy changes, sign-ins, sign-outs, links, request and plan approvals, tool decisions and snapshot failures. A tool decision records permission only. Inspect the session to determine whether the tool ran. An access change marked `committed` completed its ordered save. A `failed` save leaves the previous snapshot in place. A `sync-pending` change is visible, and `sync` with outcome `confirmed` means the same snapshot passed a subsequent sync check.
 
 The file retains the latest 256 records across restarts, bounded to 64 KiB. Disabling the option leaves the file in place. Remove it with the server stopped to discard the records. The server skips unreadable, malformed or oversized logs. These best-effort diagnostics can have gaps after a crash or storage fault. They provide no tamper protection, are separate from site backups and never leave the host through the server.
+
+### Mac launch diagnostics
+
+For a single launch, quit the app and run the installed executable from Terminal with diagnostics enabled.
+
+```sh
+BLOODWAFFLE_OPERATIONAL_EVENTS=1 /Applications/Bloodwaffle.app/Contents/MacOS/Bloodwaffle
+jq '.[-10:]' "$HOME/.bloodwaffle-logs/native-startup.json"
+```
+
+The launcher records a timestamp in milliseconds, a fixed stage and, when available, the bundled server’s exit status or signal number. `site-unavailable` means the data directory failed the private directory check after the server exited. For `server-exited`, look for `listen-failed` or a failed workspace load in the server’s `operations.json`. This option enables server events only for a newly started server. Attaching leaves the running server’s options unchanged. The launcher discards both server output streams and records no process arguments or sign-in links.
+
+The separate owner-only file in `~/.bloodwaffle-logs` remains available even if the workspace cannot open. It holds up to 32 entries across sites and launches, capped at 16 KiB. An unsafe or unreadable log is skipped. Quit the app and remove the file to clear it. A normal launch leaves existing records in place.
 
 ## Storage and recovery
 

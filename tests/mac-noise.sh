@@ -27,6 +27,7 @@ export BLOODWAFFLE_DIR="$root/data" BLOODWAFFLE_FOLDER="$root/project"
 export BLOODWAFFLE_PORT="${BLOODWAFFLE_PORT:-18793}"
 # Resolve shims before clearing PATH. A shim may repopulate it.
 node_bin=$(node -p process.execPath)
+export HOME="$root" BLOODWAFFLE_OPERATIONAL_EVENTS=1
 if ! (PATH="" "$node_bin" tests/mac-smoke.mjs "$bin/Bloodwaffle" &&
       env -u PATH "$node_bin" tests/mac-smoke.mjs "$bin/Bloodwaffle") >"$root/stdout" 2>"$root/stderr"; then
   if grep -aq '#owner=' "$root/stderr"; then echo "Launcher leaked a link" >&2; fi
@@ -36,4 +37,8 @@ fi
 test -f "$root/data/site.json"
 test ! -e "$root/data/server.json"
 if grep -aq '#owner=' "$root/stdout" "$root/stderr"; then exit 1; fi
+log="$root/.bloodwaffle-logs/native-startup.json"
+grep -q '"stage":"ready"' "$log"
+if grep -aEq '#owner=|fixture-never-print-this' "$log" "$root/data/operations.json"; then exit 1; fi
 echo "Noisy server started and stopped without leaking login links"
+"$node_bin" --test tests/mac-startup.mjs
