@@ -2471,6 +2471,67 @@ test("credential checks keep ordinary edits usable and mask only sensitive value
   }
 });
 
+test("auth source stays readable, paging withholds multiline values and only visible edits apply", async (t) => {
+  const path = "service.txt";
+  const source = "const token = process.env.ACCESS_TOKEN;";
+  const withheld = "synthetic-block-value";
+  const original = [
+    source,
+    "password: |",
+    "  first-line",
+    "  " + withheld,
+    "Cookie: session=" + withheld + "; other=one",
+    "visible-title",
+  ].join("\n");
+  const edit = (oldText, newText) => ({
+    name: "edit",
+    args: { path, oldText, newText },
+  });
+  const { call, dir, folder, done, requests } = await agent(t, {
+    respond: (_, round) =>
+      round === 1
+        ? {
+            calls: [
+              { name: "read", args: { path } },
+              { name: "read", args: { path, offset: 4, limit: 1 } },
+              edit("[redacted]", "guess"),
+              edit("visible-title", "[redacted]"),
+              edit("visible-title", "new-title"),
+              edit("new-title", "password='" + withheld + "'"),
+            ],
+          }
+        : { text: "Done." },
+  });
+  await writeFile(join(folder, path), original);
+  const { id } = await call("prompt", { id: 2, text: "Update the title" });
+  const review = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  assert.match(review.reason, /redacted/);
+  assert.match(review.message, /new-title/);
+  assert(!review.message.includes(withheld));
+  await call("dialog", { id, name: review.id, flag: false });
+  const state = await done(id);
+  const tools = state.events.filter((e) => e.kind.startsWith("tool"));
+  assert.equal(tools.length, 6);
+  assert(tools[0].text.includes(source));
+  assert.equal(tools[1].text, "[redacted]");
+  assert.match(tools[2].text, /placeholder/);
+  assert.equal(tools[2].text, tools[3].text);
+  assert.equal(tools[4].kind, "tool");
+  assert.equal(
+    await readFile(join(folder, path), "utf8"),
+    original.replace("visible-title", "new-title"),
+  );
+  for (const data of [
+    JSON.stringify(state),
+    JSON.stringify(requests),
+    await readFile(join(dir, "site.json"), "utf8"),
+  ]) {
+    assert(!data.includes(withheld));
+  }
+});
+
 test("credential aliases, control file writes and tool output cannot leak recognized secrets to the conversation", async (t) => {
   const tokenShape = ["gh", "p_", "localexample".repeat(3)].join("");
   const { call, folder, dir, requests } = await agent(t, {
