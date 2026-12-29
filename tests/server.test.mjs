@@ -504,9 +504,17 @@ test("native turn controls reject a stale run even when a new one is active", as
   assert.equal(requests.length, 2);
 });
 
-test("native model review protects inherited settings, limits and project destination", async (t) => {
-  const { call, api, token, folder, requests } = await agent(t, {
-    reasoning: true,
+test("reviewed sends survive an unchanged reload on a second device and replay once", async (t) => {
+  const { call, api, token, folder, requests, stop, start, done } = await agent(
+    t,
+    {
+      reasoning: true,
+    },
+  );
+  const device = await api("", {
+    op: "join",
+    kind: "login",
+    token: (await call("pair", { subject: 1 })).token,
   });
   const { id } = await call("create", {
     id: 2,
@@ -523,15 +531,87 @@ test("native model review protects inherited settings, limits and project destin
     kind: "reviewed-model",
     name: model.name,
     token: state.modelCatalog,
-    folder,
+    folder: state.folder,
     cursor: state.inheritedThinking,
+    requestId: "reviewed-send",
   };
   await api(token, { ...command, name: "replaced/model" }, 409);
   await api(token, { ...command, folder: folder + "/other" }, 409);
   await call("defaults", { id: 2, folder, thinking: "medium" });
   await api(token, command, 409);
-  await call("models");
-  await api(token, { ...command, cursor: "medium" }, 409);
+  assert.equal(requests.length, 0);
+  assert.deepEqual((await call("state", { id })).events, []);
+  await api(device.token, { op: "models" });
+  const reloaded = await call("state", { id });
+  assert.equal(reloaded.inheritedThinking, "medium");
+  assert.equal(reloaded.folder, state.folder);
+  assert.equal(reloaded.modelCatalog, state.modelCatalog);
+  const reviewed = { ...command, cursor: "medium" };
+  const accepted = await api(token, reviewed);
+  await done(id);
+  await stop();
+  await start();
+  assert.notEqual(
+    (await call("state", { id })).modelCatalog,
+    state.modelCatalog,
+  );
+  await api(token, { ...reviewed, requestId: "stale" }, 409);
+  assert.deepEqual(await api(token, reviewed), accepted);
+  await api(token, { ...reviewed, text: "changed" }, 409);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    (await call("state", { id })).events.filter((e) => e.kind === "prompt")
+      .length,
+    1,
+  );
+});
+
+test("model review is invalidated by private settings, order, capabilities, limits and defaults", async (t) => {
+  const { call, api, token, requests, dir } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Review",
+  });
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  const provider = config.providers.localtest;
+  const first = provider.models[0];
+  const privateValue = "catalog-credential-fixture";
+  const changes = [
+    () => (provider.apiKey = privateValue),
+    () => (provider.baseUrl += "/other"),
+    () => (provider.api = "openai-responses"),
+    () => (first.contextWindow -= 1024),
+    () => (first.maxTokens -= 128),
+    () => (first.reasoning = true),
+    () => (first.thinkingMode = "manual"),
+    () => provider.models.push({ id: "second" }, { id: "third" }),
+    () => provider.models.splice(1, 2, { id: "third" }, { id: "second" }),
+    () => (config.defaultModel = "localtest/second"),
+  ];
+  let state = await call("state", { id });
+  for (const change of changes) {
+    const command = {
+      op: "prompt",
+      id,
+      kind: "reviewed-model",
+      text: "Do not dispatch",
+      name: state.models[0],
+      token: state.modelCatalog,
+      folder: state.folder,
+      cursor: state.inheritedThinking,
+    };
+    change();
+    await writeFile(path, JSON.stringify(config));
+    await call("models");
+    const next = await call("state", { id });
+    assert.notEqual(next.modelCatalog, state.modelCatalog);
+    assert.match(next.modelCatalog, /^[a-f0-9]+:[0-9]+$/);
+    assert(!JSON.stringify(next).includes(privateValue));
+    await api(token, command, 409);
+    state = next;
+  }
   assert.equal(requests.length, 0);
   assert.deepEqual((await call("state", { id })).events, []);
 });

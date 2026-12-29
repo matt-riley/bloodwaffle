@@ -2,6 +2,7 @@ namespace bloodwaffle
 
 // A model keeps its connection details on the server. Never derive Json for
 // this type. Only the label, e.g. "local/coder", is sent to the web client.
+@derive(Eq)
 struct Model {
     name: str
     id: str
@@ -207,8 +208,12 @@ fn models_from_file(mut list: ModelList, dir: str) needs { std.sys.Env, std.sys.
 fn model_catalog(rt: Runtime) -> str { "${rt.instance}:${rt.modelGeneration}" }
 
 fn reload_models(mut rt: Runtime) needs { std.sys.Env, std.sys.Fs } {
-    rt.modelGeneration += 1
     let list = read_models(rt.cfg.dir)
+    // Resolution puts the effective default first. Compare every field
+    // (including resolved credentials) here, never in the public token.
+    if rt.modelGeneration == 0 || rt.missingDefault != list.missingDefault || rt.providers != list.models {
+        rt.modelGeneration += 1
+    }
     rt.models.clear()
     for m in list.models { rt.models.push(m.name.clone()) }
     rt.providers = list.models
