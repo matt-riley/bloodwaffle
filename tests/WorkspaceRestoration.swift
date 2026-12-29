@@ -4,8 +4,10 @@ extension NativeIntegration {
     static func verifyWorkspaceRestoration(api: WorkspaceAPI, code: ProjectDraft, nextToken: String,
                                            notes: ProjectDraft, blank: ProjectDraft, match: SourceJump,
                                            line: SourceJump) async throws {
+        try PrivateRecordChecks.run()
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: temp) }
         let archive = WorkspaceArchive(directory: temp)
         precondition(archive.load().isEmpty)
@@ -39,6 +41,11 @@ extension NativeIntegration {
         precondition(!archiveText.contains(code.token) && !archiveText.contains(notes.token))
         let layouts = archive.load()
         precondition(layouts == [window, otherWindow])
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: archive.url.path)
+        precondition(archive.load().isEmpty, "A world-readable layout is not a trusted recovery record")
+        precondition(archive.restore().warning?.contains("native-workspace-v1.json") == true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: archive.url.path)
+        precondition(archive.load() == layouts)
 
         // Always use current, authenticated file reads, even for hidden tabs.
         let restored = WorkspaceStore(api: api, restoring: layouts[0])
