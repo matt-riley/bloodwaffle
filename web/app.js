@@ -205,6 +205,7 @@ let model = "",
   level = "",
   overrides = {},
   promptReview = null,
+  restored = null,
   mode = "prompt",
   modeTurn = "",
   modalSubmit,
@@ -216,6 +217,7 @@ const drafts = new Map(),
   revisions = new Map(),
   folded = new Set();
 let pendingSend = null,
+  startupRetry = null,
   navigation = null;
 const row = (id) => state?.byId.get(Number(id));
 
@@ -425,12 +427,33 @@ function clearTabDrafts() {
 function saveTabDrafts() {
   if (!restoreDrafts || !state || state.who !== draftOwner) return;
   const texts = new Map();
-  for (const [id, d] of drafts)
-    if (d.text && row(id)?.role >= 2) texts.set(id, [d.text, d.mode]);
+  // Persist only text, audience and review flags. Files, document IDs,
+  // project paths and turn tokens stay in memory.
+  function remember(id, { text, mode, modeTurn, restored, attachments }) {
+    if (!text || !(row(id)?.role >= 2)) return;
+    texts.set(id, [
+      text,
+      mode,
+      {
+        files: !!(
+          restored?.files ||
+          attachments?.length ||
+          pendingFiles.get(attachments)?.size
+        ),
+        turn: !!(restored?.turn || modeTurn || queuedMode(mode)),
+      },
+    ]);
+  }
+  for (const [id, draft] of drafts) remember(id, draft);
   if (selected) {
     texts.delete(selected);
-    if (prompt.value && item()?.role >= 2)
-      texts.set(selected, [prompt.value, mode]);
+    remember(selected, {
+      text: prompt.value,
+      mode,
+      modeTurn,
+      restored,
+      attachments,
+    });
   }
   try {
     sessionStorage.setItem(
@@ -450,20 +473,36 @@ function loadTabDrafts() {
     if (value.who !== state.who) return clearTabDrafts();
     draftOwner = state.who;
     restoreDrafts = true;
-    for (const [id, [text, mode]] of value.texts)
-      if (row(id)?.role >= 2 && typeof text === "string")
-        drafts.set(id, { text, mode });
+    for (const [id, [text, mode, flags]] of value.texts)
+      if (
+        row(id)?.role >= 2 &&
+        typeof text === "string" &&
+        ["prompt", "message", "request", "steer", "follow_up"].includes(mode)
+      )
+        drafts.set(id, {
+          text,
+          mode,
+          restored: {
+            plan: /^\s*\/plan(?:\s|$)/.test(text),
+            files: !!flags?.files,
+            turn: !!flags?.turn || queuedMode(mode),
+          },
+        });
     if (!prompt.value) prompt.value = drafts.get(selected)?.text || "";
   } catch {
     clearTabDrafts();
   }
 }
 prompt.addEventListener("input", () => {
+  if (!prompt.value) restored = null;
   if (mode === "prompt") {
     if (!prompt.value) modeTurn = "";
     else if (item()?.running) modeTurn ||= state.live.turn;
   }
-  if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) revisions.delete(selected);
+  if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) {
+    revisions.delete(selected);
+    if (restored) restored.plan = false;
+  }
   saveTabDrafts();
 });
 window.addEventListener("pagehide", saveTabDrafts);
@@ -488,12 +527,14 @@ function unsavedWork() {
 const lossWarning =
   "You will lose unsaved edits, messages and attachments in this browser.";
 function signOut(message = "", remove = true) {
+  cancelStartupRetry();
   const credential = auth;
   const clearedDrafts = clearTabDrafts();
   $("#updates").textContent = "";
   pendingSend = null;
   overrides = {};
   promptReview = null;
+  restored = null;
   modeTurn = "";
   widgetDraft = null;
   clearSuggestions();
@@ -668,6 +709,7 @@ function leaveEditor() {
   return true;
 }
 async function boot(hash = location.hash) {
+  cancelStartupRetry();
   const link = parseLink(hash);
   if (link) {
     history.replaceState(null, "", "/");
@@ -754,6 +796,7 @@ function purgeRevoked(next) {
   }
   if (revoked || (machine && mode !== "message" && mode !== "request")) {
     prompt.value = "";
+    restored = null;
     attachments = [];
     setHTML($("#attachment"), "");
   } else if (machine) attachments = [];
@@ -818,6 +861,7 @@ async function refresh(force = false, route = null) {
             modeTurn,
             overrides,
             promptReview,
+            restored,
           });
         else drafts.delete(selected);
       }
@@ -867,9 +911,15 @@ async function refresh(force = false, route = null) {
     }
     if (!state.selected) selected = 0;
     const p = item();
+    // A background poll cannot count as opening a changed draft for review.
+    if (p?.kind === "document" && route) {
+      const recovery = drafts.get(p.parent)?.restored;
+      if (recovery?.plan) recovery.viewed = { id: p.id, version: p.version };
+    }
     if (route || !old || old.id !== p?.id) {
       overrides = drafts.get(selected)?.overrides || {};
       promptReview = drafts.get(selected)?.promptReview || null;
+      restored = drafts.get(selected)?.restored || null;
       mode = drafts.get(selected)?.mode || (worker(p) ? "prompt" : "message");
       modeTurn = drafts.get(selected)?.modeTurn || "";
     }
@@ -894,8 +944,7 @@ async function refresh(force = false, route = null) {
     if (seq !== sequence || !auth) return;
     connected = false;
     app.classList.add("offline");
-    if (app.hidden) login(e.message);
-    else renderWarning();
+    if (!app.hidden) renderWarning();
     if (force) throw e;
   } finally {
     reads--;
@@ -906,11 +955,36 @@ function endNavigation() {
   app.inert = false;
   app.removeAttribute("aria-busy");
 }
-async function navigate(id, replace = false) {
+function cancelStartupRetry() {
+  clearTimeout(startupRetry?.timer);
+  startupRetry = null;
+}
+// Only retry the numeric workspace route, never the one-use link exchange.
+function retryStartup(route, error) {
+  const delay = [500, 1500][route.attempt];
+  startupRetry = route;
+  gate.hidden = false;
+  gate.innerHTML =
+    '<section class="login"><h1>Workspace unavailable</h1><p role="alert">' +
+    esc(error.message) +
+    "</p><p>" +
+    (delay ? "Retrying…" : "Automatic retries paused.") +
+    "</p>" +
+    button("retry-route", "Retry now", "refresh") +
+    button("logout", "Sign out", "logout") +
+    "</section>";
+  if (delay)
+    route.timer = setTimeout(() => {
+      if (startupRetry === route && auth)
+        run(() => navigate(route.id, true, route.attempt + 1));
+    }, delay);
+}
+async function navigate(id, replace = false, attempt = 0) {
   if (!leaveEditor()) return;
+  cancelStartupRetry();
   modal.close();
   setDrawer(false);
-  const route = { id: Number(id), replace };
+  const route = { id: Number(id), replace, attempt };
   navigation = route;
   app.inert = true;
   app.setAttribute("aria-busy", "true");
@@ -920,10 +994,17 @@ async function navigate(id, replace = false) {
       sizePrompt();
       scrollToLatest();
     }
+  } catch (error) {
+    if (navigation !== route || !auth || !app.hidden) throw error;
+    retryStartup(route, error);
   } finally {
     if (navigation === route) {
       endNavigation();
-      history.replaceState(null, "", routeUrl());
+      history.replaceState(
+        null,
+        "",
+        startupRetry === route ? "/#" + route.id : routeUrl(),
+      );
     }
   }
 }
@@ -1265,6 +1346,8 @@ const currentTurn = ({ id, token }) =>
   worker(item()) &&
   token === state.live.turn;
 const queuedMode = (mode) => mode === "steer" || mode === "follow_up";
+const attachmentLabel = (file) =>
+  file.path || file.name || row(file.document)?.name || "Unavailable document";
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
@@ -1354,15 +1437,7 @@ function renderComposer(p) {
   setHTML(
     $("#attachment"),
     attachments
-      .map((f, i) =>
-        button(
-          "detach",
-          f.path || f.name || row(f.document)?.name || "Unavailable document",
-          "close",
-          i,
-          "",
-        ),
-      )
+      .map((f, i) => button("detach", attachmentLabel(f), "close", i, ""))
       .join(""),
   );
   const folder = space()?.name || p.name;
@@ -1584,6 +1659,7 @@ function renderDocument(p) {
   if (edit && edit.id === p.id && el.querySelector("#editor")) {
     $("#editor").readOnly = !p.active;
     $('[data-act="save-doc"]').disabled = !p.active || !!edit.saving;
+    $('[data-act="cancel-edit"]').disabled = !!edit.saving;
     $("#docState").textContent = !p.active
       ? "Archived · Copy your draft or restore to save"
       : edit.version !== p.version
@@ -1640,9 +1716,7 @@ async function saveDoc() {
     return;
   const current = edit;
   current.saving = true;
-  const save = $('[data-act="save-doc"]');
-  save.disabled = true;
-  $("#docState").textContent = "Saving…";
+  renderDocument(item());
   const draft = { ...edit };
   try {
     const r = await api("edit", {
@@ -1659,6 +1733,7 @@ async function saveDoc() {
       toast("Document saved");
     }
   } catch (e) {
+    if (edit !== current) return;
     if (e.status !== 409) throw e;
     await refresh(true);
     if (edit !== current) return;
@@ -1937,6 +2012,47 @@ async function sendOnce(p, text) {
     throw error;
   }
 }
+function needsDraftReview() {
+  if (!restored || mode === "message" || mode === "request") return false;
+  if (restored.turn) {
+    toast("Choose a message mode for your restored draft before sending.");
+    return true;
+  }
+  if (restored.plan) {
+    const action = state.actions.find((a) => a.op === "compose");
+    toast(
+      "Review the current plan and choose " +
+        (action?.label || "a planning action") +
+        " again before sending.",
+    );
+    return true;
+  }
+  if (!restored.files) return false;
+  const review = restored;
+  dialog(
+    "Review restored draft",
+    "<p>Attachments were not restored. Add the files again or explicitly choose what to send with this draft.</p>" +
+      (attachments.length
+        ? "<strong>Current attachments</strong><ul>" +
+          attachments
+            .map((file) => "<li>" + esc(attachmentLabel(file)) + "</li>")
+            .join("") +
+          "</ul>"
+        : "") +
+      '<div class="line">' +
+      button("close", "Back to draft", "", "", "outline") +
+      submit(attachments.length ? "Use these attachments" : "Use text only") +
+      "</div>",
+    () => {
+      if (restored !== review) return;
+      restored.files = false;
+      saveTabDrafts();
+      modal.close();
+      prompt.focus();
+    },
+  );
+  return true;
+}
 async function send() {
   const p = item(),
     text = prompt.value.trim();
@@ -1947,6 +2063,7 @@ async function send() {
     );
   if (mode === "prompt" && pendingFiles.get(attachments)?.size)
     return toast("Wait for your files to finish loading.");
+  if (needsDraftReview()) return;
   if (mode === "prompt" && !p.running && !state.models.length) {
     if (owner()) addProvider();
     else toast("Ask the owner to configure a model provider.");
@@ -1973,7 +2090,10 @@ async function send() {
       return;
     }
     drafts.delete(selected);
-    if (prompt.value.trim() === text) prompt.value = "";
+    if (prompt.value.trim() === text) {
+      prompt.value = "";
+      restored = null;
+    }
     saveTabDrafts();
     sizePrompt();
     if (sentMode === "prompt" && !p.running) attachments = [];
@@ -2059,6 +2179,7 @@ function newPlace(parent, kind) {
   );
 }
 function beginEditing() {
+  if (edit?.saving) return;
   const p = item();
   edit = { id: p.id, text: state.text, version: p.version, dirty: false };
   render();
@@ -3412,6 +3533,9 @@ async function act(key, value, size) {
   const id = Number(value),
     p = row(id) || item();
   switch (key) {
+    case "retry-route":
+      if (startupRetry && auth) await navigate(startupRetry.id, true);
+      break;
     case "close":
       if (canLeaveWidget()) modal.close();
       break;
@@ -3437,12 +3561,23 @@ async function act(key, value, size) {
       const a = state.actions.find((x) => JSON.stringify(x) === value);
       if (!a || edit) return;
       if (a.op === "compose") {
+        if (
+          a.version &&
+          restored?.plan &&
+          (restored.viewed?.id !== a.subject ||
+            restored.viewed.version !== a.version)
+        )
+          return toast(
+            "Open the plan and review its latest version before revising.",
+          );
         if (a.version)
           revisions.set(a.id, { subject: a.subject, version: a.version });
         else revisions.delete(a.id);
         mode = "prompt";
+        if (restored) restored.plan = false;
         if (!prompt.value.startsWith(a.text))
           prompt.value = a.text + prompt.value;
+        saveTabDrafts();
         sizePrompt();
         renderComposer(item());
         prompt.focus();
@@ -3685,6 +3820,8 @@ async function act(key, value, size) {
         return toast("This turn has finished. Review the current turn.");
       mode = target?.name || value;
       modeTurn = target?.token || "";
+      if (restored) restored.turn = false;
+      saveTabDrafts();
       renderComposer(item());
       prompt.focus();
       break;
@@ -3707,6 +3844,7 @@ async function act(key, value, size) {
       break;
     case "detach":
       attachments.splice(id, 1);
+      saveTabDrafts();
       renderComposer(item());
       break;
     case "upload":
@@ -3778,6 +3916,7 @@ async function act(key, value, size) {
       }
       mode = "prompt";
       prompt.value = entry.text;
+      saveTabDrafts();
       clearSuggestions();
       sizePrompt();
       renderComposer(p);
@@ -3795,12 +3934,14 @@ async function act(key, value, size) {
       break;
     case "cancel-edit":
     case "reload-doc":
+      if (!edit || edit.saving) return;
       if (edit?.dirty && !confirm("Discard your unsaved changes?")) return;
       edit = null;
       modal.close();
       render();
       break;
     case "merge-doc":
+      if (!edit || edit.saving) return;
       edit.version = edit.compared;
       modal.close();
       $("#docState").textContent = "Unsaved";
@@ -4180,6 +4321,7 @@ function attach(files) {
   checkAttachments(files);
   attachments.push(...files);
   mode = "prompt";
+  saveTabDrafts();
   modal.close();
   closePanel();
   renderComposer(p);
