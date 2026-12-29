@@ -6,7 +6,8 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 arch=x86_64
 if [ "$(uname -m)" = x86_64 ]; then arch=arm64; fi
-lipo -thin "$arch" /usr/bin/true -output "$stage/wrong-architecture"
+# Some macOS installations only include the host slice of system binaries.
+printf 'int main(void) { return 0; }\n' | xcrun clang -arch "$arch" -x c - -o "$stage/wrong-architecture"
 before=$(shasum -a 256 "$app/Contents/MacOS/"*)
 if BW_BINARY="$stage/wrong-architecture" sh scripts/mac.sh; then
   echo "Accepted a mismatched server" >&2
