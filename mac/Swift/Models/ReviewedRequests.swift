@@ -14,6 +14,53 @@ struct ReviewedRevision: Decodable, Sendable {
     let subject, version: UInt64
 }
 
+extension Draft {
+    func submission(text: String, item: Place, state: Snapshot, instance: String, requestId: String) throws -> Command {
+        if let problem = deliveryProblem(in: state) { throw ClientError.rejected(problem) }
+        switch audience {
+        case .request, .requestPlan:
+            let message = audience == .requestPlan ? "/plan " + text : text
+            guard message.utf8.count <= 65536, attachments.isEmpty else {
+                throw ClientError.rejected("Use up to 64 KiB of text without attachments.")
+            }
+            return Command(op: "request", id: item.id, text: message, requestId: requestId)
+        case .team:
+            return Command(op: "message", id: item.id, kind: item.isSpace ? "session" : nil,
+                           text: text, requestId: requestId)
+        case .steer, .followUp:
+            guard state.canReview else { throw ClientError.rejected("Agent access changed.") }
+            return try Command.turn(audience == .steer ? "steer" : "follow_up", id: item.id,
+                                    turn: targetTurn, text: text, requestId: requestId)
+        case .agent:
+            guard !needsPlanReview else {
+                throw ClientError.rejected("Choose a planning action or explicitly switch message mode first.")
+            }
+            if let plan, !state.actions.contains(plan) {
+                throw ClientError.rejected("This planning action is no longer available. Review the session first.")
+            }
+            if !attachments.isEmpty && ["/plan","/plan edit","/plan approve","/plan off","/plan exit","/plan cancel"].contains(text) {
+                throw ClientError.rejected("Remove attachments before using this plan control.")
+            }
+            let files = try promptFiles(in: state, instance: instance)
+            let op = plan == nil ? "prompt" : "plan"
+            guard let catalog = state.modelCatalog else {
+                // Older servers omit the catalogue. Keep their attachment root and explicit overrides.
+                return Command(op: op, id: item.id, subject: plan?.subject, version: plan?.version,
+                               text: text, model: selectedModel, thinking: selectedThinking,
+                               folder: files == nil ? nil : state.folder, requestId: requestId, files: files)
+            }
+            let target = ReviewedModel(model: state.effectiveModel(model) ?? "", thinking: state.effectiveThinking(thinking),
+                                       catalog: catalog, folder: state.folder)
+            let revision = plan.flatMap { action in
+                action.subject == 0 && action.version == 0 ? nil :
+                    ReviewedRevision(subject: action.subject, version: action.version)
+            }
+            return try Command.prompt(op, id: item.id, text: text, requestId: requestId, target: target,
+                                      revision: revision, model: selectedModel, thinking: selectedThinking, files: files)
+        }
+    }
+}
+
 // The state owner captures the evidence once. These builders never fetch
 // newer settings, replace a turn, or generate another ID for a retry.
 extension Command {
