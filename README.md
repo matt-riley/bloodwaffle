@@ -60,7 +60,11 @@ The macOS archives also include **Bloodwaffle.app**. It attaches to the local se
 
 ### Native Mac workspace
 
-The native SwiftUI app shows the workspace tree, selected conversation and a collapsible details pane. Select a space and send a prompt or team message to create a session. Use **⇧⌘N** to name a session first. **⌘Return** sends, **⌘R** refreshes and **⌥⌘I** toggles details. A prompt sent during an agent run queues a follow-up. Unsent conversation drafts live in memory per window and session.
+The native SwiftUI app shows the workspace tree, selected conversation and a collapsible details pane. Select a space and send a prompt or team message to create a session. Use **⇧⌘N** to name a session first. **⌘Return** sends, **⌘R** refreshes and **⌥⌘I** toggles details. A prompt sent during an agent run queues a follow-up. By default unsent messages stay in memory per window and session. Turn on **Settings → Drafts → Restore conversation drafts on this Mac** to recover text and audience on this Mac. Review restored messages and reselect any planning action before sending.
+
+Open the selected item’s actions with **⇧⌘.** or right-click it. Choose **New Space** to create a child, optionally choosing a project folder as owner. You can rename, pin or archive items here. Pins are personal. Archiving hides a branch and stops its active turns. In **Archive**, restore the parent before an archived child.
+
+Press **⌘K** to search the workspace. Use ↑ and ↓ and press Return to reveal a matching item or message. Press Escape to return to your draft. In **View**, **⌘[** goes back, **⌘]** goes forward, **⌘0** opens Home and **⌃⌘S** toggles the sidebar. Each window has its own history. In the file editor, Back and Forward move between file locations.
 
 The app uses the server's existing local JSON API. Blood starts or attaches to the server and passes a one-use sign-in link to Swift on the main thread. Windows share the resulting in-memory sign-in. The server still embeds the complete web client.
 
@@ -95,9 +99,11 @@ Select a writable project text file and choose **Edit** (⌘E). **Vim** shares t
 
 To pick up where you left off, quit with **⌘Q** while the editor is open. On launch, each window returns to its selected space or session. The editor reopens the tabs in order, restores the split and focused pane, and remembers selections, scroll positions and Back and Forward history. Closing a tab or choosing **Close Editor** removes it from the next launch.
 
-Each edit to a project file updates a [private recovery copy](docs/hosting.md#native-mac-recovery). After a crash, or when you choose **Keep Drafts and Quit**, the editor reopens unsaved tabs marked **Recovered**. The project files stay untouched until you save. If the original is missing or no longer editable, use **Copy Draft** to take the text elsewhere.
+Each edit to a project file updates a [private recovery copy](docs/hosting.md#native-mac-recovery). After a crash, or when you choose **Keep Draft** while quitting, the editor reopens unsaved tabs marked **Recovered**. The project files stay untouched until you save. If the original is missing or no longer editable, use **Copy Draft** to take the text elsewhere.
 
-**Save All and Quit** stops at the first conflict. **Discard Changes and Quit** deletes the unsaved drafts. **Cancel** returns to the editor. Saving a tab, undoing back to the saved text or confirming a discard clears that tab’s recovery copy.
+If a session was archived in another window, restore it, select it and choose **Recover Files** in the original project.
+
+On close or quit, review each unsaved document and file. **Save** writes your changes. A conflict keeps the editor open. **Cancel** prevents pending discards in all windows. The app asks before discarding unsent messages and never sends them during quit. Saving a tab, undoing back to the saved text or confirming a discard clears that tab’s recovery copy.
 
 The Mac app watches the open folder, selected preview and every editor tab, including hidden tabs. When the agent or another tool changes a file with no unsaved edits, the editor reloads it. Choose **Review Changes** to compare the previous and current versions. Press **⌘R** in the editor to recheck all open files. To follow edits across the project, open **Changes** and select **Working tree**. The **Live** indicator means the file list and selected patch refresh automatically.
 
@@ -109,7 +115,7 @@ Project files use the filesystem and Git for history. The editor requires machin
 
 Choose **Terminal** or press **Control + backtick** to open or close a shell beneath the conversation or file browser. Drag the divider to resize it. Switching between Files and the conversation keeps the shell running. Switching sessions or spaces, changing the project folder or closing the window ends it. Lost terminal replies retry up to three times on the same shell. **Restart** opens a fresh shell after exit and clears any pending input. The shell starts in the project root and runs with the server user's permissions. It can access files outside the project. Agent tool approvals do not apply to commands you type.
 
-Choose **New document** (⇧⌘D) in a space or session to create a shared Markdown document. For an existing document, choose **Edit** (⌘E), then **Preview** to check the formatting and **Save** (⌘S) to publish a revision. **Source** shows the raw text and **History** opens saved versions. If a teammate saves first, compare their text with your draft, merge the changes you want and choose the newer version as your base before saving. The limit is 256 KiB per document.
+Choose **New document** (⇧⌘D) in a space or session to create a shared Markdown document. For an existing document, choose **Edit** (⌘E), then **Preview** to check the formatting and **Save** (⌘S) to publish a revision. **Source** shows the raw text and **History** opens saved versions. Select an earlier version and choose **Restore as New Revision** to copy it to the end of the history. Restoring a plan requires a fresh approval before implementation. If a teammate saves first, compare their text with your draft, merge the changes you want and choose the newer version as your base before saving. The limit is 256 KiB per document.
 
 Turn on **Vim** in the document editor for inline motions. The app remembers your preference. Press `i` to insert text, Escape for Normal mode, `v` for Visual or `V` for whole lines. Try `3w`, `gg`, `G`, `%`, `ciw`, `dd`, `yy`, `p` and `u`. These are native key bindings with a local yank register. Use ⌘S to save. Vim configuration files, plugins and Ex commands are unsupported.
 

@@ -5,6 +5,7 @@ struct Composer: View {
     let state: Snapshot
     let place: Place
     @FocusState private var focused: Bool
+    @State private var discard = false
 
     private func binding<T>(_ key: WritableKeyPath<Draft, T>) -> Binding<T> {
         Binding(get: { (store.draft ?? Draft(state))[keyPath: key] }, set: { value in
@@ -22,6 +23,16 @@ struct Composer: View {
         let sendTitle = store.retryingSend ? "Retry original send" : plan?.label ?? (agent && place.running ? "Queue follow-up" : "Send")
         VStack(alignment: .leading, spacing: 10) {
             PlanControls(store: store, state: state) { focused = true }
+            if store.messages?.enabled == true && !draft.text.isEmpty && ConversationCopy(draft) == nil {
+                Label("This draft stays in memory because it contains a sign-in link or exceeds 64 KiB.",
+                      systemImage: "lock").font(.callout).foregroundStyle(.secondary)
+            }
+            if draft.needsPlanReview && agent {
+                HStack {
+                    Text("Choose a planning action again to send this restored draft.").font(.callout)
+                    Button("Use Normal Prompt") { store.draft?.needsPlanReview = false }
+                }
+            }
             if store.retryingSend && !store.busy {
                 Label("Delivery unconfirmed. Retry the original send or edit to start a new message.",
                       systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
@@ -78,6 +89,16 @@ struct Composer: View {
                         .menuStyle(.borderlessButton).frame(maxWidth: 220)
                     }
                     Spacer(minLength: 0)
+                    if !draft.text.isEmpty {
+                        Button { discard = true } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless).help("Discard draft").accessibilityLabel("Discard draft")
+                            .alert("Discard this unsent draft?", isPresented: $discard) {
+                                Button("Cancel", role: .cancel) {}
+                                Button("Discard", role: .destructive) {
+                                    if store.selection == place.id { store.discardComposer() }
+                                }
+                            }
+                    }
                     if state.work && place.running {
                         Button("Stop", systemImage: "stop.fill", role: .destructive) {
                             Task { await store.control(Command(op: "abort", id: place.id)) }
@@ -93,7 +114,7 @@ struct Composer: View {
                         .buttonStyle(.borderedProminent).buttonBorderShape(.circle)
                         .keyboardShortcut(.return, modifiers: .command)
                         .accessibilityLabel(sendTitle).help("\(sendTitle) (⌘Return)")
-                        .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (agent && (!available || (missingModel && !place.running))))
+                        .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (agent && (!available || draft.needsPlanReview || (missingModel && !place.running))))
                 }
             }
             .padding(12)

@@ -22,12 +22,14 @@ struct Command: Encodable, Sendable {
     var useRegex: Bool?
     var serial: UInt64?
     var requestId: String?
+    var role: UInt64?
 }
 
 struct Answer: Decodable {
     let id: UInt64
     let token: String
     let destination: UInt64?
+    let version: UInt64?
 }
 
 enum ClientError: LocalizedError {
@@ -55,6 +57,7 @@ private final class LocalOnly: NSObject, URLSessionTaskDelegate {
 // One ephemeral connection per app. Only the launch exchange uses the owner link.
 actor WorkspaceAPI {
     private let url: URL
+    nonisolated let localOwner: Bool
     private let session = URLSession(configuration: .ephemeral, delegate: LocalOnly(), delegateQueue: nil)
     private var token = ""
 
@@ -66,7 +69,28 @@ actor WorkspaceAPI {
               fragment.dropFirst(6).wholeMatch(of: /[a-f0-9]{64}/) != nil,
               let endpoint = URL(string: "http://127.0.0.1:\(port)/api") else { return nil }
         url = endpoint
+        localOwner = true
         token = String(fragment.dropFirst(6))
+    }
+
+    private init(endpoint: URL) {
+        url = endpoint
+        localOwner = false
+    }
+
+    // Joining creates an independent device without sending the owner's
+    // bearer credential or inheriting the launcher's local permissions.
+    func joinInvitation(_ invitation: String, name: String) async throws -> WorkspaceAPI {
+        let guest = WorkspaceAPI(endpoint: url)
+        try await guest.redeem(invitation, name: name)
+        return guest
+    }
+
+    private func redeem(_ invitation: String, name: String) async throws {
+        let result = try await perform(Command(op: "join", name: name, kind: "invite",
+                                               text: "Bloodwaffle · macOS", token: invitation))
+        guard !result.token.isEmpty else { throw ClientError.malformed }
+        token = result.token
     }
 
     func signIn() async throws {
@@ -99,6 +123,11 @@ actor WorkspaceAPI {
     func perform(_ command: Command) async throws -> Answer {
         let (data, _) = try await request(command)
         return try JSONDecoder().decode(Answer.self, from: data)
+    }
+
+    func search(_ text: String) async throws -> [WorkspaceHit] {
+        let (data, _) = try await request(Command(op: "search", text: text))
+        return try JSONDecoder().decode([WorkspaceHit].self, from: data)
     }
 
     func history(id: UInt64, version: UInt64) async throws -> DocumentHistory {

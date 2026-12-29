@@ -21,6 +21,9 @@ final class WorkspaceStore {
     private var drafts: [UInt64: Draft] = [:]
     private var pendingSends: [UInt64: Command] = [:]
     private var navigation = UUID()
+    private var history = WorkspaceHistory()
+    var showSearch = false
+    var sidebarVisible = true
     var retryingSend: Bool { pendingSends[selection] != nil }
     @ObservationIgnored private var poll: Task<Void, Never>?
     var error: String?
@@ -30,15 +33,38 @@ final class WorkspaceStore {
             oldValue?.watchFiles(nil)
             if fileEditor == nil { restoreNotice = nil }
             fileEditor?.watchFiles(self)
-            if let recovery, snapshot?.who == 1 { fileEditor?.enableRecovery(recovery) }
+            if let recovery, api.localOwner, snapshot?.who == 1 { fileEditor?.enableRecovery(recovery) }
             workspaceChanged?()
         }
     }
     @ObservationIgnored var workspaceChanged: (() -> Void)?
-    private var pendingLayout: WindowLayout? {
-        didSet { if pendingLayout == nil { pendingDrafts = [] } }
-    }
+    private var pendingLayout: WindowLayout?
+    // Navigation and a layout fallback may outlive one another. Keep the
+    // recovery identity until the right project actually reopens the files.
     private var pendingDrafts: [FileRecovery]
+    var recoverableFiles: [FileRecovery] {
+        guard api.localOwner, let state = detail, state.who == 1, state.canReview,
+              !restoring, fileEditor == nil, !expired, !closed, offline == nil else { return [] }
+        return pendingDrafts.filter {
+            $0.who == state.who && $0.selection == state.selected &&
+            $0.folder.utf8.elementsEqual(state.folder.utf8) && $0.location.isProjectPath
+        }
+    }
+
+    func recoverFiles() {
+        guard let recovery, let first = recoverableFiles.first, !editing else { return }
+        // Another window may have saved or discarded the records meanwhile.
+        let saved = recovery.restore([]).windows.first { $0.layout.editor?.group == first.group }
+        guard let saved, saved.layout.who == first.who, saved.layout.selection == first.selection,
+              saved.layout.editor?.folder.utf8.elementsEqual(first.folder.utf8) == true else {
+            restoreNotice = "Couldn’t locate these recovery files. Check the recovery folder and try again."
+            return
+        }
+        pendingLayout = saved.layout
+        pendingDrafts = saved.drafts
+        restoring = true
+        refresh()
+    }
     private let recovery: DraftArchive?
     private(set) var restoring = false
     var restoreNotice: String?
@@ -48,6 +74,69 @@ final class WorkspaceStore {
     var settingsPage: SettingsPage?
     private(set) var terminal: TerminalSession?
     @ObservationIgnored private var closing: Task<Void, Never>?
+
+    let messages: ConversationArchive?
+    let windowID: UUID
+    @ObservationIgnored var recoveryChanged: (() -> Void)?
+
+    var reviewingClose = false
+    var closeBlocked: Bool {
+        busy || gitBusy || fileEditor?.saving == true || fileEditor?.review != nil || settingsPage != nil
+    }
+    var unsentDrafts: [UInt64: Draft] { drafts.filter { !$0.value.text.isEmpty } }
+    var hasUnsent: Bool {
+        drafts.values.contains { !$0.text.isEmpty } || !(messages?.copies(for: windowID).isEmpty ?? true)
+    }
+
+    var unprotectedMessages: Bool {
+        guard let messages, messages.enabled, messages.warning == nil else { return hasUnsent }
+        let stored = messages.copies(for: windowID)
+        return drafts.contains { id, draft in
+            !draft.text.isEmpty && (stored[id] != ConversationCopy(draft) ||
+                stored[id]?.text.utf8.elementsEqual(draft.text.utf8) != true)
+        }
+    }
+
+    func setConversationRecovery(_ enabled: Bool) {
+        guard api.localOwner, snapshot?.who == 1, let messages else { return }
+        messages.setEnabled(enabled)
+        if enabled {
+            updateConversationRecovery()
+            recoveryChanged?()
+        }
+        messages.flush()
+        workspaceChanged?()
+    }
+
+    func updateConversationRecovery() {
+        guard api.localOwner, snapshot?.who == 1, messages?.enabled == true else { return }
+        for (item, value) in drafts { messages?.record(value, in: windowID, item: item) }
+    }
+
+    func discardComposer() {
+        guard !busy, !navigating else { return }
+        draft = nil
+    }
+
+    func discardMessages() {
+        messages?.forget(windowID)
+        drafts.removeAll()
+        pendingSends.removeAll()
+    }
+
+    private func restoreConversation(_ state: Snapshot) {
+        guard api.localOwner, let messages, state.who == 1, messages.enabled else { return }
+        messages.restrict(to: state)
+        guard let item = state.current, item.canWrite, drafts[item.id] == nil,
+              let copy = messages.copies(for: windowID)[item.id],
+              copy.audience != .agent || state.work else { return }
+        var restored = Draft(state)
+        restored.text = copy.text
+        restored.audience = copy.audience
+        // Never reconstruct a plan revision or grant approval on relaunch.
+        restored.needsPlanReview = copy.planning
+        drafts[item.id] = restored
+    }
 
     func openTerminal() {
         guard let state = detail, state.canReview, !closed, offline == nil else { return }
@@ -88,18 +177,24 @@ final class WorkspaceStore {
     }
 
     init(api: WorkspaceAPI, restoring layout: WindowLayout? = nil, recovery: DraftArchive? = nil,
-         drafts: [FileRecovery] = []) {
+         drafts: [FileRecovery] = [], messages: ConversationArchive? = nil) {
+        self.messages = api.localOwner ? messages : nil
+        windowID = layout?.windowID ?? UUID()
         self.api = api
         self.recovery = recovery
-        pendingDrafts = drafts
+        pendingDrafts = api.localOwner && layout?.who == 1 ? drafts : []
         pendingLayout = layout
         selection = layout?.selection ?? 2
     }
 
     var windowLayout: WindowLayout {
-        if let pendingLayout { return pendingLayout }
+        if var pendingLayout {
+            if messages != nil { pendingLayout.windowID = windowID }
+            return pendingLayout
+        }
         let editor = fileEditor?.active.base.id == selection ? fileEditor?.layout : nil
-        return WindowLayout(who: snapshot?.who ?? 1, selection: selection, editor: editor)
+        return WindowLayout(who: snapshot?.who ?? 1, selection: history.current?.id ?? selection,
+                            editor: editor, windowID: messages == nil ? nil : windowID)
     }
 
     func skipRestore() {
@@ -110,7 +205,7 @@ final class WorkspaceStore {
     }
 
     private func restore(_ layout: WindowLayout, state: Snapshot) async throws {
-        guard let editor = layout.editor, state.selected == layout.selection, state.who == layout.who,
+        guard api.localOwner, state.who == 1, let editor = layout.editor, state.selected == layout.selection, state.who == layout.who,
               state.canReview, !state.folder.isEmpty, state.folder.utf8.elementsEqual(editor.folder.utf8) else {
             pendingLayout = nil
             if layout.editor != nil { restoreNotice = "The project or your access changed. Previous tabs were skipped." }
@@ -129,6 +224,7 @@ final class WorkspaceStore {
         restoring = false
         fileEditor = EditorTabs(restoring: editor, files: files, drafts: copies)
         let opened = Set(fileEditor?.tabs.map(\.path) ?? [])
+        pendingDrafts.removeAll { $0.group == editor.group && opened.contains($0.location.path) }
         let skipped = editor.tabs.filter { !opened.contains($0.path) }
         if let first = skipped.first {
             let more = skipped.count > 1 ? " and \(skipped.count - 1) more" : ""
@@ -136,29 +232,127 @@ final class WorkspaceStore {
         }
     }
 
-    var detail: Snapshot? { snapshot?.selected == selection ? snapshot : nil }
+    var detail: Snapshot? { !navigating && selection != 0 && snapshot?.selected == selection ? snapshot : nil }
     var draft: Draft? {
-        get { drafts[selection] ?? detail.map(Draft.init) }
+        get { navigating ? nil : drafts[selection] ?? detail.map(Draft.init) }
         set {
+            guard !navigating, !expired, !closed else { return }
             if drafts[selection] != newValue || drafts[selection]?.text.utf8.elementsEqual(newValue?.text.utf8 ?? "".utf8) == false {
                 pendingSends[selection] = nil
             }
             drafts[selection] = newValue
+            if snapshot?.who == 1 { messages?.record(newValue, in: windowID, item: selection) }
         }
     }
 
+    var navigating: Bool { history.pending != nil }
+    var revealedEvent: UInt64? { navigating ? nil : history.current?.event }
+    func followLatest() { history.clearEvent() }
+    var canNavigate: Bool {
+        !expired && !closed && !editing && !reviewingClose && settingsPage == nil && !gitBusy && !restoring && !navigating
+    }
+    var canGoBack: Bool { canNavigate && !history.back.isEmpty }
+    var canGoForward: Bool { canNavigate && !history.forward.isEmpty }
+    func goBack() {
+        if canGoBack, let location = history.back.last { visit(location, direction: .back) }
+    }
+    func goForward() {
+        if canGoForward, let location = history.forward.last { visit(location, direction: .forward) }
+    }
+    func goHome() {
+        if canNavigate, let place = snapshot?.home { select(place.id) }
+    }
+    func go(to hit: WorkspaceHit) {
+        guard !editing else { return }
+        showSearch = false
+        visit(.init(id: hit.id, event: hit.event == 0 ? nil : hit.event), direction: .visit)
+    }
+
     func select(_ id: UInt64) {
-        guard id != selection, !expired else { return }
+        guard !editing, settingsPage == nil, !reviewingClose,
+              id != selection || revealedEvent != nil else { return }
+        visit(.init(id: id), direction: .visit)
+    }
+
+    private func visit(_ target: WorkspaceHistory.Location, direction: WorkspaceHistory.Direction) {
+        guard !expired, !closed, !gitBusy else { return }
         error = nil
         closeTerminal()
         pendingLayout = nil
         restoring = false
-        restoreNotice = nil
+        if direction != .fallback { restoreNotice = nil }
         navigation = UUID()
-        selection = id
+        history.pending = .init(target: target, direction: direction)
+        selection = target.id
         fileEditor?.watchFiles(nil)
-        workspaceChanged?()
         refresh()
+    }
+
+    // Reject a lost destination without copying the failed request into
+    // history. A revoked selection falls back only to a currently visible row.
+    private func accept(_ state: Snapshot) -> Bool {
+        history.filter(state.rows)
+        let event = history.pending?.target.event
+        guard state.selected == selection, state.current?.active == true,
+              event == nil || state.events.contains(where: { $0.id == event }) else {
+            if let editor = fileEditor, let recovery, api.localOwner, state.who == 1 {
+                if editor.finishRecovery(discard: false) {
+                    let copies = recovery.restore([]).windows.first { $0.layout.editor?.group == editor.id }
+                    if let copies { pendingDrafts = copies.drafts }
+                    fileEditor = nil
+                } else {
+                    restoreNotice = "Your project is unavailable. Copy your unsaved edits before closing."
+                }
+            }
+            let fromVisit = history.pending?.direction == .visit || event != nil
+            if history.pending?.direction == .fallback { history.clearEvent() }
+            history.reject()
+            let fallback = history.current?.id ?? state.home?.id
+            if let fallback {
+                visit(.init(id: fallback, event: history.current?.event), direction: .fallback)
+            } else {
+                selection = 0
+                pendingLayout = nil
+                restoring = false
+                workspaceChanged?()
+            }
+            if fromVisit { error = "That item or message is no longer available." }
+            return false
+        }
+        let moved = history.pending != nil
+        history.accept(state.selected)
+        if let revealedEvent, !state.events.contains(where: { $0.id == revealedEvent }) { followLatest() }
+        if moved { workspaceChanged?() }
+        return true
+    }
+
+    func organize(_ action: PlaceAction, item: Place, name: String = "", folder: String = "") async throws {
+        guard !busy, !navigating, !closed, offline == nil, !expired, let state = snapshot,
+              let current = state.place(item.id), current.parent == item.parent, current.name == item.name,
+              current.allows(action, in: state) else {
+            throw ClientError.rejected("This item or your access changed. Check the sidebar and try again.")
+        }
+        let command: Command
+        switch action {
+        case .createSpace:
+            guard folder.isEmpty || state.who == 1 && api.localOwner && folder.hasPrefix("/") else {
+                throw ClientError.rejected("Only the local owner can choose a project folder.")
+            }
+            command = Command(op: "create", id: item.id, name: name, kind: "project", folder: folder)
+        case .rename: command = Command(op: "rename", id: item.id, name: name)
+        case .pin, .unpin: command = Command(op: "pin", id: item.id, flag: action == .pin)
+        case .archive, .restore: command = Command(op: "archive", id: item.id, flag: action == .archive)
+        }
+        let origin = navigation
+        busy = true
+        defer { busy = false; refresh() }
+        do {
+            let result = try await api.perform(command)
+            if origin == navigation, action == .createSpace || action == .restore { select(result.id) }
+        } catch ClientError.expired {
+            expire()
+            throw ClientError.expired
+        }
     }
 
     @discardableResult
@@ -197,17 +391,30 @@ final class WorkspaceStore {
             if let (next, server) = result {
                 if let terminal, !next.canReview || next.folder != terminal.folder ||
                     next.selected != terminal.id || instance != server { closeTerminal() }
-                if next.who != snapshot?.who { drafts.removeAll(); pendingSends.removeAll() }
+                if let previous = snapshot?.who, next.who != previous {
+                    clearAccount()
+                    restoreNotice = "Account changed. Unsent drafts from the previous account were cleared."
+                    history = WorkspaceHistory()
+                    editor = nil
+                    fileEditor = nil
+                    showSearch = false
+                }
                 instance = server
                 snapshot = next
                 if submitted[next.selected] != next.pendingDecision?.id { submitted[next.selected] = nil }
-                let writable = Set(next.rows.filter(\.canWrite).map(\.id))
-                drafts = drafts.filter { writable.contains($0.key) }
-                pendingSends = pendingSends.filter { writable.contains($0.key) }
-                if next.current?.active != true, let fallback = next.rows.first(where: { $0.active && $0.isSpace }) {
-                    select(fallback.id)
-                    return nil
+                let writable = Set(next.rows.filter(\.canKeepDraft).map(\.id))
+                let before = unsentDrafts.count
+                drafts = drafts.filter { writable.contains($0.key) && (next.work || $0.value.audience != .agent) }
+                pendingSends = pendingSends.filter { drafts[$0.key] != nil }
+                if before > unsentDrafts.count {
+                    restoreNotice = "Access changed. Unsent drafts in conversations you can no longer write to were cleared."
                 }
+                if let draft = editor, next.place(draft.id) == nil {
+                    editor = nil
+                    restoreNotice = "Document access was removed. Its editor and unsaved draft were cleared."
+                }
+                restoreConversation(next)
+                if !accept(next) { return navigating ? nil : .seconds(2) }
                 if let pendingLayout { try await restore(pendingLayout, state: next) }
             }
             if result != nil || reconnecting { fileEditor?.watchFiles(self) }
@@ -216,6 +423,11 @@ final class WorkspaceStore {
             guard !Task.isCancelled else { return nil }
             restoring = false
             if case ClientError.expired = error { expire(); return nil }
+            if navigating, let prior = history.current {
+                history.reject()
+                selection = prior.id
+                self.error = "Unable to open the requested item. Your previous selection was kept."
+            }
             offline = error.localizedDescription
             fileEditor?.watchFiles(nil)
             return .seconds(3)
@@ -225,15 +437,30 @@ final class WorkspaceStore {
     private func expire() {
         close()
         expired = true
+        pendingLayout = nil
+        pendingDrafts = []
+        editor = nil
+        fileEditor = nil
+        history = WorkspaceHistory()
+        showSearch = false
         settingsPage = nil
         snapshot = nil
-        drafts.removeAll()
-        pendingSends.removeAll()
-        offline = ClientError.expired.localizedDescription
+        clearAccount()
+        offline = "Sign-in expired. Unauthorized drafts were cleared. Reopen Bloodwaffle to sign in again."
+    }
+
+    private func clearAccount() {
+        discardMessages()
+        if messages?.enabled == true { messages?.setEnabled(false) }
+        pendingDrafts.removeAll()
+        pendingLayout = nil
+        submitted.removeAll()
+        error = nil
+        restoreNotice = nil
     }
 
     private func write(_ action: () async throws -> Void) async {
-        guard !busy, !expired, !closed, offline == nil else { return }
+        guard !busy, !expired, !closed, !navigating, offline == nil else { return }
         busy = true
         defer { busy = false }
         do {
@@ -265,7 +492,7 @@ final class WorkspaceStore {
     }
 
     private func authorizeGit(_ project: UInt64, _ folder: String) throws {
-        guard !closed, !expired, offline == nil, snapshot?.who == 1, selection == project,
+        guard api.localOwner, !closed, !expired, offline == nil, snapshot?.who == 1, selection == project,
               detail?.canReview == true, detail?.folder.utf8.elementsEqual(folder.utf8) == true else {
             throw ClientError.rejected("This project is no longer available for Git changes.")
         }
@@ -353,7 +580,7 @@ final class WorkspaceStore {
     }
 
     func canWatch(_ file: ProjectDraft) -> Bool {
-        !expired && !closed && offline == nil && selection == file.id && detail?.canReview == true &&
+        api.localOwner && !expired && !closed && offline == nil && selection == file.id && detail?.canReview == true &&
         detail?.folder.utf8.elementsEqual(file.folder.utf8) == true
     }
 
@@ -381,6 +608,40 @@ final class WorkspaceStore {
         }
     }
 
+    private var restoredRevision: (id: UInt64, version: UInt64)?
+    var waitingForRevision: Bool {
+        guard let restoredRevision, let item = detail?.current else { return false }
+        return item.id == restoredRevision.id && item.version < restoredRevision.version
+    }
+
+    @discardableResult
+    func restoreRevision(id: UInt64, from: UInt64, current: UInt64, text: String) async throws -> UInt64 {
+        guard !busy, !closed, !expired, !editing, offline == nil, !waitingForRevision,
+              let item = detail?.current, item.id == id, item.canEditDocument, item.version == current,
+              from > 0, from < current else {
+            throw ClientError.rejected("The item or your edit access changed. Reopen History before restoring.")
+        }
+        busy = true
+        defer { busy = false; refresh() }
+        do {
+            // Confirm the exact source still exists and use the version the
+            // user reviewed as a server-side write precondition.
+            let source = try await api.history(id: id, version: from)
+            guard !closed, !expired, source.text.utf8.elementsEqual(text.utf8),
+                  source.versions.last?.version == current, detail?.current?.id == id,
+                  detail?.current?.canEditDocument == true, detail?.current?.version == current else {
+                throw ClientError.rejected("The document changed. Review its latest version before restoring.")
+            }
+            let answer = try await api.perform(Command(op: "edit", id: id, version: current, text: source.text))
+            guard answer.id == id, let version = answer.version, version > current else { throw ClientError.malformed }
+            restoredRevision = (id, version)
+            return version
+        } catch ClientError.expired {
+            expire()
+            throw ClientError.expired
+        }
+    }
+
     func saveDocument(_ draft: DocumentDraft) async throws {
         guard !busy, !closed, !expired, offline == nil, selection == draft.id,
               let current = detail?.current, draft.isNew ? current.canCreateDocument : current.canEditDocument
@@ -388,6 +649,8 @@ final class WorkspaceStore {
         guard draft.isNew || current.version == draft.version else {
             throw ClientError.rejected("Review the newer version before saving.")
         }
+        guard !draft.isNew || (!draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                draft.name.utf8.count <= 160) else { throw ClientError.rejected("Choose a name for the new document.") }
         guard draft.text.utf8.count <= 262144 else { throw ClientError.rejected("Documents are limited to 256 KiB.") }
         busy = true
         defer { busy = false; refresh() }
@@ -397,7 +660,7 @@ final class WorkspaceStore {
                 : Command(op: "edit", id: draft.id, version: draft.version, text: draft.text)
             let result = try await api.perform(command)
             if selection == draft.id {
-                if draft.isNew { select(result.id) }
+                if draft.isNew { visit(.init(id: result.id), direction: .visit) }
                 else { snapshot = nil } // Hide superseded approval actions until the next state arrives.
             }
         } catch ClientError.expired {
@@ -410,11 +673,12 @@ final class WorkspaceStore {
         guard action.op == "compose", detail?.actions.contains(action) == true, var outgoing = draft else { return }
         outgoing.audience = .agent
         outgoing.plan = action
+        outgoing.needsPlanReview = false
         draft = outgoing
     }
 
     func planAction(_ action: PlanAction, reviewedText: String? = nil) async {
-        guard let state = detail, state.actions.contains(action), !editing else {
+        guard let state = detail, state.actions.contains(action), !editing, !waitingForRevision else {
             error = "The plan changed. Review its latest version."
             return
         }
@@ -472,6 +736,7 @@ final class WorkspaceStore {
             pendingSends[item.id] = nil
             drafts[item.id]?.text = ""
             drafts[item.id]?.plan = nil
+            messages?.record(nil, in: windowID, item: item.id)
             guard origin == navigation, selection == item.id else { return }
             let destination = command.op == "message" ? answer.destination ?? 0 : answer.id
             if destination != 0 { select(destination) }
@@ -486,6 +751,9 @@ final class WorkspaceStore {
                            text: text, requestId: requestID)
         case .agent:
             guard state.work, !state.models.isEmpty else { throw ClientError.rejected("Choose a model first.") }
+            guard !outgoing.needsPlanReview else {
+                throw ClientError.rejected("Choose a planning action or explicitly switch message mode first.")
+            }
             let plan = outgoing.plan
             if let plan, !state.actions.contains(plan) {
                 throw ClientError.rejected("This planning action is no longer available. Review the session first.")
@@ -516,7 +784,7 @@ final class WorkspaceStore {
     }
 
     func control(_ command: Command) async {
-        guard command.id == selection else { return }
+        guard command.id == selection, detail?.current?.canWrite == true else { return }
         await write { _ = try await api.perform(command) }
     }
 

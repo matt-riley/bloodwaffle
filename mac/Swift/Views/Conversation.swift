@@ -34,6 +34,10 @@ struct Conversation: View {
                         LazyVStack(alignment: .leading, spacing: 22) {
                             ForEach(state.events) { entry in
                                 EntryView(store: store, state: state, entry: entry)
+                                    .padding(.vertical, 3)
+                                    .background(store.revealedEvent == entry.id ? Color.accentColor.opacity(0.13) : .clear,
+                                                in: RoundedRectangle(cornerRadius: 8))
+                                    .id(entry.id)
                             }
                             if place.running {
                                 VStack(alignment: .leading, spacing: 10) {
@@ -70,12 +74,19 @@ struct Conversation: View {
                             follow = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 90
                         }
                     }
+                    .task(id: store.revealedEvent) {
+                        guard let event = store.revealedEvent, state.events.contains(where: { $0.id == event }) else { return }
+                        follow = false
+                        await Task.yield()
+                        guard !Task.isCancelled, store.revealedEvent == event else { return }
+                        proxy.scrollTo(event, anchor: .center)
+                    }
                     .onChange(of: state.revision) {
-                        if follow && !scrolling { proxy.scrollTo("latest", anchor: .bottom) }
+                        if follow && !scrolling && store.revealedEvent == nil { proxy.scrollTo("latest", anchor: .bottom) }
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if !follow {
-                            Button { follow = true; proxy.scrollTo("latest", anchor: .bottom) } label: {
+                        if !follow || store.revealedEvent != nil {
+                            Button { store.followLatest(); follow = true; proxy.scrollTo("latest", anchor: .bottom) } label: {
                                 Label("Latest", systemImage: "arrow.down")
                             }.padding(12)
                         }
@@ -151,43 +162,5 @@ private struct EntryView: View {
     }
     private func review(_ run: Bool) {
         Task { await store.reviewRequest(in: state.selected, event: entry.id, run: run) }
-    }
-}
-
-// Preserve line breaks and fenced code. Never render server HTML or load remote images.
-struct MarkdownText: View {
-    let source: String
-
-    private var content: AttributedString {
-        var output = AttributedString()
-        var fenced = false
-        for line in source.components(separatedBy: "\n") {
-            if line.hasPrefix("~~~") || line.hasPrefix(String(repeating: "\u{60}", count: 3)) {
-                fenced.toggle()
-                continue
-            }
-            if !output.characters.isEmpty { output += AttributedString("\n") }
-            if fenced {
-                var code = AttributedString(line)
-                code.font = .system(.callout, design: .monospaced)
-                output += code
-            } else {
-                let heading = line.prefix { $0 == "#" }.count
-                let title = (1...6).contains(heading) && line.dropFirst(heading).first == " "
-                let body = title ? String(line.dropFirst(heading + 1)) : line
-                var value = (try? AttributedString(markdown: body, options: .init(
-                    interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(body)
-                if title { value.font = heading == 1 ? .title2.bold() : .headline }
-                output += value
-            }
-        }
-        return output
-    }
-
-    var body: some View {
-        Text(content).textSelection(.enabled).lineSpacing(3)
-            .environment(\.openURL, OpenURLAction { url in
-                ["http", "https", "mailto"].contains(url.scheme?.lowercased()) ? .systemAction : .discarded
-            })
     }
 }

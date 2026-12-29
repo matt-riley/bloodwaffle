@@ -101,8 +101,8 @@ final class EditorTabs: Identifiable {
     // Before quitting, retry any failed writes. A failed discard leaves the
     // editor open, with the other unsaved tabs protected again.
     func finishRecovery(discard: Bool) -> Bool {
-        for tab in tabs where tab.dirty || tab.recoveryError != nil {
-            if !(discard ? tab.removeCopy() : tab.checkpoint()) {
+        for tab in tabs {
+            if !tab.finishRecovery(discard: discard) {
                 if discard {
                     for other in tabs where other !== tab && other.dirty { other.checkpoint() }
                 }
@@ -216,7 +216,7 @@ final class EditorTabs: Identifiable {
     // The sheet handles closing the final tab after any discard confirmation.
     func remove(_ tab: EditorTab) {
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
-        guard tab.removeCopy() else { select(tab); return }
+        guard tab.finishRecovery(discard: true) else { select(tab); return }
         tab.watch(nil)
         tabs.remove(at: index)
         if tab === left || tab === right {

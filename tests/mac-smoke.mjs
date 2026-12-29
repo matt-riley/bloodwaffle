@@ -5,7 +5,10 @@ import { join } from "node:path";
 
 // A blocked AppKit main thread can't enforce its own deadline. Sample only
 // the disposable launcher and print the call graph, never process arguments.
-const app = spawn(process.argv[2], ["--smoke-test"], { stdio: "inherit" });
+const app = spawn(process.argv[2], ["--smoke-test"], {
+  stdio: "inherit",
+  env: { ...process.env, BLOODWAFFLE_SMOKE_NAVIGATION: "1" },
+});
 const deadline = setTimeout(() => {
   process.exitCode = 1;
   console.error("Mac app smoke test timed out after 60 seconds");

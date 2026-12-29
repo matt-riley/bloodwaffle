@@ -26,7 +26,19 @@ public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke:
 }
 
 @MainActor
-private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
+private final class WorkspaceWindow: NSWindow {
+    weak var store: WorkspaceStore?
+
+    override func swipe(with event: NSEvent) {
+        guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil, let store,
+              abs(event.deltaX) > abs(event.deltaY) else { super.swipe(with: event); return }
+        let command: WorkspaceCommand = event.deltaX > 0 ? .back : .forward
+        command.perform(in: store)
+    }
+}
+
+@MainActor
+private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     let api: WorkspaceAPI
     private let mode: Int32
     private let serverQuit: ServerQuit
@@ -42,6 +54,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var savingToQuit = false
     private var checkpoint: Task<Void, Never>?
     private let archive = WorkspaceArchive.local
+    private lazy var messages = ConversationArchive(directory: archive.url.deletingLastPathComponent())
     private var cleanup: [Task<Void, Never>] = []
 
     init(api: WorkspaceAPI, mode: Int32, owner: Bool) {
@@ -73,9 +86,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 ready = true
                 if !smoke {
                     let resume = archive.drafts.restore(archive.load())
-                    if resume.windows.isEmpty { newWindow() }
+                    let restored = messages.addingOrphans(to: resume.windows)
+                    if restored.isEmpty { newWindow() }
                     // Order back-to-front so the previously focused window wins.
-                    for window in resume.windows.reversed() { openWindow(restoring: window) }
+                    for window in restored.reversed() { openWindow(restoring: window) }
                     if let warning = resume.warning, let first = orderedWindows.first {
                         windows[first]?.restoreNotice = warning
                     }
@@ -99,6 +113,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 }
                 if status != 0 { Self.report(store.offline ?? "The native workspace did not load.") }
                 else { Self.report("Desktop workspace loaded") }
+                if status == 0, mode == 1, ProcessInfo.processInfo.environment["BLOODWAFFLE_SMOKE_NAVIGATION"] == "1" {
+                    status = 1
+                    try await verifyCommands(store)
+                    status = 0
+                    Self.report("Desktop View menu passed")
+                }
                 guard status == 0, mode == 2 || mode == 3 else { stop(); return }
                 Self.report("Desktop ready")
                 if mode == 2 {
@@ -127,7 +147,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private func openWindow(restoring windowState: RestoredWindow?) {
         guard ready, !savingToQuit else { return }
         let store = WorkspaceStore(api: api, restoring: windowState?.layout, recovery: smoke ? nil : archive.drafts,
-                                   drafts: windowState?.drafts ?? [])
+                                   drafts: windowState?.drafts ?? [], messages: smoke ? nil : messages)
+        store.recoveryChanged = { [weak self] in
+            self?.windows.values.forEach { $0.updateConversationRecovery() }
+        }
         store.workspaceChanged = { [weak self] in self?.scheduleCheckpoint() }
         store.otherGitDrafts = { [weak self, weak store] folder in
             self?.windows.values.contains { other in
@@ -136,12 +159,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 } == true
             } == true
         }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1190, height: 780),
+        let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 1190, height: 780),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "Bloodwaffle"
         window.isReleasedWhenClosed = false
         window.delegate = self
+        window.store = store
         window.contentView = NSHostingView(rootView: WorkspaceView(store: store))
         window.minSize = NSSize(width: 810, height: 520)
         window.center()
@@ -190,9 +214,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !savingToQuit, !stopping, let store = windows[sender], !store.gitBusy, store.editor == nil,
-              store.fileEditor?.saving != true, store.fileEditor?.hasChanges != true else { return false }
-        return serverQuit.confirm(remainingWindows: windows.count - 1)
+        reviewClosing(window: sender)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -225,94 +247,105 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         if smoke { Self.report("Desktop approved termination") }
     }
 
-    // AppKit can cancel terminate: before asking the delegate while the
-    // project editor is up. Keep normal AppKit dismissal rules for other sheets.
+    // AppKit may decline terminate: before asking the delegate when an
+    // editor sheet is attached. Review those buffers from the menu directly.
     @objc private func quitFromMenu() {
-        if windows.values.contains(where: { $0.fileEditor != nil }),
-           !windows.contains(where: { $0.key.attachedSheet != nil && $0.value.fileEditor == nil }) {
-            requestQuit()
-        } else {
-            NSApp.terminate(nil)
-        }
+        if windows.values.contains(where: \.editing) { requestQuit() }
+        else { NSApp.terminate(nil) }
     }
 
     private func requestQuit() {
-        guard !savingToQuit, !stopping else { return }
-        if let entry = windows.first(where: { $0.value.gitBusy || $0.value.editor != nil || $0.value.fileEditor?.saving == true || $0.value.fileEditor?.review != nil }) {
-            entry.key.makeKeyAndOrderFront(nil)
-            NSSound.beep()
-            return
-        }
-        let dirty = orderedWindows.filter { windows[$0]?.fileEditor?.hasChanges == true }
-        if !dirty.isEmpty {
-            let prompt = NSAlert()
-            prompt.messageText = "Keep unsaved changes?"
-            let paths = dirty.flatMap { windows[$0]?.fileEditor?.tabs.filter(\.dirty).map(\.path) ?? [] }
-            prompt.informativeText = "Keep drafts to continue editing next time. Only Save All changes the project files. Discard deletes your local drafts.\n\n"
-                + paths.prefix(8).joined(separator: "\n") + (paths.count > 8 ? "\n…" : "")
-            prompt.addButton(withTitle: "Keep Drafts and Quit")
-            prompt.addButton(withTitle: "Save All and Quit")
-            prompt.addButton(withTitle: "Discard Changes and Quit").hasDestructiveAction = true
-            prompt.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-            switch prompt.runModal() {
-            case .alertFirstButtonReturn: break
-            case .alertSecondButtonReturn:
-                savingToQuit = true
-                Task {
-                    defer {
-                        savingToQuit = false
-                        if !stopping && replyingToQuit {
-                            replyingToQuit = false
-                            NSApp.reply(toApplicationShouldTerminate: false)
-                        }
-                    }
-                    for window in dirty {
-                        guard let store = windows[window], let editor = store.fileEditor else { continue }
-                        await editor.save(store, all: true)
-                        if editor.hasChanges {
-                            window.makeKeyAndOrderFront(nil)
-                            return
-                        }
-                    }
-                    // A second window could have been edited while awaiting a save.
-                    guard !windows.values.contains(where: { $0.editor != nil || $0.settingsPage != nil || $0.fileEditor?.hasChanges == true })
-                    else { return }
-                    quit()
-                }
-                return
-            case .alertThirdButtonReturn:
-                quit(discardDrafts: true)
-                return
-            default: return
-            }
-        }
-        quit()
+        _ = reviewClosing(window: nil)
     }
 
-    private func quit(discardDrafts: Bool = false) {
-        if !saveLayout() {
+    private var smokeAnswers: [CloseReview.Choice] = []
+
+    private func ask(_ item: CloseReview.Question) -> CloseReview.Choice {
+        if smoke { return smokeAnswers.isEmpty ? .cancel : smokeAnswers.removeFirst() }
+        let alert = NSAlert()
+        alert.messageText = item.kind == .messages ? "Keep unsent messages?" : "Save changes to “\(item.name)”?"
+        var detail = "Window \(item.window) · \(item.workspace)\n\n"
+        var answers: [CloseReview.Choice] = []
+        func button(_ title: String, _ choice: CloseReview.Choice) {
+            let button = alert.addButton(withTitle: title)
+            if choice == .cancel { button.keyEquivalent = "\u{1b}" }
+            if choice == .discard { button.hasDestructiveAction = true }
+            answers.append(choice)
+        }
+        if item.kind == .messages {
+            if item.canKeep { button("Keep Drafts", .keep) }
+            detail += item.canKeep ? "Your private drafts can reopen on this Mac." :
+                "Some drafts are only in memory. Cancel to continue editing or copy them before closing."
+            detail += " Nothing will be sent. Discard removes all unsent messages in this window."
+        } else {
+            if item.canKeep { button("Keep Draft", .keep) }
+            button("Save", .save)
+            detail += item.kind == .document ? "Saving writes a shared document revision." :
+                "Saving writes the project file. Discard also deletes its recovery copy."
+        }
+        button("Cancel", .cancel)
+        button("Discard", .discard)
+        alert.informativeText = detail
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return answers.indices.contains(index) ? answers[index] : .cancel
+    }
+
+    private func explain(_ message: String) {
+        if smoke { Self.report(message); return }
+        let alert = NSAlert()
+        alert.messageText = "The workspace is still open."
+        alert.informativeText = message
+        alert.runModal()
+    }
+
+    private func reviewClosing(window: NSWindow?) -> Bool {
+        guard !savingToQuit, !stopping else { return false }
+        let targets = window.map { [$0] } ?? orderedWindows
+        let stores = targets.compactMap { windows[$0] }
+        guard stores.count == targets.count else { return false }
+        if let blocked = targets.first(where: { windows[$0]?.closeBlocked == true || $0.attachedSheet?.attachedSheet != nil }) {
+            blocked.makeKeyAndOrderFront(nil)
+            explain("Finish the current operation or close the open review or settings sheet before trying again.")
+            return false
+        }
+        savingToQuit = true
+        guard let review = CloseReview(stores, choose: ask) else { savingToQuit = false; return false }
+        if !review.needsSave {
+            defer { savingToQuit = false }
+            return complete(review, window: window)
+        }
+        stores.forEach { $0.reviewingClose = true }
+        Task {
+            defer {
+                savingToQuit = false
+                stores.forEach { $0.reviewingClose = false }
+                if !stopping && replyingToQuit {
+                    replyingToQuit = false
+                    NSApp.reply(toApplicationShouldTerminate: false)
+                }
+            }
+            do {
+                try await review.save()
+                if complete(review, window: window) { window?.close() }
+            } catch { explain(error.localizedDescription) }
+        }
+        return false
+    }
+
+    private func complete(_ review: CloseReview, window: NSWindow?) -> Bool {
+        if (window == nil || windows.count == 1) && !saveLayout() {
             let prompt = NSAlert()
             prompt.messageText = "Couldn’t save the workspace layout."
             prompt.informativeText = "Check disk space and permissions. If you quit now, the latest tabs and positions may not reopen."
             prompt.addButton(withTitle: "Cancel")
             prompt.addButton(withTitle: "Quit Anyway")
-            guard prompt.runModal() == .alertSecondButtonReturn else { return }
+            guard prompt.runModal() == .alertSecondButtonReturn else { return false }
         }
-        guard serverQuit.confirm() else { return }
-        // Canceling any of the prompts above must leave every copy intact.
-        for window in orderedWindows {
-            guard let editor = windows[window]?.fileEditor else { continue }
-            if !editor.finishRecovery(discard: discardDrafts) {
-                if discardDrafts {
-                    for store in windows.values where store.fileEditor !== editor {
-                        _ = store.fileEditor?.finishRecovery(discard: false)
-                    }
-                }
-                window.makeKeyAndOrderFront(nil)
-                return
-            }
-        }
-        stop()
+        guard serverQuit.confirm(remainingWindows: window == nil ? 0 : windows.count - 1) else { return false }
+        do { try review.finish() }
+        catch { explain(error.localizedDescription); return false }
+        if window == nil { stop() }
+        return true
     }
 
     // Drain terminal sessions before asking Blood to detach or reap its server.
@@ -367,18 +400,94 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func closeTabOrWindow() {
-        guard let key = NSApp.keyWindow else { return }
+        guard !savingToQuit, let key = NSApp.keyWindow else { return }
         if let parent = key.sheetParent, let store = windows[parent], store.fileEditor != nil {
+            store.closeTabRequest += 1
+        } else if let parent = key.sheetParent, let store = windows[parent], store.editor != nil {
             store.closeTabRequest += 1
         } else {
             key.performClose(nil)
         }
     }
 
+    private var commandTarget: WorkspaceStore? {
+        guard !savingToQuit, !stopping, NSApp.modalWindow == nil else { return nil }
+        // Archive tests use an offscreen accessory window.
+        guard let window = mode == 1 ? windows.keys.first : NSApp.keyWindow,
+              window.sheetParent == nil, window.attachedSheet == nil else { return nil }
+        return windows[window]
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(command(_:)) else { return true }
+        guard let store = commandTarget, let action = WorkspaceCommand(rawValue: item.tag) else { return false }
+        return action.enabled(in: store)
+    }
+
+    @objc private func command(_ item: NSMenuItem) {
+        if let store = commandTarget { WorkspaceCommand(rawValue: item.tag)?.perform(in: store) }
+    }
+
+    // Exercise the real AppKit menu targets in the extracted application.
+    private func verifyCommands(_ store: WorkspaceStore) async throws {
+        guard let menu = NSApp.mainMenu?.item(withTitle: "View")?.submenu, let state = store.detail,
+              let home = state.home?.id, let other = state.rows.first(where: { $0.active && $0.id != home }) else {
+            throw ClientError.rejected("Workspace commands are unavailable.")
+        }
+        func invoke(_ action: WorkspaceCommand) throws {
+            menu.update()
+            guard let item = menu.item(withTitle: action.shortcut.title), item.keyEquivalent == action.shortcut.key,
+                  item.isEnabled, item.target === self, let selector = item.action,
+                  NSApp.sendAction(selector, to: item.target, from: item) else {
+                throw ClientError.rejected("Couldn’t dispatch \(action.shortcut.title).")
+            }
+        }
+        func wait(_ id: UInt64) async throws {
+            for _ in 0..<120 {
+                if store.detail?.selected == id { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw ClientError.rejected("Workspace navigation did not finish.")
+        }
+        try invoke(.sidebar)
+        guard !store.sidebarVisible else { throw ClientError.malformed }
+        try invoke(.sidebar)
+        store.select(other.id)
+        try await wait(other.id)
+        try invoke(.back)
+        try await wait(state.selected)
+        try invoke(.forward)
+        try await wait(other.id)
+        try invoke(.home)
+        try await wait(home)
+        try invoke(.reload)
+
+        newWindow()
+        guard let second = windows.first(where: { $0.value !== store }) else { throw ClientError.malformed }
+        for _ in 0..<120 {
+            if second.value.detail != nil { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let page = second.value.detail else { throw ClientError.malformed }
+        second.value.draft?.text = "Do not send this message"
+        second.value.editor = DocumentDraft(id: page.selected, name: "Do not save")
+        smokeAnswers = [.discard, .cancel]
+        quitFromMenu()
+        guard !stopping, windows.count == 2, second.value.hasUnsent, second.value.editor?.dirty == true,
+              smokeAnswers.isEmpty else { throw ClientError.malformed }
+        smokeAnswers = [.discard, .discard]
+        guard windowShouldClose(second.key), !second.value.hasUnsent, smokeAnswers.isEmpty else {
+            throw ClientError.malformed
+        }
+        second.key.close()
+        guard windows.count == 1 else { throw ClientError.malformed }
+        Self.report("Desktop cancelled quit and reviewed a second window")
+    }
+
     private func installMenus() {
         let bar = NSMenu()
         func menu(_ title: String) -> NSMenu {
-            let item = NSMenuItem()
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             let menu = NSMenu(title: title)
             bar.addItem(item)
             item.submenu = menu
@@ -402,6 +511,15 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let view = menu("View")
+        for action in WorkspaceCommand.allCases {
+            if action == .search || action == .sidebar { view.addItem(.separator()) }
+            let item = view.addItem(withTitle: action.shortcut.title, action: #selector(command(_:)),
+                                    keyEquivalent: action.shortcut.key)
+            item.tag = action.rawValue
+            item.target = self
+            if action == .sidebar { item.keyEquivalentModifierMask = [.control, .command] }
+        }
         let window = menu("Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")

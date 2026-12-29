@@ -28,6 +28,9 @@ final class EditorTab: Identifiable {
         let text: String? // Older recovery records have only the fingerprint.
     }
     private var ancestor: Ancestor?
+    // File notifications advance base independently. Only a successful local
+    // save rebases older merge undo entries onto a new common ancestor.
+    @ObservationIgnored private var lastSave: (id: UUID, origin: Ancestor)?
     private(set) var latest: ProjectDraft?
     private(set) var previous: String?
     private(set) var diskIssue: String?
@@ -42,6 +45,8 @@ final class EditorTab: Identifiable {
     @ObservationIgnored private var destination: (archive: DraftArchive, group: UUID)?
     @ObservationIgnored private var draftRevision: UUID?
     @ObservationIgnored private var hasCopy: Bool
+    @ObservationIgnored private var pendingWrite: DraftWriter.Receipt?
+    @ObservationIgnored private var wantsCopy = false
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var readID = UUID()
     @ObservationIgnored private var writing = false
@@ -80,6 +85,7 @@ final class EditorTab: Identifiable {
     deinit { watcher?.cancel() }
 
     var path: String { base.path }
+    var hasRecovery: Bool { destination != nil }
     var copyOnly: Bool { recovered && base.readOnly }
     var dirty: Bool { copyOnly || !base.text.utf8.elementsEqual(text.utf8) }
     var bytes: Int { base.encoded(text).utf8.count }
@@ -96,47 +102,69 @@ final class EditorTab: Identifiable {
         if hasCopy != dirty { checkpoint() }
     }
 
-    @discardableResult
-    func checkpoint() -> Bool {
-        if !dirty {
+    // A snapshot consists of immutable value types. Serialization, access
+    // checks and atomic replacement all run on the serial recovery queue.
+    func checkpoint() {
+        guard dirty else {
             if latest != nil { latest = nil; error = nil }
             recovered = false
             ancestor = nil
             draftRevision = nil
-            return removeCopy()
+            scheduleRemoval()
+            return
         }
-        guard let destination else { return true }
+        guard let destination else { return }
         let copy = FileRecovery(id: id, group: destination.group, who: 1, selection: base.id,
                                 folder: base.folder, location: bookmark,
                                 version: ancestor?.version ?? FileRecovery.version(of: base),
                                 crlf: base.crlf, text: text,
                                 baseText: ancestor == nil ? base.text : ancestor?.text)
-        do {
-            try destination.archive.save(copy)
-            hasCopy = true
+        submit(copy, to: destination.archive)
+    }
+
+    private func submit(_ copy: FileRecovery?, to archive: DraftArchive) {
+        let id = id
+        wantsCopy = copy != nil
+        // A superseded completion may have installed a file before we saw
+        // its acknowledgement. Always attempt removal until it is confirmed.
+        hasCopy = true
+        pendingWrite = archive.writer.submit(archive.url(id), write: {
+            if let copy { try archive.save(copy) }
+            else { try archive.remove(id) }
+        }, completion: { [weak self] receipt in
+            self?.acknowledge(receipt)
+        })
+    }
+
+    private func acknowledge(_ receipt: DraftWriter.Receipt) {
+        guard pendingWrite === receipt else { return }
+        pendingWrite = nil
+        if receipt.succeeded {
+            hasCopy = wantsCopy
             recoveryError = nil
-            return true
-        } catch {
-            recoveryError = "Couldn’t back up the latest edit. Check disk space, permissions and draft size."
-            return false
+        } else {
+            recoveryError = wantsCopy
+                ? "Couldn’t back up the latest edit. Retry or check disk space, permissions and draft size."
+                : "Couldn’t clear the recovery copy. Check the recovery folder’s permissions."
         }
     }
 
+    private func scheduleRemoval() {
+        guard let destination, hasCopy else { recoveryError = nil; return }
+        submit(nil, to: destination.archive)
+    }
+
+    // Closing a tab must be ordered after even a still-running first write.
     @discardableResult
-    func removeCopy() -> Bool {
-        guard let destination, hasCopy else {
-            recoveryError = nil
-            return true
+    func finishRecovery(discard: Bool) -> Bool {
+        guard let destination else { return true }
+        if discard { scheduleRemoval() }
+        else if dirty || recoveryError != nil { checkpoint() }
+        if let receipt = pendingWrite {
+            destination.archive.writer.drain()
+            acknowledge(receipt)
         }
-        do {
-            try destination.archive.remove(id)
-            hasCopy = false
-            recoveryError = nil
-            return true
-        } catch {
-            recoveryError = "Couldn’t clear the recovery copy. Check the recovery folder’s permissions."
-            return false
-        }
+        return recoveryError == nil
     }
 
     func watch(_ store: WorkspaceStore?) {
@@ -270,8 +298,11 @@ final class EditorTab: Identifiable {
         let oldText = text, oldSelection = selection, oldOrigin = ancestor ?? diskVersion, oldRecovered = recovered
         pendingJump = nil
         pendingScrollY = nil
+        let save = lastSave?.id
         surface.merge(next, selection: point) { [weak self] in
-            self?.installMerge(text: oldText, selection: oldSelection, against: oldOrigin, recovered: oldRecovered)
+            guard let self else { return }
+            let origin = lastSave?.id == save ? oldOrigin : (lastSave?.origin ?? oldOrigin)
+            installMerge(text: oldText, selection: oldSelection, against: origin, recovered: oldRecovered)
         }
         // Undoing a merge must re-establish the conflict. Redo cannot grant
         // permission to overwrite a newer version that arrived meanwhile.
@@ -299,6 +330,7 @@ final class EditorTab: Identifiable {
             let token = try await store.saveFile(base, text: draft)
             base.text = draft
             base.token = token
+            lastSave = (UUID(), diskVersion)
             saved = true
             previous = nil
             ancestor = nil

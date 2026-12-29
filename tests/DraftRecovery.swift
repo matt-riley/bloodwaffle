@@ -32,6 +32,34 @@ extension NativeIntegration {
         let source = try await api.files(id: code.id, path: "recovery.swift", folder: code.folder)
         guard let file = ProjectDraft(id: code.id, folder: code.folder, path: "recovery.swift", file: source)
         else { preconditionFailure("Missing recovery fixture") }
+        // A paused writer must not stall typing. Bound the queue by identity
+        // and retain a single replacement for an edit already in flight.
+        let entered = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+        let writer = DraftWriter(capacity: 2) {
+            precondition(!Thread.isMainThread)
+            entered.signal()
+            _ = gate.wait(timeout: .now() + 2)
+        }
+        let delayed = DraftArchive(directory: temp, writer: writer)
+        let pending = EditorTabs(file)
+        pending.enableRecovery(delayed)
+        pending.active.text = "first"
+        precondition(entered.wait(timeout: .now() + 1) == .success)
+        for i in 1...25 { pending.active.text = "draft \(i)" }
+        precondition(writer.pendingCount == 1)
+        for _ in 0..<4 { gate.signal() }
+        precondition(pending.finishRecovery(discard: false))
+        precondition(delayed.restore([]).windows.first?.drafts.first?.text == "draft 25")
+        pending.active.text = "discard even if pending"
+        precondition(pending.finishRecovery(discard: true) && delayed.restore([]).windows.isEmpty)
+
+        func waitForFailure(_ tab: EditorTab) async throws {
+            for _ in 0..<100 {
+                if tab.recoveryError != nil { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            preconditionFailure("Draft write failure was not reported")
+        }
         let session = WindowLayout(who: 1, selection: file.id)
         let original = try await launch(RestoredWindow(layout: session))
         defer { original.close() }
@@ -201,14 +229,17 @@ extension NativeIntegration {
         let blocked = EditorTabs(file)
         blocked.enableRecovery(archive)
         blocked.active.text = "first failed write"
+        try await waitForFailure(blocked.active)
         precondition(blocked.active.recoveryError != nil && blocked.finishRecovery(discard: true))
         guarded.active.text = "retry"
+        try await waitForFailure(guarded.active)
         precondition(guarded.active.recoveryError != nil && !guarded.finishRecovery(discard: false))
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: archive.directory.path)
         precondition(copies().first?.text == "guarded")
         precondition(guarded.finishRecovery(discard: false) && guarded.active.recoveryError == nil)
         precondition(copies().first?.text == "retry")
         guarded.active.text = String(repeating: "a", count: 4 * 1024 * 1024 + 1)
+        try await waitForFailure(guarded.active)
         precondition(guarded.active.recoveryError != nil && copies().first?.text == "retry")
         precondition(guarded.finishRecovery(discard: true) && copies().isEmpty)
     }

@@ -192,6 +192,29 @@ extension NativeIntegration {
         let afterSave = try String(contentsOf: disk, encoding: .utf8)
         precondition(afterSave == source.encoded(merged))
 
+        // A successful merge save establishes a new local base. Its undo
+        // changes the text, not the version the server last acknowledged.
+        buffer.undo(nil)
+        precondition(current.text == draft && current.latest == nil && current.canSave(reopened),
+                     "Undo treated our own merged save as a conflicting writer")
+        buffer.redo(nil)
+        precondition(!current.dirty && current.latest == nil && current.text == merged)
+        buffer.undo(nil)
+        await current.save(reopened)
+        let undone = try String(contentsOf: disk, encoding: .utf8)
+        precondition(undone == source.encoded(draft))
+        buffer.redo(nil)
+        precondition(current.canSave(reopened) && current.text == merged)
+        await current.save(reopened)
+        buffer.undo(nil)
+        try write("concurrent edit\n")
+        try await wait("new edit after undo") { current.latest?.text == "concurrent edit\n" }
+        precondition(!current.canSave(reopened) && current.text == draft && current.review?.original == merged)
+        buffer.redo(nil)
+        precondition(!current.canSave(reopened) && current.text == merged && current.latest != nil)
+        try write(merged)
+        try await wait("merged content returned") { !current.dirty && current.latest == nil }
+
         let backup = disk.appendingPathExtension("held")
         try FileManager.default.moveItem(at: disk, to: backup)
         try await wait("deleted file") { current.diskIssue != nil }

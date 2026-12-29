@@ -1,0 +1,219 @@
+import AppKit
+
+extension NativeIntegration {
+    static func eventually(_ label: String, _ match: () -> Bool) async throws {
+        for _ in 0..<240 {
+            if match() { return }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        throw ClientError.rejected("Timed out waiting for \(label)")
+    }
+
+    static func verifyWorkspaceRoutes(api: WorkspaceAPI, project: String) async throws {
+        let owner = WorkspaceStore(api: api)
+        defer { owner.close() }
+        owner.refresh()
+        try await eventually("workspace routes") { owner.detail?.selected == 2 }
+        func item(_ store: WorkspaceStore, _ id: UInt64) -> Place? { store.snapshot?.place(id) }
+        let root = item(owner, 1)!
+        precondition(!root.canOrganize && root.canCreateSpace)
+        try await owner.organize(.createSpace, item: item(owner, 2)!, name: "Shelf", folder: project)
+        try await eventually("new space") { owner.detail?.current?.name == "Shelf" }
+        let space = owner.detail!.current!
+        precondition(space.parent == 2 && owner.detail?.folder == project)
+        try await owner.organize(.createSpace, item: space, name: "Books")
+        try await eventually("nested space") { owner.detail?.current?.name == "Books" }
+        let nested = owner.detail!.current!
+        precondition(nested.parent == space.id)
+        try await owner.organize(.rename, item: nested, name: "Volumes")
+        try await eventually("renamed space") { owner.detail?.current?.name == "Volumes" }
+        try await owner.organize(.pin, item: owner.detail!.current!)
+        try await eventually("pin") { owner.detail?.current?.pinned == true }
+        let invitation = try await api.perform(Command(op: "invite", id: space.id, role: 3))
+        let collaborator = try await api.joinInvitation(invitation.token, name: "Shelf editor")
+        let editor = WorkspaceStore(api: collaborator)
+        defer { editor.close() }
+        editor.select(nested.id)
+        try await eventually("editor access") { editor.detail?.selected == nested.id }
+        precondition(editor.detail?.current?.pinned == false && editor.detail?.current?.role == 3)
+        precondition(item(editor, 2) == nil && item(editor, space.id)?.parent == 0)
+        do {
+            try await editor.organize(.createSpace, item: editor.detail!.current!, name: "Wrong folder", folder: project)
+            preconditionFailure("An Editor cannot choose a local project")
+        } catch ClientError.rejected {}
+        try await editor.organize(.createSpace, item: editor.detail!.current!, name: "Editor space")
+        try await eventually("editor space") { editor.detail?.current?.name == "Editor space" }
+        let viewerTicket = try await api.perform(Command(op: "invite", id: nested.id, role: 1))
+        let viewerAPI = try await api.joinInvitation(viewerTicket.token, name: "Shelf viewer")
+        let viewer = WorkspaceStore(api: viewerAPI)
+        defer { viewer.close() }
+        viewer.select(nested.id)
+        try await eventually("viewer access") { viewer.detail?.selected == nested.id }
+        precondition(viewer.detail?.current?.canOrganize == false && viewer.detail?.current?.canWrite == false)
+        do {
+            try await viewer.organize(.archive, item: viewer.detail!.current!)
+            preconditionFailure("A viewer cannot archive")
+        } catch ClientError.rejected {}
+        try await owner.organize(.unpin, item: owner.detail!.current!)
+        try await eventually("unpin") { owner.detail?.current?.pinned == false }
+        let phrase = "Shelf needle"
+        let session = try await api.perform(Command(op: "create", id: nested.id, name: "Notes", kind: "session"))
+        try await verifyConversationRecovery(api: api, session: session.id)
+        try await verifyCloseReview(api: api, session: session.id, project: project)
+        let message = try await api.perform(Command(op: "message", id: session.id, text: phrase))
+        _ = try await api.perform(Command(op: "message", id: session.id, text: "Later message"))
+        let doc = try await api.perform(Command(op: "create", id: nested.id, name: "Page", kind: "document", text: phrase))
+        let historyStore = WorkspaceStore(api: api)
+        defer { historyStore.close() }
+        historyStore.select(doc.id)
+        try await eventually("new document") { historyStore.detail?.current?.version == 1 }
+        _ = try await api.perform(Command(op: "edit", id: doc.id, version: 1, text: "Second"))
+        _ = try await api.perform(Command(op: "edit", id: doc.id, version: 2, text: "Third"))
+        historyStore.refresh()
+        try await eventually("third version") { historyStore.detail?.current?.version == 3 }
+        try await historyStore.restoreRevision(id: doc.id, from: 1, current: 3, text: phrase)
+        try await eventually("restored as fourth") { historyStore.detail?.current?.version == 4 }
+        precondition(historyStore.detail?.text == phrase)
+        let prior = try await viewerAPI.history(id: doc.id, version: 3)
+        precondition(prior.versions.map(\.version) == [1,2,3,4] && prior.text == "Third")
+        _ = try await api.perform(Command(op: "edit", id: doc.id, version: 4, text: phrase + " newer"))
+        do {
+            try await historyStore.restoreRevision(id: doc.id, from: 2, current: 4, text: "Second")
+            preconditionFailure("An outdated restore overwrote newer work")
+        } catch ClientError.rejected {}
+        try await eventually("concurrent edit") { historyStore.detail?.current?.version == 5 }
+        var copy = DocumentDraft(id: doc.id, version: 3, text: "Third")
+        copy.text = "My local draft"
+        copy.updateBase(historyStore.detail!, reload: false)
+        precondition(copy.text == "My local draft" && copy.dirty && copy.version == 5)
+        copy.updateBase(historyStore.detail!, reload: true)
+        precondition(copy.text == phrase + " newer" && !copy.dirty)
+        let participant = WorkspaceStore(api: collaborator)
+        defer { participant.close() }
+        participant.select(doc.id)
+        try await eventually("allowed edit") { participant.detail?.current?.canEditDocument == true }
+        _ = try await api.perform(Command(op: "grant", id: doc.id, subject: participant.snapshot!.who, role: 1))
+        do {
+            try await participant.restoreRevision(id: doc.id, from: 2, current: 5, text: "Second")
+            preconditionFailure("Restore succeeded after edit access was removed")
+        } catch ClientError.rejected {}
+        let head = try await api.history(id: doc.id, version: 5)
+        precondition(head.versions.count == 5 && head.text == phrase + " newer")
+        let secret = try await api.perform(Command(op: "create", id: 2, name: "Private", kind: "document", text: phrase))
+        let matches = try await viewerAPI.search(phrase)
+        precondition(matches.contains { $0.id == doc.id } && !matches.contains { $0.id == secret.id })
+        let search = WorkspaceSearch()
+        let stale = Task { await search.update("Volumes", api: viewerAPI) }
+        try await eventually("first query") { search.query == "Volumes" }
+        await search.update(phrase, api: viewerAPI)
+        await stale.value
+        precondition(search.hits == matches && !search.pending)
+        let cancelled = Task { await search.update("Volumes", api: viewerAPI) }
+        try await eventually("last query") { search.query == "Volumes" }
+        search.cancel()
+        await cancelled.value
+        precondition(search.hits.isEmpty && !search.pending && search.error == nil)
+        let hit = matches.first { $0.event == message.id }!
+        owner.draft?.audience = .team
+        owner.draft?.text = "keep me"
+        owner.go(to: hit)
+        precondition(owner.navigating && owner.detail == nil)
+        await owner.control(Command(op: "abort", id: session.id))
+        try await eventually("message navigation") { owner.detail?.selected == session.id && owner.revealedEvent == message.id }
+        precondition(owner.detail?.events.last?.id != message.id)
+        precondition(WorkspaceCommand.back.enabled(in: owner) && !WorkspaceCommand.forward.enabled(in: owner))
+        WorkspaceCommand.search.perform(in: owner)
+        precondition(owner.showSearch && !WorkspaceCommand.back.enabled(in: owner))
+        WorkspaceCommand.back.perform(in: owner)
+        precondition(!owner.navigating && owner.selection == session.id)
+        owner.showSearch = false
+        WorkspaceCommand.sidebar.perform(in: owner)
+        precondition(!owner.sidebarVisible && editor.sidebarVisible)
+        WorkspaceCommand.back.perform(in: owner)
+        precondition(!WorkspaceCommand.reload.enabled(in: owner))
+        try await eventually("workspace back") { owner.detail?.selected == nested.id }
+        precondition(owner.draft?.text == "keep me" && owner.draft?.audience == .team)
+        owner.editor = DocumentDraft(id: nested.id)
+        precondition(!WorkspaceCommand.forward.enabled(in: owner))
+        owner.editor = nil
+        WorkspaceCommand.forward.perform(in: owner)
+        try await eventually("workspace forward") { owner.detail?.selected == session.id && owner.revealedEvent == message.id }
+        WorkspaceCommand.home.perform(in: owner)
+        try await eventually("home") { owner.detail?.selected == 2 }
+        owner.goBack()
+        try await eventually("back from home") { owner.detail?.selected == session.id }
+        owner.draft?.text = "archived draft"
+        owner.select(UInt64.max - 1)
+        try await eventually("rejected navigation") { !owner.navigating && owner.detail?.selected == session.id }
+        precondition(owner.error != nil && owner.draft?.text == "archived draft" && owner.canGoForward)
+        owner.error = nil
+        _ = try await api.perform(Command(op: "archive", id: space.id, flag: true))
+        owner.refresh()
+        try await eventually("external archival") { owner.detail?.current?.active == true && owner.selection != session.id }
+        precondition(owner.detail?.canRestore(item(owner, nested.id)!) == false)
+        precondition(owner.detail?.canRestore(item(owner, space.id)!) == true)
+        try await owner.organize(.restore, item: item(owner, space.id)!)
+        try await eventually("restored parent") { owner.detail?.selected == space.id }
+        owner.select(session.id)
+        try await eventually("preserved archived message") { owner.detail?.selected == session.id }
+        precondition(owner.draft?.text == "archived draft")
+        precondition(viewer.selection == nested.id && editor.selection != session.id)
+        // Archiving on another window must not associate an orphaned file
+        // with the replacement selection or lose its later recovery route.
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let recovery = DraftArchive(directory: scratch)
+        let file = try await api.files(id: session.id, path: "note.txt", folder: project)
+        let tabs = EditorTabs(ProjectDraft(id: session.id, folder: project, path: "note.txt", file: file)!)
+        tabs.enableRecovery(recovery)
+        tabs.active.text = "unsaved in the original project"
+        precondition(tabs.finishRecovery(discard: false))
+        let original = recovery.restore([]).windows[0]
+        _ = try await api.perform(Command(op: "archive", id: session.id, flag: true))
+        let relaunched = WorkspaceStore(api: api, restoring: original.layout, recovery: recovery, drafts: original.drafts)
+        defer { relaunched.close() }
+        relaunched.refresh()
+        try await eventually("restore fallback") { relaunched.detail?.current?.active == true }
+        precondition(relaunched.fileEditor == nil && relaunched.recoverableFiles.isEmpty)
+        _ = try await api.perform(Command(op: "archive", id: session.id, flag: false))
+        _ = try await api.perform(Command(op: "defaults", id: space.id, folder: project + "/Samples"))
+        relaunched.select(session.id)
+        try await eventually("redirected project") { relaunched.detail?.selected == session.id }
+        precondition(relaunched.recoverableFiles.isEmpty && relaunched.fileEditor == nil)
+        _ = try await api.perform(Command(op: "defaults", id: space.id, folder: project))
+        relaunched.refresh()
+        try await eventually("offer on the right project only") { relaunched.recoverableFiles.count == 1 }
+        let separate = WorkspaceStore(api: viewerAPI, restoring: original.layout, recovery: recovery, drafts: original.drafts)
+        defer { separate.close() }
+        separate.refresh()
+        try await eventually("unrelated account") { separate.detail != nil }
+        precondition(separate.fileEditor == nil && separate.recoverableFiles.isEmpty)
+        relaunched.recoverFiles()
+        try await eventually("draft after archival") { relaunched.fileEditor?.active.text == tabs.active.text }
+        precondition(relaunched.fileEditor!.finishRecovery(discard: true))
+        relaunched.fileEditor = nil
+        precondition(relaunched.recoverableFiles.isEmpty && recovery.restore([]).windows.isEmpty)
+        _ = try await api.perform(Command(op: "grant", id: nested.id, subject: viewer.snapshot!.who, role: 0))
+        viewer.refresh()
+        try await eventually("viewer revoked") { viewer.snapshot?.rows.isEmpty == true && viewer.detail == nil }
+        viewer.go(to: hit)
+        try await eventually("inaccessible search hit") { !viewer.navigating && viewer.detail == nil }
+        precondition(!viewer.canGoBack && viewer.draft == nil)
+        editor.select(session.id)
+        try await eventually("editor session") { editor.detail?.selected == session.id }
+        editor.draft?.text = "Remove on loss of access"
+        editor.select(space.id)
+        try await eventually("independent draft") { editor.detail?.selected == space.id }
+        editor.draft?.text = "Keep this authorized message"
+        precondition(editor.unsentDrafts.count == 2)
+        _ = try await api.perform(Command(op: "grant", id: session.id, subject: editor.snapshot!.who, role: 0))
+        editor.refresh()
+        try await eventually("remove only revoked text") { editor.unsentDrafts.count == 1 }
+        precondition(editor.draft?.text == "Keep this authorized message" && editor.restoreNotice != nil)
+        _ = try await collaborator.perform(Command(op: "logout"))
+        editor.refresh()
+        try await eventually("expired guest") { editor.expired }
+        precondition(!editor.hasUnsent && editor.offline?.contains("drafts") == true)
+    }
+}

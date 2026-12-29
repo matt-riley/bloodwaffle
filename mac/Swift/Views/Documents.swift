@@ -22,7 +22,7 @@ struct PlanControls: View {
                 VStack(alignment: .leading) { controls }
             }
             .controlSize(.small)
-            .disabled(store.busy || store.offline != nil)
+            .disabled(store.busy || store.offline != nil || store.waitingForRevision)
             .sheet(item: $review) { item in
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Implement plan v\(item.action.version)?").font(.title2.bold())
@@ -95,7 +95,7 @@ struct DocumentView: View {
             PlanControls(store: store, state: state)
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
-        .sheet(isPresented: $history) { HistoryView(api: store.api, place: place) }
+        .sheet(isPresented: $history) { HistoryView(store: store, place: place) }
         Divider()
         if source {
             SourceText(text: state.text)
@@ -118,41 +118,83 @@ struct SourceText: View {
     }
 }
 
-private struct HistoryView: View {
-    let api: WorkspaceAPI
+struct HistoryView: View {
+    let store: WorkspaceStore
     let place: Place
     @Environment(\.dismiss) private var dismiss
     @State private var version: UInt64?
     @State private var versions: [DocumentHistory.Edition] = []
     @State private var text: String?
     @State private var failure: String?
+    @State private var confirming = false
+    @State private var restore: Restore?
+    @State private var saving = false
+
+    private struct Restore {
+        let version, target: UInt64
+        let text: String
+    }
+
+    private var current: Place? {
+        guard let item = store.detail?.current, item.id == place.id, item.active else { return nil }
+        return item
+    }
 
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Text(place.name).font(.headline).lineLimit(1)
+                Text(current?.name ?? "History").font(.headline).lineLimit(1)
                 Spacer()
-                if !versions.isEmpty {
-                    Picker("Version", selection: Binding(get: { version ?? place.version }, set: { version = $0 })) {
+                if !versions.isEmpty, let item = current {
+                    Picker("Version", selection: Binding(get: { version ?? item.version }, set: { version = $0 })) {
                         ForEach(versions.reversed(), id: \.version) { edition in
                             let date = Date(timeIntervalSince1970: Double(edition.time) / 1000)
                             Text("v\(edition.version) · \(date.formatted())").tag(edition.version)
                         }
-                    }.fixedSize()
+                    }.fixedSize().disabled(saving)
                 }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
             }
-            if let text { SourceText(text: text) }
-            else if let failure { Text(failure); Spacer() }
-            else { ProgressView(); Spacer() }
+            if current == nil { ContentUnavailableView("Item unavailable", systemImage: "lock") }
+            else if let text { SourceText(text: text) }
+            else if failure == nil { ProgressView(); Spacer() }
+            if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
+            if let item = current, item.canEditDocument, let text, let version, version < item.version {
+                HStack {
+                    Text("Current revision is v\(item.version)").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Restore as New Revision…") {
+                        restore = Restore(version: version, target: item.version, text: text)
+                        confirming = true
+                    }.disabled(store.busy || store.waitingForRevision || saving || store.offline != nil)
+                }
+            }
         }
         .padding(20).frame(width: 640, height: 480)
-        .task(id: version ?? place.version) {
+        .interactiveDismissDisabled(saving)
+        .alert("Restore an earlier revision?", isPresented: $confirming, presenting: restore) { selection in
+            Button("Cancel", role: .cancel) {}
+            Button("Restore as New Revision") {
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        version = try await store.restoreRevision(id: place.id, from: selection.version,
+                                                                  current: selection.target, text: selection.text)
+                        failure = nil
+                    } catch { failure = error.localizedDescription }
+                }
+            }
+        } message: { selection in
+            Text("Copy v\(selection.version) of “\(place.name)” into a new revision after v\(selection.target). All intervening versions stay in History. This won’t approve or run a plan.")
+        }
+        .task(id: [version ?? 0, current?.version ?? 0]) {
             failure = nil
             text = nil
+            guard let item = current else { return }
             do {
-                let result = try await api.history(id: place.id, version: version ?? place.version)
-                guard !Task.isCancelled else { return }
+                let result = try await store.api.history(id: item.id, version: version ?? item.version)
+                guard !Task.isCancelled, current?.id == item.id else { return }
                 versions = result.versions
                 text = result.text
             } catch {
