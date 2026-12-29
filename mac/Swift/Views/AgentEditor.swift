@@ -139,9 +139,9 @@ struct AgentEditor: View {
                 Toggle("Write files", isOn: policy.write)
                 Toggle("Edit files", isOn: policy.edit)
                 Toggle("Run Bash commands", isOn: policy.bash)
-                Toggle("Ask before writes, edits and commands", isOn: policy.confirm)
+                Toggle("Review every write, edit and Bash command", isOn: policy.confirm)
             } footer: {
-                Text("These controls apply to the agent. Bash can access files outside the project. Some actions always require approval or are blocked.")
+                Text("Even when off, you must still approve changes to control files and dependency manifests, along with commands the server flags as risky. Approval applies once. You cannot override a server block. Bash can access files outside the project.")
             }.disabled(!enabled)
             Section("Tool output limits") {
                 TextField("Maximum lines", text: $lines)
