@@ -450,6 +450,46 @@ for (const outcome of ["stop", "provider error", "crash"]) {
   });
 }
 
+for (const op of ["steer", "follow_up"]) {
+  test(
+    op + " stays unsent when local instruction loading fails before dispatch",
+    async (t) => {
+      let release;
+      const wait = new Promise((resolve) => (release = resolve));
+      t.after(release);
+      const { call, requests, done, folder, stop, start } = await agent(t, {
+        respond: async (_, turn) => {
+          if (turn === 1) await wait;
+          return { text: "Done." };
+        },
+      });
+      await call("defaults", { id: 2, folder, flag: true });
+      const { id } = await call("prompt", { id: 2, text: "Start" });
+      await until(() => requests.length === 1);
+      await call(op, { id, text: "Queued question" });
+      const path = join(folder, "AGENTS.md");
+      await writeFile(path, Buffer.from([255]));
+      release();
+      const failed = await done(id);
+      assert.match(failed.events.at(-1).text, /Cannot load AGENTS.md/);
+      assert.equal(failed.events.find((e) => e.kind === op).delivery, "unsent");
+      assert.equal(requests.length, 1);
+      await stop();
+      await start();
+      const restored = await call("state", { id });
+      assert.equal(
+        restored.events.find((e) => e.kind === op).delivery,
+        "unsent",
+      );
+      await writeFile(path, "Valid instructions");
+      await call("prompt", { id, text: "Continue" });
+      await done(id);
+      assert.equal(requests.length, 2);
+      assert.doesNotMatch(JSON.stringify(requests[1]), /Queued question/);
+    },
+  );
+}
+
 test("a collaborator's queued instructions stay unsent if their machine access is revoked", async (t) => {
   let release;
   const wait = new Promise((resolve) => (release = resolve));
@@ -5631,6 +5671,38 @@ test("steering during verification preserves the original answer before the new 
   } finally {
     release();
   }
+});
+
+test("a queued question after a completed revision keeps the new plan without a discussion notice", async (t) => {
+  let release;
+  const wait = new Promise((resolve) => (release = resolve));
+  t.after(release);
+  const revised = "# Revised\n## Verification\nRun the suite.";
+  const { call, done, requests } = await agent(t, {
+    respond: async (_, turn) => {
+      if (turn === 1) return { text: "# Draft\n## Verification\nCheck it." };
+      if (turn === 2) {
+        await wait;
+        return { text: revised };
+      }
+      return { text: "The suite covers both changes." };
+    },
+  });
+  const { id } = await call("plan", { id: 2, text: "Plan it" });
+  const doc = (await done(id)).actions.find((a) => a.op === "open").id;
+  await call("prompt", { id, text: "/plan Revise the checks" });
+  await until(() => requests.length === 2);
+  await call("follow_up", { id, text: "What does this cover?" });
+  release();
+  const state = await done(id);
+  assert.equal((await call("state", { id: doc })).text, revised);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].at(-1).content, "What does this cover?");
+  assert(
+    !state.events.some(
+      (e) => e.kind === "notice" && /discussion/i.test(e.text),
+    ),
+  );
 });
 
 test("steering a plan revision switches to discussion and offers a version-bound retry", async (t) => {
