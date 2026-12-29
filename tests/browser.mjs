@@ -7,6 +7,68 @@ import { setup, repository } from "./fixture.mjs";
 const browserName = process.env.BW_BROWSER || "chromium";
 const btn = (page, name) => page.getByRole("button", { name, exact: true });
 const click = (page, name) => btn(page, name).click();
+// Match a single resource error on the affected page to an actual API
+// rejection. Browser logs can arrive before the corresponding response.
+const allowances = new WeakMap();
+function allowApiFailure(page, op, status) {
+  const event = status ? "response" : "requestfailed";
+  const record = (item) => {
+    const request = status ? item.request() : item;
+    if (
+      !request.url().endsWith("/api") ||
+      request.postDataJSON()?.op !== op ||
+      (status
+        ? item.status() !== status
+        : item.failure()?.errorText !== "net::ERR_FAILED")
+    )
+      return;
+    page.off(event, record);
+    allowances.get(page).push({
+      url: request.url(),
+      error: status
+        ? "Failed to load resource: the server responded with a status of " +
+          status +
+          " ("
+        : "Failed to load resource: net::ERR_FAILED",
+    });
+  };
+  page.on(event, record);
+}
+async function newPage(t, browser, options) {
+  const context = await browser.newContext(options);
+  const errors = [],
+    messages = [];
+  context.on("page", (page) => allowances.set(page, []));
+  context.on("weberror", (event) => {
+    const error = event.error();
+    errors.push(error.stack || error.message);
+  });
+  context.on("console", (message) => {
+    if (["error", "warning"].includes(message.type())) messages.push(message);
+  });
+  t.after(() => {
+    for (const message of messages) {
+      const expected = allowances.get(message.page()) ?? [];
+      const index = expected.findIndex(
+        ({ url, error }) =>
+          message.type() === "error" &&
+          message.location().url === url &&
+          message.text().startsWith(error),
+      );
+      if (index >= 0) expected.splice(index, 1);
+      else errors.push(message.type() + ": " + message.text());
+    }
+    if (!errors.length) return;
+    if (t.passed === false) t.diagnostic(errors.join("\n"));
+    else assert.fail(errors.join("\n"));
+  });
+  return context.newPage();
+}
+
+async function capture(page, name) {
+  if (process.env.BW_SHOTS)
+    await page.screenshot({ path: join(process.env.BW_SHOTS, name + ".png") });
+}
 const snap = async (page, name) => {
   if (name === "mobile" || name === "compact" || name === "guest") {
     const clipped = await page
@@ -18,8 +80,7 @@ const snap = async (page, name) => {
       );
     assert.deepEqual(clipped, [], "The default mobile controls should fit");
   }
-  if (process.env.BW_SHOTS)
-    await page.screenshot({ path: join(process.env.BW_SHOTS, name + ".png") });
+  await capture(page, name);
   assert(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -30,14 +91,9 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
   const { base, link, folder, requests } = await setup(t);
   await repository(folder);
   const browser = await pw[browserName].launch({ headless: true });
-  const errors = [];
   const page = async (width, height) => {
-    const p = await browser.newPage({ viewport: { width, height } });
+    const p = await newPage(t, browser, { viewport: { width, height } });
     p.setDefaultTimeout(6500);
-    p.on("console", (m) => {
-      if (["error", "warning"].includes(m.type())) errors.push(m.text());
-    });
-    p.on("pageerror", (e) => errors.push(e.message));
     return p;
   };
   const a = await page(1586, 992),
@@ -226,11 +282,9 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await a.getByRole("button", { name: /Revision 1 ·/ }).click();
     await click(a, "Restore as new revision");
     await other.locator("input:checked").waitFor();
-    assert.deepEqual(errors, []);
   } catch (e) {
-    console.error("Browser errors", errors);
-    await snap(a, "failure-desktop");
-    await snap(b, "failure-mobile");
+    await capture(a, "failure-desktop").catch(() => {});
+    await capture(b, "failure-mobile").catch(() => {});
     throw e;
   } finally {
     await browser.close();
@@ -247,9 +301,9 @@ test("blank server setup, project prompts, machine tool approval and device mana
     "Run the write test for $1.",
   );
   const browser = await pw[browserName].launch({ headless: true });
-  const p = await browser.newPage({ viewport: { width: 1320, height: 868 } });
-  const errors = [];
-  p.on("pageerror", (e) => errors.push(e.message));
+  const p = await newPage(t, browser, {
+    viewport: { width: 1320, height: 868 },
+  });
   p.setDefaultTimeout(6200);
   try {
     await p.goto(base + "/#owner=" + link);
@@ -347,7 +401,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Sign in on another device");
     const login = await p.getByLabel("Device sign-in link").inputValue();
     await click(p, "Close");
-    const mobile = await browser.newPage({
+    const mobile = await newPage(t, browser, {
       viewport: { width: 375, height: 812 },
     });
     await mobile.goto(login);
@@ -355,12 +409,11 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await mobile.getByText("What shall we build?").waitFor();
     await click(p, "Settings");
     await click(p, "Devices and links");
+    allowApiFailure(mobile, "state", 401);
     await click(p, "Sign out");
     await mobile.locator("#gate").waitFor({ state: "visible", timeout: 5400 });
-    assert.deepEqual(errors, []);
   } catch (e) {
-    console.error("Browser errors", errors);
-    await snap(p, "failure-setup");
+    await capture(p, "failure-setup").catch(() => {});
     throw e;
   } finally {
     await browser.close();
@@ -374,7 +427,7 @@ test("resend restores unsent text for review without sending or losing a new dra
   });
   const browser = await pw[browserName].launch({ headless: true });
   try {
-    const page = await browser.newPage({
+    const page = await newPage(t, browser, {
       viewport: { width: 375, height: 760 },
     });
     page.setDefaultTimeout(6000);
@@ -440,11 +493,9 @@ test("a person can plan, review, revise and approve from the workspace", async (
     },
   });
   const browser = await pw[browserName].launch({ headless: true });
-  const page = await browser.newPage({
+  const page = await newPage(t, browser, {
     viewport: { width: 1100, height: 780 },
   });
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(7500);
   try {
     await page.goto(base + "/#owner=" + link);
@@ -527,7 +578,6 @@ test("a person can plan, review, revise and approve from the workspace", async (
       return log.scrollHeight - log.clientHeight - log.scrollTop < 4;
     });
     await snap(page, "verified");
-    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }
@@ -536,12 +586,9 @@ test("a person can plan, review, revise and approve from the workspace", async (
 test("search keeps drafts safe and opens only the selected current result", async (t) => {
   const { base, link } = await setup(t);
   const browser = await pw[browserName].launch({ headless: true });
-  const p = await browser.newPage({ viewport: { width: 1024, height: 768 } });
-  const errors = [];
-  p.on("console", (m) => {
-    if (["error", "warning"].includes(m.type())) errors.push(m.text());
+  const p = await newPage(t, browser, {
+    viewport: { width: 1024, height: 768 },
   });
-  p.on("pageerror", (e) => errors.push(e.message));
   p.setDefaultTimeout(6500);
   try {
     await p.goto(base + "/#owner=" + link);
@@ -599,7 +646,6 @@ test("search keeps drafts safe and opens only the selected current result", asyn
     await query.fill("Welcome");
     await query.press("Enter");
     await p.locator("#document h1").waitFor();
-    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }
@@ -608,7 +654,9 @@ test("search keeps drafts safe and opens only the selected current result", asyn
 test("mobile navigation, prompt ideas and draft audience survive resizing", async (t) => {
   const { base, link, requests } = await setup(t);
   const browser = await pw[browserName].launch({ headless: true });
-  const p = await browser.newPage({ viewport: { width: 320, height: 640 } });
+  const p = await newPage(t, browser, {
+    viewport: { width: 320, height: 640 },
+  });
   p.setDefaultTimeout(5000);
   try {
     await p.setViewportSize({ width: 320, height: 460 });
@@ -706,7 +754,7 @@ test("terminal retries a lost acknowledgement in the same shell exactly once", a
   const { base, link, folder } = await setup(t);
   const browser = await pw[browserName].launch({ headless: true });
   try {
-    const page = await browser.newPage();
+    const page = await newPage(t, browser);
     page.setDefaultTimeout(6500);
     let exchanges = 0;
     let opens = 0,
@@ -720,6 +768,7 @@ test("terminal retries a lost acknowledgement in the same shell exactly once", a
         if (!lost) {
           lost = body;
           await route.fetch();
+          allowApiFailure(page, "term");
           return route.abort("failed");
         }
         if (body.serial === lost.serial) {
@@ -773,7 +822,7 @@ test("the composer retries a lost team message response without creating a secon
   const invite = await api(token, { op: "invite", id: 2, role: 2 });
   const browser = await pw[browserName].launch({ headless: true });
   try {
-    const page = await browser.newPage();
+    const page = await newPage(t, browser);
     page.setDefaultTimeout(5000);
     let dropped,
       posts = 0,
@@ -785,6 +834,7 @@ test("the composer retries a lost team message response without creating a secon
         posts++;
         if (!dropped) {
           dropped = body;
+          allowApiFailure(page, "message");
           await route.fetch();
           return route.abort("failed");
         }
@@ -814,10 +864,10 @@ test("the composer retries a lost team message response without creating a secon
 });
 
 async function ownerPage(t, options) {
-  const fixture = await setup(t, options);
   const browser = await pw[browserName].launch({ headless: true });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const fixture = await setup(t, options);
+  const page = await newPage(t, browser);
   page.setDefaultTimeout(6500);
   await page.goto(fixture.base + "/#owner=" + fixture.link);
   await page.getByText("What shall we build?").waitFor();
@@ -965,6 +1015,7 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   assert.equal(await editor.inputValue(), "<p>Mine</p>");
   const edit = (version, text) => api(token, { op: "edit", id, version, text });
   await edit(1, "<p>Theirs</p>");
+  allowApiFailure(page, "edit", 409);
   await click(page, "Save version");
   const latest = page.getByLabel("Latest shared version");
   await latest.waitFor();
@@ -973,6 +1024,7 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   await click(page, "Continue editing my draft");
   await editor.fill("<p>Both</p>");
   await edit(2, "<p>Newer</p>");
+  allowApiFailure(page, "edit", 409);
   await click(page, "Save version");
   await latest.waitFor();
   assert.equal(await latest.inputValue(), "<p>Newer</p>");
@@ -1033,8 +1085,6 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
     await drop(["small" + i + ".png", 1]);
     await chips.nth(i).waitFor();
   }
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
   const prompt = page.locator("#prompt");
   await prompt.fill("@Wel");
   await page.getByRole("option", { name: /Welcome/ }).waitFor();
@@ -1043,7 +1093,6 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   await page.getByText("Attach up to eight items.", { exact: true }).waitFor();
   assert.equal(await prompt.inputValue(), "@Wel");
   assert.equal(await chips.count(), 8);
-  assert.deepEqual(errors, []);
 });
 
 test("the model picker explains an unavailable default and still offers working providers", async (t) => {
@@ -1117,6 +1166,7 @@ test(
       if (op !== "widget-state") return route.continue();
       ready();
       await hold;
+      allowApiFailure(page, "widget-state", 503);
       await route.fulfill({ status: 503, json: { error: "offline" } });
     });
     const update = frame.evaluate(() =>
@@ -1273,6 +1323,7 @@ test("only a loaded destination can receive edits, sends or stop actions", async
     if (body.op !== "state") sent.push(body.op);
     if (body.op !== "state" || body.id !== id) return route.continue();
     await hold;
+    allowApiFailure(page, "state", 503);
     return route.fulfill({ status: 503, json: { error: "Interrupted load" } });
   });
   try {
@@ -1383,6 +1434,7 @@ test("a definitive rejection releases the send identity when a turn ends", async
     }
     await route.continue();
   });
+  allowApiFailure(page, "follow_up", 409);
   await page.locator("#prompt").press("Enter");
   await page.getByText("Turn finished").waitFor();
   await api(token, { op: "abort", id });
@@ -1397,17 +1449,18 @@ test("a definitive rejection releases the send identity when a turn ends", async
 });
 
 test("a stale invitation login can retry in place with a name", async (t) => {
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
   const { base, api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const invitation = await api(token, { op: "invite", id: 2, role: 2 });
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await newPage(t, browser);
   page.setDefaultTimeout(5000);
   await page.addInitScript(() =>
     localStorage.setItem("bloodwaffle.auth", "expired"),
   );
   await page.goto(base + "/#invite=" + invitation.token);
+  allowApiFailure(page, "join", 401);
   await click(page, "Accept invitation");
   await page.getByLabel("Your name").fill("Visitor");
   assert.equal(page.url(), base + "/");
@@ -1433,6 +1486,7 @@ test("a delayed denial cannot erase a newer device login", async (t) => {
       json: { error: "Old credential expired" },
     });
   });
+  allowApiFailure(page, "state", 401);
   const denied = page.waitForResponse((r) => r.status() === 401);
   await nextState(page, 2);
   // Model the point after another tab writes storage but before this tab
@@ -1490,6 +1544,7 @@ test("sign out asks before losing work and forced expiry purges it", async (t) =
   await click(page, "Sign out");
   await click(page, "Cancel");
   assert.equal(await page.locator("#prompt").inputValue(), "Private input");
+  allowApiFailure(page, "state", 401);
   await api(token, { op: "logout" });
   await page
     .locator("#gate")
@@ -1500,6 +1555,8 @@ test("sign out asks before losing work and forced expiry purges it", async (t) =
 });
 
 test("losing access elsewhere preserves this draft, widget and document attachment", async (t) => {
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
   const { base, link, api } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const guest = await api("", {
@@ -1514,9 +1571,7 @@ test("losing access elsewhere preserves this draft, widget and document attachme
     id: 2,
     name: "Elsewhere",
   });
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await newPage(t, browser);
   page.setDefaultTimeout(6500);
   await page.addInitScript(
     (value) => localStorage.setItem("bloodwaffle.auth", value),
@@ -1666,6 +1721,7 @@ test("pending routes suppress both send audiences and stop actions", async (t) =
       if (body.op !== "state") sent.push(body.op);
       if (body.op === "state" && body.id === 3) {
         await hold;
+        allowApiFailure(page, "state", 503);
         return route.fulfill({
           status: 503,
           json: { error: "Offline " + audience },
@@ -1706,6 +1762,7 @@ test("a gateway timeout retains the committed prompt's request id", async (t) =>
       if (sends.length === 1) {
         const response = await route.fetch();
         assert(response.ok());
+        allowApiFailure(page, "prompt", 504);
         return route.fulfill({
           status: 504,
           json: { error: "Gateway timed out" },
@@ -1748,6 +1805,7 @@ test("changing a project during upload confirmation leaves both folders untouche
     (r) =>
       r.url().endsWith("/api") && r.request().postDataJSON().op === "upload",
   );
+  allowApiFailure(page, "upload", 409);
   await click(page, "Upload");
   assert.equal((await response).status(), 409);
   await page
@@ -1842,7 +1900,10 @@ test("reconnecting with no state changes keeps the last known disk warning", asy
   await page.route("**/api", async (route) => {
     const op = route.request().postDataJSON().op;
     if (op !== "state") return route.continue();
-    if (phase === 1) return route.abort("failed");
+    if (phase === 1) {
+      allowApiFailure(page, "state");
+      return route.abort("failed");
+    }
     if (phase === 2) return route.fulfill({ status: 204 });
     const response = await route.fetch({
       postData: JSON.stringify({ ...route.request().postDataJSON(), after: 0 }),
@@ -1893,13 +1954,27 @@ test("incremental polls keep unchanged siblings, show renamed rows and update th
   const token = await browserToken(page);
   await click(page, "Welcome");
   await btn(page, "Edit").waitFor();
-  const updates = [];
-  page.on("response", async (response) => {
-    if (!response.url().endsWith("/api") || response.status() !== 200) return;
-    const body = await response.json().catch(() => ({}));
-    if (body.partialRows) updates.push(body.rows.map((p) => p.id));
-  });
-  await api(token, { op: "rename", id: 2, name: "Team workspace" });
+  const [renamed] = await Promise.all([
+    page.waitForResponse(async (response) => {
+      if (
+        !response.url().endsWith("/api") ||
+        response.status() !== 200 ||
+        response.request().postDataJSON().op !== "state"
+      )
+        return false;
+      const body = await response.json();
+      return body.rows.some(
+        (row) => row.id === 2 && row.name === "Team workspace",
+      );
+    }),
+    api(token, { op: "rename", id: 2, name: "Team workspace" }),
+  ]);
+  const body = await renamed.json();
+  assert.equal(body.partialRows, true);
+  assert.deepEqual(
+    body.rows.map((row) => row.id),
+    [2],
+  );
   await btn(page, "Team workspace").waitFor();
   assert.ok(await btn(page, "Welcome").isVisible());
   await api(token, {
@@ -1912,8 +1987,6 @@ test("incremental polls keep unchanged siblings, show renamed rows and update th
     .getByText("Arrived from another client", { exact: true })
     .waitFor();
   await btn(page, "Team workspace").waitFor();
-  await page.waitForLoadState();
-  assert.ok(updates.some((ids) => ids.length === 1 && ids[0] === 2));
 });
 
 test("owner sees capacity, cancels removal and then frees a blocked account and empty group", async (t) => {
