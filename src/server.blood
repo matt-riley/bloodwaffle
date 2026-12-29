@@ -77,8 +77,17 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
     if sending { remember_send(mut db, who, a, result, now) }
     let saved = if sending {
         let i = locate(db, result.destination)?
-        save_history(mut db, rt.cfg.dir, i)?
-    } else { published(checkpoint(db, rt.cfg.dir))? }
+        match try save_history(mut db, rt.cfg.dir, i) {
+            .Ok(state) => {
+                note_save(rt.cfg, now, who, state, result.destination)
+                state
+            }
+            .Err(e) => {
+                note_save(rt.cfg, now, who, .Unpublished, result.destination)
+                fail e
+            }
+        }
+    } else { checked_save(rt.cfg, now, who, db)? }
     rt.db = move db
     rt.contentCache = ContentCache {}
     match a.op {
@@ -101,6 +110,7 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         row_changed(mut rt, a.id)
     } else { invalidate_rows(mut rt) }
     saved_site(mut rt, saved)
+    note_change(rt.cfg, now, who, a, result, saved)
     if saved == .Pending { fail sync_warning() }
     result
 }

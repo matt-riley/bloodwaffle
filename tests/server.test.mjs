@@ -19,6 +19,163 @@ import {
 import { join } from "node:path";
 import { agent, setup, until, repository } from "./fixture.mjs";
 
+test("operational events are opt-in", async (t) => {
+  const { dir, call, stop } = await agent(t);
+  await call("logoutAll");
+  await stop();
+  await assert.rejects(stat(join(dir, "operations.json")), { code: "ENOENT" });
+});
+
+test("operational events keep private access changes, approval decisions and failed saves across restart", async (t) => {
+  const started = Date.now();
+  const { dir, folder, token, link, call, api, stop, start, done } =
+    await agent(t, {
+      operationalEvents: true,
+      respond: ({ messages }) =>
+        messages.at(-1).role === "user"
+          ? {
+              calls: [
+                {
+                  name: "write",
+                  args: {
+                    path: "sensitive.txt",
+                    content: "private file contents",
+                  },
+                },
+              ],
+            }
+          : { text: "Complete." },
+    });
+  const path = join(dir, "operations.json");
+  const invitation = await call("invite", { id: 2, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    token: invitation.token,
+    name: "Sensitive person",
+  });
+  await call("grant", { id: 2, subject: guest.id, role: 3 });
+  await call("work", { subject: guest.id, flag: true });
+  await call("work", { subject: guest.id, flag: false });
+  const pair = await call("pair", { subject: 1 });
+  const phone = await api("", { op: "join", token: pair.token, kind: "login" });
+  const device = (await call("devices")).find((d) => !d.current);
+  await call("revoke", { id: device.id });
+  await api(phone.token, { op: "state" }, 401);
+  await call("coding", { id: 1, coding: { own: true, confirm: true } });
+  for (const flag of [false, true]) {
+    const { id } = await call("prompt", {
+      id: 2,
+      text: "private prompt and command: echo sensitive",
+    });
+    const dialog = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: dialog.id, flag });
+    await done(id);
+  }
+  assert.equal(
+    await readFile(join(folder, "sensitive.txt"), "utf8"),
+    "private file contents",
+  );
+  const site = join(dir, "site.json");
+  await rename(site, site + ".saved");
+  await mkdir(site);
+  await api(token, { op: "grant", id: 2, subject: guest.id, role: 0 }, 503);
+  await rename(site, site + ".blocked");
+  await rename(site + ".saved", site);
+  await stop();
+  await start();
+  assert.equal((await api(guest.token, { op: "state", id: 2 })).selected, 2);
+  const raw = await readFile(path, "utf8");
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  const entries = JSON.parse(raw);
+  assert.deepEqual(
+    entries.map(({ actor, operation, outcome }) => [actor, operation, outcome]),
+    [
+      [0, "startup", "ready"],
+      [1, "join", "committed"],
+      [1, "invite", "committed"],
+      [guest.id, "join", "committed"],
+      [1, "grant", "committed"],
+      [1, "enable-work", "committed"],
+      [1, "disable-work", "committed"],
+      [1, "pair", "committed"],
+      [1, "join", "committed"],
+      [1, "revoke", "committed"],
+      [1, "coding", "committed"],
+      [1, "tool-approval", "declined"],
+      [1, "tool-approval", "approved"],
+      [1, "save", "failed"],
+      [0, "startup", "ready"],
+    ],
+  );
+  assert.equal(entries[4].subject, guest.id);
+  assert.equal(entries[4].target, 2);
+  assert.equal(entries[9].target, device.id);
+  for (const item of entries) {
+    assert.ok(item.time >= started - 1000 && item.time <= Date.now() + 1000);
+    assert.deepEqual(Object.keys(item).sort(), [
+      "actor",
+      "operation",
+      "outcome",
+      "subject",
+      "target",
+      "time",
+    ]);
+  }
+  for (const secret of [
+    dir,
+    folder,
+    token,
+    link,
+    invitation.token,
+    guest.token,
+    pair.token,
+    phone.token,
+    "local-only",
+    "Sensitive person",
+    "private prompt",
+    "echo sensitive",
+    "sensitive.txt",
+    "private file contents",
+  ]) {
+    assert(!raw.includes(secret));
+  }
+});
+
+test("operational event failures cannot block a commit or shutdown cleanup", async (t) => {
+  const { dir, folder, call, stop, start, api, token } = await agent(t, {
+    operationalEvents: true,
+  });
+  const path = join(dir, "operations.json");
+  const original = join(folder, "unrelated");
+  await rename(path, original);
+  const initial = await readFile(original);
+  await symlink(original, path);
+  await call("logoutAll");
+  await stop();
+  await assert.rejects(stat(join(dir, "server.json")), { code: "ENOENT" });
+  await start();
+  await api(token, { op: "state" }, 401);
+  assert.deepEqual(await readFile(original), initial);
+});
+
+test("operational events report a failed snapshot load without copying diagnostics", async (t) => {
+  const { dir, stop, start } = await setup(t, { operationalEvents: true });
+  await stop();
+  await writeFile(join(dir, "site.json"), "invalid private site body");
+  await assert.rejects(start(), /server startup/);
+  const raw = await readFile(join(dir, "operations.json"), "utf8");
+  assert.deepEqual(
+    JSON.parse(raw).map(({ operation, outcome }) => [operation, outcome]),
+    [
+      ["startup", "ready"],
+      ["startup", "failed"],
+    ],
+  );
+  assert(!raw.includes("private site body") && !raw.includes(dir));
+});
+
 test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
   const { link, api, folder } = await setup(t);
   const { token: owner } = await api("", {

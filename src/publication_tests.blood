@@ -13,7 +13,8 @@ priv layer SnapshotFault(stage: str): std.sys.Fs needs { std.sys.Fs } {
         std.sys.Fs.sync(fd, how)?
     }
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
-        if stage == "rename" || (stage == "site-rename" && (to.to_str() ?? "") == "/site/site.json") {
+        if stage == "rename" || (stage == "site-rename" && (to.to_str() ?? "") == "/site/site.json") ||
+            (stage == "events-rename" && (to.to_str() ?? "") == "/site/operations.json") {
             fail std.sys.IoError { kind: .Denied, path: "test" }
         }
         std.sys.Fs.rename_os(from, to)?
@@ -525,6 +526,35 @@ test "failed shutdown rename leaves prior journals and the complete untrimmed ba
                 assert p.events[1002].kind == "recovery"
                 assert p.conversation.len() == 2 && p.conversation[1].error
             }
+        }
+    }
+}
+
+test "operational events distinguish a newly visible change from a durable save" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let cfg = Config { dir: "/site", folder: "/project", operationalEvents: true }
+            let rt = Runtime { db: fresh("Owner", "/project", 1), cfg, jobs: Vec.new_linear<Job>() }
+            defer close_runtime(move rt)
+            let change = Action { op: "privacy", id: 2, flag: true, text: "hidden" }
+            provide { SnapshotFault("directory") } {
+                assert (try transact(mut rt, OWNER, "login", change, 2)).is_err()
+            }
+            assert rt.syncPending && rt.db.places[1].isolated
+            let log = std.json.decode<Vec<OperationalEvent>>(std.sys.Fs.read_text("/site/operations.json")?)?
+            assert log.len() == 2 && log[0].operation == "save"
+            assert log[1].operation == "isolate" && log[1].outcome == "sync-pending"
+            rt.uptime += 1000
+            tick(mut rt, 3)
+            let confirmed = std.json.decode<Vec<OperationalEvent>>(std.sys.Fs.read_text("/site/operations.json")?)?
+            assert confirmed.len() == 3 && confirmed[2].outcome == "confirmed"
+            provide { SnapshotFault("events-rename") } {
+                let _ = transact(mut rt, OWNER, "login", Action { op: "privacy", id: 2, flag: false }, 4)?
+            }
+            assert !rt.db.places[1].isolated && !read_snapshot("/site/site.json")?.places[1].isolated
+            assert std.sys.Fs.read_text("/site/operations.json")? == std.json.encode(confirmed)
+            assert std.sys.Fs.list("/site")?.len() == 2
         }
     }
 }

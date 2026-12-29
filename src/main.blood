@@ -21,6 +21,7 @@ bloodwaffle [server|login|status|stop|paths|backup|restore] [options]
   --port NUMBER      Loopback port (default 8798)
   --host ADDRESS     127.0.0.1 (default) or 0.0.0.0 for a protected container
   --no-login-link    Do not write credentials to server output. Use login.
+  --operational-events Keep the last 256 private operational events on this host
   --public-host HOST Allow this additional HTTPS reverse proxy hostname
   --web PATH         Override bundled assets with a trusted web directory
   --help             Show this help
@@ -45,6 +46,7 @@ fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { HostCont
         if key == "-h" || key == "--help" { return ("help", cfg) }
         if key == "--version" { return ("version", cfg) }
         if key == "--no-login-link" { cfg.quiet = true; i += 1; continue }
+        if key == "--operational-events" { cfg.operationalEvents = true; i += 1; continue }
         if key == "--watch-parent" { cfg.parent = HostControl.parent_pid(); i += 1; continue }
         let value = args.get(i + 1) ?? fail invalid("Missing value for $key.")
         if value.is_empty() { fail invalid("Missing value for $key.") }
@@ -110,7 +112,10 @@ fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sy
 }
 
 fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
-    if !confirm_site(mut rt) { fail sync_warning() }
+    if rt.syncPending {
+        if !confirm_site(mut rt) { fail sync_warning() }
+        operation(rt.cfg, timestamp(), 0, "sync", "confirmed")
+    }
     if rt.jobs.is_empty() && !rt.dirty { return }
     let stopped: Vec<u64> = []
     let now = timestamp()
@@ -122,18 +127,26 @@ fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock
     let saved = match try history_checkpoint(mut rt.db, rt.cfg.dir, stopped) {
         .Ok(result) => result
         .Err(e) => {
+            operation(rt.cfg, now, 0, "backup", "failed")
             for i in stopped { let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now) }
             checkpoint(rt.db, rt.cfg.dir)
         }
     }
     saved_site(mut rt, saved)
+    note_save(rt.cfg, now, 0, saved)
     if published(saved)? == .Pending { fail sync_warning() }
 }
 
 fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Threads } fails { Problem } {
     let now = timestamp()
     let web = assets(cfg.web)?
-    let db = load_site(cfg.dir, cfg.owner, cfg.folder, now)?
+    let db = match try load_site(cfg.dir, cfg.owner, cfg.folder, now) {
+        .Ok(site) => move site
+        .Err(e) => {
+            operation(cfg, now, 0, "startup", "failed")
+            fail e
+        }
+    }
     let addr = "http://127.0.0.1:${cfg.port}"
     let bind = if cfg.network { http.ANY_ADDR } else { http.LOOPBACK }
     let listener = http.listen_on(bind, cfg.port) ?? fail unavailable("Cannot listen on $addr. Check the port.")
@@ -158,6 +171,7 @@ fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, 
     std.sys.Stdio.write_out(banner) ?? fail unavailable("Unable to print the server address.")
     let rt = Runtime { cfg: cfg.clone(), db, jobs: Vec.new_linear<Job>(), assets: web, instance: info.instance.clone() }
     reload_models(mut rt)
+    operation(cfg, now, 0, "startup", "ready")
     let state = std.sync.Shared.new_mutex<Runtime>(move rt)
     defer std.sync.Shared.release_mutex_with(move state, { move r => close_runtime(move r) })
     provide { WorkspaceServer(state) } {

@@ -51,6 +51,7 @@ export async function setup(
   {
     firstPort,
     quiet = false,
+    operationalEvents = false,
     host = "",
     respond,
     blank = false,
@@ -227,6 +228,7 @@ export async function setup(
         String(port),
         ...(process.env.BW_WEB ? ["--web", resolve(process.env.BW_WEB)] : []),
         ...(quiet ? ["--no-login-link"] : []),
+        ...(operationalEvents ? ["--operational-events"] : []),
         ...(host ? ["--public-host", host] : []),
       ],
       { cwd: folder, env },

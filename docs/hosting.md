@@ -163,6 +163,20 @@ bloodwaffle login --public-host workspace.example.org
 
 Run the second command in a different terminal. In Compose, append `--public-host` and the hostname to the existing container command, keeping `--host 0.0.0.0 --no-login-link --folder /workspace` and the loopback port mapping. Use `docker compose exec bloodwaffle bloodwaffle login --public-host workspace.example.org`. Binding to all interfaces on a host without isolation exposes cleartext HTTP. The host check is an additional application check and cannot replace transport protection.
 
+## Private operational events
+
+Start the server with `--operational-events` to keep local diagnostics. The default is off. Only the server’s operating system account should have access to `operations.json` in the private data directory. The server writes the file with mode `0600` and exposes no web or native endpoint for it. To inspect the newest entries on the host, use the data directory you supplied to `--dir` or the default shown here.
+
+```sh
+jq '.[-10:]' "$HOME/.bloodwaffle/operations.json"
+```
+
+The JSON array is in recording order. Each entry has a Unix timestamp in milliseconds (`time`), a local person ID (`actor`, or 0 for the server), an `operation`, an `outcome` and numeric IDs (`target` and `subject`, or 0 when unused). A grant targets an item and identifies the person or group as its subject. A device revocation targets a login or link ID. No prompt, command, file content, path, credential, link token or person name is included.
+
+The server records successful startup and failed workspace loads, access and coding policy changes, sign-ins, sign-outs, links, request and plan approvals, tool decisions and snapshot failures. A tool decision records permission only. Inspect the session to determine whether the tool ran. An access change marked `committed` completed its ordered save. A `failed` save leaves the previous snapshot in place. A `sync-pending` change is visible, and `sync` with outcome `confirmed` means the same snapshot passed a subsequent sync check.
+
+The file retains the latest 256 records across restarts, bounded to 64 KiB. Disabling the option leaves the file in place. Remove it with the server stopped to discard the records. The server skips unreadable, malformed or oversized logs. These best-effort diagnostics can have gaps after a crash or storage fault. They provide no tamper protection, are separate from site backups and never leave the host through the server.
+
 ## Storage and recovery
 
 Send retries use a request ID scoped to the account. Bloodwaffle keeps the most recent 256 accepted IDs per account for up to 24 hours across restarts. Earlier receipts expire when either limit is reached. The server rechecks current access on a retry. If the receipt has expired or a backup was restored, check the transcript before sending again. Reusing an ID outside that window can create a second message or run.
