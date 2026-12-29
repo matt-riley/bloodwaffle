@@ -163,8 +163,12 @@ let state,
   busy = false;
 let model = "",
   level = "",
+  overrides = {},
+  promptReview = null,
   mode = "prompt",
+  modeTurn = "",
   modalSubmit,
+  approvalIsCurrent,
   sequence = 0,
   toastTimer,
   connected = true;
@@ -265,6 +269,7 @@ function run(task) {
 }
 function dialog(title, html, onSubmit = null, wide = false) {
   widgetDraft = null;
+  approvalIsCurrent = null;
   modalSubmit = onSubmit;
   modal.className = wide ? "wide" : "";
   modal.innerHTML =
@@ -405,6 +410,10 @@ function loadTabDrafts() {
   }
 }
 prompt.addEventListener("input", () => {
+  if (mode === "prompt") {
+    if (!prompt.value) modeTurn = "";
+    else if (item()?.running) modeTurn ||= state.live.turn;
+  }
   if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) revisions.delete(selected);
   saveTabDrafts();
 });
@@ -423,6 +432,9 @@ function signOut(message = "", remove = true) {
   clearTabDrafts();
   $("#updates").textContent = "";
   pendingSend = null;
+  overrides = {};
+  promptReview = null;
+  modeTurn = "";
   widgetDraft = null;
   clearSuggestions();
   sequence++;
@@ -456,6 +468,7 @@ function signOut(message = "", remove = true) {
     setHTML($(selector), "");
   modal.replaceChildren();
   modalSubmit = null;
+  approvalIsCurrent = null;
   if (remove && credential && credential === localStorage.getItem(storageKey))
     localStorage.removeItem(storageKey);
   history.replaceState(null, "", "/");
@@ -590,13 +603,8 @@ function purgeRevoked(next) {
   if (!reduced.size && !machine) return false;
   const lost = (id) => (roles.get(id)?.role || 0) < 2;
   const inaccessible = (file) => file.document && !roles.has(file.document);
-  const prune = (list) => {
-    if (machine) return [];
-    if (!list) return list;
-    for (let i = list.length - 1; i >= 0; i--)
-      if (inaccessible(list[i])) list.splice(i, 1);
-    return list;
-  };
+  // Keep the opaque document reference so a later send cannot silently
+  // omit it. Labels are resolved only against the current visible rows.
   for (const [id, revision] of revisions) {
     if (machine || lost(id) || lost(revision.subject)) revisions.delete(id);
   }
@@ -606,7 +614,11 @@ function purgeRevoked(next) {
       (machine && draft.mode !== "message" && draft.mode !== "request")
     )
       drafts.delete(id);
-    else draft.attachments = prune(draft.attachments);
+    else if (machine) {
+      draft.attachments = [];
+      draft.overrides = {};
+      draft.promptReview = null;
+    }
   }
   if (
     pendingSend &&
@@ -623,6 +635,7 @@ function purgeRevoked(next) {
     modal.close();
     modal.replaceChildren();
     modalSubmit = null;
+    approvalIsCurrent = null;
   }
   const revoked = lost(selected);
   if (machine || revoked) {
@@ -635,12 +648,14 @@ function purgeRevoked(next) {
     setHTML($("#transcript"), "");
     $("#updates").textContent = "";
     model = level = "";
+    overrides = {};
+    promptReview = null;
   }
   if (revoked || (machine && mode !== "message" && mode !== "request")) {
     prompt.value = "";
     attachments = [];
     setHTML($("#attachment"), "");
-  } else attachments = prune(attachments);
+  } else if (machine) attachments = [];
   return revoked;
 }
 function renderWarning() {
@@ -689,7 +704,14 @@ async function refresh(force = false, route = null) {
     if (route || selected !== next.selected) {
       if (selected && !lost) {
         if (prompt.value || attachments.length)
-          drafts.set(selected, { text: prompt.value, attachments, mode });
+          drafts.set(selected, {
+            text: prompt.value,
+            attachments,
+            mode,
+            modeTurn,
+            overrides,
+            promptReview,
+          });
         else drafts.delete(selected);
       }
       closePanel();
@@ -739,13 +761,13 @@ async function refresh(force = false, route = null) {
     if (!state.selected) selected = 0;
     const p = item();
     if (route || !old || old.id !== p?.id) {
-      model = state.model;
-      level = state.thinking;
+      overrides = drafts.get(selected)?.overrides || {};
+      promptReview = drafts.get(selected)?.promptReview || null;
       mode = drafts.get(selected)?.mode || (worker(p) ? "prompt" : "message");
-    } else {
-      if (model === previous.model) model = state.model;
-      if (level === previous.thinking) level = state.thinking;
+      modeTurn = drafts.get(selected)?.modeTurn || "";
     }
+    model = overrides.model ?? state.model;
+    level = overrides.thinking ?? state.thinking;
     if (!worker(p) && panel) closePanel();
     saveTabDrafts();
     if (
@@ -811,6 +833,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state) run(() => refresh(true));
 });
 function sizePrompt() {
+  trackPrompt();
   if (!prompt.value) {
     prompt.style.height = "";
     return;
@@ -976,6 +999,12 @@ const actionButton = (a) =>
     a.version ? "primary small" : "outline small",
   );
 function render(unchangedRows = false) {
+  if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
+    modal.querySelector('[type="submit"]').disabled = true;
+    toast(
+      "The request, draft or session settings changed. Close this dialog and review again.",
+    );
+  }
   const p = item(),
     start = p?.kind === "global" || p?.kind === "project",
     doc = p?.kind === "document",
@@ -1080,12 +1109,25 @@ function composerStatus(p) {
     return '<span class="status off"></span>Choose a model';
   return '<span class="status"></span>Agent ready';
 }
+// A session can start another turn (or the server can restart) while this
+// control is on screen. Capture the displayed turn, including its instance.
+const turnControl = (id, name) =>
+  JSON.stringify({ id, token: state.live.turn, name });
+const currentTurn = ({ id, token }) =>
+  !!token &&
+  id === selected &&
+  item()?.running &&
+  worker(item()) &&
+  token === state.live.turn;
+const queuedMode = (mode) => mode === "steer" || mode === "follow_up";
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
   if (!canRun && mode !== "request") mode = "message";
   if (!isRoom && mode === "request") mode = "message";
-  if (!p.running && (mode === "steer" || mode === "follow_up")) mode = "prompt";
+  if (!p.running && queuedMode(mode) && !prompt.value) mode = "prompt";
+  if (!prompt.value && mode === "prompt") modeTurn = "";
+  trackPrompt();
   const setup = mode === "prompt" && !p.running && !state.models.length;
   if (!isRoom) renderWelcome(canRun, setup);
   const ideas = $("#starters");
@@ -1143,7 +1185,7 @@ function renderComposer(p) {
   else actions = icon("chat") + "Message";
   actions += '<span class="end"></span>';
   if (p.running && canRun)
-    actions += ib("abort", "Stop agent", "stop", "", "danger");
+    actions += ib("abort", "Stop agent", "stop", turnControl(p.id), "danger");
   if (setup) {
     if (owner())
       actions += button(
@@ -1170,7 +1212,7 @@ function renderComposer(p) {
       .map((f, i) =>
         button(
           "detach",
-          f.path || f.name || row(f.document)?.name || "Document",
+          f.path || f.name || row(f.document)?.name || "Unavailable document",
           "close",
           i,
           "",
@@ -1384,7 +1426,7 @@ function renderChat(p) {
           "agent-dialog",
           d.title || "Approval required",
           "chat",
-          d.id,
+          turnControl(p.id, d.id),
           "outline",
         ),
       )
@@ -1505,6 +1547,182 @@ function blockedQueue(p) {
     (attachments.length || pendingFiles.get(attachments)?.size)
   );
 }
+// A new session inherits the settings of the space in which it is created.
+// On an existing session, an explicit empty choice falls back to its parent.
+function destination(snapshot, choices = {}) {
+  const space = snapshot.byId.get(snapshot.selected)?.kind !== "session";
+  return {
+    kind: "reviewed-model",
+    token: snapshot.modelCatalog,
+    folder: snapshot.folder,
+    name:
+      (choices.model ?? snapshot.model) ||
+      (space && snapshot.model) ||
+      snapshot.inheritedModel ||
+      (snapshot.missingDefault ? "" : snapshot.models[0]),
+    cursor:
+      (choices.thinking ?? snapshot.thinking) ||
+      (space && snapshot.thinking) ||
+      snapshot.inheritedThinking ||
+      "",
+  };
+}
+function trackPrompt() {
+  if (!prompt.value && !attachments.length) promptReview = null;
+  else if (
+    state &&
+    !promptReview &&
+    mode === "prompt" &&
+    worker(item()) &&
+    !item().running &&
+    state.models.length
+  )
+    promptReview = destination(state, overrides);
+}
+function destinationText(target) {
+  return [
+    "Model · " + (target.name || "Unavailable"),
+    "Thinking · " +
+      (target.cursor ? thinkingLabel(target.cursor) : "Provider default"),
+    "Project · " + target.folder,
+  ].join("\n");
+}
+function reviewApproval(action, request) {
+  const target = state.approval;
+  if (
+    !target ||
+    target.id !== action.id ||
+    (!request &&
+      (target.document !== action.subject ||
+        target.version !== action.version)) ||
+    !state.models.includes(target.model)
+  )
+    return toast(
+      "Check the session, plan and available models before approving.",
+    );
+  const id = selected,
+    credential = auth;
+  const body = {
+    id: target.id,
+    subject: action.subject,
+    version: target.version,
+    flag: target.planning,
+    serial: target.document,
+    kind: "reviewed-model",
+    token: target.catalog,
+    name: target.model,
+    cursor: target.thinking,
+    folder: target.folder,
+  };
+  const current = () =>
+    id === selected &&
+    credential === auth &&
+    !navigation &&
+    JSON.stringify(target) === JSON.stringify(state.approval) &&
+    (request
+      ? state.events.some(
+          (e) =>
+            e.id === request.id &&
+            e.kind === "request" &&
+            e.text === request.text,
+        )
+      : state.actions.some(
+          (a) =>
+            a.op === action.op &&
+            a.subject === action.subject &&
+            a.version === action.version,
+        ));
+  const planning = request && /^\/plan(?:\s|$)/.test(request.text.trim());
+  const access = planning
+    ? "Read-only planning. Implementation needs separate approval."
+    : request && target.planning
+      ? "Read-only discussion. The draft stays unchanged."
+      : "This run uses the session’s normal tool permissions.";
+  const preview = (label, text) =>
+    "<strong>" +
+    esc(label) +
+    '</strong><pre class="review" tabindex="0">' +
+    esc(text) +
+    "</pre>";
+  dialog(
+    request ? "Run shared request?" : action.label + "?",
+    preview(row(target.id).name, destinationText(body)) +
+      "<p>" +
+      access +
+      "</p>" +
+      (request
+        ? preview("Shared input from " + request.name, request.text)
+        : "") +
+      (target.document
+        ? preview(
+            "Shared draft v" + target.version,
+            request ? target.draft : state.text,
+          )
+        : "") +
+      '<div class="line">' +
+      button("close", "Cancel", "", "", "outline") +
+      submit(request ? "Run once" : action.label) +
+      "</div>",
+    async () => {
+      if (!current())
+        return toast("The review changed. Close this dialog and review again.");
+      modal.close();
+      try {
+        const result = await api(action.op, body);
+        if (selected === id && result.id !== selected)
+          await navigate(result.id);
+        else await refresh(true);
+      } catch (error) {
+        if (error.status === 409) await refresh(true);
+        throw error;
+      }
+    },
+    true,
+  );
+  approvalIsCurrent = current;
+}
+function reviewPrompt() {
+  const current = destination(state, overrides);
+  if (!current.token || !current.name || !state.models.includes(current.name))
+    throw new Error("Choose an available model before sending.");
+  if (!promptReview || JSON.stringify(promptReview) === JSON.stringify(current))
+    return current;
+  const id = selected,
+    credential = auth;
+  dialog(
+    "Review changed destination",
+    "<p>The provider, thinking level or project changed. Review these settings before sending your draft.</p>" +
+      '<pre class="review">' +
+      esc(destinationText(current)) +
+      "</pre>" +
+      submit("Use current settings"),
+    () => {
+      if (selected !== id || credential !== auth) return;
+      modal.close();
+      if (
+        JSON.stringify(current) !==
+        JSON.stringify(destination(state, overrides))
+      )
+        return reviewPrompt();
+      promptReview = current;
+      prompt.focus();
+    },
+  );
+  return null;
+}
+// A transport or gateway failure may hide a committed send. Retry the
+// original envelope once, while this sender still owns it.
+const definitive = (error) =>
+  error.status >= 400 && error.status < 500 && error.status !== 408;
+async function deliver({ op, body }, current) {
+  const ownerToken = auth;
+  try {
+    return await api(op, body);
+  } catch (error) {
+    if (definitive(error) || auth !== ownerToken || !current()) throw error;
+    return api(op, body);
+  }
+}
 async function sendOnce(p, text) {
   const op = p.running && mode === "prompt" ? "follow_up" : mode;
   const revision =
@@ -1513,22 +1731,41 @@ async function sendOnce(p, text) {
     p.id,
     mode,
     text,
-    model,
-    level,
+    overrides,
     attachments,
     revision,
   ]);
-  if (pendingSend?.key !== key) {
+  // A poll may also change model defaults. They have no bearing on the
+  // identity of a queued text retry, even after its turn has finished.
+  const retryQueue =
+    queuedMode(pendingSend?.op) &&
+    pendingSend.mode === mode &&
+    pendingSend.body.id === p.id &&
+    pendingSend.body.text === text;
+  if (!retryQueue && pendingSend?.key !== key) {
+    if (op === "prompt") checkAttachments([]);
+    const token = mode === "prompt" ? modeTurn || state.live.turn : modeTurn;
+    if (
+      (queuedMode(op) || (mode === "prompt" && modeTurn)) &&
+      !currentTurn({ id: p.id, token })
+    )
+      throw new Error(
+        "This turn has finished. Choose a message mode for your draft.",
+      );
+    const target = op === "prompt" ? reviewPrompt() : null;
+    if (op === "prompt" && !target) return null;
     pendingSend = {
       key,
       op,
+      mode,
       body: {
         id: p.id,
         text,
+        ...(queuedMode(op) && { token }),
         ...revision,
-        ...(model !== state.model && { model }),
-        ...(level !== state.thinking && { thinking: level }),
         kind: op === "message" && p.kind !== "session" ? "session" : "",
+        ...target,
+        ...(target && overrides),
         requestId: crypto.randomUUID(),
         files:
           op === "prompt" ? attachments.map(({ size, ...file }) => file) : [],
@@ -1536,22 +1773,23 @@ async function sendOnce(p, text) {
     };
   }
   const request = pendingSend;
-  const ownerToken = auth;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const result = await api(request.op, request.body);
+  try {
+    const result = await deliver(request, () => request === pendingSend);
+    if (request === pendingSend) pendingSend = null;
+    return request.op === "prompt" ? result.id : result.destination || p.id;
+  } catch (error) {
+    if (definitive(error)) {
       if (request === pendingSend) pendingSend = null;
-      return request.op === "prompt" ? result.id : result.destination || p.id;
-    } catch (error) {
-      // Only a definitive rejection lets the next submit resolve a new
-      // operation. A gateway or transport failure may hide a committed send.
-      if (error.status >= 400 && error.status < 500 && error.status !== 408) {
-        if (request === pendingSend) pendingSend = null;
-        throw error;
+      if (
+        error.status === 409 &&
+        request.op === "prompt" &&
+        p.id === selected
+      ) {
+        await refresh(true);
+        if (p.id === selected && !modal.open && !reviewPrompt()) return null;
       }
-      if (attempt || auth !== ownerToken || pendingSend !== request)
-        throw error;
     }
+    throw error;
   }
 }
 async function send() {
@@ -1574,6 +1812,7 @@ async function send() {
   try {
     const sentMode = mode;
     const id = await sendOnce(p, text);
+    if (id === null) return;
     revisions.delete(p.id);
     if (p.id !== selected || navigation) {
       const draft = drafts.get(p.id);
@@ -1811,8 +2050,77 @@ const roleDescriptions = [
   "Editors have all Participant permissions. They can also create spaces, documents and widgets, rename items and archive them.",
   "Admins have all Editor permissions. They can manage sharing and keep access to private items inside this one.",
 ];
-async function sharing(id) {
+async function openAccess(id, render) {
+  const previous = $("#dialogForm");
+  const place = selected;
+  const open = modal.open;
   const data = await api("share", { id });
+  if (
+    !navigation &&
+    place === selected &&
+    previous === $("#dialogForm") &&
+    open === modal.open
+  )
+    render(data);
+}
+// Bind every edit (including a later confirmation) to this exact panel.
+// Only an explicit second action may use the refreshed stamp after a conflict.
+function accessChanges(id, data, render) {
+  const form = $("#dialogForm");
+  const credential = auth;
+  async function commit(op, body, focus, confirmation) {
+    let active = form;
+    // ask() closes its own form before resolving a decision.
+    const current = () =>
+      active.isConnected &&
+      credential === auth &&
+      modal.open === (active === form);
+    if (!current() || form.inert) return;
+    if (!data.stamp) throw new Error("Reopen the access list to make changes.");
+    const scroll = modal.scrollTop;
+    form.inert = true;
+    for (const control of form.elements) control.disabled = true;
+    if (confirmation) {
+      const decision = ask(...confirmation);
+      active = $("#dialogForm");
+      if (!(await decision)) {
+        if (op === "retire" && current()) render(data);
+        return;
+      }
+      if (!current()) return;
+    }
+    let result, error;
+    try {
+      result = await api(op, { ...body, token: data.stamp });
+    } catch (e) {
+      error = e;
+    }
+    if (!current()) return;
+    if (result?.token && (op === "invite" || op === "pair")) {
+      inviteLink(result.token, op === "pair" ? "login" : "invite");
+      return;
+    }
+    let next;
+    try {
+      next = await api("share", { id });
+    } catch (e) {
+      if (!current()) return;
+      modal.close();
+      throw error || e;
+    }
+    if (!current()) return;
+    render(next, op === "group" ? result?.id : undefined);
+    modal.querySelector(focus)?.focus({ preventScroll: true });
+    modal.scrollTop = scroll;
+    if (error) {
+      showError(error);
+      $("#modalError").scrollIntoView({ block: "nearest" });
+    }
+    if (["grant", "inherit", "privacy"].includes(op)) await refresh(true);
+  }
+  return (...args) => commit(...args).catch(showError);
+}
+function sharing(id, data, invitationRole = 1) {
   const members = data.rows
     .map((r) => {
       const immutable = r.id === 1 || r.id === state.who;
@@ -1821,8 +2129,6 @@ async function sharing(id) {
         esc(r.name) +
         '" data-grant="' +
         r.id +
-        '" data-place="' +
-        id +
         '">' +
         opt(
           -1,
@@ -1856,39 +2162,79 @@ async function sharing(id) {
         " · Expires " +
         new Date(t.expires).toLocaleString() +
         "</span>" +
-        ib("withdraw", "Revoke link", "close", id + "-" + t.id) +
+        ib("withdraw", "Revoke link", "close", t.id) +
         "</div>",
     )
     .join("");
   dialog(
     "Share " + row(id).name,
     '<label>Invitation role<select name="role" aria-describedby="roleDescription">' +
-      roleSelect(1) +
+      roleSelect(invitationRole) +
       "</select></label>" +
       '<p id="roleDescription" aria-live="polite">' +
-      roleDescriptions[1] +
+      roleDescriptions[invitationRole] +
       "</p>" +
       '<p class="dim">Everyone with access to a session can read prompts and replies. Invitations never grant machine access.</p>' +
       submit("Create invitation link") +
       "<hr><h3>Access</h3>" +
+      (id !== 1
+        ? '<p class="dim">' +
+          (data.isolated
+            ? "Private. Only admin access is inherited from the parent."
+            : "This item inherits access from its parent.") +
+          "</p>" +
+          button(
+            "privacy",
+            data.isolated ? "Inherit access" : "Make private",
+            "lock",
+            id,
+            "outline",
+          )
+        : "") +
       (data.rows.some((r) => r.id !== 1 && r.id !== state.who)
         ? '<p class="dim">Changes take effect immediately. Choose <strong>Inherit</strong> to remove a role set here.</p>'
         : "") +
       members +
       (invites ? "<hr><h3>Pending links</h3>" + invites : ""),
-    async (d) => {
-      const link = await api("invite", { id, role: Number(d.role) });
-      inviteLink(link.token);
-    },
+    (d) => change("invite", { id, role: Number(d.role) }, '[name="role"]'),
     true,
   );
   const role = modal.querySelector('[name="role"]');
+  const change = accessChanges(id, data, (next) =>
+    sharing(id, next, Number(role.value)),
+  );
   role.onchange = () => {
     $("#roleDescription").textContent = roleDescriptions[role.value];
   };
+  for (const select of modal.querySelectorAll("[data-grant]"))
+    select.onchange = () => {
+      const role = Number(select.value);
+      const subject = Number(select.dataset.grant);
+      change(
+        role === -1 ? "inherit" : "grant",
+        {
+          id,
+          subject,
+          role: Math.max(role, 0),
+        },
+        '[data-grant="' + subject + '"]',
+      );
+    };
+  $("#dialogForm").onclick = (e) => {
+    const button = e.target.closest("[data-act]");
+    if (!button) return;
+    e.stopPropagation();
+    if (button.dataset.act === "privacy")
+      change("privacy", { id, flag: !data.isolated }, "[data-act=privacy]");
+    else if (button.dataset.act === "withdraw")
+      change(
+        "withdraw",
+        { id, subject: Number(button.dataset.id) },
+        "[data-act=withdraw]",
+      );
+  };
 }
-async function people(selectedGroup = 0) {
-  const data = await api("share", { id: 1 });
+function people(data, selectedGroup = 0, draft = "") {
   const persons = data.rows.filter((r) => !r.isGroup && r.id !== 1);
   const groups = data.rows.filter((r) => r.isGroup);
   const c = data.capacity;
@@ -1911,12 +2257,12 @@ async function people(selectedGroup = 0) {
       c.maxGrants +
       " explicit roles</p>"
     : "";
-  const remove = (r, kind) =>
+  const remove = (r) =>
     button(
       "retire",
-      kind === "person" ? "Remove account" : "Remove group",
+      r.isGroup ? "Remove group" : "Remove account",
       "",
-      JSON.stringify({ subject: r.id, name: r.name, kind }),
+      r.id,
       "outline danger",
     );
   const rows = persons
@@ -1949,7 +2295,7 @@ async function people(selectedGroup = 0) {
           r.id,
           r.blocked ? "outline" : "danger",
         ) +
-        (r.blocked ? remove(r, "person") : "") +
+        (r.blocked ? remove(r) : "") +
         "</div>",
     )
     .join("");
@@ -1965,8 +2311,6 @@ async function people(selectedGroup = 0) {
           (p) =>
             '<label class="line"><input type="checkbox" data-member="' +
             p.id +
-            '" data-group="' +
-            team.id +
             '" ' +
             (team.members.includes(p.id) ? "checked" : "") +
             ">" +
@@ -1976,7 +2320,7 @@ async function people(selectedGroup = 0) {
         )
         .join("") +
       "</div>" +
-      (!team.members.length ? remove(team, "group") : "")
+      (!team.members.length ? remove(team) : "")
     : "";
   dialog(
     "People and groups",
@@ -1986,46 +2330,97 @@ async function people(selectedGroup = 0) {
         '<p class="dim">People appear here after they accept an invitation.</p>') +
       '<hr><h3>Groups</h3><p class="dim">Create a group, add people, then use Share to give the group a role.</p>' +
       teams +
-      input("New group") +
+      input("New group", "name", draft) +
       submit("Create group"),
-    async (d) => {
-      const created = await api("group", d);
-      await people(created.id);
-    },
+    (d) => change("group", d, "#groupSelect"),
     true,
   );
-  const picker = modal.querySelector("#groupSelect");
-  if (picker) picker.onchange = () => run(() => people(Number(picker.value)));
+  const form = $("#dialogForm");
+  const name = form.elements.namedItem("name");
+  const change = accessChanges(1, data, (next, created) =>
+    people(next, created || team?.id, created ? "" : name.value),
+  );
+  const picker = form.querySelector("#groupSelect");
+  if (picker)
+    picker.onchange = () => {
+      if (form.inert || !form.isConnected) return;
+      const scroll = modal.scrollTop;
+      people(data, Number(picker.value), name.value);
+      $("#groupSelect").focus({ preventScroll: true });
+      modal.scrollTop = scroll;
+    };
+  for (const checkbox of form.querySelectorAll("[data-member]"))
+    checkbox.onchange = () => {
+      const subject = Number(checkbox.dataset.member);
+      change(
+        "member",
+        { id: team.id, subject, flag: checkbox.checked },
+        '[data-member="' + subject + '"]',
+      );
+    };
+  form.onclick = (e) => {
+    const button = e.target.closest("[data-act]");
+    if (!button) return;
+    e.stopPropagation();
+    const { act, id } = button.dataset;
+    const subject = Number(id);
+    const target = data.rows.find((row) => row.id === subject);
+    const focus = '[data-id="' + subject + '"]';
+    switch (act) {
+      case "work":
+      case "no-work":
+        change(
+          "work",
+          { subject, flag: act === "work" },
+          focus,
+          act === "work" && [
+            "Grant machine access?",
+            "This gives " +
+              target.name +
+              " a shell with your operating system account’s authority, including access outside the project folder. Only proceed if you trust them with the entire machine.",
+            "Grant machine access",
+          ],
+        );
+        break;
+      case "login-link":
+        change("pair", { subject }, "[data-act=login-link]" + focus);
+        break;
+      case "block":
+      case "unblock":
+        change(
+          "block",
+          { subject, flag: act === "block" },
+          "[data-act=block]" + focus + ",[data-act=unblock]" + focus,
+          act === "block" && [
+            "Block " + target.name + "?",
+            "They will lose access across the workspace and be signed out on every device.",
+            "Block",
+          ],
+        );
+        break;
+      case "retire": {
+        const what = target.isGroup ? "group" : "account";
+        change(
+          "retire",
+          {
+            subject,
+            name: target.name,
+            kind: target.isGroup ? "group" : "person",
+          },
+          "#groupSelect",
+          [
+            "Remove " + what + " " + target.name + "?",
+            target.isGroup
+              ? "Permanently remove this empty group and its roles across the workspace."
+              : "Permanently remove this blocked account, its access and group memberships. Past messages keep their author. A new invitation creates a separate account.",
+            "Remove " + what,
+          ],
+        );
+        break;
+      }
+    }
+  };
 }
-modal.addEventListener("change", (e) =>
-  run(async () => {
-    const { grant, place, member, group } = e.target.dataset;
-    if (grant) {
-      const role = Number(e.target.value);
-      try {
-        await api(role === -1 ? "inherit" : "grant", {
-          id: Number(place),
-          subject: Number(grant),
-          role: Math.max(role, 0),
-        });
-      } finally {
-        await refresh(true);
-        await sharing(Number(place));
-      }
-    }
-    if (member) {
-      try {
-        await api("member", {
-          id: Number(group),
-          subject: Number(member),
-          flag: e.target.checked,
-        });
-      } finally {
-        await people(Number(group));
-      }
-    }
-  }),
-);
 function settings() {
   dialog(
     "Settings",
@@ -2211,8 +2606,18 @@ function choices() {
   if (worker(p)) {
     if (p.running)
       list +=
-        button("mode", "Steer agent", "right", "steer") +
-        button("mode", "Queue follow-up", "plus", "follow_up");
+        button(
+          "queue-mode",
+          "Steer agent",
+          "right",
+          turnControl(p.id, "steer"),
+        ) +
+        button(
+          "queue-mode",
+          "Queue follow-up",
+          "plus",
+          turnControl(p.id, "follow_up"),
+        );
     else list += button("mode", "Ask agent", "terminal", "prompt");
   } else if (p.kind === "session")
     list += button("mode", "Request a run", "inbox", "request");
@@ -2230,7 +2635,11 @@ function choices() {
     if (docs.length)
       list +=
         '<hr><p class="dim">Attach a document</p>' +
-        docs.map((d) => button("attach", d.name, "file", d.id)).join("");
+        docs
+          .map((d) =>
+            button("attach", d.name, "file", JSON.stringify(documentFile(d))),
+          )
+          .join("");
   }
   dialog("Compose", '<div class="menu">' + list + "</div>");
 }
@@ -2297,15 +2706,22 @@ async function models() {
   );
 }
 function chooseModel(value) {
-  model = value;
-  if (!thinkingLevels(model).includes(level)) level = "default";
+  model = overrides.model = value;
+  if (!thinkingLevels(model).includes(level))
+    level = overrides.thinking = "default";
+  if (promptReview) {
+    const choice = destination(state, overrides);
+    promptReview.name = choice.name;
+    if (overrides.thinking !== undefined) promptReview.cursor = choice.cursor;
+  }
   modal.close();
   renderComposer(item());
   prompt.focus();
 }
-function agentDialog(id) {
-  const d = state.live.dialogs.find((d) => d.id === id);
-  if (!d) return;
+function agentDialog(turn) {
+  const credential = auth;
+  const d = state.live.dialogs.find((d) => d.id === turn.name);
+  if (!d || !currentTurn(turn)) return;
   const control =
     d.method === "select"
       ? '<select name="text">' +
@@ -2326,17 +2742,41 @@ function agentDialog(id) {
       "</pre>" +
       control +
       '<div class="line">' +
-      button("agent-dialog-cancel", "Decline", "close", id, "outline") +
+      button("agent-dialog-cancel", "Decline", "close", "", "outline") +
       submit(d.method === "confirm" ? "Confirm" : "Submit") +
       "</div>",
-    (data) =>
-      update("dialog", {
-        id: selected,
-        name: id,
-        flag: true,
-        text: data.text || "",
-      }),
+    (data) => respond(true, data.text || ""),
   );
+  const form = $("#dialogForm");
+  form.querySelector("[data-act=agent-dialog-cancel]").onclick = (e) => {
+    e.stopPropagation();
+    run(() => respond(false));
+  };
+  async function respond(flag, text = "") {
+    if (form.inert || !form.isConnected || !modal.open || credential !== auth)
+      return;
+    if (
+      !currentTurn(turn) ||
+      !state.live.dialogs.some((entry) => entry.id === turn.name)
+    ) {
+      modal.close();
+      return toast(
+        "This approval is no longer active. Review the current turn.",
+      );
+    }
+    form.inert = true;
+    try {
+      await api("dialog", {
+        ...turn,
+        flag,
+        text,
+        ...(flag ? {} : { kind: "cancel" }),
+      });
+    } finally {
+      if (form.isConnected) modal.close();
+    }
+    await refresh(true);
+  }
 }
 
 const terminals = new Map();
@@ -2785,10 +3225,10 @@ async function act(key, value, size) {
         prompt.focus();
       } else if (a.op === "open") {
         await navigate(a.id);
+      } else if (a.op === "approve-plan") {
+        reviewApproval(a);
       } else {
         const current = selected;
-        if (a.version && !(await ask(a.label + "?", state.text, a.label)))
-          return;
         const result = await api(a.op, {
           id: a.id,
           subject: a.subject,
@@ -2823,9 +3263,6 @@ async function act(key, value, size) {
       break;
     case "pin":
       await update("pin", { id, flag: !p.pinned });
-      break;
-    case "privacy":
-      await update("privacy", { id, flag: !p.isolated });
       break;
     case "restore":
       await update("archive", { id, flag: false });
@@ -2915,7 +3352,7 @@ async function act(key, value, size) {
       await codingTools(p);
       break;
     case "people":
-      await people();
+      await openAccess(1, people);
       break;
     case "providers":
       await providers();
@@ -2949,63 +3386,9 @@ async function act(key, value, size) {
         await providers();
       }
       break;
+    case "privacy":
     case "share":
-      await sharing(id);
-      break;
-    case "withdraw": {
-      const [place, subject] = value.split("-").map(Number);
-      await api("withdraw", { id: place, subject });
-      await sharing(place);
-      break;
-    }
-    case "work":
-      dialog(
-        "Grant machine access?",
-        "<p>This gives the person a shell with your operating system account’s authority, including access outside the project folder. Only proceed if you trust them with the entire machine.</p>" +
-          submit("Grant machine access"),
-        async () => {
-          await api("work", { subject: id, flag: true });
-          await people();
-        },
-      );
-      break;
-    case "no-work":
-      await api("work", { subject: id, flag: false });
-      await people();
-      break;
-    case "retire": {
-      const record = JSON.parse(value);
-      const account = record.kind === "person";
-      const what = account ? "account" : "group";
-      const ok = await ask(
-        "Remove " + what + " " + record.name + "?",
-        account
-          ? "Permanently remove this blocked account, its access and group memberships. Past messages keep their author. A new invitation creates a separate account."
-          : "Permanently remove this empty group and its roles across the workspace.",
-        "Remove " + what,
-      );
-      if (ok) await api("retire", record);
-      if (auth) await people();
-      break;
-    }
-    case "block":
-    case "unblock":
-      if (key === "block") {
-        const name = Array.from(modal.querySelectorAll('[data-act="block"]'))
-          .find((b) => Number(b.dataset.id) === id)
-          ?.closest(".member")
-          ?.querySelector("strong")?.textContent;
-        if (
-          !(await ask(
-            "Block " + (name || "this person") + "?",
-            "They will lose access across the workspace and be signed out on every device.",
-            "Block",
-          ))
-        )
-          return;
-      }
-      await api("block", { subject: id, flag: key === "block" });
-      await people();
+      await openAccess(id, (data) => sharing(id, data));
       break;
     case "devices":
       await devices();
@@ -3015,7 +3398,8 @@ async function act(key, value, size) {
       await devices();
       break;
     case "login-link":
-      inviteLink((await api("pair", { subject: id })).token, "login");
+      if (id === state.who)
+        inviteLink((await api("pair", { subject: id })).token, "login");
       break;
     case "copy-link":
       await copy($("#link").value);
@@ -3067,14 +3451,20 @@ async function act(key, value, size) {
       }
       break;
     }
-    case "mode":
-      mode = value;
+    case "queue-mode":
+    case "mode": {
+      const target = key === "queue-mode" ? JSON.parse(value) : null;
       modal.close();
+      if (target && !currentTurn(target))
+        return toast("This turn has finished. Review the current turn.");
+      mode = target?.name || value;
+      modeTurn = target?.token || "";
       renderComposer(item());
       prompt.focus();
       break;
+    }
     case "attach":
-      attach([{ document: id }]);
+      attach([JSON.parse(value)]);
       break;
     case "suggestion":
       selectSuggestion(id);
@@ -3124,24 +3514,35 @@ async function act(key, value, size) {
       );
       break;
     case "level":
-      level = value;
+      level = overrides.thinking = value;
+      if (promptReview)
+        promptReview.cursor = destination(state, overrides).cursor;
       modal.close();
       renderComposer(item());
       prompt.focus();
       break;
-    case "approve":
+    case "approve": {
+      const request = state.events.find(
+        (e) => e.id === id && e.kind === "request",
+      );
+      if (request)
+        reviewApproval({ op: key, id: selected, subject: id }, request);
+      break;
+    }
     case "dismiss":
       await update(key, { id: selected, subject: id });
       break;
     case "agent-dialog":
-      agentDialog(value);
+      agentDialog(JSON.parse(value));
       break;
-    case "agent-dialog-cancel":
-      await update("dialog", { id: selected, name: value, kind: "cancel" });
+    case "abort": {
+      const turn = JSON.parse(value);
+      if (!currentTurn(turn))
+        return toast("This turn has finished. Review the current turn.");
+      await api("abort", turn);
+      await refresh(true);
       break;
-    case "abort":
-      await update("abort", { id: selected });
-      break;
+    }
     case "resend": {
       const entry = state.events.find((e) => e.id === id);
       if (busy || !canResend(entry, p)) break;
@@ -3335,19 +3736,28 @@ async function widgetSend(p, text, alive) {
   if (!chat || chat.kind !== "session" || chat.role < 2 || !chat.active)
     throw new Error("This widget needs a writable session.");
   const op = worker(chat) ? "prompt" : "request";
+  // The target is the parent session. Ignore settings on the widget itself.
+  const target =
+    op === "prompt" ? destination({ ...state, model: "", thinking: "" }) : null;
   const message = "From " + p.name + " · Revision " + p.version + "\n" + text;
   if (
     !(await askWidget(
       (op === "prompt" ? "Run the agent in " : "Request a run in ") +
         chat.name +
         "?",
-      message,
+      target ? destinationText(target) + "\n\n" + message : message,
       op === "prompt" ? "Run request" : "Request",
     )) ||
     !alive()
   )
     return false;
-  await api(op, { id: chat.id, text: message });
+  const body = {
+    id: chat.id,
+    text: message,
+    ...target,
+    requestId: crypto.randomUUID(),
+  };
+  await deliver({ op, body }, alive);
   toast(op === "prompt" ? "Sent to the agent" : "Sent for approval");
   await refresh(true);
   return true;
@@ -3519,10 +3929,19 @@ async function versions(p, version = 0) {
 }
 
 const pendingFiles = new WeakMap();
+const documentFile = (doc) => ({ document: doc.id, version: doc.version });
 function checkAttachments(files) {
   const all = [...attachments, ...files];
   for (const batch of pendingFiles.get(attachments) || []) all.push(...batch);
   if (all.length > 8) throw new Error("Attach up to eight items.");
+  for (const file of all) {
+    if (!file.document) continue;
+    const doc = row(file.document);
+    if (!doc?.active || !file.version || doc.version !== file.version)
+      throw new Error(
+        "An attached document changed or is unavailable. Remove it and review the current version.",
+      );
+  }
   const bytes = all.reduce(
     (n, f) => n + (f.document ? row(f.document)?.documentBytes || 0 : f.size),
     0,
@@ -3825,13 +4244,14 @@ function highlight(step) {
 function selectSuggestion(index) {
   const pick = choicesAtCursor[index];
   if (!pick) return;
-  if (pick.kind === "document") checkAttachments([{ document: pick.id }]);
+  const file = pick.kind === "document" && documentFile(pick);
+  if (file) checkAttachments([file]);
   const inserted = (pick.kind === "template" ? "/" : "@") + pick.name + " ";
   prompt.setRangeText(inserted, mentionStart, prompt.selectionStart, "end");
   saveTabDrafts();
   clearSuggestions();
   sizePrompt();
-  if (pick.kind === "document") attach([{ document: pick.id }]);
+  if (file) attach([file]);
   prompt.focus();
 }
 prompt.addEventListener("blur", clearSuggestions);

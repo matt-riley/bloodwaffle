@@ -374,9 +374,13 @@ struct NativeIntegration {
         let approved = try await api.perform(Command(op: "request", id: destination, text: "Accepted request"))
         store.refresh()
         try await wait("pending requests") { store.detail?.current?.pending == 2 }
-        await store.reviewRequest(in: destination, event: declined.id, run: false)
+        await store.declineRequest(in: destination, event: declined.id)
         try await wait("declined request") { store.detail?.current?.pending == 1 }
-        await store.reviewRequest(in: destination, event: approved.id, run: true)
+        let run = store.detail!.approving(approved.id)!
+        precondition(run.command.model == nil && run.command.thinking == nil)
+        precondition(run.command.kind == "reviewed-model" && run.command.name == "localtest/alternate")
+        precondition(run.command.folder == store.detail?.folder && run.command.cursor == "medium")
+        await store.approve(run)
         try await wait("approved request") {
             store.detail?.current?.pending == 0 && store.detail?.events.last?.kind == "assistant"
         }
@@ -471,7 +475,7 @@ struct NativeIntegration {
         precondition(action("approve-plan") == nil)
         try await store.saveDocument(DocumentDraft(id: planID, version: 1, text: "# Release\n## Verification\n- Test"))
         try await wait("valid plan") { action("approve-plan") != nil }
-        let old = action("approve-plan")!
+        let old = store.detail!.approving(action("approve-plan")!)!
         let oldText = store.detail!.text
         await store.planAction(action("open")!)
         try await wait("revise option") { action("compose")?.label == "Revise plan" }
@@ -490,29 +494,40 @@ struct NativeIntegration {
         }
         await store.planAction(action("open")!)
         try await wait("review revision") { action("approve-plan")?.version == 4 }
-        await store.planAction(old, reviewedText: oldText)
+        await store.approve(old)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
         let changed = store.detail!.text + "\n- Native check 🧇"
-        let reviewed = action("approve-plan")!
-        let displayed = store.detail!.text
+        let reviewed = store.detail!.approving(action("approve-plan")!)!
         _ = try await api.perform(Command(op: "edit", id: planID, version: 4, text: changed))
-        await store.planAction(reviewed, reviewedText: displayed)
+        await store.approve(reviewed)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
         try await wait("concurrent plan change") { action("approve-plan")?.version == 5 }
-        let reviewedFive = action("approve-plan")!
+        let reviewedFive = store.detail!.approving(action("approve-plan")!)!
         try await store.restoreRevision(id: planID, from: 2, current: 5, text: oldText)
         try await wait("restored plan is unapproved") { action("approve-plan")?.version == 6 }
-        await store.planAction(reviewedFive, reviewedText: changed)
+        await store.approve(reviewedFive)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
         try await store.restoreRevision(id: planID, from: 5, current: 6, text: changed)
         try await wait("restored text needs new approval") { action("approve-plan")?.version == 7 }
-        await store.planAction(reviewedFive, reviewedText: changed)
+        await store.approve(reviewedFive)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
-        await store.planAction(action("approve-plan")!, reviewedText: changed)
+        let reviewedSeven = store.detail!.approving(action("approve-plan")!)!
+        _ = try await api.perform(Command(op: "defaults", id: planID, thinking: "high"))
+        store.refresh()
+        try await wait("child settings") { store.detail?.thinking == "high" }
+        precondition(reviewedSeven.matches(store.detail))
+        precondition(reviewedSeven.command.cursor == "medium")
+        _ = try await api.perform(Command(op: "defaults", id: destination, thinking: "low"))
+        store.refresh()
+        try await wait("session settings") { store.detail?.approval?.thinking == "low" }
+        await store.approve(reviewedSeven)
+        precondition(store.error != nil && store.selection == planID)
+        store.error = nil
+        await store.approve(store.detail!.approving(action("approve-plan")!)!)
         try await wait("implementation") {
             store.selection == destination && store.detail?.events.last?.kind == "assistant" && action("cancel-plan") == nil
         }

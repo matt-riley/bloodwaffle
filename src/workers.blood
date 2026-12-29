@@ -201,6 +201,16 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
             if plan_review(prompt) || plan_exit(prompt) { fail invalid("Use the plan controls directly.") }
             planning = true
         }
+        // The request occupies subject. Use serial for the reviewed draft
+        // and flag for plan mode, so a discussion cannot silently become
+        // a full-permission run after someone exits planning.
+        let plan = rt.db.places[i].plan
+        if a.flag != plan.active || a.serial != plan.document || (plan.document == 0 && a.version != 0) {
+            fail conflict("The plan changed. Review the current request and draft first.")
+        }
+    }
+    if (a.op == "approve" || a.op == "approve-plan") && a.kind != "reviewed-model" {
+        fail conflict("Review the current session settings before approving.")
     }
     if prompt.trim().is_empty() || (a.op != "approve-plan" && prompt.len() > 65536) { fail invalid("Enter a prompt of up to 64 KiB.") }
     validate_model(a.model ?? "", a.thinking ?? "")?
@@ -228,7 +238,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         let j = check(rt.db, who, doc, PARTICIPATE)?
         if !active(rt.db, doc) { fail conflict("Restore the plan or exit planning first.") }
         planVersion = rt.db.places[j].version
-        if versioned && a.version != planVersion {
+        if (versioned || a.op == "approve") && a.version != planVersion {
             fail conflict("The plan changed. Review the current draft before revising.")
         }
         let intent = if planning { "Revision request. Return the full updated plan" }
@@ -238,8 +248,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     let input = prepare_prompt(rt, who, a, prompt)?
     if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
     let model = choose_model(rt, opts.model)?
-    // Native clients display the effective provider before sending. A
-    // concurrent settings or endpoint change requires another review.
+    // Both clients bind prompts and approvals to the displayed destination.
     if a.kind == "reviewed-model" && (a.token != model_catalog(rt) || a.name != model.name ||
         a.cursor != opts.thinking || a.folder != opts.folder) {
         fail conflict("The provider, thinking level or project changed. Review the current settings before sending.")

@@ -125,6 +125,7 @@ struct Snapshot: Decodable {
     }
     let rows: [Place]
     let actions: [PlanAction]
+    let approval: ApprovalTarget?
     var events: [Entry]
     let cursor: String?
     let append: Bool?

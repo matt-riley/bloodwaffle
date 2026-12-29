@@ -36,12 +36,26 @@ extension NativeIntegration {
         let requests = first.detail!.awaitingReview
         first.openRequest(requests.first { $0.id == a.id }!)
         try await eventually("reveal first request") { first.detail?.selected == a.id && first.revealedEvent != nil }
-        await first.reviewRequest(in: a.id, event: first.revealedEvent!, run: false)
+        await first.declineRequest(in: a.id, event: first.revealedEvent!)
         try await eventually("decline from list") { first.detail?.awaitingReview.count == 1 }
         first.openRequest(first.detail!.awaitingReview.first!)
         try await eventually("second request") { first.detail?.selected == b.id && first.revealedEvent != nil }
         let event = first.revealedEvent!
-        let race = [first, other].map { store in Task { await store.reviewRequest(in: b.id, event: event, run: true) } }
+        let previous = first.detail!.approving(event)!
+        _ = try await api.perform(Command(op: "defaults", id: project.id, model: "localtest/test-model"))
+        first.refresh()
+        other.refresh()
+        try await eventually("new approval destination") {
+            [first, other].allSatisfy { $0.detail?.approval?.model == "localtest/test-model" }
+        }
+        precondition(!previous.matches(first.detail))
+        await first.approve(previous)
+        precondition(first.error != nil && first.detail?.current?.pending == 1)
+        first.error = nil
+        let race = [first, other].map { store in
+            let review = store.detail!.approving(event)!
+            return Task { await store.approve(review) }
+        }
         for task in race { await task.value }
         try await eventually("one approval") {
             first.detail?.current?.running == false && first.detail?.awaitingReview.isEmpty == true &&
