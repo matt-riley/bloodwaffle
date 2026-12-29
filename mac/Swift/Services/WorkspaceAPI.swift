@@ -20,11 +20,14 @@ struct Command: Encodable, Sendable {
     var caseSensitive: Bool?
     var wholeWord: Bool?
     var useRegex: Bool?
+    var serial: UInt64?
+    var requestId: String?
 }
 
 struct Answer: Decodable {
     let id: UInt64
     let token: String
+    let destination: UInt64?
 }
 
 enum ClientError: LocalizedError {
@@ -85,7 +88,7 @@ actor WorkspaceAPI {
         if http.statusCode == 401 { throw ClientError.expired }
         if http.statusCode == 409 && command.op == "save-file" { throw ClientError.fileChanged }
         guard http.statusCode == 200 || http.statusCode == 204 ||
-              (command.op == "changes" && http.statusCode == 202) else {
+              (["changes", "project-search"].contains(command.op) && http.statusCode == 202) else {
             struct Failure: Decodable { let error: String }
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
             throw ClientError.rejected(failure?.error ?? "Server returned HTTP \(http.statusCode).")
@@ -103,9 +106,10 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(DocumentHistory.self, from: data)
     }
 
-    func searchProject(id: UInt64, folder: String, query: ProjectQuery) async throws -> ProjectResults {
-        let (data, _) = try await request(Command(op: "project-search", id: id, kind: query.mode.rawValue,
-            text: query.text, folder: folder, caseSensitive: query.caseSensitive,
+    func searchProject(id: UInt64, folder: String, query: ProjectQuery, panel: String = "",
+                       instance: String? = nil) async throws -> ProjectResults {
+        let data = try await projectResult(Command(op: "project-search", id: id, name: panel, kind: query.mode.rawValue,
+            text: query.text, folder: folder, root: instance, caseSensitive: query.caseSensitive,
             wholeWord: query.wholeWord, useRegex: query.useRegex))
         return try JSONDecoder().decode(ProjectResults.self, from: data)
     }
@@ -125,13 +129,13 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(ShellOutput.self, from: data)
     }
 
-    private func reviewPage(_ command: Command) async throws -> RepositoryReview {
+    private func projectResult(_ command: Command) async throws -> Data {
         struct Ticket: Decodable { let pending: String }
         var (data, response) = try await request(command)
         if response.statusCode == 202 {
             let ticket = try JSONDecoder().decode(Ticket.self, from: data).pending
             guard !ticket.isEmpty else { throw ClientError.malformed }
-            let poll = Command(op: "changes", id: command.id, token: ticket)
+            let poll = Command(op: command.op, id: command.id, token: ticket)
             do {
                 repeat {
                     try await Task.sleep(for: .milliseconds(50))
@@ -139,10 +143,16 @@ actor WorkspaceAPI {
                 } while response.statusCode == 202
             } catch {
                 // A cancelled selection must release its slot in the review queue.
-                Task { _ = try? await request(Command(op: "changes", id: command.id, kind: "cancel", token: ticket)) }
+                Task { _ = try? await request(Command(op: command.op, id: command.id, kind: "cancel", token: ticket)) }
                 throw error
             }
         }
+        try Task.checkCancellation()
+        return data
+    }
+
+    private func reviewPage(_ command: Command) async throws -> RepositoryReview {
+        let data = try await projectResult(command)
         return try JSONDecoder().decode(RepositoryReview.self, from: data)
     }
 
@@ -183,11 +193,17 @@ actor WorkspaceAPI {
         return settings
     }
 
-    func read(id: UInt64, frame: String, revision: UInt64, instance: String) async throws -> (Snapshot, String)? {
-        let (data, response) = try await request(Command(op: "state", id: id, name: frame, token: instance, after: revision))
+    func read(id: UInt64, frame: String, revision: UInt64, instance: String,
+              previous: Snapshot? = nil) async throws -> (Snapshot, String)? {
+        let matching = previous?.selected == id && !instance.isEmpty
+        let cursor = matching ? previous?.cursor : nil
+        let (data, response) = try await request(Command(op: "state", id: id, name: frame,
+            token: instance, after: revision, cursor: cursor))
         guard response.statusCode != 204 else { return nil }
-        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-        return (snapshot, response.value(forHTTPHeaderField: "X-Instance") ?? "")
+        let server = response.value(forHTTPHeaderField: "X-Instance") ?? ""
+        var snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        try snapshot.applyTranscript(previous: previous, instanceMatches: matching && instance == server)
+        return (snapshot, server)
     }
 
     func browserLogin(who: UInt64) async throws -> URL {

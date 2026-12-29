@@ -1,12 +1,15 @@
 import Foundation
 import Observation
 
-// One serial exchange per PTY. Never retry input after an ambiguous failure.
+// One immutable exchange per PTY. The server caches the last serial's
+// output. Later input and resizes wait behind its acknowledgement.
 @MainActor @Observable
 final class TerminalSession {
     let id: UInt64
     let folder: String
     private let api: WorkspaceAPI
+    private let instance: String
+    private(set) var retry = 0
     private(set) var ended = false
     private(set) var connected = false
     private(set) var failure: String?
@@ -18,7 +21,8 @@ final class TerminalSession {
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored var output: ((Data) -> Void)?
 
-    init(api: WorkspaceAPI, id: UInt64, folder: String) {
+    init(api: WorkspaceAPI, id: UInt64, folder: String, instance: String) {
+        self.instance = instance
         self.api = api
         self.id = id
         self.folder = folder
@@ -57,17 +61,39 @@ final class TerminalSession {
         return loop
     }
 
+    private func exchange(_ command: Command) async throws -> ShellOutput {
+        retry = 0
+        defer { retry = 0 }
+        while !stopped {
+            do {
+                let response = try await api.terminal(command)
+                guard response.ended || response.serial == command.serial else { throw ClientError.malformed }
+                return response
+            } catch {
+                // A server rejection or a mismatched serial ends the shell.
+                // Only an incomplete response can be replayed safely.
+                guard !stopped, retry < 3, error is URLError || error is DecodingError else { throw error }
+                retry += 1
+                try await Task.sleep(for: .milliseconds(200 << (retry - 1)))
+            }
+        }
+        throw CancellationError()
+    }
+
     private func run() async {
         guard !stopped else { return }
         var token = ""
         do {
-            token = try await api.terminal(Command(op: "term-open", id: id)).token
+            token = try await api.terminal(Command(op: "term-open", id: id, folder: folder, root: instance)).token
+            var serial: UInt64 = 0
             guard !token.isEmpty else { throw ClientError.malformed }
             connected = !stopped
             while !stopped {
-                let command = Command(op: "term", id: id, subject: cols, version: rows, text: pending, token: token)
+                serial += 1
+                let command = Command(op: "term", id: id, subject: cols, version: rows,
+                                      text: pending, token: token, serial: serial)
                 pending = ""
-                let result = try await api.terminal(command)
+                let result = try await exchange(command)
                 if result.ended { token = ""; break }
                 if stopped { break }
                 if !result.data.isEmpty { output?(result.data) }

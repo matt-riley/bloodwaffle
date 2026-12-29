@@ -80,6 +80,10 @@ private struct ChangesView: View {
             header.padding(.horizontal, 16).frame(height: 56)
             Divider()
             if let restriction { notice(restriction, icon: "lock") }
+            else if review?.truncated == true { notice("Only the first 2,000 paths are shown.", icon: "info.circle") }
+            if review?.historyIncomplete == true {
+                notice("Some history is unavailable in this checkout.", icon: "info.circle")
+            }
             if let actionFailure {
                 HStack(alignment: .top) {
                     Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)

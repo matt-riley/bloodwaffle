@@ -15,6 +15,9 @@ struct TerminalPane: View {
                 if session.ended {
                     Text("Exited").foregroundStyle(.secondary)
                     Button("Restart") { store.openTerminal() }.disabled(store.offline != nil)
+                } else if session.retry > 0 {
+                    Label("Retrying \(session.retry) of 3", systemImage: "arrow.clockwise")
+                        .foregroundStyle(.secondary)
                 } else if !session.connected {
                     ProgressView().controlSize(.small)
                 }

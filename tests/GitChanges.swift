@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 extension NativeIntegration {
     static func verifyAgentCommit(store: WorkspaceStore, project: String) async throws {
@@ -11,6 +12,9 @@ extension NativeIntegration {
         precondition(changes.patch.contains("+Approved\n+Second"))
         let row = changes.changes(split: true).first { $0.path == "note.txt" && $0.scope == .unstaged }!
         let stage = try GitRequest(project: id, folder: project, review: changes, action: .toggle(row))
+        let prior = store.stagingPrompt
+        defer { store.stagingPrompt = prior }
+        store.stagingPrompt = { _ in .alertSecondButtonReturn }
         _ = try await store.applyGit(stage)
         let index = try await store.api.changes(id: id, path: "note.txt", folder: project, kind: "staged")
         precondition(index.patch.contains("-Old line\n+Approved\n+Second"))
@@ -95,7 +99,18 @@ extension NativeIntegration {
         let first = try await review(literal, "unstaged")
         check(first.repository?.index == "missing" && first.repository?.branch == "main" && first.patch.contains("+first"))
         try await reject("Stage a file") { _ = try await commit("Empty") }
+        var consent = false
+        var prompts = 0
+        store.stagingPrompt = { alert in
+            prompts += 1
+            precondition(alert.buttons[0].title == "Cancel" && alert.informativeText.contains("filters"))
+            precondition(alert.informativeText.contains(repo.path))
+            return consent ? .alertSecondButtonReturn : .alertFirstButtonReturn
+        }
         let stale = try await toggle(literal, .unstaged)
+        _ = try await store.applyGit(stale)
+        check(!exists(".git/index") && !exists(".git/index.lock") && prompts == 1)
+        consent = true
         try write(literal, "equal\n")
         try await reject("changed") { _ = try await store.applyGit(stale) }
         check(!exists(".git/index"))

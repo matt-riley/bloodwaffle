@@ -24,6 +24,7 @@ struct ShellOutput: Decodable {
     let token: String
     let data: Data // Blood base64-encodes arbitrary PTY bytes, including partial UTF-8.
     let ended: Bool
+    let serial: UInt64?
 }
 
 struct ProjectDraft: Identifiable {

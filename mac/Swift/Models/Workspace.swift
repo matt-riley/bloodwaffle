@@ -66,7 +66,24 @@ struct Snapshot: Decodable {
     let work, failed, loading: Bool
     let rows: [Place]
     let actions: [PlanAction]
-    let events: [Entry]
+    var events: [Entry]
+    let cursor: String?
+    let append: Bool?
+    let capabilities: [String]?
+    var supportsProjectSearch: Bool { capabilities?.contains("project-search") == true }
+
+    mutating func applyTranscript(previous: Snapshot?, instanceMatches: Bool) throws {
+        guard append == true else { return }
+        guard let previous, instanceMatches, selected != 0, selected == previous.selected,
+              who == previous.who, work == previous.work, current?.role == previous.current?.role,
+              previous.cursor?.isEmpty == false else { throw ClientError.malformed }
+        var last = previous.events.last?.id ?? 0
+        for event in events {
+            guard event.id > last else { throw ClientError.malformed }
+            last = event.id
+        }
+        events = events.isEmpty ? previous.events : previous.events + events
+    }
     let models: [String]
     let live: Live
     let online: [Peer]
@@ -98,7 +115,7 @@ enum Audience: String {
     case team = "Message team"
 }
 
-struct Draft {
+struct Draft: Equatable {
     var text = ""
     var plan: PlanAction?
     var audience: Audience

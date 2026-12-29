@@ -2,13 +2,106 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { join } from "node:path";
 import { setup, repository } from "./fixture.mjs";
+
+// Deliberately lose replies *after* the real server commits input. Never
+// log the forwarded bearer token or any prompt or shell data.
+async function unreliableLink(t, base) {
+  const dropped = new Map(),
+    recovered = new Set();
+  let appended = false;
+  const proxy = createServer(async (req, res) => {
+    try {
+      let raw = "";
+      for await (const part of req) raw += part;
+      const body = JSON.parse(raw);
+      const response = await fetch(base + "/api", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: req.headers.authorization ?? "",
+        },
+        body: raw,
+      });
+      const instance = response.headers.get("X-Instance");
+      if (instance) res.setHeader("X-Instance", instance);
+      let bytes = await response.text();
+      if (response.status === 200) {
+        const payload = JSON.parse(bytes);
+        if (body.op === "state") {
+          if (body.cursor && payload.append) appended = true;
+          if (body.name === "old-server") {
+            delete payload.capabilities;
+            bytes = JSON.stringify(payload);
+            res.setHeader("X-Instance", "old-instance");
+          }
+        }
+        let target;
+        if (body.op === "term") {
+          if (body.text?.includes("terminal-proof")) target = "input";
+          else if (body.text?.includes("sleep 30")) target = "resize";
+          else if (
+            Buffer.from(payload.data, "base64").toString().includes("value=11")
+          )
+            target = "output";
+        }
+        if (body.op === "message" && body.text === "First message")
+          target = "team";
+        if (body.op === "prompt" && body.text === "wait here")
+          target = "prompt";
+        if (target) {
+          if (!dropped.has(target)) {
+            dropped.set(target, body);
+            // The status arrives but the body is cut short.
+            res.writeHead(200, { "Content-Type": "application/json" });
+            return res.end("{");
+          }
+          if (
+            JSON.stringify(sorted(body)) ===
+            JSON.stringify(sorted(dropped.get(target)))
+          )
+            recovered.add(target);
+        }
+      }
+      res.writeHead(response.status, { "Content-Type": "application/json" });
+      res.end(bytes);
+    } catch {
+      res.destroy();
+    }
+  });
+  function sorted(value) {
+    return Object.fromEntries(Object.entries(value).sort());
+  }
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => {
+    proxy.closeAllConnections();
+    proxy.close();
+  });
+  return {
+    url: "http://127.0.0.1:" + proxy.address().port,
+    verify() {
+      for (const key of ["input", "resize", "team", "prompt"])
+        assert.ok(recovered.has(key), "Missing exact retry for " + key);
+      if (dropped.has("output")) assert.ok(recovered.has("output"));
+      assert.ok(dropped.get("input").serial > 0);
+      assert.ok(
+        dropped.get("team").requestId && dropped.get("prompt").requestId,
+      );
+      assert.equal(dropped.get("team").kind, "session");
+      assert.ok(appended, "No incremental state responses observed");
+    },
+  };
+}
 
 test("native store drives an isolated Blood server and streaming model", async (t) => {
   const turns = [];
   const { link, base, providerBase, requests, folder } = await setup(t, {
     blank: true,
+    executable: process.env.BW_NATIVE_SERVER,
     respond(body, _n, req) {
       turns.push({
         authorized:
@@ -61,50 +154,9 @@ test("native store drives an isolated Blood server and streaming model", async (
   );
   await writeFile(join(folder, "recovery.swift"), "let original = true\r\n");
   await writeFile(join(folder, "watch.swift"), "original\r\n");
-  const binary = "build/native-integration";
-  execFileSync("xcrun", [
-    "--sdk",
-    "macosx",
-    "swiftc",
-    "-swift-version",
-    "6",
-    "-parse-as-library",
-    // The test executable is built from scratch. Parse the Swift sources
-    // together while retaining debug checks and preconditions.
-    "-whole-module-optimization",
-    "-Onone",
-    "mac/Swift/Models/Workspace.swift",
-    "mac/Swift/Models/WorkspaceLayout.swift",
-    "mac/Swift/Services/DraftArchive.swift",
-    "mac/Swift/Models/ProjectFiles.swift",
-    "mac/Swift/Models/ProjectNavigation.swift",
-    "mac/Swift/Stores/TerminalSession.swift",
-    "mac/Swift/Models/ToolReview.swift",
-    "mac/Swift/Models/GitReview.swift",
-    "mac/Swift/Models/GitSync.swift",
-    "mac/Swift/Services/GitSyncRepository.swift",
-    "mac/Swift/Services/GitSyncActions.swift",
-    "mac/Swift/Services/GitProcess.swift",
-    "mac/Swift/Services/GitRepository.swift",
-    "mac/Swift/Models/AgentSettings.swift",
-    "mac/Swift/Services/WorkspaceAPI.swift",
-    "mac/Swift/Models/SourceSyntax.swift",
-    "mac/Swift/Views/EditorTextView.swift",
-    "mac/Swift/Views/ProjectEditorHost.swift",
-    "mac/Swift/Models/ThreeWayMerge.swift",
-    "mac/Swift/Services/ProjectFileWatcher.swift",
-    "mac/Swift/Stores/EditorTab.swift",
-    "mac/Swift/Stores/EditorTabs.swift",
-    "mac/Swift/Stores/WorkspaceStore.swift",
-    "tests/NativeIntegration.swift",
-    "tests/WorkspaceRestoration.swift",
-    "tests/DraftRecovery.swift",
-    "tests/FileWatching.swift",
-    "tests/GitChanges.swift",
-    "tests/GitSyncIntegration.swift",
-    "-o",
-    binary,
-  ]);
+  const proxy = await unreliableLink(t, base);
+  const binary = process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
+  if (!process.env.BW_NATIVE_EXECUTABLE) await import("./native-build.mjs");
   await new Promise((resolve, reject) => {
     // Pass the one-use credential over stdin, never in argv or test output.
     const child = execFile(
@@ -122,8 +174,15 @@ test("native store drives an isolated Blood server and streaming model", async (
         resolve();
       },
     );
-    child.stdin.end([base + "/#owner=" + link, providerBase, ""].join("\n"));
+    child.stdin.end(
+      [proxy.url + "/#owner=" + link, providerBase, ""].join("\n"),
+    );
   });
+  proxy.verify();
+  assert.equal(
+    await readFile(join(folder, "terminal-proof"), "utf8"),
+    "once\n",
+  );
   const git = (...args) =>
     execFileSync("/usr/bin/git", args, {
       cwd: folder,
@@ -180,7 +239,7 @@ test("native store drives an isolated Blood server and streaming model", async (
   );
   assert.match(
     prompts[planning + 2],
-    /^Implement this approved plan \(version 4\)[\s\S]*Test again\n- Native check 🧇$/,
+    /^Implement this approved plan \(version 5\)[\s\S]*Test again\n- Native check 🧇$/,
   );
   assert.ok(turns[planning + 2].tools.includes("edit"));
   assert.equal(prompts.length, planning + 4);

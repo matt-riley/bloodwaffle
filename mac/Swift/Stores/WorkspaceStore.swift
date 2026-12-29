@@ -5,7 +5,11 @@ import Observation
 final class WorkspaceStore {
     let api: WorkspaceAPI
     private let frame = UUID().uuidString
-    private var instance = ""
+    private(set) var instance = ""
+    var canSearchProject: Bool {
+        !closed && !expired && offline == nil && !instance.isEmpty &&
+        detail?.canReview == true && detail?.supportsProjectSearch == true
+    }
     private var closed = false
     private(set) var selection: UInt64 = 2
     private(set) var snapshot: Snapshot?
@@ -15,6 +19,9 @@ final class WorkspaceStore {
     private(set) var gitBusy = false
     private var submitted: [UInt64: String] = [:]
     private var drafts: [UInt64: Draft] = [:]
+    private var pendingSends: [UInt64: Command] = [:]
+    private var navigation = UUID()
+    var retryingSend: Bool { pendingSends[selection] != nil }
     @ObservationIgnored private var poll: Task<Void, Never>?
     var error: String?
     var editor: DocumentDraft?
@@ -45,7 +52,7 @@ final class WorkspaceStore {
     func openTerminal() {
         guard let state = detail, state.canReview, !closed, offline == nil else { return }
         closeTerminal()
-        terminal = TerminalSession(api: api, id: state.selected, folder: state.folder)
+        terminal = TerminalSession(api: api, id: state.selected, folder: state.folder, instance: instance)
     }
 
     func closeTerminal() {
@@ -73,6 +80,7 @@ final class WorkspaceStore {
         }
         if command.op == "defaults", let id = command.id {
             // Keep unsent text and audience while adopting the saved defaults.
+            pendingSends[id] = nil
             drafts[id]?.model = command.model ?? ""
             drafts[id]?.thinking = command.thinking ?? ""
         }
@@ -131,7 +139,12 @@ final class WorkspaceStore {
     var detail: Snapshot? { snapshot?.selected == selection ? snapshot : nil }
     var draft: Draft? {
         get { drafts[selection] ?? detail.map(Draft.init) }
-        set { drafts[selection] = newValue }
+        set {
+            if drafts[selection] != newValue || drafts[selection]?.text.utf8.elementsEqual(newValue?.text.utf8 ?? "".utf8) == false {
+                pendingSends[selection] = nil
+            }
+            drafts[selection] = newValue
+        }
     }
 
     func select(_ id: UInt64) {
@@ -141,6 +154,7 @@ final class WorkspaceStore {
         pendingLayout = nil
         restoring = false
         restoreNotice = nil
+        navigation = UUID()
         selection = id
         fileEditor?.watchFiles(nil)
         workspaceChanged?()
@@ -174,19 +188,22 @@ final class WorkspaceStore {
 
     private func read(force: Bool) async -> Duration? {
         do {
-            let revision = force || pendingLayout != nil ? 0 : detail?.revision ?? 0
-            let result = try await api.read(id: selection, frame: frame, revision: revision, instance: instance)
+            let revision = force || offline != nil || pendingLayout != nil ? 0 : detail?.revision ?? 0
+            let result = try await api.read(id: selection, frame: frame, revision: revision, instance: instance,
+                                            previous: offline == nil ? detail : nil)
             guard !Task.isCancelled else { return nil }
             let reconnecting = offline != nil
             offline = nil
             if let (next, server) = result {
                 if let terminal, !next.canReview || next.folder != terminal.folder ||
                     next.selected != terminal.id || instance != server { closeTerminal() }
+                if next.who != snapshot?.who { drafts.removeAll(); pendingSends.removeAll() }
                 instance = server
                 snapshot = next
                 if submitted[next.selected] != next.pendingDecision?.id { submitted[next.selected] = nil }
                 let writable = Set(next.rows.filter(\.canWrite).map(\.id))
                 drafts = drafts.filter { writable.contains($0.key) }
+                pendingSends = pendingSends.filter { writable.contains($0.key) }
                 if next.current?.active != true, let fallback = next.rows.first(where: { $0.active && $0.isSpace }) {
                     select(fallback.id)
                     return nil
@@ -211,6 +228,7 @@ final class WorkspaceStore {
         settingsPage = nil
         snapshot = nil
         drafts.removeAll()
+        pendingSends.removeAll()
         offline = ClientError.expired.localizedDescription
     }
 
@@ -276,8 +294,28 @@ final class WorkspaceStore {
         }
     }
 
+    @ObservationIgnored var stagingPrompt: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+
+    // Consent applies to one frozen index operation. Run no local Git,
+    // including rev-parse, until the person has accepted the exact path.
+    private func confirmStaging(_ file: GitChange, in repository: GitSnapshot) -> Bool {
+        let stage = file.scope == .unstaged
+        let verb = stage ? "Stage" : "Unstage"
+        let alert = NSAlert()
+        alert.messageText = "\(verb) this file?"
+        let effect = stage ? "All saved changes to this file will be staged." :
+            "The staged version will be removed. The copy on disk will be kept."
+        alert.informativeText = "\(file.displayPath)\n\(repository.root)\n\(repository.destination)\n\n" +
+            "\(effect) Local Git configuration and filters can run commands on this Mac. Continue only if you trust this repository."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "\(verb) File")
+        return stagingPrompt(alert) == .alertSecondButtonReturn
+    }
+
     func applyGit(_ request: GitRequest) async throws -> String? {
         let folder = request.snapshot.root
+        try authorizeGit(request.project, folder)
+        if case .toggle(let file) = request.action, !confirmStaging(file, in: request.snapshot) { return nil }
         return try await withGit(request.project, folder) {
             let review = try await api.changes(id: request.project, folder: folder, kind: "local")
             try request.validate(review)
@@ -408,46 +446,53 @@ final class WorkspaceStore {
             error = "Enter up to 64 KiB of text."
             return
         }
+        let origin = navigation
         await write {
-            var destination = item.id
-            switch outgoing.audience {
-            case .agent:
-                guard state.work, !state.models.isEmpty else { throw ClientError.rejected("Choose a model first.") }
-                var operation = item.running ? "follow_up" : "prompt"
-                if let plan = outgoing.plan {
-                    guard state.actions.contains(plan) else {
-                        throw ClientError.rejected("This planning action is no longer available. Review the session first.")
-                    }
-                    operation = "plan"
+            let command: Command
+            if let pending = pendingSends[item.id] {
+                command = pending
+            } else {
+                command = try submission(outgoing, text: text, item: item, state: state)
+                pendingSends[item.id] = command
+            }
+            let answer: Answer
+            do {
+                answer = try await api.perform(command)
+            } catch {
+                // A transport failure or truncated reply leaves the result
+                // unknown. Preserve the operation even if the run has ended.
+                if case ClientError.rejected = error, pendingSends[item.id]?.requestId == command.requestId {
+                    pendingSends[item.id] = nil
                 }
-                let result = try await api.perform(Command(op: operation,
-                    id: item.id, text: text, model: outgoing.model, thinking: outgoing.thinking))
-                if !item.running && result.id != 0 { destination = result.id }
-            case .team:
-                if item.isSpace {
-                    let title = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                    var name = ""
-                    for character in title.prefix(36) {
-                        guard name.utf8.count + character.utf8.count <= 160 else { break }
-                        name.append(character)
-                    }
-                    if name.isEmpty { name = "New session" }
-                    destination = try await api.perform(Command(op: "create", id: item.id, name: name, kind: "session")).id
-                    // If posting fails, retry in the new session without creating another.
-                    drafts[destination] = drafts.removeValue(forKey: item.id)
-                    drafts[destination]?.plan = nil
-                    if selection == item.id { select(destination) }
-                }
-                _ = try await api.perform(Command(op: "message", id: destination, text: text))
+                if case ClientError.expired = error { throw error }
+                if origin == navigation { throw error }
+                return
             }
-            if drafts[item.id]?.text == outgoing.text {
-                drafts[item.id]?.text = ""
-                drafts[item.id]?.plan = nil
+            guard !closed, pendingSends[item.id]?.requestId == command.requestId else { return }
+            pendingSends[item.id] = nil
+            drafts[item.id]?.text = ""
+            drafts[item.id]?.plan = nil
+            guard origin == navigation, selection == item.id else { return }
+            let destination = command.op == "message" ? answer.destination ?? 0 : answer.id
+            if destination != 0 { select(destination) }
+        }
+    }
+
+    private func submission(_ outgoing: Draft, text: String, item: Place, state: Snapshot) throws -> Command {
+        let requestID = UUID().uuidString
+        switch outgoing.audience {
+        case .team:
+            return Command(op: "message", id: item.id, kind: item.isSpace ? "session" : nil,
+                           text: text, requestId: requestID)
+        case .agent:
+            guard state.work, !state.models.isEmpty else { throw ClientError.rejected("Choose a model first.") }
+            let plan = outgoing.plan
+            if let plan, !state.actions.contains(plan) {
+                throw ClientError.rejected("This planning action is no longer available. Review the session first.")
             }
-            if outgoing.audience == .team && item.isSpace && drafts[destination]?.text == outgoing.text {
-                drafts[destination]?.text = ""
-            }
-            if selection == item.id { select(destination) }
+            let operation = plan != nil ? "plan" : item.running ? "follow_up" : "prompt"
+            return Command(op: operation, id: item.id, subject: plan?.subject, version: plan?.version,
+                           text: text, model: outgoing.model, thinking: outgoing.thinking, requestId: requestID)
         }
     }
 

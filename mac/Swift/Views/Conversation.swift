@@ -5,6 +5,7 @@ struct Conversation: View {
     let state: Snapshot
     let place: Place
     @State private var follow = true
+    @State private var scrolling = false
 
     var body: some View {
         if place.kind == "document" {
@@ -58,13 +59,23 @@ struct Conversation: View {
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
                     .onScrollGeometryChange(for: Bool.self) { g in
                         g.contentSize.height - g.visibleRect.maxY < 90
-                    } action: { _, nearEnd in follow = nearEnd }
+                    } action: { _, nearEnd in
+                        // A large streamed chunk can grow the view by a full
+                        // screen. Only a reader's scroll turns following off.
+                        if scrolling || nearEnd { follow = nearEnd }
+                    }
+                    .onScrollPhaseChange { _, phase, context in
+                        scrolling = phase != .idle && phase != .animating
+                        if scrolling || phase == .idle {
+                            follow = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 90
+                        }
+                    }
                     .onChange(of: state.revision) {
-                        if follow { proxy.scrollTo("latest", anchor: .bottom) }
+                        if follow && !scrolling { proxy.scrollTo("latest", anchor: .bottom) }
                     }
                     .overlay(alignment: .bottomTrailing) {
                         if !follow {
-                            Button { proxy.scrollTo("latest", anchor: .bottom) } label: {
+                            Button { follow = true; proxy.scrollTo("latest", anchor: .bottom) } label: {
                                 Label("Latest", systemImage: "arrow.down")
                             }.padding(12)
                         }
