@@ -592,16 +592,71 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
   assert.throws(() => renderCask(tagged, release, dir), /Bloodwaffle.app/);
 });
 
-test("Release Please tracks both Mac bundle versions in the source plist", () => {
-  const version = readFileSync("version.txt", "utf8").trim();
-  const plist = readFileSync("mac/Info.plist", "utf8");
-  for (const key of ["CFBundleShortVersionString", "CFBundleVersion"]) {
-    const line = plist
-      .split("\n")
-      .find((s) => s.includes("<key>" + key + "</key>"));
-    assert(line.includes("<string>" + version + "</string>"));
-    assert(line.includes("x-release-please-version"));
+test("Release Please tracks every version marker in the server and app", () => {
+  const declarations = [
+    ["src/main.blood", /^const VERSION: str = "([^"]+)"/],
+    ["package.blood", /^\s*version: "([^"]+)"/],
+    ["mac/package.blood", /^\s*version: "([^"]+)"/],
+    [
+      "mac/Info.plist",
+      /<key>CFBundleShortVersionString<\/key><string>([^<]+)<\/string>/,
+    ],
+    ["mac/Info.plist", /<key>CFBundleVersion<\/key><string>([^<]+)<\/string>/],
+  ];
+  const read = (path) => readFileSync(path, "utf8");
+  function verify(file) {
+    const version = file("version.txt").trim();
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+    assert.equal(
+      JSON.parse(file(".release-please-manifest.json"))["."],
+      version,
+      "Release manifest",
+    );
+    const config = JSON.parse(file("release-please-config.json")).packages["."];
+    for (const [path, pattern] of declarations) {
+      assert(config["extra-files"].includes(path), "Track " + path);
+      const lines = file(path)
+        .split("\n")
+        .filter((line) => pattern.test(line));
+      assert.equal(lines.length, 1, "Declaration in " + path);
+      assert.equal(lines[0].match(pattern)[1], version, "Version in " + path);
+      assert(
+        lines[0].includes("x-release-please-version"),
+        "Missing marker in " + path,
+      );
+    }
   }
-  const config = JSON.parse(readFileSync("release-please-config.json", "utf8"));
-  assert(config.packages["."]["extra-files"].includes("mac/Info.plist"));
+  verify(read);
+  for (const [path, pattern] of declarations) {
+    assert.throws(
+      () =>
+        verify((file) =>
+          file === path
+            ? read(file)
+                .split("\n")
+                .map((line) =>
+                  pattern.test(line)
+                    ? line.replace("x-release-please-version", "")
+                    : line,
+                )
+                .join("\n")
+            : read(file),
+        ),
+      /Missing marker/,
+    );
+  }
+  assert.throws(
+    () =>
+      verify((file) => (file === "version.txt" ? "1.0.0-beta" : read(file))),
+    /match/,
+  );
+  assert.throws(
+    () =>
+      verify((file) =>
+        file === "package.blood"
+          ? read(file).replace(read("version.txt").trim(), "9999.1.1")
+          : read(file),
+      ),
+    /Version in/,
+  );
 });
