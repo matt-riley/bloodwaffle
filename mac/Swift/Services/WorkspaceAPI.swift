@@ -171,10 +171,10 @@ actor WorkspaceAPI {
     }
 
     func searchProject(id: UInt64, folder: String, query: ProjectQuery, panel: String = "",
-                       instance: String? = nil) async throws -> ProjectResults {
+                       instance: String? = nil, activity: WindowActivity? = nil) async throws -> ProjectResults {
         let data = try await projectResult(Command(op: "project-search", id: id, name: panel, kind: query.mode.rawValue,
             text: query.text, folder: folder, root: instance, caseSensitive: query.caseSensitive,
-            wholeWord: query.wholeWord, useRegex: query.useRegex))
+            wholeWord: query.wholeWord, useRegex: query.useRegex), activity: activity)
         return try JSONDecoder().decode(ProjectResults.self, from: data)
     }
 
@@ -207,7 +207,7 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(ShellOutput.self, from: data)
     }
 
-    private func projectResult(_ command: Command) async throws -> Data {
+    private func projectResult(_ command: Command, activity: WindowActivity?) async throws -> Data {
         struct Ticket: Decodable { let pending: String }
         var (data, response) = try await request(command)
         if response.statusCode == 202 {
@@ -216,7 +216,8 @@ actor WorkspaceAPI {
             let poll = Command(op: command.op, id: command.id, token: ticket)
             do {
                 repeat {
-                    try await Task.sleep(for: .milliseconds(50))
+                    let hidden = await activity?.visible == false
+                    try await Task.sleep(for: .milliseconds(hidden ? 1000 : 50))
                     (data, response) = try await request(poll)
                 } while response.statusCode == 202
             } catch {
@@ -229,15 +230,15 @@ actor WorkspaceAPI {
         return data
     }
 
-    private func reviewPage(_ command: Command) async throws -> RepositoryReview {
-        let data = try await projectResult(command)
+    private func reviewPage(_ command: Command, activity: WindowActivity?) async throws -> RepositoryReview {
+        let data = try await projectResult(command, activity: activity)
         return try JSONDecoder().decode(RepositoryReview.self, from: data)
     }
 
     func changes(id: UInt64, commit: String = "", path: String = "",
-                 folder: String? = nil, kind: String? = nil) async throws -> RepositoryReview {
+                 folder: String? = nil, kind: String? = nil, activity: WindowActivity? = nil) async throws -> RepositoryReview {
         var query = Command(op: "changes", id: id, name: commit, kind: kind, text: path, folder: folder)
-        var page = try await reviewPage(query)
+        var page = try await reviewPage(query, activity: activity)
         var patch = page.patch
         while page.patchTruncated == true {
             guard let cursor = page.patchCursor, !cursor.isEmpty,
@@ -245,7 +246,7 @@ actor WorkspaceAPI {
                   offset > (query.after ?? 0) else { throw ClientError.malformed }
             query.cursor = cursor
             query.after = offset
-            let next = try await reviewPage(query)
+            let next = try await reviewPage(query, activity: activity)
             guard !next.patch.isEmpty, let current = next.repository,
                   page.repository?.matches(current) == true
             else { throw GitRequest.stale }
@@ -293,14 +294,21 @@ actor WorkspaceAPI {
 
     func read(id: UInt64, frame: String, revision: UInt64, instance: String,
               previous: Snapshot? = nil) async throws -> (Snapshot, String)? {
-        let matching = previous?.selected == id && !instance.isEmpty
-        let cursor = matching ? previous?.cursor : nil
-        let (data, response) = try await request(Command(op: "state", id: id, name: frame,
-            token: instance, after: revision, cursor: cursor))
+        let prior = previous?.selected == id && !instance.isEmpty ? previous : nil
+        let after = prior?.revision == revision ? revision : 0
+        let doc = after == 0 ? nil : prior?.current
+        let (data, response) = try await request(Command(op: "state", id: id, subject: prior?.who,
+            version: doc?.kind == "document" ? doc?.version : nil, name: frame, kind: "native-delta",
+            token: instance, after: after, cursor: prior?.cursor))
         guard response.statusCode != 204 else { return nil }
         let server = response.value(forHTTPHeaderField: "X-Instance") ?? ""
         var snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-        try snapshot.applyTranscript(previous: previous, instanceMatches: matching && instance == server)
+        do {
+            try snapshot.applyProjection(previous: prior, instanceMatches: instance == server)
+        } catch ClientError.malformed where prior != nil {
+            // Retry once without any cached item, cursor or row journal.
+            return try await read(id: id, frame: frame, revision: 0, instance: "")
+        }
         return (snapshot, server)
     }
 

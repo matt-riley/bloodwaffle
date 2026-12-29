@@ -128,14 +128,16 @@ struct Snapshot: Decodable {
     var isChecklist: Bool {
         current?.kind == "widget" && text.utf8.elementsEqual(Checklist.html.utf8)
     }
-    let name, model, thinking, folder, text, status, modelError: String
+    let name, model, thinking, folder, status, modelError: String
+    private(set) var text: String
     let work, failed, loading: Bool
     let syncPending: Bool?
     var storageWarning: String? {
         if syncPending == true { return "Waiting for disk sync. Changes are visible. Do not repeat them." }
         return failed ? "Changes could not be saved to disk." : nil
     }
-    let rows: [Place]
+    private(set) var rows: [Place]
+    let partialRows, unchangedContent: Bool?
     let actions: [PlanAction]
     let approval: ApprovalTarget?
     var events: [Entry]
@@ -144,7 +146,37 @@ struct Snapshot: Decodable {
     let capabilities: [String]?
     var supportsProjectSearch: Bool { capabilities?.contains("project-search") == true }
 
-    mutating func applyTranscript(previous: Snapshot?, instanceMatches: Bool) throws {
+    // Merge only the projection held by this window. A full response replaces
+    // the tree, including items removed by a grant or server change.
+    mutating func applyProjection(previous: Snapshot?, instanceMatches: Bool) throws {
+        if partialRows == true {
+            guard let previous, instanceMatches, revision > previous.revision,
+                  who == previous.who, work == previous.work, selected == previous.selected
+            else { throw ClientError.malformed }
+            if rows.isEmpty {
+                rows = previous.rows
+            } else {
+                var updates: [UInt64: Place] = [:]
+                for row in rows {
+                    guard row.role > 0, updates.updateValue(row, forKey: row.id) == nil
+                    else { throw ClientError.malformed }
+                }
+                rows = try previous.rows.map { old in
+                    guard let next = updates.removeValue(forKey: old.id) else { return old }
+                    guard next.parent == old.parent, next.kind == old.kind, next.role == old.role
+                    else { throw ClientError.malformed }
+                    return next
+                }
+                // New sessions have monotonically increasing IDs.
+                rows.append(contentsOf: updates.values.sorted { $0.id < $1.id })
+            }
+        }
+        if unchangedContent == true {
+            guard let previous, partialRows == true, append == true, cursor == previous.cursor,
+                  let item = current, item.kind == "document", item.version == previous.current?.version,
+                  text.isEmpty else { throw ClientError.malformed }
+            text = previous.text
+        }
         guard append == true else { return }
         guard let previous, instanceMatches, selected != 0, selected == previous.selected,
               who == previous.who, work == previous.work, current?.role == previous.current?.role,

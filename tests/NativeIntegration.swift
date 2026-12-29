@@ -208,6 +208,20 @@ struct NativeIntegration {
             output().contains("value=11") && output().contains("32 95") && output().contains("A λ and a waffle 🧇")
         }
         precondition(output().contains(shell.folder) && shell.connected)
+        shell.send("printf 'idle=%s\\n' foreground\r")
+        try await wait("foreground marker") { output().contains("idle=foreground") }
+        try await Task.sleep(for: .milliseconds(1800))
+        shell.send("printf 'idle=%s\\n' hidden; sleep 2; head -c 131072 /dev/zero | tr '\\0' x; printf 'busy=%s\\n' drained\r")
+        try await wait("background marker") { output().contains("idle=hidden") }
+        store.setVisible(false)
+        try await wait("drain background PTY") { output().contains("busy=drained") }
+        let burst = buffer.split(whereSeparator: { $0 != 120 }).map(\.count).max()
+        precondition(burst == 131072, "The whole background burst should arrive exactly once")
+        store.setVisible(true)
+        for n in 1...3 {
+            shell.send("printf 'latency=%s\\n' \(n)\r")
+            try await wait("foreground resume") { output().contains("latency=\(n)") }
+        }
         shell.resize(columns: 84, rows: 21)
         shell.send("stty size; sleep 30\r")
         try await wait("resized PTY") { output().contains("21 84") }
@@ -578,6 +592,7 @@ struct NativeIntegration {
         try await verifyWorkspaceRoutes(api: api, project: project)
         try await verifyAccounts(api: api, project: project)
         try await verifyWidgets(api: api)
+        try await verifyProjection(api: api)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
