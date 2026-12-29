@@ -678,11 +678,14 @@ async function refresh(force = false, route = null) {
   reads++;
   try {
     const after = force || state?.selected !== target ? 0 : state.revision;
+    const documentVersion =
+      after && row(target)?.kind === "document" ? row(target).version : 0;
     const next = await api("state", {
       id: target,
       kind: "delta",
       subject: state?.who || 0,
       after,
+      version: documentVersion,
       token: instance,
       cursor: state?.selected === target ? state.cursor : "",
       name: frame,
@@ -697,6 +700,25 @@ async function refresh(force = false, route = null) {
     if (next.live?.approvalMs)
       next.live.approvalDeadline = performance.now() + next.live.approvalMs;
     indexRows(next);
+    if (next.unchangedContent) {
+      const current = next.byId.get(target);
+      if (
+        !documentVersion ||
+        !next.partialRows ||
+        next.selected !== target ||
+        current?.kind !== "document" ||
+        current.version !== documentVersion ||
+        current.role !== row(target)?.role ||
+        next.work !== state.work ||
+        !next.append ||
+        next.cursor !== state.cursor
+      ) {
+        if (!force) return refresh(true, route);
+        throw new Error("Cannot reuse the previous document.");
+      }
+      next.text = state.text;
+      next.html = state.html;
+    }
     if (next.append)
       next.events = next.events.length
         ? state.events.concat(next.events)
@@ -784,6 +806,7 @@ async function refresh(force = false, route = null) {
         previous.selected === state.selected &&
         previous.name === state.name &&
         previous.work === state.work,
+      next.unchangedContent && !edit && old?.active === p?.active,
     );
   } catch (e) {
     if (seq !== sequence || !auth) return;
@@ -1037,7 +1060,7 @@ const actionButton = (a) =>
     JSON.stringify(a),
     a.version ? "primary small" : "outline small",
   );
-function render(unchangedRows = false) {
+function render(unchangedRows = false, unchangedDocument = false) {
   if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
     modal.querySelector('[type="submit"]').disabled = true;
     toast(
@@ -1096,7 +1119,7 @@ function render(unchangedRows = false) {
               ? button("restore", "Restore", "archive", p.id, "outline")
               : "Restore its parent to continue."),
     );
-  if (doc) renderDocument(p);
+  if (doc && !unchangedDocument) renderDocument(p);
   if (applet) renderWidget(p);
   if (p.kind === "session") renderChat(p);
   if (!doc && !applet && canWrite) renderComposer(p);

@@ -270,14 +270,21 @@ actor WorkspaceAPI {
 
     func read(id: UInt64, frame: String, revision: UInt64, instance: String,
               previous: Snapshot? = nil) async throws -> (Snapshot, String)? {
-        let matching = previous?.selected == id && !instance.isEmpty
-        let cursor = matching ? previous?.cursor : nil
-        let (data, response) = try await request(Command(op: "state", id: id, name: frame,
-            token: instance, after: revision, cursor: cursor))
+        let prior = previous?.selected == id && !instance.isEmpty ? previous : nil
+        let after = prior?.revision == revision ? revision : 0
+        let doc = after == 0 ? nil : prior?.current
+        let (data, response) = try await request(Command(op: "state", id: id, subject: prior?.who,
+            version: doc?.kind == "document" ? doc?.version : nil, name: frame, kind: "native-delta",
+            token: instance, after: after, cursor: prior?.cursor))
         guard response.statusCode != 204 else { return nil }
         let server = response.value(forHTTPHeaderField: "X-Instance") ?? ""
         var snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-        try snapshot.applyTranscript(previous: previous, instanceMatches: matching && instance == server)
+        do {
+            try snapshot.applyProjection(previous: prior, instanceMatches: instance == server)
+        } catch ClientError.malformed where prior != nil {
+            // Retry once without any cached item, cursor or row journal.
+            return try await read(id: id, frame: frame, revision: 0, instance: "")
+        }
         return (snapshot, server)
     }
 

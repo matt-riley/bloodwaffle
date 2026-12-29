@@ -15,6 +15,8 @@ async function unreliableLink(t, base) {
     recovered = new Set();
   const wire = new Map();
   let appended = false,
+    documentDelta = false,
+    recoveredDocument = false,
     checklist,
     raced = false,
     conflict = false;
@@ -66,6 +68,17 @@ async function unreliableLink(t, base) {
         const payload = JSON.parse(bytes);
         if (body.op === "state") {
           if (body.cursor && payload.append) appended = true;
+          if (body.name === "projection-mismatch") {
+            if (body.after && payload.partialRows && payload.unchangedContent) {
+              documentDelta =
+                !payload.text && !payload.html && body.kind === "native-delta";
+              payload.cursor = "inconsistent";
+              bytes = JSON.stringify(payload);
+            } else if (documentDelta && !body.after && !payload.partialRows) {
+              recoveredDocument =
+                payload.text === "Native body" && payload.html === "";
+            }
+          }
           if (body.name === "missing-default") {
             payload.missingDefault = true;
             payload.model = "";
@@ -142,6 +155,10 @@ async function unreliableLink(t, base) {
   return {
     url: "http://127.0.0.1:" + proxy.address().port,
     verify() {
+      assert(
+        documentDelta && recoveredDocument,
+        "Native document deltas recover with a full read",
+      );
       assert.ok(
         conflict,
         "The native client must retry a conflicting checklist change",

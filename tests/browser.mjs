@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { setup, repository, until } from "./fixture.mjs";
+import { agent, setup, repository, until } from "./fixture.mjs";
 const browserName = process.env.BW_BROWSER || "chromium";
 const btn = (page, name) => page.getByRole("button", { name, exact: true });
 const click = (page, name) => btn(page, name).click();
@@ -87,6 +87,101 @@ const snap = async (page, name) => {
     ),
   );
 };
+test("a streaming turn leaves another client's document intact without repeated rendering", async (t) => {
+  let stream;
+  const { base, api, call } = await agent(t, {
+    onModel({ res }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      stream = (content) =>
+        res.write(
+          "data: " +
+            JSON.stringify({
+              choices: [{ delta: { content }, finish_reason: null }],
+            }) +
+            "\n\n",
+        );
+      stream("Start");
+    },
+  });
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id: 2, role: 1 })).token,
+  });
+  const text = "# Poll fixture\n\n" + "fixture-101 ".repeat(12000);
+  await call("edit", { id: 3, version: 1, text });
+  const browser = await pw[browserName].launch({ headless: true });
+  try {
+    const page = await newPage(t, browser, {});
+    await page.addInitScript((token) => {
+      localStorage.setItem("bloodwaffle.auth", token);
+      window.documentRenders = 0;
+      const { get, set } = Object.getOwnPropertyDescriptor(
+        Element.prototype,
+        "innerHTML",
+      );
+      Object.defineProperty(HTMLTemplateElement.prototype, "innerHTML", {
+        get,
+        set(value) {
+          if (value.includes("Poll fixture")) window.documentRenders++;
+          set.call(this, value);
+        },
+      });
+    }, guest.token);
+    const responses = [];
+    page.on("response", async (r) => {
+      if (r.status() !== 200 || !r.url().endsWith("/api")) return;
+      const request = r.request().postDataJSON();
+      if (request.op !== "state" || request.id !== 3) return;
+      const bytes = await r.body();
+      responses.push({ bytes: bytes.length, state: JSON.parse(bytes) });
+    });
+    await page.goto(base + "/#3");
+    const doc = page.locator("#document article");
+    await doc.locator("h1").waitFor();
+    assert.equal(await doc.locator("h1").textContent(), "Poll fixture");
+    const { id } = await call("prompt", { id: 2, text: "Stream here" });
+    await until(() => stream);
+    await until(() => responses.length >= 2);
+    for (const chunk of [" one", " two", " three"]) {
+      const before = responses.length;
+      stream(chunk);
+      await until(async () =>
+        (await call("state", { id })).live.partial.endsWith(chunk),
+      );
+      await until(() => responses.length > before);
+    }
+    const bytes = responses
+      .slice(1, 5)
+      .reduce((total, r) => total + r.bytes, 0);
+    const renders = await page.evaluate(() => window.documentRenders);
+    t.diagnostic(
+      "Four unrelated updates used " +
+        bytes +
+        " bytes, total document renders " +
+        renders,
+    );
+    assert.equal(await doc.locator("h1").textContent(), "Poll fixture");
+    assert(responses[1].state.rows.some((row) => row.id === id && row.running));
+    assert(
+      responses
+        .slice(1, 5)
+        .every(
+          (r) => r.state.unchangedContent && !r.state.html && !r.state.text,
+        ),
+    );
+    assert.equal(renders, 1);
+    await call("edit", { id: 3, version: 2, text: "# Replaced" });
+    await doc.getByText("Replaced", { exact: true }).waitFor();
+    await call("grant", { id: 2, subject: guest.id, role: 0 });
+    await page.getByText("No spaces are shared", { exact: false }).waitFor();
+    assert.equal(await page.locator("#document").textContent(), "");
+    await call("abort", { id });
+  } finally {
+    await browser.close();
+  }
+});
+
 test("owner and mobile guest collaborate through the browser", async (t) => {
   const { base, link, folder, requests } = await setup(t);
   await repository(folder);

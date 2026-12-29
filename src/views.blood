@@ -56,6 +56,7 @@ struct Snapshot {
     missingDefault: bool = false
     loading: bool = false
     selected: u64 = 0
+    unchangedContent: bool = false
     text: str = ""
     html: str = ""
     data: str = "{}"
@@ -93,8 +94,29 @@ fn visible_row(db: Site, u: u64, i: u64, role: u64, parent: u64, active: bool) -
     row
 }
 
+fn cursor_prefix(who: u64, p: Place, role: u64, work: bool) -> str {
+    "$who-${p.id}-$role-$work-${p.eventVersion}-"
+}
+
+// Documents have no transcript. Older snapshots with events can still
+// take the normal projection path. Never trust a client-supplied version
+// until the item, viewer and access projection match as well.
+fn same_document(rt: Runtime, who: u64, a: Action) -> bool {
+    if a.after < rt.rowsSince || a.after > rt.revision { return false }
+    let role = access(rt.db, who, a.id)
+    if role == 0 { return false }
+    let .Ok(i) = try locate(rt.db, a.id) else { return false }
+    let p = rt.db.places[i]
+    if p.kind != "document" || p.version != a.version || !p.events.is_empty() { return false }
+    a.cursor == "${cursor_prefix(who, p, role, has_work(rt.db, who))}0"
+}
+
+@derive(Copy, Eq)
+enum DocumentBody { Rendered, Text, Unchanged }
+
 // Deliberately project fields. Never serialize Site, Job, Person or Ticket over HTTP.
-fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) -> Snapshot fails { Problem } {
+fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
+    body: DocumentBody = .Rendered) -> Snapshot fails { Problem } {
     let u = person(rt.db, who)?
     let work = has_work(rt.db, who)
     let out = Snapshot { revision: rt.revision, who, name: rt.db.people[u].name.clone(), work, failed: rt.failed, syncPending: rt.syncPending }
@@ -126,8 +148,11 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) ->
     let p = rt.db.places[idx]
     out.selected = id
     plan_actions(mut out, rt.db, who, idx, rt.cfg.folder)
-    out.text = p.text.clone()
-    if p.kind == "document" { out.html = md.to_html(p.text) }
+    if body == .Unchanged && p.kind == "document" { out.unchangedContent = true }
+    else {
+        out.text = p.text.clone()
+        if p.kind == "document" && body == .Rendered { out.html = md.to_html(p.text) }
+    }
     if p.kind == "widget" { out.data = p.data.clone(); out.dataVersion = p.dataVersion }
     let role = access(rt.db, who, id)
     let machine = work && role >= PARTICIPATE
@@ -144,7 +169,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) ->
     }
     // A cursor is only a hint about the last visible event. Scope it to
     // this exact projection, and replace the transcript after any edit.
-    let prefix = "$who-$id-$role-$work-${p.eventVersion}-"
+    let prefix = cursor_prefix(who, p, role, work)
     let from: u64 = 0
     let last: u64 = 0
     if (try std.text.strip_prefix(cursor, prefix)) is .Ok(tail) {

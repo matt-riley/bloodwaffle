@@ -7183,7 +7183,7 @@ test("Git review keeps status when a non-shallow parent object is unavailable", 
   await api(token, { op: "changes", id: 2, name: head }, 400);
 });
 
-async function workspaceUpdate(base, key, id, previous) {
+async function workspaceUpdate(base, key, id, previous, options = {}) {
   const r = await fetch(base + "/api", {
     method: "POST",
     headers: {
@@ -7199,11 +7199,87 @@ async function workspaceUpdate(base, key, id, previous) {
       token: previous?.instance,
       after: previous?.revision,
       cursor: previous?.cursor,
+      ...options,
     }),
   });
   assert.equal(r.status, 200);
   return { ...(await r.json()), instance: r.headers.get("x-instance") };
 }
+
+test("unchanged documents require the same viewer, instance, item, version and cursor", async (t) => {
+  const { base, token, call, api, stop, start } = await agent(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id: 2, role: 1 })).token,
+  });
+  const text = "# Shared document\n\n" + "fixture-101 ".repeat(12000);
+  await call("edit", { id: 3, version: 1, text });
+  const read = (key, previous, options) =>
+    workspaceUpdate(base, key, 3, previous, options);
+  const first = await read(guest.token);
+  assert.equal(first.text, text);
+  assert.match(first.html, /Shared document/);
+  const initialNative = await read(guest.token, undefined, {
+    kind: "native-delta",
+  });
+  assert.equal(initialNative.text, text);
+  assert.equal(initialNative.html, "");
+  const id = (await call("create", { kind: "session", id: 2, name: "Updates" }))
+    .id;
+  const before = await read(guest.token);
+  await call("message", { id, text: "One" });
+  await call("state", { id: 3, name: "second-client" });
+  for (const kind of ["delta", "native-delta"]) {
+    const next = await read(guest.token, before, { kind, version: 2 });
+    assert.equal(next.unchangedContent, true);
+    assert.equal(next.partialRows, true);
+    assert.deepEqual(
+      next.rows.map((r) => r.id),
+      [id],
+    );
+    assert.equal(next.text, "");
+    assert.equal(next.html, "");
+    assert(next.online.some((p) => p.frame === "second-client"));
+  }
+  const legacy = await read(guest.token, before);
+  assert.equal(legacy.text, text);
+  assert.equal(legacy.html, first.html);
+  for (const change of [
+    { cursor: "wrong" },
+    { subject: 1 },
+    { token: "prior-server" },
+    { version: 1 },
+  ]) {
+    const fresh = await read(guest.token, legacy, { version: 2, ...change });
+    assert.equal(fresh.unchangedContent, false);
+    assert.equal(fresh.partialRows, false);
+    assert.equal(fresh.text, text);
+  }
+  const other = await read(token, before, { version: 2 });
+  assert.equal(other.who, 1);
+  assert.equal(other.partialRows, false);
+  assert.equal(other.unchangedContent, false);
+  await call("edit", { id: 3, version: 2, text: "" });
+  const empty = await read(guest.token, legacy, { version: 2 });
+  assert.equal(empty.unchangedContent, false);
+  assert.equal(empty.text, "");
+  await stop();
+  await start();
+  const restarted = await read(guest.token, empty, { version: 3 });
+  assert.equal(restarted.unchangedContent, false);
+  assert.equal(restarted.partialRows, false);
+  await call("grant", { id: 2, subject: guest.id, role: 0 });
+  const revoked = await read(guest.token, restarted, {
+    version: 3,
+    kind: "native-delta",
+  });
+  assert.equal(revoked.unchangedContent, false);
+  assert.equal(revoked.partialRows, false);
+  assert.equal(revoked.selected, 0);
+  assert.equal(revoked.text, "");
+  assert.deepEqual(revoked.rows, []);
+});
 
 test("workspace polls return changed rows, count requests and refresh the tree on ACL changes", async (t) => {
   const { base, token, api, call, stop, start, dir } = await agent(t);
