@@ -87,7 +87,7 @@ struct DraftArchive: Sendable {
         for (group, copies) in groups {
             guard let first = copies.first, copies.allSatisfy({
                 $0.selection == first.selection && $0.folder.utf8.elementsEqual(first.folder.utf8)
-            }), Set(copies.map(\.location.path)).count == copies.count else {
+            }), Set(copies.map(\.location.path.pathBytes)).count == copies.count else {
                 warning = "Some drafts had conflicting identities. Their recovery files were kept."
                 continue
             }
@@ -97,9 +97,9 @@ struct DraftArchive: Sendable {
             }), var editor = windows[index].layout.editor {
                 // On a crash the draft can be newer than the layout. Prefer
                 // its caret then, but honor later cursor-only moves otherwise.
-                var missing = Dictionary(uniqueKeysWithValues: copies.map { ($0.location.path, $0.location) })
+                var missing = Dictionary(uniqueKeysWithValues: copies.map { ($0.location.path.pathBytes, $0.location) })
                 for i in editor.tabs.indices {
-                    if let saved = missing.removeValue(forKey: editor.tabs[i].path),
+                    if let saved = missing.removeValue(forKey: editor.tabs[i].path.pathBytes),
                        saved.draftRevision != editor.tabs[i].draftRevision {
                         editor.tabs[i] = saved
                     }
