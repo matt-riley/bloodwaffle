@@ -88,6 +88,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             do {
                 try await api.signIn()
                 guard !stopping, !Task.isCancelled else { return }
+                StartupReport.record(.ready)
                 ready = true
                 if !smoke {
                     let resume = archive.restore()
@@ -129,7 +130,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 Self.report("Desktop ready")
             } catch {
                 guard !stopping, !Task.isCancelled else { return }
-                if smoke { print(error.localizedDescription) }
+                StartupReport.record(.signIn)
+                if smoke { print("Desktop sign-in failed") }
                 else { NSAlert(error: error).runModal() }
                 stop()
             }

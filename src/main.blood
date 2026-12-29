@@ -154,7 +154,10 @@ fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, 
     let web = assets(cfg.web)?
     let addr = "http://127.0.0.1:${cfg.port}"
     let bind = if cfg.network { http.ANY_ADDR } else { http.LOOPBACK }
-    let listener = http.listen_on(bind, cfg.port) ?? fail unavailable("Cannot listen on $addr. Check the port.")
+    let .Ok(listener) = try http.listen_on(bind, cfg.port) else {
+        operation(cfg, now, 0, "startup", "listen-failed")
+        fail unavailable("Cannot listen on $addr. Check the port.")
+    }
     defer { std.sys.Net.close(move listener) ?? () }
     // Loading can create the workspace or reconcile an interrupted turn.
     // Reserve the port first, while still holding the data directory lock.
