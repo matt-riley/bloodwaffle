@@ -319,9 +319,17 @@ struct NativeIntegration {
         precondition(arguments.editPatch.contains("-Another\n+Second\n"))
         let before = try await api.changes(id: reviewID, path: "note.txt")
         precondition(before.patch == initial.patch)
+        precondition((1...1800).contains(store.detail?.live.approvalSeconds ?? 0))
         store.select(2)
         await store.respond(in: reviewID, to: edit, allow: true)
-        store.select(reviewID)
+        try await wait("tool review from another session") {
+            store.detail?.selected == 2 && store.detail?.awaitingReview.contains {
+                $0.id == reviewID && $0.needsToolReview && $0.pending == 0
+            } == true
+        }
+        guard let waiting = store.detail?.awaitingReview.first(where: { $0.id == reviewID }) else { exit(1) }
+        precondition(store.detail?.live.approvalSeconds == nil)
+        store.openRequest(waiting)
         try await wait("still waiting after navigation") { store.detail?.pendingDecision == edit }
         // The actual approved tool call writes behind another window's open
         // buffer. The watcher must preserve its unsaved text for review.

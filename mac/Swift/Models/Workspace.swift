@@ -7,6 +7,8 @@ struct Place: Decodable, Identifiable {
     var documentBytes: UInt64?
     var isolated: Bool?
     var pendingEvent: UInt64?
+    var awaitingTool: Bool?
+    var needsToolReview: Bool { canWrite && running && awaitingTool == true }
     var canShare: Bool { active && role == 4 }
 
     var isSpace: Bool { kind == "project" || kind == "global" }
@@ -104,6 +106,16 @@ struct Snapshot: Decodable {
         let partial, tool, progress: String
         var turn: String?
         let dialogs: [Decision]
+        let approvalMs: UInt64?
+        private let received = ContinuousClock.now
+        private enum CodingKeys: String, CodingKey { case partial, tool, progress, turn, dialogs, approvalMs }
+
+        var approvalSeconds: Int? {
+            guard let approvalMs, !dialogs.isEmpty else { return nil }
+            let elapsed = received.duration(to: .now)
+            let left = Duration.milliseconds(approvalMs) - elapsed
+            return max(0, Int((left + .milliseconds(999)).components.seconds))
+        }
     }
     struct Peer: Decodable, Identifiable {
         let id: UInt64
@@ -154,8 +166,8 @@ struct Snapshot: Decodable {
 
     var canRequest: Bool { !work && current?.kind == "session" && current?.canWrite == true }
     var awaitingReview: [Place] {
-        work ? rows.filter { $0.canWrite && $0.kind == "session" && $0.pending > 0 }
-            .sorted { $0.updated > $1.updated } : []
+        work ? rows.filter { $0.canWrite && $0.kind == "session" && ($0.pending > 0 || $0.needsToolReview) }
+            .sorted { $0.needsToolReview == $1.needsToolReview ? $0.updated > $1.updated : $0.needsToolReview } : []
     }
     var canReview: Bool { work && current?.canWrite == true }
     var pendingDecision: Decision? {

@@ -14,12 +14,25 @@ struct ApprovalPrompt: View {
             Label(decision.title.isEmpty ? "Approval required" : decision.title, systemImage: "hand.raised.fill")
                 .font(.headline)
             Spacer()
+            ApprovalTime(live: state.live)
             Button("Review…") { reviewedTurn = state.live.turn; reviewing = true }.buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, 18).padding(.vertical, 10).background(.orange.opacity(0.13))
         .sheet(isPresented: $reviewing) {
             ApprovalView(store: store, session: state.selected, folder: state.folder,
                          tool: state.live.tool, decision: decision, turn: reviewedTurn)
+        }
+    }
+}
+
+private struct ApprovalTime: View {
+    let live: Snapshot.Live
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            if let seconds = live.approvalSeconds {
+                Text(seconds == 0 ? "Expired" : String(format: "%d:%02d left", seconds / 60, seconds % 60))
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -43,6 +56,7 @@ private struct ApprovalView: View {
                 Label(decision.title.isEmpty ? "Approval required" : decision.title, systemImage: "hand.raised")
                     .font(.title2.bold())
                 Text(verbatim: folder).foregroundStyle(.secondary).textSelection(.enabled)
+                if current, let live = store.detail?.live { ApprovalTime(live: live) }
             }.padding(18)
             Divider()
             ScrollView {

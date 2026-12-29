@@ -1163,6 +1163,46 @@ async function pendingWrite(t) {
   return { ...fixture, id, dialog };
 }
 
+test("tool approval rows are actionable only for current machine reviewers", async (t) => {
+  const { call, api, base, token, id, dialog, done } = await pendingWrite(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Collaborator",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const state = (key, selected = 2, previous) =>
+    workspaceUpdate(base, key, selected, previous);
+  const row = (s) => s.rows.find((p) => p.id === id);
+  const owner = await state(token);
+  assert.equal(row(owner).awaitingTool, true);
+  assert.equal(row(owner).pending, 0);
+  assert.deepEqual(owner.live.dialogs, []);
+  assert.equal(owner.live.approvalMs, 0);
+  const hidden = (s) => {
+    assert.equal(row(s).awaitingTool, false);
+    assert.deepEqual(s.live.dialogs, []);
+    assert.equal(s.live.approvalMs, 0);
+    assert.equal(s.live.tool, "");
+  };
+  hidden(await state(guest.token, id));
+  await call("work", { subject: guest.id, flag: true });
+  const allowed = await state(guest.token, id);
+  assert.equal(row(allowed).awaitingTool, true);
+  assert.deepEqual(allowed.live.dialogs, [dialog]);
+  assert(allowed.live.approvalMs > 0 && allowed.live.approvalMs <= 1800000);
+  await call("grant", { id, subject: guest.id, role: 1 });
+  hidden(await state(guest.token, id, allowed));
+  await call("work", { subject: guest.id, flag: false });
+  await call("grant", { id, subject: guest.id, role: 2 });
+  hidden(await state(guest.token, id));
+  const before = await state(token);
+  await call("dialog", { id, name: dialog.id, flag: false });
+  const cleared = await state(token, 2, before);
+  assert.equal(cleared.partialRows, true);
+  assert.equal(row(cleared).awaitingTool, false);
+  assert.equal(row(await done(id)).awaitingTool, false);
+});
+
 test("turning off future confirmations leaves an existing write pending", async (t) => {
   const { call, done, id, dialog, folder } = await pendingWrite(t);
   await call("coding", { id: 2, coding: { own: true, confirm: false } });

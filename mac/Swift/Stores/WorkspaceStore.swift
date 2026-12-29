@@ -103,7 +103,8 @@ final class WorkspaceStore {
 
     func openRequest(_ item: Place) {
         guard canNavigate, let current = snapshot?.awaitingReview.first(where: { $0.id == item.id }) else { return }
-        visit(.init(id: current.id, event: current.pendingEvent.flatMap { $0 == 0 ? nil : $0 }), direction: .visit)
+        let event = current.needsToolReview ? nil : current.pendingEvent.flatMap { $0 == 0 ? nil : $0 }
+        visit(.init(id: current.id, event: event), direction: .visit)
     }
 
     var hasUnsent: Bool {
