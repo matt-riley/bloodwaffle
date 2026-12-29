@@ -8,9 +8,17 @@ If the candidate exceeds any budget in at least two of three pilot runs on eithe
 
 ## Observations
 
-The [Mac measurements](storage-benchmark-mac.md) support retaining snapshots for the pilot. With two editors and three open turns, p95 edit time was 9.58 ms on v0.1.6 and 8.25 ms on the candidate. Candidate p95 was 8.46 ms for state reads and 12.14 ms for terminal echo. Overlapping per-run ranges and varying system load limit conclusions about small timing changes.
+**Retain snapshots for the pilot.** Every candidate run with two editors and three open turns met the budgets on both hosts. The [Mac measurements](storage-benchmark-mac.md) used runtime commit `776f490be5b6`. The [Linux measurements](storage-benchmark-linux.md) used the synthetic pull request merge `a5ef77ba7674` in [workflow run 52631587260](https://github.com/matt-riley/bloodwaffle/actions/runs/52631587260). Both used the same v0.1.6 baseline and seed.
 
-The candidate’s median ordered commit on this Mac was 5.47 ms for the pilot. Encoding the full site took 0.21 ms. Saving 25 changes wrote 24.52 MiB at pilot size and 101.20 MiB in the stress case. Keep monitoring disk latency and total bytes as history grows.
+| Pilot measurement | Mac v0.1.6 | Mac candidate | Linux v0.1.6 | Linux candidate |
+| --- | ---: | ---: | ---: | ---: |
+| Edit p95 (ms) | 9.58 | 8.25 | 3.81 | 3.71 |
+| State read p95 (ms) | 9.84 | 8.46 | 3.88 | 3.79 |
+| Terminal echo p95 (ms) | 13.65 | 12.14 | 5.33 | 6.52 |
+| Median shutdown (ms) | 27.86 | 26.43 | 14.07 | 15.24 |
+| Peak memory (MiB) | 10.2 | 10.5 | 18.8 | 18.9 |
+
+Overlapping per-run ranges and varying system load limit conclusions about small timing changes. On the candidate, median ordered commit took 5.47 ms on Mac and 1.37 ms on Linux. Encoding the full site took 0.21 ms and 0.32 ms respectively. Saving 25 changes wrote about 24.52 MiB at pilot size and 101.20 MiB in the stress case. Keep monitoring disk latency and total bytes as history grows.
 
 ## Repeat the experiment
 
