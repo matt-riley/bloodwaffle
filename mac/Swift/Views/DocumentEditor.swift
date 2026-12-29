@@ -42,6 +42,7 @@ struct DocumentEditor: View {
                     .disabled(preview)
                 if !draft.isWidget { Toggle("Preview", isOn: $preview).toggleStyle(.button) }
             }
+            PendingToolReview(store: store)
             if draft.isWidget {
                 Label("HTML is shown as text. Saving publishes the code to browser participants and keeps the current shared data.",
                       systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)

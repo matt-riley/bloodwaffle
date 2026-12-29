@@ -90,11 +90,13 @@ fn directory_identity(path: str) -> str needs { std.sys.Fs } fails { Problem } {
 }
 
 fn run_review(input: ReviewInput, cancelled: std.sync.Atomic<bool>) -> ReviewResult needs { Native, std.sys.Fs } fails { Problem } {
+    check_cancelled(cancelled)?
     if input.search is .Some(query) {
         let result = project_search(input, query, cancelled)?
+        check_cancelled(cancelled)?
         return ReviewResult { token: input.token.clone(), encoded: std.json.encode(result) }
     }
-    review(input)?
+    review(input, cancelled)?
 }
 
 struct ReviewWork { input: ReviewInput, flag: std.sync.Shared<std.sync.Atomic<bool>> }
@@ -102,7 +104,7 @@ struct ReviewWork { input: ReviewInput, flag: std.sync.Shared<std.sync.Atomic<bo
 fn review_pending(worker: ReviewWorker, queue: Vec<ReviewTicket>) -> bool {
     if std.sys.Thread.is_finished(worker.thread) { return false }
     for q in queue { if q.token == worker.token { return true } }
-    worker.flag.with { cell => cell.store(true, .Relaxed) }
+    cancel_work(worker.flag)
     true
 }
 
@@ -148,11 +150,15 @@ fn poll_reviews(mut pool: Reviews, uptime: u64) needs { Native, std.sys.Fs, std.
     }
 }
 
+fn cancel_reviews(pool: Reviews) {
+    for worker in pool.workers.view_linear() { cancel_work(worker.flag) }
+}
+
 fn close_reviews(move pool: Reviews) {
+    cancel_reviews(pool)
     let Reviews { workers, .. } = move pool
     for worker in move workers {
         let ReviewWorker { thread, flag, .. } = move worker
-        flag.with { cell => cell.store(true, .Relaxed) }
         std.sync.Shared.release_atomic(move flag)
         let _ = std.sys.Thread.join(move thread)
     }

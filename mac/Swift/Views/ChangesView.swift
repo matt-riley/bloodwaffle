@@ -17,7 +17,7 @@ struct ChangesButton: View {
     }
 }
 
-private struct ChangesView: View {
+struct ChangesView: View {
     let store: WorkspaceStore
     let id: UInt64
     let folder: String
@@ -79,6 +79,31 @@ private struct ChangesView: View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 16).frame(height: 56)
             Divider()
+            PendingToolReview(store: store)
+            if !comparison.historical {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Current project changes can include earlier work and edits by others, even in files the agent touched.")
+                        .foregroundStyle(.secondary)
+                    if let run = store.detail?.lastRun, run.folder.utf8.elementsEqual(folder.utf8) {
+                        if !run.paths.isEmpty {
+                            DisclosureGroup("Last run · direct writes and edits (\(run.paths.count))") {
+                                ScrollView {
+                                    Text(verbatim: run.paths.joined(separator: "\n"))
+                                        .font(.body.monospaced()).textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }.frame(maxHeight: 100)
+                            }
+                        } else { Text("Last run · no direct writes or edits recorded.") }
+                        if run.partial {
+                            Text("The list is incomplete. Shell activity and some paths may be missing.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                Divider()
+            }
             if let restriction { notice(restriction, icon: "lock") }
             else if review?.truncated == true { notice("Only the first 2,000 paths are shown.", icon: "info.circle") }
             if review?.historyIncomplete == true {

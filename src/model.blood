@@ -64,6 +64,22 @@ struct Event {
 @derive(std.Json)
 struct Edition { version: u64, text: str, time: u64 }
 
+// Direct tool activity, independent of Git status. A shell or another
+// writer can also change the tree, including these same files.
+@derive(std.Json)
+struct RunFiles { folder: str = "", paths: Vec<str> = [], partial: bool = false }
+
+fn note_run_file(mut run: RunFiles, folder: str, path: str) {
+    if run.folder != folder || path.is_empty() || path.starts_with("/") ||
+        path.len() > 512 || inspect_credentials(path).level != 0 || private_path(path) {
+        run.partial = true
+        return
+    }
+    if run.paths.contains(path) { return }
+    if run.paths.len() >= 16 { run.partial = true; return }
+    run.paths.push(path.clone())
+}
+
 @derive(std.Json)
 struct Place {
     id: u64
@@ -92,6 +108,7 @@ struct Place {
     recovery: str = ""
     observed: Vec<Observation> = []
     baseline: Sample = Sample {}
+    lastRun: RunFiles = RunFiles {}
     plan: Plan = Plan {}
     coding: Coding = Coding {}
     running: bool = false

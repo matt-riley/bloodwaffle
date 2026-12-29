@@ -1083,6 +1083,32 @@ test("PTY is scoped to a person and closes on machine revocation", async (t) => 
   await api(guest, read, 403);
 });
 
+test("unchanged widget data retains its version only after source, instance and data checks", async (t) => {
+  const { call, api, token } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "widget",
+    name: "Updates",
+  });
+  const edit = {
+    op: "widget-state",
+    id,
+    subject: 1,
+    version: 1,
+    text: '{"n":1}',
+  };
+  assert.equal((await api(token, edit)).version, 2);
+  const before = await call("state", { id });
+  const same = { ...edit, version: 2 };
+  assert.equal((await api(token, same)).version, 2);
+  const after = await call("state", { id });
+  assert.equal(after.revision, before.revision);
+  await api(token, edit, 409);
+  await api(token, { ...same, subject: 2 }, 409);
+  await api(token, { ...same, root: "previous" }, 409);
+  assert.equal((await api(token, { ...same, text: '{"n":2}' })).version, 3);
+});
+
 test("a queued native checklist edit cannot cross a server restart", async (t) => {
   const { api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
@@ -1092,7 +1118,13 @@ test("a queued native checklist edit cannot cross a server restart", async (t) =
     kind: "widget",
     name: "Checklist",
   });
-  const edit = { op: "widget-state", id, subject: 1, version: 1, text: "{}" };
+  const edit = {
+    op: "widget-state",
+    id,
+    subject: 1,
+    version: 1,
+    text: '{"checked":true}',
+  };
   await api(token, { ...edit, root: "previous-server" }, 409);
   assert.equal((await api(token, edit)).version, 2);
 });
@@ -1545,6 +1577,57 @@ async function pendingWrite(t) {
   assert.equal(dialog.title, "Allow write?");
   return { ...fixture, id, dialog };
 }
+
+test("the latest run exposes only successful direct edits to reviewers in the same folder", async (t) => {
+  const { call, api, folder, id, dialog, done, stop, start } =
+    await pendingWrite(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const state = () => call("state", { id });
+  const visitor = () => api(guest.token, { op: "state", id });
+  assert.ok(!(await state()).lastRun);
+  await writeFile(join(folder, "elsewhere.txt"), "Other work");
+  await call("dialog", { id, name: dialog.id, flag: true });
+  assert.deepEqual((await done(id)).lastRun.paths, ["proof.txt"]);
+  assert.ok(!(await visitor()).lastRun);
+  await call("work", { subject: guest.id, flag: true });
+  assert.deepEqual((await visitor()).lastRun.paths, ["proof.txt"]);
+  await call("grant", { id, subject: guest.id, role: 1 });
+  assert.ok(!(await visitor()).lastRun);
+  await stop();
+  await start();
+  assert.deepEqual((await state()).lastRun.paths, ["proof.txt"]);
+  await call("archive", { id, flag: true });
+  assert.ok(!(await state()).lastRun);
+  await call("archive", { id, flag: false });
+  const other = join(folder, "other");
+  await mkdir(other);
+  await call("defaults", { id: 2, folder: other });
+  assert.ok(!(await state()).lastRun);
+  await call("prompt", { id, text: "No file edits this time" });
+  assert.deepEqual((await done(id)).lastRun.paths, []);
+});
+
+test("a shell marks the last run incomplete without claiming the checkout", async (t) => {
+  const { call, done, folder } = await agent(t, {
+    respond: (_, round) =>
+      round === 1
+        ? { calls: [{ name: "bash", args: { command: "pwd" } }] }
+        : { text: "Done" },
+  });
+  await writeFile(join(folder, "local.txt"), "Other work");
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Check current directory",
+  });
+  const result = await done(id);
+  assert.ok(result.events.some((e) => e.kind === "tool" && e.name === "bash"));
+  assert.equal(result.lastRun.partial, true);
+  assert.deepEqual(result.lastRun.paths, []);
+});
 
 test("tool approval rows are actionable only for current machine reviewers", async (t) => {
   const { call, api, base, token, id, dialog, done } = await pendingWrite(t);
@@ -2345,6 +2428,7 @@ test("an approval is not permission to overwrite a file created during review", 
   await call("dialog", { id, name: dialog.id, flag: true });
   const result = await done(id);
   assert.equal(await readFile(path, "utf8"), "another editor");
+  assert.deepEqual(result.lastRun.paths, []);
   assert(
     result.events.some((e) => e.kind === "tool-error" && /read/i.test(e.text)),
   );
@@ -2956,7 +3040,9 @@ test("verification suggests scoped checks without enabling Bash or running them"
 
 test("drift detects a checkout and unobserved project edits once, keeping filenames private", async (t) => {
   const { call, api, done, folder, requests } = await agent(t);
-  await repository(folder);
+  const git = await repository(folder);
+  await writeFile(join(folder, "asset.bin"), Buffer.from([255, 0]));
+  git("add", "asset.bin");
   await writeFile(join(folder, ".gitignore"), "ignore.go\n");
   const { id } = await call("prompt", { id: 2, text: "First turn" });
   await done(id);
@@ -2989,7 +3075,7 @@ test("drift detects a checkout and unobserved project edits once, keeping filena
   const note = s.events.find((e) => e.kind === "drift")?.text || "";
   assert.match(note, /HEAD moved/);
   assert.match(note, /another\.go/);
-  assert.doesNotMatch(note, /ignore\.go|\.env/);
+  assert.doesNotMatch(note, /ignore\.go|\.env|partial/);
   assert.match(requests[1][0].content, /another\.go/);
   const ticket = await call("invite", { id, role: 2 });
   const guest = await api("", {
@@ -3520,8 +3606,9 @@ test("native project navigation respects scope, ignores and exact match position
   const paths = (await api(token, index)).files;
   assert.ok(paths.includes(name));
   assert.ok(!paths.some((path) => /vendor|\.env|outside|alias/.test(path)));
-  const { hits, partial } = await api(token, search);
+  const { hits, partial, skipped } = await api(token, search);
   assert.equal(partial, false);
+  assert.match(skipped, /1 binary/);
   assert.deepEqual(
     hits.map((h) => [h.path, h.line, h.start, h.end]),
     [
@@ -3557,6 +3644,18 @@ test("native project navigation respects scope, ignores and exact match position
   const many = await api(token, search);
   assert.equal(many.hits.length, 300);
   assert.equal(many.partial, true);
+  await writeFile(file, "Needle\n");
+  await writeFile(join(folder, "too-big.ts"), "Needle".repeat(90000));
+  await writeFile(join(folder, "bad.ts"), Buffer.from([255]));
+  const limited = await api(token, search);
+  assert.deepEqual(
+    limited.hits.map((hit) => hit.path),
+    [name],
+  );
+  assert.equal(limited.partial, true);
+  assert.match(limited.skipped, /1 binary/);
+  assert.match(limited.skipped, /1 oversized/);
+  assert.match(limited.skipped, /1 unsupported encoding/);
 });
 
 test("shell changes are known to this session but do not authorise a stale file write", async (t) => {
@@ -5768,10 +5867,18 @@ test("pending links and requests have limits and release capacity when used or d
   }
 });
 
-test("project scans yield to other clients and discard results when reads are disabled", async (t) => {
+test("a pending search respects a change in read policy and a fresh search can proceed", async (t) => {
+  // Hold the tool request at the model boundary. The companion Blood test
+  // holds an actual search result after the worker finishes, before delivery.
+  const release = Promise.withResolvers();
+  let pending = false;
   const { call, base, folder, requests, done } = await agent(t, {
-    respond: ({ messages }) =>
-      messages.at(-1).role === "user"
+    respond: async ({ messages }, round) => {
+      if (round === 1) {
+        pending = true;
+        await release.promise;
+      }
+      return messages.at(-1).role === "user"
         ? {
             calls: [
               {
@@ -5780,36 +5887,25 @@ test("project scans yield to other clients and discard results when reads are di
               },
             ],
           }
-        : { text: "Finished" },
+        : { text: "Finished" };
+    },
   });
-  // Force a full traversal with only one match. Assert ordering, not a
-  // machine-dependent time limit, by changing policy before delivery.
-  const source = "const value = 'A normal line of project source';\n".repeat(
-    10000,
-  );
-  for (let i = 0; i < 8; i++)
-    await writeFile(
-      join(folder, i + ".ts"),
-      source + (i ? "" : "// SearchTerm private result\n"),
-    );
+  await writeFile(join(folder, "note.ts"), "// SearchTerm private result\n");
   const { id } = await call("prompt", { id: 2, text: "Inspect project" });
-  const deadline = Date.now() + 10000;
-  while (true) {
-    assert(Date.now() < deadline, "search never started");
+  try {
+    await until(() => pending);
     const s = await call("state", { id });
-    assert(
-      !s.events.some((e) => e.kind === "tool" || e.kind === "tool-error"),
-      "scan completed synchronously",
-    );
-    if (s.live.tool === "code_search" && s.live.progress.includes("Searching"))
-      break;
     assert(s.rows.find((p) => p.id === id).running);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert(!s.events.some((e) => e.kind === "tool" || e.kind === "tool-error"));
+    await call("coding", { id: 2, coding: { own: true, read: false } });
+    const health = await fetch(base + "/health", {
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(health.status, 200);
+    await health.text();
+  } finally {
+    release.resolve();
   }
-  await call("coding", { id: 2, coding: { own: true, read: false } });
-  const health = await fetch(base + "/health");
-  assert.equal(health.status, 200);
-  await health.text();
   const result = await done(id);
   assert(
     result.events.some(
@@ -6414,6 +6510,32 @@ test("uploads and agent creation pin the selected directory and preserve competi
   );
   await api(token, { ...upload, folder: "real" });
   assert.deepEqual(await readFile(join(folder, "real/file.bin")), binary);
+});
+
+test("a full directory is incomplete only when another visible entry exists", async (t) => {
+  const { call, folder } = await agent(t);
+  const path = join(folder, "directory");
+  await mkdir(path);
+  // Keep the worker pool bounded. Private paths never count toward the limit.
+  await writeFile(join(path, ".env"), "");
+  for (let i = 0; i < 4999; i += 100) {
+    await Promise.all(
+      Array.from({ length: Math.min(100, 4999 - i) }, (_, n) =>
+        writeFile(join(path, "entry" + (i + n)), ""),
+      ),
+    );
+  }
+  const browse = () => call("files", { id: 2, text: "directory" });
+  for (const count of [4999, 5000, 5001]) {
+    if (count > 4999) await mkdir(join(path, "folder" + count));
+    const listing = await browse();
+    assert.equal(listing.files.length, Math.min(5000, count));
+    assert.equal(
+      listing.files.some((f) => f.name === ".env"),
+      false,
+    );
+    assert.equal(listing.truncated, count > 5000);
+  }
 });
 
 test("uploads, downloads and file attachments require the root that the person reviewed", async (t) => {
@@ -8001,9 +8123,12 @@ test("Git review binds results to the requesting device and current file revisio
   const request = { op: "changes", id: 2, text: "note.txt" };
   const { pending } = await api(token, request, 202);
   await api(other, { ...request, token: pending }, 403);
-  await new Promise((resolve) => setTimeout(resolve, 450));
-  await writeFile(join(folder, "note.txt"), "This changed after the review\n");
+  // A completed HTTP fetch consumes the ticket. The worker barrier test
+  // additionally edits between completion and collection of an unused ticket.
+  const first = await api(token, { ...request, token: pending });
+  assert.match(first.patch, /\+Another/);
   await api(token, { ...request, token: pending }, 409);
+  await writeFile(join(folder, "note.txt"), "This changed after the review\n");
   assert.match((await call("changes", request)).patch, /\+This changed/);
 });
 

@@ -94,6 +94,7 @@ struct Job {
     error: str = ""
     children: Vec<std.sys.IoChild>
     scan: u64 = 0
+    scanEpoch: u64 = 0
     scanResult: Option<ScanResult> = .None
     deadline: u64 = 0
     drainUntil: u64 = 0
@@ -290,6 +291,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         InspectionKind.Drift
     } else { InspectionKind.Idle }
     db.places[i].journal = TurnJournal { active: true }
+    db.places[i].lastRun = RunFiles { folder: opts.folder.clone() }
     let activeFrom = db.places[i].conversation.len()
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
@@ -417,10 +419,12 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
     let call = job.tools[job.next].clone()
     job.flow.tool = call.name.clone()
     if job.scan != 0 {
-        if !opts.coding.read {
+        if !opts.coding.read || job.scanEpoch != scans.epoch {
             job.scan = 0
             job.scanResult = .None
-            record_tool(mut db, i, mut job, "Reading was disabled during the search.", true, now)
+            let reason = if !opts.coding.read { "Reading was disabled during the search." }
+                else { "Project permissions or settings changed during the search. Retry." }
+            record_tool(mut db, i, mut job, reason, true, now)
             return true
         }
         let .Some(result) = std.mem.take(mut job.scanResult) else { return false }
@@ -485,6 +489,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             // A worker may outlive a tick. Give it a stateless filesystem
             // provider instead of borrowing the caller's service frame.
             job.scan = provide { std.sys.SystemFs } { start_scan(mut scans, call, opts, cfg.dir) }
+            job.scanEpoch = scans.epoch
             if job.scan == 0 {
                 record_tool(mut db, i, mut job, "Could not start the search worker.", true, now)
             } else { job.flow.progress = "Searching project…" }
@@ -496,7 +501,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             if !opts.coding.read { job.shellStart = Sample {} }
             if (try launch_bash(mut job, call, opts, cfg, job.uptime)) is .Err(e) {
                 record_tool(mut db, i, mut job, e.error, true, now)
-            }
+            } else { db.places[i].lastRun.partial = true }
             return true
         }
         let changed = poll_bash(mut db, i, mut job, opts.coding, now)
@@ -508,7 +513,10 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
     }
     let result = try run_tool(call, opts, cfg.dir, mut db.places[i].observed, mut job.gate, job.delivered)
     match result {
-        .Ok(msg) => record_tool(mut db, i, mut job, msg.text, false, now, msg.fullRead)
+        .Ok(msg) => {
+            if !msg.written.is_empty() { note_run_file(mut db.places[i].lastRun, opts.folder, msg.written) }
+            record_tool(mut db, i, mut job, msg.text, false, now, msg.fullRead)
+        }
         .Err(e) => record_tool(mut db, i, mut job, e.error, true, now)
     }
     true
@@ -955,6 +963,9 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
 }
 
 fn close_runtime(move rt: Runtime) needs { Native, HostControl, std.sys.Process } {
+    // Signal all pools before waiting on any outstanding process or thread.
+    cancel_reviews(rt.reviews)
+    cancel_scans(rt.scans)
     close_probe(mut rt.probe)
     for t in rt.shells { Native.term_close(t.pid, t.fd) }
     let Runtime { jobs, scans, reapers, reviews, .. } = move rt

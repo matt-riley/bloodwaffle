@@ -1353,6 +1353,125 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   assert.equal(final.rows.find((r) => r.id === id).version, 4);
 });
 
+test("Files distinguishes complete and truncated directory listings", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await mkdir(join(folder, "directory"));
+  for (let i = 0; i < 5000; i += 100)
+    await Promise.all(
+      Array.from({ length: 100 }, (_, n) =>
+        writeFile(join(folder, "directory", "file" + (i + n)), ""),
+      ),
+    );
+  await click(page, "Files");
+  await click(page, "directory");
+  const entries = page.locator('#panel [data-act="path"]');
+  await entries.nth(4999).waitFor({ state: "attached" });
+  const notice = page.locator("#panel").getByRole("status");
+  assert.equal(await notice.count(), 0);
+  await mkdir(join(folder, "directory", "one more"));
+  await page.locator('#panel [data-act="reload-panel"]').click();
+  await notice.waitFor();
+  assert.match(await notice.innerText(), /only the first 5,000/);
+  assert.equal(await entries.count(), 5000);
+});
+
+async function dropAttachment(page, name, size, image = false) {
+  await page.locator("#composer").evaluate(
+    (composer, { name, size, image }) => {
+      const bytes = new Uint8Array(size).fill(65);
+      if (image) bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+      const dataTransfer = new DataTransfer();
+      // A filename and a declared MIME type are not reliable content checks.
+      dataTransfer.items.add(
+        new File([bytes], name, { type: image ? "text/plain" : "image/png" }),
+      );
+      composer.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer,
+        }),
+      );
+    },
+    { name, size, image },
+  );
+}
+
+test("text size preflight preserves a draft, an attached document and permitted images", async (t) => {
+  const { page, api, folder } = await ownerPage(t);
+  const limit = 256 * 1024;
+  const token = await browserToken(page);
+  await api(token, {
+    op: "edit",
+    id: 3,
+    version: 1,
+    text: "é".repeat(limit / 2),
+  });
+  await page.reload();
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Review this");
+  await click(page, "Attach or change message mode");
+  const dialog = page.getByRole("dialog");
+  assert.match(await dialog.innerText(), /256 KiB/);
+  assert.match(await dialog.innerText(), /4 MiB/);
+  await click(dialog, "Welcome");
+  const chips = page.locator("#attachment button");
+  await chips.first().waitFor();
+  await dropAttachment(page, "below.txt", limit - 1);
+  await chips.nth(1).waitFor();
+  await dropAttachment(page, "exact.txt", limit);
+  await chips.nth(2).waitFor();
+  await dropAttachment(page, "image.txt", limit + 1, true);
+  await chips.nth(3).waitFor();
+  await dropAttachment(page, "text.png", limit + 1);
+  await page.locator("#toast").filter({ hasText: "256 KiB" }).waitFor();
+  assert.equal(await prompt.inputValue(), "Review this");
+  const expected = ["Welcome", "below.txt", "exact.txt", "image.txt"];
+  assert.deepEqual(await chips.allTextContents(), expected);
+  await writeFile(join(folder, "oversize.png"), "a".repeat(limit + 1));
+  await click(page, "Files");
+  await click(page, "oversize.png");
+  await page
+    .locator("#panel")
+    .getByText(/256 KiB/)
+    .waitFor();
+  assert.ok(await btn(page, "Attach to prompt").isDisabled());
+  await click(page, "Close panel");
+  assert.deepEqual(await chips.allTextContents(), expected);
+  assert.equal(await prompt.inputValue(), "Review this");
+});
+
+test("attachment totals below, at and above 4 MiB include reads still in flight", async (t) => {
+  const { page } = await ownerPage(t);
+  const total = 4 * 1024 * 1024;
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      if (this.name === "waiting.txt")
+        await new Promise((resolve) => (window.finishRead = resolve));
+      return read.call(this);
+    };
+  });
+  const chips = page.locator("#attachment button");
+  await dropAttachment(page, "waiting.txt", 256 * 1024);
+  await page.waitForFunction(() => !!window.finishRead);
+  await dropAttachment(page, "allowed.png", total - 256 * 1024 - 1, true);
+  await chips.first().waitFor();
+  await dropAttachment(page, "last.txt", 1);
+  await chips.nth(1).waitFor();
+  await dropAttachment(page, "excess.txt", 1);
+  await page
+    .getByText("Attachments exceed 4 MiB in total.", { exact: true })
+    .waitFor();
+  await page.evaluate(() => window.finishRead());
+  await chips.nth(2).waitFor();
+  assert.deepEqual(await chips.allTextContents(), [
+    "allowed.png",
+    "last.txt",
+    "waiting.txt",
+  ]);
+});
+
 test("attachment limit covers earlier selections and concurrent file reads", async (t) => {
   const { page, folder } = await ownerPage(t);
   await writeFile(join(folder, "project.png"), Buffer.alloc(1800 * 1024));
@@ -1360,9 +1479,9 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
     page.locator("#composer").evaluate((composer, files) => {
       for (const [name, kib] of files) {
         const dataTransfer = new DataTransfer();
-        dataTransfer.items.add(
-          new File([new Uint8Array(kib * 1024)], name, { type: "image/png" }),
-        );
+        const bytes = new Uint8Array(kib * 1024);
+        bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+        dataTransfer.items.add(new File([bytes], name, { type: "image/png" }));
         composer.dispatchEvent(
           new DragEvent("drop", {
             bubbles: true,
@@ -2443,6 +2562,95 @@ test("tool previews with malformed, withheld or unknown data support only declin
   await page.getByText("Declined all", { exact: true }).waitFor();
 });
 
+test("editor review leaves the draft and Changes panel open and separates recorded writes from the checkout", async (t) => {
+  const { page, folder, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  await repository(folder);
+  await api(token, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  const editor = page.locator("#editor");
+  await editor.fill("Keep these unsaved notes");
+  await click(page, "Files");
+  await click(page, "Changes");
+  await page.locator('[data-act="patch"][data-id="note.txt"]').waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { id } = await api(token, { op: "prompt", id: 2, text: "write test" });
+  const pending = btn(page, "Review waiting tool");
+  await pending.waitFor();
+  await capture(page, "pending-in-editor");
+  await writeFile(join(folder, "external.txt"), "Someone else");
+  await pending.click();
+  const review = page.getByRole("dialog");
+  await review.getByText("proof.txt", { exact: true }).waitFor();
+  await review.getByText(/\d+:\d\d left/).waitFor();
+  await page.keyboard.press("Escape");
+  await pending.click();
+  const decision = apiResponse(page, "dialog");
+  await click(review, "Allow once");
+  const sent = (await decision).request().postDataJSON();
+  assert.equal(sent.id, id);
+  assert.ok(sent.token && sent.name && sent.flag);
+  await pending.waitFor({ state: "detached" });
+  await page.locator('[data-act="patch"][data-id="note.txt"]').waitFor();
+  assert.equal(await editor.inputValue(), "Keep these unsaved notes");
+  assert.ok(page.url().endsWith("#3"));
+  await click(page, "Close panel");
+  await click(page, "Save");
+  await page
+    .locator("#document article")
+    .getByText("Keep these unsaved notes")
+    .waitFor();
+  await click(page, "Show sidebar");
+  await click(page, "write test");
+  await click(page, "Review project changes");
+  const panel = page.locator("#panel");
+  await panel.getByText("Current project changes", { exact: true }).waitFor();
+  const recorded = panel.locator("[data-run-files]");
+  await recorded.waitFor();
+  await capture(page, "project-after-turn");
+  assert.match(await recorded.innerText(), /proof\.txt/);
+  assert.doesNotMatch(await recorded.innerText(), /note\.txt|external\.txt/);
+  assert.match(await panel.innerText(), /earlier work and edits by others/);
+  for (const name of ["proof.txt", "note.txt", "external.txt"])
+    await panel.locator('[data-act="patch"][data-id="' + name + '"]').waitFor();
+  await panel.locator('[data-act="patch"][data-id="external.txt"]').click();
+  await panel.locator(".added").filter({ hasText: "+Someone else" }).waitFor();
+});
+
+test("a replacement turn cannot inherit an approval opened over an editor", async (t) => {
+  const { page, replace, snapshot } = await pairedTurn(t, true);
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  const editor = page.locator("#editor");
+  await editor.fill("Unsaved work");
+  const decisions = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
+      decisions.push(r.postDataJSON());
+  });
+  await click(page, "Review waiting tool");
+  await page.locator("pre.review").filter({ hasText: "Attempt 1" }).waitFor();
+  const live = await replace();
+  await click(page, "Allow once");
+  await page.getByText(/approval is no longer active/).waitFor();
+  assert.deepEqual(decisions, []);
+  assert.deepEqual((await snapshot()).live.dialogs, live.dialogs);
+  await click(page, "Review waiting tool");
+  await page.locator("pre.review").filter({ hasText: "Attempt 2" }).waitFor();
+  const accepted = apiResponse(page, "dialog");
+  await click(page, "Decline");
+  assert.equal((await accepted).status(), 200);
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].token, live.turn);
+  assert.equal(decisions[0].name, live.dialogs[0].id);
+  assert.equal(await editor.inputValue(), "Unsaved work");
+});
+
 test("the session list and Inbox lead to live tool approvals from another space", async (t) => {
   const { page, base, id, snapshot } = await pairedTurn(t, true);
   const row = (await snapshot()).rows.find((p) => p.id === id);
@@ -2864,6 +3072,16 @@ test("membership changes preserve keyboard focus, scroll and pending group text 
   await name.fill("Later");
   const picker = page.getByLabel("Manage group");
   await picker.selectOption(String(second.id));
+  await btn(page, "Remove group").press("Enter");
+  await click(page, "Cancel");
+  await btn(page, "Remove group").waitFor();
+  assert.ok(
+    await btn(page, "Remove group").evaluate(
+      (el) => document.activeElement === el,
+    ),
+  );
+  assert.equal(await picker.inputValue(), String(second.id));
+  assert.equal(await name.inputValue(), "Later");
   const member = page.getByRole("checkbox", { name: "Member" });
   await member.focus();
   // Checking the first member hides Remove group, reducing the scroll range.
@@ -3240,6 +3458,220 @@ test("document markdown retains ordered starts, task state and image description
   assert.match(await article.innerText(), /Example image/);
   assert.equal(await article.locator("input,img,a[href],script").count(), 0);
 });
+test("touch and keyboard menus expose actions and omit folds for archived children", async (t) => {
+  const { base, link, api } = await setup(t);
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, {
+    viewport: { width: 1024, height: 768 },
+    hasTouch: true,
+  });
+  page.setDefaultTimeout(6500);
+  await page.goto(base + "/#owner=" + link);
+  const options = btn(page, "Welcome options");
+  assert.equal(
+    await options.evaluate((el) => getComputedStyle(el).opacity),
+    "1",
+  );
+  await options.tap();
+  await btn(page, "Rename").waitFor();
+  await btn(page, "Close").tap();
+  const toggle = btn(page, "Workspace options");
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await btn(page, "Collapse").press("Enter");
+  await options.waitFor({ state: "hidden" });
+  assert(await toggle.evaluate((el) => document.activeElement === el));
+  await page.keyboard.press("Enter");
+  await btn(page, "Expand").press("Enter");
+  await options.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const show = btn(page, "Show sidebar");
+  await show.tap();
+  await options.tap();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await page.keyboard.press("Escape");
+  assert.equal(await show.getAttribute("aria-expanded"), "false");
+  await show.press("Enter");
+  await btn(page, "Hide sidebar").waitFor();
+  assert.equal(
+    await page.locator("#bar .collapse").getAttribute("aria-expanded"),
+    "true",
+  );
+  await api(await browserToken(page), { op: "archive", id: 3, flag: true });
+  await options.waitFor({ state: "hidden" });
+  await toggle.press("Enter");
+  await btn(page, "New document").waitFor();
+  assert.equal(await btn(page, "Collapse").count(), 0);
+  await page.keyboard.press("Escape");
+  assert(await toggle.evaluate((el) => document.activeElement === el));
+});
+
+test("panel toggles and prompt combobox follow keyboard selection and dismissal", async (t) => {
+  const { page, api } = await ownerPage(t);
+  await api(await browserToken(page), {
+    op: "create",
+    id: 2,
+    kind: "document",
+    name: "Welcome notes",
+  });
+  await btn(page, "Welcome notes").waitFor();
+  const files = btn(page, "Files");
+  assert.equal(await files.getAttribute("aria-expanded"), "false");
+  await files.press("Enter");
+  await btn(page, "Close panel").waitFor();
+  assert.equal(await files.getAttribute("aria-expanded"), "true");
+  assert.equal(
+    await btn(page, "Terminal").getAttribute("aria-expanded"),
+    "false",
+  );
+  await page.keyboard.press("Escape");
+  assert.equal(await files.getAttribute("aria-expanded"), "false");
+  await page.locator('#actions [data-act="model"]').press("Enter");
+  const active = page.locator("#modal .chosen");
+  await active.waitFor();
+  assert.equal(await active.getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("Escape");
+  await page.locator('#actions [data-act="thinking"]').press("Enter");
+  await active.waitFor();
+  assert.equal(await active.getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("Escape");
+  const input = page.getByRole("combobox", { name: "Message", exact: true });
+  await input.fill("@Wel");
+  const selected = page.getByRole("option", { selected: true });
+  await selected.waitFor();
+  assert.equal(await input.getAttribute("aria-expanded"), "true");
+  assert.equal(await input.getAttribute("aria-activedescendant"), "pick0");
+  assert.equal(await selected.getAttribute("id"), "pick0");
+  await input.press("ArrowDown");
+  assert.equal(await input.getAttribute("aria-activedescendant"), "pick1");
+  assert.equal(await selected.getAttribute("id"), "pick1");
+  await input.press("Escape");
+  assert.equal(await input.getAttribute("aria-expanded"), "false");
+  assert.equal(await input.getAttribute("aria-activedescendant"), null);
+  await input.fill("@Welco");
+  await selected.waitFor();
+  await input.press("Enter");
+  assert.equal(await input.getAttribute("aria-expanded"), "false");
+  assert.equal(await input.getAttribute("aria-activedescendant"), null);
+  assert.match(await input.inputValue(), /^@Welcome/);
+});
+
+test("dialog copy success is announced as status without a visible alert", async (t) => {
+  const { page } = await ownerPage(t);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async () => {} },
+    });
+  });
+  await click(page, "Settings");
+  await click(page, "Devices and links");
+  await click(page, "Sign in on another device");
+  await click(page, "Copy link");
+  await page.getByText("Copied", { exact: true }).waitFor();
+  const modal = page.getByRole("dialog");
+  assert.equal(await modal.getByRole("alert").count(), 0);
+  assert.equal(await modal.getByRole("status").innerText(), "Copied");
+});
+
+test("Changes keeps metadata separate from repeated signs in a hunk", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  const git = await repository(folder);
+  await writeFile(join(folder, "note.txt"), "--- old\n");
+  git("add", "note.txt");
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-qm",
+    "Signs",
+  );
+  await writeFile(join(folder, "note.txt"), "+++ new\n");
+  await click(page, "Files");
+  await click(page, "Changes");
+  await page.locator('[data-act="patch"][data-id="note.txt"]').click();
+  await page.locator(".diff .hunk").waitFor();
+  assert.deepEqual(await page.locator(".diff .removed").allTextContents(), [
+    "---- old",
+  ]);
+  assert.deepEqual(await page.locator(".diff .added").allTextContents(), [
+    "++++ new",
+  ]);
+  const text = await page.locator(".diff").innerText();
+  assert.match(text, /^--- .*note\.txt$/m);
+  assert.match(text, /^\+\+\+ .*note\.txt$/m);
+});
+
+test("a trimmed event cannot copy a missing or newer message", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const { destination: id } = await api(token, {
+    op: "message",
+    kind: "session",
+    id: 2,
+    text: "First post",
+    requestId: "first",
+  });
+  await click(page, "First post");
+  const old = await btn(page, "Copy message").elementHandle();
+  await page.evaluate(() => {
+    window.copied = [];
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (s) => window.copied.push(s) },
+    });
+  });
+  // Simulate the server returning a replacement projection after retention.
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "state" || body.id !== id) return route.continue();
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const data = await response.json();
+    if (data) {
+      data.append = false;
+      data.events = data.events.filter((e) => e.text !== "First post");
+    }
+    await route.fulfill({ response, json: data });
+  });
+  await api(token, {
+    op: "message",
+    id,
+    text: "Newer post",
+    requestId: "newer",
+  });
+  await page
+    .locator(".entry .body")
+    .filter({ hasText: "Newer post" })
+    .waitFor();
+  await old.evaluate((button) => {
+    document.body.append(button);
+    button.click();
+    button.remove();
+  });
+  await page.getByText("This message is no longer available.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.copied), []);
+  await click(page, "Copy message");
+  await page.getByText("Copied", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.copied), ["Newer post"]);
+});
+
+test("a superseded item menu cannot act on a newly archived row", async (t) => {
+  const { page, api } = await ownerPage(t);
+  await click(page, "Welcome options");
+  await btn(page, "Rename").waitFor();
+  await api(await browserToken(page), { op: "archive", id: 3, flag: true });
+  await page
+    .locator('#tree [data-id="3"]')
+    .first()
+    .waitFor({ state: "detached" });
+  await click(page, "Rename");
+  await page.getByText("This item has changed. Reopen its options.").waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
 test("sidebar refresh retains keyboard focus on the same action", async (t) => {
   const { page, api } = await ownerPage(t);
   const token = await browserToken(page);
@@ -3262,6 +3694,228 @@ test("sidebar refresh retains keyboard focus on the same action", async (t) => {
     .getByRole("heading", { name: "Welcome" })
     .waitFor();
 });
+async function widgetProposal(t) {
+  const fixture = await ownerPage(t);
+  const { page, api } = fixture;
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "widget",
+    name: "Exports",
+    text: "<p>Export</p>",
+  });
+  await click(page, "Exports");
+  const frame = page.frameLocator("#widget iframe").locator("p");
+  await frame.click();
+  const offer = async (size = 1, name = "report.txt") => {
+    await frame.evaluate(
+      (_, args) => {
+        const file = new Blob([new Uint8Array(args.size)]);
+        void window.bloodwaffle.download(file, args.name);
+      },
+      { size, name },
+    );
+    const save = btn(page.getByRole("dialog"), "Save");
+    await save.waitFor();
+    await until(() => save.isEnabled());
+    return save;
+  };
+  return { ...fixture, frame, token, id, offer };
+}
+
+test("a fresh keyboard gesture saves a widget download once after review", async (t) => {
+  const { page, offer } = await widgetProposal(t);
+  const downloads = [];
+  page.on("download", (file) => downloads.push(file));
+  for (const key of ["Enter", "Space"]) {
+    const save = await offer();
+    await save.focus();
+    const accepted = page.waitForEvent("download");
+    await page.keyboard.press(key);
+    assert.equal((await accepted).suggestedFilename(), "report.txt");
+    await save.waitFor({ state: "hidden" });
+  }
+  assert.equal(downloads.length, 2);
+});
+
+test("a synthetic or obscured widget activation cannot spend a pending pointer gesture", async (t) => {
+  const { page, offer } = await widgetProposal(t);
+  const downloads = [];
+  page.on("download", (file) => downloads.push(file));
+  const save = await offer();
+  await save.hover();
+  await page.mouse.down();
+  await save.evaluate((button) => {
+    button.click();
+    button.form.requestSubmit(button);
+  });
+  assert.ok(await save.isVisible());
+  await page.getByRole("heading", { name: "Save this file?" }).hover();
+  await page.mouse.up();
+  assert.ok(await save.isVisible());
+  assert.equal(downloads.length, 0);
+  await save.focus();
+  await save.evaluate((button) => {
+    const cover = document.createElement("span");
+    cover.style.cssText =
+      "position:fixed;inset:0;z-index:9999;background:white";
+    button.parentElement.append(cover);
+  });
+  await page.keyboard.press("Enter");
+  assert.ok(await save.isVisible());
+  assert.equal(downloads.length, 0);
+  await page.keyboard.press("Escape");
+  await save.waitFor({ state: "hidden" });
+});
+
+test("widget downloads bound file and name sizes, render plain text and keep the reviewed filename", async (t) => {
+  const { page, frame, offer } = await widgetProposal(t);
+  for (const [problem, message] of [
+    ["blob", /Blob/],
+    ["name", /filename/],
+    ["size", /4 MiB/],
+  ]) {
+    const refusal = frame.evaluate(async (_, problem) => {
+      const file =
+        problem === "blob"
+          ? null
+          : new Blob([new Uint8Array(problem === "size" ? 4194305 : 1)]);
+      const name = problem === "name" ? "x".repeat(4097) : "invalid";
+      return window.bloodwaffle
+        .download(file, name)
+        .catch((error) => error.message);
+    }, problem);
+    const outcome = await Promise.race([
+      refusal,
+      btn(page, "Save")
+        .waitFor()
+        .then(() => "Unexpected confirmation"),
+    ]);
+    assert.match(outcome, message);
+    assert.ok(await page.getByRole("dialog").isHidden());
+  }
+  const save = await offer(4194304, " . .<b>hi</b>\u202e?.txt ");
+  const dialog = page.getByRole("dialog");
+  assert.equal(await dialog.locator("b").count(), 0);
+  assert.match(await dialog.innerText(), /_b_hi__b___\.txt · 4194304 bytes/);
+  const event = page.waitForEvent("download");
+  await save.click();
+  const saved = await event;
+  assert.equal(saved.suggestedFilename(), "_b_hi__b___.txt");
+  assert.equal((await readFile(await saved.path())).length, 4194304);
+});
+
+test("widget state bounds queued changes, coalesces repeats and retries a real conflict", async (t) => {
+  const { page, frame, api, token, id } = await widgetProposal(t);
+  const updates = [];
+  let race = false;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "widget-state") {
+      updates.push(body.version);
+      if (race) {
+        race = false;
+        await api(token, {
+          ...body,
+          text: JSON.stringify({ count: 3, other: true }),
+        });
+      }
+    }
+    await route.continue();
+  });
+  const result = await frame.evaluate(async () => {
+    const writes = Array.from({ length: 80 }, () =>
+      window.bloodwaffle.state.change((draft) => {
+        draft.count = 1;
+      }),
+    );
+    const outcomes = await Promise.allSettled(writes);
+    return outcomes.map((r) =>
+      r.status === "fulfilled" ? "" : r.reason.message,
+    );
+  });
+  assert.equal(result.filter((message) => message === "").length, 16);
+  assert.ok(result.slice(16).every((message) => /pending/.test(message)));
+  assert.deepEqual(updates, [1]);
+  race = true;
+  allowApiFailure(page, "widget-state", 409);
+  const saved = await frame.evaluate(async () => {
+    const { state } = window.bloodwaffle;
+    await state.change((draft) => {
+      draft.count++;
+    });
+    return state.value;
+  });
+  assert.deepEqual(updates, [1, 2, 3]);
+  assert.deepEqual(saved, { count: 4, other: true });
+  assert.deepEqual(
+    JSON.parse((await api(token, { op: "state", id })).data),
+    saved,
+  );
+});
+
+test("replacing widget markup dismisses a stale download proposal", async (t) => {
+  const { page, frame, offer, api, token, id } = await widgetProposal(t);
+  const downloads = [];
+  page.on("download", (file) => downloads.push(file));
+  const save = await offer();
+  await save.focus();
+  await api(token, {
+    op: "edit",
+    id,
+    version: 1,
+    text: "<p>Updated export</p>",
+  });
+  await frame.filter({ hasText: "Updated export" }).waitFor();
+  await save.waitFor({ state: "hidden" });
+  await page.keyboard.press("Enter");
+  assert.equal(downloads.length, 0);
+});
+
+test("widget keeps its original channel and skips unchanged data on unrelated polls", async (t) => {
+  const { page, frame, api, token, id } = await widgetProposal(t);
+  await page.locator("#widget iframe").evaluate((iframe) => {
+    const { port1, port2 } = new MessageChannel();
+    iframe.contentWindow.postMessage(
+      {
+        html: "<strong>Replacement</strong>",
+        people: [],
+        data: { changed: true },
+        version: 3,
+      },
+      "*",
+      [port2],
+    );
+    port1.close();
+    window.projections = 0;
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (...args) {
+      if (args[0]?.update) window.projections++;
+      return post.apply(this, args);
+    };
+  });
+  await api(token, { op: "rename", id: 2, name: "Reorganised" });
+  await btn(page, "Reorganised options").waitFor();
+  assert.equal(await frame.innerText(), "Export");
+  assert.deepEqual(
+    await frame.evaluate(() => window.bloodwaffle.state.value),
+    {},
+  );
+  assert.equal(await page.evaluate(() => window.projections), 0);
+  await api(token, {
+    op: "widget-state",
+    id,
+    subject: 1,
+    version: 1,
+    text: '{"count":3}',
+  });
+  await until(() =>
+    frame.evaluate(() => window.bloodwaffle.state.value.count === 3),
+  );
+  assert.equal(await page.evaluate(() => window.projections), 1);
+});
+
 test("widget requests need fresh confirmation after presentation", async (t) => {
   const { page, api, requests } = await ownerPage(t);
   const token = await browserToken(page);

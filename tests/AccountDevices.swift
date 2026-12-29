@@ -26,14 +26,35 @@ extension NativeIntegration {
         sibling.select(id)
         try await eventually("second device") { second.detail?.name == "Renamed" && sibling.detail?.selected == id }
         let targets = [visitor, sibling, second]
+        visitor.accountWindows = { targets }
+        sibling.accountWindows = { targets }
+        defer { visitor.accountWindows = nil; sibling.accountWindows = nil; second.accountWindows = nil }
+        let rejected = visitor.accountAction(.profile("Reject profile"))!
+        precondition(visitor.busy && visitor.closeBlocked && visitor.accountAction(.reload) == nil)
+        let duplicate = sibling.accountAction(.profile("Duplicate profile"))!
+        do {
+            _ = try await duplicate.value
+            preconditionFailure("An account mutation raced the first window.")
+        } catch ClientError.rejected(let message) { precondition(message.contains("other window")) }
+        _ = try await api.perform(Command(op: "release-profile"))
+        do {
+            _ = try await rejected.value
+            preconditionFailure("An account failure was hidden.")
+        } catch ClientError.rejected(let message) { precondition(message == "Profile rejected") }
+        precondition(!visitor.busy && !visitor.closed && !sibling.expired)
+        let saved = visitor.accountAction(.profile("Renamed again"))!
+        precondition(visitor.busy && visitor.accountAction(.reload) == nil)
+        _ = try await api.perform(Command(op: "release-profile"))
+        let update = try await saved.value
+        precondition(!visitor.busy && update.devices != nil)
         sibling.draft?.text = "Pending in another window"
         do {
-            try await visitor.signOut(everywhere: false, windows: targets)
+            _ = try await visitor.accountAction(.signOut(everywhere: false))!.value
             preconditionFailure("Lost another window’s unsaved draft")
         } catch ClientError.rejected {}
         precondition(sibling.draft?.text == "Pending in another window" && !visitor.expired)
         sibling.discardComposer()
-        try await visitor.signOut(everywhere: false, windows: targets)
+        _ = try await visitor.accountAction(.signOut(everywhere: false))!.value
         precondition(visitor.expired && sibling.expired && visitor.snapshot == nil && !second.expired)
         let devices = try await other.api.devices()
         precondition(devices.count == 1 && devices.first?.current == true)
@@ -49,16 +70,24 @@ extension NativeIntegration {
         try await eventually("third device") { thirdStore.detail?.selected == id }
         second.accountWindows = { [weak thirdStore] in [thirdStore].compactMap { $0 } }
         let active = try await other.api.devices()
-        let revokedID = active.first { !$0.current }!.id
+        let reviewed = active.first { !$0.current }!
         thirdStore.draft?.text = "Unsaved work on another device"
         do {
-            try await second.revokeDevice(revokedID)
+            _ = try await second.accountAction(.revoke(reviewed))!.value
             preconditionFailure("Revocation discarded a device’s draft")
         } catch ClientError.rejected {}
         precondition(thirdStore.hasUnsent && !thirdStore.expired)
         thirdStore.discardComposer()
-        try await second.revokeDevice(revokedID)
-        precondition(thirdStore.expired && thirdStore.snapshot == nil && !second.expired)
+        _ = try await api.perform(Command(op: "hold-revoke", id: reviewed.id))
+        let revoking = second.accountAction(.revoke(reviewed))!
+        precondition(second.busy && second.accountAction(.reload) == nil)
+        _ = try await api.perform(Command(op: "release-revoke"))
+        _ = try await revoking.value
+        precondition(!second.busy && thirdStore.expired && thirdStore.snapshot == nil && !second.expired)
+        do {
+            _ = try await second.accountAction(.revoke(reviewed))!.value
+            preconditionFailure("A stale device list was accepted.")
+        } catch ClientError.rejected(let message) { precondition(message.contains("list of devices changed")) }
         let fourthLink = try await other.api.issueLink(.login, id: who, stamp: nil, host: "")
         let fourth = try await WorkspaceAPI.connect(fourthLink, name: "")
         let fourthStore = WorkspaceStore(api: fourth.api)
@@ -71,13 +100,14 @@ extension NativeIntegration {
         } catch ClientError.expired {}
         let unused = try await other.api.issueLink(.login, id: who, stamp: nil, host: "")
         precondition(fourthStore.detail?.who == who && !fourthStore.expired)
+        second.accountWindows = { targets + [fourthStore] }
         fourthStore.draft?.text = "Retain on failed sign-out"
         do {
-            try await second.signOut(everywhere: true, windows: targets + [fourthStore])
+            _ = try await second.accountAction(.signOut(everywhere: true))!.value
             preconditionFailure("Sign out everywhere ignored another active device")
         } catch ClientError.rejected {}
         fourthStore.discardComposer()
-        try await second.signOut(everywhere: true, windows: targets + [fourthStore])
+        _ = try await second.accountAction(.signOut(everywhere: true))!.value
         precondition(fourthStore.expired && fourthStore.snapshot == nil)
         for device in [other.api, fourth.api] {
             do {

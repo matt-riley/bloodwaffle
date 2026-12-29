@@ -60,6 +60,7 @@ private struct ProjectNavigator: View {
     @State private var selection = 0
     @State private var loaded: ProjectQuery?
     @State private var partial = false
+    @State private var skipped = ""
     @State private var failure: String?
     @State private var opening = false
     @State private var preview: String?
@@ -116,8 +117,10 @@ private struct ProjectNavigator: View {
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-            if partial {
-                Text("Partial results. The project scan or 300 matching line limit was reached.")
+            if partial || !skipped.isEmpty {
+                let limit = query.mode == .text && rows.count == 300
+                let notice = limit ? "Partial results. Showing the first 300 matching lines. " : "Partial results. "
+                Text((partial ? notice : "") + skipped)
                     .foregroundStyle(.secondary).font(.callout)
             }
             HStack {
@@ -182,6 +185,7 @@ private struct ProjectNavigator: View {
         selection = 0
         rows = []
         partial = false
+        skipped = ""
         do {
             if input.mode == .files {
                 if catalog == nil {
@@ -201,6 +205,7 @@ private struct ProjectNavigator: View {
                 guard !Task.isCancelled, active, query == input else { return }
                 rows = result.hits.map { Row(path: $0.path, hit: $0) }
                 partial = result.partial
+                skipped = result.skipped ?? ""
             }
             loaded = input
         } catch {

@@ -121,6 +121,14 @@ final class WorkspaceStore {
         visit(.init(id: current.id, event: event), direction: .visit)
     }
 
+    // Keep editors and Git sheets (including their unsaved text) mounted.
+    // The new window fetches its own current decision and turn before review.
+    func openToolReview(_ id: UInt64) {
+        guard !closed, !expired, !reviewingClose, offline == nil,
+              snapshot?.awaitingReview.contains(where: { $0.id == id && $0.needsToolReview }) == true else { return }
+        openConnection?(WorkspaceConnection(api: api, destination: id))
+    }
+
     var hasUnsent: Bool {
         drafts.values.contains { $0.hasContent } || !(messages?.copies(for: windowID).isEmpty ?? true)
     }
@@ -523,16 +531,76 @@ final class WorkspaceStore {
         return remote.api.origin == "https://" + host
     }
 
+    enum AccountAction {
+        case reload, profile(String), link, revoke(AccountDevice), signOut(everywhere: Bool)
+    }
+
+    struct AccountUpdate {
+        var devices: [AccountDevice]?
+        var link: WorkspaceLink?
+        var warning: String?
+    }
+
+    @ObservationIgnored private var changingAccount = false
+
+    // Claim the sheet on the main actor before creating a task. Dismissal,
+    // settings navigation and duplicate submissions see the same busy state.
+    func accountAction(_ action: AccountAction) -> Task<AccountUpdate, Error>? {
+        guard !busy, !closed, !expired, !reviewingClose, offline == nil, let state = snapshot else { return nil }
+        let windows = accountWindows?() ?? [self]
+        guard !windows.contains(where: { $0.changingAccount && sameAccount($0) }) else {
+            return Task { throw ClientError.rejected("Finish the account change in the other window first.") }
+        }
+        busy = true
+        changingAccount = true
+        return Task {
+            defer { changingAccount = false; busy = false; refresh() }
+            do {
+                guard !closed, snapshot?.who == state.who else { throw ClientError.expired }
+                var result = AccountUpdate()
+                switch action {
+                case .reload: break
+                case .profile(let name):
+                    _ = try await api.perform(Command(op: "profile", name: name))
+                case .link:
+                    result.link = try await api.issueLink(.login, id: state.who, stamp: nil, host: state.publicHost ?? "")
+                case .revoke(let device):
+                    try await revokeDevice(device)
+                case .signOut(let everywhere):
+                    try await signOut(everywhere: everywhere, windows: windows)
+                    return result
+                }
+                guard !closed, snapshot?.who == state.who else { throw ClientError.expired }
+                do { result.devices = try await api.devices() }
+                catch ClientError.expired { throw ClientError.expired }
+                catch {
+                    if case .reload = action { throw error }
+                    // A failed refresh must not discard a newly issued link
+                    // or suggest repeating a successful account mutation.
+                    result.warning = "Change saved. Reload the devices list. " + error.localizedDescription
+                }
+                return result
+            } catch ClientError.expired {
+                if !expired { expire() }
+                throw ClientError.expired
+            }
+        }
+    }
+
     private var readyForSignOut: Bool {
-        !hasUnsent && !editing && !busy && !gitBusy && !reviewingClose && !restoring && !navigating &&
+        !hasUnsent && !editing && !gitBusy && !reviewingClose && !restoring && !navigating &&
             shareItem == nil && !showJoin && messages?.hasCopies != true
     }
 
-    func revokeDevice(_ id: UInt64) async throws {
-        guard !busy, !closed, !expired else { throw ClientError.expired }
+    private func revokeDevice(_ device: AccountDevice) async throws {
+        let id = device.id
         let devices = try await api.devices()
-        guard devices.contains(where: { $0.id == id && !$0.current && !$0.pending }) else {
+        guard !closed, !device.current, devices.contains(device) else {
             throw ClientError.rejected("The list of devices changed. Reload and review it again.")
+        }
+        if device.pending {
+            _ = try await api.perform(Command(op: "revoke", id: id))
+            return
         }
         let others = (accountWindows?() ?? []).filter { !$0.closed && $0.api !== api && sameAccount($0) }
         var affected = [WorkspaceStore]()
@@ -541,7 +609,7 @@ final class WorkspaceStore {
                 if try await other.api.devices().contains(where: { $0.id == id && $0.current }) { affected.append(other) }
             } catch ClientError.expired { other.expire() }
         }
-        guard !closed, affected.allSatisfy({ $0.readyForSignOut && $0.settingsPage == nil }) else {
+        guard !closed, affected.allSatisfy({ !$0.busy && $0.readyForSignOut && $0.settingsPage == nil }) else {
             throw ClientError.rejected("Finish edits, settings and unsent drafts on that device before revoking it.")
         }
         affected.forEach { $0.reviewingClose = true }
@@ -550,21 +618,19 @@ final class WorkspaceStore {
         affected.forEach { $0.expire() }
     }
 
-    func signOut(everywhere: Bool, windows: [WorkspaceStore]) async throws {
-        guard !busy, !closed, snapshot != nil else { throw ClientError.expired }
+    private func signOut(everywhere: Bool, windows: [WorkspaceStore]) async throws {
         let targets = ([self] + windows.filter { $0 !== self && !$0.closed }).filter { other in
             other.api === api || (everywhere && sameAccount(other))
         }
         // A voluntary sign-out cannot bypass a draft or confirmation sheet
         // in another window. Keep all work intact if any window is blocked.
         guard targets.allSatisfy({ window in
-            window.readyForSignOut && (window === self || window.settingsPage == nil)
+            window.readyForSignOut && (window === self || (!window.busy && window.settingsPage == nil))
         }) else {
             throw ClientError.rejected("Finish open edits and settings, then send or discard unsent drafts in all affected windows before signing out.")
         }
         targets.forEach { $0.reviewingClose = true }
-        busy = true
-        defer { busy = false; targets.forEach { $0.reviewingClose = false } }
+        defer { targets.forEach { $0.reviewingClose = false } }
         do {
             _ = try await api.perform(Command(op: everywhere ? "logoutAll" : "logout"))
         } catch ClientError.expired {

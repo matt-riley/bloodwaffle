@@ -29,6 +29,7 @@ struct MergeReview: View {
                 if let plan, !plan.changes.isEmpty { navigation(plan) }
             }.padding(16)
             Divider()
+            PendingToolReview(store: store)
             if !review.current || failed || !store.canWatch(review.disk) {
                 HStack {
                     Label(review.tab.diskIssue ?? (review.current

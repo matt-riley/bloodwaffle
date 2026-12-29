@@ -3,7 +3,7 @@ namespace bloodwaffle
 // Only files below the specific folder the owner enabled. Never execute a
 // skill or a template as a script, and never scan the user's home or parents.
 @derive(std.Json)
-struct Suggestion { name: str, description: str, kind: str, path: str, manual: bool = false }
+struct Suggestion { name: str, description: str, kind: str, path: str, version: str, manual: bool = false }
 
 fn local_text(opts: Settings, dir: str, relative: str) -> str needs { Native, std.sys.Fs } {
     let .Ok(path) = try tool_path(opts, dir, relative) else { return "" }
@@ -82,7 +82,8 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
                 relative.push("/SKILL.md")
             }
             if !command_identifier(name) { continue }
-            let (header, body) = split_markdown(local_text(opts, dir, relative))
+            let source = local_text(opts, dir, relative)
+            let (header, body) = split_markdown(source)
             if body.trim().is_empty() { continue }
             let description = header_field(header, "description")
             if template {
@@ -98,7 +99,7 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
                 if item.kind == kind && item.name == name { break true }
             } else { false }
             if !duplicate {
-                out.push(Suggestion { name, kind, description, path: relative,
+                out.push(Suggestion { name, kind, description, path: relative, version: fingerprint(source),
                     manual: header_field(header, "disable-model-invocation") == "true" })
             }
         }

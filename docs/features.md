@@ -40,6 +40,8 @@ All four settings are initially on for machine users. **Read files and search co
 
 When a tool needs approval, reviewers see it in the session list and in **Inbox** on the web or **Awaiting approval** on Mac. Open the session to review the tool and the time left. Each decision expires after 30 minutes. Requests from teammates are counted separately.
 
+While editing or reviewing Git changes, choose **Review waiting tool** in the browser or **Review in New Window** on the Mac. The browser keeps the editor and panel open. The Mac opens the waiting session in another window using the same account. Choose **Review…** there. Closing a preview leaves the decision pending.
+
 Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
 
 On macOS, **Quick Open** (⌘P) and **Search project** (⇧⌘F) use the project file list available to people with machine access and Participant rights. They work without a model. The list respects .gitignore, .ignore and local Git exclusions, skips symlinks and common secret and dependency paths, and includes up to 4,096 files. Text search scans up to 16 MiB of saved UTF-8 source, up to 512 KiB per file, and shows the first match on each of up to 300 matching lines. Queries can contain up to 256 bytes on one line. The panel flags partial scans. Refresh after external changes to get current results.
@@ -61,6 +63,8 @@ Missing, oversized or binary files are skipped unless they have a draft. In that
 In the browser, the Files panel supports previews, new uploads and downloads. If the owner changes the project folder or the server restarts, reopen Files and choose the item again. API clients must return the listing’s opaque `root` value on uploads, downloads and each path attachment. Changes compares the worktree with HEAD and can display patches from the most recent 50 first-parent commits. Git review is read-only. A terminal belongs to the login, tab and item that opened it. Closing the panel, opening Files or navigating away hides the shell. Reopen Terminal on the same item to return to it. Hidden shells expire after 20 minutes without input. Choose **End terminal** before moving the project to another folder. Ending the terminal closes its shell and jobs in the same operating system session. Programs that deliberately detach into a new session manage their own lifetime. The native Mac client can also edit existing project text files up to 512 KiB. It highlights source code, shares Vim motions with the document editor and checks for external changes before replacing a file.
 
 ### Git review and commits
+
+After a run, choose **Review project changes** below the conversation. The comparison covers the current checkout, including earlier work and concurrent edits. **Last run** lists up to 16 paths that successful write or edit tools touched in this session’s most recent run. A listed file may have changed again or been reverted. Shell changes have no attribution here. The list can be incomplete, and changing the session’s project folder hides it. Check the actual patch before staging anything.
 
 On the Mac, choose **Changes** (⇧⌘G) in a workspace or the project editor. It opens on the active file if that file changed. **Local changes** separates the staged patch (HEAD to Git’s index) from the unstaged patch (index to disk). These comparisons include pre-existing edits and changes from other tools. **Working tree vs. HEAD** shows the combined result. You can also inspect the most recent 50 first-parent commits. When **Live** appears, the local comparison updates as files change. Press **⌘R** to refresh manually.
 
@@ -166,6 +170,8 @@ Choose **Open web client** to run a custom widget. The Mac app requests a one-us
 ```
 
 The bridge also provides `state.get()`, `presence.set(value)`, `presence.watch(callback)`, `send(value)` and `download(blob, name)`. State is a versioned JSON object of at most 256 KiB. Presence is transient. Sending to a session and saving a file require user confirmation.
+
+Await each `state.change` before submitting more work. A frame accepts up to 16 pending changes. An identical update keeps the existing version, and a stale source or data version still conflicts. Downloads accept a Blob of up to 4 MiB and a proposed filename up to 4 KiB. The browser removes unsafe characters and displays the suggested filename before saving. Wait for the confirmation button to become available, then activate it once. Escape cancels the proposal.
 
 ## Source map and limits
 

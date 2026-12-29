@@ -1,4 +1,9 @@
-import { sandbox, sampleWidget } from "./widgets.js";
+import {
+  downloadName,
+  saveDownload,
+  sandbox,
+  sampleWidget,
+} from "./widgets.js";
 import {
   accessRequest,
   approvalRequest,
@@ -86,7 +91,7 @@ function icon(key) {
 }
 const esc = escapeText;
 const ell = (value) => '<span class="ellipsis">' + esc(value) + "</span>";
-const button = (act, text, glyph = "", id = "", cls = "row") =>
+const button = (act, text, glyph = "", id = "", cls = "row", pressed) =>
   '<button type="button" data-act="' +
   act +
   '" data-id="' +
@@ -94,6 +99,8 @@ const button = (act, text, glyph = "", id = "", cls = "row") =>
   '" class="' +
   cls +
   '"' +
+  (pressed === undefined ? "" : ' aria-pressed="' + pressed + '"') +
+  (act === "fold" ? ' aria-expanded="' + !folded.has(id) + '"' : "") +
   (act === "open"
     ? ' title="' +
       esc(text) +
@@ -300,8 +307,12 @@ function markdown(html) {
   }
   return t.innerHTML;
 }
-function toast(message) {
-  const el = modal.open ? $("#modalError") : $("#toast");
+function toast(message, error = false) {
+  let el = $("#toast");
+  if (modal.open) {
+    $(error ? "#modalStatus" : "#modalError").hidden = true;
+    el = $(error ? "#modalError" : "#modalStatus");
+  } else el.setAttribute("role", error ? "alert" : "status");
   el.textContent = message;
   el.hidden = false;
   if (!modal.open) {
@@ -310,7 +321,7 @@ function toast(message) {
   }
 }
 function showError(error) {
-  if (error.name !== "AbortError") toast(error.message || String(error));
+  if (error.name !== "AbortError") toast(error.message || String(error), true);
 }
 function run(task) {
   Promise.resolve().then(task).catch(showError);
@@ -327,6 +338,7 @@ function dialog(title, html, onSubmit = null, wide = false) {
     ib("close", "Close", "close", "", "end") +
     '</div><form id="dialogForm">' +
     html +
+    '<p id="modalStatus" role="status" hidden></p>' +
     '<p id="modalError" role="alert" class="error" hidden></p></form>';
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
@@ -572,6 +584,7 @@ function signOut(message = "", remove = true) {
     "#account",
     "#contextActions",
     "#warning",
+    "#waitingTools",
     "#toast",
     "#actions",
     "#where",
@@ -1076,8 +1089,23 @@ function sizePrompt() {
     Math.min(prompt.scrollHeight, window.innerHeight * 0.25) + "px";
 }
 prompt.addEventListener("input", sizePrompt);
+function syncRail() {
+  const visible = small.matches
+    ? app.classList.contains("open")
+    : !app.classList.contains("collapsed");
+  for (const toggle of [
+    $("#rail .brand button"),
+    $("#scrim"),
+    $("#bar .collapse"),
+  ]) {
+    if (!toggle) continue;
+    toggle.setAttribute("aria-controls", "rail");
+    toggle.setAttribute("aria-expanded", String(visible));
+  }
+}
 function setDrawer(open) {
   app.classList.toggle("open", open);
+  syncRail();
   $("#work").inert = open;
   if (open) $("#rail [data-act=rail]").focus();
   else if (small.matches && $("#rail").contains(document.activeElement))
@@ -1216,6 +1244,33 @@ function ellAccount(name) {
   return '<strong class="ellipsis">' + esc(name) + "</strong>";
 }
 function renderBar(p) {
+  const pending =
+    edit || panel ? state.rows.filter((r) => r.awaitingTool && worker(r)) : [];
+  const toolsBanner = $("#waitingTools");
+  toolsBanner.hidden = !pending.length;
+  setHTML(
+    toolsBanner,
+    pending.length === 1
+      ? '<strong class="ellipsis">' +
+          esc(pending[0].name) +
+          "</strong>" +
+          button(
+            "review-tool",
+            "Review waiting tool",
+            "inbox",
+            pending[0].id,
+            "outline small",
+          )
+      : pending.length
+        ? button(
+            "inbox",
+            "Review waiting tools (" + pending.length + ")",
+            "inbox",
+            "",
+            "outline small",
+          )
+        : "",
+  );
   const online = [
     ...new Set(
       state.online.filter((x) => x.id !== state.who).map((x) => x.name),
@@ -1258,6 +1313,16 @@ function renderBar(p) {
       sharing +
       tools,
   );
+  syncRail();
+  for (const toggle of $("#bar").querySelectorAll(
+    '[data-act="files"],[data-act="terminal"]',
+  )) {
+    toggle.setAttribute("aria-controls", "panel");
+    toggle.setAttribute(
+      "aria-expanded",
+      String(toggle.classList.contains("on")),
+    );
+  }
 }
 // The server supplies the available actions and the exact version reviewed.
 const actionButton = (a) =>
@@ -1672,10 +1737,23 @@ function renderChat(p) {
     '<div class="committed" data-room="' +
     p.id +
     '"></div><div class="blank">Start the conversation.</div>' +
+    '<div class="runReview"></div>' +
     '<article class="entry live"><div class="author"><span class="status busy"></span><strong>Bloodwaffle</strong><small></small></div>' +
     '<div class="body"></div><details><summary>Progress</summary><pre></pre></details><div class="dialogs"></div></article>';
   setHTML(el, layout);
   renderEvents(el.firstElementChild, p);
+  setHTML(
+    el.querySelector(".runReview"),
+    worker(p) && !p.running && state.lastRun
+      ? button(
+          "review-project",
+          "Review project changes",
+          "git",
+          p.id,
+          "outline",
+        )
+      : "",
+  );
   el.querySelector(".blank").hidden = p.running || !!state.events.length;
   const tail = el.lastElementChild;
   tail.hidden = !p.running;
@@ -2238,7 +2316,7 @@ function itemMenu(p) {
       add("new-doc", "New document", "file");
       add("new-widget", "New widget", "widget");
     }
-    if (state.rows.some((r) => r.parent === p.id))
+    if (state.children.has(p.id))
       add("fold", folded.has(p.id) ? "Expand" : "Collapse", "down");
     add("pin", p.pinned ? "Unpin" : "Pin", "pin");
     if (p.role >= 3 && p.id !== 1) add("rename", "Rename", "edit");
@@ -2255,6 +2333,21 @@ function itemMenu(p) {
   } else if (p.archived && p.role >= 3) add("restore", "Restore", "archive");
   else list = "<p>Restore the parent space to access this item.</p>";
   dialog(p.name, '<div class="menu">' + list + "</div>");
+  $("#dialogForm").onclick = (event) => {
+    const current = row(p.id);
+    if (
+      current &&
+      current.active === p.active &&
+      current.role === p.role &&
+      current.name === p.name &&
+      current.pinned === p.pinned &&
+      current.isolated === p.isolated
+    )
+      return;
+    event.stopPropagation();
+    modal.close();
+    toast("This item has changed. Reopen its options.");
+  };
 }
 async function update(op, data) {
   const r = await api(op, data);
@@ -2392,7 +2485,13 @@ function accessChanges(id, data, render) {
       const decision = ask(...confirmation);
       active = $("#dialogForm");
       if (!(await decision)) {
-        if (op === "retire" && current()) render(data);
+        if (op === "retire" && current()) {
+          render(data);
+          modal
+            .querySelector('[data-act=retire][data-id="' + body.subject + '"]')
+            ?.focus({ preventScroll: true });
+          modal.scrollTop = scroll;
+        }
         return;
       }
       if (!current()) return;
@@ -2673,6 +2772,7 @@ function people(data, selectedGroup = 0, draft = "") {
     const { act, id } = button.dataset;
     const subject = Number(id);
     const target = data.rows.find((row) => row.id === subject);
+    if (!target) return;
     const focus = '[data-id="' + subject + '"]';
     switch (act) {
       case "work":
@@ -2934,7 +3034,7 @@ function choices() {
       "<hr>" +
       button("attach-device", "Attach from this device", "up") +
       button("attach-project", "Browse project files", "folder") +
-      '<p class="dim">Attach up to eight items. The model receives their contents, and answers are visible to everyone in this session.</p>';
+      '<p class="dim">Attach up to eight items, 256 KiB per text file or document and 4 MiB in total. Images can be PNG, JPEG, GIF or WebP. The model receives their contents, and answers are visible to everyone in this session.</p>';
     if (p.role >= 3)
       list +=
         "<hr>" +
@@ -3008,6 +3108,7 @@ async function models() {
             "terminal",
             "",
             "row " + (!model ? "chosen" : ""),
+            !model,
           )
         : "") +
       state.models
@@ -3018,6 +3119,7 @@ async function models() {
             m === model ? "check" : "",
             m,
             "row " + (m === model ? "chosen" : ""),
+            m === model,
           ),
         )
         .join("") +
@@ -3111,10 +3213,42 @@ function showToolPreview(container, blocks) {
     container.append(title, block);
   }
 }
-function agentDialog(turn) {
+// A document editor and the project panel must stay mounted while a different
+// session asks for approval. Read its decision without navigating or moving
+// presence. Recheck that exact decision before submitting its turn token.
+async function reviewInPlace(id) {
+  const source = selected,
+    form = modal.open && $("#dialogForm");
+  const review = await api("state", { id });
+  if (
+    source !== selected ||
+    navigation ||
+    (form ? !form.isConnected || !modal.open : modal.open)
+  )
+    return;
+  if (
+    review.instance !== instance ||
+    review.selected !== id ||
+    !review.live.dialogs.length
+  )
+    return toast("This approval is no longer active.");
+  review.live.approvalDeadline = performance.now() + review.live.approvalMs;
+  agentDialog(
+    { id, token: review.live.turn, name: review.live.dialogs[0].id },
+    review,
+  );
+}
+function agentDialog(turn, review = null) {
   const credential = auth;
-  const d = state.live.dialogs.find((d) => d.id === turn.name);
-  if (!d || !currentTurn(turn)) return;
+  const d = (review || state).live.dialogs.find((d) => d.id === turn.name);
+  const current = () =>
+    review
+      ? review.instance === instance &&
+        worker(row(turn.id)) &&
+        row(turn.id).awaitingTool
+      : currentTurn(turn) &&
+        state.live.dialogs.some((entry) => entry.id === turn.name);
+  if (!d || !turn.token || !current()) return;
   const control =
     d.method === "select"
       ? '<select name="text">' +
@@ -3128,6 +3262,13 @@ function agentDialog(turn) {
   dialog(
     d.title || "Approval required",
     '<p class="approvalTime" role="timer"></p>' +
+      (review
+        ? '<p class="dim">' +
+          esc(row(turn.id).name) +
+          " · " +
+          esc(review.folder) +
+          "</p>"
+        : "") +
       (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
       '<div class="toolPreview"></div>' +
       control +
@@ -3143,14 +3284,11 @@ function agentDialog(turn) {
   function showTime() {
     if (!form.isConnected || !modal.open) return;
     const timer = form.querySelector(".approvalTime");
-    if (
-      !currentTurn(turn) ||
-      !state.live.dialogs.some((entry) => entry.id === turn.name)
-    ) {
+    if (!current()) {
       timer.textContent = "Review closed";
       return;
     }
-    const deadline = state.live.approvalDeadline;
+    const deadline = (review || state).live.approvalDeadline;
     if (!deadline) return;
     const left = Math.ceil((deadline - performance.now()) / 1000);
     timer.textContent =
@@ -3170,17 +3308,24 @@ function agentDialog(turn) {
   async function respond(flag, text = "") {
     if (form.inert || !form.isConnected || !modal.open || credential !== auth)
       return;
-    if (
-      !currentTurn(turn) ||
-      !state.live.dialogs.some((entry) => entry.id === turn.name)
-    ) {
-      modal.close();
-      return toast(
-        "This approval is no longer active. Review the current turn.",
-      );
-    }
     form.inert = true;
     try {
+      const checked = review && (await api("state", { id: turn.id }));
+      if (!form.isConnected || !modal.open || credential !== auth) return;
+      if (
+        !current() ||
+        (review &&
+          (checked.instance !== review.instance ||
+            checked.selected !== turn.id ||
+            checked.folder !== review.folder ||
+            checked.live.turn !== turn.token ||
+            !checked.live.dialogs.some((entry) => entry.id === turn.name)))
+      ) {
+        modal.close();
+        return toast(
+          "This approval is no longer active. Review the current turn.",
+        );
+      }
       await execute(
         turnRequest("dialog", {
           id: turn.id,
@@ -3293,7 +3438,8 @@ let reviewFolder = "",
   reviewPath = "";
 async function changes(commit = "", path = "") {
   const id = selected,
-    folder = reviewFolder;
+    folder = reviewFolder,
+    run = state.lastRun;
   closePanel();
   reviewCommit = commit;
   reviewPath = path;
@@ -3341,16 +3487,19 @@ async function changes(commit = "", path = "") {
       const pages = [r];
       function display(index) {
         const r = pages[index];
+        let inHunk = index > 0 && pages[index - 1].inHunk;
         const lines = r.patch.split("\n").map((line) => {
+          if (line.startsWith("@@")) inHunk = true;
           const style = line.startsWith("@@")
             ? "hunk"
-            : line.startsWith("+")
+            : inHunk && line.startsWith("+")
               ? "added"
-              : line.startsWith("-")
+              : inHunk && line.startsWith("-")
                 ? "removed"
                 : "";
           return '<span class="' + style + '">' + esc(line) + "</span>";
         });
+        r.inHunk = inHunk;
 
         const controls =
           r.patchTruncated || index > 0
@@ -3393,11 +3542,30 @@ async function changes(commit = "", path = "") {
       display(0);
       return;
     }
-    const title = commit ? r.history.at(-1).subject : "Working tree";
+    const title = commit ? r.history.at(-1).subject : "Current project changes";
+    const recorded =
+      !commit && run?.folder === folder
+        ? "<div data-run-files><strong>Last run · direct writes and edits</strong>" +
+          (run.paths.length
+            ? "<ul>" +
+              run.paths
+                .map((path) => "<li><code>" + esc(path) + "</code></li>")
+                .join("") +
+              "</ul>"
+            : "<p>None recorded.</p>") +
+          (run.partial
+            ? "<p>The list is incomplete. Shell activity and some paths may be missing.</p>"
+            : "") +
+          "</div>"
+        : "";
     el.innerHTML =
       "<h3>" +
       esc(title) +
       "</h3>" +
+      (commit
+        ? ""
+        : '<p class="dim checkoutNote">This checkout can include earlier work and edits by others, even in files the agent touched.</p>' +
+          recorded) +
       (r.files
         .map(
           (f) =>
@@ -3458,6 +3626,9 @@ async function files(path = "") {
         '<div class="file-actions">' +
         upload +
         "</div>" +
+        (r.truncated
+          ? '<p role="status">Showing only the first 5,000 entries. This folder has more items.</p>'
+          : "") +
         (ordered
           .map((f) =>
             button(
@@ -3477,7 +3648,16 @@ async function files(path = "") {
           : "") +
         "</div>";
       const attachButton = el.querySelector('[data-act="attach-path"]');
-      if (attachButton) attachButton.dataset.size = r.size;
+      if (attachButton) {
+        attachButton.dataset.size = r.size;
+        if (!r.preview && r.size > textLimit) {
+          attachButton.disabled = true;
+          const note = document.createElement("p");
+          note.setAttribute("role", "status");
+          note.textContent = textLimitMessage;
+          el.append(note);
+        }
+      }
       const pre = document.createElement("pre");
       pre.textContent = r.preview || r.text;
       el.append(pre);
@@ -3647,10 +3827,32 @@ function selectList(title, rows, action) {
       "</div>",
   );
 }
+const placeActions = new Set([
+  "open",
+  "menu",
+  "fold",
+  "pin",
+  "restore",
+  "archive-item",
+  "review-tool",
+  "rename",
+  "new-project",
+  "new-chat",
+  "new-doc",
+  "new-widget",
+  "widget-code",
+  "versions",
+  "defaults",
+  "coding",
+  "privacy",
+  "share",
+]);
 async function act(key, value, size) {
   if (navigation) return;
   const id = Number(value),
-    p = row(id) || item();
+    p = placeActions.has(key) ? row(id) : item();
+  if (!p && placeActions.has(key))
+    return toast("This item is no longer available.");
   switch (key) {
     case "retry-route":
       if (startupRetry && auth) await navigate(startupRetry.id, true);
@@ -3662,6 +3864,7 @@ async function act(key, value, size) {
       if (small.matches) setDrawer(!app.classList.contains("open"));
       else {
         app.classList.toggle("collapsed");
+        syncRail();
         $(
           app.classList.contains("collapsed")
             ? "#bar .collapse"
@@ -3733,6 +3936,7 @@ async function act(key, value, size) {
       itemMenu(p);
       break;
     case "fold":
+      if (!state.children.has(id)) return modal.close();
       if (folded.has(id)) folded.delete(id);
       else folded.add(id);
       modal.close();
@@ -3771,6 +3975,7 @@ async function act(key, value, size) {
       break;
     case "review-tool":
       if (!p?.awaitingTool || !worker(p)) return;
+      if (edit || panel) return reviewInPlace(id);
       await navigate(id);
       if (selected !== id) return;
       if (!state.live.dialogs.length)
@@ -4003,6 +4208,7 @@ async function act(key, value, size) {
                 t === level ? "check" : "",
                 t,
                 "row " + (t === level ? "chosen" : ""),
+                t === level,
               ),
             )
             .join("") +
@@ -4055,9 +4261,12 @@ async function act(key, value, size) {
       prompt.focus();
       break;
     }
-    case "copy-event":
-      await copy(state.events.find((e) => e.id === id).text);
+    case "copy-event": {
+      const event = state.events.find((e) => e.id === id);
+      if (!event) return toast("This message is no longer available.");
+      await copy(event.text);
       break;
+    }
     case "edit":
       beginEditing();
       break;
@@ -4091,6 +4300,11 @@ async function act(key, value, size) {
       break;
     case "browse":
       await files(folderPath);
+      break;
+    case "review-project":
+      if (selected !== id || !worker(p) || p.running || !state.lastRun) return;
+      reviewFolder = state.folder;
+      await changes();
       break;
     case "changes":
       await changes();
@@ -4162,6 +4376,7 @@ run(boot);
 poll();
 
 function stopWidget() {
+  if (modal.querySelector("[data-widget-proposal]")) modal.close();
   if (widget) widget.close();
   widget = null;
   $("#widget").replaceChildren();
@@ -4172,42 +4387,60 @@ function askWidget(title, text, accept) {
   const result = ask(title, text, accept);
   const control = modal.querySelector('[type="submit"]');
   const form = control.form;
+  form.dataset.widgetProposal = "";
   control.disabled = true;
-  let armed = false;
+  let pointer = false,
+    confirmed = false;
   const timer = setTimeout(() => {
     control.disabled = false;
   }, 500);
   modal.addEventListener("close", () => clearTimeout(timer), { once: true });
   control.addEventListener("pointerdown", (e) => {
-    armed = !control.disabled && e.isTrusted && e.button === 0 && e.isPrimary;
+    pointer = !control.disabled && e.isTrusted && e.button === 0 && e.isPrimary;
   });
   control.addEventListener("keydown", (e) => {
-    armed =
-      !control.disabled &&
-      e.isTrusted &&
-      !e.repeat &&
-      !e.isComposing &&
-      ["Enter", " "].includes(e.key);
+    if ((e.repeat || e.isComposing) && ["Enter", " "].includes(e.key))
+      e.preventDefault();
   });
   control.addEventListener("blur", () => {
-    armed = false;
+    pointer = false;
   });
   control.addEventListener("pointercancel", () => {
-    armed = false;
+    pointer = false;
   });
-  form.addEventListener("submit", (e) => {
+  // Keyboard and assistive activation can produce a trusted click without
+  // pointer events. A script cannot authorise a submit using a held pointer.
+  control.addEventListener("click", (e) => {
+    e.preventDefault();
+    const fresh = e.detail === 0 || pointer;
+    pointer = false;
+    const box = control.getBoundingClientRect();
+    const visible = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2,
+    );
     if (
-      !armed ||
-      e.submitter !== control ||
+      !fresh ||
+      !e.isTrusted ||
+      control.disabled ||
+      !control.isConnected ||
+      !control.contains(visible) ||
       !document.hasFocus() ||
       document.hidden ||
       !modal.open ||
       navigation
-    ) {
+    )
+      return;
+    confirmed = true;
+    form.requestSubmit(control);
+    confirmed = false;
+  });
+  form.addEventListener("submit", (e) => {
+    if (!confirmed || e.submitter !== control) {
       e.preventDefault();
       e.stopPropagation();
     }
-    armed = false;
+    confirmed = false;
   });
   return result;
 }
@@ -4434,6 +4667,9 @@ async function versions(p, version = 0) {
 }
 
 const pendingFiles = new WeakMap();
+const textLimit = 256 * 1024;
+const textLimitMessage =
+  "Limit each text attachment to 256 KiB. Larger attachments must be PNG, JPEG, GIF or WebP.";
 const documentFile = (doc) => ({ document: doc.id, version: doc.version });
 function checkAttachments(files) {
   const all = [...attachments, ...files];
@@ -4446,6 +4682,7 @@ function checkAttachments(files) {
       throw new Error(
         "An attached document changed or is unavailable. Remove it and review the current version.",
       );
+    if (doc.documentBytes > textLimit) throw new Error(textLimitMessage);
   }
   const bytes = all.reduce(
     (n, f) => n + (f.document ? row(f.document)?.documentBytes || 0 : f.size),
@@ -4472,6 +4709,23 @@ async function loadFile(file) {
   for (let i = 0; i < bytes.length; i += 8192)
     binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return { name: file.name, size: file.size, data: btoa(binary) };
+}
+async function loadAttachment(file) {
+  if (file.size > textLimit) {
+    // Match image_type's prefixes before reading a large local attachment.
+    // The server checks the actual submitted bytes, including project files.
+    const header = String.fromCharCode(
+      ...new Uint8Array(await file.slice(0, 12).arrayBuffer()),
+    );
+    if (
+      !header.startsWith("\x89PNG\r\n\x1a\n") &&
+      !header.startsWith("\xff\xd8\xff") &&
+      !header.startsWith("GIF8") &&
+      !(header.startsWith("RIFF") && header.endsWith("WEBP"))
+    )
+      throw new Error(textLimitMessage);
+  }
+  return loadFile(file);
 }
 function chooseFiles(upload) {
   const picker = document.createElement("input"),
@@ -4519,7 +4773,7 @@ async function attachLocal(files, id) {
   pending.add(files);
   let contents;
   try {
-    contents = await Promise.all(files.map(loadFile));
+    contents = await Promise.all(files.map(loadAttachment));
   } finally {
     pending.delete(files);
   }
@@ -4530,13 +4784,7 @@ async function downloadFile(path) {
   const r = await api("download", { id, root: folderRoot, folder: path });
   if (id !== selected || !worker(item())) return;
   const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(
-    new Blob([bytes], { type: "application/octet-stream" }),
-  );
-  a.download = path.split("/").at(-1);
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  saveDownload(bytes, downloadName(path.split("/").at(-1)));
 }
 prompt.addEventListener("paste", (e) => {
   if (!worker(item()) || !e.clipboardData?.files.length || item().running)
@@ -4825,6 +5073,7 @@ function clearSuggestions() {
   choicesAtCursor = [];
   $("#mentions").hidden = true;
   $("#mentions").replaceChildren();
+  prompt.setAttribute("aria-expanded", "false");
   prompt.removeAttribute("aria-activedescendant");
 }
 function highlight(step) {
@@ -4893,7 +5142,7 @@ prompt.addEventListener("input", () => {
               i +
               '" id="pick' +
               i +
-              '" role="option">' +
+              '" role="option" tabindex="-1">' +
               icon(
                 c.kind === "document"
                   ? "file"
@@ -4909,6 +5158,7 @@ prompt.addEventListener("input", () => {
           )
           .join("");
         box.hidden = false;
+        prompt.setAttribute("aria-expanded", "true");
         highlight(0);
       }),
     90,

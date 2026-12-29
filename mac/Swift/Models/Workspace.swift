@@ -102,6 +102,12 @@ struct PlanAction: Decodable, Equatable {
 }
 
 struct Snapshot: Decodable {
+    struct RunFiles: Decodable {
+        let folder: String
+        let paths: [String]
+        let partial: Bool
+    }
+    let lastRun: RunFiles?
     struct Live: Decodable {
         let partial, tool, progress: String
         var turn: String?

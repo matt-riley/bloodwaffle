@@ -307,15 +307,20 @@ struct Composer: View {
 
     private func pick(_ index: Int) {
         guard query == suggestions.query else { suggestions.cancel(); return }
-        do { focus.request(try suggestions.choose(index, store: store), after: store.draft?.text) }
-        catch { attachmentError = error.localizedDescription }
+        let selected = suggestions.query
+        Task {
+            guard query == selected, suggestions.query == selected else { return }
+            do {
+                let cursor = try await suggestions.choose(index, store: store)
+                focus.request(cursor, after: store.draft?.text)
+            } catch is CancellationError { }
+            catch { attachmentError = error.localizedDescription }
+        }
     }
 
     private func key(_ key: UInt16) -> Bool {
         guard query == suggestions.query, !suggestions.items.isEmpty else { return false }
-        do {
-            return try suggestions.key(key, store: store) { focus.request($0, after: store.draft?.text) }
-        } catch { attachmentError = error.localizedDescription; return true }
+        return suggestions.key(key, selected: pick)
     }
 }
 

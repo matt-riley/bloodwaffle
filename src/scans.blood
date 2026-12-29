@@ -6,34 +6,83 @@ namespace bloodwaffle
 struct ScanTask { serial: u64, call: Call, folder: str, dir: str, coding: Coding }
 struct ScanResult { serial: u64, text: str, failed: bool, coding: Coding }
 
+struct ProjectWork<T> { input: T, flag: std.sync.Shared<std.sync.Atomic<bool>> }
+struct ProjectWorker<T> {
+    serial: u64, epoch: u64, flag: std.sync.Shared<std.sync.Atomic<bool>>, thread: std.sys.Thread<T>
+}
+
 struct Scans {
     serial: u64 = 0
     epoch: u64 = 0
-    inspections: Vec<std.sys.Thread<Inspection>> = Vec.new_linear<std.sys.Thread<Inspection>>()
-    threads: Vec<std.sys.Thread<ScanResult>> = Vec.new_linear<std.sys.Thread<ScanResult>>()
+    inspections: Vec<ProjectWorker<Inspection>> = Vec.new_linear<ProjectWorker<Inspection>>()
+    threads: Vec<ProjectWorker<ScanResult>> = Vec.new_linear<ProjectWorker<ScanResult>>()
 }
 
-fn scan_project(task: ScanTask) -> str needs { Native, std.sys.Fs } fails { Problem } {
+fn scan_project(task: ScanTask, cancelled: std.sync.Atomic<bool>) -> str needs { Native, std.sys.Fs } fails { Problem } {
     let opts = Settings { folder: task.folder.clone(), coding: task.coding }
     let doc = std.json.Doc.parse(task.call.args) ?? fail invalid("Malformed tool arguments.")
-    search_project(task.call.name, doc.root(), opts, task.dir)?
+    search_project(task.call.name, doc.root(), opts, task.dir, cancelled)?
 }
 
 fn start_scan(mut scans: Scans, call: Call, opts: Settings, dir: str) -> u64 needs { Native, std.sys.Fs, std.sys.Threads } {
     scans.serial += 1
     let task = ScanTask { serial: scans.serial, call: call.clone(), folder: opts.folder.clone(),
         dir: dir.clone(), coding: opts.coding }
-    let spawned = std.sys.Thread.spawn(move task, { move input =>
-        let result = try scan_project(input)
+    let flag = std.sync.Shared.new_atomic(false)
+    let work = ProjectWork { input: move task, flag: flag.share() }
+    let spawned = std.sys.Thread.spawn(move work, { move item =>
+        let ProjectWork { input, flag: signal } = move item
+        let result = signal.with { cell => try scan_project(input, cell) }
+        std.sync.Shared.release_atomic(move signal)
         match result {
             .Ok(text) => ScanResult { serial: input.serial, text, failed: false, coding: input.coding }
             .Err(e) => ScanResult { serial: input.serial, text: e.error, failed: true, coding: input.coding }
         }
     })
-    match spawned {
-        .Ok(thread) => { scans.threads.push_linear(move thread); scans.serial }
-        .Err(_) => 0
+    register_worker(mut scans.threads, scans.serial, scans.epoch, move flag, move spawned)
+}
+
+fn register_worker<A, T>(mut workers: Vec<ProjectWorker<T>>, serial: u64, epoch: u64, move flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    move spawned: Result<std.sys.Thread<T>, std.sys.Thread.SpawnError<ProjectWork<A>>>) -> u64 {
+    match move spawned {
+        .Ok(thread) => {
+            workers.push_linear(ProjectWorker { serial, epoch, flag: move flag, thread: move thread })
+            serial
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg: original, .. } = move e
+            let ProjectWork { flag: signal, .. } = move original
+            std.sync.Shared.release_atomic(move signal)
+            std.sync.Shared.release_atomic(move flag)
+            0
+        }
     }
+}
+
+fn cancel_work(flag: std.sync.Shared<std.sync.Atomic<bool>>) {
+    flag.with { cell => cell.store(true, .Relaxed) }
+}
+
+fn check_cancelled(cancelled: std.sync.Atomic<bool>) fails { Problem } {
+    if cancelled.load(.Relaxed) { fail conflict("Project operation cancelled.") }
+}
+
+// Serials are unique across both pools and never reused by a new turn.
+fn current_worker<T>(worker: ProjectWorker<T>, rt: Runtime) -> bool {
+    if worker.epoch == rt.scans.epoch {
+        for job in rt.jobs.view_linear() {
+            if job.stopping || job.ended || !job.error.is_empty() { continue }
+            if job.scan == worker.serial || job.inspectionId == worker.serial { return true }
+        }
+    }
+    cancel_work(worker.flag)
+    false
+}
+
+fn join_worker<T: std.Portable>(move worker: ProjectWorker<T>) -> T {
+    let ProjectWorker { thread, flag, .. } = move worker
+    std.sync.Shared.release_atomic(move flag)
+    std.sys.Thread.join(move thread)
 }
 
 // Join only completed workers while servicing requests. A cancelled turn
@@ -42,30 +91,45 @@ fn collect_scans(mut rt: Runtime) {
     let n = rt.scans.threads.len()
     while n > 0 {
         n -= 1
-        if !std.sys.Thread.is_finished(rt.scans.threads.view_linear()[n]) { continue }
-        let .Ok(thread) = try rt.scans.threads.swap_remove(n) else { continue }
-        let result = std.sys.Thread.join(move thread)
+        let current = current_worker(rt.scans.threads.view_linear()[n], rt)
+        if !std.sys.Thread.is_finished(rt.scans.threads.view_linear()[n].thread) { continue }
+        let .Ok(worker) = try rt.scans.threads.swap_remove(n) else { continue }
+        let result = join_worker(move worker)
+        if !current { continue }
         for job in mut rt.jobs {
             if job.scan == result.serial {
-                job.scanResult = .Some(result.clone())
+                job.scanResult = .Some(result)
                 break
             }
         }
     }
 }
 
-fn close_scans(move scans: Scans) {
-    let Scans { threads, inspections, .. } = move scans
-    for worker in move inspections { let _ = std.sys.Thread.join(move worker) }
-    for thread in move threads { let _ = std.sys.Thread.join(move thread) }
+fn cancel_scans(scans: Scans) {
+    for worker in scans.inspections.view_linear() { cancel_work(worker.flag) }
+    for worker in scans.threads.view_linear() { cancel_work(worker.flag) }
 }
 
-test "a failed worker spawn never consumes a search slot" {
-    provide { Native, std.sys.Host, std.sys.Threads.Denied } {
+fn close_scans(move scans: Scans) {
+    cancel_scans(scans)
+    let Scans { threads, inspections, .. } = move scans
+    for worker in move inspections { let _ = join_worker(move worker) }
+    for worker in move threads { let _ = join_worker(move worker) }
+}
+
+test "a failed worker spawn never consumes a search or inspection slot" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
         let scans = Scans {}
         defer close_scans(move scans)
         let call = Call { name: "repo_map", args: "{}" }
         assert start_scan(mut scans, call, Settings { folder: "/project" }, "/data") == 0
         assert scans.threads.is_empty()
+        let db = fresh("Owner", "/project", 1)
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        let job = Job { id: 2, who: OWNER, login: 1, model, started: 1, inspection: .BeforeShell,
+            children: Vec.new_linear<std.sys.IoChild>() }
+        defer close_job(move job)
+        assert start_inspection(mut scans, job, db.places[1], Settings { folder: "/project" }, "/data") == 0
+        assert scans.inspections.is_empty()
     }
 }

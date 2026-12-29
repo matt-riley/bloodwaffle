@@ -31,7 +31,7 @@ fn resolve_operand(opts: Settings, dir: str, path: str, intent: Operand) -> str 
     dest
 }
 
-struct FileResult { text: str, fullRead: str = "" }
+struct FileResult { text: str, fullRead: str = "", written: str = "" }
 
 fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mut gate: Verification, delivered: Vec<DeliveredRead>) -> FileResult needs { Native, std.sys.Fs, std.sys.Random } fails { Problem } {
     if !coding_enabled(opts.coding, call.name) { fail denied() }
@@ -56,8 +56,9 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         }
         let hash = fingerprint(text)
         remember_file(mut seen, path, hash)
-        mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash, prior)
-        return FileResult { text: "Wrote ${text.len()} bytes to $label" }
+        let written = std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone()
+        mark_edit(mut gate, written, expected, hash, prior)
+        return FileResult { text: "Wrote ${text.len()} bytes to $label", written }
     }
     if call.name == "read" || call.name == "edit" {
         let path = resolve_operand(opts, dir, requested, if call.name == "edit" { .Modify } else { .File })?
@@ -91,8 +92,9 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         replace_project(path, original, updated)?
         let hash = fingerprint(updated)
         remember_file(mut seen, path, hash)
-        mark_edit(mut gate, std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone(), expected, hash, debug_lines(original))
-        return FileResult { text: "Edited $label" }
+        let written = std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone()
+        mark_edit(mut gate, written, expected, hash, debug_lines(original))
+        return FileResult { text: "Edited $label", written }
     }
     fail invalid("Unknown tool.")
 }

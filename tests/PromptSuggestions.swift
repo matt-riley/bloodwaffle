@@ -26,6 +26,43 @@ extension NativeIntegration {
             store.discardComposer()
         }
         let menu = PromptSuggestions()
+        // Drive the same query identity used by the composer's .task(id:).
+        // Fast keystrokes cancel work during the debounce. Three unrelated
+        // conversations must not restart a settled template lookup.
+        let start = try await api.perform(Command(op: "count-suggestions")).id
+        for input in ["/", "/r", "/re"] {
+            store.draft?.text = input
+            let query = PromptQuery(store, cursor: NSRange(location: input.utf16.count, length: 0))
+            let typing = Task { await menu.update(query, store: store) }
+            await Task.yield()
+            typing.cancel()
+            await typing.value
+        }
+        store.draft?.text = "/rev"
+        let caret = NSRange(location: 4, length: 0)
+        var settled = PromptQuery(store, cursor: caret)
+        await menu.update(settled, store: store)
+        for n in 1...3 {
+            let item = try await api.perform(Command(op: "create", id: 2, name: "Other conversation \(n)", kind: "session"))
+            store.refresh()
+            try await eventually("unrelated conversation") { store.detail?.place(item.id) != nil }
+            let next = PromptQuery(store, cursor: caret)
+            if next != settled { await menu.update(next, store: store) }
+            settled = next
+        }
+        let count = try await api.perform(Command(op: "count-suggestions")).id - start
+        guard count == 1 else { throw ClientError.rejected("Unrelated conversations caused \(count) suggestion requests.") }
+        precondition(menu.items.map(\.name) == ["review"])
+        let template = prompts.appendingPathComponent("review.md")
+        let original = try String(contentsOf: template, encoding: .utf8)
+        try (original + " changed").write(to: template, atomically: true, encoding: .utf8)
+        do {
+            try await menu.choose(0, store: store)
+            preconditionFailure("Accepted a changed template under the same name and description")
+        } catch ClientError.rejected {}
+        precondition(store.draft?.text == "/rev")
+        try original.write(to: template, atomically: true, encoding: .utf8)
+        store.discardComposer()
         try await verifyPromptInput(store: store, menu: menu, sample: prompts.appendingPathComponent("review.md"))
         func show(_ input: String, _ prefix: String? = nil) async {
             store.draft?.text = input
@@ -41,15 +78,15 @@ extension NativeIntegration {
         precondition(menu.items.contains { $0.name == "check" && $0.kind == "skill" })
         await show("🧇 @Des tail", "🧇 @Des")
         precondition(menu.items.first?.document == page.id)
-        let cursor = try menu.choose(0, store: store)
+        let cursor = try await menu.choose(0, store: store)
         precondition(store.draft?.text == "🧇 @Design  tail" && cursor == "🧇 @Design ".utf16.count)
         precondition(store.draft?.attachments.count == 1)
         await show("@des")
-        _ = try menu.choose(0, store: store)
+        _ = try await menu.choose(0, store: store)
         precondition(store.draft?.attachments.count == 1)
         await show("/rev")
         precondition(menu.items.map(\.name) == ["review"])
-        _ = try menu.choose(0, store: store)
+        _ = try await menu.choose(0, store: store)
         precondition(store.draft?.text == "/review ")
         await show("a /rev")
         precondition(menu.items.isEmpty)
@@ -59,7 +96,7 @@ extension NativeIntegration {
         precondition(menu.move(1) && menu.index == 1)
         store.draft?.audience = .team
         do {
-            _ = try menu.choose(0, store: store)
+            _ = try await menu.choose(0, store: store)
             preconditionFailure("An outdated suggestion was inserted")
         } catch ClientError.rejected {}
         store.discardComposer()

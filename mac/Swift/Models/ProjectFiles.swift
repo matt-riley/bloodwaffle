@@ -10,6 +10,7 @@ struct ProjectFiles: Decodable {
     let files: [Item]
     let text, preview: String
     let root: String?
+    var truncated: Bool?
     var size: UInt64?
     var editToken: String? // Older servers can still display read-only previews.
 

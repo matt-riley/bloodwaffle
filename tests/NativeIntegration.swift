@@ -8,11 +8,19 @@ struct NativeIntegration {
             try encodeRequests()
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--connections", let link = readLine() {
+            try await verifyConnections(link)
+            return
+        }
         let key = String(repeating: "a", count: 64)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798@other.invalid/#owner=\(key)") == nil)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
+        if CommandLine.arguments.dropFirst().first == "--suggestions", let folder = readLine() {
+            try await verifySuggestions(api: api, project: folder)
+            return
+        }
         let store = WorkspaceStore(api: api)
         defer { store.close() }
         func wait(_ label: String, until condition: () -> Bool) async throws {
@@ -28,6 +36,8 @@ struct NativeIntegration {
         try await wait("blank workspace") { store.detail?.models.isEmpty == true }
         guard let server = readLine(), let space = store.detail?.current else { exit(1) }
         precondition(store.canSearchProject)
+        let largeSnapshot = try await api.read(id: space.id, frame: "large-response", revision: 0, instance: "")
+        precondition(largeSnapshot?.0.text.utf8.count == 9 * 1024 * 1024)
         let prior = try await api.read(id: space.id, frame: "old-server", revision: 0, instance: "")
         precondition(prior?.0.supportsProjectSearch == false)
         precondition(prior?.0.storageWarning == nil)
@@ -37,6 +47,7 @@ struct NativeIntegration {
         precondition(current?.0.supportsProjectSearch == true && current?.1 != prior?.1)
         let root = try await api.files(id: space.id, path: "")
         precondition(root.directory && root.ordered.first?.directory == true)
+        precondition(root.truncated == false)
         precondition(root.files.contains { $0.directory && $0.name == "Samples" })
         let nested = try await api.files(id: space.id, path: "Samples")
         precondition(nested.files.count == 5)
@@ -365,7 +376,17 @@ struct NativeIntegration {
         let watching = EditorTabs(ProjectDraft(id: reviewID, folder: project, path: "note.txt", file: live)!)
         other.fileEditor = watching
         watching.active.surface.view.insertText("personal\n", replacementRange: NSRange(location: 0, length: 0))
-        await other.respond(in: reviewID, to: edit, allow: true)
+        other.draft?.text = "Unsent while reviewing"
+        var target: WorkspaceConnection?
+        other.openConnection = { target = $0 }
+        other.openToolReview(reviewID)
+        guard let route = target else { preconditionFailure("Missing review window") }
+        precondition(route.api === api && route.destination == reviewID && other.fileEditor === watching)
+        let reviewer = WorkspaceStore(api: route.api)
+        reviewer.select(reviewID)
+        defer { reviewer.close() }
+        try await wait("new review window") { reviewer.detail?.pendingDecision == edit }
+        await reviewer.respond(in: reviewID, to: edit, allow: true, turn: reviewer.detail?.live.turn)
         try await wait("agent edit watcher") { watching.active.latest?.text == "Approved\nSecond\n" }
         try await wait("live changes after approval") { livePatch.contains("+Approved") }
         tree.cancel()
@@ -392,6 +413,13 @@ struct NativeIntegration {
         precondition(instruction.reason.contains("control file"))
         await store.respond(in: reviewID, to: instruction, allow: false)
         try await wait("tool results") { store.detail?.current?.running == false }
+        precondition(store.detail?.lastRun?.paths == ["note.txt"])
+        precondition(other.fileEditor === watching && other.draft?.text == "Unsent while reviewing")
+        precondition(watching.active.text == "personal\nNew line\nAnother\n")
+        try await wait("review target retired") { other.detail?.current?.running == false }
+        target = nil
+        other.openToolReview(reviewID)
+        precondition(target == nil)
         let events = store.detail?.events ?? []
         precondition(events.contains { $0.kind == "tool" && $0.name == "edit" && $0.text == "Edited note.txt" })
         precondition(events.contains { $0.kind == "tool-error" && $0.name == "write" && $0.text.contains("declined") })
@@ -577,7 +605,6 @@ struct NativeIntegration {
         await store.send()
         precondition(store.error != nil && store.draft?.text.count == 65537)
         store.error = nil
-        try await verifySuggestions(api: api, project: project)
         try await verifyModels(api: api, server: server)
         try await verifyAttachments(api: api, project: project)
         try await verifyTurns(api: api, project: project)

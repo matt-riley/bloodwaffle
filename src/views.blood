@@ -65,6 +65,7 @@ struct Snapshot {
     cursor: str = ""
     append: bool = false
     usage: Usage = Usage {}
+    lastRun: Option<RunFiles> = .None
     live: Live = Live {}
     actions: Vec<AgentAction> = []
     approval: Option<ApprovalTarget> = .None
@@ -159,6 +160,9 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
     if machine {
         out.usage = p.usage.clone()
         out.folder = settings(rt.db, id, rt.cfg.folder).folder
+        if !p.running && !p.lastRun.folder.is_empty() && p.lastRun.folder == out.folder && active(rt.db, id) {
+            out.lastRun = .Some(p.lastRun.clone())
+        }
         out.model = p.model.clone()
         if p.parent != 0 {
             let parentSettings = inherited_settings(rt.db, p.parent, "")
@@ -367,7 +371,10 @@ fn search(db: Site, who: u64, query: str) -> Vec<Hit> fails { Problem } {
 struct FileInfo { name: str, directory: bool }
 
 @derive(std.Json)
-struct Files { editToken: str = "", root: str = "", files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false, size: u64 = 0 }
+struct Files {
+    editToken: str = "", root: str = "", files: Vec<FileInfo> = [], truncated: bool = false
+    text: str = "", preview: str = "", directory: bool = false, size: u64 = 0
+}
 
 fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs } fails { Problem } {
     let path = project_path(rt, who, a.id, a.text)?
@@ -390,9 +397,9 @@ fn read_project_path(path: str, base: str, relative: str, cfg: Config) -> Files 
         for row in rows {
             if private_path("${path[base.len()..]}/${row.name}") || inside_data("$path/${row.name}", cfg.dir) { continue }
             if row.kind is .Dir || row.kind is .File {
+                if out.files.len() == 5000 { out.truncated = true; break }
                 out.files.push(FileInfo { name: row.name.clone(), directory: row.kind is .Dir })
             }
-            if out.files.len() >= 5000 { break }
         }
     } else {
         if !(stat.kind is .File) { fail missing() }
