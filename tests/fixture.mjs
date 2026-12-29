@@ -303,6 +303,19 @@ export async function setup(
   };
 }
 
+export async function agent(t, options) {
+  const fixture = await setup(t, options);
+  const { api, link } = fixture;
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const call = (op, opts = {}) => api(token, { op, ...opts });
+  const done = (id) =>
+    until(async () => {
+      const s = await call("state", { id });
+      return !s.rows.find((r) => r.id === id)?.running && s;
+    });
+  return { ...fixture, call, token, done };
+}
+
 export async function until(f, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {

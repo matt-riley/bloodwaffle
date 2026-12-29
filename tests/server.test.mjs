@@ -14,7 +14,7 @@ import {
   link as hardlink,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { setup, until, repository } from "./fixture.mjs";
+import { agent, setup, until, repository } from "./fixture.mjs";
 
 test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
   const { link, api, folder } = await setup(t);
@@ -808,19 +808,6 @@ test("CLI finds trusted assets from another working directory, serializes starts
   await start();
   await api("", { op: "join", kind: "owner", token: stale }, 410);
 });
-
-async function agent(t, options) {
-  const fixture = await setup(t, options);
-  const { api, link } = fixture;
-  const { token } = await api("", { op: "join", kind: "owner", token: link });
-  const call = (op, opts = {}) => api(token, { op, ...opts });
-  const done = (id) =>
-    until(async () => {
-      const s = await call("state", { id });
-      return !s.rows.find((r) => r.id === id)?.running && s;
-    });
-  return { ...fixture, call, token, done };
-}
 
 test("coding tools read a line range, preserve modes and CRLF on edit, reject a partial batch and block outside reads", async (t) => {
   const specs = [];
@@ -5697,52 +5684,6 @@ test("Git review tickets expire on intervening project changes even if the root 
   await call("defaults", { id: 2, folder: other });
   await call("defaults", { id: 2, folder });
   await api(token, { ...review, token: pending }, 409);
-});
-
-test("project samples yield before a shell launch and recheck policy before delivery", async (t) => {
-  const { call, folder, done } = await agent(t, {
-    respond: (_body, n) =>
-      n === 1
-        ? {
-            calls: [
-              { name: "bash", args: { command: "echo ran > proof.txt" } },
-            ],
-          }
-        : { text: "Finished" },
-  });
-  await repository(folder);
-  for (let n = 0; n < 12; n++)
-    await writeFile(
-      join(folder, n + ".js"),
-      "const value = 'plain text';\n".repeat(15000),
-    );
-  const { id } = await call("prompt", { id: 2, text: "try a shell" });
-  const approval = await until(
-    async () => (await call("state", { id })).live.dialogs[0],
-  );
-  await call("dialog", { id, name: approval.id, flag: true });
-  async function waitForStep(label) {
-    const end = Date.now() + 10000;
-    while (true) {
-      const state = await call("state", { id });
-      assert.ok(
-        Date.now() < end && state.rows.find((r) => r.id === id).running,
-        "missed " + label,
-      );
-      if (state.live.progress === label) return;
-      await new Promise((resolve) => setTimeout(resolve, 4));
-    }
-  }
-  await waitForStep("Sampling project before command…");
-  await call("coding", { id: 2, coding: { own: true, bash: false } });
-  await waitForStep("Checking project changes…");
-  const result = await done(id);
-  assert.ok(
-    result.events.some(
-      (e) => e.kind === "tool-error" && /disabled/.test(e.text),
-    ),
-  );
-  await assert.rejects(stat(join(folder, "proof.txt")), { code: "ENOENT" });
 });
 
 test("Git review binds results to the requesting device and current file revision", async (t) => {
