@@ -85,7 +85,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 try await api.signIn()
                 ready = true
                 if !smoke {
-                    let resume = archive.drafts.restore(archive.load())
+                    let resume = archive.restore()
                     let restored = messages.addingOrphans(to: resume.windows)
                     if restored.isEmpty { newWindow() }
                     // Order back-to-front so the previously focused window wins.
