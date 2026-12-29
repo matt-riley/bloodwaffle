@@ -5,6 +5,9 @@ struct Place: Decodable, Identifiable {
     let name, kind: String
     let active, running, pinned, archived: Bool
     var documentBytes: UInt64?
+    var isolated: Bool?
+    var pendingEvent: UInt64?
+    var canShare: Bool { active && role == 4 }
 
     var isSpace: Bool { kind == "project" || kind == "global" }
     var canWrite: Bool { active && role >= 2 && (isSpace || kind == "session") }
@@ -48,6 +51,7 @@ struct DocumentDraft: Identifiable, Equatable {
     var version: UInt64
     var name: String
     var text: String
+    var isolated = false
     private var original: String
 
     init(id: UInt64, version: UInt64 = 0, name: String = "", text: String = "") {
@@ -59,7 +63,7 @@ struct DocumentDraft: Identifiable, Equatable {
     }
 
     var isNew: Bool { version == 0 }
-    var dirty: Bool { !original.utf8.elementsEqual(text.utf8) || (isNew && !name.isEmpty) }
+    var dirty: Bool { !original.utf8.elementsEqual(text.utf8) || (isNew && (!name.isEmpty || isolated)) }
 
     mutating func updateBase(_ latest: Snapshot, reload: Bool) {
         guard !isNew, latest.selected == id, let current = latest.current,
@@ -94,6 +98,7 @@ struct Snapshot: Decodable {
         let name: String
     }
     let revision, selected, who: UInt64
+    let publicHost: String?
     let name, model, thinking, folder, text, status, modelError: String
     let work, failed, loading: Bool
     let rows: [Place]
@@ -125,6 +130,11 @@ struct Snapshot: Decodable {
     let online: [Peer]
     var current: Place? { rows.first { $0.id == selected } }
 
+    var canRequest: Bool { !work && current?.kind == "session" && current?.canWrite == true }
+    var awaitingReview: [Place] {
+        work ? rows.filter { $0.canWrite && $0.kind == "session" && $0.pending > 0 }
+            .sorted { $0.updated > $1.updated } : []
+    }
     var canReview: Bool { work && current?.canWrite == true }
     var pendingDecision: Decision? {
         guard canReview, current?.running == true else { return nil }
@@ -149,10 +159,13 @@ struct Snapshot: Decodable {
 }
 
 enum Audience: String, Codable {
+    case request = "Request a run"
+    case requestPlan = "Request a plan"
     case agent = "Ask agent"
     case team = "Message team"
     case steer = "Steer agent"
     case followUp = "Queue follow-up"
+    var isRequest: Bool { self == .request || self == .requestPlan }
     var duringTurn: Bool { self == .steer || self == .followUp }
 }
 
@@ -184,6 +197,7 @@ struct Draft: Equatable {
     }
 
     func deliveryProblem(in state: Snapshot) -> String? {
+        if audience.isRequest && !state.canRequest { return "Your access changed. Review the destination before sending." }
         if audience.duringTurn && (state.current?.running != true || targetTurn != state.live.turn || targetTurn == nil) {
             return "That turn ended. Choose where to send this text."
         }

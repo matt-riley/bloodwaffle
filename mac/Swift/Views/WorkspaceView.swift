@@ -5,7 +5,6 @@ struct WorkspaceView: View {
     @State private var inspector = true
     @State private var showingFiles = false
     @State private var creating = false
-    @State private var name = ""
     @State private var parent: Place?
     @State private var searchFocus = WorkspaceFocus()
 
@@ -19,11 +18,11 @@ struct WorkspaceView: View {
                 }.padding(10).background(.orange.opacity(0.14))
             }
             if store.fileEditor == nil { RestoreNotice(store: store) }
+            if !store.unsentRequests.isEmpty { UnsentRequests(store: store) }
             if let state = store.snapshot {
                 HSplitView {
                     if store.sidebarVisible {
                         Sidebar(store: store, rows: state.rows, create: {
-                            name = ""
                             parent = store.detail?.space
                             creating = parent != nil
                         })
@@ -69,11 +68,15 @@ struct WorkspaceView: View {
                                 .disabled(store.terminal == nil && store.offline != nil)
                                 ChangesButton(store: store, id: detail.selected, folder: detail.folder)
                             }
-                            if state.who == 1 {
-                                Button { store.settingsPage = .providers } label: { Image(systemName: "gearshape") }
-                                    .help("Settings (⌘,)").accessibilityLabel("Settings")
-                                    .disabled(!store.canConfigure)
+                            if let item = store.detail?.current, item.canShare {
+                                Button { store.shareItem = item } label: { Image(systemName: "person.badge.plus") }
+                                    .help("Share this item").accessibilityLabel("Share")
                             }
+                            Button { store.settingsPage = store.canConfigure ? .providers : .account } label: {
+                                Image(systemName: "gearshape")
+                            }
+                            .help("Settings (⌘,)").accessibilityLabel("Settings")
+                            .disabled(store.busy || store.offline != nil)
                             Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
                                 .help("Reload (⌘R)")
                             Button { inspector.toggle() } label: { Image(systemName: "sidebar.right") }
@@ -115,6 +118,12 @@ struct WorkspaceView: View {
                             .frame(minWidth: 205, idealWidth: 242, maxWidth: 252)
                     }
                 }
+            } else if store.expired {
+                ContentUnavailableView {
+                    Label("Signed out", systemImage: "person.crop.circle.badge.exclamationmark")
+                } description: {
+                    Text("Open another account with a new link. Reopen the app to start a local owner session.")
+                } actions: { Button("Open Workspace Link…") { store.showJoin = true } }
             } else if store.offline == nil {
                 ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
@@ -148,16 +157,13 @@ struct WorkspaceView: View {
         .sheet(item: $store.settingsPage) { initial in
             SettingsView(store: store, initial: initial)
         }
-        .alert("New session", isPresented: $creating) {
-            TextField("Session name", text: $name)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") {
-                if let space = parent, store.snapshot?.place(space.id)?.canWrite == true {
-                    Task { await store.create(name: name, in: space.id) }
-                }
-            }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } message: {
-            Text("In \(parent?.name ?? "workspace")")
+        .sheet(isPresented: $store.showJoin) { JoinWorkspace(store: store) }
+        .sheet(item: $store.shareItem) { item in
+            AccessPanelView(store: store, item: item).frame(width: 580, height: 610)
+        }
+        .sheet(isPresented: $store.showRequests) { AwaitingApproval(store: store) }
+        .sheet(isPresented: $creating) {
+            if let parent { NewSessionSheet(store: store, parent: parent) }
         }
         .alert("Bloodwaffle", isPresented: Binding(get: { store.error != nil },
                 set: { if !$0 { store.error = nil } })) {
@@ -176,6 +182,9 @@ private struct Inspector: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    field("Signed in as", state.name, "person.circle")
+                    field("Server", store.api.origin, "network")
+                    Button("Open Workspace Link…") { store.showJoin = true }.buttonStyle(.link)
                     if let detail = store.detail, let item = detail.current {
                         if let space = detail.space {
                             field("Space", space.name, "folder")

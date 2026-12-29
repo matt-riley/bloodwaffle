@@ -14,6 +14,18 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         let previous = replay_send(rt.db, who, a, now)?
         if previous is .Some(result) { return result }
     }
+    // A native sheet can stay open while a second Admin edits access.
+    // Older clients omit the optional review stamp.
+    if !a.token.is_empty() {
+        let scope = match a.op {
+            "work" | "block" | "member" | "group" | "retire" | "pair" => ROOT
+            "invite" | "withdraw" | "privacy" | "grant" | "inherit" => a.id
+            _ => 0
+        }
+        if scope != 0 && access_panel(rt.db, who, scope, now)?.stamp != a.token {
+            fail conflict("Access changed. Review the current list and try again.")
+        }
+    }
     let db = rt.db.clone()
     let result = Answer {}
     if a.op == "join" {
@@ -146,7 +158,7 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
             widget_presence(mut rt, who, a)?
             http.Response.json(200, Answer {})
         }
-        "share" => http.Response.json(200, sharing(rt.db, who, a.id, now)?)
+        "share" => http.Response.json(200, access_panel(rt.db, who, a.id, now)?)
         "term-open" | "term" | "term-close" => http.Response.json(200, terminal(mut rt, who, digest, a, now)?)
         "changes" | "project-search" => {
             let device = login_id(rt.db, who, digest, now)?

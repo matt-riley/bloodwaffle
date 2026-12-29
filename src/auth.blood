@@ -156,6 +156,21 @@ fn account(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer n
             db.logins.retain { l => l.person != who || l.id != a.id }
             db.tickets.retain { t => t.person == 0 || (t.person != who && t.issuedBy != who) || t.id != a.id }
         }
+        // Accepting another shared item does not rotate a live device
+        // credential. Losing the response must leave that device usable.
+        "accept-invitation" => {
+            if a.token.len() != 64 { fail invalid("Invalid invitation.") }
+            let ticket = fingerprint(a.token)
+            let place: u64 = 0
+            for t in db.tickets {
+                if t.digest == ticket {
+                    if t.person != 0 { fail invalid("Use an invitation, not a sign-in link.") }
+                    place = t.place
+                }
+            }
+            let recipient = redeem(mut db, ticket, who, "", now)?
+            return Answer { id: recipient, destination: place }
+        }
         "pair" | "invite" => {
             let token = secret()?
             let ans = issue(mut db, who, a, fingerprint(token), now)?

@@ -48,7 +48,7 @@ enum ClientError: LocalizedError {
     }
 }
 
-private final class LocalOnly: NSObject, URLSessionTaskDelegate {
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
@@ -61,7 +61,14 @@ private final class LocalOnly: NSObject, URLSessionTaskDelegate {
 actor WorkspaceAPI {
     private let url: URL
     nonisolated let localOwner: Bool
-    private let session = URLSession(configuration: .ephemeral, delegate: LocalOnly(), delegateQueue: nil)
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }()
     private var token = ""
 
     init?(link: String) {
@@ -89,11 +96,13 @@ actor WorkspaceAPI {
         return guest
     }
 
-    private func redeem(_ invitation: String, name: String) async throws {
-        let result = try await perform(Command(op: "join", name: name, kind: "invite",
+    @discardableResult
+    private func redeem(_ invitation: String, name: String, kind: WorkspaceLink.Kind = .invite) async throws -> UInt64? {
+        let result = try await perform(Command(op: "join", name: name, kind: kind.rawValue,
                                                text: "Bloodwaffle · macOS", token: invitation))
-        guard !result.token.isEmpty else { throw ClientError.malformed }
+        guard result.token.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ClientError.malformed }
         token = result.token
+        return result.destination.flatMap { $0 == 0 ? nil : $0 }
     }
 
     func signIn() async throws {
@@ -118,6 +127,14 @@ actor WorkspaceAPI {
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw ClientError.malformed }
         if http.statusCode == 401 { throw ClientError.expired }
+        if command.op == "join" || command.op == "accept-invitation" {
+            if http.statusCode == 410 {
+                throw ClientError.rejected("The link expired, was already used or was withdrawn. Ask for a new link.")
+            }
+            if http.statusCode != 200 {
+                throw ClientError.rejected("Couldn’t redeem this link. Check the server, link type and display name.")
+            }
+        }
         if http.statusCode == 409 && command.op == "save-file" { throw ClientError.fileChanged }
         guard http.statusCode == 200 || http.statusCode == 204 ||
               (["changes", "project-search"].contains(command.op) && http.statusCode == 202) else {
@@ -158,7 +175,11 @@ actor WorkspaceAPI {
 
     func files(id: UInt64, path: String, folder: String? = nil, token: String? = nil) async throws -> ProjectFiles {
         let (data, _) = try await request(Command(op: "files", id: id, text: path, token: token, folder: folder))
-        return try JSONDecoder().decode(ProjectFiles.self, from: data)
+        var result = try JSONDecoder().decode(ProjectFiles.self, from: data)
+        // The native editor and its recovery and watcher services belong
+        // to the local workspace. Quick Open also uses this response.
+        if !localOwner { result.editToken = nil }
+        return result
     }
 
     func upload(id: UInt64, directory: String, root: String, name: String, data: Data) async throws {
@@ -263,5 +284,92 @@ actor WorkspaceAPI {
         guard ticket.token.wholeMatch(of: /[a-f0-9]{64}/) != nil,
               let link = URL(string: "/#login=" + ticket.token, relativeTo: url) else { throw ClientError.malformed }
         return link.absoluteURL
+    }
+}
+
+// Only accept the two link formats a person can explicitly share. The
+// launcher's private #owner exchange has its own loopback-only initializer.
+struct WorkspaceLink: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    enum Kind: String, Sendable { case invite, login }
+    let kind: Kind
+    let origin: String
+    let local: Bool
+    fileprivate let token: String
+    var description: String { "\(kind.rawValue) at \(origin)" }
+    var debugDescription: String { description }
+    var forCopy: String { origin + "/#" + kind.rawValue + "=" + token }
+
+    init(_ raw: String) throws {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf8.count <= 512,
+              let match = text.wholeMatch(of: #/(https?://[^#/]+)/?#(invite|login)=([a-f0-9]{64})/#),
+              let kind = Kind(rawValue: String(match.2)) else {
+            throw ClientError.rejected("Paste a complete Bloodwaffle invitation or sign-in link.")
+        }
+        let base = try Self.destination(String(match.1))
+        origin = base.origin
+        local = base.local
+        self.kind = kind
+        token = String(match.3)
+    }
+
+    static func destination(_ base: String) throws -> (origin: String, local: Bool) {
+        guard base.utf8.count <= 430,
+              let match = base.wholeMatch(of: #/(https?)://([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?/#),
+              let components = URLComponents(string: base), let host = components.host?.lowercased(),
+              host == match.2.lowercased(), !host.contains(".."), !host.hasPrefix("."), !host.hasSuffix("."),
+              components.port.map({ (1...65535).contains($0) }) ?? true else {
+            throw ClientError.rejected("Check the server address and port.")
+        }
+        let local = host == "127.0.0.1" || host == "localhost"
+        guard components.scheme == "https" || (local && components.port != nil) else {
+            throw ClientError.rejected("Use HTTPS for another computer. HTTP links only work on this Mac.")
+        }
+        return (String(match.1) + "://" + host + (components.port.map { ":" + String($0) } ?? ""), local)
+    }
+}
+
+extension WorkspaceAPI {
+    nonisolated var origin: String { String(url.absoluteString.dropLast(4)) }
+
+    // Always use an independent bearer, URLSession and device. An older
+    // request cannot update or invalidate a later sign-in.
+    static func connect(_ link: WorkspaceLink, name: String) async throws -> WorkspaceConnection {
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let endpoint = URL(string: link.origin + "/api"),
+              link.kind == .login || (1...160).contains(label.utf8.count) else {
+            throw ClientError.rejected("Enter a display name of up to 160 bytes.")
+        }
+        let api = WorkspaceAPI(endpoint: endpoint)
+        let destination = try await api.redeem(link.token, name: link.kind == .login ? "" : label, kind: link.kind)
+        return WorkspaceConnection(api: api, destination: destination)
+    }
+
+    func accept(_ link: WorkspaceLink) async throws -> UInt64 {
+        guard link.kind == .invite, link.origin == origin, !token.isEmpty else {
+            throw ClientError.rejected("Use an invitation for the server you’re signed in to.")
+        }
+        let result = try await perform(Command(op: "accept-invitation", token: link.token))
+        guard let destination = result.destination, destination != 0 else { throw ClientError.malformed }
+        return destination
+    }
+
+    func sharing(_ id: UInt64) async throws -> AccessPanel {
+        let (data, _) = try await request(Command(op: "share", id: id))
+        return try JSONDecoder().decode(AccessPanel.self, from: data)
+    }
+
+    func devices() async throws -> [AccountDevice] {
+        let (data, _) = try await request(Command(op: "devices"))
+        return try JSONDecoder().decode([AccountDevice].self, from: data)
+    }
+
+    func issueLink(_ kind: WorkspaceLink.Kind, id: UInt64, role: UInt64 = 0,
+                   stamp: String?, host: String) async throws -> WorkspaceLink {
+        let base = try WorkspaceLink.destination(host.isEmpty ? origin : "https://" + host).origin
+        let request = kind == .invite ? Command(op: "invite", id: id, token: stamp, role: role) :
+            Command(op: "pair", subject: id, token: stamp)
+        let result = try await perform(request)
+        return try WorkspaceLink(base + "/#" + kind.rawValue + "=" + result.token)
     }
 }

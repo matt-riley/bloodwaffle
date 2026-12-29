@@ -1,0 +1,205 @@
+import SwiftUI
+
+struct AccountView: View {
+    let store: WorkspaceStore
+    @State private var name = ""
+    @State private var devices: [AccountDevice] = []
+    @State private var issued: IssuedLink?
+    @State private var failure: String?
+    @State private var busy = false
+    @State private var revoke: AccountDevice?
+    @State private var signOut: SignOut?
+
+    private enum SignOut: String {
+        case device = "Sign Out", all = "Sign Out Everywhere"
+    }
+
+    var body: some View {
+        VStack {
+            Form {
+                Section {
+                    LabeledContent("Server", value: store.api.origin)
+                    HStack {
+                        TextField("Display name", text: $name)
+                        Button("Save") {
+                            perform {
+                                _ = try await store.api.perform(Command(op: "profile", name: name))
+                                name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                        }.disabled(name == store.snapshot?.name || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } footer: {
+                    Text("Your name appears in shared items and on future messages.")
+                }
+                Section("Devices and sign-in links") {
+                    ForEach(devices) { device in
+                        HStack(spacing: 10) {
+                            Image(systemName: device.pending ? "key" : "desktopcomputer")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: (device.pending ? "Unused link for " : "") +
+                                     (device.name.isEmpty ? "Signed-in device" : device.name) + (device.current ? " · This device" : ""))
+                                    .font(.headline)
+                                if device.created != 0 { Text("Created " + date(device.created)).font(.caption) }
+                                Text("Expires " + date(device.expires)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if !device.current {
+                                Button(device.pending ? "Revoke…" : "Sign Out…", role: .destructive) { revoke = device }
+                            }
+                        }
+                    }
+                    HStack {
+                        Button("Create Sign-In Link…", systemImage: "link") {
+                            guard let state = store.snapshot else { return }
+                            perform {
+                                let link = try await store.api.issueLink(.login, id: state.who, stamp: nil, host: state.publicHost ?? "")
+                                if !store.closed { issued = IssuedLink(link: link, target: state.name) }
+                            }
+                        }
+                        Spacer()
+                        Button("Reload") { perform {} }
+                    }
+                }
+                Section {
+                    HStack {
+                        Button("Sign Out…") { signOut = .device }
+                        Spacer()
+                        Button("Sign Out Everywhere…", role: .destructive) { signOut = .all }
+                    }
+                } footer: {
+                    Text("Finish edits and send or discard drafts in the affected windows first. Signing out clears saved conversation drafts for this identity.")
+                }
+            }.formStyle(.grouped)
+            if let failure {
+                Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).padding(.horizontal)
+            }
+        }
+        .onAppear { name = store.snapshot?.name ?? ""; perform {} }
+        .disabled(busy || store.busy || store.offline != nil)
+        .sheet(item: $issued) { CopyLinkSheet(issued: $0) }
+        .alert(revoke?.pending == true ? "Revoke this unused link?" : "Sign out this device?",
+               isPresented: Binding(get: { revoke != nil }, set: { if !$0 { revoke = nil } }), presenting: revoke) { device in
+            Button("Cancel", role: .cancel) {}
+            Button(device.pending ? "Revoke Link" : "Sign Out Device", role: .destructive) {
+                perform {
+                    if device.pending { _ = try await store.api.perform(Command(op: "revoke", id: device.id)) }
+                    else { try await store.revokeDevice(device.id) }
+                }
+            }
+        } message: { device in
+            Text(device.pending ? "The link will no longer work." :
+                 "This ends the device’s session, its terminals and active turns. Unsent work on that device may be lost.")
+        }
+        .alert((signOut?.rawValue ?? "Sign Out") + "?",
+               isPresented: Binding(get: { signOut != nil }, set: { if !$0 { signOut = nil } }), presenting: signOut) { action in
+            Button("Cancel", role: .cancel) {}
+            Button(action.rawValue, role: .destructive) {
+                perform { try await store.signOut(everywhere: action == .all, windows: store.accountWindows?() ?? [store]) }
+            }
+        } message: { action in
+            Text(action == .all ?
+                 "End all sessions, terminals and active agent turns for this account and revoke unused sign-in links. Work on other devices may be lost." :
+                 "End this device session and its terminals. Agent turns already running continue. Other devices stay signed in.")
+        }
+    }
+
+    private func date(_ milliseconds: UInt64) -> String {
+        Date(timeIntervalSince1970: Double(milliseconds) / 1000).formatted()
+    }
+
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        failure = nil
+        Task {
+            defer { busy = false; store.refresh() }
+            do {
+                try await action()
+                if !store.closed { devices = try await store.api.devices() }
+            } catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+struct JoinWorkspace: View {
+    let store: WorkspaceStore
+    @State private var input = ""
+    @State private var name = ""
+    @State private var existing = false
+    @State private var connecting = false
+    @State private var failure: String?
+    @Environment(\.dismiss) private var dismiss
+
+    private var link: WorkspaceLink? { try? WorkspaceLink(input) }
+    private var canAccept: Bool {
+        link?.kind == .invite && link?.origin == store.api.origin && store.snapshot != nil &&
+        !store.closed && store.offline == nil && !store.editing
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text("Open a workspace").font(.title2.bold())
+            SecureField("Paste invitation or one-use sign-in link", text: $input)
+                .textFieldStyle(.roundedBorder)
+            if let link {
+                Label(link.origin, systemImage: link.local ? "desktopcomputer" : "network")
+                    .font(.headline).textSelection(.enabled)
+                if link.kind == .invite {
+                    if canAccept {
+                        Toggle("Accept as \(store.snapshot?.name ?? "") on this server", isOn: $existing)
+                    }
+                    if !existing || !canAccept {
+                        TextField("New participant’s display name", text: $name)
+                        Text("Create a new account for the shared item. It opens in a separate window.")
+                    } else { Text("Add the shared item to this account and open it here.") }
+                } else {
+                    Text("Sign in as the account named by the link. This creates a separate device session in a new window.")
+                }
+                Text("Check the server address before continuing. Only use a link from someone you trust.")
+                    .foregroundStyle(.secondary)
+            } else if !input.isEmpty {
+                Text("Use the full HTTPS link, or an HTTP link to localhost or 127.0.0.1 with a port.").foregroundStyle(.orange)
+            }
+            if let failure { Text(failure).foregroundStyle(.red) }
+            HStack {
+                if connecting { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { input = ""; dismiss() }.keyboardShortcut(.cancelAction)
+                Button(link?.kind == .login ? "Sign In" : "Accept Invitation") {
+                    if let link { connect(link) }
+                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                .disabled(link == nil || link?.kind == .invite && !(existing && canAccept) &&
+                    name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .onChange(of: input) { existing = false; failure = nil }
+        .disabled(connecting).interactiveDismissDisabled(connecting)
+        .frame(width: 440).fixedSize(horizontal: false, vertical: true).padding(20)
+    }
+
+    private func connect(_ link: WorkspaceLink) {
+        guard !connecting, let open = store.openConnection else { return }
+        connecting = true
+        failure = nil
+        let accepting = canAccept && existing
+        Task {
+            defer { connecting = false }
+            do {
+                if accepting {
+                    let id = try await store.api.accept(link)
+                    input = ""
+                    dismiss()
+                    store.openAccepted(id)
+                } else {
+                    let result = try await WorkspaceAPI.connect(link, name: name)
+                    input = ""
+                    dismiss()
+                    open(result)
+                }
+            } catch ClientError.expired {
+                store.refresh()
+                failure = "The session expired. Ask for a new link."
+            } catch { failure = error.localizedDescription }
+        }
+    }
+}

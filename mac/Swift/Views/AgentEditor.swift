@@ -97,7 +97,7 @@ struct AgentEditor: View {
                 HStack {
                     TextField("Project folder", text: Binding(get: { value.wrappedValue.folder },
                         set: { value.folder.wrappedValue = $0; value.trusted.wrappedValue = false }), prompt: Text("Inherit"))
-                    Button("Choose…") { picking = true }
+                    Button("Choose…") { picking = true }.disabled(!store.canUseLocalFiles)
                         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
                             do {
                                 let path = try result.get().path

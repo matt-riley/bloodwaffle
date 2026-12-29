@@ -99,13 +99,13 @@ struct ProjectBrowser: View {
         }
         .onChange(of: store.instance) { navigate([]) }
         .task(id: directory) {
-            guard store.api.localOwner else { return }
+            guard store.canUseLocalFiles else { return }
             await ProjectFileWatcher.observe(folder: folder, path: directory, initial: false) {
                 reload += 1
             }
         }
         .task(id: selected) {
-            guard store.api.localOwner, let selected else { return }
+            guard store.canUseLocalFiles, let selected else { return }
             let path = (components + [selected]).joined(separator: "/")
             await ProjectFileWatcher.observe(folder: folder, path: path, initial: false) {
                 previewRevision += 1

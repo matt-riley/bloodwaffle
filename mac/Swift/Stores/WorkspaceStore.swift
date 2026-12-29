@@ -23,6 +23,9 @@ final class WorkspaceStore {
     private(set) var navigation = UUID()
     private var history = WorkspaceHistory()
     var showSearch = false
+    var showJoin = false
+    var shareItem: Place?
+    var showRequests = false
     var focusComposer = 0
     var sidebarVisible = true
     var retryingSend: Bool { pendingSends[selection] != nil }
@@ -85,6 +88,24 @@ final class WorkspaceStore {
         busy || gitBusy || fileEditor?.saving == true || fileEditor?.review != nil || settingsPage != nil
     }
     var unsentDrafts: [UInt64: Draft] { drafts.filter { $0.value.hasContent } }
+    var unsentRequests: [UInt64: String] {
+        guard let snapshot, !expired else { return [:] }
+        return drafts.filter { id, draft in
+            draft.audience.isRequest && draft.hasContent && snapshot.place(id)?.canWrite != true
+        }.mapValues(\.text)
+    }
+
+    func discardRequest(_ id: UInt64) {
+        guard !busy, unsentRequests[id] != nil else { return }
+        drafts[id] = nil
+        pendingSends[id] = nil
+    }
+
+    func openRequest(_ item: Place) {
+        guard canNavigate, let current = snapshot?.awaitingReview.first(where: { $0.id == item.id }) else { return }
+        visit(.init(id: current.id, event: current.pendingEvent.flatMap { $0 == 0 ? nil : $0 }), direction: .visit)
+    }
+
     var hasUnsent: Bool {
         drafts.values.contains { $0.hasContent } || !(messages?.copies(for: windowID).isEmpty ?? true)
     }
@@ -157,6 +178,10 @@ final class WorkspaceStore {
         terminal = nil
     }
 
+    @ObservationIgnored var accountWindows: (() -> [WorkspaceStore])?
+    @ObservationIgnored var openConnection: ((WorkspaceConnection) -> Void)?
+
+    var canUseLocalFiles: Bool { api.localOwner && snapshot?.who == 1 && !expired && !closed }
     var canConfigure: Bool { snapshot?.who == 1 && !busy && !expired && offline == nil }
 
     func configure(_ command: Command) async throws {
@@ -178,10 +203,11 @@ final class WorkspaceStore {
 
     init(api: WorkspaceAPI, restoring layout: WindowLayout? = nil, recovery: DraftArchive? = nil,
          drafts: [FileRecovery] = [], messages: ConversationArchive? = nil) {
+        let layout = api.localOwner ? layout : nil
         self.messages = api.localOwner ? messages : nil
         windowID = layout?.windowID ?? UUID()
         self.api = api
-        self.recovery = recovery
+        self.recovery = api.localOwner ? recovery : nil
         pendingDrafts = api.localOwner && layout?.who == 1 ? drafts : []
         pendingLayout = layout
         selection = layout?.selection ?? 2
@@ -249,7 +275,8 @@ final class WorkspaceStore {
     var revealedEvent: UInt64? { navigating ? nil : history.current?.event }
     func followLatest() { history.clearEvent() }
     var canNavigate: Bool {
-        !expired && !closed && !editing && !reviewingClose && settingsPage == nil && !gitBusy && !restoring && !navigating
+        !expired && !closed && !editing && !reviewingClose && settingsPage == nil && shareItem == nil && !showJoin &&
+            !gitBusy && !restoring && !navigating
     }
     var canGoBack: Bool { canNavigate && !history.back.isEmpty }
     var canGoForward: Bool { canNavigate && !history.forward.isEmpty }
@@ -326,7 +353,7 @@ final class WorkspaceStore {
         return true
     }
 
-    func organize(_ action: PlaceAction, item: Place, name: String = "", folder: String = "") async throws {
+    func organize(_ action: PlaceAction, item: Place, name: String = "", folder: String = "", isolated: Bool = false) async throws {
         guard !busy, !navigating, !closed, offline == nil, !expired, let state = snapshot,
               let current = state.place(item.id), current.parent == item.parent, current.name == item.name,
               current.allows(action, in: state) else {
@@ -338,7 +365,8 @@ final class WorkspaceStore {
             guard folder.isEmpty || state.who == 1 && api.localOwner && folder.hasPrefix("/") else {
                 throw ClientError.rejected("Only the local owner can choose a project folder.")
             }
-            command = Command(op: "create", id: item.id, name: name, kind: "project", folder: folder)
+            guard !isolated || current.canShare else { throw ClientError.rejected("Only an Admin can create a private space.") }
+            command = Command(op: "create", id: item.id, name: name, kind: "project", flag: isolated, folder: folder)
         case .rename: command = Command(op: "rename", id: item.id, name: name)
         case .pin, .unpin: command = Command(op: "pin", id: item.id, flag: action == .pin)
         case .archive, .restore: command = Command(op: "archive", id: item.id, flag: action == .archive)
@@ -401,10 +429,19 @@ final class WorkspaceStore {
                 }
                 instance = server
                 snapshot = next
+                if !api.localOwner && (!next.canReview || fileEditor?.active.base.folder != next.folder) {
+                    fileEditor = nil
+                }
+                if let shareItem, next.place(shareItem.id)?.canShare != true { self.shareItem = nil }
                 if submitted[next.selected] != next.pendingDecision?.id { submitted[next.selected] = nil }
                 let writable = Set(next.rows.filter(\.canKeepDraft).map(\.id))
                 let before = unsentDrafts.count
-                drafts = drafts.filter { writable.contains($0.key) && (next.work || $0.value.audience == .team) }
+                drafts = drafts.filter { id, draft in
+                    // A request contains only the sender’s own text. Keep it
+                    // available to copy until the account itself signs out.
+                    if draft.audience.isRequest { return draft.hasContent || writable.contains(id) }
+                    return writable.contains(id) && (next.work || draft.audience == .team)
+                }
                 for id in drafts.keys where drafts[id]?.attachments.isEmpty == false { drafts[id]?.checkDocuments(next) }
                 pendingSends = pendingSends.filter { drafts[$0.key] != nil }
                 if before > unsentDrafts.count {
@@ -438,6 +475,78 @@ final class WorkspaceStore {
         }
     }
 
+    func openAccepted(_ item: UInt64) {
+        guard !closed, !expired, !editing else { return }
+        if item == selection { refresh() }
+        else { visit(.init(id: item), direction: .visit) }
+    }
+
+    private func sameAccount(_ other: WorkspaceStore) -> Bool {
+        guard let state = snapshot, other.snapshot?.who == state.who else { return false }
+        if api.origin == other.api.origin { return true }
+        // Only a local launcher can vouch for a public alias. An instance
+        // header on its own does not identify a different server.
+        guard !instance.isEmpty, instance == other.instance else { return false }
+        let local = api.localOwner ? self : other
+        let remote = api.localOwner ? other : self
+        guard local.api.localOwner, let host = local.snapshot?.publicHost, !host.isEmpty else { return false }
+        return remote.api.origin == "https://" + host
+    }
+
+    private var readyForSignOut: Bool {
+        !hasUnsent && !editing && !busy && !gitBusy && !reviewingClose && !restoring && !navigating &&
+            shareItem == nil && !showJoin && messages?.hasCopies != true
+    }
+
+    func revokeDevice(_ id: UInt64) async throws {
+        guard !busy, !closed, !expired else { throw ClientError.expired }
+        let devices = try await api.devices()
+        guard devices.contains(where: { $0.id == id && !$0.current && !$0.pending }) else {
+            throw ClientError.rejected("The list of devices changed. Reload and review it again.")
+        }
+        let others = (accountWindows?() ?? []).filter { !$0.closed && $0.api !== api && sameAccount($0) }
+        var affected = [WorkspaceStore]()
+        for other in others {
+            do {
+                if try await other.api.devices().contains(where: { $0.id == id && $0.current }) { affected.append(other) }
+            } catch ClientError.expired { other.expire() }
+        }
+        guard !closed, affected.allSatisfy({ $0.readyForSignOut && $0.settingsPage == nil }) else {
+            throw ClientError.rejected("Finish edits, settings and unsent drafts on that device before revoking it.")
+        }
+        affected.forEach { $0.reviewingClose = true }
+        defer { affected.forEach { $0.reviewingClose = false } }
+        _ = try await api.perform(Command(op: "revoke", id: id))
+        affected.forEach { $0.expire() }
+    }
+
+    func signOut(everywhere: Bool, windows: [WorkspaceStore]) async throws {
+        guard !busy, !closed, snapshot != nil else { throw ClientError.expired }
+        let targets = ([self] + windows.filter { $0 !== self && !$0.closed }).filter { other in
+            other.api === api || (everywhere && sameAccount(other))
+        }
+        // A voluntary sign-out cannot bypass a draft or confirmation sheet
+        // in another window. Keep all work intact if any window is blocked.
+        guard targets.allSatisfy({ window in
+            window.readyForSignOut && (window === self || window.settingsPage == nil)
+        }) else {
+            throw ClientError.rejected("Finish open edits and settings, then send or discard unsent drafts in all affected windows before signing out.")
+        }
+        targets.forEach { $0.reviewingClose = true }
+        busy = true
+        defer { busy = false; targets.forEach { $0.reviewingClose = false } }
+        do {
+            _ = try await api.perform(Command(op: everywhere ? "logoutAll" : "logout"))
+        } catch ClientError.expired {
+            targets.filter { $0.api === api }.forEach { $0.expire() }
+            throw ClientError.expired
+        }
+        for store in targets {
+            store.expire()
+            store.offline = "Signed out. Use an invitation or a one-use sign-in link to open another workspace."
+        }
+    }
+
     private func expire() {
         close()
         expired = true
@@ -447,6 +556,8 @@ final class WorkspaceStore {
         fileEditor = nil
         history = WorkspaceHistory()
         showSearch = false
+        showRequests = false
+        shareItem = nil
         settingsPage = nil
         snapshot = nil
         clearAccount()
@@ -477,10 +588,10 @@ final class WorkspaceStore {
         refresh()
     }
 
-    func create(name: String, in space: UInt64) async {
+    func create(name: String, in space: UInt64, isolated: Bool = false) async {
         let source = selection
         await write {
-            let created = try await api.perform(Command(op: "create", id: space, name: name, kind: "session"))
+            let created = try await api.perform(Command(op: "create", id: space, name: name, kind: "session", flag: isolated))
             if selection == source { select(created.id) }
         }
     }
@@ -584,7 +695,7 @@ final class WorkspaceStore {
     }
 
     func canWatch(_ file: ProjectDraft) -> Bool {
-        api.localOwner && !expired && !closed && offline == nil && selection == file.id && detail?.canReview == true &&
+        canUseLocalFiles && offline == nil && selection == file.id && detail?.canReview == true &&
         detail?.folder.utf8.elementsEqual(file.folder.utf8) == true
     }
 
@@ -660,7 +771,7 @@ final class WorkspaceStore {
         defer { busy = false; refresh() }
         do {
             let command = draft.isNew
-                ? Command(op: "create", id: draft.id, name: draft.name, kind: "document", text: draft.text)
+                ? Command(op: "create", id: draft.id, name: draft.name, kind: "document", text: draft.text, flag: draft.isolated)
                 : Command(op: "edit", id: draft.id, version: draft.version, text: draft.text)
             let result = try await api.perform(command)
             if selection == draft.id {
@@ -709,7 +820,7 @@ final class WorkspaceStore {
 
     func chooseMode(_ mode: Audience) {
         guard let state = detail, var value = draft, !busy,
-              mode == .team || state.canReview,
+              mode == .team || (mode.isRequest ? state.canRequest : state.canReview),
               !mode.duringTurn || (state.current?.running == true && state.live.turn?.isEmpty == false) else { return }
         value.audience = mode
         value.targetTurn = mode.duringTurn ? state.live.turn : nil
@@ -794,7 +905,7 @@ final class WorkspaceStore {
             drafts[item.id]?.plan = nil
             messages?.record(nil, in: windowID, item: item.id)
             guard origin == navigation, selection == item.id else { return }
-            let destination = command.op == "message" ? answer.destination ?? 0 : answer.id
+            let destination = command.op == "message" || command.op == "request" ? answer.destination ?? 0 : answer.id
             if destination != 0 { select(destination) }
         }
     }
@@ -803,6 +914,12 @@ final class WorkspaceStore {
         if let problem = outgoing.deliveryProblem(in: state) { throw ClientError.rejected(problem) }
         let requestID = UUID().uuidString
         switch outgoing.audience {
+        case .request, .requestPlan:
+            let message = outgoing.audience == .requestPlan ? "/plan " + text : text
+            guard message.utf8.count <= 65536, outgoing.attachments.isEmpty else {
+                throw ClientError.rejected("Use up to 64 KiB of text without attachments.")
+            }
+            return Command(op: "request", id: item.id, text: message, requestId: requestID)
         case .team:
             return Command(op: "message", id: item.id, kind: item.isSpace ? "session" : nil,
                            text: text, requestId: requestID)

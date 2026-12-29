@@ -15,6 +15,7 @@ struct Row {
     version: u64
     running: bool
     pending: u64 = 0
+    pendingEvent: u64 = 0
     documentBytes: u64 = 0
 }
 
@@ -80,6 +81,11 @@ fn visible_row(db: Site, u: u64, i: u64, role: u64, parent: u64, active: bool) -
         version: p.version, active, pending: p.pending, archived: p.archived, running: p.running,
     }
     if p.kind == "document" { row.documentBytes = p.text.len() }
+    if p.pending != 0 && active && role >= PARTICIPATE && db.people[u].work {
+        for e in p.events {
+            if e.kind == "request" { row.pendingEvent = e.id; break }
+        }
+    }
     row
 }
 
@@ -222,6 +228,8 @@ struct Pending { id: u64, role: u64, expires: u64, person: u64 }
 
 @derive(std.Json)
 struct Sharing {
+    stamp: str = ""
+    isolated: bool = false
     capacity: Option<Capacity> = .None
     trusted: bool = false
     coding: Coding = Coding {}
@@ -236,9 +244,18 @@ struct Sharing {
     instructions: str = ""
 }
 
+// Include only the caller's visible projection. Unrelated presence and
+// conversation updates must not invalidate an open access review.
+fn access_panel(db: Site, who: u64, id: u64, now: u64) -> Sharing needs { Native } fails { Problem } {
+    let out = sharing(db, who, id, now)?
+    let i = locate(db, id)?
+    out.stamp = fingerprint("$who:$id:${std.json.encode(db.places[i].name)}${std.json.encode(out)}")
+    out
+}
+
 fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
     let i = check(db, who, id, ADMIN)?
-    let out = Sharing {}
+    let out = Sharing { isolated: db.places[i].isolated }
     if who == OWNER {
         out.capacity = .Some(capacity(db))
         out.coding = db.places[i].coding
