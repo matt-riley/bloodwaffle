@@ -2588,7 +2588,9 @@ test("verification suggests scoped checks without enabling Bash or running them"
 
 test("drift detects a checkout and unobserved project edits once, keeping filenames private", async (t) => {
   const { call, api, done, folder, requests } = await agent(t);
-  await repository(folder);
+  const git = await repository(folder);
+  await writeFile(join(folder, "asset.bin"), Buffer.from([255, 0]));
+  git("add", "asset.bin");
   await writeFile(join(folder, ".gitignore"), "ignore.go\n");
   const { id } = await call("prompt", { id: 2, text: "First turn" });
   await done(id);
@@ -2621,7 +2623,7 @@ test("drift detects a checkout and unobserved project edits once, keeping filena
   const note = s.events.find((e) => e.kind === "drift")?.text || "";
   assert.match(note, /HEAD moved/);
   assert.match(note, /another\.go/);
-  assert.doesNotMatch(note, /ignore\.go|\.env/);
+  assert.doesNotMatch(note, /ignore\.go|\.env|partial/);
   assert.match(requests[1][0].content, /another\.go/);
   const ticket = await call("invite", { id, role: 2 });
   const guest = await api("", {
@@ -3091,8 +3093,9 @@ test("native project navigation respects scope, ignores and exact match position
   const paths = (await api(token, index)).files;
   assert.ok(paths.includes(name));
   assert.ok(!paths.some((path) => /vendor|\.env|outside|alias/.test(path)));
-  const { hits, partial } = await api(token, search);
+  const { hits, partial, skipped } = await api(token, search);
   assert.equal(partial, false);
+  assert.match(skipped, /1 binary/);
   assert.deepEqual(
     hits.map((h) => [h.path, h.line, h.start, h.end]),
     [
@@ -3128,6 +3131,18 @@ test("native project navigation respects scope, ignores and exact match position
   const many = await api(token, search);
   assert.equal(many.hits.length, 300);
   assert.equal(many.partial, true);
+  await writeFile(file, "Needle\n");
+  await writeFile(join(folder, "too-big.ts"), "Needle".repeat(90000));
+  await writeFile(join(folder, "bad.ts"), Buffer.from([255]));
+  const limited = await api(token, search);
+  assert.deepEqual(
+    limited.hits.map((hit) => hit.path),
+    [name],
+  );
+  assert.equal(limited.partial, true);
+  assert.match(limited.skipped, /1 binary/);
+  assert.match(limited.skipped, /1 oversized/);
+  assert.match(limited.skipped, /1 unsupported encoding/);
 });
 
 test("shell changes are known to this session but do not authorise a stale file write", async (t) => {

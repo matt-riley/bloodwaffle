@@ -2,9 +2,10 @@ namespace bloodwaffle
 
 // Keep module navigation local to catalogued source. Re-export traversal
 // is bounded both by hops and by total input, including cyclic barrels.
-struct SourceParser { lexer: SourceLex, pending: Vec<str> = [], group: bool = false }
+struct SourceParser { lexer: SourceLex, pending: Vec<str> = [], group: bool = false, limited: bool = false }
 
 fn parse_line(mut state: SourceParser, line: str, lang: str) -> SourceRow {
+    if line.len() > 16384 { state.limited = true; return SourceRow {} }
     let input = line.clone()
     if lang == "Go" {
         let trimmed = line.trim()
@@ -13,6 +14,7 @@ fn parse_line(mut state: SourceParser, line: str, lang: str) -> SourceRow {
         if state.group { input = "import $line" }
     }
     let row = lex_source(mut state.lexer, input)
+    if row.words.len() >= 512 { state.limited = true }
     if lang == "TypeScript" || lang == "JavaScript" || lang == "Rust" {
         // A closing brace can end a local export without a semicolon. Only
         // a following "from" (possibly after comments) continues the row.
@@ -22,7 +24,7 @@ fn parse_line(mut state: SourceParser, line: str, lang: str) -> SourceRow {
         }
         if !state.pending.is_empty() {
             for token in row.words { state.pending.push(token.clone()) }
-            if state.pending.len() > 512 { state.pending.clear(); return SourceRow {} }
+            if state.pending.len() > 512 { state.limited = true; state.pending.clear(); return SourceRow {} }
             if row.module.is_empty() && !row.words.contains(";") { return SourceRow {} }
             row.words = std.mem.take(mut state.pending)
         } else if row.words.len() >= 2 && row.module.is_empty() && !row.words.contains(";") &&
@@ -73,7 +75,7 @@ fn module_file(c: Catalog, module: str) -> str {
 struct ExportSource { file: str, symbol: str }
 struct Forward { file: str, module: str, row: SourceRow }
 
-fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str) -> bool needs { Native, std.sys.Fs } {
+fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mut scan: ScanCoverage) -> bool needs { Native, std.sys.Fs } {
     query.sources.push(ExportSource { file: query.target.clone(), symbol: query.symbol.clone() })
     let language_name = language(query.target)
     if language_name != "TypeScript" && language_name != "JavaScript" { return false }
@@ -83,19 +85,19 @@ fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str) ->
     for file in c.files {
         let lang = language(file)
         if lang != "TypeScript" && lang != "JavaScript" { continue }
-        let .Some(body) = source_text(opts.folder, file, dir) else { continue }
+        let .Some(body) = covered_text(mut scan, opts.folder, file, dir) else { continue }
         bytes += body.len()
         if bytes > SCAN_BYTES || edges.len() >= 512 { partial = true; break }
         if !body.contains("export") || !body.contains("from") { continue }
         let parser = SourceParser { lexer: SourceLex {} }
         for line in body.lines() {
-            if line.len() > 16384 { continue }
             let row = parse_line(mut parser, line, lang)
             if !row.importing || row.words.is_empty() || row.words[0] != "export" || !row.module.starts_with(".") { continue }
             let module = import_path(row, file)
             edges.push(Forward { file: file.clone(), module, row })
             if edges.len() >= 512 { partial = true; break }
         }
+        if parser.limited { partial = true }
     }
     let at: u64 = 0
     for _ in 0..8 {
@@ -123,18 +125,18 @@ fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str) ->
     partial || at < query.sources.len()
 }
 
-fn resolve_source(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str) needs { Native, std.sys.Fs } {
+fn resolve_source(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mut scan: ScanCoverage) needs { Native, std.sys.Fs } {
     let file = query.from.clone()
     let seen: Vec<str> = []
     for depth in 0..8 {
-        if seen.contains(file) { break }
+        if seen.contains(file) { scan.partial = true; break }
         seen.push(file.clone())
-        let .Some(body) = source_text(opts.folder, file, dir) else { break }
         let lang = language(file)
+        if !navigation_language(lang) { break }
+        let .Some(body) = covered_text(mut scan, opts.folder, file, dir) else { break }
         let parser = SourceParser { lexer: source_lexer(lang) }
         let next = ""
         for line in body.lines() {
-            if line.len() > 16384 { continue }
             let row = parse_line(mut parser, line, lang)
             if !row.importing || row.words.is_empty() || (depth != 0 && row.words[0] != "export") { continue }
             let real = import_alias(row, query.symbol, true)
@@ -146,7 +148,9 @@ fn resolve_source(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str) 
             if !real.is_empty() { query.symbol = real }
             break
         }
+        if parser.limited { scan.partial = true }
         if next.is_empty() { break }
+        if depth == 7 { scan.partial = true }
         file = next
     }
 }

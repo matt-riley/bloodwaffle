@@ -1,17 +1,17 @@
 namespace bloodwaffle
 
-// Advance collection independently of delivery. The worker must have read
-// the original content before we make an intervening edit or policy change.
-priv fn barrier_root() -> str needs { Native, std.sys.Env, std.sys.Random, std.sys.Fs } fails { Problem } {
+fn project_fixture() -> str needs { Native, std.sys.Env, std.sys.Random, std.sys.Fs } fails { Problem } {
     let path = "${canonical(std.sys.temp_dir())?}/bw-worker-${secret()?}"
     std.sys.Fs.make_dir_all("$path/project") ?? fail unavailable("Could not create fixture project.")
     std.sys.Fs.make_dir_all("$path/site") ?? fail unavailable("Could not create fixture site.")
     path
 }
 
+// Advance collection independently of delivery. The worker must have read
+// the original content before we make an intervening edit or policy change.
 test "worker barrier holds a completed Git review before a conflicting edit" {
     provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
-        let root = barrier_root()?
+        let root = project_fixture()?
         defer { std.sys.Fs.remove_tree(root) ?? () }
         let folder = "$root/project"
         std.sys.Fs.make_dir_all("$folder/.git/objects")?
@@ -40,7 +40,7 @@ test "worker barrier holds a completed Git review before a conflicting edit" {
 test "worker barrier holds search and shell samples until permission changes" {
     provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
         for name in ["code_search", "bash"] {
-            let root = barrier_root()?
+            let root = project_fixture()?
             defer { std.sys.Fs.remove_tree(root) ?? () }
             let folder = "$root/project"
             std.sys.Fs.write_atomic("$folder/note.ts", "// SearchTerm private result\n")?

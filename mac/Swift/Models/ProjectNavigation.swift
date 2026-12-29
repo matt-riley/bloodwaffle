@@ -21,6 +21,7 @@ struct ProjectResults: Decodable {
     let files: [String]
     let hits: [Hit]
     let partial: Bool
+    let skipped: String?
 }
 
 struct QuickFile {

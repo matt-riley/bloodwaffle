@@ -147,12 +147,12 @@ fn search_text(n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, scope:
     let stamp = "${q(opts.folder)}${q(scope)}${q(field(n, "query"))}"
     stamp.push("${yes(n, "caseSensitive")}/${yes(n, "wholeWord")}/${yes(n, "regex")}")
     let total: u64 = 0
-    let partial = c.partial
+    let scan = ScanCoverage { partial: c.partial }
     for file in c.files {
         if !in_scope(file, scope) { continue }
-        let .Some(s) = source_text(opts.folder, file, dir) else { continue }
+        let .Some(s) = covered_text(mut scan, opts.folder, file, dir) else { continue }
         total += s.len()
-        if total > SCAN_BYTES || hits.len() >= 4096 { partial = true; break }
+        if total > SCAN_BYTES || hits.len() >= 4096 { scan.partial = true; break }
         if !yes(n, "regex") && !regex.is_match(pattern, s) { continue }
         let lines = s.lines()
         let before = hits.len()
@@ -170,7 +170,7 @@ fn search_text(n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, scope:
                 } else if lines[j].trim() == "}" || lines[j].trim() == "end" { owner = "" }
             }
             let .Some(span) = regex.find(pattern, lines[j]) else { continue }
-            if hits.len() >= 4096 { partial = true; break }
+            if hits.len() >= 4096 { scan.partial = true; break }
             let rank: u64 = 1
             if !row.name.is_empty() && regex.is_match(pattern, row.name) { rank = 0 }
             else if row.words.is_empty() && navigation_language(lang) { rank = 2 }
@@ -179,7 +179,8 @@ fn search_text(n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, scope:
         if hits.len() != before { stamp.push("${q(file)}$hash") }
     }
     hits.sort_by_key { hit => hit.rank }
-    let digest = fingerprint(stamp)
+    let skipped = skipped_files(scan)
+    let digest = fingerprint("$stamp/${scan.partial}/$skipped")
     let offset: u64 = 0
     if !cursor.is_empty() {
         let pair = std.text.split_once(cursor, "-") ?? fail invalid("Invalid search cursor.")
@@ -187,7 +188,8 @@ fn search_text(n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, scope:
         if pair.after != digest || offset >= hits.len() { fail conflict("Search results changed. Restart without the cursor.") }
     }
     let text = "${hits.len()} matching lines"
-    if partial { text.push(" [partial scan, narrow the path]") }
+    if scan.partial { text.push(" [partial scan, narrow the path]") }
+    if !skipped.is_empty() { text.push(" $skipped") }
     let index = offset
     let output_lines: u64 = 2
     let current = ""
@@ -238,6 +240,7 @@ struct ProjectResults {
     files: Vec<str> = []
     hits: Vec<ProjectMatch> = []
     partial: bool = false
+    skipped: str = ""
 }
 
 @derive(Copy)
@@ -258,25 +261,29 @@ fn project_search(a: ReviewInput, query: ProjectQuery, cancelled: std.sync.Atomi
     }
     let pattern = code_matcher(a.text, query.caseSensitive, query.wholeWord, query.useRegex)?
     let catalog = project_catalog(root, a.dir, cancelled)
-    let out = ProjectResults { partial: catalog.partial }
+    let out = ProjectResults {}
+    let scan = ScanCoverage { partial: catalog.partial }
     let total: u64 = 0
     for path in catalog.files {
-        if cancelled.load(.Relaxed) { break }
-        let .Some(source) = source_text(root, path, a.dir, EDIT_FILE_LIMIT) else { continue }
+        if cancelled.load(.Relaxed) { scan.partial = true; break }
+        let .Some(source) = covered_text(mut scan, root, path, a.dir, EDIT_FILE_LIMIT) else { continue }
         total += source.len()
-        if total > SCAN_BYTES { out.partial = true; break }
+        if total > SCAN_BYTES { scan.partial = true; break }
         if !query.useRegex && !regex.is_match(pattern, source) { continue }
         let lines = source.lines()
         let hash = file_token("$root/$path", source)
         for i in 0..lines.len() {
-            if cancelled.load(.Relaxed) { return out }
+            if cancelled.load(.Relaxed) { out.partial = true; break }
             let .Some(span) = regex.find(pattern, lines[i]) else { continue }
-            if out.hits.len() >= 300 { out.partial = true; return out }
+            if out.hits.len() >= 300 { out.partial = true; break }
             let from = if span.lo > 96 { lines[i].floor_char_boundary(span.lo - 96) } else { 0u64 }
             let snippet = clip(lines[i][from..].trim(), 320)
             out.hits.push(ProjectMatch { path: path.clone(), line: i + 1, start: span.lo, end: span.hi,
                 snippet, token: hash.clone() })
         }
+        if out.partial { break }
     }
+    out.partial = out.partial || scan.partial
+    out.skipped = skipped_files(scan)
     out
 }

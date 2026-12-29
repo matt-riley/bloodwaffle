@@ -88,6 +88,27 @@ fn symbol_name(s: str) -> bool {
     !std.text.is_ascii_digit(bytes[0])
 }
 
+// A method body starts after the matching parameter list. A brace inside
+// an argument often belongs to an object literal or callback.
+priv fn method_body(words: Vec<str>, start: u64, typed: bool) -> bool {
+    let depth: u64 = 0
+    for i in start..words.len() {
+        if words[i] == "(" { depth += 1 }
+        if words[i] != ")" { continue }
+        depth -= 1
+        if depth != 0 { continue }
+        if i+1 >= words.len() { return false }
+        if words[i+1] == "{" { return true }
+        if !typed || words[i+1] != ":" { return false }
+        for j in i+2..words.len() {
+            if words[j] == "{" { return true }
+            if words[j] == ";" || words[j] == "=" { return false }
+        }
+        return false
+    }
+    false
+}
+
 fn classify_source(mut row: SourceRow, lang: str) {
     let w = row.words
     if w.is_empty() { return }
@@ -98,6 +119,10 @@ fn classify_source(mut row: SourceRow, lang: str) {
     }
     let i: u64 = 0
     while i+1 < w.len() {
+        if lang == "Blood" && (w[i] == "priv" || w[i] == "linear" || w[i] == "shareable") {
+            i += 1
+            continue
+        }
         match w[i] {
             "export" | "default" | "declare" | "static" | "pub" | "public" | "private" | "protected" |
             "readonly" | "unsafe" | "async" | "abstract" | "extern" | "override" | "local" => {
@@ -126,8 +151,8 @@ fn classify_source(mut row: SourceRow, lang: str) {
             }
             _ => {
                 let controls: Vec<str> = ["if", "switch", "while", "for", "catch", "return"]
-                if (lang == "JavaScript" || lang == "TypeScript") && w[i+1] == "(" && w.contains(")") &&
-                    w.contains("{") && !controls.contains(w[i]) { row.kind = "method" }
+                if (lang == "JavaScript" || lang == "TypeScript") && w[i+1] == "(" &&
+                    !controls.contains(w[i]) && method_body(w, i+1, lang == "TypeScript") { row.kind = "method" }
                 else if lang == "Lua" && i+2 < w.len() && w[i+1] == "=" && w[i+2] == "function" { row.kind = "function" }
                 else { return }
             }
@@ -188,7 +213,7 @@ struct SymbolQuery {
     sources: Vec<ExportSource> = []
 }
 
-fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>) {
+fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>, mut scan: ScanCoverage) {
     let lang = language(file)
     let parser = SourceParser { lexer: source_lexer(lang) }
     let line_number: u64 = 0
@@ -198,7 +223,6 @@ fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>) 
     for line in body.lines() {
         if results.len() > query.limit { break }
         line_number += 1
-        if line.len() > 16384 { continue }
         let row = parse_line(mut parser, line, lang)
         if query.tool == "file_outline" {
             if row.kind.is_empty() { continue }
@@ -227,6 +251,7 @@ fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>) 
         } else if row.name != query.symbol || (!query.kind.is_empty() && query.kind != row.kind) { continue }
         results.push("$file:$line_number [${row.kind}] ${clip(line.trim(), 280)}")
     }
+    if parser.limited { scan.partial = true }
 }
 
 fn navigate_symbol(tool: str, n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, path: str) -> str
@@ -243,37 +268,41 @@ fn navigate_symbol(tool: str, n: std.json.DocNode, opts: Settings, dir: str, c: 
         (!symbol_name(q.symbol) || q.symbol.len() > 128) { fail invalid("Supply one identifier.") }
     if !q.from.is_empty() && !c.files.contains(q.from) { fail invalid("Choose a source file.") }
     if !q.target.is_empty() && !c.files.contains(q.target) { fail invalid("Choose an imported file.") }
-    if tool == "find_definition" && !q.from.is_empty() { resolve_source(mut q, c, opts, dir) }
+    let scan = ScanCoverage { partial: c.partial }
+    if tool == "find_definition" && !q.from.is_empty() { resolve_source(mut q, c, opts, dir, mut scan) }
     let priority: Vec<str> = []
     let others: Vec<str> = []
     let total: u64 = 0
-    let cut = c.partial
     if tool == "find_references" && !q.target.is_empty() {
-        if export_chain(mut q, c, opts, dir) { cut = true }
+        if export_chain(mut q, c, opts, dir, mut scan) { scan.partial = true }
     }
     for file in c.files {
-        if !in_scope(file, path) || !navigation_language(language(file)) { continue }
-        let .Some(body) = source_text(opts.folder, file, dir) else { continue }
+        if !in_scope(file, path) { continue }
+        if !navigation_language(language(file)) { scan.otherLanguages += 1; continue }
+        let .Some(body) = covered_text(mut scan, opts.folder, file, dir) else { continue }
         total += body.len()
-        if total > SCAN_BYTES { cut = true; break }
+        if total > SCAN_BYTES { scan.partial = true; break }
         if file == q.from || same_module(q.preferred, file) {
-            symbol_rows(q, file, body, mut priority)
+            symbol_rows(q, file, body, mut priority, mut scan)
         } else {
             if q.sources.len() <= 1 && !q.symbol.is_empty() && !body.contains(q.symbol) && tool != "file_outline" { continue }
-            symbol_rows(q, file, body, mut others)
+            symbol_rows(q, file, body, mut others, mut scan)
         }
     }
     let text = ""
+    let skipped = skipped_files(scan)
     let count: u64 = 0
     for list in [priority,others] {
         for item in list {
-            if count >= q.limit || count+1 >= opts.coding.maxLines || text.len()+item.len()+80 > opts.coding.maxBytes { cut = true; break }
+            if count >= q.limit || count+1 >= opts.coding.maxLines || text.len()+item.len()+skipped.len()+96 > opts.coding.maxBytes { scan.partial = true; break }
             text.push("$item\n")
             count += 1
         }
     }
     if count == 0 { text.push("No matching source symbols.\n") }
-    if cut { text.push("[Partial results.]") }
+    if scan.partial { text.push("[Partial results.] ") }
+    if !skipped.is_empty() { text.push("$skipped ") }
+    if count == 0 || scan.partial || scan.otherLanguages > 0 { text.push("Try code_search for text matches.") }
     text
 }
 
@@ -282,17 +311,18 @@ test "local exports end before the next declaration and multiline re-exports res
     let query = SymbolQuery { tool: "file_outline", symbol: "baz", target: "", kind: "", from: "", limit: 20 }
     for file in ["app.js", "app.ts"] {
         let hits: Vec<str> = []
+        let scan = ScanCoverage {}
         query.tool = "file_outline"
-        symbol_rows(query, file, source, mut hits)
+        symbol_rows(query, file, source, mut hits, mut scan)
         assert hits.len() == 2 && hits[0].starts_with("$file:5 [function]")
         assert hits[1].starts_with("$file:10 [import]")
         hits.clear()
         query.tool = "find_definition"
-        symbol_rows(query, file, source, mut hits)
+        symbol_rows(query, file, source, mut hits, mut scan)
         assert hits.len() == 1 && hits[0].starts_with("$file:5 ")
         hits.clear()
         query.tool = "find_references"
-        symbol_rows(query, file, source, mut hits)
+        symbol_rows(query, file, source, mut hits, mut scan)
         assert hits.len() == 2 && hits[0].starts_with("$file:6 [use]")
     }
 }
@@ -301,11 +331,12 @@ test "Python navigation ignores hash comments and triple strings but keeps floor
     let body = "def size():\n  '''docs\n  def phantom():\n  size()\n  '''\n  value = 10 // size() # count\n  # size()\n  x = \"\"\"more\n  size()\n  \"\"\"; size()\n"
     let query = SymbolQuery { tool: "file_outline", symbol: "size", target: "", kind: "", from: "", limit: 20 }
     let hits: Vec<str> = []
-    symbol_rows(query, "math.py", body, mut hits)
+    let scan = ScanCoverage {}
+    symbol_rows(query, "math.py", body, mut hits, mut scan)
     assert hits.len() == 1 && hits[0].starts_with("math.py:1 [function]")
     hits.clear()
     query.tool = "find_references"
-    symbol_rows(query, "math.py", body, mut hits)
+    symbol_rows(query, "math.py", body, mut hits, mut scan)
     assert hits.len() == 2
     assert hits[0].starts_with("math.py:6 ") && hits[1].starts_with("math.py:10 ")
 }

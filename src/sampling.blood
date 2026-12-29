@@ -40,7 +40,11 @@ fn sample_project(opts: Settings, dir: str, shell: bool, observed: Vec<Observati
     for path in c.files {
         if shell && !code_file(path) && !(watched.get("$root/$path") ?? false) { continue }
         if !shell && result.files.len() >= 512 { result.partial = true; break }
-        let .Some(body) = source_text(root, path, dir) else { result.partial = true; continue }
+        let body = match try read_source(root, path, dir) {
+            .Ok(text) => text
+            .Err(.Binary) => continue
+            .Err(_) => { result.partial = true; continue }
+        }
         used += body.len()
         if used > SCAN_BYTES { result.partial = true; break }
         if shell {
