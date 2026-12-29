@@ -36,11 +36,12 @@ struct Answer: Decodable {
 }
 
 enum ClientError: LocalizedError {
-    case expired, malformed, fileChanged, rejected(String)
+    case expired, malformed, fileChanged, widgetChanged, rejected(String)
 
     var errorDescription: String? {
         switch self {
         case .expired: "Sign-in expired. Quit and reopen Bloodwaffle to sign in again."
+        case .widgetChanged: "The shared widget changed. Review the latest version."
         case .fileChanged: "The file changed on disk. Review the latest contents before saving."
         case .malformed: "Unexpected response. Check that the server and app versions match."
         case .rejected(let message): message
@@ -135,6 +136,7 @@ actor WorkspaceAPI {
                 throw ClientError.rejected("Couldn’t redeem this link. Check the server, link type and display name.")
             }
         }
+        if http.statusCode == 409 && command.op == "widget-state" { throw ClientError.widgetChanged }
         if http.statusCode == 409 && command.op == "save-file" { throw ClientError.fileChanged }
         guard http.statusCode == 200 || http.statusCode == 204 ||
               (["changes", "project-search"].contains(command.op) && http.statusCode == 202) else {
@@ -279,11 +281,12 @@ actor WorkspaceAPI {
         return (snapshot, server)
     }
 
-    func browserLogin(who: UInt64) async throws -> URL {
-        let ticket = try await perform(Command(op: "pair", subject: who))
+    func browserLogin(who: UInt64, widget: Place?) async throws -> (id: UInt64, url: URL) {
+        let ticket = try await perform(Command(op: "pair", id: widget?.id, subject: who,
+                                               version: widget?.version, kind: widget?.kind))
         guard ticket.token.wholeMatch(of: /[a-f0-9]{64}/) != nil,
               let link = URL(string: "/#login=" + ticket.token, relativeTo: url) else { throw ClientError.malformed }
-        return link.absoluteURL
+        return (ticket.id, link.absoluteURL)
     }
 }
 

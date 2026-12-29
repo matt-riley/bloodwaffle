@@ -4,7 +4,7 @@ import Foundation
 // run until every window, every requested save and the server prompt agree.
 @MainActor final class CloseReview {
     enum Choice { case cancel, save, keep, discard }
-    enum Kind { case document, file, messages }
+    enum Kind { case document, widget, file, messages }
     struct Question {
         let window: Int
         let workspace: String
@@ -60,7 +60,7 @@ import Foundation
             }
             window.document = store.editor
             if let draft = store.editor, draft.dirty {
-                let choice = ask(.document, draft.name.isEmpty ? "Untitled document" : draft.name)
+                let choice = ask(draft.isWidget ? .widget : .document, draft.name.isEmpty ? draft.untitled : draft.name)
                 guard choice == .save || choice == .discard else { return nil }
                 window.saveDocument = choice == .save
             }

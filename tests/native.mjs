@@ -1,4 +1,5 @@
 import test from "node:test";
+import { sampleWidget } from "../web/widgets.js";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -13,12 +14,37 @@ async function unreliableLink(t, base) {
   const dropped = new Map(),
     recovered = new Set();
   const wire = new Map();
-  let appended = false;
+  let appended = false,
+    checklist,
+    raced = false,
+    conflict = false;
   const proxy = createServer(async (req, res) => {
     try {
       let raw = "";
       for await (const part of req) raw += part;
       const body = JSON.parse(raw);
+      if (
+        !raced &&
+        body.op === "widget-state" &&
+        body.text?.includes("From the Mac")
+      ) {
+        raced = true;
+        const data = JSON.parse(body.text);
+        for (const [key, task] of Object.entries(data)) {
+          if (task.name === "From the Mac 🧇") delete data[key];
+        }
+        data["task-2-0.9"] = { name: "Simultaneous browser task", done: false };
+        const concurrent = await fetch(base + "/api", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: req.headers.authorization,
+          },
+          body: JSON.stringify({ ...body, text: JSON.stringify(data) }),
+        });
+        await concurrent.text();
+        assert.equal(concurrent.status, 200);
+      }
       const response = await fetch(base + "/api", {
         method: "POST",
         headers: {
@@ -27,6 +53,12 @@ async function unreliableLink(t, base) {
         },
         body: raw,
       });
+      if (
+        body.op === "widget-state" &&
+        body.text?.includes("From the Mac") &&
+        response.status === 409
+      )
+        conflict = true;
       const instance = response.headers.get("X-Instance");
       if (instance) res.setHeader("X-Instance", instance);
       let bytes = await response.text();
@@ -55,6 +87,12 @@ async function unreliableLink(t, base) {
             res.setHeader("X-Instance", "old-instance");
           }
         }
+        if (
+          body.op === "create" &&
+          body.kind === "widget" &&
+          body.name === "Native checklist"
+        )
+          checklist = body.text;
         let target;
         if (body.op === "term") {
           if (body.text?.includes("terminal-proof")) target = "input";
@@ -98,6 +136,15 @@ async function unreliableLink(t, base) {
   return {
     url: "http://127.0.0.1:" + proxy.address().port,
     verify() {
+      assert.ok(
+        conflict,
+        "The native client must retry a conflicting checklist change",
+      );
+      assert.equal(
+        checklist,
+        sampleWidget,
+        "Native and browser checklist HTML must match byte for byte",
+      );
       for (const key of [
         "input",
         "resize",

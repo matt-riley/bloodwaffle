@@ -449,7 +449,7 @@ final class WorkspaceStore {
                 }
                 if let draft = editor, next.place(draft.id) == nil {
                     editor = nil
-                    restoreNotice = "Document access was removed. Its editor and unsaved draft were cleared."
+                    restoreNotice = "Access to this item was removed. Its editor and unsaved draft were cleared."
                 }
                 restoreConversation(next)
                 if pendingSends[next.selected] == nil {
@@ -459,6 +459,7 @@ final class WorkspaceStore {
                 if let pendingLayout { try await restore(pendingLayout, state: next) }
             }
             if result != nil || reconnecting { fileEditor?.watchFiles(self) }
+            if !editing && checklistContext != nil { return .milliseconds(550) }
             return detail?.current?.running == true || detail?.loading == true ? .milliseconds(240) : .milliseconds(1800)
         } catch {
             guard !Task.isCancelled else { return nil }
@@ -732,7 +733,7 @@ final class WorkspaceStore {
     @discardableResult
     func restoreRevision(id: UInt64, from: UInt64, current: UInt64, text: String) async throws -> UInt64 {
         guard !busy, !closed, !expired, !editing, offline == nil, !waitingForRevision,
-              let item = detail?.current, item.id == id, item.canEditDocument, item.version == current,
+              let item = detail?.current, item.id == id, item.canEditSource, item.version == current,
               from > 0, from < current else {
             throw ClientError.rejected("The item or your edit access changed. Reopen History before restoring.")
         }
@@ -744,8 +745,8 @@ final class WorkspaceStore {
             let source = try await api.history(id: id, version: from)
             guard !closed, !expired, source.text.utf8.elementsEqual(text.utf8),
                   source.versions.last?.version == current, detail?.current?.id == id,
-                  detail?.current?.canEditDocument == true, detail?.current?.version == current else {
-                throw ClientError.rejected("The document changed. Review its latest version before restoring.")
+                  detail?.current?.canEditSource == true, detail?.current?.version == current else {
+                throw ClientError.rejected("The item changed. Review its latest version before restoring.")
             }
             let answer = try await api.perform(Command(op: "edit", id: id, version: current, text: source.text))
             guard answer.id == id, let version = answer.version, version > current else { throw ClientError.malformed }
@@ -759,19 +760,19 @@ final class WorkspaceStore {
 
     func saveDocument(_ draft: DocumentDraft) async throws {
         guard !busy, !closed, !expired, offline == nil, selection == draft.id,
-              let current = detail?.current, draft.isNew ? current.canCreateDocument : current.canEditDocument
-        else { throw ClientError.rejected("This document is unavailable for editing.") }
+              let current = detail?.current, draft.canSave(in: current)
+        else { throw ClientError.rejected("This item is unavailable for editing.") }
         guard draft.isNew || current.version == draft.version else {
             throw ClientError.rejected("Review the newer version before saving.")
         }
         guard !draft.isNew || (!draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                draft.name.utf8.count <= 160) else { throw ClientError.rejected("Choose a name for the new document.") }
-        guard draft.text.utf8.count <= 262144 else { throw ClientError.rejected("Documents are limited to 256 KiB.") }
+                draft.name.utf8.count <= 160) else { throw ClientError.rejected("Choose a name for this item.") }
+        guard draft.text.utf8.count <= 262144 else { throw ClientError.rejected("Source text is limited to 256 KiB.") }
         busy = true
         defer { busy = false; refresh() }
         do {
             let command = draft.isNew
-                ? Command(op: "create", id: draft.id, name: draft.name, kind: "document", text: draft.text, flag: draft.isolated)
+                ? Command(op: "create", id: draft.id, name: draft.name, kind: draft.kind.rawValue, text: draft.text, flag: draft.isolated)
                 : Command(op: "edit", id: draft.id, version: draft.version, text: draft.text)
             let result = try await api.perform(command)
             if selection == draft.id {
@@ -982,10 +983,18 @@ final class WorkspaceStore {
     }
 
     func openBrowser() async {
-        guard let who = snapshot?.who else { return }
+        guard let state = detail, let window = NSApp.keyWindow, NSApp.isActive, canNavigate else { return }
+        let widget = state.current?.kind == "widget" ? state.current : nil
+        let origin = navigation
         await write {
-            let link = try await api.browserLogin(who: who)
-            guard NSWorkspace.shared.open(link) else { throw ClientError.rejected("Could not open the browser.") }
+            let ticket = try await api.browserLogin(who: state.who, widget: widget)
+            guard canNavigate, !Task.isCancelled, NSApp.isActive, window.isKeyWindow, window.attachedSheet == nil,
+                  navigation == origin, detail?.who == state.who, detail?.selected == state.selected,
+                  widget == nil || detail?.current?.version == widget?.version,
+                  NSWorkspace.shared.open(ticket.url) else {
+                _ = try? await api.perform(Command(op: "revoke", id: ticket.id))
+                throw ClientError.rejected("The window changed or the browser couldn’t open. Review the current item and try again.")
+            }
         }
     }
 }
@@ -1087,6 +1096,55 @@ extension WorkspaceStore {
         } catch {
             try? updateImport(item.id, target, size: 0, source: nil)
             throw error
+        }
+    }
+}
+
+extension WorkspaceStore {
+    var checklistContext: Checklist.Context? {
+        guard !closed, !expired, !instance.isEmpty, let state = detail,
+              let item = state.current, item.active, state.isChecklist else { return nil }
+        return Checklist.Context(id: item.id, source: item.version, who: state.who,
+                                 server: instance, navigation: navigation)
+    }
+
+    func changeChecklist(_ edit: Checklist.Change, in context: Checklist.Context,
+                         visible: () -> Bool = { true }) async throws {
+        let stale = ClientError.rejected("This checklist changed or is no longer visible. Review it and try again.")
+        guard !busy, var state = detail else { throw stale }
+        busy = true
+        defer { busy = false; refresh() }
+        do {
+            // Replay the operation, never an old snapshot, and only on a
+            // confirmed state conflict in the same live source revision.
+            for attempt in 0..<4 {
+                try Task.checkCancellation()
+                guard checklistContext == context, canNavigate, !showRequests, !showSearch, offline == nil, visible(),
+                      let data = state.data, let version = state.dataVersion, version > 0 else { throw stale }
+                guard let updated = try Checklist(data: data).applying(edit) else { return }
+                let command = Command(op: "widget-state", id: context.id, subject: context.source, version: version,
+                                      text: updated, root: context.server)
+                do {
+                    let result = try await api.perform(command)
+                    guard result.id == context.id, let next = result.version, next > version else { throw ClientError.malformed }
+                    if checklistContext == context, (snapshot?.dataVersion ?? 0) < next {
+                        snapshot?.data = updated
+                        snapshot?.dataVersion = next
+                    }
+                    return
+                } catch ClientError.widgetChanged {
+                    try Task.checkCancellation()
+                    guard attempt < 3, checklistContext == context, canNavigate, visible(),
+                          let (fresh, server) = try await api.read(id: context.id, frame: frame, revision: 0, instance: ""),
+                          context.matches(fresh, instance: server), let latest = fresh.dataVersion, latest > version else {
+                        throw stale
+                    }
+                    state = fresh
+                }
+            }
+        } catch ClientError.expired {
+            expire()
+            throw ClientError.expired
         }
     }
 }

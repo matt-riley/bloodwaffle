@@ -30,24 +30,32 @@ struct DocumentEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if draft.isNew {
-                    Text("New document").font(.headline)
-                    TextField("Document name", text: $draft.name)
+                    Text(draft.isWidget ? "New widget" : "New document").font(.headline)
+                    TextField(draft.isWidget ? "Widget name" : "Document name", text: $draft.name)
                 } else {
                     Text(verbatim: draft.name).font(.headline).lineLimit(1)
                     Text("v\(draft.version)").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Toggle("Vim", isOn: $vim)
-                    .toggleStyle(.button).help("Vim motions in the document editor")
+                    .toggleStyle(.button).help("Vim motions in the editor")
                     .disabled(preview)
-                Toggle("Preview", isOn: $preview).toggleStyle(.button)
+                if !draft.isWidget { Toggle("Preview", isOn: $preview).toggleStyle(.button) }
+            }
+            if draft.isWidget {
+                Label("HTML is shown as text. Saving publishes the code to browser participants and keeps the current shared data.",
+                      systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+                if draft.isNew, let current = store.detail?.current {
+                    Text("Create in \(store.detail?.path(to: current) ?? current.name)").lineLimit(1)
+                }
             }
             if draft.isNew && store.detail?.current?.canShare == true { PrivateCreation(isolated: $draft.isolated) }
             HStack(alignment: .top, spacing: 12) {
                 if let latest, let current = latest.current {
                     VStack(alignment: .leading) {
                         Text("Latest · v\(current.version)").bold()
-                        SourceText(text: latest.text)
+                        if draft.isWidget { WidgetSource(text: latest.text) }
+                        else { SourceText(text: latest.text) }
                         HStack {
                             Button("Copy My Draft") {
                                 NSPasteboard.general.clearContents()
@@ -71,14 +79,14 @@ struct DocumentEditor: View {
                 }
                 VStack(alignment: .leading) {
                     if latest != nil { Text("Your draft").bold() }
-                    if preview {
+                    if preview && !draft.isWidget {
                         ScrollView {
                             MarkdownText(source: draft.text)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding()
                         }.background(.background)
                     } else {
                         EditorTextView(text: $draft.text, vim: vim, mode: $mode,
-                                         focusOnOpen: !draft.isNew).id(bufferID)
+                                         focusOnOpen: !draft.isNew, path: draft.isWidget ? "widget.html" : nil).id(bufferID)
                     }
                 }
             }
@@ -104,7 +112,7 @@ struct DocumentEditor: View {
                 Button("Save", action: save)
                 .buttonStyle(.borderedProminent).keyboardShortcut("s")
                 .disabled(!dirty || latest != nil || draft.text.utf8.count > 262144 ||
-                          store.offline != nil || store.selection != draft.id ||
+                          store.offline != nil || store.detail?.current.map(draft.canSave(in:)) != true ||
                           (draft.isNew && (draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                                            draft.name.utf8.count > 160)))
             }
@@ -117,7 +125,7 @@ struct DocumentEditor: View {
             if dirty { discard = true } else { store.editor = nil }
         }
         .interactiveDismissDisabled(dirty || store.busy)
-        .alert("Save changes to “\(draft.name.isEmpty ? "Untitled document" : draft.name)”?", isPresented: $discard) {
+        .alert("Save changes to “\(draft.name.isEmpty ? draft.untitled : draft.name)”?", isPresented: $discard) {
             Button("Save", action: save).disabled(latest != nil)
             Button("Keep editing", role: .cancel) {}
             Button("Discard", role: .destructive) { store.editor = nil }

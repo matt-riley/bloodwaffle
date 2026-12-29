@@ -45,6 +45,9 @@ struct WorkspaceView: View {
                                 .accessibilityLabel("New document").help("New document (⇧⌘D)")
                                 .keyboardShortcut("d", modifiers: [.command, .shift])
                                 .disabled(store.busy || store.offline != nil)
+                                NewWidgetMenu(store: store, parent: place)
+                                    .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden)
+                                    .fixedSize().help("New widget")
                             }
                             if let detail = store.detail, detail.canReview {
                                 ProjectNavigationButtons(store: store, id: detail.selected, folder: detail.folder) {

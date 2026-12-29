@@ -135,7 +135,9 @@ Choose **Plan** in the composer, describe the task and press ⌘Return. The agen
 
 In **Files**, choose **Upload Here** to copy Finder files to the displayed project folder. Select a file and choose **Download** to save a local copy. Each file can be up to 4 MiB. Both actions require a new destination name. If the project changes or the server restarts, select the folder again.
 
-Use **Open web client** in Details for widgets. This opens a fresh one-use sign-in link in your default browser. Keep the app running while using its bundled server. The steps below describe the web client.
+Select a space or session and choose **New Widget → Shared Checklist** or **Custom HTML**. Name the widget and save. Everyone with access can add and check off tasks. Use **Source**, **Edit** and **History** to inspect, edit or restore HTML. A source change preserves the current shared data.
+
+The Mac app recognizes the [unmodified checklist](docs/features.md#widgets) and displays native controls. It treats all HTML and JavaScript as text. For other widgets, choose **Open web client** to use the browser sandbox. Confirm the one-use sign-in link in the browser. Keep the app running while using its bundled server. The steps below describe the web client.
 
 ## Start working
 

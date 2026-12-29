@@ -46,6 +46,9 @@ struct SourceSyntax: Sendable {
             language = ext.uppercased()
             line = ext.hasPrefix("json") ? "//" : "#"; blocks = ext == "jsonc"
             words = "true false null"
+        case "html", "htm":
+            language = "HTML"
+            words += " function from extends typeof instanceof undefined of delete yield finally"
         case "css", "scss", "less": language = ext.uppercased()
         case "sql":
             language = "SQL"
@@ -81,7 +84,16 @@ struct SourceSyntax: Sendable {
             let c = source[i]
             i += 1
             let style: Style
-            if c == marker[0] && (marker.count == 1 || at(i) == marker[1]) {
+            if language == "HTML" && c == 60 && at(i) == 33 && at(i+1) == 45 && at(i+2) == 45 {
+                i += 3
+                while i < source.count && !(at(i) == 45 && at(i+1) == 45 && at(i+2) == 62) { i += 1 }
+                i = min(source.count, i + 3)
+                style = .comment
+            } else if language == "HTML" && c == 60 && (letter(at(i)) || at(i) == 47 || at(i) == 33) {
+                i += 1
+                while letter(at(i)) || digit(at(i)) || at(i) == 45 { i += 1 }
+                style = .type
+            } else if c == marker[0] && (marker.count == 1 || at(i) == marker[1]) {
                 while i < source.count && !newline(at(i)) { i += 1 }
                 style = .comment
             } else if block && c == 47 && at(i) == 42 {
@@ -110,7 +122,7 @@ struct SourceSyntax: Sendable {
                 let word = String(decoding: source[start..<i], as: UTF16.self)
                 if keywords.contains(language == "SQL" ? word.lowercased() : word) { style = .keyword }
                 else if following() == 40 { style = .function }
-                else if following() == 58 { style = .key }
+                else if following() == 58 || (language == "HTML" && following() == 61) { style = .key }
                 else if (65...90).contains(c) { style = .type }
                 else { continue }
             } else { continue }

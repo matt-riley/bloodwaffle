@@ -40,6 +40,9 @@ struct Sidebar: View {
 
     @ViewBuilder private func actions(_ place: Place) -> some View {
         if let state = store.snapshot {
+            if place.id == store.detail?.selected && place.canCreateDocument {
+                NewWidgetMenu(store: store, parent: place)
+            }
             if place.canShare {
                 Button("Share…") { store.shareItem = place }
                     .disabled(store.busy || store.navigating || store.offline != nil)

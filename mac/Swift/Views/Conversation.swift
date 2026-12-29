@@ -8,16 +8,8 @@ struct Conversation: View {
     @State private var scrolling = false
 
     var body: some View {
-        if place.kind == "document" {
+        if place.kind == "document" || place.kind == "widget" {
             DocumentView(store: store, state: state, place: place)
-        } else if place.kind == "widget" {
-            ContentUnavailableView {
-                Label("HTML widget", systemImage: place.icon)
-            } description: {
-                Text("Interactive widgets run in the web client.")
-            } actions: {
-                Button("Open web client") { Task { await store.openBrowser() } }
-            }
         } else {
             if state.events.isEmpty && !place.running {
                 VStack(spacing: 10) {

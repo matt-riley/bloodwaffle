@@ -46,9 +46,24 @@ fn prune(mut db: Site, now: u64) {
     db.sends.retain { s => s.expires > now }
 }
 
+fn check_browser_widget(db: Site, who: u64, id: u64, version: u64) fails { Problem } {
+    let i = check(db, who, id, VIEW)?
+    if !active(db, id) || db.places[i].kind != "widget" || db.places[i].version != version {
+        fail conflict("The widget changed. Review it before opening the browser.")
+    }
+}
+
 fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fails { Problem } {
     let place = a.id
     let expires = now + DAY
+    let widget: u64 = 0
+    let widgetVersion: u64 = 0
+    if a.op == "pair" && a.kind == "widget" {
+        if who != a.subject { fail denied() }
+        check_browser_widget(db, who, a.id, a.version)?
+        widget = a.id
+        widgetVersion = a.version
+    }
     if a.op == "pair" || a.subject != 0 {
         if who != OWNER && who != a.subject { fail denied() }
         let i = person(db, a.subject)?
@@ -69,7 +84,7 @@ fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fai
         fail conflict("Revoke or use a pending device link first. The limit is 32 per person.")
     }
     let id = mint(mut db)
-    db.tickets.push(Ticket { id, place, role: a.role, person: a.subject,
+    db.tickets.push(Ticket { id, place, widget, widgetVersion, role: a.role, person: a.subject,
         digest: digest.clone(), expires, issuedBy: who })
     Answer { id }
 }
@@ -87,6 +102,7 @@ fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 f
             who = t.person
             let u = person(db, who)?
             if (t.issuedBy != OWNER && t.issuedBy != who) || db.people[u].blocked { fail denied() }
+            if t.widget != 0 { check_browser_widget(db, who, t.widget, t.widgetVersion)? }
         } else {
             if access(db, t.issuedBy, t.place) < ADMIN { fail denied() }
             if who == 0 {

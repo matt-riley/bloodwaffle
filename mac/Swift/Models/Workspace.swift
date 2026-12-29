@@ -13,6 +13,7 @@ struct Place: Decodable, Identifiable {
     var canWrite: Bool { active && role >= 2 && (isSpace || kind == "session") }
     var canCreateDocument: Bool { canWrite && role >= 3 }
     var canEditDocument: Bool { active && kind == "document" && role >= 2 }
+    var canEditSource: Bool { canEditDocument || (active && kind == "widget" && role >= 2) }
     var icon: String {
         switch kind {
         case "global": "globe"
@@ -47,14 +48,19 @@ struct Decision: Decodable, Identifiable, Equatable {
 }
 
 struct DocumentDraft: Identifiable, Equatable {
-    let id: UInt64 // Parent for a new document, document itself for edits.
+    enum Kind: String { case document, widget }
+    let id: UInt64 // Parent on creation, item on edit.
+    let kind: Kind
+    var isWidget: Bool { kind == .widget }
+    var untitled: String { isWidget ? "Untitled widget" : "Untitled document" }
     var version: UInt64
     var name: String
     var text: String
     var isolated = false
     private var original: String
 
-    init(id: UInt64, version: UInt64 = 0, name: String = "", text: String = "") {
+    init(id: UInt64, kind: Kind = .document, version: UInt64 = 0, name: String = "", text: String = "") {
+        self.kind = kind
         self.id = id
         self.version = version
         self.name = name
@@ -65,9 +71,15 @@ struct DocumentDraft: Identifiable, Equatable {
     var isNew: Bool { version == 0 }
     var dirty: Bool { !original.utf8.elementsEqual(text.utf8) || (isNew && (!name.isEmpty || isolated)) }
 
+    func canSave(in place: Place) -> Bool {
+        guard place.id == id else { return false }
+        if isNew { return place.canCreateDocument && (!isolated || place.canShare) }
+        return place.kind == kind.rawValue && place.canEditSource
+    }
+
     mutating func updateBase(_ latest: Snapshot, reload: Bool) {
         guard !isNew, latest.selected == id, let current = latest.current,
-              current.canEditDocument, current.version >= version else { return }
+              canSave(in: current), current.version >= version else { return }
         version = current.version
         original = latest.text
         if reload { text = latest.text }
@@ -99,6 +111,11 @@ struct Snapshot: Decodable {
     }
     let revision, selected, who: UInt64
     let publicHost: String?
+    var data: String?
+    var dataVersion: UInt64?
+    var isChecklist: Bool {
+        current?.kind == "widget" && text.utf8.elementsEqual(Checklist.html.utf8)
+    }
     let name, model, thinking, folder, text, status, modelError: String
     let work, failed, loading: Bool
     let rows: [Place]

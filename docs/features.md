@@ -130,7 +130,19 @@ The owner can explicitly enable **Load project instructions, skills and template
 
 ## Widgets
 
-Add a widget from a space or session menu. The built-in checklist is a starting point. Inline scripts run in a sandboxed frame and use the `window.bloodwaffle` bridge. Everyone with Viewer access can update shared state. A Participant can edit the code, so only enter data you trust the authors with.
+An Editor or Admin can create a widget inside a space or session. In the Mac app, select the parent and choose **New Widget → Shared Checklist** or **Custom HTML**. An Admin can turn on **Create privately**. Everyone with Viewer access can inspect source and update shared data. A Participant can edit the code, so only enter data you trust the authors with.
+
+### Native checklist
+
+SwiftUI recognizes the exact UTF-8 bytes of the built-in checklist in `web/widgets.js`. Even a whitespace change switches to source inspection. The Mac app never interprets HTML or runs widget scripts. Its controls can only add tasks and change checkboxes. They cannot send messages, request agent work, read credentials, pick paths or save files.
+
+The Mac and browser clients share the same 256 KiB JSON object. Each task has a unique key, a name and a completion flag. When another client saves first, the app reapplies just your change to the newer list. It stops if the task disappeared or was renamed, your access changed, the source changed or the server restarted. The names above the list show who is viewing it. These come from live presence and expire after a disconnected client stops reporting.
+
+**Source** and **History** show text, including for custom widgets. Use **Edit** (⌘E) to change the HTML with optional Vim motions. Review simultaneous edits side by side before saving. **Restore as New Revision** restores the code only. It keeps the latest shared data. If a custom widget left incompatible data, the native checklist refuses to overwrite it.
+
+### Browser sandbox
+
+Choose **Open web client** to run a custom widget. The Mac app requests a one-use sign-in for your account and the selected widget revision. If its source or your access changes before you sign in, reopen it from the Mac app. In the browser, inline scripts run in a sandboxed frame and use the `window.bloodwaffle` bridge.
 
 ```html
 <button id="count">Count</button>

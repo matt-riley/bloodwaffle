@@ -293,6 +293,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             if item.canKeep { button("Keep Draft", .keep) }
             button("Save", .save)
             detail += item.kind == .document ? "Saving writes a shared document revision." :
+                item.kind == .widget ? "Saving publishes new widget source. Shared data is kept separately." :
                 "Saving writes the project file. Discard also deletes its recovery copy."
         }
         button("Cancel", .cancel)
