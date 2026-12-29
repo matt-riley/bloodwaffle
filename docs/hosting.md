@@ -217,6 +217,8 @@ The journal stores call names, identifiers and completion status. The site also 
 
 ## Project files and drafts
 
+Uploads and new agent files are written and synced in the destination directory before appearing under their final name. This requires hard-link support. A competing file keeps its contents, and a symlink in the destination path is refused. If the server reports that the new file is visible but folder sync or cleanup failed, inspect the destination before taking any further action.
+
 Agent writes and browser uploads create files with mode `0600`. In a group-writable parent directory they use `0660` when the new file belongs to the directory’s group. Set the setgid bit on shared directories where needed for group inheritance. Edits preserve existing file modes. Server data stays private. Shell commands and terminals inherit the restrictive `0077` umask because they can change directories.
 
 The composer keeps drafts in memory by default. **Settings → Restore draft text in this tab** saves text and message mode in browser session storage. Attachments stay in memory. Browsers can restore tabs after a restart, so leave this off on shared devices. Signing out or turning the option off clears saved drafts.

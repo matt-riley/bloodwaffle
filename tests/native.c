@@ -45,6 +45,14 @@ static pid_t test_wait(pid_t pid, int *status, int flags) {
     if (!waits++) { errno = EINTR; return -1; }
     return pid;
 }
+static int link_error;
+static int test_linkat(int src, const char *from, int dst, const char *to, int flags) {
+    if (link_error) {
+        errno = link_error;
+        return -1;
+    }
+    return linkat(src, from, dst, to, flags);
+}
 static int write_scenario, write_calls;
 static ssize_t test_write(int fd, const void *buf, size_t count) {
     if (!write_scenario) return write(fd, buf, count);
@@ -61,7 +69,9 @@ static ssize_t test_write(int fd, const void *buf, size_t count) {
 #define write test_write
 #define flock test_lock
 #define waitpid test_wait
+#define linkat test_linkat
 #include "../src/host.c"
+#undef linkat
 #undef waitpid
 #undef flock
 #undef write
@@ -189,6 +199,75 @@ static void replacement_faults(const char *root) {
     }
 }
 
+static void creation_faults(const char *root) {
+    char dir[PATH_MAX], path[PATH_MAX], temp[PATH_MAX], other[PATH_MAX];
+    assert(realpath(root, dir));
+    assert(snprintf(path, sizeof(path), "%s/file", dir) < PATH_MAX);
+    assert(snprintf(temp, sizeof(temp), "%s/staged", dir) < PATH_MAX);
+    assert(snprintf(other, sizeof(other), "%s/other", dir) < PATH_MAX);
+    const char bytes[] = "new\0bytes";
+    struct example {
+        int writes, sync_error, link_error, result;
+        mode_t mode;
+    } table[] = {
+        {1, 0, 0, 0, 0600},
+        {0, 0, 0, 0, 0660},
+        {2, 0, 0, -1, 0},
+        {3, 0, 0, -1, 0},
+        {0, 1, 0, -1, 0},
+        {0, 0, EOPNOTSUPP, -1, 0},
+        {0, 2, 0, 2, 0600},
+    };
+    for (size_t i = 0; i < sizeof(table) / sizeof(*table); ++i) {
+        struct example example = table[i];
+        assert(!chmod(dir, example.mode == 0660 ? 02770 : 0700));
+        write_scenario = example.writes;
+        write_calls = 0;
+        sync_fault = example.sync_error;
+        link_error = example.link_error;
+        int result = bw_create_file(dir, strlen(dir), path, strlen(path), bytes, sizeof(bytes), "staged", 6);
+        write_scenario = sync_fault = link_error = 0;
+        assert(result == example.result);
+        assert(access(temp, F_OK) == -1 && errno == ENOENT);
+        if (result < 0) {
+            assert(access(path, F_OK) == -1 && errno == ENOENT);
+            continue;
+        }
+        struct stat folder, st;
+        char data[sizeof(bytes)];
+        int fd = open(path, O_RDONLY);
+        assert(fd >= 0 && !stat(dir, &folder) && !fstat(fd, &st));
+        assert(st.st_nlink == 1 && (st.st_mode & 07777) == example.mode);
+        if (example.mode == 0660) assert(st.st_gid == folder.st_gid);
+        assert(read(fd, data, sizeof(data)) == sizeof(bytes) && !memcmp(data, bytes, sizeof(bytes)));
+        assert(!close(fd) && !unlink(path));
+    }
+    for (int stage = 0; stage <= 1; stage++) {
+        int fd = open(other, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        assert(fd >= 0 && write(fd, "own", 3) == 3 && !close(fd));
+        swap_from = other;
+        swap_to = stage ? temp : path;
+        assert(bw_create_file(dir, strlen(dir), path, strlen(path), bytes, sizeof(bytes), "staged", 6)
+            == (stage ? -1 : 1));
+        assert(!swap_from);
+        char data[4] = {0};
+        fd = open(swap_to, O_RDONLY);
+        assert(fd >= 0 && read(fd, data, sizeof(data)) == 3 && !close(fd));
+        assert(!strcmp(data, "own") && !unlink(swap_to));
+        assert(access(stage ? path : temp, F_OK) == -1 && errno == ENOENT);
+    }
+    // The pinned directory moved during staging. Leave no file in either location.
+    char child[PATH_MAX];
+    assert(snprintf(child, sizeof(child), "%s/child", dir) < PATH_MAX);
+    assert(snprintf(path, sizeof(path), "%s/child/file", dir) < PATH_MAX);
+    assert(!mkdir(child, 0700));
+    swap_from = child;
+    swap_to = other;
+    assert(bw_create_file(dir, strlen(dir), path, strlen(path), bytes, sizeof(bytes), "staged", 6) == -1);
+    assert(!swap_from && !rmdir(other));
+    assert(access(child, F_OK) == -1 && errno == ENOENT);
+}
+
 int main(void) {
     Transfer transfer = {0};
     assert(receive(NULL, 1, 0, &transfer) == 0 && !transfer.bytes);
@@ -204,6 +283,7 @@ int main(void) {
     assert(mkdtemp(root));
     staged_writes(root);
     replacement_faults(root);
+    creation_faults(root);
     lock_error = EWOULDBLOCK;
     assert(bw_private(root,strlen(root),1) == -2);
     lock_error = EIO;

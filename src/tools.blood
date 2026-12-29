@@ -1,11 +1,11 @@
 namespace bloodwaffle
 
-fn tool_path(opts: Settings, dir: str, path: str, create: bool) -> str needs { Native, std.sys.Fs } fails { Problem } {
-    resolve_operand(opts, dir, path, if create { .Create } else { .File })?
+fn tool_path(opts: Settings, dir: str, path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    resolve_operand(opts, dir, path, .File)?
 }
 
 @derive(Copy)
-enum Operand { File, Create, Inspect, Modify }
+enum Operand { File, Inspect, Modify }
 
 fn resolve_operand(opts: Settings, dir: str, path: str, intent: Operand) -> str needs { Native, std.sys.Fs } fails { Problem } {
     let base = canonical(opts.folder)?
@@ -25,8 +25,6 @@ fn resolve_operand(opts: Settings, dir: str, path: str, intent: Operand) -> str 
             if intent is .Modify && actual != dest { fail invalid("Cannot edit through a link.") }
             dest = actual
             if !dest.starts_with("$base/") || dest == dir || dest.starts_with("$dir/") { fail denied() }
-        } else if intent is .Create && j+1 < parts.len() {
-            std.sys.Fs.create_dir(dest) ?? fail unavailable("Cannot make the parent directory.")
         }
     }
     if dest == base && !(intent is .Inspect) { fail invalid("Expected a file path.") }
@@ -51,8 +49,7 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         reject_placeholder(text)?
         let prior: Vec<str> = []
         if expected == "missing" {
-            if tool_path(opts, dir, requested, true)? != path { fail stale_file() }
-            create_project(path, text)?
+            create_project(opts.folder, path, text)?
         } else {
             if opts.coding.read { prior = debug_lines(current.text) }
             replace_project(path, current.text, text)?
@@ -98,31 +95,6 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         return FileResult { text: "Edited $label" }
     }
     fail invalid("Unknown tool.")
-}
-
-fn create_project(path: str, text: str) needs { Native, std.sys.Fs } fails { Problem } {
-    let mode: u32 = 384
-    let file = std.sys.AtomicFile.create(path, 384) ?? fail unavailable("Cannot stage this change.")
-    if Native.project_group(directory(path), file.temp_path().to_str() ?? "") == 1 {
-        mode = 432 // 0660
-    }
-    let result = try stage_text(file, text, mode)
-    if result is .Err(e) {
-        std.sys.AtomicFile.abort(move file)
-        fail e
-    }
-    let linked = try std.sys.Fs.link_os(file.temp_path(), std.path.OsPath.from_str(path))
-    std.sys.AtomicFile.abort(move file)
-    if linked.is_err() { fail conflict("Could not create the file exclusively. Read it before retrying.") }
-}
-
-fn stage_text(file: std.sys.AtomicFile, text: str, mode: u32) needs { std.sys.Fs } fails { Problem } {
-    file.write_all(text) ?? fail unavailable("Could not write the file.")
-    if mode != 384 {
-        let fd = std.sys.Fs.open_os(file.temp_path(), .WriteOnlyNoFollow) ?? fail unavailable("Could not open the staged file.")
-        defer { std.sys.Fs.close(move fd) ?? () }
-        std.sys.set_file_mode(fd, mode) ?? fail unavailable("Cannot restore file permissions.")
-    }
 }
 
 struct FilePage { text: str, complete: bool }

@@ -64,39 +64,74 @@ static int names_file(int dir, const char *name, int fd) {
         && current.st_dev == opened.st_dev && current.st_ino == opened.st_ino;
 }
 
-// Pin every parent directory without following symlinks. Return 0 after
-// sync, 1 on a concurrent edit, -1 before publication on I/O or permission
-// failure, and 2 when the rename is visible but the sync failed.
+// Walk an absolute, normalised path. Only an agent creating a file can
+// create missing components, and only beneath its existing project root.
+static int pin_parent(char *path, char **leaf, size_t root_len) {
+    const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    if (path[0] != '/') return -1;
+    int dir = open("/", flags);
+    if (dir < 0) return -1;
+    char *name = path + 1;
+    for (;;) {
+        char *slash = strchr(name, '/');
+        if (slash) *slash = 0;
+        if (!*name || !strcmp(name, "..") || !strcmp(name, ".")) break;
+        if (!slash) {
+            *leaf = name;
+            return dir;
+        }
+        int next = openat(dir, name, flags);
+        if (next < 0 && errno == ENOENT && root_len && (size_t)(name - path) >= root_len) {
+            if (mkdirat(dir, name, 0700) && errno != EEXIST) break;
+            if (sync_file(dir)) break;
+            next = openat(dir, name, flags);
+        }
+        if (next < 0) break;
+        close(dir);
+        dir = next;
+        *slash = '/';
+        name = slash + 1;
+    }
+    close(dir);
+    return -1;
+}
+
+static int current_parent(char *path, int dir) {
+    char *name;
+    int other = pin_parent(path, &name, 0);
+    if (other < 0) return 0;
+    struct stat a, b;
+    int same = !fstat(dir, &a) && !fstat(other, &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    close(other);
+    return same;
+}
+
+static int write_stage(int fd, const char *data, size_t length) {
+    for (size_t at = 0; at < length; ) {
+        ssize_t w = write(fd, data + at, length - at);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return -1;
+        at += w;
+    }
+    return 0;
+}
+
+// Return 0 after sync, 1 on a competing change, -1 on an I/O or permission
+// failure before publication, and 2 after publication if finalisation failed.
 int32_t bw_replace_file(const char *src, size_t n, const char *prior, size_t prior_len,
                         const char *text, size_t len, const char *tmp, size_t tmp_len) {
     char path[PATH_MAX], temp[PATH_MAX];
     if (path_arg(path, src, n) || path[0] != '/' || path_arg(temp, tmp, tmp_len)
         || strchr(temp, '/')) return -1;
-    int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
-    int dir = open("/", flags), fd = -1, out = -1, result = -1;
+    char *name;
+    int dir = pin_parent(path, &name, 0), fd = -1, out = -1, result = -1;
     if (dir < 0) return -1;
-    char *name = path + 1, *slash;
-    while ((slash = strchr(name, '/'))) {
-        *slash = 0;
-        if (!*name || !strcmp(name, "..") || !strcmp(name, ".")) goto done;
-        int next = openat(dir, name, flags);
-        if (next < 0) goto done;
-        close(dir);
-        dir = next;
-        name = slash + 1;
-    }
 
     struct stat before, after;
     fd = openat(dir, name, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0 || fstat(fd, &before) || !editable_source(&before)) goto done;
     out = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (out < 0) goto done;
-    for (size_t at = 0; at < len; ) {
-        ssize_t w = write(out, text + at, len - at);
-        if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) goto done;
-        at += w;
-    }
+    if (out < 0 || write_stage(out, text, len)) goto done;
     struct stat staged;
     if (fstat(out, &staged)) goto done;
     if (staged.st_gid != before.st_gid && fchown(out, (uid_t)-1, before.st_gid)) goto done;
@@ -116,7 +151,7 @@ int32_t bw_replace_file(const char *src, size_t n, const char *prior, size_t pri
         }
         at += r;
     }
-    if (!names_file(dir, temp, out)) goto done;
+    if (!current_parent(path, dir) || !names_file(dir, temp, out)) goto done;
     if (fstatat(dir, name, &after, AT_SYMLINK_NOFOLLOW)) {
         if (errno == ENOENT) result = 1;
         goto done;
@@ -164,13 +199,37 @@ int32_t bw_bin_dir(char *out, size_t len) {
     return (int32_t)n;
 }
 
-// Never expose a new file to a different group from its shared directory.
-int32_t bw_project_group(const char *dir, size_t dn, const char *file, size_t fn) {
-    char parent[PATH_MAX], path[PATH_MAX];
+// A hard link publishes all bytes at once without replacing a competitor.
+// If the filesystem cannot do this, never fall back to a truncating open.
+int32_t bw_create_file(const char *root, size_t rn, const char *src, size_t n,
+                       const char *data, size_t len, const char *tmp, size_t tmp_len) {
+    char path[PATH_MAX], temp[PATH_MAX], *name;
+    if (path_arg(path, src, n) || !rn || rn >= n || memcmp(root, path, rn)
+        || (rn != 1 && path[rn] != '/') || path_arg(temp, tmp, tmp_len)
+        || strchr(temp, '/')) return -1;
+    int dir = pin_parent(path, &name, rn), out = -1, result = -1;
+    if (dir < 0) return -1;
     struct stat folder, staged;
-    return !path_arg(parent, dir, dn) && !path_arg(path, file, fn) &&
-        !lstat(parent, &folder) && S_ISDIR(folder.st_mode) && (folder.st_mode & S_IWGRP) &&
-        !lstat(path, &staged) && S_ISREG(staged.st_mode) && folder.st_gid == staged.st_gid;
+    if (!strcmp(name, temp) || fstat(dir, &folder)) goto done;
+    out = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (out < 0 || write_stage(out, data, len) || fstat(out, &staged)) goto done;
+    mode_t mode = (folder.st_mode & S_IWGRP) && folder.st_gid == staged.st_gid ? 0660 : 0600;
+    if (fchmod(out, mode) || sync_file(out) || fstat(out, &staged)
+        || !editable_source(&staged) || staged.st_size != (off_t)len || (staged.st_mode & 0777) != mode
+        || !current_parent(path, dir) || !names_file(dir, temp, out)) goto done;
+    if (linkat(dir, temp, dir, name, 0)) {
+        if (errno == EEXIST) result = 1;
+        goto done;
+    }
+    result = 0;
+done:
+    if (out >= 0) {
+        int removed = names_file(dir, temp, out) && !unlinkat(dir, temp, 0);
+        if (result == 0 && (sync_file(dir) || !removed)) result = 2;
+        close(out);
+    }
+    close(dir);
+    return result;
 }
 
 // Refuse shared or symlinked state dirs. Hold an advisory lock for the server's lifetime.

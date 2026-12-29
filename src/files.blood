@@ -93,7 +93,7 @@ fn decoded(data: str) -> Vec<u8> fails { Problem } {
     bytes
 }
 
-fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.Fs } fails { Problem } {
+fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.Fs, std.sys.Random } fails { Problem } {
     confirm_root(rt, who, a.id, a.root)?
     let path = project_path(rt, who, a.id, a.folder)?
     if a.op == "download" {
@@ -105,21 +105,23 @@ fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.
         fail invalid("Choose a filename without a path.")
     }
     if private_path(name) || inside_data("$path/$name", rt.cfg.dir) { fail denied() }
+    let base = settings(rt.db, a.id, rt.cfg.folder).folder
+    let selected = if a.folder.is_empty() { base.clone() } else if base == "/" { "/${a.folder}" } else { "$base/${a.folder}" }
+    if path != selected { fail denied() }
     let bytes = decoded(a.text)?
-    // O_EXCL refuses existing paths including symlinks. Never truncate a file
-    // which appeared in the destination after the folder was listed.
-    let target = "$path/$name"
-    let fd = std.sys.Fs.open(target, .CreateNew) ?? fail conflict("Choose a new filename in a writable folder.")
-    let written: Option<()> = try std.sys.Fs.write_all(fd, bytes)
-    if written.is_some() && Native.project_group(path, target) == 1 {
-        written = try std.sys.set_file_mode(fd, 432)
-    }
-    let closed: Option<()> = try std.sys.Fs.close(move fd)
-    if written.is_none() || closed.is_none() {
-        std.sys.Fs.remove(target) ?? ()
-        fail unavailable("Upload failed. Check free space.")
-    }
+    let target = if path == "/" { "/$name" } else { "$path/$name" }
+    create_project(path, target, bytes)?
     Output {}
+}
+
+// Uploads supply an existing destination directory as the root. Agent
+// writes can also create missing subdirectories beneath the project root.
+fn create_project(root: str, path: str, data: [u8]) needs { Native, std.sys.Random } fails { Problem } {
+    let nonce = secret()?
+    let result = Native.create_file(root, path, data, ".bloodwaffle-$nonce")
+    if result == 1 { fail conflict("A file already exists at that path. Choose a new name.") }
+    if result == 2 { fail unavailable("The file is visible but cleanup or folder sync failed. Check the file. Do not retry creation.") }
+    if result != 0 { fail unavailable("Cannot create this file exclusively. Check permissions, free space and hard link support.") }
 }
 
 fn image_type(data: [u8]) -> str {

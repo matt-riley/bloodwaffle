@@ -5077,6 +5077,52 @@ test("redaction precedes paging and incomplete reads never authorise whole-file 
   await assert.rejects(readFile(join(folder, "copy.txt")), { code: "ENOENT" });
 });
 
+test("uploads and agent creation pin the selected directory and preserve competing files", async (t) => {
+  const { folder, call, api, token, done } = await agent(t, {
+    respond: (_, n) =>
+      n === 1
+        ? {
+            calls: [
+              "alias/child/wrong.txt",
+              "new/child/ok.txt",
+              "new/child/ok.txt",
+            ].map((path, i) => ({
+              name: "write",
+              args: { path, content: i === 1 ? "intended" : "wrong" },
+            })),
+          }
+        : { text: "Finished." },
+  });
+  const root = (await call("files", { id: 2 })).root;
+  await mkdir(join(folder, "real"));
+  await symlink("real", join(folder, "alias"));
+  const binary = Buffer.from([0, 255, 1, 2, 3]);
+  const upload = {
+    op: "upload",
+    id: 2,
+    root,
+    folder: "alias",
+    name: "file.bin",
+    text: binary.toString("base64"),
+  };
+  await api(token, upload, 403);
+  await assert.rejects(stat(join(folder, "real/file.bin")), { code: "ENOENT" });
+  const { id } = await call("prompt", { id: 2, text: "Create files" });
+  const state = await done(id);
+  assert.deepEqual(
+    state.events.filter((e) => e.name === "write").map((e) => e.kind),
+    ["tool-error", "tool", "tool-error"],
+  );
+  await assert.rejects(stat(join(folder, "real/child")), { code: "ENOENT" });
+  await api(token, { ...upload, folder: "new/child", name: "ok.txt" }, 409);
+  assert.equal(
+    await readFile(join(folder, "new/child/ok.txt"), "utf8"),
+    "intended",
+  );
+  await api(token, { ...upload, folder: "real" });
+  assert.deepEqual(await readFile(join(folder, "real/file.bin")), binary);
+});
+
 test("uploads, downloads and file attachments require the root that the person reviewed", async (t) => {
   const { folder, call, api, token, done, requests, stop, start } =
     await agent(t);
