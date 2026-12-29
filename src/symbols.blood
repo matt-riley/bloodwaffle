@@ -213,7 +213,8 @@ struct SymbolQuery {
     sources: Vec<ExportSource> = []
 }
 
-fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>, mut scan: ScanCoverage) {
+fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>, mut scan: ScanCoverage,
+    cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) {
     let lang = language(file)
     let parser = SourceParser { lexer: source_lexer(lang) }
     let line_number: u64 = 0
@@ -221,7 +222,7 @@ fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>, 
     let refs = query.tool == "find_references"
     let include = query.target.is_empty() || query.target == file
     for line in body.lines() {
-        if results.len() > query.limit { break }
+        if cancelled.load(.Relaxed) || results.len() > query.limit { break }
         line_number += 1
         let row = parse_line(mut parser, line, lang)
         if query.tool == "file_outline" {
@@ -254,7 +255,8 @@ fn symbol_rows(query: SymbolQuery, file: str, body: str, mut results: Vec<str>, 
     if parser.limited { scan.partial = true }
 }
 
-fn navigate_symbol(tool: str, n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, path: str) -> str
+fn navigate_symbol(tool: str, n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, path: str,
+    cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> str
     needs { Native, std.sys.Fs } fails { Problem } {
     let q = SymbolQuery {
         tool: tool.clone(), symbol: field(n, "symbol"), kind: field(n, "kind"),
@@ -269,26 +271,28 @@ fn navigate_symbol(tool: str, n: std.json.DocNode, opts: Settings, dir: str, c: 
     if !q.from.is_empty() && !c.files.contains(q.from) { fail invalid("Choose a source file.") }
     if !q.target.is_empty() && !c.files.contains(q.target) { fail invalid("Choose an imported file.") }
     let scan = ScanCoverage { partial: c.partial }
-    if tool == "find_definition" && !q.from.is_empty() { resolve_source(mut q, c, opts, dir, mut scan) }
+    if tool == "find_definition" && !q.from.is_empty() { resolve_source(mut q, c, opts, dir, mut scan, cancelled) }
     let priority: Vec<str> = []
     let others: Vec<str> = []
     let total: u64 = 0
     if tool == "find_references" && !q.target.is_empty() {
-        if export_chain(mut q, c, opts, dir, mut scan) { scan.partial = true }
+        if export_chain(mut q, c, opts, dir, mut scan, cancelled) { scan.partial = true }
     }
     for file in c.files {
+        check_cancelled(cancelled)?
         if !in_scope(file, path) { continue }
         if !navigation_language(language(file)) { scan.otherLanguages += 1; continue }
         let .Some(body) = covered_text(mut scan, opts.folder, file, dir) else { continue }
         total += body.len()
         if total > SCAN_BYTES { scan.partial = true; break }
         if file == q.from || same_module(q.preferred, file) {
-            symbol_rows(q, file, body, mut priority, mut scan)
+            symbol_rows(q, file, body, mut priority, mut scan, cancelled)
         } else {
             if q.sources.len() <= 1 && !q.symbol.is_empty() && !body.contains(q.symbol) && tool != "file_outline" { continue }
-            symbol_rows(q, file, body, mut others, mut scan)
+            symbol_rows(q, file, body, mut others, mut scan, cancelled)
         }
     }
+    check_cancelled(cancelled)?
     let text = ""
     let skipped = skipped_files(scan)
     let count: u64 = 0

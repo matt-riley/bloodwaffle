@@ -75,7 +75,8 @@ fn module_file(c: Catalog, module: str) -> str {
 struct ExportSource { file: str, symbol: str }
 struct Forward { file: str, module: str, row: SourceRow }
 
-fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mut scan: ScanCoverage) -> bool needs { Native, std.sys.Fs } {
+fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mut scan: ScanCoverage,
+    cancelled: std.sync.Atomic<bool>) -> bool needs { Native, std.sys.Fs } {
     query.sources.push(ExportSource { file: query.target.clone(), symbol: query.symbol.clone() })
     let language_name = language(query.target)
     if language_name != "TypeScript" && language_name != "JavaScript" { return false }
@@ -83,6 +84,7 @@ fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mu
     let bytes: u64 = 0
     let partial = false
     for file in c.files {
+        if cancelled.load(.Relaxed) { return true }
         let lang = language(file)
         if lang != "TypeScript" && lang != "JavaScript" { continue }
         let .Some(body) = covered_text(mut scan, opts.folder, file, dir) else { continue }
@@ -91,6 +93,7 @@ fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mu
         if !body.contains("export") || !body.contains("from") { continue }
         let parser = SourceParser { lexer: SourceLex {} }
         for line in body.lines() {
+            if cancelled.load(.Relaxed) { return true }
             let row = parse_line(mut parser, line, lang)
             if !row.importing || row.words.is_empty() || row.words[0] != "export" || !row.module.starts_with(".") { continue }
             let module = import_path(row, file)
@@ -106,6 +109,7 @@ fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mu
         for i in at..end {
             let source = query.sources[i].clone()
             for edge in edges {
+                if cancelled.load(.Relaxed) { return true }
                 if !same_module(edge.module, source.file) { continue }
                 let symbol = source.symbol.clone()
                 if !symbol.is_empty() && !edge.row.words.contains("*") {
@@ -125,10 +129,12 @@ fn export_chain(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mu
     partial || at < query.sources.len()
 }
 
-fn resolve_source(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mut scan: ScanCoverage) needs { Native, std.sys.Fs } {
+fn resolve_source(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, mut scan: ScanCoverage,
+    cancelled: std.sync.Atomic<bool>) needs { Native, std.sys.Fs } {
     let file = query.from.clone()
     let seen: Vec<str> = []
     for depth in 0..8 {
+        if cancelled.load(.Relaxed) { return }
         if seen.contains(file) { scan.partial = true; break }
         seen.push(file.clone())
         let lang = language(file)
@@ -137,6 +143,7 @@ fn resolve_source(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str, 
         let parser = SourceParser { lexer: source_lexer(lang) }
         let next = ""
         for line in body.lines() {
+            if cancelled.load(.Relaxed) { return }
             let row = parse_line(mut parser, line, lang)
             if !row.importing || row.words.is_empty() || (depth != 0 && row.words[0] != "export") { continue }
             let real = import_alias(row, query.symbol, true)

@@ -50,6 +50,7 @@ fn catalog_dir(mut c: Catalog, mut ig: walk.Ignore, root: str, dir: str, rel: st
     let abs = if rel.is_empty() { root.clone() } else { "$root/$rel" }
     if cancelled.load(.Relaxed) || depth > 48 || (canonical(abs) ?? "") != abs || inside_data(abs, dir) { c.partial = true; return }
     let .Ok(rows) = try std.sys.Fs.list(abs) else { c.partial = true; return }
+    if cancelled.load(.Relaxed) { c.partial = true; return }
     let mark = ig.mark()
     defer { ig.rewind(mark) }
     for filename in [".gitignore", ".ignore"] {
@@ -77,6 +78,7 @@ fn catalog_dir(mut c: Catalog, mut ig: walk.Ignore, root: str, dir: str, rel: st
 }
 
 fn project_catalog(root: str, dir: str, cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> Catalog needs { Native, std.sys.Fs } {
+    if cancelled.load(.Relaxed) { return Catalog { partial: true } }
     let c = Catalog {}
     let ig = walk.Ignore.empty()
     let exclude = "$root/.git/info/exclude"
