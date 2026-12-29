@@ -316,11 +316,16 @@ test("live Git review accepts Git's optional index checksum without changing the
   assert.deepEqual(await readFile(path), damaged);
 });
 
-test("a concurrent listener can take the fixture port without losing the test or changing the restart address", async (t) => {
+async function reservePort(t) {
   const other = createServer();
   other.listen(0, "127.0.0.1");
   await once(other, "listening");
   t.after(() => other.close());
+  return other;
+}
+
+test("a concurrent listener can take the fixture port without losing the test or changing the restart address", async (t) => {
+  const other = await reservePort(t);
   const firstPort = other.address().port;
   const { base, call, stop, start } = await agent(t, { firstPort });
   assert.notEqual(new URL(base).port, String(firstPort));
@@ -329,6 +334,71 @@ test("a concurrent listener can take the fixture port without losing the test or
   await start();
   assert.equal(await (await fetch(base + "/health")).text(), "bloodwaffle\n");
   assert(other.listening);
+});
+
+test("an occupied port leaves first-run defaults and owner bootstrap until retry", async (t) => {
+  const port = String((await reservePort(t)).address().port);
+  const { dir, folder, cli, stop, start, api } = await setup(t);
+  await stop();
+  const file = join(dir, "site.json");
+  await rename(file, file + ".initial");
+  const other = join(folder, "other");
+  await mkdir(other);
+  assert.throws(
+    () => cli("server", "--port", port, "--owner", "Other", "--folder", other),
+    /Cannot listen/,
+  );
+  for (const name of ["site.json", "server.json", "login.json"])
+    await assert.rejects(stat(join(dir, name)), { code: "ENOENT" });
+
+  const token = await start();
+  const created = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(created.people[0].name, "Matt");
+  assert.equal(created.places[1].folder, await realpath(folder));
+  const owner = { op: "join", kind: "owner", token };
+  await api("", owner);
+  await api("", owner, 410);
+});
+
+test("an occupied port leaves interrupted turns and existing snapshots untouched", async (t) => {
+  const port = String((await reservePort(t)).address().port);
+  const { dir, call, cli, requests, stop, start, crash } = await agent(t, {
+    respond: () => ({ text: "Still processing.", hold: true }),
+  });
+  const file = join(dir, "site.json");
+  const unchanged = async () => {
+    const bytes = await readFile(file);
+    const { ino } = await stat(file);
+    assert.throws(() => cli("server", "--port", port), /Cannot listen/);
+    assert.deepEqual(await readFile(file), bytes);
+    assert.equal((await stat(file)).ino, ino);
+  };
+  const { id } = await call("prompt", { id: 2, text: "Start" });
+  await until(() => requests.length === 1);
+  await crash();
+  await unchanged();
+  await start();
+  const recovered = await call("state", { id });
+  assert.match(recovered.events.at(-1).text, /server stopped/i);
+  assert.equal(requests.length, 1);
+  await stop();
+  await unchanged();
+});
+
+test("a failed site load releases the port and ownership lock for a corrected restart", async (t) => {
+  const port = String((await reservePort(t)).address().port);
+  const { dir, base, cli, stop, start } = await setup(t);
+  const file = join(dir, "site.json");
+  await stop();
+  const valid = await readFile(file);
+  await writeFile(file, "{");
+  assert.throws(() => cli("server", "--port", port), /Cannot listen/);
+  await assert.rejects(start(), /site|snapshot/i);
+  assert.equal(await readFile(file, "utf8"), "{");
+  await writeFile(file, valid);
+  await start();
+  assert.equal(await (await fetch(base + "/health")).text(), "bloodwaffle\n");
+  assert.throws(() => cli("server", "--port", port), /already owns/);
 });
 
 test("Git review confines committed and working changes to a nested project", async (t) => {
