@@ -54,8 +54,11 @@ jobs:
           cp -R upstream/std toolchain/
           printf 'Workspace { members: ["std"] }\n' > toolchain/workspace.blood
           bin="$PWD/toolchain/blood"
+          # Only the disposable compiler omits trap source locations. That
+          # removes cross-object Mach-O relocations so it can link without
+          # full LTO. The app and server keep their normal release settings.
           (cd "$RUNNER_TEMP/workspace" && BLOOD_STD_STORE=0 blood build blood.drive.main \
-            --release --target x86_64-apple-darwin --lto full --opt 1 -o "$bin")
+            --release --target x86_64-apple-darwin --strip-blame --lto off --opt 1 -o "$bin")
           lipo "$bin" -verify_arch x86_64
           codesign --force --sign - --timestamp=none "$bin"
           tar -czf toolchain.tar.gz toolchain
