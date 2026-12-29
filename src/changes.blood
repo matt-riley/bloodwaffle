@@ -13,6 +13,7 @@ struct Change { path: str, status: str, version: str = "" }
 struct GitSnapshot {
     root: str = ""
     gitDir: str = ""
+    identity: str = ""
     branch: str = ""
     head: str = ""
     index: str = ""
@@ -43,7 +44,7 @@ fn review_change(mut out: Review, path: str, status: str, version: str = "") {
 // before exposing a project-relative name or reading the requested blob.
 fn review_path(path: str, prefix: str, a: ReviewInput) -> Option<str> {
     let .Ok(rel) = try std.text.strip_prefix(path, prefix) else { return .None }
-    if rel.is_empty() || rel.starts_with("/") || rel.split("/").contains("..") || inside_data("${a.base}/$rel", a.dir) { return .None }
+    if rel.is_empty() || private_path(rel) || rel.starts_with("/") || rel.split("/").contains("..") || inside_data("${a.base}/$rel", a.dir) { return .None }
     .Some(rel)
 }
 
@@ -104,6 +105,7 @@ priv layer ReviewIndex(path: str, format: git.ObjectFormat): std.sys.Fs needs { 
 
 priv fn git_snapshot(repo: git.Repo, format: git.ObjectFormat) -> GitSnapshot needs { Native, std.sys.Fs } fails { Problem } {
     let state = GitSnapshot { root: canonical(repo.root)?, gitDir: canonical(repo.git_dir)? }
+    state.identity = fingerprint("${directory_identity(state.root)?}/${directory_identity(state.gitDir)?}")
     let head = git.refs.resolve_head_fmt(repo, format) ?? fail invalid("Cannot resolve HEAD.")
     if head is .Some(id) { state.head = id.to_hex() }
     let branch = git.refs.head_branch(repo) ?? fail invalid("Cannot read the current branch.")
@@ -336,7 +338,7 @@ fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput) -> Review 
     }
     if native {
         let fresh = git_snapshot(repo, store.format)?
-        if out.repository.index != fresh.index || out.repository.head != fresh.head || out.repository.branch != fresh.branch {
+        if out.repository.identity != fresh.identity || out.repository.index != fresh.index || out.repository.head != fresh.head || out.repository.branch != fresh.branch {
             fail conflict("The repository changed during review. Refresh and try again.")
         }
     }

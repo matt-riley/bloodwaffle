@@ -6098,3 +6098,115 @@ test("unknown site metadata blocks startup and backup without changing the snaps
     assert.equal(await readFile(history, "utf8"), "original history");
   }
 });
+
+test("project search tickets coalesce by panel, cancel and recheck machine access", async (t) => {
+  const { call, api, token, folder } = await agent(t);
+  const state = await call("state", { id: 2 });
+  assert(state.capabilities.includes("project-search"));
+  const project = state.folder;
+  await writeFile(join(folder, "source.txt"), "left right");
+  const user = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id: 2, role: 3 })).token,
+  });
+  await call("work", { subject: user.id, flag: true });
+  const query = {
+    op: "project-search",
+    kind: "text",
+    name: "panel-1",
+    id: 2,
+    folder: project,
+    text: "left",
+  };
+  const poll = (pending) => ({ op: query.op, id: 2, token: pending });
+  const start = async (change = {}) =>
+    (await api(token, { ...query, ...change }, 202)).pending;
+  const old = await start();
+  const second = await start({ text: "right" });
+  const other = await start({ name: "panel-2" });
+  const last = await start({ text: "left" });
+  await api(token, poll(old), 409);
+  await api(token, poll(second), 409);
+  await api(user.token, poll(last), 403);
+  await api(token, { ...poll(last), op: "changes" }, 403);
+  await api(token, { ...poll(other), kind: "cancel" }, 204);
+  await api(token, poll(other), 409);
+  assert.equal((await api(token, poll(last))).hits[0].path, "source.txt");
+  const { pending } = await api(user.token, query, 202);
+  await call("work", { subject: user.id, flag: false });
+  await api(user.token, poll(pending), 403);
+  const next = await start();
+  await call("defaults", { id: 2, folder: await realpath(join(folder, "..")) });
+  await call("defaults", { id: 2, folder: project });
+  await api(token, poll(next), 409);
+  const busy = await Promise.all(
+    ["a", "b", "c"].map((name) => start({ name })),
+  );
+  await api(token, query, 503);
+  await api(token, { ...poll(busy[0]), kind: "cancel" }, 204);
+  assert.ok(await start());
+});
+
+test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
+  const { dir, folder, call, token, api } = await agent(t);
+  const root = await realpath(join(folder, ".."));
+  const git = await repository(root);
+  await writeFile(join(root, ".env"), "private-marker");
+  await writeFile(join(dir, "note"), "private-marker");
+  git("add", ".env", "data/note");
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-m",
+    "Nested files",
+  );
+  await writeFile(join(root, ".env"), "private-marker-2");
+  await writeFile(join(dir, "note"), "private-marker-2");
+  await call("defaults", { id: 2, folder: root });
+  const listing = await call("files", { id: 2 });
+  assert(!listing.files.some((f) => [".git", ".env", "data"].includes(f.name)));
+  const query = { id: 2, folder: root };
+  const search = await call("project-search", {
+    ...query,
+    kind: "text",
+    text: "private-marker",
+  });
+  assert.equal(search.hits.length, 0);
+  const local = await call("changes", { ...query, kind: "local" });
+  assert(local.repository.partial);
+  for (const path of [".env", "data/note"]) {
+    await api(token, { op: "files", id: 2, text: path }, 403);
+    await api(
+      token,
+      { op: "save-file", ...query, name: path, text: "changed" },
+      403,
+    );
+    for (const name of ["", local.history[0].oid]) {
+      const review = await call("changes", { ...query, name, text: path });
+      assert(!review.files.some((f) => f.path === path));
+      assert.equal(review.patch, "");
+    }
+    assert.equal(await readFile(join(root, path), "utf8"), "private-marker-2");
+  }
+});
+
+test("a terminal cannot take input after its effective project folder changes", async (t) => {
+  const { call, api, token, folder } = await agent(t);
+  const old = await realpath(folder);
+  const other = join(old, "other");
+  await mkdir(other);
+  const { token: shell } = await call("term-open", { id: 2, folder: old });
+  await api(token, { op: "defaults", id: 2, folder: other }, 409);
+  await call("term-close", { id: 2, token: shell });
+  await call("defaults", { id: 2, folder: other });
+  await api(token, { op: "term-open", id: 2, folder: old }, 409);
+  await api(
+    token,
+    { op: "term", id: 2, token: shell, serial: 1, text: "echo stale\n" },
+    404,
+  );
+});

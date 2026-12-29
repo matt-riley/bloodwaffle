@@ -44,10 +44,10 @@ fn read_ignore(mut ig: walk.Ignore, file: str, rel: str) -> bool needs { std.sys
     true
 }
 
-fn catalog_dir(mut c: Catalog, mut ig: walk.Ignore, root: str, dir: str, rel: str, depth: u64)
+fn catalog_dir(mut c: Catalog, mut ig: walk.Ignore, root: str, dir: str, rel: str, depth: u64, cancelled: std.sync.Atomic<bool>)
     needs { Native, std.sys.Fs } {
     let abs = if rel.is_empty() { root.clone() } else { "$root/$rel" }
-    if depth > 48 || (canonical(abs) ?? "") != abs || inside_data(abs, dir) { c.partial = true; return }
+    if cancelled.load(.Relaxed) || depth > 48 || (canonical(abs) ?? "") != abs || inside_data(abs, dir) { c.partial = true; return }
     let .Ok(rows) = try std.sys.Fs.list(abs) else { c.partial = true; return }
     let mark = ig.mark()
     defer { ig.rewind(mark) }
@@ -59,7 +59,7 @@ fn catalog_dir(mut c: Catalog, mut ig: walk.Ignore, root: str, dir: str, rel: st
     }
     rows.sort_by_key { e => e.name.clone() }
     for row in rows {
-        if c.visited >= 12288 || c.folders.len() >= 1536 || c.files.len() >= SCAN_FILES { c.partial = true; return }
+        if cancelled.load(.Relaxed) || c.visited >= 12288 || c.folders.len() >= 1536 || c.files.len() >= SCAN_FILES { c.partial = true; return }
         c.visited += 1
         let part = row.name
         if skip_entry(part) || inside_data("$abs/$part", dir) { continue }
@@ -68,21 +68,21 @@ fn catalog_dir(mut c: Catalog, mut ig: walk.Ignore, root: str, dir: str, rel: st
         if row.kind is .Dir {
             if ig.ignored(path, .Dir) { continue }
             c.folders.push(path.clone())
-            catalog_dir(mut c, mut ig, root, dir, path, depth + 1)
+            catalog_dir(mut c, mut ig, root, dir, path, depth + 1, cancelled)
         } else if row.kind is .File && !ig.ignored(path, .File) {
             c.files.push(path)
         }
     }
 }
 
-fn project_catalog(root: str, dir: str) -> Catalog needs { Native, std.sys.Fs } {
+fn project_catalog(root: str, dir: str, cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> Catalog needs { Native, std.sys.Fs } {
     let c = Catalog {}
     let ig = walk.Ignore.empty()
     let exclude = "$root/.git/info/exclude"
     if (canonical(exclude) ?? "") == exclude && !inside_data(exclude, dir) {
         if !read_ignore(mut ig, exclude, "") { c.partial = true; return c }
     }
-    catalog_dir(mut c, mut ig, root, dir, "", 0)
+    catalog_dir(mut c, mut ig, root, dir, "", 0, cancelled)
     c
 }
 
