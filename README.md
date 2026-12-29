@@ -66,7 +66,11 @@ Open the selected item’s actions with **⇧⌘.** or right-click it. Choose **
 
 Press **⌘K** to search the workspace. Use ↑ and ↓ and press Return to reveal a matching item or message. Press Escape to return to your draft. In **View**, **⌘[** goes back, **⌘]** goes forward, **⌘0** opens Home and **⌃⌘S** toggles the sidebar. Each window has its own history. In the file editor, Back and Forward move between file locations.
 
-The app uses the server's existing local JSON API. Blood starts or attaches to the server and passes a one-use sign-in link to Swift on the main thread. Windows share the resulting in-memory sign-in. The server still embeds the complete web client.
+Blood starts or attaches to the local server and passes a one-use owner sign-in to Swift. Use **File → Open Workspace Link** (⌘O) to paste an invitation or a device sign-in link. Check the destination before continuing. Choose a display name to join in a separate window, or accept an invitation into the current account on the same server. **⌘N** opens another window for the active account. The app restores only local owner windows after a restart.
+
+Choose **Share** in an item’s actions to see who can read it. An Admin can invite someone to a single item without sharing its parent. Choose a role and copy the one-use link. It expires in 24 hours. An Admin can also create a private item or change inheritance. Review the [access rules](docs/hosting.md#access-and-sharing) before changing roles.
+
+Open **Settings → Account** to edit your name, check devices, revoke access or create a one-use 15-minute sign-in link. Anyone with that link can sign in as you. In **Settings → People**, the owner can manage groups, block accounts and grant machine access. Machine access lets people use the agent and a shell under the server account wherever they have Participant rights. Invitations never grant it.
 
 To set up the agent on macOS, choose **Set up provider** or press **⌘,** and select **Providers → Add provider**. Enter the [base URL, model IDs and optional server key reference](docs/hosting.md#model-providers). **Use local server** fills in an example loopback address. Adjust its port before saving. Saving checks the configuration. Sending the first prompt contacts the provider.
 
@@ -82,7 +86,7 @@ Select **Ask agent** in the composer and press **⌘Return** to send. If the rep
 
 During a turn, choose **Steer agent** to guide the next step and skip pending calls, **Queue follow-up** to wait for the turn to finish, or **Message team** to chat. These choices send text only. Attachments stay in your draft. After an interruption, check the delivery label. With an idle session and an empty composer, **Edit and resend** restores your unsent text for review. A message marked **Delivery unconfirmed** may already have reached the provider.
 
-When the agent pauses, choose **Review** above the composer. Check the project folder, any warning and the proposed action. Edits show each requested replacement. Writes show the full proposed file, which can replace existing contents. **Approve once** allows just that call, **Decline** refuses it and **Later** leaves the agent waiting. For a teammate’s request, choose **Run request** or **Decline** in the conversation.
+When the agent pauses, choose **Review** above the composer. Check the project folder, any warning and the proposed action. Edits show each requested replacement. Writes show the full proposed file, which can replace existing contents. **Approve once** allows just that call, **Decline** refuses it and **Later** leaves the agent waiting. Participants without machine access can choose **Request a run** or **Request a plan** in a session. Everyone in the session can read the request. A reviewer with machine access opens **Awaiting approval** in the sidebar, selects a session and chooses **Run request** or **Decline**. A plan uses read-only tools. The model receives nothing until a reviewer approves.
 
 Open **Changes** (⇧⌘G) from the workspace or project editor. In **Local changes**, select an **Unstaged** file to compare the saved copy with the index. **Stage File** stages the whole saved file, including any edits that were already on disk. Unsaved editor drafts stay out. Select a **Staged** file to see what would go into the commit relative to HEAD. **Unstage File** leaves the copy on disk alone. Confirm the repository and file for each index change. Local Git settings and filters can run commands. Incomplete reviews stay read-only. A file with both kinds of edits appears in both lists.
 
@@ -131,7 +135,7 @@ Choose **Plan** in the composer, describe the task and press ⌘Return. The agen
 
 In **Files**, choose **Upload Here** to copy Finder files to the displayed project folder. Select a file and choose **Download** to save a local copy. Each file can be up to 4 MiB. Both actions require a new destination name. If the project changes or the server restarts, select the folder again.
 
-Use **Open web client** in Details for sharing and widgets. This opens a fresh one-use sign-in link in your default browser. Keep the app running while using its bundled server. The steps below describe the web client.
+Use **Open web client** in Details for widgets. This opens a fresh one-use sign-in link in your default browser. Keep the app running while using its bundled server. The steps below describe the web client.
 
 ## Start working
 

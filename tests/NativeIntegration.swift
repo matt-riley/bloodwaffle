@@ -526,6 +526,7 @@ struct NativeIntegration {
         try await verifyModels(api: api, server: server)
         try await verifyAttachments(api: api, project: project)
         try await verifyTurns(api: api, project: project)
+        try await verifyRequests(api: api)
         try await store.configure(Command(op: "remove-provider", name: "localtest"))
         try await wait("provider removal") { store.snapshot?.models.isEmpty == true }
         let remaining = try await api.providers()
@@ -534,6 +535,7 @@ struct NativeIntegration {
         try await verifyGitSync(api: api, project: project)
         try await verifyTransfers(api: api, project: project)
         try await verifyWorkspaceRoutes(api: api, project: project)
+        try await verifyAccounts(api: api, project: project)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }

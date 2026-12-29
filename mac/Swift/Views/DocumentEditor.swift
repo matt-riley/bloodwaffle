@@ -42,6 +42,7 @@ struct DocumentEditor: View {
                     .disabled(preview)
                 Toggle("Preview", isOn: $preview).toggleStyle(.button)
             }
+            if draft.isNew && store.detail?.current?.canShare == true { PrivateCreation(isolated: $draft.isolated) }
             HStack(alignment: .top, spacing: 12) {
                 if let latest, let current = latest.current {
                     VStack(alignment: .leading) {

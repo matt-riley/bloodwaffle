@@ -141,13 +141,20 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func newWindow() {
-        openWindow(restoring: nil)
+        if let source = NSApp.keyWindow.flatMap({ windows[$0] }) {
+            guard !source.closed, !source.reviewingClose else { return }
+            openWindow(restoring: nil, connection: WorkspaceConnection(api: source.api, destination: source.selection))
+        } else if windows.isEmpty || smoke { openWindow(restoring: nil) }
     }
 
-    private func openWindow(restoring windowState: RestoredWindow?) {
+    private func openWindow(restoring windowState: RestoredWindow?, connection: WorkspaceConnection? = nil) {
         guard ready, !savingToQuit else { return }
-        let store = WorkspaceStore(api: api, restoring: windowState?.layout, recovery: smoke ? nil : archive.drafts,
-                                   drafts: windowState?.drafts ?? [], messages: smoke ? nil : messages)
+        let endpoint = connection?.api ?? api
+        let persistent = !smoke && endpoint === api
+        let store = WorkspaceStore(api: endpoint, restoring: windowState?.layout, recovery: persistent ? archive.drafts : nil,
+                                   drafts: windowState?.drafts ?? [], messages: persistent ? messages : nil)
+        store.accountWindows = { [weak self] in self.map { Array($0.windows.values) } ?? [] }
+        store.openConnection = { [weak self] session in self?.openWindow(restoring: nil, connection: session) }
         store.recoveryChanged = { [weak self] in
             self?.windows.values.forEach { $0.updateConversationRecovery() }
         }
@@ -162,7 +169,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 1190, height: 780),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "Bloodwaffle"
+        window.title = endpoint === api ? "Bloodwaffle" : "Bloodwaffle · " + endpoint.origin
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.store = store
@@ -174,7 +181,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         windows[window] = store
         if !hidden { window.makeKeyAndOrderFront(nil) }
-        store.refresh()
+        if let id = connection?.destination, id != 0 { store.openAccepted(id) }
+        else { store.refresh() }
     }
 
     private var orderedWindows: [NSWindow] {
@@ -195,7 +203,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private func saveLayout() -> Bool {
         guard ready, !smoke, !windows.isEmpty else { return true }
         do {
-            try archive.save(orderedWindows.compactMap { windows[$0]?.windowLayout })
+            let layouts = orderedWindows.compactMap { window -> WindowLayout? in
+                guard let store = windows[window], store.api === api, !store.expired else { return nil }
+                return store.windowLayout
+            }
+            if !layouts.isEmpty { try archive.save(layouts) }
             return true
         } catch {
             return false
@@ -395,8 +407,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func showSettings() {
-        guard let window = NSApp.keyWindow, let store = windows[window], store.canConfigure else { return }
-        store.settingsPage = .providers
+        guard let store = commandTarget, !store.busy, !store.closed else { return }
+        store.settingsPage = store.canConfigure ? .providers : .account
+    }
+
+    @objc private func joinWorkspace() {
+        commandTarget?.showJoin = true
     }
 
     @objc private func closeTabOrWindow() {
@@ -449,6 +465,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             throw ClientError.rejected("Workspace navigation did not finish.")
         }
+        guard let join = NSApp.mainMenu?.item(withTitle: "File")?.submenu?.item(withTitle: "Open Workspace Link…"),
+              join.keyEquivalent == "o", let action = join.action, !store.showJoin,
+              NSApp.sendAction(action, to: join.target, from: join), store.showJoin else {
+            throw ClientError.rejected("Couldn’t open the workspace link sheet.")
+        }
+        store.showJoin = false
         try invoke(.sidebar)
         guard !store.sidebarVisible else { throw ClientError.malformed }
         try invoke(.sidebar)
@@ -502,6 +524,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         app.addItem(withTitle: "Quit Bloodwaffle", action: #selector(quitFromMenu), keyEquivalent: "q").target = self
         let file = menu("File")
         file.addItem(withTitle: "New Window", action: #selector(newWindow), keyEquivalent: "n").target = self
+        file.addItem(withTitle: "Open Workspace Link…", action: #selector(joinWorkspace), keyEquivalent: "o").target = self
         file.addItem(withTitle: "Close", action: #selector(closeTabOrWindow), keyEquivalent: "w").target = self
         let edit = menu("Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")

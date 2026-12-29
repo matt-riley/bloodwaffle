@@ -13,6 +13,7 @@ struct OrganizePanel: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var folder = ""
+    @State private var isolated = false
     @State private var failure: String?
     @State private var saving = false
     @FocusState private var focused: Bool
@@ -37,6 +38,7 @@ struct OrganizePanel: View {
                 .textSelection(.enabled).lineLimit(4)
             if needsName {
                 TextField("Name", text: $name).focused($focused)
+                if request.action == .createSpace && request.place.canShare { PrivateCreation(isolated: $isolated) }
                 if request.action == .createSpace && store.snapshot?.who == 1 && store.api.localOwner {
                     HStack {
                         Text(folder.isEmpty ? "Inherit the parent project folder" : folder)
@@ -66,7 +68,7 @@ struct OrganizePanel: View {
                     Task {
                         defer { saving = false }
                         do {
-                            try await store.organize(request.action, item: request.place, name: name, folder: folder)
+                            try await store.organize(request.action, item: request.place, name: name, folder: folder, isolated: isolated)
                             dismiss()
                         } catch { failure = error.localizedDescription }
                     }
@@ -212,5 +214,109 @@ struct WorkspaceSearchPanel: View {
             if let last = visible.indices.last, results.index > last { results.index = last }
         }
         .onDisappear { results.cancel() }
+    }
+}
+
+struct PrivateCreation: View {
+    @Binding var isolated: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Create privately", isOn: $isolated)
+            Text("Skip ordinary inherited access for this item and its children. Ancestor Admins still have access.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct NewSessionSheet: View {
+    let store: WorkspaceStore
+    let parent: Place
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var isolated = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New session").font(.title2.bold())
+            Text("In " + parent.name).foregroundStyle(.secondary)
+            TextField("Session name", text: $name).focused($focused)
+            if parent.canShare { PrivateCreation(isolated: $isolated) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Create") {
+                    dismiss()
+                    Task { await store.create(name: name, in: parent.id, isolated: isolated) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(store.snapshot?.place(parent.id)?.canWrite != true ||
+                    name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.utf8.count > 160)
+            }
+        }.frame(width: 400).padding(20).onAppear { focused = true }
+    }
+}
+
+struct AwaitingApproval: View {
+    let store: WorkspaceStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Awaiting approval").font(.title2.bold())
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text("Select a teammate’s session to review the oldest pending request. Tool approvals appear in the active conversation.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            let pending = store.snapshot?.awaitingReview ?? []
+            List(pending) { item in
+                Button {
+                    dismiss()
+                    store.openRequest(item)
+                } label: {
+                    HStack {
+                        Label(store.snapshot?.path(to: item) ?? item.name, systemImage: "bubble.left")
+                        Spacer()
+                        Text(item.pending.formatted() + " pending").foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                    }.contentShape(Rectangle()).padding(.vertical, 6)
+                }.buttonStyle(.plain)
+            }
+            .overlay {
+                if pending.isEmpty { ContentUnavailableView("No outstanding requests", systemImage: "checkmark.circle") }
+            }
+        }.padding(16).frame(width: 550, height: 420)
+    }
+}
+
+struct UnsentRequests: View {
+    let store: WorkspaceStore
+    @State private var selected: UInt64?
+    var body: some View {
+        HStack {
+            Label("Your access changed. Unsent requests stay on this Mac until you sign out.", systemImage: "lock")
+            Spacer()
+            Menu("Unsent requests") {
+                ForEach(store.unsentRequests.keys.sorted(), id: \.self) { id in
+                    if let text = store.unsentRequests[id] {
+                        Menu(String(text.prefix(44))) {
+                            Button("Copy text") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(text, forType: .string)
+                            }
+                            Button("Discard…", role: .destructive) { selected = id }
+                        }
+                    }
+                }
+            }.fixedSize()
+        }
+        .alert("Discard this request?", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
+               presenting: selected) { id in
+            Button("Cancel", role: .cancel) {}
+            Button("Discard", role: .destructive) { store.discardRequest(id) }
+        }
+        .padding(10)
     }
 }

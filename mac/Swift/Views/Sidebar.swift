@@ -40,6 +40,10 @@ struct Sidebar: View {
 
     @ViewBuilder private func actions(_ place: Place) -> some View {
         if let state = store.snapshot {
+            if place.canShare {
+                Button("Share…") { store.shareItem = place }
+                    .disabled(store.busy || store.navigating || store.offline != nil)
+            }
             ForEach([PlaceAction.createSpace, .rename, .pin, .unpin, .archive]) { action in
                 if place.allows(action, in: state) {
                     Button(action.rawValue + (action == .pin || action == .unpin ? "" : "…"),
@@ -83,6 +87,20 @@ struct Sidebar: View {
                 Button { archive = true } label: { Image(systemName: "archivebox") }
                     .help("Archive").accessibilityLabel("Archive")
             }.buttonStyle(.borderless).padding(.horizontal, 12).padding(.bottom, 10)
+            if let state = store.snapshot, state.work {
+                let pending = state.awaitingReview.reduce(0) { $0 + $1.pending }
+                Button {
+                    store.showRequests = true
+                } label: {
+                    HStack {
+                        Label("Awaiting approval", systemImage: "tray")
+                        Spacer()
+                        if pending > 0 { Text(pending.formatted()).bold().foregroundStyle(.orange) }
+                    }.frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderless).padding(.horizontal, 12).padding(.bottom, 9)
+                .disabled(!store.canNavigate)
+            }
             TextField("Filter by name", text: $query).textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 12).padding(.bottom, 8)
             List(selection: Binding<UInt64?>(get: { store.selection }, set: { id in
@@ -127,6 +145,18 @@ struct Sidebar: View {
                     }
                 }
             }
+            Divider()
+            HStack {
+                Button {
+                    store.settingsPage = .account
+                } label: {
+                    Label(store.snapshot?.name ?? "Account", systemImage: "person.circle")
+                        .lineLimit(1).truncationMode(.middle)
+                }.help("Account and devices")
+                Spacer()
+                Button { store.showJoin = true } label: { Image(systemName: "link.badge.plus") }
+                    .help("Open workspace link (⌘O)").accessibilityLabel("Open workspace link")
+            }.buttonStyle(.borderless).padding(12)
         }
         .sheet(item: $organizing) { OrganizePanel(store: store, request: $0) }
         .sheet(isPresented: $archive) { ArchivePanel(store: store) }

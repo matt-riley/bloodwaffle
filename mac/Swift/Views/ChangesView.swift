@@ -60,13 +60,13 @@ private struct ChangesView: View {
         Query(comparison: comparison, selection: selected, reload: reload, paused: writing || syncing || confirmation != nil)
     }
     private var repository: GitSnapshot? {
-        guard let state = review?.repository, !state.root.isEmpty else { return nil }
+        guard store.canUseLocalFiles, let state = review?.repository, !state.root.isEmpty else { return nil }
         return state
     }
     private var split: Bool { comparison == .local && repository != nil }
     private var current: GitChange? { rows.first { $0.id == selected } }
     private var staged: [GitChange] { rows.filter { $0.scope == .staged } }
-    private var restriction: String? { comparison == .local ? review?.writeRestriction(folder: folder) : nil }
+    private var restriction: String? { store.canUseLocalFiles && comparison == .local ? review?.writeRestriction(folder: folder) : nil }
     private var canWrite: Bool {
         active && store.canConfigure && split && loaded == query && failure == nil && restriction == nil && !query.paused
     }
@@ -141,7 +141,7 @@ private struct ChangesView: View {
             let request = query
             guard active, !request.paused else { return }
             watching = false
-            if request.comparison.historical {
+            if request.comparison.historical || !store.canUseLocalFiles {
                 await read(request)
             } else {
                 await ProjectFileWatcher.observeTree(folder: folder) { live in
@@ -166,8 +166,8 @@ private struct ChangesView: View {
         HStack(spacing: 12) {
             Text("Changes").font(.title2.bold())
             Picker("Compare", selection: $comparison) {
-                Text("Local changes").tag(Comparison.local)
-                Text("Working tree vs. HEAD").tag(Comparison.combined)
+                Text(store.canUseLocalFiles ? "Local changes" : "Server changes").tag(Comparison.local)
+                if store.canUseLocalFiles { Text("Working tree vs. HEAD").tag(Comparison.combined) }
                 if !history.isEmpty {
                     Divider()
                     ForEach(history) { revision in
@@ -364,7 +364,7 @@ private struct ChangesView: View {
         case .local:
             commit = ""
             let side = request.selection?.scope
-            kind = (side == .staged || side == .unstaged) ? side?.rawValue : "local"
+            kind = store.canUseLocalFiles ? ((side == .staged || side == .unstaged) ? side?.rawValue : "local") : nil
         case .combined: commit = ""; kind = nil
         case .commit(let oid): commit = oid; kind = nil
         }

@@ -64,6 +64,8 @@ async function unreliableLink(t, base) {
           )
             target = "output";
         }
+        if (body.op === "request" && body.text === "Team suggestion")
+          target = "request";
         if (body.op === "message" && body.text === "First message")
           target = "team";
         if (body.op === "prompt" && body.text === "wait here")
@@ -96,7 +98,14 @@ async function unreliableLink(t, base) {
   return {
     url: "http://127.0.0.1:" + proxy.address().port,
     verify() {
-      for (const key of ["input", "resize", "team", "prompt", "mixed"])
+      for (const key of [
+        "input",
+        "resize",
+        "team",
+        "prompt",
+        "mixed",
+        "request",
+      ])
         assert.ok(recovered.has(key), "Missing exact retry for " + key);
       if (dropped.has("output")) assert.ok(recovered.has("output"));
       assert.ok(dropped.get("input").serial > 0);
@@ -270,6 +279,12 @@ test("native store drives an isolated Blood server and streaming model", async (
     /^Implement this approved plan \(version 7\)[\s\S]*Test again\n- Native check 🧇$/,
   );
   assert.ok(turns[planning + 2].tools.includes("edit"));
+  assert.equal(prompts.pop(), "Plan the guest change");
+  assert.ok(
+    !turns.at(-1).tools.includes("write") &&
+      !turns.at(-1).tools.includes("bash"),
+  );
+  assert.ok(!prompts.includes("Team suggestion"));
   assert.equal(prompts.length, planning + 10);
   assert.deepEqual(prompts.slice(-4), [
     "Review steering",

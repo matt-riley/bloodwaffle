@@ -18,6 +18,11 @@ struct SettingsView: View {
         _scope = State(initialValue: place?.canWrite == true ? store.selection : store.detail?.space?.id ?? 1)
     }
 
+    private var sections: [SettingsPage] {
+        guard store.snapshot?.who == 1 else { return [.account] }
+        return [.account, .people, .providers, .defaults, .tools] + (store.api.localOwner ? [.recovery] : [])
+    }
+
     private var scopes: [Place] {
         guard let state = store.snapshot else { return [] }
         var scopes: [Place] = []
@@ -41,7 +46,7 @@ struct SettingsView: View {
                     Text("Settings").font(.title2.bold())
                     Spacer()
                     Picker("Section", selection: $page) {
-                        ForEach([SettingsPage.providers, .defaults, .tools, .recovery]) { tab in
+                        ForEach(sections) { tab in
                             Text(tab.rawValue).tag(tab)
                         }
                     }
@@ -49,7 +54,9 @@ struct SettingsView: View {
                     .disabled(dirty || store.busy)
                 }.padding()
                 Divider()
-                if page == .recovery {
+                if page == .account { AccountView(store: store) }
+                else if page == .people && store.snapshot?.who == 1 { AccessPanelView(store: store) }
+                else if page == .recovery {
                     ConversationSettings(store: store)
                 } else if page == .providers {
                     ProviderList(store: store, add: { page = .add })
@@ -76,7 +83,7 @@ struct SettingsView: View {
                 }.padding(14)
             }
         }
-        .frame(width: 570, height: 610)
+        .frame(width: 670, height: 610)
         .interactiveDismissDisabled(dirty || store.busy || page == .add)
         .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
             Button("Discard changes", role: .destructive) { dismiss() }

@@ -103,6 +103,16 @@ test "roles check each operation and edits reject lost updates" {
         assert (try change(mut db, 4, a, 1)).is_err()
     }
 }
+test "device links last exactly fifteen minutes and belong to the intended account" {
+    let db = fixture()
+    let a = Action { op: "pair", subject: 4 }
+    let _ = issue(mut db, OWNER, a, "once", 50)?
+    let _ = issue(mut db, 4, a, "expired", 50)?
+    assert redeem(mut db, "once", 0, "", 50 + 899999)? == 4
+    assert (try redeem(mut db, "once", 0, "", 50 + 899999)).is_err()
+    assert (try redeem(mut db, "expired", 0, "", 50 + 900000)).is_err()
+}
+
 test "links expire, can be redeemed once and stop working after issuer demotion" {
     let db = fixture()
     set_grant(mut db, 2, 4, ADMIN, false)?

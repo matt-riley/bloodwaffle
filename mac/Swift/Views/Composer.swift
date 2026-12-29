@@ -184,6 +184,10 @@ struct Composer: View {
                 Divider()
             }
             if state.canReview { mode(.agent, draft) }
+            if state.canRequest {
+                mode(.request, draft)
+                mode(.requestPlan, draft)
+            }
             mode(.team, draft)
         } label: {
             Text(draft.audience.rawValue)
@@ -320,6 +324,8 @@ private extension Audience {
         switch self {
         case .agent: "Ask about your code, @mention a document or type /…"
         case .team: "Message everyone in this session…"
+        case .request: "Ask a teammate to run the agent…"
+        case .requestPlan: "Ask for a read-only plan…"
         case .steer: "Guide the next step…"
         case .followUp: "Queue a follow-up…"
         }
@@ -329,6 +335,8 @@ private extension Audience {
         switch self {
         case .agent: "Agent prompt"
         case .team: "Everyone in the session sees this. No model request."
+        case .request: "Everyone in this session sees your request. Someone with machine access must approve it."
+        case .requestPlan: "Visible to everyone in this session. A teammate must approve read-only planning."
         case .steer: "Guide the next step and skip pending tool calls."
         case .followUp: "Send after the current turn finishes."
         }

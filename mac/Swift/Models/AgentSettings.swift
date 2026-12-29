@@ -6,6 +6,8 @@ enum SettingsPage: String, Identifiable {
     case defaults = "Agent"
     case tools = "Coding tools"
     case recovery = "Drafts"
+    case account = "Account"
+    case people = "People"
     var id: Self { self }
 }
 

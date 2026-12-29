@@ -31,6 +31,7 @@ final class ConversationArchive {
     private(set) var enabled = false
     private(set) var warning: String?
     private var receipt: DraftWriter.Receipt?
+    var hasCopies: Bool { contents.windows.values.contains { !$0.isEmpty } }
     var pending: Bool { receipt != nil }
     private nonisolated static let limit = 8 * 1024 * 1024
     private let writer = DraftWriter.shared

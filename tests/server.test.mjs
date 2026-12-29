@@ -4567,6 +4567,91 @@ test("invitation visibility and withdrawal both require owner or issuing admin o
   await call("withdraw", { id: 2, subject: visible[0].id });
   await api(second.token, create);
 });
+test("accepting an invitation in place preserves the original device and never consumes a login link", async (t) => {
+  const { call, api, token } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Shared child",
+  });
+  const invite = await call("invite", { id, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    kind: "invite",
+    token: invite.token,
+    name: "Partner",
+  });
+  const accept = (token, status = 200) =>
+    api(guest.token, { op: "accept-invitation", token }, status);
+  const before = await api(guest.token, { op: "devices" });
+  const more = await call("invite", { id: 3, role: 2 });
+  const grant = await accept(more.token);
+  assert.equal(grant.destination, 3);
+  assert.equal(grant.id, guest.id);
+  assert.equal(grant.token, "");
+  await accept(more.token, 410);
+  const login = await call("pair", { subject: 1 });
+  await accept(login.token, 400);
+  assert.deepEqual(await api(guest.token, { op: "devices" }), before);
+  assert.equal(
+    (await api("", { op: "join", kind: "login", token: login.token })).id,
+    1,
+  );
+  const state = await api(guest.token, { op: "state", id: 3 });
+  assert.equal(state.who, guest.id);
+  assert.deepEqual(
+    state.rows.map((r) => r.id),
+    [3, id],
+  );
+  assert(!state.work);
+  const last = await call("invite", { id, role: 2 });
+  await api(guest.token, { op: "logout" });
+  await accept(last.token, 401);
+  assert.equal(
+    (await api(token, { op: "accept-invitation", token: last.token })).id,
+    1,
+  );
+});
+
+test("sharing changes require the reviewed access list and cannot grant a blocked account machine access", async (t) => {
+  const { call, api, token } = await agent(t);
+  const invitation = await call("invite", { id: 2, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    kind: "invite",
+    token: invitation.token,
+    name: "Guest",
+  });
+  const directory = await call("share", { id: 1 });
+  const item = await call("share", { id: 2 });
+  assert.match(directory.stamp, /^[a-f0-9]{64}$/);
+  assert.notEqual(directory.stamp, item.stamp);
+  await call("grant", { id: 2, subject: guest.id, role: 1, token: item.stamp });
+  await api(
+    token,
+    { op: "grant", id: 2, subject: guest.id, role: 4, token: item.stamp },
+    409,
+  );
+  assert.equal(
+    (await call("share", { id: 2 })).rows.find((row) => row.id === guest.id)
+      .role,
+    1,
+  );
+  await call("block", { subject: guest.id, flag: true });
+  await api(
+    token,
+    { op: "work", subject: guest.id, flag: true, token: directory.stamp },
+    409,
+  );
+  await api(token, { op: "work", subject: guest.id, flag: true }, 409);
+  await call("block", { subject: guest.id, flag: false });
+  assert.equal(
+    (await call("share", { id: 1 })).rows.find((row) => row.id === guest.id)
+      .work,
+    false,
+  );
+});
+
 test("an expired device cannot accidentally redeem a guest invitation", async (t) => {
   const { call, api } = await agent(t);
   const { token } = await call("invite", { id: 2, role: 1 });
