@@ -24,7 +24,7 @@ COPY LICENSE ./
 COPY notices ./notices
 RUN cp /opt/blood/LICENSE notices/Blood-LICENSE && cp /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt web/vendor/LICENSE-* notices/
 COPY tests ./tests
-RUN --network=none node --test tests/server.test.mjs
+RUN --network=none node --test tests/ci-server.mjs
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep bash \

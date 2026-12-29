@@ -49,9 +49,9 @@ jobs:
           MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
         run: node scripts/publish.mjs --prepare
 
-  build:
+  linux:
     needs: request
-    if: >-
+    if: &build-request >-
       !cancelled() && (!inputs.release_sha ||
       (needs.request.result == 'success' && needs.request.outputs.mode == 'publish'))
     name: Build and test ${{ matrix.platform }}
@@ -65,63 +65,127 @@ jobs:
             runner: ubuntu-24.04
           - platform: linux_arm64
             runner: ubuntu-24.04-arm
-          - platform: darwin_arm64
-            runner: macos-latest
-          - platform: darwin_amd64
-            runner: macos-latest
     env:
       TARGET: ${{ matrix.platform }}
       BLOOD_CPU: generic
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout-target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
+      - &mise
+        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
         with:
           github_token: ${{ github.token }}
       - name: Install Linux development headers
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y clang libcurl4-openssl-dev libssl-dev
       - name: Test native error paths
-        if: matrix.platform != 'darwin_amd64'
-        run: |
+        run: &native-errors |
           set -- -lcurl
           if [ "$RUNNER_OS" = Linux ]; then set -- "$@" -lcrypto -lutil; fi
           clang -Wall -Wextra -Werror tests/native.c "$@" -o "$RUNNER_TEMP/native"
           "$RUNNER_TEMP/native"
-      - name: Fetch locked dependencies
+      - &dependencies
+        name: Fetch locked dependencies
         run: |
           blood --version
           blood pkg fetch
           npm ci --ignore-scripts --no-audit --no-fund
       - name: Check and test Blood
-        if: matrix.platform != 'darwin_amd64'
-        run: |
+        run: &blood-tests |
           blood check
           blood lint
           blood test
           blood test --release
       - name: Build the standalone CLI
         run: npm run build
-      - name: Test the release binary with local model streams
-        if: matrix.platform != 'darwin_amd64'
+      - &integration
+        name: Test the release binary with local model streams
         run: |
           test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
-          node --test tests/server.test.mjs
-      - name: Verify the web client, packaging and release checks
+          # A tagged rebuild may predate the concurrent runner or SwiftUI.
+          set -- tests/server.test.mjs
+          if [ -f tests/ci-server.mjs ]; then set -- tests/ci-server.mjs; fi
+          if [ "$TARGET" = darwin_arm64 ] && [ -f mac/Swift/Package.swift ]; then
+            set -- "$@" tests/native.mjs
+          fi
+          node --test --test-concurrency=2 "$@"
+      - name: Check formatting, packaging and release logic
         if: matrix.platform == 'linux_amd64'
         run: |
           npm run format:check
           shellcheck scripts/*.sh tests/*.sh
           node --test tests/publish.test.mjs tests/signing.test.mjs tests/workflow.test.mjs
-          ./node_modules/.bin/playwright install --with-deps chromium webkit
+      - name: Package the tested build
+        run: sh scripts/package.sh
+      - name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
+        run: sh tests/linux-archive.sh
+      - &upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bloodwaffle-${{ matrix.platform }}
+          path: dist/bloodwaffle_*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  web:
+    name: Test the web client in ${{ matrix.browser }}
+    needs: linux
+    if: "!cancelled() && needs.linux.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    env:
+      BW_BROWSER: ${{ matrix.browser }}
+    steps:
+      - *checkout-target
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bloodwaffle-linux_amd64
+          path: dist
+      - name: Test the packaged Linux server in the browser
+        run: |
+          archive=dist/bloodwaffle_linux_amd64.tar.gz
+          test "$(tar -xOzf "$archive" COMMIT)" = "$(git rev-parse HEAD)"
+          tar -xzf "$archive" bloodwaffle
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/playwright install --with-deps "$BW_BROWSER"
           npm run test:browser
-          BW_BROWSER=webkit npm run test:browser
+
+  mac:
+    needs: request
+    if: *build-request
+    name: Build and test ${{ matrix.platform }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin_arm64
+          - platform: darwin_amd64
+    env:
+      TARGET: ${{ matrix.platform }}
+      BLOOD_CPU: generic
+    steps:
+      - *checkout-target
+      - *mise
+      - name: Test native error paths
+        if: matrix.platform == 'darwin_arm64'
+        run: *native-errors
+      - *dependencies
+      - name: Check and test Blood
+        if: matrix.platform == 'darwin_arm64'
+        run: *blood-tests
+      - name: Build the standalone CLI
+        run: npm run build
       - name: Bundle the Mac app
-        if: runner.os == 'macOS'
         run: sh scripts/mac.sh
       - name: Check the Mac launcher
         if: matrix.platform == 'darwin_arm64'
@@ -130,47 +194,39 @@ jobs:
           blood check
           blood lint
           blood test
-      - name: Test Mac sign-in and shutdown
+      - name: Verify the Mac bundle is rebuilt cleanly
         if: matrix.platform == 'darwin_arm64'
         run: |
           touch build/Bloodwaffle.app/Contents/Resources/stale-test-file
           sh scripts/mac.sh
           test ! -e build/Bloodwaffle.app/Contents/Resources/stale-test-file
-          sh tests/mac.sh
-          sh tests/mac-noise.sh
-          node --test tests/native.mjs
-      - name: Request macOS termination of the disposable owner and client
-        if: matrix.platform == 'darwin_arm64'
-        run: |
-          clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$RUNNER_TEMP/mac-quit"
-          BW_SYSTEM_QUIT="$RUNNER_TEMP/mac-quit" node --test tests/mac-lifecycle.mjs
-      - name: Package the tested build
+      - name: Package the Mac build
         run: sh scripts/package.sh
       - name: Verify the notices in a disposable Homebrew keg and app
         if: matrix.platform == 'darwin_arm64'
         run: sh tests/homebrew.sh
-      - name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
-        if: runner.os == 'Linux'
-        run: sh tests/linux-archive.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: bloodwaffle-${{ matrix.platform }}
-          path: dist/bloodwaffle_*.tar.gz
-          retention-days: 7
-          if-no-files-found: error
+      - *upload
 
-  intel:
-    name: Verify the Intel Mac archive
-    needs: build
-    if: >-
-      !cancelled() && needs.build.result == 'success'
-    runs-on: macos-26-intel
-    timeout-minutes: 12
+  mac-test:
+    name: Verify the ${{ matrix.cpu }} Mac archive
+    needs: mac
+    if: "!cancelled() && needs.mac.result == 'success'"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            cpu: Intel
+            runner: macos-26-intel
+          - arch: arm64
+            cpu: Apple silicon
+            runner: macos-latest
+    env:
+      TARGET: darwin_${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.release_sha || github.sha }}
-          persist-credentials: false
+      - *checkout-target
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bloodwaffle-darwin_*
@@ -179,27 +235,26 @@ jobs:
       - name: Check both archives with the release staging tools
         run: |
           RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs stage
-      - name: Run the packaged server and app on Intel
-        run: |
-          mv staged/amd64 build
+          mv "staged/${{ matrix.arch }}" build
           cp build/bloodwaffle .
-          test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
-          node --test tests/server.test.mjs
-          sh tests/mac.sh
+      - *integration
+      - name: Test Mac sign-in and shutdown
+        run: sh tests/mac.sh
+      - name: Test noisy startup and request macOS termination of the owner and client
+        if: matrix.arch == 'arm64'
+        run: |
+          sh tests/mac-noise.sh
+          clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$RUNNER_TEMP/mac-quit"
+          BW_SYSTEM_QUIT="$RUNNER_TEMP/mac-quit" node --test tests/mac-lifecycle.mjs
 
   container:
     needs: request
-    if: >-
-      !cancelled() && (!inputs.release_sha ||
-      (needs.request.result == 'success' && needs.request.outputs.mode == 'publish'))
+    if: *build-request
     name: Verify Docker Compose
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.release_sha || github.sha }}
-          persist-credentials: false
+      - *checkout-target
       - name: Check .env port selection and a conflicting shell override
         run: |
           test ! -e .env
@@ -208,9 +263,9 @@ jobs:
           BLOODWAFFLE_PORT=18799 sh tests/compose.sh
 
   release-please:
-    needs: [intel, container]
+    needs: [mac-test, web, container]
     if: >-
-      !cancelled() && needs.intel.result == 'success' && needs.container.result == 'success' &&
+      !cancelled() && needs.mac-test.result == 'success' && needs.web.result == 'success' && needs.container.result == 'success' &&
       github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.release_sha
     permissions:
       contents: write
@@ -223,10 +278,10 @@ jobs:
 
   prepare:
     name: Verify the draft and resolve the signing policy
-    needs: [intel, container, release-please]
+    needs: [mac-test, web, container, release-please]
     if: >-
       !cancelled() && github.repository == 'matt-riley/bloodwaffle' && github.ref == 'refs/heads/main' &&
-      needs.intel.result == 'success' && needs.container.result == 'success' &&
+      needs.mac-test.result == 'success' && needs.web.result == 'success' && needs.container.result == 'success' &&
       ((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
        (github.event_name == 'workflow_dispatch' && inputs.release_sha != ''))
     runs-on: ubuntu-24.04

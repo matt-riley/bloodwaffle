@@ -69,6 +69,10 @@ test("native store drives an isolated Blood server and streaming model", async (
     "-swift-version",
     "6",
     "-parse-as-library",
+    // The test executable is built from scratch. Parse the Swift sources
+    // together while retaining debug checks and preconditions.
+    "-whole-module-optimization",
+    "-Onone",
     "mac/Swift/Models/Workspace.swift",
     "mac/Swift/Models/WorkspaceLayout.swift",
     "mac/Swift/Services/DraftArchive.swift",

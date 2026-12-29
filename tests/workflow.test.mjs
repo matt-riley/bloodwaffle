@@ -49,8 +49,10 @@ function release(retry, signed) {
     inputs: { release_sha: retry ? "a".repeat(40) : "" },
     needs: {
       request: retry ? { ...success, outputs: { mode: "publish" } } : skipped,
-      build: success,
-      intel: success,
+      linux: success,
+      web: success,
+      mac: success,
+      "mac-test": success,
       container: success,
       "release-please": retry
         ? skipped
@@ -95,8 +97,19 @@ for (const retry of [true, false])
       }
       context.needs.publish = { result: "skipped" };
       assert(allows("release-status", context, false, false));
-      context.needs.intel = { result: "failure" };
-      assert(!allows("prepare", context, false, false));
+      for (const job of ["web", "mac-test", "container"]) {
+        for (const result of ["skipped", "failure", "cancelled"]) {
+          const failed = release(retry, signed);
+          failed.needs[job] = { result };
+          for (const gate of ["release-please", "prepare"]) {
+            assert(jobs[gate].needs.includes(job));
+            assert(
+              !allows(gate, failed, false, false),
+              gate + " after " + job + " " + result,
+            );
+          }
+        }
+      }
     });
   }
 
@@ -190,17 +203,23 @@ test("verify an explicit tag before checkout and do not rebuild a published tag"
   for (const retry of [true, false]) {
     const context = release(retry, true);
     assert.equal(allows("request", context), retry);
-    for (const job of ["build", "container", "intel"])
+    for (const job of ["linux", "mac", "container", "mac-test", "web"])
       assert(allows(job, context, false, retry), job);
     assert.equal(allows("release-please", context, false, false), !retry);
-    context.needs.build = { result: "failure" };
-    context.needs.intel = { result: "skipped" };
-    assert(!allows("intel", context, false, false));
-    assert(!allows("release-please", context, false, false));
+    for (const [platform, check] of [
+      ["linux", "web"],
+      ["mac", "mac-test"],
+    ]) {
+      const failed = release(retry, false);
+      failed.needs[platform] = { result: "failure" };
+      failed.needs[check] = { result: "skipped" };
+      assert(!allows(check, failed, false, false));
+      assert(!allows("release-please", failed, false, false));
+    }
   }
   const published = release(true, true);
   published.needs.request.outputs.mode = "published";
-  for (const name of ["build", "container"]) {
+  for (const name of ["linux", "mac", "container"]) {
     assert(!allows(name, published));
     const failed = release(true, true);
     failed.needs.request.result = "failure";
@@ -209,4 +228,56 @@ test("verify an explicit tag before checkout and do not rebuild a published tag"
   assert(jobs["release-status"].needs.includes("request"));
   published.github.ref = "refs/heads/topic";
   assert(!allows("request", published));
+});
+
+test("the browser and Mac checks depend only on their own builds", () => {
+  assert.equal(jobs.web.needs, "linux");
+  assert.equal(jobs["mac-test"].needs, "mac");
+  assert.deepEqual(jobs.web.strategy.matrix.browser.slice().sort(), [
+    "chromium",
+    "webkit",
+  ]);
+  assert.deepEqual(
+    jobs["mac-test"].strategy.matrix.include
+      .map(({ arch, runner }) => [arch, runner])
+      .sort(),
+    [
+      ["amd64", "macos-26-intel"],
+      ["arm64", "macos-latest"],
+    ],
+  );
+  for (const name of ["mac", "linux"]) {
+    assert.equal(jobs[name].needs, "request");
+    assert.deepEqual(
+      jobs[name].strategy.matrix.include.map((row) => row.platform).sort(),
+      ["amd64", "arm64"].map(
+        (arch) => (name === "mac" ? "darwin" : "linux") + "_" + arch,
+      ),
+    );
+  }
+  for (const job of ["mac", "linux", "web", "mac-test"]) {
+    const { steps, strategy } = jobs[job];
+    assert.equal(strategy["fail-fast"], false);
+    const checkout = steps.filter((step) =>
+      step.uses?.startsWith("actions/checkout@"),
+    );
+    assert.equal(checkout.length, 1);
+    const ref = checkout[0].with.ref.match(/^\$\{\{(.*)\}\}$/)?.[1];
+    assert(ref);
+    for (const tag of ["", "a".repeat(40)]) {
+      const current = "b".repeat(40);
+      assert.equal(
+        evaluate(ref, {
+          inputs: { release_sha: tag },
+          github: { sha: current },
+        }),
+        tag || current,
+      );
+    }
+    const pr = release(false, false);
+    pr.github.event_name = "pull_request";
+    pr.github.ref = "refs/pull/59/merge";
+    assert(allows(job, pr, false, false));
+    assert(!allows(job, pr, true, false));
+  }
 });
