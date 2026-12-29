@@ -51,7 +51,7 @@ final class ServerQuit {
     private var keep = false
     private var confirming = false
     private var started = false
-    private static var completion: (() -> Void)?
+    private static var completion: ((Int32) -> Void)?
 
     init(owner: Bool, prompt: @escaping (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) {
         self.owner = owner
@@ -85,22 +85,25 @@ final class ServerQuit {
         guard !started else { return }
         started = true
         guard owner else { finish(); return }
-        Self.completion = finish
+        Self.completion = { [self] status in handle(status, finish: finish) }
         decision.submit(keep: keep)
     }
 
     fileprivate static func completed(_ status: Int32) {
-        guard let finish = completion else { return }
+        completion?(status)
+    }
+
+    private func handle(_ status: Int32, finish: () -> Void) {
         if status == 2 {
             let alert = NSAlert()
             alert.messageText = "Couldn’t keep the server running"
             alert.informativeText = "Check disk space and permissions. Stopping interrupts running tasks and disconnects other clients."
             alert.addButton(withTitle: "Try Again")
             alert.addButton(withTitle: "Stop Server and Quit").hasDestructiveAction = true
-            decision.submit(keep: alert.runModal() == .alertFirstButtonReturn)
+            decision.submit(keep: prompt(alert) == .alertFirstButtonReturn)
             return
         }
-        completion = nil
+        Self.completion = nil
         if status != 0 {
             let alert = NSAlert()
             alert.messageText = "The local server could not be kept running."

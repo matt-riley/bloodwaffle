@@ -308,3 +308,19 @@ test("Mac archive jobs run the matching prebuilt quit test without publishing it
     ),
   );
 });
+
+test("both archive jobs exercise the bundled server and Intel downloads its native test binary", () => {
+  const name = "mac-integration-intel";
+  for (const job of [jobs.mac, jobs["mac-test"]]) {
+    const artifact = job.steps.find((step) => step.with?.name === name);
+    assert.match(artifact.if, /amd64/);
+    assert.match(artifact.if, /native-build/);
+  }
+  const integration = jobs["mac-test"].steps.find((step) =>
+    step.run?.includes("BW_NATIVE_EXECUTABLE"),
+  );
+  assert.match(
+    integration.run,
+    /Bloodwaffle.app\/Contents\/MacOS\/bloodwaffle-server/,
+  );
+});
