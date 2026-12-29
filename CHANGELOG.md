@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.6](https://github.com/matt-riley/bloodwaffle/compare/v0.1.5...v0.1.6) (2026-12-29)
+
+
+### Features
+
+* **mac:** build a native SwiftUI workspace with the Blood launcher ([650949c](https://github.com/matt-riley/bloodwaffle/commit/650949c7e0e11c8feae6637ae46e7e5045317710))
+* **mac:** edit widget source and collaborate on live checklists ([#65](https://github.com/matt-riley/bloodwaffle/issues/65)) ([9406939](https://github.com/matt-riley/bloodwaffle/commit/9406939789665b2d9233aac075dc9cb37f562ed6))
+* **mac:** organize and search workspaces, restore revisions and protect unsaved drafts ([4e72e51](https://github.com/matt-riley/bloodwaffle/commit/4e72e51674e5321fd17c785d3d0b8fa4d25e5bed))
+* **mac:** organize and search workspaces, restore revisions and protect unsaved drafts ([136ef35](https://github.com/matt-riley/bloodwaffle/commit/136ef35dfc770ca31f5e4983d96d6739aae497d3))
+* **mac:** protect workspace data and recover interrupted native operations ([#61](https://github.com/matt-riley/bloodwaffle/issues/61)) ([6f430fc](https://github.com/matt-riley/bloodwaffle/commit/6f430fc8b1f21a7641c173dae0ab760770fe807f)), closes [#16](https://github.com/matt-riley/bloodwaffle/issues/16) [#18](https://github.com/matt-riley/bloodwaffle/issues/18) [#19](https://github.com/matt-riley/bloodwaffle/issues/19) [#20](https://github.com/matt-riley/bloodwaffle/issues/20) [#21](https://github.com/matt-riley/bloodwaffle/issues/21) [#39](https://github.com/matt-riley/bloodwaffle/issues/39) [#42](https://github.com/matt-riley/bloodwaffle/issues/42) [#43](https://github.com/matt-riley/bloodwaffle/issues/43) [#44](https://github.com/matt-riley/bloodwaffle/issues/44) [#46](https://github.com/matt-riley/bloodwaffle/issues/46) [#48](https://github.com/matt-riley/bloodwaffle/issues/48) [#52](https://github.com/matt-riley/bloodwaffle/issues/52) [#54](https://github.com/matt-riley/bloodwaffle/issues/54)
+* **mac:** share workspaces, manage devices and review team requests ([#64](https://github.com/matt-riley/bloodwaffle/issues/64)) ([7c64435](https://github.com/matt-riley/bloodwaffle/commit/7c644357537d8e8ae8e72df546c7abb4a920cd60))
+* **mac:** transfer and attach files, steer agent runs and review model usage ([7fd186d](https://github.com/matt-riley/bloodwaffle/commit/7fd186d112cd400c14c0fac812e65604e0103adf))
+* **mac:** transfer and attach files, steer agent runs and review model usage ([a55609b](https://github.com/matt-riley/bloodwaffle/commit/a55609bfac99a58750ac52aaed61d607a95cec9b))
+
 ## [0.1.5](https://github.com/matt-riley/bloodwaffle/compare/v0.1.4...v0.1.5) (2026-12-28)
 
 
