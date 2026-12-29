@@ -16,6 +16,9 @@ struct Message {
     images: Vec<Picture> = []
     calls: Vec<Call> = []
     ref: str = ""
+    // Local event identity. Never send this field or infer it from a
+    // provider's potentially repeated or remapped tool call ID.
+    readId: u64 = 0
     error: bool = false
     provider: str = ""
     reasoning: Vec<str> = []
@@ -70,7 +73,7 @@ fn specifications(coding: Coding) -> Vec<Spec> {
     if coding.write {
         specs.push(Spec {
             name: "write",
-            description: "Write the full UTF-8 content of a file in the project, creating missing directories. Read existing files before replacing them. Prefer edit for small changes.",
+            description: "Write the full UTF-8 content of a file, creating missing directories. For existing files, wait for a complete unmasked read result before replacing. Prefer edit for small changes.",
             schema: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}"#,
         })
     }
@@ -205,7 +208,7 @@ fn adapt_history(mut history: Vec<Message>, model: Model) {
 }
 
 fn request_model(m: Model, settings: Settings, original: Vec<Message>, active: u64, compact: bool,
-    mut flow: Flow) -> i32 needs { HostControl, Native } fails { Problem } {
+    mut flow: Flow, mut delivered: Vec<DeliveredRead>) -> i32 needs { HostControl, Native } fails { Problem } {
     let opts = settings.clone()
     check_thinking(m, opts.thinking)?
     let history = request_history(m, mut opts, original, active, compact, mut flow.usage)?
@@ -224,5 +227,11 @@ fn request_model(m: Model, settings: Settings, original: Vec<Message>, active: u
     if body.len() > 24 * 1024 * 1024 { fail invalid("The model request is too large. Start a new session.") }
     let handle = HostControl.connect(m.url, headers, body)
     if handle <= 0 { fail unavailable("Could not start a model request.") }
+    delivered.clear()
+    for msg in history {
+        if msg.role == "tool" && !msg.error && msg.readId != 0 {
+            delivered.push(DeliveredRead { id: msg.readId, hash: fingerprint(msg.text) })
+        }
+    }
     handle
 }
