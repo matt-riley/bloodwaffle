@@ -38,6 +38,8 @@ When all four tool settings are off, the agent uses a brief chat prompt. Workspa
 
 All four settings are initially on for machine users. **Read files and search code** controls `read` and all five navigation tools. Enable confirmation before writes, edits and commands in **Coding tools**. The server rechecks tool policy and machine access. Bash and the interactive terminal run with the operating system user's authority. Review [access and sharing](hosting.md#access-and-sharing) before granting machine access.
 
+When a tool needs approval, reviewers see it in the session list and in **Inbox** on the web or **Awaiting approval** on Mac. Open the session to review the tool and the time left. Each decision expires after 30 minutes. Requests from teammates are counted separately.
+
 Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
 
 On macOS, **Quick Open** (⌘P) and **Search project** (⇧⌘F) use the project file list available to people with machine access and Participant rights. They work without a model. The list respects .gitignore, .ignore and local Git exclusions, skips symlinks and common secret and dependency paths, and includes up to 4,096 files. Text search scans up to 16 MiB of saved UTF-8 source, up to 512 KiB per file, and shows the first match on each of up to 300 matching lines. Queries can contain up to 256 bytes on one line. The panel flags partial scans. Refresh after external changes to get current results.
@@ -107,7 +109,7 @@ The server blocks writes containing recognised key formats. An assignment that m
 
 The agent must read an existing file before replacing or editing it. A whole-file write requires the complete, unmasked read of the current file in the model request that proposed the write. A read in the same response is too late. If context limits shorten or omit the result, the agent can read again or use targeted edits. Bloodwaffle checks for changes after approval and again before publication. A successful write or edit requires a fresh read before another whole-file replacement.
 
-The agent cannot write a redaction placeholder. A replacement must preserve the file owner, group and permissions or the operation fails. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
+The agent cannot write a redaction placeholder. Both the editor and agent replace only regular, singly linked, owner-writable files owned by the server account. They refuse symbolic links and special mode bits, preserve the owner, group and ordinary permissions, and compare the file again before renaming. External writers can still race the final rename. If the server reports that a change is visible but the folder could not be synced, inspect the saved file before taking further action. New files use exclusive creation. Shell processes can write independently.
 
 With read access, the next prompt can report changed files and Git HEAD movement. The session tracks up to 256 directly observed files and samples up to 512 project files at a Git root between successful turns. The notice names up to 12 changed paths. Reverted changes and files outside the sample may go unnoticed.
 
@@ -125,9 +127,13 @@ Bloodwaffle saves the last complete answer before asking for verification. A com
 
 The owner can explicitly enable **Load project instructions, skills and templates** for a folder. Only the configured folder is scanned. Choose this after reviewing its contents. A different folder needs its own decision.
 
+This setting only controls what the agent reads as project guidance. Agent Git commands still require review, including local queries such as `git status`. Project configuration can cause Git to run other programs. A shell or interactive terminal has the authority of the server account.
+
 - Instructions use the first non-empty file, starting with `AGENTS.override.md`, `AGENTS.md`, then the supported casing variants and `CLAUDE.md`. A higher-priority file that cannot be read as UTF-8 within 64 KiB stops the run and names the file. Fix it or remove it before retrying.
 - `.bloodwaffle/prompts/review.md` defines `/review`. Templates accept `$1`, `$2`, `$@` and `$ARGUMENTS`. Expansion treats the arguments as text.
-- `.bloodwaffle/skills/check/SKILL.md` or `.agents/skills/check/SKILL.md` defines `@check`. Include a front matter `description` and optionally `name`. Use `disable-model-invocation: true` to omit a skill from automatic suggestions to the model. An explicit mention includes the skill text.
+- `.bloodwaffle/skills/check/SKILL.md` or `.agents/skills/check/SKILL.md` defines `@check`. Include a front matter `description` and optionally `name`. Use up to 120 ASCII letters, digits, dots, underscores or hyphens for identifiers, starting with a letter or digit. The model sees single-line descriptions of available skills. Use `disable-model-invocation: true` to keep a skill out of that catalogue.
+- Start the message with `@check` to include the skill body. A mention in prose or the name of an attached document stays text. Templates such as `/review plan @check` also accept skills from the model catalogue. Manual skills always require a leading command. Shared requests and approved plan drafts go through as reviewed.
+- Queued commands expand at delivery if the folder is still trusted. The transcript identifies expansions to the sender and owner. Attachments are labelled as data in both coding and chat-only prompts. These labels help the model interpret text. Review what you attach and limit tools and machine access separately.
 - Use `@` in the composer to find a document you can read. Attach at most eight items totaling 4 MiB per prompt. Each text attachment is limited to 256 KiB. The client also accepts PNG, JPEG, GIF and WebP.
 
 ## Widgets

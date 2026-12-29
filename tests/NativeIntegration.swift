@@ -319,9 +319,17 @@ struct NativeIntegration {
         precondition(arguments.editPatch.contains("-Another\n+Second\n"))
         let before = try await api.changes(id: reviewID, path: "note.txt")
         precondition(before.patch == initial.patch)
+        precondition((1...1800).contains(store.detail?.live.approvalSeconds ?? 0))
         store.select(2)
         await store.respond(in: reviewID, to: edit, allow: true)
-        store.select(reviewID)
+        try await wait("tool review from another session") {
+            store.detail?.selected == 2 && store.detail?.awaitingReview.contains {
+                $0.id == reviewID && $0.needsToolReview && $0.pending == 0
+            } == true
+        }
+        guard let waiting = store.detail?.awaitingReview.first(where: { $0.id == reviewID }) else { exit(1) }
+        precondition(store.detail?.live.approvalSeconds == nil)
+        store.openRequest(waiting)
         try await wait("still waiting after navigation") { store.detail?.pendingDecision == edit }
         // The actual approved tool call writes behind another window's open
         // buffer. The watcher must preserve its unsaved text for review.
@@ -352,10 +360,18 @@ struct NativeIntegration {
         guard let write = store.detail?.pendingDecision else { exit(1) }
         precondition(write.id != edit.id && write.message.contains("[redacted]") && !write.message.contains("fixture_value"))
         precondition(ToolInput.parse(write.message)?.path == "declined.txt")
+        precondition(write.reason.contains("Possible credential assignment"))
         await store.respond(in: reviewID, to: edit, allow: true)
         precondition(store.error == nil && store.detail?.pendingDecision == write)
         await store.respond(in: reviewID, to: write, allow: false)
         await store.respond(in: reviewID, to: write, allow: true)
+        try await wait("control file approval") {
+            guard let next = store.detail?.pendingDecision else { return false }
+            return next.id != write.id && ToolInput.parse(next.message)?.path == "AGENTS.md"
+        }
+        guard let instruction = store.detail?.pendingDecision else { exit(1) }
+        precondition(instruction.reason.contains("control file"))
+        await store.respond(in: reviewID, to: instruction, allow: false)
         try await wait("tool results") { store.detail?.current?.running == false }
         let events = store.detail?.events ?? []
         precondition(events.contains { $0.kind == "tool" && $0.name == "edit" && $0.text == "Edited note.txt" })
@@ -374,9 +390,13 @@ struct NativeIntegration {
         let approved = try await api.perform(Command(op: "request", id: destination, text: "Accepted request"))
         store.refresh()
         try await wait("pending requests") { store.detail?.current?.pending == 2 }
-        await store.reviewRequest(in: destination, event: declined.id, run: false)
+        await store.declineRequest(in: destination, event: declined.id)
         try await wait("declined request") { store.detail?.current?.pending == 1 }
-        await store.reviewRequest(in: destination, event: approved.id, run: true)
+        let run = store.detail!.approving(approved.id)!
+        precondition(run.command.model == nil && run.command.thinking == nil)
+        precondition(run.command.kind == "reviewed-model" && run.command.name == "localtest/alternate")
+        precondition(run.command.folder == store.detail?.folder && run.command.cursor == "medium")
+        await store.approve(run)
         try await wait("approved request") {
             store.detail?.current?.pending == 0 && store.detail?.events.last?.kind == "assistant"
         }
@@ -471,7 +491,7 @@ struct NativeIntegration {
         precondition(action("approve-plan") == nil)
         try await store.saveDocument(DocumentDraft(id: planID, version: 1, text: "# Release\n## Verification\n- Test"))
         try await wait("valid plan") { action("approve-plan") != nil }
-        let old = action("approve-plan")!
+        let old = store.detail!.approving(action("approve-plan")!)!
         let oldText = store.detail!.text
         await store.planAction(action("open")!)
         try await wait("revise option") { action("compose")?.label == "Revise plan" }
@@ -490,29 +510,40 @@ struct NativeIntegration {
         }
         await store.planAction(action("open")!)
         try await wait("review revision") { action("approve-plan")?.version == 4 }
-        await store.planAction(old, reviewedText: oldText)
+        await store.approve(old)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
         let changed = store.detail!.text + "\n- Native check 🧇"
-        let reviewed = action("approve-plan")!
-        let displayed = store.detail!.text
+        let reviewed = store.detail!.approving(action("approve-plan")!)!
         _ = try await api.perform(Command(op: "edit", id: planID, version: 4, text: changed))
-        await store.planAction(reviewed, reviewedText: displayed)
+        await store.approve(reviewed)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
         try await wait("concurrent plan change") { action("approve-plan")?.version == 5 }
-        let reviewedFive = action("approve-plan")!
+        let reviewedFive = store.detail!.approving(action("approve-plan")!)!
         try await store.restoreRevision(id: planID, from: 2, current: 5, text: oldText)
         try await wait("restored plan is unapproved") { action("approve-plan")?.version == 6 }
-        await store.planAction(reviewedFive, reviewedText: changed)
+        await store.approve(reviewedFive)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
         try await store.restoreRevision(id: planID, from: 5, current: 6, text: changed)
         try await wait("restored text needs new approval") { action("approve-plan")?.version == 7 }
-        await store.planAction(reviewedFive, reviewedText: changed)
+        await store.approve(reviewedFive)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
-        await store.planAction(action("approve-plan")!, reviewedText: changed)
+        let reviewedSeven = store.detail!.approving(action("approve-plan")!)!
+        _ = try await api.perform(Command(op: "defaults", id: planID, thinking: "high"))
+        store.refresh()
+        try await wait("child settings") { store.detail?.thinking == "high" }
+        precondition(reviewedSeven.matches(store.detail))
+        precondition(reviewedSeven.command.cursor == "medium")
+        _ = try await api.perform(Command(op: "defaults", id: destination, thinking: "low"))
+        store.refresh()
+        try await wait("session settings") { store.detail?.approval?.thinking == "low" }
+        await store.approve(reviewedSeven)
+        precondition(store.error != nil && store.selection == planID)
+        store.error = nil
+        await store.approve(store.detail!.approving(action("approve-plan")!)!)
         try await wait("implementation") {
             store.selection == destination && store.detail?.events.last?.kind == "assistant" && action("cancel-plan") == nil
         }

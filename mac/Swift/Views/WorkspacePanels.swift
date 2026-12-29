@@ -268,7 +268,7 @@ struct AwaitingApproval: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text("Select a teammate’s session to review the oldest pending request. Tool approvals appear in the active conversation.")
+            Text("Select a session to review a waiting tool or the oldest pending request.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             let pending = store.snapshot?.awaitingReview ?? []
             List(pending) { item in
@@ -279,7 +279,13 @@ struct AwaitingApproval: View {
                     HStack {
                         Label(store.snapshot?.path(to: item) ?? item.name, systemImage: "bubble.left")
                         Spacer()
-                        Text(item.pending.formatted() + " pending").foregroundStyle(.secondary)
+                        if item.needsToolReview {
+                            Label("Tool approval", systemImage: "hammer.fill").foregroundStyle(.orange)
+                        }
+                        if item.pending > 0 {
+                            Text(item.pending.formatted() + (item.pending == 1 ? " request" : " requests"))
+                                .foregroundStyle(.secondary)
+                        }
                         Image(systemName: "chevron.right")
                     }.contentShape(Rectangle()).padding(.vertical, 6)
                 }.buttonStyle(.plain)

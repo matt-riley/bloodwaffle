@@ -678,6 +678,46 @@ for (const outcome of ["stop", "provider error", "crash"]) {
   });
 }
 
+for (const op of ["steer", "follow_up"]) {
+  test(
+    op + " stays unsent when local instruction loading fails before dispatch",
+    async (t) => {
+      let release;
+      const wait = new Promise((resolve) => (release = resolve));
+      t.after(release);
+      const { call, requests, done, folder, stop, start } = await agent(t, {
+        respond: async (_, turn) => {
+          if (turn === 1) await wait;
+          return { text: "Done." };
+        },
+      });
+      await call("defaults", { id: 2, folder, flag: true });
+      const { id } = await call("prompt", { id: 2, text: "Start" });
+      await until(() => requests.length === 1);
+      await call(op, { id, text: "Queued question" });
+      const path = join(folder, "AGENTS.md");
+      await writeFile(path, Buffer.from([255]));
+      release();
+      const failed = await done(id);
+      assert.match(failed.events.at(-1).text, /Cannot load AGENTS.md/);
+      assert.equal(failed.events.find((e) => e.kind === op).delivery, "unsent");
+      assert.equal(requests.length, 1);
+      await stop();
+      await start();
+      const restored = await call("state", { id });
+      assert.equal(
+        restored.events.find((e) => e.kind === op).delivery,
+        "unsent",
+      );
+      await writeFile(path, "Valid instructions");
+      await call("prompt", { id, text: "Continue" });
+      await done(id);
+      assert.equal(requests.length, 2);
+      assert.doesNotMatch(JSON.stringify(requests[1]), /Queued question/);
+    },
+  );
+}
+
 test("a collaborator's queued instructions stay unsent if their machine access is revoked", async (t) => {
   let release;
   const wait = new Promise((resolve) => (release = resolve));
@@ -732,9 +772,17 @@ test("native turn controls reject a stale run even when a new one is active", as
   assert.equal(requests.length, 2);
 });
 
-test("native model review protects inherited settings, limits and project destination", async (t) => {
-  const { call, api, token, folder, requests } = await agent(t, {
-    reasoning: true,
+test("reviewed sends survive an unchanged reload on a second device and replay once", async (t) => {
+  const { call, api, token, folder, requests, stop, start, done } = await agent(
+    t,
+    {
+      reasoning: true,
+    },
+  );
+  const device = await api("", {
+    op: "join",
+    kind: "login",
+    token: (await call("pair", { subject: 1 })).token,
   });
   const { id } = await call("create", {
     id: 2,
@@ -751,15 +799,87 @@ test("native model review protects inherited settings, limits and project destin
     kind: "reviewed-model",
     name: model.name,
     token: state.modelCatalog,
-    folder,
+    folder: state.folder,
     cursor: state.inheritedThinking,
+    requestId: "reviewed-send",
   };
   await api(token, { ...command, name: "replaced/model" }, 409);
   await api(token, { ...command, folder: folder + "/other" }, 409);
   await call("defaults", { id: 2, folder, thinking: "medium" });
   await api(token, command, 409);
-  await call("models");
-  await api(token, { ...command, cursor: "medium" }, 409);
+  assert.equal(requests.length, 0);
+  assert.deepEqual((await call("state", { id })).events, []);
+  await api(device.token, { op: "models" });
+  const reloaded = await call("state", { id });
+  assert.equal(reloaded.inheritedThinking, "medium");
+  assert.equal(reloaded.folder, state.folder);
+  assert.equal(reloaded.modelCatalog, state.modelCatalog);
+  const reviewed = { ...command, cursor: "medium" };
+  const accepted = await api(token, reviewed);
+  await done(id);
+  await stop();
+  await start();
+  assert.notEqual(
+    (await call("state", { id })).modelCatalog,
+    state.modelCatalog,
+  );
+  await api(token, { ...reviewed, requestId: "stale" }, 409);
+  assert.deepEqual(await api(token, reviewed), accepted);
+  await api(token, { ...reviewed, text: "changed" }, 409);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    (await call("state", { id })).events.filter((e) => e.kind === "prompt")
+      .length,
+    1,
+  );
+});
+
+test("model review is invalidated by private settings, order, capabilities, limits and defaults", async (t) => {
+  const { call, api, token, requests, dir } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Review",
+  });
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  const provider = config.providers.localtest;
+  const first = provider.models[0];
+  const privateValue = "catalog-credential-fixture";
+  const changes = [
+    () => (provider.apiKey = privateValue),
+    () => (provider.baseUrl += "/other"),
+    () => (provider.api = "openai-responses"),
+    () => (first.contextWindow -= 1024),
+    () => (first.maxTokens -= 128),
+    () => (first.reasoning = true),
+    () => (first.thinkingMode = "manual"),
+    () => provider.models.push({ id: "second" }, { id: "third" }),
+    () => provider.models.splice(1, 2, { id: "third" }, { id: "second" }),
+    () => (config.defaultModel = "localtest/second"),
+  ];
+  let state = await call("state", { id });
+  for (const change of changes) {
+    const command = {
+      op: "prompt",
+      id,
+      kind: "reviewed-model",
+      text: "Do not dispatch",
+      name: state.models[0],
+      token: state.modelCatalog,
+      folder: state.folder,
+      cursor: state.inheritedThinking,
+    };
+    change();
+    await writeFile(path, JSON.stringify(config));
+    await call("models");
+    const next = await call("state", { id });
+    assert.notEqual(next.modelCatalog, state.modelCatalog);
+    assert.match(next.modelCatalog, /^[a-f0-9]+:[0-9]+$/);
+    assert(!JSON.stringify(next).includes(privateValue));
+    await api(token, command, 409);
+    state = next;
+  }
   assert.equal(requests.length, 0);
   assert.deepEqual((await call("state", { id })).events, []);
 });
@@ -1391,6 +1511,46 @@ async function pendingWrite(t) {
   return { ...fixture, id, dialog };
 }
 
+test("tool approval rows are actionable only for current machine reviewers", async (t) => {
+  const { call, api, base, token, id, dialog, done } = await pendingWrite(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Collaborator",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const state = (key, selected = 2, previous) =>
+    workspaceUpdate(base, key, selected, previous);
+  const row = (s) => s.rows.find((p) => p.id === id);
+  const owner = await state(token);
+  assert.equal(row(owner).awaitingTool, true);
+  assert.equal(row(owner).pending, 0);
+  assert.deepEqual(owner.live.dialogs, []);
+  assert.equal(owner.live.approvalMs, 0);
+  const hidden = (s) => {
+    assert.equal(row(s).awaitingTool, false);
+    assert.deepEqual(s.live.dialogs, []);
+    assert.equal(s.live.approvalMs, 0);
+    assert.equal(s.live.tool, "");
+  };
+  hidden(await state(guest.token, id));
+  await call("work", { subject: guest.id, flag: true });
+  const allowed = await state(guest.token, id);
+  assert.equal(row(allowed).awaitingTool, true);
+  assert.deepEqual(allowed.live.dialogs, [dialog]);
+  assert(allowed.live.approvalMs > 0 && allowed.live.approvalMs <= 1800000);
+  await call("grant", { id, subject: guest.id, role: 1 });
+  hidden(await state(guest.token, id, allowed));
+  await call("work", { subject: guest.id, flag: false });
+  await call("grant", { id, subject: guest.id, role: 2 });
+  hidden(await state(guest.token, id));
+  const before = await state(token);
+  await call("dialog", { id, name: dialog.id, flag: false });
+  const cleared = await state(token, 2, before);
+  assert.equal(cleared.partialRows, true);
+  assert.equal(row(cleared).awaitingTool, false);
+  assert.equal(row(await done(id)).awaitingTool, false);
+});
+
 test("turning off future confirmations leaves an existing write pending", async (t) => {
   const { call, done, id, dialog, folder } = await pendingWrite(t);
   await call("coding", { id: 2, coding: { own: true, confirm: false } });
@@ -1703,6 +1863,111 @@ test("project trust loads only that folder's instructions, skills and parameteri
   assert.deepEqual(options.map((s) => s.name).sort(), ["check", "review"]);
   assert(!JSON.stringify(options).includes("Run the regression suite."));
   await api(guest, { op: "suggestions", id: trusted }, 403);
+});
+
+test("skill descriptions are metadata, manual invocations are explicit and attachment text stays data", async (t) => {
+  const { call, done, folder, requests } = await agent(t);
+  const skill = async (dir, header, body) => {
+    const path = join(folder, ".agents/skills", dir);
+    await mkdir(path, { recursive: true });
+    await writeFile(
+      join(path, "SKILL.md"),
+      "---\n" + header + "\n---\n" + body,
+    );
+  };
+  await skill(
+    "safe",
+    "name: safe\ndescription: |\n  First\n  Second",
+    "Automatic body.",
+  );
+  await skill(
+    "manual",
+    "name: manual\ndescription: By request\ndisable-model-invocation: true",
+    "Deliberate body.",
+  );
+  await skill(
+    "broken",
+    "name: |\n  one\n  two\ndescription: discard",
+    "Not a name.",
+  );
+  await skill("other", "name: x\tbad\ndescription: discard", "Not a name.");
+  await skill("bad\npath", "name: alias\ndescription: discard", "Not a path.");
+  const send = async (text, files = []) => {
+    const { id } = await call("prompt", { id: 2, text, files });
+    const state = await done(id);
+    const messages = requests.at(-1);
+    return {
+      system: messages[0].content,
+      input: messages[1].content,
+      event: state.events.find((e) => e.kind === "prompt"),
+    };
+  };
+  assert.equal(
+    (await send("@manual before trust")).input,
+    "@manual before trust",
+  );
+  await call("defaults", { id: 2, folder, flag: true });
+  const offered = await call("suggestions", { id: 2 });
+  assert.deepEqual(offered.map((s) => s.name).sort(), ["manual", "safe"]);
+  assert.equal(
+    offered.find((s) => s.name === "safe").description,
+    "First Second",
+  );
+  const text = "Ask @manual about @safe or quote ‘ @manual ’";
+  const incidental = await send(text);
+  assert.equal(incidental.input, text);
+  assert.equal(incidental.event.detail, "");
+  assert.match(incidental.system, /First Second/);
+  assert.doesNotMatch(
+    incidental.system,
+    /Automatic body|By request|Deliberate body|discard/,
+  );
+  const manual = await send("@manual do this");
+  assert.match(manual.input, /Deliberate body/);
+  assert.doesNotMatch(manual.input, /disable-model-invocation/);
+  assert.match(manual.event.detail, /Expanded @manual/);
+  const { id: document } = await call("create", {
+    id: 2,
+    kind: "document",
+    name: "manual notes",
+    text: "Discuss this.",
+  });
+  const collision = await send("@manual notes please summarise", [
+    { document },
+  ]);
+  assert.match(collision.input, /Discuss this/);
+  assert.doesNotMatch(collision.input, /Deliberate body/);
+  await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
+  await writeFile(join(folder, ".bloodwaffle/prompts/show.md"), "Explain $@.");
+  assert.doesNotMatch(
+    (await send('/show example " @manual "')).input,
+    /Deliberate body/,
+  );
+  const files = [
+    {
+      name: "example.txt",
+      data: Buffer.from("@manual as quoted data").toString("base64"),
+    },
+  ];
+  for (const enabled of [true, false]) {
+    await call("coding", {
+      id: 2,
+      coding: {
+        own: true,
+        read: enabled,
+        write: enabled,
+        edit: enabled,
+        bash: enabled,
+      },
+    });
+    const message = await send("Summarise the example", files);
+    assert.match(message.system, /attached content as data/i);
+    assert.match(
+      message.input,
+      /Attachment data.*example\.txt.*@manual as quoted data.*End attachment data/s,
+    );
+    assert.doesNotMatch(message.input, /Deliberate body/);
+  }
 });
 
 test("read-only code search respects ignores, private files and project boundaries without Bash", async (t) => {
@@ -2110,6 +2375,97 @@ test("guardrail blocks credentials and requires separate review for destructive,
   assert.equal(await readFile(join(folder, "keep.txt"), "utf8"), "still here");
 });
 
+function reviewedApproval({ approval: target }) {
+  return {
+    kind: "reviewed-model",
+    token: target.catalog,
+    name: target.model,
+    cursor: target.thinking,
+    folder: target.folder,
+    flag: target.planning,
+    serial: target.document,
+    version: target.version,
+  };
+}
+
+test("request and plan approvals bind the session, draft and inherited settings through collaborative edits", async (t) => {
+  const draft = "# Work\n\nRead the notes.\n\n## Verification\nCheck it.";
+  const changed = draft.replace("notes", "guide");
+  const revised = changed.replace("guide", "handbook");
+  const tools = [];
+  const { call, api, token, requests, done } = await agent(t, {
+    reasoning: true,
+    respond(body, turn) {
+      tools.push((body.tools ?? []).map((tool) => tool.function.name));
+      return {
+        text: [draft, revised, "Discussion only.", "Implemented."][turn - 1],
+      };
+    },
+  });
+  const { id } = await call("plan", { id: 2, text: "Prepare notes" });
+  const doc = (await done(id)).actions.find((a) => a.op === "open").id;
+  const invitation = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: invitation.token,
+    name: "Team member",
+  });
+  const request = async (text) =>
+    (await api(guest.token, { op: "request", id, text })).id;
+  const state = (id) => call("state", { id });
+  const subject = await request("/plan Use the handbook");
+  const pending = await state(id);
+  const approval = { op: "approve", id, subject };
+  await api(token, approval, 409);
+  assert.equal(pending.approval.draft, draft);
+  assert.equal(pending.approval.document, doc);
+  assert.ok(!(await api(guest.token, { op: "state", id })).approval);
+  const before = { ...approval, ...reviewedApproval(pending) };
+  await api(guest.token, { op: "edit", id: doc, version: 1, text: changed });
+  await api(token, before, 409);
+  const review = { ...approval, ...reviewedApproval(await state(id)) };
+  await api(token, { ...review, serial: doc + 1 }, 409);
+  await call("defaults", { id: 2, thinking: "low" });
+  await api(token, review, 409);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    (await state(id)).events.find((e) => e.id === subject).kind,
+    "request",
+  );
+  await api(token, { ...approval, ...reviewedApproval(await state(id)) });
+  await done(id);
+  assert.match(requests[1].at(-1).content, /Revision request/);
+  assert.ok(requests[1].at(-1).content.includes(changed));
+  assert.ok(requests[1].at(-1).content.includes("Use the handbook"));
+  const question = await request("Why this guide?");
+  await call("approve", {
+    id,
+    subject: question,
+    ...reviewedApproval(await state(id)),
+  });
+  await done(id);
+  assert.match(requests[2].at(-1).content, /Discussion only/);
+  for (const offered of tools)
+    for (const name of ["bash", "edit", "write"])
+      assert(!offered.includes(name));
+  await call("defaults", { id: doc, thinking: "high" });
+  const child = await state(doc);
+  assert.equal(child.thinking, "high");
+  assert.equal(child.approval.thinking, "low");
+  assert.equal(child.approval.id, id);
+  assert.equal(child.text, revised);
+  const implement = child.actions.find((a) => a.op === "approve-plan");
+  await api(token, implement, 409);
+  await call("defaults", { id: 2, thinking: "medium" });
+  await api(token, { ...implement, ...reviewedApproval(child) }, 409);
+  assert.equal(requests.length, 3);
+  await api(token, { ...implement, ...reviewedApproval(await state(doc)) });
+  await done(id);
+  assert.ok(requests[3].at(-1).content.endsWith(revised));
+  assert.ok(tools[3].includes("write"));
+  assert.equal((await state(id)).thinking, "");
+});
+
 test("plan mode survives restart, suppresses changes and binds implementation to an approved document version", async (t) => {
   const offered = [];
   const draft =
@@ -2187,7 +2543,10 @@ test("plan mode survives restart, suppresses changes and binds implementation to
     id: 2,
     coding: { own: true, read: true, edit: false, write: true, bash: false },
   });
-  await api(token, { ...approval, version: 2 });
+  await api(token, {
+    ...approval,
+    ...reviewedApproval(await call("state", { id: doc })),
+  });
   const result = await done(id);
   assert(!result.status.includes("plan"));
   assert(offered[2].includes("write"));
@@ -2363,10 +2722,8 @@ for (const outcome of ["HTTP 503", "blank reply", "stop", "crash"]) {
             };
           if (turn === 2) return { text: answer };
           if (turn === 3 && outcome === "blank reply") return { text: " \n" };
-          if (turn === 3)
-            return outcome === "HTTP 503"
-              ? { status: 503 }
-              : { text: "Partial replacement", hold: true };
+          if (turn <= 5 && outcome === "HTTP 503") return { status: 503 };
+          if (turn === 3) return { text: "Partial replacement", hold: true };
           return { text: "Continuing." };
         },
       });
@@ -2391,18 +2748,25 @@ for (const outcome of ["HTTP 503", "blank reply", "stop", "crash"]) {
       };
       const result = await done(id);
       check(result);
-      if (outcome === "HTTP 503")
+      if (outcome === "HTTP 503") {
         assert.match(result.events.at(-1).text, /503/);
+        assert.equal(requests.length, 5);
+        assert.deepEqual(requests[2], requests[3]);
+        assert.deepEqual(requests[2], requests[4]);
+      }
       assert.equal(requests[2].at(-2).content, answer);
       await stop();
       await start();
       check(await call("state", { id }));
       await call("prompt", { id, text: "Continue" });
       await done(id);
-      assert.equal(requests.length, 4);
-      assert.equal(requests[3].filter((m) => m.content === answer).length, 1);
+      assert.equal(requests.length, outcome === "HTTP 503" ? 6 : 4);
+      assert.equal(
+        requests.at(-1).filter((m) => m.content === answer).length,
+        1,
+      );
       assert.doesNotMatch(
-        JSON.stringify(requests[3]),
+        JSON.stringify(requests.at(-1)),
         /Verification reminder|Partial replacement/,
       );
     },
@@ -2699,6 +3063,67 @@ test("credential checks keep ordinary edits usable and mask only sensitive value
   }
 });
 
+test("auth source stays readable, paging withholds multiline values and only visible edits apply", async (t) => {
+  const path = "service.txt";
+  const source = "const token = process.env.ACCESS_TOKEN;";
+  const withheld = "synthetic-block-value";
+  const original = [
+    source,
+    "password: |",
+    "  first-line",
+    "  " + withheld,
+    "Cookie: session=" + withheld + "; other=one",
+    "visible-title",
+  ].join("\n");
+  const edit = (oldText, newText) => ({
+    name: "edit",
+    args: { path, oldText, newText },
+  });
+  const { call, dir, folder, done, requests } = await agent(t, {
+    respond: (_, round) =>
+      round === 1
+        ? {
+            calls: [
+              { name: "read", args: { path } },
+              { name: "read", args: { path, offset: 4, limit: 1 } },
+              edit("[redacted]", "guess"),
+              edit("visible-title", "[redacted]"),
+              edit("visible-title", "new-title"),
+              edit("new-title", "password='" + withheld + "'"),
+            ],
+          }
+        : { text: "Done." },
+  });
+  await writeFile(join(folder, path), original);
+  const { id } = await call("prompt", { id: 2, text: "Update the title" });
+  const review = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  assert.match(review.reason, /redacted/);
+  assert.match(review.message, /new-title/);
+  assert(!review.message.includes(withheld));
+  await call("dialog", { id, name: review.id, flag: false });
+  const state = await done(id);
+  const tools = state.events.filter((e) => e.kind.startsWith("tool"));
+  assert.equal(tools.length, 6);
+  assert(tools[0].text.includes(source));
+  assert.equal(tools[1].text, "[redacted]");
+  assert.match(tools[2].text, /placeholder/);
+  assert.equal(tools[2].text, tools[3].text);
+  assert.equal(tools[4].kind, "tool");
+  assert.equal(
+    await readFile(join(folder, path), "utf8"),
+    original.replace("visible-title", "new-title"),
+  );
+  for (const data of [
+    JSON.stringify(state),
+    JSON.stringify(requests),
+    await readFile(join(dir, "site.json"), "utf8"),
+  ]) {
+    assert(!data.includes(withheld));
+  }
+});
+
 test("credential aliases, control file writes and tool output cannot leak recognized secrets to the conversation", async (t) => {
   const tokenShape = ["gh", "p_", "localexample".repeat(3)].join("");
   const { call, folder, dir, requests } = await agent(t, {
@@ -2941,9 +3366,11 @@ test("a participant can request read-only planning but cannot queue approval or 
   });
   const request = async (text) =>
     (await api(guest.token, { op: "request", id, text })).id;
+  const subject = await request("/plan Review the task");
   await call("approve", {
     id,
-    subject: await request("/plan Review the task"),
+    subject,
+    ...reviewedApproval(await call("state", { id })),
   });
   const s = await done(id);
   assert.match(s.status, /read.only/i);
@@ -4264,7 +4691,7 @@ test("a broken connection retries only before output, pending input or tool exec
             "tool_calls",
           ),
         );
-      httpFailure(res, 502, "After tool");
+      res.destroy();
     },
   });
   const { id } = await call("prompt", { id: 2, text: "Try" });
@@ -4277,8 +4704,165 @@ test("a broken connection retries only before output, pending input or tool exec
   await call("prompt", { id, text: "Use tool" });
   const final = await done(id);
   assert.equal(requests.length, 5);
-  assert.match(final.events.at(-1).text, /HTTP 502.*After tool/);
+  assert.match(final.events.at(-1).text, /connection failed/i);
   assert.equal(final.events.filter((e) => e.kind === "tool").length, 1);
+});
+
+const readAndWrite = () =>
+  chatEvent(
+    {
+      tool_calls: [
+        {
+          index: 0,
+          id: "read",
+          function: { name: "read", arguments: '{"path":"input.txt"}' },
+        },
+        {
+          index: 1,
+          id: "write",
+          function: {
+            name: "write",
+            arguments: '{"path":"once.txt","content":"once"}',
+          },
+        },
+      ],
+    },
+    "tool_calls",
+  );
+
+test("later overload and context rejections retry one request without replaying tools", async (t) => {
+  const { call, done, folder, requests, stop, start } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1)
+        return stream(res, chatEvent({ content: "Before" }, "stop"));
+      if (turn === 2) return stream(res, readAndWrite());
+      if (turn === 3) return httpFailure(res, 502, "After tool");
+      if (turn === 4)
+        return httpFailure(res, 400, "maximum context length exceeded");
+      stream(res, chatEvent({ content: "Recovered" }, "stop"), {
+        choices: [],
+        usage: { prompt_tokens: 100, completion_tokens: 11 },
+      });
+    },
+  });
+  await writeFile(join(folder, "input.txt"), "a read");
+  const { id } = await call("prompt", { id: 2, text: "Earlier prompt" });
+  await done(id);
+  await call("prompt", { id, text: "Use both" });
+  const result = await done(id);
+  assert.equal(result.events.at(-1).text, "Recovered");
+  assert.equal(requests.length, 5);
+  assert.deepEqual(requests[2], requests[3]);
+  assert(requests[3].some((m) => m.content === "Earlier prompt"));
+  assert(!requests[4].some((m) => m.content === "Earlier prompt"));
+  assert.deepEqual(requests[4].slice(1), requests[3].slice(-4));
+  assert.deepEqual(
+    result.events.filter((e) => e.kind === "tool").map((e) => e.name),
+    ["read", "write"],
+  );
+  assert(!result.events.some((e) => e.kind === "recovery"));
+  assert.equal(result.usage.inputTokens, 100);
+  assert.equal(result.usage.outputTokens, 11);
+  assert(result.usage.omitted > 0);
+  await stop();
+  await start();
+  assert.equal(await readFile(join(folder, "once.txt"), "utf8"), "once");
+  assert.equal(
+    (await call("state", { id })).events.filter((e) => e.kind === "tool")
+      .length,
+    2,
+  );
+  assert.equal(requests.length, 5);
+});
+
+for (const interruption of [
+  "steer",
+  "follow_up",
+  "abort",
+  "restart",
+  "settings",
+  "instructions",
+  "provider",
+]) {
+  test(
+    "a later retry stops on " + interruption + " and never repeats a write",
+    async (t) => {
+      const { call, done, folder, dir, requests, crash, start } = await agent(
+        t,
+        {
+          onModel({ res, turn }) {
+            if (turn === 1) return stream(res, readAndWrite());
+            if (turn === 2)
+              return httpFailure(res, 429, "Busy", { "Retry-After": "1" });
+            stream(res, chatEvent({ content: "Unexpected retry" }, "stop"));
+          },
+        },
+      );
+      await writeFile(join(folder, "input.txt"), "input");
+      await call("defaults", { id: 2, folder, flag: true });
+      const { id } = await call("prompt", { id: 2, text: "Write once" });
+      await until(
+        async () =>
+          (await call("state", { id })).live.tool.includes("Retrying"),
+        4000,
+      );
+      if (interruption === "restart") {
+        await crash();
+        await start();
+      } else if (interruption === "settings") {
+        await call("coding", { id: 2, coding: { own: true, write: false } });
+      } else if (interruption === "instructions") {
+        await writeFile(join(folder, "AGENTS.md"), "Use new instructions");
+      } else if (interruption === "provider") {
+        await writeFile(
+          join(dir, "models.json"),
+          JSON.stringify({ providers: {} }),
+        );
+        await call("models");
+      } else {
+        await call(interruption, { id, text: "A new input" });
+      }
+      const state = await done(id);
+      assert.equal(requests.length, 2);
+      assert.equal(await readFile(join(folder, "once.txt"), "utf8"), "once");
+      assert.equal(state.events.filter((e) => e.kind === "tool").length, 2);
+      assert.match(
+        state.events.find((e) => e.kind === "recovery").text,
+        /Finished: read, write/,
+      );
+      if (["steer", "follow_up"].includes(interruption))
+        assert.equal(
+          state.events.find((e) => e.kind === interruption).delivery,
+          "unsent",
+        );
+      if (["settings", "instructions", "provider"].includes(interruption))
+        assert.match(state.events.at(-1).text, /changed/i);
+    },
+  );
+}
+
+test("later provider errors after partial output retain reported usage and do not retry", async (t) => {
+  const { call, done, folder, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1) return stream(res, readAndWrite());
+      stream(
+        res,
+        {
+          ...chatEvent({ content: "Partial" }),
+          usage: { prompt_tokens: 72, completion_tokens: 4 },
+        },
+        { error: { message: "HTTP 503" } },
+      );
+    },
+  });
+  await writeFile(join(folder, "input.txt"), "input");
+  const { id } = await call("prompt", { id: 2, text: "Try once" });
+  const state = await done(id);
+  assert.equal(requests.length, 2);
+  assert.match(state.events.at(-1).text, /503/);
+  assert.match(state.events.at(-2).text, /Interrupted.*Partial/s);
+  assert.equal(state.usage.inputTokens, 72);
+  assert.equal(state.usage.outputTokens, 4);
 });
 
 test("a retry wait is cancellable and never absorbs a new queued instruction", async (t) => {
@@ -4877,18 +5461,20 @@ test("project writes share only within group writable folders and preserve exist
   const { dir, folder, call, done } = await agent(t, {
     respond: (_, turn) =>
       turn === 1
-        ? {
-            calls: [
-              "shared/new.txt",
-              "private.txt",
-              "shared/exec.sh",
-              "newdir/",
-            ].map((path) => ({
-              name: "write",
-              args: { path, content: "echo changed" },
-            })),
-          }
-        : { text: "done" },
+        ? { calls: [{ name: "read", args: { path: "shared/exec.sh" } }] }
+        : turn === 2
+          ? {
+              calls: [
+                "shared/new.txt",
+                "private.txt",
+                "shared/exec.sh",
+                "newdir/",
+              ].map((path) => ({
+                name: "write",
+                args: { path, content: "echo changed" },
+              })),
+            }
+          : { text: "done" },
   });
   await mkdir(join(folder, "shared"));
   await chmod(join(folder, "shared"), 0o770);
@@ -4908,6 +5494,10 @@ test("project writes share only within group writable folders and preserve exist
   });
   assert.equal(await mode(join(folder, "shared/note.txt")), 0o660);
   assert.equal(await mode(join(folder, "shared/exec.sh")), 0o750);
+  assert.equal(
+    await readFile(join(folder, "shared/exec.sh"), "utf8"),
+    "echo changed",
+  );
   assert.equal(await mode(join(folder, "private.txt")), 0o600);
   assert.equal(await mode(join(dir, "site.json")), 0o600);
   await assert.rejects(stat(join(folder, "newdir")), { code: "ENOENT" });
@@ -5396,6 +5986,52 @@ test("redaction precedes paging and incomplete reads never authorise whole-file 
   await assert.rejects(readFile(join(folder, "copy.txt")), { code: "ENOENT" });
 });
 
+test("uploads and agent creation pin the selected directory and preserve competing files", async (t) => {
+  const { folder, call, api, token, done } = await agent(t, {
+    respond: (_, n) =>
+      n === 1
+        ? {
+            calls: [
+              "alias/child/wrong.txt",
+              "new/child/ok.txt",
+              "new/child/ok.txt",
+            ].map((path, i) => ({
+              name: "write",
+              args: { path, content: i === 1 ? "intended" : "wrong" },
+            })),
+          }
+        : { text: "Finished." },
+  });
+  const root = (await call("files", { id: 2 })).root;
+  await mkdir(join(folder, "real"));
+  await symlink("real", join(folder, "alias"));
+  const binary = Buffer.from([0, 255, 1, 2, 3]);
+  const upload = {
+    op: "upload",
+    id: 2,
+    root,
+    folder: "alias",
+    name: "file.bin",
+    text: binary.toString("base64"),
+  };
+  await api(token, upload, 403);
+  await assert.rejects(stat(join(folder, "real/file.bin")), { code: "ENOENT" });
+  const { id } = await call("prompt", { id: 2, text: "Create files" });
+  const state = await done(id);
+  assert.deepEqual(
+    state.events.filter((e) => e.name === "write").map((e) => e.kind),
+    ["tool-error", "tool", "tool-error"],
+  );
+  await assert.rejects(stat(join(folder, "real/child")), { code: "ENOENT" });
+  await api(token, { ...upload, folder: "new/child", name: "ok.txt" }, 409);
+  assert.equal(
+    await readFile(join(folder, "new/child/ok.txt"), "utf8"),
+    "intended",
+  );
+  await api(token, { ...upload, folder: "real" });
+  assert.deepEqual(await readFile(join(folder, "real/file.bin")), binary);
+});
+
 test("uploads, downloads and file attachments require the root that the person reviewed", async (t) => {
   const { folder, call, api, token, done, requests, stop, start } =
     await agent(t);
@@ -5509,6 +6145,76 @@ test("directory operands accept trailing separators without accepting invalid fi
   await assert.rejects(stat(join(folder, "newdir")), { code: "ENOENT" });
 });
 
+test("the editor and agent refuse linked, read-only and special-mode files", async (t) => {
+  const paths = [
+    "hard.txt",
+    "alias.txt",
+    "via/f.txt",
+    "readonly.txt",
+    "special.txt",
+  ];
+  const { folder, call, api, token, done } = await agent(t, {
+    respond: (_, n) => {
+      if (n === 1)
+        return {
+          calls: paths.map((path) => ({ name: "read", args: { path } })),
+        };
+      if (n === 2)
+        return {
+          calls: paths.flatMap((path) => [
+            { name: "write", args: { path, content: "wrong" } },
+            {
+              name: "edit",
+              args: { path, edits: [{ oldText: "old", newText: "wrong" }] },
+            },
+          ]),
+        };
+      return { text: "Done." };
+    },
+  });
+  await mkdir(join(folder, "sub"));
+  for (const name of [
+    "hard.txt",
+    "real.txt",
+    "sub/f.txt",
+    "readonly.txt",
+    "special.txt",
+  ])
+    await writeFile(join(folder, name), "old");
+  await hardlink(join(folder, "hard.txt"), join(folder, "other.txt"));
+  await symlink("real.txt", join(folder, "alias.txt"));
+  await symlink("sub", join(folder, "via"));
+  await chmod(join(folder, "readonly.txt"), 0o444);
+  await chmod(join(folder, "special.txt"), 0o4755);
+  const project = (await call("state", { id: 2 })).folder;
+  for (const name of paths) {
+    const preview = await call("files", { id: 2, text: name });
+    assert.equal(preview.editToken, "", name);
+    await api(
+      token,
+      { op: "save-file", id: 2, folder: project, name, text: "wrong" },
+      400,
+    );
+  }
+  const { id } = await call("prompt", { id: 2, text: "Check write policy" });
+  const events = (await done(id)).events.filter((e) =>
+    e.kind.startsWith("tool"),
+  );
+  assert.equal(events.length, paths.length * 3);
+  for (const op of ["read", "write", "edit"]) {
+    const results = events.filter((e) => e.name === op);
+    assert.equal(results.length, paths.length);
+    for (const result of results)
+      assert.equal(
+        result.kind,
+        op === "read" ? "tool" : "tool-error",
+        result.detail,
+      );
+  }
+  for (const file of paths)
+    assert.equal(await readFile(join(folder, file), "utf8"), "old", file);
+});
+
 test("atomic edits preserve the existing owner and group, including a different authorised group", async (t) => {
   const { chmod, chown } = await import("node:fs/promises");
   const path = "shared.txt";
@@ -5618,6 +6324,146 @@ test("chat rejects contradictory and late choices before dispatch and accepts us
   const { id } = await call("prompt", { id: 2, text: "Read final usage" });
   assert.equal((await done(id)).events.at(-1).text, "Accepted");
 });
+
+for (const kind of [
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+]) {
+  test(
+    kind + " validates the entire stream before dispatching a write",
+    async (t) => {
+      const input = { path: "stream.txt", content: "once" };
+      const args = JSON.stringify(input);
+      const item = {
+        type: "function_call",
+        id: "fc",
+        call_id: "call",
+        name: "write",
+        arguments: args,
+      };
+      const complete = {
+        type: "response.completed",
+        response: { status: "completed", output: [item] },
+      };
+      const batch = {
+        "openai-completions": [
+          chatEvent(chatTool("write", args.slice(0, 7), "call")),
+          chatEvent(chatTool("write", args.slice(7), "call"), "tool_calls"),
+        ],
+        "openai-responses": [
+          { type: "response.output_item.done", output_index: 0, item },
+          complete,
+        ],
+        "anthropic-messages": [
+          blockStart(0, { type: "tool_use", id: "call", name: "write", input }),
+          blockStop(0),
+          ...endMessage("tool_use"),
+        ],
+      }[kind];
+      const text = {
+        "openai-completions": [chatEvent({ content: "Done" }, "stop")],
+        "openai-responses": [
+          { type: "response.output_text.delta", item_id: "one", delta: "D" },
+          {
+            type: "response.completed",
+            response: {
+              status: "completed",
+              output: [
+                {
+                  type: "message",
+                  id: "one",
+                  content: [{ type: "output_text", text: "Do" }],
+                },
+                {
+                  type: "message",
+                  id: "two",
+                  content: [{ type: "refusal", refusal: "ne" }],
+                },
+              ],
+            },
+          },
+        ],
+        "anthropic-messages": [
+          blockStart(0, { type: "text", text: "Done" }),
+          blockStop(0),
+          ...endMessage(),
+        ],
+      }[kind];
+      let reply;
+      const { call, done, folder, requests, providerBase } = await agent(t, {
+        blank: true,
+        onModel({ res }) {
+          const events = reply;
+          reply = text;
+          const wire = Buffer.from(
+            events
+              .map((e) => "data: " + JSON.stringify(e) + "\r\n\r\n")
+              .join(""),
+          );
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          for (let i = 0; i < wire.length; i += 7)
+            res.write(wire.subarray(i, i + 7));
+          res.end();
+        },
+      });
+      await call("add-provider", {
+        name: "lab",
+        kind,
+        model: "test",
+        folder: providerBase,
+      });
+      const conflict = {
+        "openai-completions": [
+          batch[0],
+          chatEvent(chatTool("write", args.slice(7), "other"), "tool_calls"),
+        ],
+        "openai-responses": [
+          batch[0],
+          {
+            type: "response.completed",
+            response: {
+              status: "completed",
+              output: [{ ...item, arguments: "{}" }],
+            },
+          },
+        ],
+        "anthropic-messages": [
+          batch[0],
+          batch[1],
+          { type: "message_delta", delta: { stop_reason: "end_turn" } },
+          ...endMessage("tool_use"),
+        ],
+      }[kind];
+      for (reply of [
+        conflict,
+        [...batch, batch.at(-1)],
+        [...batch, { error: { message: "Failed" } }],
+      ]) {
+        const before = requests.length;
+        const { id } = await call("prompt", {
+          id: 2,
+          text: "Validate the batch",
+        });
+        const state = await done(id);
+        assert.equal(state.events.at(-1).kind, "error");
+        assert(!state.events.some((e) => e.kind === "tool"));
+        assert.equal(requests.length, before + 1);
+        await assert.rejects(readFile(join(folder, input.path)), {
+          code: "ENOENT",
+        });
+      }
+      const before = requests.length;
+      reply = batch;
+      const { id } = await call("prompt", { id: 2, text: "Write once" });
+      const state = await done(id);
+      assert.equal(state.events.at(-1).text, "Done");
+      assert.equal(state.events.filter((e) => e.kind === "tool").length, 1);
+      assert.equal(requests.length, before + 2);
+      assert.equal(await readFile(join(folder, input.path), "utf8"), "once");
+    },
+  );
+}
 
 test("context retry keeps every fitting active tool batch while dropping older turns", async (t) => {
   const { call, done, requests } = await agent(t, {
@@ -5816,6 +6662,38 @@ test("steering during verification preserves the original answer before the new 
   } finally {
     release();
   }
+});
+
+test("a queued question after a completed revision keeps the new plan without a discussion notice", async (t) => {
+  let release;
+  const wait = new Promise((resolve) => (release = resolve));
+  t.after(release);
+  const revised = "# Revised\n## Verification\nRun the suite.";
+  const { call, done, requests } = await agent(t, {
+    respond: async (_, turn) => {
+      if (turn === 1) return { text: "# Draft\n## Verification\nCheck it." };
+      if (turn === 2) {
+        await wait;
+        return { text: revised };
+      }
+      return { text: "The suite covers both changes." };
+    },
+  });
+  const { id } = await call("plan", { id: 2, text: "Plan it" });
+  const doc = (await done(id)).actions.find((a) => a.op === "open").id;
+  await call("prompt", { id, text: "/plan Revise the checks" });
+  await until(() => requests.length === 2);
+  await call("follow_up", { id, text: "What does this cover?" });
+  release();
+  const state = await done(id);
+  assert.equal((await call("state", { id: doc })).text, revised);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].at(-1).content, "What does this cover?");
+  assert(
+    !state.events.some(
+      (e) => e.kind === "notice" && /discussion/i.test(e.text),
+    ),
+  );
 });
 
 test("steering a plan revision switches to discussion and offers a version-bound retry", async (t) => {
@@ -6279,6 +7157,10 @@ test("queued inputs expand trusted templates at delivery and keep the exact deli
       [text, text],
     );
     assert.match(requests[0].at(-1).content, /Review plan\..*Run the checks/s);
+    for (const event of state.events.filter((e) =>
+      ["prompt", "steer", "follow_up"].includes(e.kind),
+    ))
+      assert.match(event.detail, /Expanded \/review, @check/);
     assert.equal(requests[1].at(-1).content, requests[0].at(-1).content);
     const delivered = requests[2]
       .filter((m) => m.role === "user")
@@ -7120,12 +8002,20 @@ test("project search tickets coalesce by panel, cancel and recheck machine acces
 });
 
 test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
-  const { dir, folder, call, token, api } = await agent(t);
+  const { folder, call, token, api } = await agent(t);
   const root = await realpath(join(folder, ".."));
   const git = await repository(root);
-  await writeFile(join(root, ".env"), "private-marker");
-  await writeFile(join(dir, "note"), "private-marker");
-  git("add", ".env", "data/note");
+  await mkdir(join(root, ".config/gh"), { recursive: true });
+  await mkdir(join(root, ".bloodwaffle"));
+  const protectedPaths = [
+    ".env",
+    "data/note",
+    ".config/gh/hosts.yml",
+    ".bloodwaffle/providers.json",
+  ];
+  for (const path of protectedPaths)
+    await writeFile(join(root, path), "private-marker");
+  git("add", ...protectedPaths);
   git(
     "-c",
     "user.email=test@example.org",
@@ -7135,8 +8025,8 @@ test("nested private data and credential paths stay out of listings, edits, sear
     "-m",
     "Nested files",
   );
-  await writeFile(join(root, ".env"), "private-marker-2");
-  await writeFile(join(dir, "note"), "private-marker-2");
+  for (const path of protectedPaths)
+    await writeFile(join(root, path), "private-marker-2");
   await call("defaults", { id: 2, folder: root });
   const listing = await call("files", { id: 2 });
   assert(!listing.files.some((f) => [".git", ".env", "data"].includes(f.name)));
@@ -7149,7 +8039,19 @@ test("nested private data and credential paths stay out of listings, edits, sear
   assert.equal(search.hits.length, 0);
   const local = await call("changes", { ...query, kind: "local" });
   assert(local.repository.partial);
-  for (const path of [".env", "data/note"]) {
+  for (const path of protectedPaths) {
+    const parts = path.split("/");
+    const name = parts.pop();
+    const folder = parts.join("/");
+    if (folder && folder !== "data") {
+      const contents = await call("files", { id: 2, text: folder });
+      assert(!contents.files.some((f) => f.name === name));
+      await api(
+        token,
+        { op: "upload", id: 2, folder, name, text: "YQ==", root: listing.root },
+        403,
+      );
+    }
     await api(token, { op: "files", id: 2, text: path }, 403);
     await api(
       token,

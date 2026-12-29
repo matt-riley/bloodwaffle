@@ -44,22 +44,36 @@ fn context_error(status: i32, message: str) -> bool {
 
 fn model_failure(mut job: Job, status: i32, result: i32, delay: u64, now: u64) {
     let reason = ""
+    let detail = ""
     if status != 0 && status != 200 {
+        detail = provider_detail(http_detail(job.flow.buffer), job.model.key)
         reason = "Model provider returned HTTP $status."
-        let detail = provider_detail(http_detail(job.flow.buffer), job.model.key)
         if !detail.is_empty() { reason.push(" $detail") }
     } else if result == -1028 { reason = "The model connection timed out." }
     else { reason = "Model connection failed ($result). Check your provider URL and network." }
-    // Limit automatic retries to the opening request. Once a model round,
-    // a tool, or queued input is involved the user decides how to proceed.
-    let reduce = !job.compact && job.flow.usage.previous > 0 && context_error(status, reason)
-    if (reduce || transient_failure(status, result)) && job.retries < 2 && delay <= 30 && job.round == job.retries + 1 &&
-        job.flow.bytes == 0 && job.steer.is_empty() && job.follow.is_empty() && job.sending.is_empty() {
+    // A later round needs a complete rejection, never just a closed socket
+    // or an interrupted HTTP error body. The previous tool results are
+    // already durable and job.next stays past them throughout the retry.
+    let opening = job.round == job.retries + 1
+    let rejected = status > 0 && result == -status && (job.flow.buffer.is_empty() || !detail.is_empty())
+    let overload = rejected && (status == 429 || status == 502 || status == 503 || status == 529)
+    let reduce = rejected && !job.refitUsed && !job.compact && job.flow.usage.previous > 0 && context_error(status, detail)
+    let first = opening && (status == 0 || rejected) && transient_failure(status, result)
+    if (reduce || overload || first) && job.flow.bytes == 0 &&
+        job.steer.is_empty() && job.follow.is_empty() && job.sending.is_empty() {
+        if delay > 30 { job.error = "$reason Retry-After exceeds 30 seconds."; return }
+        if job.retries >= 2 { job.error = "$reason The turn used both retries."; return }
+        if job.round >= 80 { job.error = "$reason The agent reached its 80-request limit."; return }
         let backoff: u64 = if job.retries == 0 { 500 } else { 1000 }
         job.retryAt = now + std.num.max(backoff, delay * 1000)
+        if job.retryAt >= job.started + 3600000 {
+            job.retryAt = 0
+            job.error = "$reason Retrying would exceed the one-hour limit."
+            return
+        }
         job.retryReason = reason
         job.retries += 1
-        if reduce { job.compact = true }
+        if reduce { job.compact = true; job.refitUsed = true }
         job.flow = Flow { tool: if reduce { "Shortening context…" } else { "Retrying provider (${job.retries}/2)…" } }
         return
     }

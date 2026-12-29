@@ -92,13 +92,21 @@ struct Sidebar: View {
             }.buttonStyle(.borderless).padding(.horizontal, 12).padding(.bottom, 10)
             if let state = store.snapshot, state.work {
                 let pending = state.awaitingReview.reduce(0) { $0 + $1.pending }
+                let tools = state.awaitingReview.filter(\.needsToolReview).count
                 Button {
                     store.showRequests = true
                 } label: {
                     HStack {
                         Label("Awaiting approval", systemImage: "tray")
                         Spacer()
-                        if pending > 0 { Text(pending.formatted()).bold().foregroundStyle(.orange) }
+                        if tools > 0 {
+                            Label(tools.formatted(), systemImage: "hammer.fill").foregroundStyle(.orange)
+                                .accessibilityLabel("\(tools) tool approvals")
+                        }
+                        if pending > 0 {
+                            Text(pending.formatted()).bold().foregroundStyle(.orange)
+                                .accessibilityLabel("\(pending) requests")
+                        }
                     }.frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderless).padding(.horizontal, 12).padding(.bottom, 9)
@@ -127,7 +135,10 @@ struct Sidebar: View {
                             Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
                                 .help("\(place.pending) pending requests")
                         }
-                        if place.running { ProgressView().controlSize(.mini) }
+                        if place.needsToolReview && store.snapshot?.work == true {
+                            Image(systemName: "hammer.fill").foregroundStyle(.orange)
+                                .help("Tool approval needed").accessibilityLabel("Tool approval needed")
+                        } else if place.running { ProgressView().controlSize(.mini) }
                         else if place.pinned { Image(systemName: "pin.fill").font(.caption2) }
                     }
                     .padding(.leading, CGFloat(min(node.depth, 5)) * 11 + (node.branch ? 0 : 18))

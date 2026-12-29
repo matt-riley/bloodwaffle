@@ -1,0 +1,43 @@
+namespace bloodwaffle
+
+test "input arriving during a final inspection keeps its undelivered reminder due" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        for op in ["steer", "follow_up"] {
+            provide { std.sys.MemFs } {
+                let folder = canonical(".")?
+                std.sys.Fs.make_dir_all(folder)?
+                std.sys.Fs.make_dir_all("/site")?
+                let db = fresh("Owner", folder, 1)
+                let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 2)?
+                let i = locate(db, id)?
+                db.places[i].running = true
+                begin_login(mut db, OWNER, "test", 2)
+                let login = db.logins[0].id
+                let gate = Verification { reminders: 2, failures: 1 }
+                mark_edit(mut gate, "build.sh", "old", "missing", [])
+                let task = InspectionTask { dir: "/site", coding: Coding {}, state: Inspection {
+                    serial: 1, epoch: 0, kind: .Settle, root: folder.clone(), gate: gate.clone() } }
+                let inspected = inspect_project(move task)
+                assert inspected.verdict.reminder.contains("build.sh")
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: folder.clone() } }
+                defer close_runtime(move rt)
+                let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+                rt.jobs.push_linear(Job { id, who: OWNER, model, started: 2, round: 2, gate, inspection: .Settle,
+                    inspectionId: 1, inspected: .Some(inspected), flow: Flow { partial: "First answer" },
+                    children: Vec.new_linear<std.sys.IoChild>() })
+
+                // Hold the worker result until the user's queue entry is durable.
+                control(mut rt, OWNER, Action { op: op.clone(), id, text: "Question" }, 3, login)?
+                tick(mut rt, 4)
+                assert rt.jobs.len() == 1
+                let after = rt.jobs.view_linear()[0].gate.clone()
+                assert after.reminders == 2 && after.lastRevision.is_empty() && after.warned == 0
+                assert rt.jobs.view_linear()[0].reminder.is_empty()
+                assert rt.db.places[i].conversation[0].text == "First answer"
+                assert rt.db.places[i].events[0].delivery == "queued"
+                let next = conclude(mut after, Settings { folder }, "/site")
+                assert next.reminder.contains("build.sh")
+            }
+        }
+    }
+}

@@ -14,6 +14,7 @@ struct Row {
     updated: u64
     version: u64
     running: bool
+    awaitingTool: bool = false
     pending: u64 = 0
     pendingEvent: u64 = 0
     documentBytes: u64 = 0
@@ -26,6 +27,7 @@ struct Live {
     tool: str = ""
     progress: str = ""
     dialogs: Vec<Dialog> = []
+    approvalMs: u64 = 0
 }
 
 @derive(std.Json)
@@ -64,6 +66,7 @@ struct Snapshot {
     usage: Usage = Usage {}
     live: Live = Live {}
     actions: Vec<AgentAction> = []
+    approval: Option<ApprovalTarget> = .None
     status: str = ""
     folder: str = ""
     model: str = ""
@@ -101,6 +104,14 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) ->
         changed_rows(mut out.rows, rt, who, u, after)
     } else { all_rows(mut out.rows, rt.db, who, u) }
     if work {
+        // Job state is transient. Only eligible reviewers need the flag.
+        // Neither the dialog nor its deadline belongs in the shared tree.
+        for job in rt.jobs.view_linear() {
+            if !awaiting_tool(job, rt.uptime) || !can_run(rt.db, job.who, job.id) { continue }
+            for row in mut out.rows {
+                if row.id == job.id && row.active && row.role >= PARTICIPATE { row.awaitingTool = true }
+            }
+        }
         out.models = rt.models.clone()
         out.modelCatalog = model_catalog(rt)
         for model in rt.providers {
@@ -159,7 +170,8 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) ->
         last = event.id
         let e = event.clone()
         // Attachment labels can reveal private document titles or file paths.
-        if e.kind == "prompt" && (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
+        if (e.kind == "prompt" || e.kind == "steer" || e.kind == "follow_up") &&
+            (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
         if !machine && (e.kind == "tool" || e.kind == "tool-error" || e.kind == "error") {
             e.detail = ""
             e.text = if e.kind == "error" { "The agent encountered an error. Ask the host for details." } else { "" }
@@ -171,7 +183,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) ->
     for job in rt.jobs.view_linear() {
         if job.id != id { continue }
         out.live.partial = job.flow.partial.clone()
-        out.live.tool = job.flow.tool.clone()
+        if machine { out.live.tool = job.flow.tool.clone() }
         if out.live.partial.is_empty() && p.journal.provisional != 0 {
             out.live.partial = provisional_answer(p)
             if out.live.tool.is_empty() { out.live.tool = "Verifying…" }
@@ -179,7 +191,10 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) ->
         if machine {
             out.live.turn = job.turn.clone()
             out.live.progress = safe_result(job.flow.progress)
-            out.live.dialogs = job.flow.dialogs.clone()
+            if awaiting_tool(job, rt.uptime) && can_run(rt.db, who, id) && can_run(rt.db, job.who, id) {
+                out.live.dialogs = job.flow.dialogs.clone()
+                out.live.approvalMs = job.waitingSince + APPROVAL_TTL - rt.uptime
+            }
         }
     }
     for p in rt.online {
@@ -348,7 +363,7 @@ fn read_project_path(path: str, base: str, relative: str, cfg: Config) -> Files 
         let rows = std.sys.Fs.list(path) ?? fail missing()
         out.directory = true
         for row in rows {
-            if private_path(row.name) || inside_data("$path/${row.name}", cfg.dir) { continue }
+            if private_path("${path[base.len()..]}/${row.name}") || inside_data("$path/${row.name}", cfg.dir) { continue }
             if row.kind is .Dir || row.kind is .File {
                 out.files.push(FileInfo { name: row.name.clone(), directory: row.kind is .Dir })
             }

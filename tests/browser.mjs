@@ -3,10 +3,72 @@ import assert from "node:assert/strict";
 import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { setup, repository } from "./fixture.mjs";
+import { setup, repository, until } from "./fixture.mjs";
 const browserName = process.env.BW_BROWSER || "chromium";
 const btn = (page, name) => page.getByRole("button", { name, exact: true });
 const click = (page, name) => btn(page, name).click();
+// Match a single resource error on the affected page to an actual API
+// rejection. Browser logs can arrive before the corresponding response.
+const allowances = new WeakMap();
+function allowApiFailure(page, op, status) {
+  const event = status ? "response" : "requestfailed";
+  const record = (item) => {
+    const request = status ? item.request() : item;
+    if (
+      !request.url().endsWith("/api") ||
+      request.postDataJSON()?.op !== op ||
+      (status
+        ? item.status() !== status
+        : item.failure()?.errorText !== "net::ERR_FAILED")
+    )
+      return;
+    page.off(event, record);
+    allowances.get(page).push({
+      url: request.url(),
+      error: status
+        ? "Failed to load resource: the server responded with a status of " +
+          status +
+          " ("
+        : "Failed to load resource: net::ERR_FAILED",
+    });
+  };
+  page.on(event, record);
+}
+async function newPage(t, browser, options) {
+  const context = await browser.newContext(options);
+  const errors = [],
+    messages = [];
+  context.on("page", (page) => allowances.set(page, []));
+  context.on("weberror", (event) => {
+    const error = event.error();
+    errors.push(error.stack || error.message);
+  });
+  context.on("console", (message) => {
+    if (["error", "warning"].includes(message.type())) messages.push(message);
+  });
+  t.after(() => {
+    for (const message of messages) {
+      const expected = allowances.get(message.page()) ?? [];
+      const index = expected.findIndex(
+        ({ url, error }) =>
+          message.type() === "error" &&
+          message.location().url === url &&
+          message.text().startsWith(error),
+      );
+      if (index >= 0) expected.splice(index, 1);
+      else errors.push(message.type() + ": " + message.text());
+    }
+    if (!errors.length) return;
+    if (t.passed === false) t.diagnostic(errors.join("\n"));
+    else assert.fail(errors.join("\n"));
+  });
+  return context.newPage();
+}
+
+async function capture(page, name) {
+  if (process.env.BW_SHOTS)
+    await page.screenshot({ path: join(process.env.BW_SHOTS, name + ".png") });
+}
 const snap = async (page, name) => {
   if (name === "mobile" || name === "compact" || name === "guest") {
     const clipped = await page
@@ -18,8 +80,7 @@ const snap = async (page, name) => {
       );
     assert.deepEqual(clipped, [], "The default mobile controls should fit");
   }
-  if (process.env.BW_SHOTS)
-    await page.screenshot({ path: join(process.env.BW_SHOTS, name + ".png") });
+  await capture(page, name);
   assert(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -30,14 +91,9 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
   const { base, link, folder, requests } = await setup(t);
   await repository(folder);
   const browser = await pw[browserName].launch({ headless: true });
-  const errors = [];
   const page = async (width, height) => {
-    const p = await browser.newPage({ viewport: { width, height } });
+    const p = await newPage(t, browser, { viewport: { width, height } });
     p.setDefaultTimeout(6500);
-    p.on("console", (m) => {
-      if (["error", "warning"].includes(m.type())) errors.push(m.text());
-    });
-    p.on("pageerror", (e) => errors.push(e.message));
     return p;
   };
   const a = await page(1586, 992),
@@ -95,6 +151,13 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await b.locator(".entry.request").waitFor();
     await click(a, "Please check this project");
     await click(a, "Run request");
+    const approval = a.getByRole("dialog");
+    assert.match(await approval.innerText(), /Shared input/);
+    assert.match(
+      await approval.innerText(),
+      /Create a short note in proof.txt/,
+    );
+    await click(approval, "Run once");
     await a.locator(".entry.assistant").waitFor();
     await b.locator(".entry.assistant").waitFor();
     await snap(a, "chat");
@@ -226,11 +289,9 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await a.getByRole("button", { name: /Revision 1 ·/ }).click();
     await click(a, "Restore as new revision");
     await other.locator("input:checked").waitFor();
-    assert.deepEqual(errors, []);
   } catch (e) {
-    console.error("Browser errors", errors);
-    await snap(a, "failure-desktop");
-    await snap(b, "failure-mobile");
+    await capture(a, "failure-desktop").catch(() => {});
+    await capture(b, "failure-mobile").catch(() => {});
     throw e;
   } finally {
     await browser.close();
@@ -247,9 +308,9 @@ test("blank server setup, project prompts, machine tool approval and device mana
     "Run the write test for $1.",
   );
   const browser = await pw[browserName].launch({ headless: true });
-  const p = await browser.newPage({ viewport: { width: 1320, height: 868 } });
-  const errors = [];
-  p.on("pageerror", (e) => errors.push(e.message));
+  const p = await newPage(t, browser, {
+    viewport: { width: 1320, height: 868 },
+  });
   p.setDefaultTimeout(6200);
   try {
     await p.goto(base + "/#owner=" + link);
@@ -307,7 +368,11 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Workspace options");
     await click(p, "Coding tools");
     await p.getByLabel("Override inherited settings").check();
-    await p.getByLabel("Ask before writes").check();
+    await p.getByLabel("Review every write").check();
+    assert.match(
+      await p.getByRole("dialog").innerText(),
+      /Even when off.*control files/,
+    );
     await snap(p, "policy");
     await click(p, "Save tools");
     await p.getByText("Coding tools updated").waitFor();
@@ -320,6 +385,10 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await p.getByRole("option", { name: /Welcome/ }).click();
     await btn(p, "Welcome").last().waitFor();
     await click(p, "Send");
+    // Saving provider limits changed the catalogue while the draft was open.
+    await click(p, "Use current settings");
+    assert.equal(requests.length, 0);
+    await click(p, "Send");
     await btn(p, "Allow write?").waitFor();
     assert.match(
       await p.locator("#updates").textContent(),
@@ -328,7 +397,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Allow write?");
     await p.locator("pre.review").filter({ hasText: "proof.txt" }).waitFor();
     await snap(p, "approval");
-    await click(p, "Confirm");
+    await click(p, "Allow once");
     await p.locator("article.entry.assistant").waitFor();
     assert.match(await p.locator("#updates").textContent(), /Reply complete/);
     assert.equal(
@@ -347,7 +416,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Sign in on another device");
     const login = await p.getByLabel("Device sign-in link").inputValue();
     await click(p, "Close");
-    const mobile = await browser.newPage({
+    const mobile = await newPage(t, browser, {
       viewport: { width: 375, height: 812 },
     });
     await mobile.goto(login);
@@ -355,12 +424,11 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await mobile.getByText("What shall we build?").waitFor();
     await click(p, "Settings");
     await click(p, "Devices and links");
+    allowApiFailure(mobile, "state", 401);
     await click(p, "Sign out");
     await mobile.locator("#gate").waitFor({ state: "visible", timeout: 5400 });
-    assert.deepEqual(errors, []);
   } catch (e) {
-    console.error("Browser errors", errors);
-    await snap(p, "failure-setup");
+    await capture(p, "failure-setup").catch(() => {});
     throw e;
   } finally {
     await browser.close();
@@ -374,7 +442,7 @@ test("resend restores unsent text for review without sending or losing a new dra
   });
   const browser = await pw[browserName].launch({ headless: true });
   try {
-    const page = await browser.newPage({
+    const page = await newPage(t, browser, {
       viewport: { width: 375, height: 760 },
     });
     page.setDefaultTimeout(6000);
@@ -412,6 +480,94 @@ test("resend restores unsent text for review without sending or losing a new dra
   }
 });
 
+test("reviewing a shared plan request flags a changed draft and binds the fresh revision", async (t) => {
+  const draft =
+    "# Shared plan\n\nOriginal instructions\n\n## Verification\nTest once.";
+  const { page, api, requests } = await ownerPage(t, {
+    reasoning: true,
+    respond(_, turn) {
+      return {
+        text: turn === 1 ? draft : draft.replace("Original", "Revised"),
+      };
+    },
+  });
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "plan",
+    id: 2,
+    text: "Shared planning",
+  });
+  await click(page, "Shared planning");
+  await btn(page, "Review plan").waitFor();
+  const invitation = await api(token, { op: "invite", id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: invitation.token,
+    name: "Team member",
+  });
+  const state = await api(token, { op: "state", id });
+  const doc = state.actions.find((a) => a.op === "open").id;
+  await api(guest.token, {
+    op: "request",
+    id,
+    text: "/plan Revise <initial> notes",
+  });
+  await click(page, "Run request");
+  const review = page.getByRole("dialog");
+  await review.getByText(/Original instructions/).waitFor();
+  const text = await review.innerText();
+  assert.ok(text.includes("/plan Revise <initial> notes"));
+  assert.ok(
+    text.includes("localtest/test-model") && text.includes(state.folder),
+  );
+  assert.match(text, /Read-only/);
+  assert.match(text, /draft v1/i);
+  await api(guest.token, {
+    op: "edit",
+    id: doc,
+    version: 1,
+    text: draft.replace("Original", "Collaborative"),
+  });
+  await review.getByText(/changed.*review again/i).waitFor();
+  assert.ok(await btn(review, "Run once").isDisabled());
+  await click(review, "Cancel");
+  await click(page, "Run request");
+  await review.getByText(/Collaborative instructions/).waitFor();
+  assert.equal(requests.length, 1);
+  const response = apiResponse(page, "approve");
+  await click(review, "Run once");
+  const body = (await response).request().postDataJSON();
+  assert.equal(body.serial, doc);
+  assert.equal(body.version, 2);
+  assert.equal(body.kind, "reviewed-model");
+  assert.ok(!("model" in body) && !("thinking" in body));
+  await page.locator(".entry.assistant").nth(1).waitFor();
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].at(-1).content, /Collaborative instructions/);
+  await api(token, { op: "defaults", id: doc, thinking: "high" });
+  await click(page, "Review plan");
+  await click(page, "Approve v3 and implement");
+  assert.match(await review.innerText(), /Thinking · Provider default/);
+  assert.ok((await review.innerText()).includes(state.folder));
+  await api(token, { op: "defaults", id: 2, thinking: "low" });
+  await review.getByText(/changed.*review again/i).waitFor();
+  assert.ok(await btn(review, "Approve v3 and implement").isDisabled());
+  await click(review, "Cancel");
+  await click(page, "Approve v3 and implement");
+  assert.match(await review.innerText(), /Thinking · low/);
+  assert.equal(requests.length, 2);
+  const approved = apiResponse(page, "approve-plan");
+  await click(review, "Approve v3 and implement");
+  const command = (await approved).request().postDataJSON();
+  assert.equal(command.cursor, "low");
+  assert.equal(command.id, id);
+  assert.equal(command.version, 3);
+  await page.locator(".entry.assistant").nth(2).waitFor();
+  assert.ok(
+    requests[2].at(-1).content.endsWith(draft.replace("Original", "Revised")),
+  );
+});
+
 test("a person can plan, review, revise and approve from the workspace", async (t) => {
   const { base, link, folder } = await setup(t, {
     respond: (_, turn) => {
@@ -440,11 +596,9 @@ test("a person can plan, review, revise and approve from the workspace", async (
     },
   });
   const browser = await pw[browserName].launch({ headless: true });
-  const page = await browser.newPage({
+  const page = await newPage(t, browser, {
     viewport: { width: 1100, height: 780 },
   });
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(7500);
   try {
     await page.goto(base + "/#owner=" + link);
@@ -495,7 +649,7 @@ test("a person can plan, review, revise and approve from the workspace", async (
     await click(page, "Allow write?");
     await d.getByText(/control file/).waitFor();
     await snap(page, "guardrail");
-    await click(d, "Confirm");
+    await click(d, "Allow once");
     await page.locator("details.tool").waitFor();
     assert.equal(
       await readFile(join(folder, "AGENTS.md"), "utf8"),
@@ -527,7 +681,6 @@ test("a person can plan, review, revise and approve from the workspace", async (
       return log.scrollHeight - log.clientHeight - log.scrollTop < 4;
     });
     await snap(page, "verified");
-    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }
@@ -536,12 +689,9 @@ test("a person can plan, review, revise and approve from the workspace", async (
 test("search keeps drafts safe and opens only the selected current result", async (t) => {
   const { base, link } = await setup(t);
   const browser = await pw[browserName].launch({ headless: true });
-  const p = await browser.newPage({ viewport: { width: 1024, height: 768 } });
-  const errors = [];
-  p.on("console", (m) => {
-    if (["error", "warning"].includes(m.type())) errors.push(m.text());
+  const p = await newPage(t, browser, {
+    viewport: { width: 1024, height: 768 },
   });
-  p.on("pageerror", (e) => errors.push(e.message));
   p.setDefaultTimeout(6500);
   try {
     await p.goto(base + "/#owner=" + link);
@@ -599,7 +749,6 @@ test("search keeps drafts safe and opens only the selected current result", asyn
     await query.fill("Welcome");
     await query.press("Enter");
     await p.locator("#document h1").waitFor();
-    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }
@@ -608,7 +757,9 @@ test("search keeps drafts safe and opens only the selected current result", asyn
 test("mobile navigation, prompt ideas and draft audience survive resizing", async (t) => {
   const { base, link, requests } = await setup(t);
   const browser = await pw[browserName].launch({ headless: true });
-  const p = await browser.newPage({ viewport: { width: 320, height: 640 } });
+  const p = await newPage(t, browser, {
+    viewport: { width: 320, height: 640 },
+  });
   p.setDefaultTimeout(5000);
   try {
     await p.setViewportSize({ width: 320, height: 460 });
@@ -706,7 +857,7 @@ test("terminal retries a lost acknowledgement in the same shell exactly once", a
   const { base, link, folder } = await setup(t);
   const browser = await pw[browserName].launch({ headless: true });
   try {
-    const page = await browser.newPage();
+    const page = await newPage(t, browser);
     page.setDefaultTimeout(6500);
     let exchanges = 0;
     let opens = 0,
@@ -720,6 +871,7 @@ test("terminal retries a lost acknowledgement in the same shell exactly once", a
         if (!lost) {
           lost = body;
           await route.fetch();
+          allowApiFailure(page, "term");
           return route.abort("failed");
         }
         if (body.serial === lost.serial) {
@@ -773,7 +925,7 @@ test("the composer retries a lost team message response without creating a secon
   const invite = await api(token, { op: "invite", id: 2, role: 2 });
   const browser = await pw[browserName].launch({ headless: true });
   try {
-    const page = await browser.newPage();
+    const page = await newPage(t, browser);
     page.setDefaultTimeout(5000);
     let dropped,
       posts = 0,
@@ -785,6 +937,7 @@ test("the composer retries a lost team message response without creating a secon
         posts++;
         if (!dropped) {
           dropped = body;
+          allowApiFailure(page, "message");
           await route.fetch();
           return route.abort("failed");
         }
@@ -814,15 +967,57 @@ test("the composer retries a lost team message response without creating a secon
 });
 
 async function ownerPage(t, options) {
-  const fixture = await setup(t, options);
   const browser = await pw[browserName].launch({ headless: true });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const fixture = await setup(t, options);
+  const page = await newPage(t, browser);
   page.setDefaultTimeout(6500);
   await page.goto(fixture.base + "/#owner=" + fixture.link);
   await page.getByText("What shall we build?").waitFor();
   return { ...fixture, page };
 }
+
+test("manual skills are offered as leading commands and show their expansion in the transcript", async (t) => {
+  const { page, folder, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const path = join(folder, ".agents/skills/manual");
+  await mkdir(path, { recursive: true });
+  await writeFile(
+    join(path, "SKILL.md"),
+    "---\ndescription: Check the project\ndisable-model-invocation: true\n---\nRun the test suite.",
+  );
+  await api(token, { op: "defaults", id: 2, folder, flag: true });
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Discuss @");
+  await page.getByRole("option", { name: /Welcome/ }).waitFor();
+  assert.equal(await page.getByRole("option", { name: /manual/ }).count(), 0);
+  await prompt.fill("@man");
+  await page.getByRole("option", { name: /manual/ }).click();
+  assert.equal(await prompt.inputValue(), "@manual ");
+  await click(page, "Send");
+  await page.getByText(/Expanded @manual/).waitFor();
+  assert.equal(await page.getByText("Run the test suite.").count(), 0);
+});
+
+test("trusting instructions still shows the Git execution reason before running a local query", async (t) => {
+  const { page, folder, api } = await ownerPage(t, {
+    respond: (_, round) =>
+      round === 1
+        ? { calls: [{ name: "bash", args: { command: "git status" } }] }
+        : { text: "Done." },
+  });
+  const token = await browserToken(page);
+  await api(token, { op: "defaults", id: 2, folder, flag: true });
+  await page.locator("#prompt").fill("Check this checkout");
+  await click(page, "Send");
+  await click(page, "Allow bash?");
+  const review = page.getByRole("dialog");
+  await review
+    .getByText(/Git may run commands from project configuration/)
+    .waitFor();
+  await click(review, "Decline");
+  await page.getByText("Done.", { exact: true }).waitFor();
+});
 
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
@@ -843,7 +1038,7 @@ test("streaming keeps selected text, focus, open progress and the reader's scrol
     .fill("Keep this selected\n" + "Context\n".repeat(60));
   await click(page, "Send");
   await click(page, "Allow bash?");
-  await click(page, "Confirm");
+  await click(page, "Allow once");
   const summary = page.locator("#transcript summary", { hasText: "Progress" });
   // The pre-command project scan can briefly show its own Progress panel.
   // Wait for the shell's first line before expanding the stream under test.
@@ -965,6 +1160,7 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   assert.equal(await editor.inputValue(), "<p>Mine</p>");
   const edit = (version, text) => api(token, { op: "edit", id, version, text });
   await edit(1, "<p>Theirs</p>");
+  allowApiFailure(page, "edit", 409);
   await click(page, "Save version");
   const latest = page.getByLabel("Latest shared version");
   await latest.waitFor();
@@ -973,6 +1169,7 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   await click(page, "Continue editing my draft");
   await editor.fill("<p>Both</p>");
   await edit(2, "<p>Newer</p>");
+  allowApiFailure(page, "edit", 409);
   await click(page, "Save version");
   await latest.waitFor();
   assert.equal(await latest.inputValue(), "<p>Newer</p>");
@@ -1033,8 +1230,6 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
     await drop(["small" + i + ".png", 1]);
     await chips.nth(i).waitFor();
   }
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
   const prompt = page.locator("#prompt");
   await prompt.fill("@Wel");
   await page.getByRole("option", { name: /Welcome/ }).waitFor();
@@ -1043,7 +1238,6 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   await page.getByText("Attach up to eight items.", { exact: true }).waitFor();
   assert.equal(await prompt.inputValue(), "@Wel");
   assert.equal(await chips.count(), 8);
-  assert.deepEqual(errors, []);
 });
 
 test("the model picker explains an unavailable default and still offers working providers", async (t) => {
@@ -1117,6 +1311,7 @@ test(
       if (op !== "widget-state") return route.continue();
       ready();
       await hold;
+      allowApiFailure(page, "widget-state", 503);
       await route.fulfill({ status: 503, json: { error: "offline" } });
     });
     const update = frame.evaluate(() =>
@@ -1244,6 +1439,20 @@ test("widget presence continues during motion and downloads strip leading dots a
 
 const browserToken = (page) =>
   page.evaluate(() => localStorage.getItem("bloodwaffle.auth"));
+async function anotherDevice(t, page, url, token) {
+  const other = await newPage(t, page.context().browser());
+  other.setDefaultTimeout(6500);
+  await other.addInitScript(
+    (value) => localStorage.setItem("bloodwaffle.auth", value),
+    token,
+  );
+  await other.goto(url);
+  return other;
+}
+const apiResponse = (page, op) =>
+  page.waitForResponse(
+    (r) => r.url().endsWith("/api") && r.request().postDataJSON().op === op,
+  );
 const nextState = (page, id) =>
   page.waitForRequest(
     (r) =>
@@ -1273,6 +1482,7 @@ test("only a loaded destination can receive edits, sends or stop actions", async
     if (body.op !== "state") sent.push(body.op);
     if (body.op !== "state" || body.id !== id) return route.continue();
     await hold;
+    allowApiFailure(page, "state", 503);
     return route.fulfill({ status: 503, json: { error: "Interrupted load" } });
   });
   try {
@@ -1351,6 +1561,432 @@ async function runningSession(t, attach = false) {
   assert.equal(await page.locator("#prompt").inputValue(), "My next prompt");
   return { ...f, id, token };
 }
+async function pairedTurn(t, approval = false) {
+  const fixture = await ownerPage(t, {
+    respond: (_, round) =>
+      approval && round <= 2
+        ? {
+            calls: [
+              {
+                name: "write",
+                args: { path: "review.txt", content: "Attempt " + round },
+              },
+            ],
+          }
+        : { text: "Working " + round, hold: true },
+  });
+  const { page, base, api } = fixture;
+  const token = await browserToken(page);
+  if (approval)
+    await api(token, {
+      op: "coding",
+      id: 2,
+      coding: { own: true, confirm: true },
+    });
+  const { id } = await api(token, { op: "prompt", id: 2, text: "First task" });
+  const url = base + "/#" + id;
+  const login = await api("", {
+    op: "join",
+    kind: "login",
+    token: (await api(token, { op: "pair", subject: 1 })).token,
+  });
+  const peer = await anotherDevice(t, page, url, login.token);
+  await page.goto(url);
+  const ready = (p, round) =>
+    approval
+      ? btn(p, "Allow write?").waitFor()
+      : p.getByText("Working " + round, { exact: true }).waitFor();
+  await Promise.all([ready(page, 1), ready(peer, 1)]);
+  const snapshot = () => api(token, { op: "state", id });
+  const first = (await snapshot()).live;
+  const replace = async (restart = false) => {
+    await click(peer, "Stop agent");
+    await btn(peer, "Send").waitFor();
+    if (restart) {
+      // Keep polls away from the closed port but send the delayed control
+      // over the original URL after the same server directory reopens.
+      const pause = (route) =>
+        route.request().postDataJSON().op === "state"
+          ? route.fulfill({ status: 204 })
+          : route.fallback();
+      for (const p of [page, peer]) await p.route("**/api", pause);
+      await fixture.stop();
+      await fixture.start();
+      for (const p of [page, peer]) await p.unroute("**/api", pause);
+      // Only the delayed Stop should come from the old instance. Reload
+      // the sending device so its model review belongs to the new server.
+      await peer.reload();
+      await btn(peer, "Send").waitFor();
+    }
+    await peer.locator("#prompt").fill("Replacement task");
+    const sent = apiResponse(peer, "prompt");
+    await click(peer, "Send");
+    const reply = await sent;
+    assert.equal(reply.status(), 200);
+    assert.equal(
+      reply.request().postDataJSON().token,
+      (await snapshot()).modelCatalog,
+    );
+    await ready(peer, 2);
+    const live = (await snapshot()).live;
+    assert.ok(live.turn && live.turn !== first.turn);
+    if (restart)
+      assert.notEqual(live.turn.split(":")[0], first.turn.split(":")[0]);
+    return live;
+  };
+  return { ...fixture, first, snapshot, replace, id };
+}
+
+test("tool previews preserve multiline commands, literal writes, separate edits and redaction", async (t) => {
+  const command = "printf '%s' '<b>Hello</b>'\nprintf '%s' 'line two'";
+  const content =
+    "\n\t<mark>literal</mark> & \\path\r\n" + "  line  \n".repeat(90);
+  const edits = [
+    { oldText: "before\n\t<em>hi</em>", newText: "after\n   \n" },
+    { oldText: "discard", newText: "" },
+  ];
+  const { page, api } = await ownerPage(t, {
+    respond(_, turn) {
+      if (turn === 1)
+        return {
+          calls: [
+            { name: "bash", args: { command, timeout: 5 } },
+            { name: "write", args: { path: "note.txt", content } },
+            { name: "edit", args: { path: "note.txt", edits } },
+            {
+              name: "write",
+              args: {
+                path: "config.txt",
+                content: "password='synthetic-value-only'",
+              },
+            },
+          ],
+        };
+      return { text: "Reviews complete" };
+    },
+  });
+  const token = await browserToken(page);
+  await api(token, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  const decisions = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
+      decisions.push(r.postDataJSON());
+  });
+  await page.locator("#prompt").fill("Preview these changes");
+  await click(page, "Send");
+  const review = page.getByRole("dialog");
+  const block = (name) => review.getByRole("region", { name, exact: true });
+  const decline = async () => {
+    assert.ok(await btn(review, "Allow once").isVisible());
+    await click(review, "Decline");
+    await review.waitFor({ state: "hidden" });
+  };
+  await click(page, "Allow bash?");
+  await review.getByText(/left$/).waitFor();
+  assert.match(await review.innerText(), /multi-line command/);
+  assert.equal(await block("Command").textContent(), command);
+  assert.match(await review.innerText(), /5 seconds/);
+  await decline();
+  await click(page, "Allow write?");
+  const write = block("File contents");
+  assert.match(
+    await review.innerText(),
+    /asks for approval before every write/,
+  );
+  assert.equal(await write.textContent(), content);
+  assert.equal(await block("Path").textContent(), "note.txt");
+  assert.equal(await review.locator("mark, b, em").count(), 0);
+  await write.focus();
+  await page.keyboard.press("PageDown");
+  await until(() => write.evaluate((el) => el.scrollTop > 0));
+  await decline();
+  await click(page, "Allow edit?");
+  for (const [index, edit] of edits.entries()) {
+    const label = "Replacement " + (index + 1);
+    assert.equal(
+      await block(label + " · Old text").textContent(),
+      edit.oldText,
+    );
+    assert.equal(
+      await block(label + " · New text").textContent(),
+      edit.newText,
+    );
+  }
+  assert.equal(await review.locator("em").count(), 0);
+  await snap(page, "tool-edits");
+  await page.setViewportSize({ width: 360, height: 690 });
+  assert.ok(await review.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  assert.ok(
+    await btn(review, "Decline").evaluate(
+      (el) =>
+        el.getBoundingClientRect().bottom <=
+        el.closest("dialog").getBoundingClientRect().bottom,
+    ),
+  );
+  await snap(page, "tool-edits-mobile");
+  await decline();
+  await click(page, "Allow write?");
+  assert.match(await block("File contents").textContent(), /\[redacted\]/);
+  assert.ok(!(await review.innerText()).includes("synthetic-value-only"));
+  await decline();
+  await page.getByText("Reviews complete", { exact: true }).waitFor();
+  assert.equal(decisions.length, 4);
+  assert.equal(new Set(decisions.map((d) => d.name)).size, 4);
+  assert.ok(decisions.every((d) => d.token && !d.flag && d.kind === "cancel"));
+});
+
+test("tool previews with malformed, withheld or unknown data support only decline", async (t) => {
+  const { page, api } = await ownerPage(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [0, 1, 2, 3].map((i) => ({
+              name: "write",
+              args: { path: "test.txt", content: String(i) },
+            })),
+          }
+        : { text: "Declined all" },
+  });
+  const token = await browserToken(page);
+  await api(token, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  const hidden = "never-render-this";
+  const samples = [
+    '{"secret":"' + hidden,
+    JSON.stringify({ withheld: true, path: "test.txt", content: hidden }),
+    JSON.stringify({ unsupported: hidden }),
+    JSON.stringify({ path: "test.txt", content: { other: hidden } }),
+  ];
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "state") return route.continue();
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const json = await response.json();
+    for (const d of json.live.dialogs)
+      d.message = samples[Number(JSON.parse(d.message).content)];
+    await route.fulfill({ response, json });
+  });
+  await page.locator("#prompt").fill("Review incomplete previews");
+  await click(page, "Send");
+  const review = page.getByRole("dialog");
+  for (const _ of samples) {
+    await click(page, "Allow write?");
+    await review.getByText(/No safe preview/).waitFor();
+    assert.ok(!(await review.innerText()).includes(hidden));
+    assert.equal(await review.locator('[type="submit"]').count(), 0);
+    await review.locator("form").evaluate((form) => form.requestSubmit());
+    const decision = apiResponse(page, "dialog");
+    await click(review, "Decline");
+    assert.equal((await decision).request().postDataJSON().flag, false);
+    await review.waitFor({ state: "hidden" });
+  }
+  await page.getByText("Declined all", { exact: true }).waitFor();
+});
+
+test("the session list and Inbox lead to live tool approvals from another space", async (t) => {
+  const { page, base, id, snapshot } = await pairedTurn(t, true);
+  const row = (await snapshot()).rows.find((p) => p.id === id);
+  assert.equal(row.pending, 0);
+  await page.goto(base + "/#2");
+  await btn(page, "Review tool in " + row.name)
+    .first()
+    .waitFor();
+  await click(page, "Inbox");
+  await click(page.getByRole("dialog"), "Tool approval · " + row.name);
+  await page.waitForURL(base + "/#" + id);
+  const review = page.getByRole("dialog");
+  await review.getByText(/\d+:\d\d left/).waitFor();
+  assert.match(await review.innerText(), /Attempt 1/);
+  await click(review, "Decline");
+  await review.waitFor({ state: "hidden" });
+  await until(async () =>
+    (await snapshot()).live.dialogs[0]?.message.includes("Attempt 2"),
+  );
+  await page.goto(base + "/#2");
+  await btn(page, "Review tool in " + row.name)
+    .first()
+    .click();
+  await review.getByText(/\d+:\d\d left/).waitFor();
+  assert.match(await review.innerText(), /Attempt 2/);
+  await click(review, "Decline");
+  await btn(page, "Inbox").waitFor({ state: "detached" });
+  await btn(page, "Stop agent").waitFor();
+  await click(page, "Stop agent");
+});
+
+for (const [label, op] of [
+  ["Steer agent", "steer"],
+  ["Queue text", "follow_up"],
+  ["Stop agent", "abort"],
+  ["Allow once", "dialog"],
+  ["Decline", "dialog"],
+])
+  test(
+    label + " stays bound to its displayed turn during replacement",
+    async (t) => {
+      const { page, first, id, snapshot, replace, requests } = await pairedTurn(
+        t,
+        op === "dialog",
+      );
+      if (op === "dialog") await click(page, "Allow write?");
+      if (op === "steer") {
+        await click(page, "Running…");
+        await click(page, label);
+      }
+      if (op === "steer" || op === "follow_up")
+        await page.locator("#prompt").fill("Old instruction");
+      let release;
+      const hold = new Promise((resolve) => (release = resolve));
+      await page.route("**/api", async (route) => {
+        if (route.request().postDataJSON().op === op) await hold;
+        return route.continue();
+      });
+      allowApiFailure(page, op, 409);
+      let replacement;
+      let response;
+      try {
+        const sent = page.waitForRequest(
+          (r) => r.url().endsWith("/api") && r.postDataJSON().op === op,
+        );
+        await click(page, op === "steer" ? "Send" : label);
+        await sent;
+        replacement = await replace(op === "abort");
+        response = apiResponse(page, op);
+      } finally {
+        release();
+      }
+      const result = await response;
+      assert.equal(result.status(), 409);
+      const body = result.request().postDataJSON();
+      assert.equal(body.id, id);
+      assert.equal(body.token, first.turn);
+      if (op === "dialog") {
+        assert.equal(body.name, first.dialogs[0].id);
+        assert.equal(!!body.flag, label === "Allow once");
+      }
+      const after = await snapshot();
+      assert.equal(after.live.turn, replacement.turn);
+      assert.deepEqual(after.live.dialogs, replacement.dialogs);
+      assert.ok(
+        !after.events.some((event) => event.text === "Old instruction"),
+      );
+      assert.equal(requests.length, 2);
+    },
+  );
+
+test("a stale approval cannot answer the next dialog and a valid decision settles once", async (t) => {
+  const { page, replace, folder } = await pairedTurn(t, true);
+  const decisions = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
+      decisions.push(r.postDataJSON());
+  });
+  await click(page, "Allow write?");
+  await page.locator("pre.review").filter({ hasText: "Attempt 1" }).waitFor();
+  const live = await replace();
+  await page
+    .locator(".entry.prompt")
+    .filter({ hasText: "Replacement task" })
+    .waitFor();
+  await click(page, "Allow once");
+  await page.getByText(/approval is no longer active/).waitFor();
+  assert.deepEqual(decisions, []);
+  await click(page, "Allow write?");
+  await page.locator("pre.review").filter({ hasText: "Attempt 2" }).waitFor();
+  await btn(page, "Allow once").evaluate((button) => {
+    button.click();
+    button.click();
+    button.form.querySelector("[data-act=agent-dialog-cancel]").click();
+  });
+  await page.getByText("Working 3", { exact: true }).waitFor();
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].name, live.dialogs[0].id);
+  assert.equal(decisions[0].token, live.turn);
+  assert.equal(await readFile(join(folder, "review.txt"), "utf8"), "Attempt 2");
+});
+
+test("a draft typed during a turn requires a new choice after replacement", async (t) => {
+  const { page, replace, snapshot } = await pairedTurn(t);
+  const prompt = page.locator("#prompt");
+  await prompt.fill("For the first run");
+  const live = await replace();
+  await page.getByText("Working 2", { exact: true }).waitFor();
+  await click(page, "Queue text");
+  await page.getByText(/Choose a message mode for your draft/).waitFor();
+  assert.equal(await prompt.inputValue(), "For the first run");
+  assert.ok(
+    !(await snapshot()).events.some((e) => e.text === "For the first run"),
+  );
+  await click(page, "Running…");
+  await click(page, "Queue follow-up");
+  const response = apiResponse(page, "follow_up");
+  await click(page, "Send");
+  const result = await response;
+  assert.equal(result.status(), 200);
+  assert.equal(result.request().postDataJSON().token, live.turn);
+  await page.waitForFunction(() => !document.querySelector("#prompt").value);
+  await click(page, "Stop agent");
+  await btn(page, "Attach or change message mode").waitFor();
+  await prompt.fill("My next task");
+  const sent = apiResponse(page, "prompt");
+  await click(page, "Send");
+  assert.equal((await sent).status(), 200);
+});
+
+test("an ambiguous queue response replays the original body after a replacement starts", async (t) => {
+  const { page, replace, snapshot, first } = await pairedTurn(t);
+  const bodies = [];
+  let release, committed;
+  const hold = new Promise((resolve) => (release = resolve));
+  const ready = new Promise((resolve) => (committed = resolve));
+  await page.route("**/api", async (route) => {
+    const request = route.request();
+    if (request.postDataJSON().op !== "follow_up") return route.continue();
+    bodies.push(request.postData());
+    if (bodies.length > 1) return route.continue();
+    const result = await route.fetch();
+    committed(result.status());
+    await hold;
+    allowApiFailure(page, "follow_up", 504);
+    return route.fulfill({
+      status: 504,
+      json: { error: "Lost acknowledgement" },
+    });
+  });
+  await click(page, "Running…");
+  await click(page, "Queue follow-up");
+  await page.locator("#prompt").fill("Original queue");
+  let replacement;
+  try {
+    await click(page, "Send");
+    assert.equal(await ready, 200);
+    replacement = await replace();
+    await page.getByText("Working 2", { exact: true }).waitFor();
+  } finally {
+    release();
+  }
+  await page.waitForFunction(() => !document.querySelector("#prompt").value);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0], bodies[1]);
+  const request = JSON.parse(bodies[0]);
+  assert.ok(request.requestId);
+  assert.equal(request.token, first.turn);
+  const after = await snapshot();
+  assert.equal(after.live.turn, replacement.turn);
+  assert.equal(
+    after.events.filter((e) => e.text === "Original queue").length,
+    1,
+  );
+});
+
 test("a second client starting a run cannot turn attachments into a silent text-only submission", async (t) => {
   const { page, api, token, id } = await runningSession(t, true);
   const sent = [];
@@ -1383,6 +2019,7 @@ test("a definitive rejection releases the send identity when a turn ends", async
     }
     await route.continue();
   });
+  allowApiFailure(page, "follow_up", 409);
   await page.locator("#prompt").press("Enter");
   await page.getByText("Turn finished").waitFor();
   await api(token, { op: "abort", id });
@@ -1397,17 +2034,18 @@ test("a definitive rejection releases the send identity when a turn ends", async
 });
 
 test("a stale invitation login can retry in place with a name", async (t) => {
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
   const { base, api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const invitation = await api(token, { op: "invite", id: 2, role: 2 });
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await newPage(t, browser);
   page.setDefaultTimeout(5000);
   await page.addInitScript(() =>
     localStorage.setItem("bloodwaffle.auth", "expired"),
   );
   await page.goto(base + "/#invite=" + invitation.token);
+  allowApiFailure(page, "join", 401);
   await click(page, "Accept invitation");
   await page.getByLabel("Your name").fill("Visitor");
   assert.equal(page.url(), base + "/");
@@ -1433,6 +2071,7 @@ test("a delayed denial cannot erase a newer device login", async (t) => {
       json: { error: "Old credential expired" },
     });
   });
+  allowApiFailure(page, "state", 401);
   const denied = page.waitForResponse((r) => r.status() === 401);
   await nextState(page, 2);
   // Model the point after another tab writes storage but before this tab
@@ -1449,6 +2088,177 @@ test("a delayed denial cannot erase a newer device login", async (t) => {
   );
   assert.equal((await browserToken(page)) === next.token, true);
 });
+test("two admins must review a concurrent grant before removing it", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const join = async (name, role) =>
+    api("", {
+      op: "join",
+      token: (await api(token, { op: "invite", id: 2, role })).token,
+      name,
+    });
+  const admin = await join("Admin", 4);
+  await join("Reader", 1);
+  const peer = await anotherDevice(t, page, page.url(), admin.token);
+  const role = page.getByLabel("Role for Reader");
+  await click(page, "Share");
+  assert.equal(await role.inputValue(), "1");
+  await click(peer, "Share");
+  const changed = apiResponse(peer, "grant");
+  await peer.getByLabel("Role for Reader").selectOption("2");
+  assert.equal((await changed).status(), 200);
+  allowApiFailure(page, "inherit", 409);
+  const conflict = apiResponse(page, "inherit");
+  await role.selectOption("-1");
+  assert.equal((await conflict).status(), 409);
+  await page.getByText(/Access changed/).waitFor();
+  assert.equal(await role.inputValue(), "2");
+  await api(admin.token, { op: "state", id: 3, name: "presence" });
+  const accepted = apiResponse(page, "inherit");
+  await role.selectOption("-1");
+  assert.equal((await accepted).status(), 200);
+  await page.locator("#modalError").waitFor({ state: "hidden" });
+  assert.equal(await role.inputValue(), "-1");
+  assert.ok(await role.evaluate((el) => el === document.activeElement));
+});
+
+test("privacy and invitations require a separate review after each conflict", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const share = () => api(token, { op: "share", id: 2 });
+  const invite = () => api(token, { op: "invite", id: 2, role: 1 });
+  const conflict = async (op, label) => {
+    allowApiFailure(page, op, 409);
+    const response = apiResponse(page, op);
+    const previous = await page.locator("#dialogForm").elementHandle();
+    await btn(page, label).first().click();
+    assert.equal((await response).status(), 409);
+    await page.waitForFunction((form) => !form.isConnected, previous);
+    await page.getByText(/Access changed/).waitFor();
+  };
+  await click(page, "Workspace options");
+  await click(page, "Make private");
+  await page.getByText("Share Workspace", { exact: true }).waitFor();
+  assert.equal((await share()).isolated, false);
+  const first = await invite();
+  await conflict("privacy", "Make private");
+  assert.equal((await share()).isolated, false);
+  await invite();
+  await conflict("withdraw", "Revoke link");
+  const pending = (await share()).invites;
+  assert.equal(pending.length, 2);
+  assert.ok(pending.some((link) => link.id === first.id));
+  await api(token, { op: "privacy", id: 2, flag: true });
+  await conflict("invite", "Create invitation link");
+  assert.equal((await share()).invites.length, 2);
+  await click(page, "Inherit access");
+  await btn(page, "Make private").waitFor();
+  assert.equal((await share()).isolated, false);
+});
+
+test("owner confirmation uses the original directory while members can still pair their own devices", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await api(token, { op: "invite", id: 2, role: 1 })).token,
+  });
+  const peer = await anotherDevice(t, page, page.url(), guest.token);
+  await click(page, "Settings");
+  await click(page, "People and groups");
+  await click(page, "Grant machine access");
+  await page.getByText("Grant machine access?", { exact: true }).waitFor();
+  await api(guest.token, { op: "profile", name: "Renamed" });
+  allowApiFailure(page, "work", 409);
+  const response = apiResponse(page, "work");
+  await click(page, "Grant machine access");
+  assert.equal((await response).status(), 409);
+  await page.getByText(/Access changed/).waitFor();
+  await page.getByText("Renamed", { exact: true }).waitFor();
+  assert.equal((await api(guest.token, { op: "state", id: 2 })).work, false);
+  await api(guest.token, { op: "profile", name: "Reader" });
+  allowApiFailure(page, "pair", 409);
+  const stalePair = apiResponse(page, "pair");
+  await click(page, "Create sign-in link for Renamed");
+  assert.equal((await stalePair).status(), 409);
+  await btn(page, "Create sign-in link for Reader").waitFor();
+  assert.equal((await api(guest.token, { op: "devices" })).length, 1);
+  await click(peer, "Settings");
+  await click(peer, "Devices and links");
+  await click(peer, "Sign in on another device");
+  const link = await peer.getByLabel("Device sign-in link").inputValue();
+  assert.equal(
+    (await api("", { op: "join", kind: "login", token: link.split("=")[1] }))
+      .id,
+    guest.id,
+  );
+});
+
+test("membership changes preserve keyboard focus, scroll and pending group text and lock other controls", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const guest = await api("", {
+    op: "join",
+    name: "Member",
+    token: (await api(token, { op: "invite", id: 2, role: 1 })).token,
+  });
+  const first = await api(token, { op: "group", name: "First" });
+  const second = await api(token, { op: "group", name: "Second" });
+  await page.setViewportSize({ width: 900, height: 480 });
+  await click(page, "Settings");
+  await click(page, "People and groups");
+  const name = page.getByLabel("New group");
+  await name.fill("Later");
+  const picker = page.getByLabel("Manage group");
+  await picker.selectOption(String(second.id));
+  const member = page.getByRole("checkbox", { name: "Member" });
+  await member.focus();
+  // Checking the first member hides Remove group, reducing the scroll range.
+  await page.locator("#modal").evaluate((el) => (el.scrollTop = 150));
+  const scroll = () => page.locator("#modal").evaluate((el) => el.scrollTop);
+  const before = await scroll();
+  assert.ok(before > 0);
+  let release;
+  const hold = new Promise((resolve) => (release = resolve));
+  const changes = [];
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "member") {
+      changes.push(body);
+      await hold;
+    }
+    return route.continue();
+  });
+  try {
+    const sent = page.waitForRequest(
+      (r) => r.url().endsWith("/api") && r.postDataJSON().op === "member",
+    );
+    await member.press("Space");
+    await sent;
+    assert.ok(await picker.isDisabled());
+    assert.ok(await btn(page, "Block").isDisabled());
+    assert.ok(await btn(page, "Create group").isDisabled());
+  } finally {
+    release();
+  }
+  await page.getByText(/1 of \d+ memberships/).waitFor();
+  assert.equal(await scroll(), before);
+  assert.ok(await member.evaluate((el) => document.activeElement === el));
+  assert.equal(await name.inputValue(), "Later");
+  assert.equal(await picker.inputValue(), String(second.id));
+  assert.equal(changes.length, 1);
+  assert.ok(changes[0].token);
+  const directory = await api(token, { op: "share", id: 1 });
+  assert.deepEqual(
+    directory.rows.find((row) => row.id === first.id).members,
+    [],
+  );
+  assert.deepEqual(directory.rows.find((row) => row.id === second.id).members, [
+    guest.id,
+  ]);
+});
+
 test("effective inherited admin access remains visible beside a direct None", async (t) => {
   const { page, api } = await ownerPage(t);
   const token = await browserToken(page);
@@ -1490,6 +2300,7 @@ test("sign out asks before losing work and forced expiry purges it", async (t) =
   await click(page, "Sign out");
   await click(page, "Cancel");
   assert.equal(await page.locator("#prompt").inputValue(), "Private input");
+  allowApiFailure(page, "state", 401);
   await api(token, { op: "logout" });
   await page
     .locator("#gate")
@@ -1500,6 +2311,8 @@ test("sign out asks before losing work and forced expiry purges it", async (t) =
 });
 
 test("losing access elsewhere preserves this draft, widget and document attachment", async (t) => {
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
   const { base, link, api } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const guest = await api("", {
@@ -1514,9 +2327,7 @@ test("losing access elsewhere preserves this draft, widget and document attachme
     id: 2,
     name: "Elsewhere",
   });
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await newPage(t, browser);
   page.setDefaultTimeout(6500);
   await page.addInitScript(
     (value) => localStorage.setItem("bloodwaffle.auth", value),
@@ -1550,6 +2361,180 @@ test("losing access elsewhere preserves this draft, widget and document attachme
   assert.equal(await page.locator("#attachment button").innerText(), "Welcome");
 });
 
+for (const source of ["attachment menu", "mention"])
+  test(
+    "the " + source + " pins the document revision until reattached",
+    async (t) => {
+      const { page, api, requests } = await ownerPage(t);
+      const token = await browserToken(page);
+      const prompt = page.locator("#prompt");
+      const menu = async () => {
+        await click(page, "Attach or change message mode");
+        await click(page.getByRole("dialog"), "Welcome");
+      };
+      if (source === "mention") {
+        await prompt.fill("@Wel");
+        await page.getByRole("option", { name: /Welcome/ }).waitFor();
+        await prompt.press("Tab");
+      } else await menu();
+      const chip = page.locator("#attachment button");
+      await chip.waitFor();
+      await prompt.fill("/plan Review this attachment");
+      const sends = [];
+      await page.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.op === "prompt") {
+          sends.push(body);
+          if (sends.length === 1)
+            await api(token, {
+              op: "edit",
+              id: 3,
+              version: 1,
+              text: "Updated shared content",
+            });
+        }
+        return route.continue();
+      });
+      allowApiFailure(page, "prompt", 409);
+      const rejected = apiResponse(page, "prompt");
+      await click(page, "Send");
+      assert.equal((await rejected).status(), 409);
+      await page.getByText(/attached document changed/i).waitFor();
+      assert.equal(requests.length, 0);
+      assert.equal(await prompt.inputValue(), "/plan Review this attachment");
+      assert.deepEqual(sends[0].files, [{ document: 3, version: 1 }]);
+      await chip.click();
+      await menu();
+      await click(page, "Send");
+      await page.locator(".entry.assistant").waitFor();
+      assert.equal(sends.length, 2);
+      assert.notEqual(sends[0].requestId, sends[1].requestId);
+      assert.deepEqual(sends[1].files, [{ document: 3, version: 2 }]);
+      assert.equal(requests.length, 1);
+      assert.match(requests[0].at(-1).content, /Updated shared content/);
+      assert.match(
+        (
+          await api(token, {
+            op: "state",
+            id: Number(page.url().split("#")[1]),
+          })
+        ).status,
+        /Read-only/,
+      );
+    },
+  );
+
+test("a new session reviews the provider, level and folder before an in-flight settings change", async (t) => {
+  const { page, api, requests } = await ownerPage(t, {
+    reasoning: true,
+  });
+  const token = await browserToken(page);
+  const before = await api(token, { op: "state", id: 2 });
+  const folder = before.folder;
+  const other = join(folder, "new project");
+  await mkdir(other);
+  const prompt = page.locator("#prompt");
+  await prompt.fill("/plan Keep my intent");
+  const sends = [];
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "prompt") {
+      sends.push(body);
+      if (sends.length === 1)
+        await api(token, {
+          op: "defaults",
+          id: 2,
+          folder: other,
+          thinking: "low",
+        });
+    }
+    return route.continue();
+  });
+  allowApiFailure(page, "prompt", 409);
+  const rejected = apiResponse(page, "prompt");
+  await click(page, "Send");
+  assert.equal((await rejected).status(), 409);
+  assert.equal(requests.length, 0);
+  const review = page.getByRole("dialog");
+  await review.getByText(/new project/).waitFor();
+  assert.match(await review.innerText(), /localtest\/test-model/);
+  assert.match(await review.innerText(), /low/);
+  await click(review, "Use current settings");
+  assert.equal(requests.length, 0);
+  assert.equal(await prompt.inputValue(), "/plan Keep my intent");
+  await click(page, "Send");
+  await page.locator(".entry.assistant").waitFor();
+  assert.equal(sends.length, 2);
+  assert.equal(sends[0].kind, "reviewed-model");
+  assert.equal(sends[0].name, "localtest/test-model");
+  assert.equal(sends[0].token, before.modelCatalog);
+  assert.equal(sends[0].folder, folder);
+  assert.equal(sends[0].cursor, "");
+  assert.equal(sends[1].folder, other);
+  assert.equal(sends[1].cursor, "low");
+  assert.ok(!("thinking" in sends[1]) && !("model" in sends[1]));
+  assert.notEqual(sends[0].requestId, sends[1].requestId);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].at(-1).content, /Keep my intent/);
+});
+
+test("an inherited model change requires fresh review and empty overrides remain explicit", async (t) => {
+  const { page, api, providerBase, requests } = await ownerPage(t, {
+    reasoning: true,
+  });
+  const token = await browserToken(page);
+  await api(token, {
+    op: "add-provider",
+    name: "second",
+    kind: "openai-completions",
+    model: "alternative",
+    folder: providerBase,
+    flag: true,
+  });
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Inherited",
+  });
+  await click(page, "Inherited");
+  await page.waitForURL("**/#" + id);
+  await page.locator("#prompt").fill("Review inherited settings");
+  const changed = page.waitForResponse(
+    async (r) =>
+      r.url().endsWith("/api") &&
+      r.status() === 200 &&
+      r.request().postDataJSON().op === "state" &&
+      (await r.json()).inheritedModel === "second/alternative",
+  );
+  await api(token, {
+    op: "defaults",
+    id: 2,
+    model: "second/alternative",
+    thinking: "medium",
+  });
+  await changed;
+  await click(page, "Send");
+  const review = page.getByRole("dialog");
+  await review.getByText(/second\/alternative/).waitFor();
+  assert.equal(requests.length, 0);
+  await click(review, "Use current settings");
+  await click(page, "Default model");
+  await click(page.getByRole("dialog"), "Default model");
+  await click(page, "Thinking");
+  await click(page, "Inherit");
+  const response = apiResponse(page, "prompt");
+  await click(page, "Send");
+  const sent = (await response).request().postDataJSON();
+  assert.equal(sent.id, id);
+  assert.equal(sent.name, "second/alternative");
+  assert.equal(sent.cursor, "medium");
+  assert.equal(sent.model, "");
+  assert.equal(sent.thinking, "");
+  await page.locator(".entry.assistant").waitFor();
+  assert.equal(requests.length, 1);
+});
+
 test("saved options refresh the composer without overwriting explicit changes", async (t) => {
   const { page, api } = await ownerPage(t, { reasoning: true });
   const token = await browserToken(page);
@@ -1574,6 +2559,14 @@ test("saved options refresh the composer without overwriting explicit changes", 
   await api(token, { op: "defaults", id, model: "", thinking: "medium" });
   await btn(page, "Default model").waitFor();
   assert(await btn(page, "high").isVisible());
+  await page.locator("#prompt").fill("Use my explicit thinking level");
+  const response = apiResponse(page, "prompt");
+  await click(page, "Send");
+  const sent = (await response).request().postDataJSON();
+  assert.equal(sent.thinking, "high");
+  assert.equal(sent.cursor, "high");
+  assert.ok(!("model" in sent));
+  await page.locator(".entry.assistant").waitFor();
 });
 test("document markdown retains ordered starts, task state and image descriptions without active content", async (t) => {
   const { page, api } = await ownerPage(t);
@@ -1641,10 +2634,22 @@ test("widget requests need fresh confirmation after presentation", async (t) => 
   });
   const accept = btn(page, "Run request");
   await accept.waitFor();
+  const target = await api(token, { op: "state", id });
+  const summary = await page.getByRole("dialog").innerText();
+  assert.ok(summary.includes(target.folder));
+  assert.ok(summary.includes(target.models[0]));
   await page.locator("#dialogForm").evaluate((form) => form.requestSubmit());
   assert(await accept.isVisible());
   assert.equal(requests.length, 0);
+  const response = apiResponse(page, "prompt");
   await accept.click();
+  const signed = (await response).request().postDataJSON();
+  assert.equal(signed.kind, "reviewed-model");
+  assert.equal(signed.name, target.models[0]);
+  assert.equal(signed.token, target.modelCatalog);
+  assert.equal(signed.folder, target.folder);
+  assert.equal(signed.cursor, "");
+  assert.ok(signed.requestId);
   await btn(page, "Run request").waitFor({ state: "detached" });
   await click(page, "Requests");
   await page.locator(".entry.assistant").waitFor();
@@ -1666,6 +2671,7 @@ test("pending routes suppress both send audiences and stop actions", async (t) =
       if (body.op !== "state") sent.push(body.op);
       if (body.op === "state" && body.id === 3) {
         await hold;
+        allowApiFailure(page, "state", 503);
         return route.fulfill({
           status: 503,
           json: { error: "Offline " + audience },
@@ -1702,10 +2708,11 @@ test("a gateway timeout retains the committed prompt's request id", async (t) =>
   await page.route("**/api", async (route) => {
     const body = route.request().postDataJSON();
     if (body.op === "prompt") {
-      sends.push(body);
+      sends.push(route.request().postData());
       if (sends.length === 1) {
         const response = await route.fetch();
         assert(response.ok());
+        allowApiFailure(page, "prompt", 504);
         return route.fulfill({
           status: 504,
           json: { error: "Gateway timed out" },
@@ -1718,8 +2725,23 @@ test("a gateway timeout retains the committed prompt's request id", async (t) =>
   await click(page, "Send");
   await page.locator(".entry.assistant").waitFor();
   assert.equal(sends.length, 2);
-  assert.deepEqual(sends[0], sends[1]);
+  assert.equal(sends[0], sends[1]);
+  const first = JSON.parse(sends[0]);
+  assert.equal(first.kind, "reviewed-model");
+  assert.ok(first.token && first.requestId);
   assert.equal(requests.length, 1);
+  const id = Number(page.url().split("#")[1]);
+  const prompts = async () =>
+    (await api(token, { op: "state", id })).events.filter(
+      (e) => e.kind === "prompt",
+    );
+  assert.equal((await prompts()).length, 1);
+  await page.locator("#prompt").fill("Exactly once");
+  await click(page, "Send");
+  await page.locator(".entry.assistant").nth(1).waitFor();
+  assert.equal(sends.length, 3);
+  assert.notEqual(first.requestId, JSON.parse(sends[2]).requestId);
+  assert.equal((await prompts()).length, 2);
   assert.equal(
     (await api(token, { op: "state" })).rows.filter((r) => r.kind === "session")
       .length,
@@ -1748,6 +2770,7 @@ test("changing a project during upload confirmation leaves both folders untouche
     (r) =>
       r.url().endsWith("/api") && r.request().postDataJSON().op === "upload",
   );
+  allowApiFailure(page, "upload", 409);
   await click(page, "Upload");
   assert.equal((await response).status(), 409);
   await page
@@ -1842,7 +2865,10 @@ test("reconnecting with no state changes keeps the last known disk warning", asy
   await page.route("**/api", async (route) => {
     const op = route.request().postDataJSON().op;
     if (op !== "state") return route.continue();
-    if (phase === 1) return route.abort("failed");
+    if (phase === 1) {
+      allowApiFailure(page, "state");
+      return route.abort("failed");
+    }
     if (phase === 2) return route.fulfill({ status: 204 });
     const response = await route.fetch({
       postData: JSON.stringify({ ...route.request().postDataJSON(), after: 0 }),
@@ -1900,13 +2926,27 @@ test("incremental polls keep unchanged siblings, show renamed rows and update th
   const token = await browserToken(page);
   await click(page, "Welcome");
   await btn(page, "Edit").waitFor();
-  const updates = [];
-  page.on("response", async (response) => {
-    if (!response.url().endsWith("/api") || response.status() !== 200) return;
-    const body = await response.json().catch(() => ({}));
-    if (body.partialRows) updates.push(body.rows.map((p) => p.id));
-  });
-  await api(token, { op: "rename", id: 2, name: "Team workspace" });
+  const [renamed] = await Promise.all([
+    page.waitForResponse(async (response) => {
+      if (
+        !response.url().endsWith("/api") ||
+        response.status() !== 200 ||
+        response.request().postDataJSON().op !== "state"
+      )
+        return false;
+      const body = await response.json();
+      return body.rows.some(
+        (row) => row.id === 2 && row.name === "Team workspace",
+      );
+    }),
+    api(token, { op: "rename", id: 2, name: "Team workspace" }),
+  ]);
+  const body = await renamed.json();
+  assert.equal(body.partialRows, true);
+  assert.deepEqual(
+    body.rows.map((row) => row.id),
+    [2],
+  );
   await btn(page, "Team workspace").waitFor();
   assert.ok(await btn(page, "Welcome").isVisible());
   await api(token, {
@@ -1919,8 +2959,6 @@ test("incremental polls keep unchanged siblings, show renamed rows and update th
     .getByText("Arrived from another client", { exact: true })
     .waitFor();
   await btn(page, "Team workspace").waitFor();
-  await page.waitForLoadState();
-  assert.ok(updates.some((ids) => ids.length === 1 && ids[0] === 2));
 });
 
 test("owner sees capacity, cancels removal and then frees a blocked account and empty group", async (t) => {

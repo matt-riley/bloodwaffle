@@ -10,11 +10,17 @@ struct Dialog {
     options: Vec<str> = []
 }
 
+@derive(Copy)
+enum Framing { Unknown, Sse, Json }
+
 struct Flow {
     usage: Usage = Usage {}
     partial: str = ""
     calls: Vec<Call> = []
+    outputs: Outputs = Outputs {}
     inputs: Vec<ToolInput> = []
+    textBlocks: std.Map<u64, bool> = std.Map.new<u64, bool>()
+    openText: u64 = 0
     thinking: Vec<Thought> = []
     thoughtBlocks: Vec<ToolInput> = []
     stopReason: str = ""
@@ -27,7 +33,7 @@ struct Flow {
     dialogs: Vec<Dialog> = []
     buffer: Vec<u8> = []
     data: str = ""
-    raw: bool = false
+    framing: Framing = .Unknown
     skipLF: bool = false
     done: bool = false
     bytes: u64 = 0
@@ -51,8 +57,20 @@ fn call_delta(mut f: Flow, index: u64, id: str, name: str, args: str) {
         f.calls.reserve(index + 1 - f.calls.len())
         while f.calls.len() <= index { f.calls.push(Call {}) }
     }
-    if !id.is_empty() { f.calls[index].id = id.clone() }
-    if !name.is_empty() && name != f.calls[index].name { f.calls[index].name.push(name) }
+    if !id.is_empty() {
+        for i in 0..f.calls.len() {
+            if (i == index && !f.calls[i].id.is_empty() && f.calls[i].id != id) || (i != index && f.calls[i].id == id) {
+                f.error = "Conflicting tool call identity."
+                return
+            }
+        }
+        f.calls[index].id = id.clone()
+    }
+    if !name.is_empty() && name != f.calls[index].name {
+        // Gateways can repeat a complete name or split it across deltas.
+        if coding_enabled(Coding {}, f.calls[index].name) { f.error = "Conflicting tool name."; return }
+        f.calls[index].name.push(name)
+    }
     f.calls[index].args.push(args)
     f.tool = f.calls[index].name.clone()
 }
@@ -60,12 +78,15 @@ fn call_delta(mut f: Flow, index: u64, id: str, name: str, args: str) {
 fn chat_chunk(mut f: Flow, root: std.json.DocNode) {
     let .Some(list) = root.get("choices") else { return }
     let .Some(choice) = list.at(0) else { return }
-    if f.done || !f.finish.is_empty() || list.len() != 1 || number(choice, "index") != 0 {
-        f.error = "Unexpected chat choice after completion or outside the requested choice."
+    if list.len() != 1 || (choice.get("index") is .Some(k) && (k.as_u64() ?? 1) != 0) {
+        f.error = "Unexpected chat choice."
         return
     }
-    if choice.get("delta") is .Some(delta) { chat_delta(mut f, delta) }
-    else if choice.get("message") is .Some(full) { chat_delta(mut f, full) }
+    if choice.get("delta") is .Some(delta) {
+        if choice.get("message").is_some() { f.error = "Ambiguous chat choice."; return }
+        chat_delta(mut f, delta, false)
+    } else if choice.get("message") is .Some(full) { chat_delta(mut f, full, true) }
+    if !f.error.is_empty() { return }
     let finish = field(choice, "finish_reason")
     if finish.is_empty() { return }
     if (finish == "stop" && !f.calls.is_empty()) || (finish == "tool_calls" && f.calls.is_empty()) {
@@ -75,8 +96,9 @@ fn chat_chunk(mut f: Flow, root: std.json.DocNode) {
     f.finish = finish
 }
 
-fn chat_delta(mut f: Flow, delta: std.json.DocNode) {
+fn chat_delta(mut f: Flow, delta: std.json.DocNode, full: bool) {
     f.partial.push(field(delta, "content"))
+    f.partial.push(field(delta, "refusal"))
     // Some chat gateways stream an additional string required with a tool
     // result. Ignore other shapes and never put it in the visible reply.
     for key in ["reasoning_content", "reasoning"] {
@@ -87,11 +109,37 @@ fn chat_delta(mut f: Flow, delta: std.json.DocNode) {
         break
     }
     if delta.get("tool_calls") is .Some(calls) {
+        if calls.is_null() { return }
+        if !calls.is_array() { f.error = "Invalid chat tool calls."; return }
+        let seen: Vec<u64> = []
         for i in 0..calls.len() {
             let .Some(entry) = calls.at(i) else { continue }
             let .Some(fun) = entry.get("function") else { f.error = "Missing chat function."; return }
+            if !fun.is_object() || (entry.get("type") is .Some(tag) && (tag.as_str() ?? "") != "function") ||
+                (entry.get("id") is .Some(key) && !key.is_null() && key.as_str().is_none()) ||
+                (fun.get("name") is .Some(name) && !name.is_null() && name.as_str().is_none()) {
+                f.error = "Invalid chat function identity."
+                return
+            }
             if fun.get("arguments") is .Some(args) && args.as_str().is_none() { f.error = "Invalid tool arguments."; return }
-            call_delta(mut f, number(entry, "index", i), field(entry, "id"), field(fun, "name"), field(fun, "arguments"))
+            let id = field(entry, "id")
+            let index = i
+            if entry.get("index") is .Some(key) {
+                let .Some(at) = key.as_u64() else { f.error = "Invalid tool call index."; return }
+                index = at
+            } else if !full && (calls.len() > 1 || f.calls.len() > 1) {
+                // A delta array contains only changed calls. Its position does
+                // not identify a call once more than one can be in flight.
+                let matched = false
+                for j in 0..f.calls.len() {
+                    if !id.is_empty() && f.calls[j].id == id { index = j; matched = true }
+                }
+                if !matched { f.error = "Ambiguous tool call fragment."; return }
+            }
+            if seen.contains(index) { f.error = "Duplicate tool call index."; return }
+            seen.push(index)
+            call_delta(mut f, index, id, field(fun, "name"), field(fun, "arguments"))
+            if !f.error.is_empty() { return }
         }
     }
 }
@@ -108,14 +156,24 @@ fn stream_line(mut f: Flow, api: str, line: str) {
     read_usage(mut f.usage, api, root)
     if api == "anthropic-messages" && root.get("message") is .Some(m) { read_usage(mut f.usage, api, m) }
     if api == "openai-responses" && root.get("response") is .Some(r) { read_usage(mut f.usage, api, r) }
-    if f.finish == "length" { return }
     if root.get("error") is .Some(err) && !err.is_null() {
         f.error = field(err, "message")
         if f.error.is_empty() { f.error = "The provider refused this request." }
         return
     }
+    if f.done || !f.finish.is_empty() {
+        let kind = field(root, "type")
+        if kind == "ping" { return }
+        if kind.is_empty() && root.get("usage").is_some() {
+            if root.get("choices") is .Some(choices) {
+                if choices.is_array() && choices.len() == 0 { return }
+            } else { return }
+        }
+        f.error = "Unexpected data after the end of the model response."
+        return
+    }
     if api == "openai-completions" { chat_chunk(mut f, root) }
-    if api == "openai-responses" { responses_chunk(mut f, root) }
+    if api == "openai-responses" && (try responses_chunk(mut f, root)) is .Err(e) { f.error = e.error }
     if api == "anthropic-messages" { anthropic_chunk(mut f, root) }
 }
 
@@ -130,11 +188,16 @@ fn flush_event(mut f: Flow, api: str) {
 fn stream_field(mut f: Flow, api: str) {
     let .Ok(line) = try std.text.from_utf8(f.buffer) else { f.error = "Invalid UTF-8 in model stream."; return }
     f.buffer.clear()
-    if !f.raw && line.is_empty() { flush_event(mut f, api); return }
-    if f.raw || (f.data.is_empty() && line.trim().starts_with("{")) {
-        // Some compatible chat endpoints return one ordinary JSON body.
-        f.raw = true
+    if f.framing is .Unknown {
+        if line.trim().is_empty() { return }
+        f.framing = if line.trim().starts_with("{") { .Json } else { .Sse }
+    }
+    if f.framing is .Json {
         f.data.push(line)
+    } else if line.is_empty() { flush_event(mut f, api); return }
+    else if line.trim().starts_with("{") {
+        f.error = "Unexpected JSON body in an event stream."
+        return
     } else if line.starts_with("data:") {
         let value = line[5..line.len()]
         f.data.push(std.text.strip_prefix(value, " ") ?? value.clone())
