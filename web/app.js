@@ -584,6 +584,7 @@ function signOut(message = "", remove = true) {
     "#account",
     "#contextActions",
     "#warning",
+    "#waitingTools",
     "#toast",
     "#actions",
     "#where",
@@ -1243,6 +1244,33 @@ function ellAccount(name) {
   return '<strong class="ellipsis">' + esc(name) + "</strong>";
 }
 function renderBar(p) {
+  const pending =
+    edit || panel ? state.rows.filter((r) => r.awaitingTool && worker(r)) : [];
+  const toolsBanner = $("#waitingTools");
+  toolsBanner.hidden = !pending.length;
+  setHTML(
+    toolsBanner,
+    pending.length === 1
+      ? '<strong class="ellipsis">' +
+          esc(pending[0].name) +
+          "</strong>" +
+          button(
+            "review-tool",
+            "Review waiting tool",
+            "inbox",
+            pending[0].id,
+            "outline small",
+          )
+      : pending.length
+        ? button(
+            "inbox",
+            "Review waiting tools (" + pending.length + ")",
+            "inbox",
+            "",
+            "outline small",
+          )
+        : "",
+  );
   const online = [
     ...new Set(
       state.online.filter((x) => x.id !== state.who).map((x) => x.name),
@@ -1709,10 +1737,23 @@ function renderChat(p) {
     '<div class="committed" data-room="' +
     p.id +
     '"></div><div class="blank">Start the conversation.</div>' +
+    '<div class="runReview"></div>' +
     '<article class="entry live"><div class="author"><span class="status busy"></span><strong>Bloodwaffle</strong><small></small></div>' +
     '<div class="body"></div><details><summary>Progress</summary><pre></pre></details><div class="dialogs"></div></article>';
   setHTML(el, layout);
   renderEvents(el.firstElementChild, p);
+  setHTML(
+    el.querySelector(".runReview"),
+    worker(p) && !p.running && state.lastRun
+      ? button(
+          "review-project",
+          "Review project changes",
+          "git",
+          p.id,
+          "outline",
+        )
+      : "",
+  );
   el.querySelector(".blank").hidden = p.running || !!state.events.length;
   const tail = el.lastElementChild;
   tail.hidden = !p.running;
@@ -3172,10 +3213,42 @@ function showToolPreview(container, blocks) {
     container.append(title, block);
   }
 }
-function agentDialog(turn) {
+// A document editor and the project panel must stay mounted while a different
+// session asks for approval. Read its decision without navigating or moving
+// presence. Recheck that exact decision before submitting its turn token.
+async function reviewInPlace(id) {
+  const source = selected,
+    form = modal.open && $("#dialogForm");
+  const review = await api("state", { id });
+  if (
+    source !== selected ||
+    navigation ||
+    (form ? !form.isConnected || !modal.open : modal.open)
+  )
+    return;
+  if (
+    review.instance !== instance ||
+    review.selected !== id ||
+    !review.live.dialogs.length
+  )
+    return toast("This approval is no longer active.");
+  review.live.approvalDeadline = performance.now() + review.live.approvalMs;
+  agentDialog(
+    { id, token: review.live.turn, name: review.live.dialogs[0].id },
+    review,
+  );
+}
+function agentDialog(turn, review = null) {
   const credential = auth;
-  const d = state.live.dialogs.find((d) => d.id === turn.name);
-  if (!d || !currentTurn(turn)) return;
+  const d = (review || state).live.dialogs.find((d) => d.id === turn.name);
+  const current = () =>
+    review
+      ? review.instance === instance &&
+        worker(row(turn.id)) &&
+        row(turn.id).awaitingTool
+      : currentTurn(turn) &&
+        state.live.dialogs.some((entry) => entry.id === turn.name);
+  if (!d || !turn.token || !current()) return;
   const control =
     d.method === "select"
       ? '<select name="text">' +
@@ -3189,6 +3262,13 @@ function agentDialog(turn) {
   dialog(
     d.title || "Approval required",
     '<p class="approvalTime" role="timer"></p>' +
+      (review
+        ? '<p class="dim">' +
+          esc(row(turn.id).name) +
+          " · " +
+          esc(review.folder) +
+          "</p>"
+        : "") +
       (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
       '<div class="toolPreview"></div>' +
       control +
@@ -3204,14 +3284,11 @@ function agentDialog(turn) {
   function showTime() {
     if (!form.isConnected || !modal.open) return;
     const timer = form.querySelector(".approvalTime");
-    if (
-      !currentTurn(turn) ||
-      !state.live.dialogs.some((entry) => entry.id === turn.name)
-    ) {
+    if (!current()) {
       timer.textContent = "Review closed";
       return;
     }
-    const deadline = state.live.approvalDeadline;
+    const deadline = (review || state).live.approvalDeadline;
     if (!deadline) return;
     const left = Math.ceil((deadline - performance.now()) / 1000);
     timer.textContent =
@@ -3231,17 +3308,24 @@ function agentDialog(turn) {
   async function respond(flag, text = "") {
     if (form.inert || !form.isConnected || !modal.open || credential !== auth)
       return;
-    if (
-      !currentTurn(turn) ||
-      !state.live.dialogs.some((entry) => entry.id === turn.name)
-    ) {
-      modal.close();
-      return toast(
-        "This approval is no longer active. Review the current turn.",
-      );
-    }
     form.inert = true;
     try {
+      const checked = review && (await api("state", { id: turn.id }));
+      if (!form.isConnected || !modal.open || credential !== auth) return;
+      if (
+        !current() ||
+        (review &&
+          (checked.instance !== review.instance ||
+            checked.selected !== turn.id ||
+            checked.folder !== review.folder ||
+            checked.live.turn !== turn.token ||
+            !checked.live.dialogs.some((entry) => entry.id === turn.name)))
+      ) {
+        modal.close();
+        return toast(
+          "This approval is no longer active. Review the current turn.",
+        );
+      }
       await execute(
         turnRequest("dialog", {
           id: turn.id,
@@ -3354,7 +3438,8 @@ let reviewFolder = "",
   reviewPath = "";
 async function changes(commit = "", path = "") {
   const id = selected,
-    folder = reviewFolder;
+    folder = reviewFolder,
+    run = state.lastRun;
   closePanel();
   reviewCommit = commit;
   reviewPath = path;
@@ -3457,11 +3542,30 @@ async function changes(commit = "", path = "") {
       display(0);
       return;
     }
-    const title = commit ? r.history.at(-1).subject : "Working tree";
+    const title = commit ? r.history.at(-1).subject : "Current project changes";
+    const recorded =
+      !commit && run?.folder === folder
+        ? "<div data-run-files><strong>Last run · direct writes and edits</strong>" +
+          (run.paths.length
+            ? "<ul>" +
+              run.paths
+                .map((path) => "<li><code>" + esc(path) + "</code></li>")
+                .join("") +
+              "</ul>"
+            : "<p>None recorded.</p>") +
+          (run.partial
+            ? "<p>The list is incomplete. Shell activity and some paths may be missing.</p>"
+            : "") +
+          "</div>"
+        : "";
     el.innerHTML =
       "<h3>" +
       esc(title) +
       "</h3>" +
+      (commit
+        ? ""
+        : '<p class="dim checkoutNote">This checkout can include earlier work and edits by others, even in files the agent touched.</p>' +
+          recorded) +
       (r.files
         .map(
           (f) =>
@@ -3871,6 +3975,7 @@ async function act(key, value, size) {
       break;
     case "review-tool":
       if (!p?.awaitingTool || !worker(p)) return;
+      if (edit || panel) return reviewInPlace(id);
       await navigate(id);
       if (selected !== id) return;
       if (!state.live.dialogs.length)
@@ -4195,6 +4300,11 @@ async function act(key, value, size) {
       break;
     case "browse":
       await files(folderPath);
+      break;
+    case "review-project":
+      if (selected !== id || !worker(p) || p.running || !state.lastRun) return;
+      reviewFolder = state.folder;
+      await changes();
       break;
     case "changes":
       await changes();

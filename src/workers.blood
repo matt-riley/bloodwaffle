@@ -291,6 +291,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         InspectionKind.Drift
     } else { InspectionKind.Idle }
     db.places[i].journal = TurnJournal { active: true }
+    db.places[i].lastRun = RunFiles { folder: opts.folder.clone() }
     let activeFrom = db.places[i].conversation.len()
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
@@ -500,7 +501,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             if !opts.coding.read { job.shellStart = Sample {} }
             if (try launch_bash(mut job, call, opts, cfg, job.uptime)) is .Err(e) {
                 record_tool(mut db, i, mut job, e.error, true, now)
-            }
+            } else { db.places[i].lastRun.partial = true }
             return true
         }
         let changed = poll_bash(mut db, i, mut job, opts.coding, now)
@@ -512,7 +513,10 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
     }
     let result = try run_tool(call, opts, cfg.dir, mut db.places[i].observed, mut job.gate, job.delivered)
     match result {
-        .Ok(msg) => record_tool(mut db, i, mut job, msg.text, false, now, msg.fullRead)
+        .Ok(msg) => {
+            if !msg.written.is_empty() { note_run_file(mut db.places[i].lastRun, opts.folder, msg.written) }
+            record_tool(mut db, i, mut job, msg.text, false, now, msg.fullRead)
+        }
         .Err(e) => record_tool(mut db, i, mut job, e.error, true, now)
     }
     true

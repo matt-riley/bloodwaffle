@@ -12,6 +12,7 @@ struct ProjectFileEditor: View {
         VStack(spacing: 0) {
             toolbar(tab).padding(.horizontal, 16).frame(height: 46)
             Divider()
+            PendingToolReview(store: store)
             RestoreNotice(store: store)
             EditorTabStrip(editor: editor, close: close)
             Divider()

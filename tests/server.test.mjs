@@ -1576,6 +1576,57 @@ async function pendingWrite(t) {
   return { ...fixture, id, dialog };
 }
 
+test("the latest run exposes only successful direct edits to reviewers in the same folder", async (t) => {
+  const { call, api, folder, id, dialog, done, stop, start } =
+    await pendingWrite(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const state = () => call("state", { id });
+  const visitor = () => api(guest.token, { op: "state", id });
+  assert.ok(!(await state()).lastRun);
+  await writeFile(join(folder, "elsewhere.txt"), "Other work");
+  await call("dialog", { id, name: dialog.id, flag: true });
+  assert.deepEqual((await done(id)).lastRun.paths, ["proof.txt"]);
+  assert.ok(!(await visitor()).lastRun);
+  await call("work", { subject: guest.id, flag: true });
+  assert.deepEqual((await visitor()).lastRun.paths, ["proof.txt"]);
+  await call("grant", { id, subject: guest.id, role: 1 });
+  assert.ok(!(await visitor()).lastRun);
+  await stop();
+  await start();
+  assert.deepEqual((await state()).lastRun.paths, ["proof.txt"]);
+  await call("archive", { id, flag: true });
+  assert.ok(!(await state()).lastRun);
+  await call("archive", { id, flag: false });
+  const other = join(folder, "other");
+  await mkdir(other);
+  await call("defaults", { id: 2, folder: other });
+  assert.ok(!(await state()).lastRun);
+  await call("prompt", { id, text: "No file edits this time" });
+  assert.deepEqual((await done(id)).lastRun.paths, []);
+});
+
+test("a shell marks the last run incomplete without claiming the checkout", async (t) => {
+  const { call, done, folder } = await agent(t, {
+    respond: (_, round) =>
+      round === 1
+        ? { calls: [{ name: "bash", args: { command: "pwd" } }] }
+        : { text: "Done" },
+  });
+  await writeFile(join(folder, "local.txt"), "Other work");
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Check current directory",
+  });
+  const result = await done(id);
+  assert.ok(result.events.some((e) => e.kind === "tool" && e.name === "bash"));
+  assert.equal(result.lastRun.partial, true);
+  assert.deepEqual(result.lastRun.paths, []);
+});
+
 test("tool approval rows are actionable only for current machine reviewers", async (t) => {
   const { call, api, base, token, id, dialog, done } = await pendingWrite(t);
   const guest = await api("", {
@@ -2375,6 +2426,7 @@ test("an approval is not permission to overwrite a file created during review", 
   await call("dialog", { id, name: dialog.id, flag: true });
   const result = await done(id);
   assert.equal(await readFile(path, "utf8"), "another editor");
+  assert.deepEqual(result.lastRun.paths, []);
   assert(
     result.events.some((e) => e.kind === "tool-error" && /read/i.test(e.text)),
   );

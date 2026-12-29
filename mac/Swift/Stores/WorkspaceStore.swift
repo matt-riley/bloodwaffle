@@ -121,6 +121,14 @@ final class WorkspaceStore {
         visit(.init(id: current.id, event: event), direction: .visit)
     }
 
+    // Keep editors and Git sheets (including their unsaved text) mounted.
+    // The new window fetches its own current decision and turn before review.
+    func openToolReview(_ id: UInt64) {
+        guard !closed, !expired, !reviewingClose, offline == nil,
+              snapshot?.awaitingReview.contains(where: { $0.id == id && $0.needsToolReview }) == true else { return }
+        openConnection?(WorkspaceConnection(api: api, destination: id))
+    }
+
     var hasUnsent: Bool {
         drafts.values.contains { $0.hasContent } || !(messages?.copies(for: windowID).isEmpty ?? true)
     }

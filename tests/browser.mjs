@@ -2562,6 +2562,95 @@ test("tool previews with malformed, withheld or unknown data support only declin
   await page.getByText("Declined all", { exact: true }).waitFor();
 });
 
+test("editor review leaves the draft and Changes panel open and separates recorded writes from the checkout", async (t) => {
+  const { page, folder, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  await repository(folder);
+  await api(token, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  const editor = page.locator("#editor");
+  await editor.fill("Keep these unsaved notes");
+  await click(page, "Files");
+  await click(page, "Changes");
+  await page.locator('[data-act="patch"][data-id="note.txt"]').waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { id } = await api(token, { op: "prompt", id: 2, text: "write test" });
+  const pending = btn(page, "Review waiting tool");
+  await pending.waitFor();
+  await capture(page, "pending-in-editor");
+  await writeFile(join(folder, "external.txt"), "Someone else");
+  await pending.click();
+  const review = page.getByRole("dialog");
+  await review.getByText("proof.txt", { exact: true }).waitFor();
+  await review.getByText(/\d+:\d\d left/).waitFor();
+  await page.keyboard.press("Escape");
+  await pending.click();
+  const decision = apiResponse(page, "dialog");
+  await click(review, "Allow once");
+  const sent = (await decision).request().postDataJSON();
+  assert.equal(sent.id, id);
+  assert.ok(sent.token && sent.name && sent.flag);
+  await pending.waitFor({ state: "detached" });
+  await page.locator('[data-act="patch"][data-id="note.txt"]').waitFor();
+  assert.equal(await editor.inputValue(), "Keep these unsaved notes");
+  assert.ok(page.url().endsWith("#3"));
+  await click(page, "Close panel");
+  await click(page, "Save");
+  await page
+    .locator("#document article")
+    .getByText("Keep these unsaved notes")
+    .waitFor();
+  await click(page, "Show sidebar");
+  await click(page, "write test");
+  await click(page, "Review project changes");
+  const panel = page.locator("#panel");
+  await panel.getByText("Current project changes", { exact: true }).waitFor();
+  const recorded = panel.locator("[data-run-files]");
+  await recorded.waitFor();
+  await capture(page, "project-after-turn");
+  assert.match(await recorded.innerText(), /proof\.txt/);
+  assert.doesNotMatch(await recorded.innerText(), /note\.txt|external\.txt/);
+  assert.match(await panel.innerText(), /earlier work and edits by others/);
+  for (const name of ["proof.txt", "note.txt", "external.txt"])
+    await panel.locator('[data-act="patch"][data-id="' + name + '"]').waitFor();
+  await panel.locator('[data-act="patch"][data-id="external.txt"]').click();
+  await panel.locator(".added").filter({ hasText: "+Someone else" }).waitFor();
+});
+
+test("a replacement turn cannot inherit an approval opened over an editor", async (t) => {
+  const { page, replace, snapshot } = await pairedTurn(t, true);
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  const editor = page.locator("#editor");
+  await editor.fill("Unsaved work");
+  const decisions = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
+      decisions.push(r.postDataJSON());
+  });
+  await click(page, "Review waiting tool");
+  await page.locator("pre.review").filter({ hasText: "Attempt 1" }).waitFor();
+  const live = await replace();
+  await click(page, "Allow once");
+  await page.getByText(/approval is no longer active/).waitFor();
+  assert.deepEqual(decisions, []);
+  assert.deepEqual((await snapshot()).live.dialogs, live.dialogs);
+  await click(page, "Review waiting tool");
+  await page.locator("pre.review").filter({ hasText: "Attempt 2" }).waitFor();
+  const accepted = apiResponse(page, "dialog");
+  await click(page, "Decline");
+  assert.equal((await accepted).status(), 200);
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].token, live.turn);
+  assert.equal(decisions[0].name, live.dialogs[0].id);
+  assert.equal(await editor.inputValue(), "Unsaved work");
+});
+
 test("the session list and Inbox lead to live tool approvals from another space", async (t) => {
   const { page, base, id, snapshot } = await pairedTurn(t, true);
   const row = (await snapshot()).rows.find((p) => p.id === id);
