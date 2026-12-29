@@ -8,7 +8,7 @@ extension NativeIntegration {
         precondition(SourceJump.firstDifference(disk: "", draft: "🧇").disk.range.length == 0)
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: temp) }
         let layout = WorkspaceArchive(directory: temp)
         let archive = layout.drafts

@@ -122,20 +122,26 @@ struct WorkspaceArchive {
                                    isDirectory: true))
     }
 
-    func load() -> [WindowLayout] {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? Int, size <= Self.limit,
-              let data = try? Data(contentsOf: url), data.count <= Self.limit,
-              let windows = try? JSONDecoder().decode([WindowLayout].self, from: data) else { return [] }
+    func load() -> [WindowLayout] { (try? readLayout()) ?? [] }
+
+    private func readLayout() throws -> [WindowLayout] {
+        let data = try PrivateRecovery.read(url, limit: Self.limit)
+        let windows = try JSONDecoder().decode([WindowLayout].self, from: data)
         // Bound automatic window creation to the server's per-person presence limit.
         return Array(windows.lazy.filter { $0.selection != 0 && $0.who == 1 }.prefix(Self.windowLimit))
     }
 
+    func restore() -> (windows: [RestoredWindow], warning: String?) {
+        do { return drafts.restore(try readLayout()) }
+        catch CocoaError.fileReadNoSuchFile { return drafts.restore([]) }
+        catch {
+            let recovered = drafts.restore([])
+            let warning = "Couldn’t open native-workspace-v1.json. Check the layout and its permissions."
+            return (recovered.windows, [warning, recovered.warning].compactMap { $0 }.joined(separator: " "))
+        }
+    }
+
     func save(_ windows: [WindowLayout]) throws {
-        let data = try JSONEncoder().encode(windows)
-        guard data.count <= Self.limit else { throw CocoaError(.fileWriteOutOfSpace) }
-        try data.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try PrivateRecovery.write(JSONEncoder().encode(windows), to: url, limit: Self.limit)
     }
 }
