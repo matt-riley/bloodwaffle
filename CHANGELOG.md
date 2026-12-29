@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7](https://github.com/matt-riley/bloodwaffle/compare/v0.1.6...v0.1.7) (2026-12-29)
+
+
+### Bug Fixes
+
+* require complete model-visible reads before replacing files ([#223](https://github.com/matt-riley/bloodwaffle/issues/223)) ([b4e5ab8](https://github.com/matt-riley/bloodwaffle/commit/b4e5ab87cda7b252630c656e4d61b8e1883f4ba7)), closes [#67](https://github.com/matt-riley/bloodwaffle/issues/67)
+
 ## [0.1.6](https://github.com/matt-riley/bloodwaffle/compare/v0.1.5...v0.1.6) (2026-12-29)
 
 

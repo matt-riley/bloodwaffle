@@ -1,4 +1,7 @@
 #import <AppKit/AppKit.h>
+#include <unistd.h>
+
+int32_t waffle_launcher_pid(void) { return (int32_t)getpid(); }
 
 static NSString *string(const char *p, size_t n) {
     return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
@@ -10,8 +13,13 @@ int32_t waffle_resources(char *out, size_t len) {
         if (!path || strlen(path) > len) return -1;
         memcpy(out, path, strlen(path));
         // Finder's PATH normally omits Homebrew and the user's tool shims.
+        NSMutableArray<NSString *> *entries = [NSMutableArray array];
+        for (NSString *entry in [NSProcessInfo.processInfo.environment[@"PATH"] componentsSeparatedByString:@":"]) {
+            if (entry.length) [entries addObject:entry];
+        }
+        if (!entries.count) [entries addObjectsFromArray:@[@"/usr/bin", @"/bin", @"/usr/sbin", @"/sbin"]];
         NSString *pathEnv = [NSString stringWithFormat:@"%@:%@/.local/share/mise/shims:%@/.local/bin:/opt/homebrew/bin:/usr/local/bin",
-            NSProcessInfo.processInfo.environment[@"PATH"] ?: @"/usr/bin:/bin", NSHomeDirectory(), NSHomeDirectory()];
+            [entries componentsJoinedByString:@":"], NSHomeDirectory(), NSHomeDirectory()];
         setenv("PATH", pathEnv.UTF8String, 1);
         return (int32_t)strlen(path);
     }

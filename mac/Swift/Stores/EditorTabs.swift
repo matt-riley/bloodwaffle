@@ -31,13 +31,14 @@ final class EditorTabs: Identifiable {
 
     init?(restoring layout: EditorLayout, files: [ProjectDraft], drafts: [FileRecovery] = []) {
         id = layout.group ?? UUID()
-        let disk = Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0) })
-        let copies = Dictionary(uniqueKeysWithValues: drafts.map { ($0.location.path, $0) })
-        var seen = Set<String>()
+        let disk = Dictionary(files.map { ($0.path.pathBytes, $0) }, uniquingKeysWith: { first, _ in first })
+        let copies = Dictionary(drafts.map { ($0.location.path.pathBytes, $0) }, uniquingKeysWith: { first, _ in first })
+        guard copies.count == drafts.count else { return nil }
+        var seen = Set<Data>()
         var restored = [EditorTab]()
-        for bookmark in layout.tabs where seen.insert(bookmark.path).inserted {
-            let copy = copies[bookmark.path]
-            guard let file = disk[bookmark.path] ?? copy.map(ProjectDraft.init(unavailable:)) else { continue }
+        for bookmark in layout.tabs where seen.insert(bookmark.path.pathBytes).inserted {
+            let copy = copies[bookmark.path.pathBytes]
+            guard let file = disk[bookmark.path.pathBytes] ?? copy.map(ProjectDraft.init(unavailable:)) else { continue }
             let tab = EditorTab(file, recovering: copy)
             // Resolve positions against the recovered text before creating the
             // first view or reconciling history. The disk file may be shorter.
@@ -47,11 +48,11 @@ final class EditorTabs: Identifiable {
             restored.append(tab)
         }
         guard let first = restored.first else { return nil }
-        let primary = restored.first { $0.path == layout.left }
-            ?? restored.first { $0.path != layout.right } ?? first
+        let primary = restored.first { $0.path.pathBytes == layout.left.pathBytes }
+            ?? restored.first { $0.path.pathBytes != layout.right?.pathBytes } ?? first
         var secondary: EditorTab?
         if layout.split, let path = layout.right {
-            secondary = restored.first { $0.path == path && $0 !== primary }
+            secondary = restored.first { $0.path.pathBytes == path.pathBytes && $0 !== primary }
                 ?? restored.first { $0 !== primary }
         }
         tabs = restored
@@ -59,7 +60,7 @@ final class EditorTabs: Identifiable {
         right = secondary
         split = layout.split && (secondary != nil || layout.right == nil)
         splitFraction = min(1, max(0, layout.fraction))
-        if let secondary, secondary.path == layout.active { active = secondary } else { active = primary }
+        if let secondary, secondary.path.pathBytes == layout.active.pathBytes { active = secondary } else { active = primary }
         back = Array(layout.back.suffix(100))
         forward = Array(layout.forward.suffix(100))
         reconcileHistory()
@@ -142,8 +143,8 @@ final class EditorTabs: Identifiable {
     }
 
     func open(_ file: ProjectDraft) {
-        guard file.id == active.base.id, file.folder == active.base.folder else { return }
-        if let tab = tabs.first(where: { $0.path == file.path }) {
+        guard file.id == active.base.id, file.folder.utf8.elementsEqual(active.base.folder.utf8) else { return }
+        if let tab = tabs.first(where: { $0.path.pathBytes == file.path.pathBytes }) {
             tab.receive(file)
             select(tab, jump: file.jump)
         } else {
@@ -184,7 +185,7 @@ final class EditorTabs: Identifiable {
 
     func travel(backwards: Bool) {
         guard let point = backwards ? back.popLast() : forward.popLast(),
-              let tab = tabs.first(where: { $0.path == point.path }) else { return }
+              let tab = tabs.first(where: { $0.path.pathBytes == point.path.pathBytes }) else { return }
         if backwards { forward.append(location) } else { back.append(location) }
         show(tab, jump: SourceJump(range: point.range(in: tab.text)))
     }
@@ -193,11 +194,11 @@ final class EditorTabs: Identifiable {
     // into the same destination. A history command should always move.
     private func reconcileHistory() {
         let current = location
-        let buffers = Dictionary(uniqueKeysWithValues: tabs.map { ($0.path, $0.text) })
+        let buffers = Dictionary(uniqueKeysWithValues: tabs.map { ($0.path.pathBytes, $0.text) })
         func remaining(_ entries: [EditorLocation]) -> [EditorLocation] {
             var result = [EditorLocation]()
             for entry in entries {
-                guard let text = buffers[entry.path] else { continue }
+                guard let text = buffers[entry.path.pathBytes] else { continue }
                 let target = EditorLocation(path: entry.path, range: entry.range(in: text))
                 if result.last != target { result.append(target) }
             }
@@ -209,8 +210,8 @@ final class EditorTabs: Identifiable {
     }
 
     private func forget(_ tab: EditorTab) {
-        back.removeAll { $0.path == tab.path }
-        forward.removeAll { $0.path == tab.path }
+        back.removeAll { $0.path.pathBytes == tab.path.pathBytes }
+        forward.removeAll { $0.path.pathBytes == tab.path.pathBytes }
     }
 
     // The sheet handles closing the final tab after any discard confirmation.

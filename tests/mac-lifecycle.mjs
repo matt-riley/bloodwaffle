@@ -2,13 +2,94 @@
 // chooses Keep Server Running while the model is mid-stream.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { until } from "./fixture.mjs";
+import { setup, until } from "./fixture.mjs";
+
+test("a server with a vanished launcher refuses to start before opening a site", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bw-owner-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = resolve("bloodwaffle");
+  for (const pid of ["1", "2147483647", "0", "not-a-number"]) {
+    const result = spawnSync(
+      cli,
+      [
+        "server",
+        "--dir",
+        join(root, "data"),
+        "--parent-pid",
+        pid,
+        "--no-login-link",
+      ],
+      { encoding: "utf8", timeout: 4000 },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /owning launcher/);
+    await assert.rejects(readFile(join(root, "data", "site.json")), {
+      code: "ENOENT",
+    });
+  }
+});
+
+test(
+  "repeated quit during a delayed login leaves an attached server running",
+  { timeout: 30000 },
+  async (t) => {
+    if (process.env.BW_SYSTEM_QUIT)
+      return t.skip("Uses targeted smoke commands");
+    const { dir, folder, base } = await setup(t, { blank: true });
+    const metadata = join(dir, "server.json");
+    const original = await readFile(metadata, "utf8");
+    let arrived = false;
+    const delayed = createServer(async (req) => {
+      for await (const part of req) void part;
+      arrived = true;
+      // Keep the sign-in outstanding until the app cancels it.
+    });
+    delayed.listen(0, "127.0.0.1");
+    await once(delayed, "listening");
+    const info = {
+      ...JSON.parse(original),
+      base: "http://127.0.0.1:" + delayed.address().port,
+    };
+    await writeFile(metadata, JSON.stringify(info));
+    const app = spawn(
+      resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
+      ["--smoke-test", "--wait-for-quit"],
+      {
+        env: {
+          ...process.env,
+          BLOODWAFFLE_DIR: dir,
+          BLOODWAFFLE_FOLDER: folder,
+        },
+      },
+    );
+    const exited = once(app, "close");
+    let log = "";
+    app.stdout.on("data", (chunk) => (log += chunk));
+    app.stderr.on("data", (chunk) => (log += chunk));
+    t.after(async () => {
+      if (app.exitCode === null && !app.signalCode) app.kill("SIGTERM");
+      delayed.closeAllConnections();
+      delayed.close();
+    });
+    await until(() => arrived);
+    await writeFile(metadata, original);
+    app.stdin.end("quit\nquit\n");
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(log.match(/Desktop requesting server cleanup/g)?.length, 1);
+    assert.equal(log.match(/Desktop server cleanup complete/g)?.length, 1);
+    assert.doesNotMatch(
+      log,
+      /Desktop signed in|Desktop ready|Keep Server Running|#owner=|cancelled|timed out/i,
+    );
+    assert.equal((await fetch(base + "/health")).status, 200);
+  },
+);
 
 test(
   "quitting the owning Mac app can keep a second desktop and an active turn running",
