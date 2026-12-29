@@ -1,4 +1,6 @@
 import test from "node:test";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -154,6 +156,21 @@ test("live Git review accepts Git's optional index checksum without changing the
   await writeFile(path, damaged);
   await api(token, query, 400);
   assert.deepEqual(await readFile(path), damaged);
+});
+
+test("a concurrent listener can take the fixture port without losing the test or changing the restart address", async (t) => {
+  const other = createServer();
+  other.listen(0, "127.0.0.1");
+  await once(other, "listening");
+  t.after(() => other.close());
+  const firstPort = other.address().port;
+  const { base, call, stop, start } = await agent(t, { firstPort });
+  assert.notEqual(new URL(base).port, String(firstPort));
+  assert.equal((await call("state", { id: 2 })).selected, 2);
+  await stop();
+  await start();
+  assert.equal(await (await fetch(base + "/health")).text(), "bloodwaffle\n");
+  assert(other.listening);
 });
 
 test("Git review confines committed and working changes to a nested project", async (t) => {
