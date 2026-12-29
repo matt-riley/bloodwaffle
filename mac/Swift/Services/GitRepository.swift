@@ -69,7 +69,7 @@ struct GitRepository: Sendable {
     }
 
     // Called off the main actor, only after the owner has chosen an action.
-    @concurrent func apply() async throws -> String? {
+    @concurrent func apply() async throws -> GitApplyResult {
         var git = GitProcess(root: state.root)
         let destination = try git.run(["rev-parse", "--show-toplevel", "--absolute-git-dir"])
         guard destination == Data("\(state.root)\n\(state.gitDir)\n".utf8) else { throw GitRequest.stale }
@@ -94,10 +94,10 @@ struct GitRepository: Sendable {
         try verifyHEAD(git)
         try Task.checkCancellation()
 
-        let commitID: String?
+        let outcome: GitApplyResult
         switch request.action {
         case .toggle(let file):
-            commitID = nil
+            outcome = .toggled(file.id)
             if file.scope == .unstaged {
                 try verifyFile(file)
                 try git.run(["--literal-pathspecs", "add", "--", file.path])
@@ -114,7 +114,7 @@ struct GitRepository: Sendable {
         case .commit(let message):
             try git.run(["commit", "--quiet", "--file=-"], message: message, identity: request.identity)
             let head = try? git.run(["rev-parse", "--verify", "HEAD"])
-            commitID = head.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            outcome = .committed(head.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? "")
         }
 
         do {
@@ -122,9 +122,9 @@ struct GitRepository: Sendable {
             guard rename(lock, index) == 0 else { throw ClientError.rejected("Could not replace the Git index.") }
             published = true
         } catch {
-            if commitID != nil { throw ClientError.rejected("Git created the commit but could not update the index. Review HEAD and staged files before continuing.") }
+            if case .committed = outcome { throw ClientError.rejected("Git created the commit but could not update the index. Review HEAD and staged files before continuing.") }
             throw error
         }
-        return commitID
+        return outcome
     }
 }

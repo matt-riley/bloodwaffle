@@ -19,7 +19,7 @@ extension NativeIntegration {
         let index = try await store.api.changes(id: id, path: "note.txt", folder: project, kind: "staged")
         precondition(index.patch.contains("-Old line\n+Approved\n+Second"))
         let commit = try GitRequest(project: id, folder: project, review: index, action: .commit("Apply approved agent edit"))
-        let oid = try await store.applyGit(commit)
+        guard case .committed(let oid) = try await store.applyGit(commit) else { preconditionFailure("Expected commit") }
         let history = try await store.api.changes(id: id, path: "note.txt")
         precondition(history.history.first?.oid == oid && history.history.first?.subject == "Apply approved agent edit")
         precondition(!history.files.contains { $0.path == "note.txt" })
@@ -108,14 +108,25 @@ extension NativeIntegration {
             return consent ? .alertSecondButtonReturn : .alertFirstButtonReturn
         }
         let stale = try await toggle(literal, .unstaged)
-        _ = try await store.applyGit(stale)
+        let revision = store.fileRevision
+        let cancelled = try await store.applyGit(stale)
         check(!exists(".git/index") && !exists(".git/index.lock") && prompts == 1)
+        check(cancelled == .cancelled && store.fileRevision == revision && !store.busy && !store.gitBusy)
         consent = true
         try write(literal, "equal\n")
         try await reject("changed") { _ = try await store.applyGit(stale) }
         check(!exists(".git/index"))
-        _ = try await store.applyGit(toggle(literal, .unstaged))
+        let stage = try await toggle(literal, .unstaged)
+        guard case .toggle(let expected) = stage.action else { preconditionFailure("Expected file") }
+        let priorStage = store.fileRevision
+        let staged = try await store.applyGit(stage)
+        check(staged == .toggled(expected.id) && store.fileRevision == priorStage + 1)
         check(try git("diff", "--cached", "--name-only", "-z") == literal + "\0")
+        let beforeCancel = try read(".git/index")
+        consent = false
+        check(try await store.applyGit(toggle(literal, .staged)) == .cancelled)
+        check(try read(".git/index") == beforeCancel && !exists(".git/index.lock") && store.fileRevision == priorStage + 1)
+        consent = true
         _ = try await store.applyGit(toggle(literal, .staged))
         check(try git("ls-files") == "" && read(literal) == Data("equal\n".utf8))
         _ = try await store.applyGit(toggle(literal, .unstaged))
@@ -131,12 +142,12 @@ extension NativeIntegration {
         initial.identity = GitIdentity(name: "Test", email: "test\n@example.org")
         try await reject("valid name") { _ = try await store.applyGit(initial) }
         initial.identity = GitIdentity(name: "Waffle Test", email: "test@example.org")
-        let oid = try await store.applyGit(initial)
+        guard case .committed(let oid) = try await store.applyGit(initial) else { preconditionFailure("Expected commit") }
         check(try git("log", "-1", "--format=%an %ae %cn %ce") == "Waffle Test test@example.org Waffle Test test@example.org\n")
         check(try GitProcess(root: repo.path).run(["config", "--local", "--get", "user.email"], allowAbsent: true).isEmpty)
         try git("config", "user.name", "Test")
         try git("config", "user.email", "fixture@example.org")
-        check(try git("rev-parse", "HEAD") == (oid ?? "") + "\n")
+        check(try git("rev-parse", "HEAD") == oid + "\n")
         check(try git("log", "-1", "--format=%B").trimmingCharacters(in: .whitespacesAndNewlines) == message)
         check(!exists("unexpected") && exists(other))
 
@@ -175,10 +186,19 @@ extension NativeIntegration {
         try fs.createDirectory(at: hooks, withIntermediateDirectories: false)
         try git("config", "core.hooksPath", hooks.path)
         let hook = hooks.appendingPathComponent("pre-commit")
-        try Data("#!/bin/sh\n/usr/bin/git add -- '-another file'\necho 'project hook rejected commit' >&2\nexit 1\n".utf8).write(to: hook)
+        try Data("""
+        #!/bin/sh
+        /usr/bin/git add -- '-another file'
+        printf '%s|%s|%s' "$GIT_ALLOW_PROTOCOL" "$GIT_NO_LAZY_FETCH" "$GIT_NO_REPLACE_OBJECTS" > hook-policy
+        echo 'private fixture hook output' >&2
+        exit 1
+
+        """.utf8).write(to: hook)
         try fs.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
         let beforeHook = try read(".git/index")
-        try await reject("project hook rejected commit") { _ = try await store.applyGit(commit("Failed")) }
+        try await reject("signing settings") { _ = try await store.applyGit(commit("Failed")) }
+        check(try read("hook-policy") == Data("|1|1".utf8))
+        try fs.removeItem(at: url("hook-policy"))
         check(try read(".git/index") == beforeHook && !exists(".git/index.lock"))
         try fs.removeItem(at: hook)
         _ = try await store.applyGit(commit("Commit only staged contents"))
@@ -194,7 +214,7 @@ extension NativeIntegration {
         check(replacement.changes(split: true).filter { $0.path == literal }.count == 2)
         _ = try await store.applyGit(toggle(literal, .staged))
         check(try read(literal) == Data("replacement\n".utf8))
-        try write(".git/MERGE_HEAD", (oid ?? "") + "\n")
+        try write(".git/MERGE_HEAD", oid + "\n")
         try await reject("current Git operation") { _ = try await toggle(other, .unstaged) }
         try fs.removeItem(at: url(".git/MERGE_HEAD"))
         try fs.createSymbolicLink(atPath: url("outside").path, withDestinationPath: parent.path)

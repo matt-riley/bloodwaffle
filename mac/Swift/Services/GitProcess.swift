@@ -3,11 +3,11 @@ import Foundation
 
 // The live Changes panel uses the server's read-only Git library. Branches
 // & Sync also queries local refs with Git. Only explicit transfers enable
-// network transports on the sync path.
+// Git transports, including local file transfers.
 struct GitProcess: Sendable {
+    enum Transport { case local, transfer }
     let root: String
     var index: String?
-    var sync = false
 
     // Private, unlinked descriptors avoid both pipe deadlocks (including hooks
     // with verbose output) and putting a commit message in process arguments.
@@ -24,7 +24,7 @@ struct GitProcess: Sendable {
 
     @discardableResult
     func run(_ args: [String], allowAbsent: Bool = false, message: String? = nil,
-             identity: GitIdentity? = nil, network: Bool = false) throws -> Data {
+             identity: GitIdentity? = nil, transport: Transport = .local) throws -> Data {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.currentDirectoryURL = URL(fileURLWithPath: root, isDirectory: true)
@@ -37,13 +37,12 @@ struct GitProcess: Sendable {
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_OPTIONAL_LOCKS"] = "0"
         env["GIT_INDEX_FILE"] = index
-        if sync {
-            // Refreshing local refs must never contact a remote, even in a
-            // partial clone. Only explicit transfers enable Git transports.
-            env["GIT_NO_LAZY_FETCH"] = "1"
-            env["GIT_NO_REPLACE_OBJECTS"] = "1"
-            env["GIT_ALLOW_PROTOCOL"] = network ? "file:https:http:ssh:git" : ""
-        }
+        // Local reads and writes must not fetch missing objects in a partial
+        // clone. Leave the user's configured signing, hooks and filters intact.
+        let network = transport == .transfer
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
+        env["GIT_ALLOW_PROTOCOL"] = network ? "file:https:http:ssh:git" : ""
         if let identity, message != nil {
             for role in ["AUTHOR", "COMMITTER"] {
                 env["GIT_\(role)_NAME"] = identity.name
@@ -84,11 +83,13 @@ struct GitProcess: Sendable {
             if allowAbsent && process.terminationStatus == 1 && diagnostic.isEmpty { return Data() }
             let text = try diagnostic.isEmpty ? output.read(upToCount: 4096) ?? Data() : diagnostic
             let detail = String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if sync { throw GitSyncError.diagnostic(detail, network: network) }
             if message != nil && (detail.contains("identity unknown") || detail.contains("empty ident name")) {
                 throw ClientError.rejected("Git needs your name and email. Choose Review Commit and set them for this commit.")
             }
-            throw ClientError.rejected(detail.isEmpty ? "Git stopped with status \(process.terminationStatus)." : detail)
+            if message != nil {
+                throw ClientError.rejected("Git could not create the commit. Check staged files, hooks and signing settings.")
+            }
+            throw GitSyncError.diagnostic(detail, network: network)
         }
         // Bound both the staged-path check and the branch inventory.
         let limit = 10 * 1024 * 1024

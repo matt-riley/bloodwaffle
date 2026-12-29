@@ -31,6 +31,7 @@ struct GitSyncReview: View {
                 if adding {
                     TextField("Git URL or absolute path", text: $address).textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
+                    if GitSyncRepository.endpoint(address)?.insecure == true { insecureWarning }
                 }
                 if let issue = plan.nameIssue, !name.isEmpty, adding ? !address.isEmpty : name != request.name {
                     Text(issue).font(.callout).foregroundStyle(.orange)
@@ -85,6 +86,9 @@ struct GitSyncReview: View {
                 endpoint(remote.fetch)
                 Text("Fast-forward from \(local.head.prefix(8)) to \(tip.prefix(8)) and update project files.")
                 commits("Incoming commits", transfer)
+            } else {
+                Text("Fetch the upstream branch and review any incoming commits before updating files.")
+                endpoint(remote.fetch)
             }
         case .push(let remote):
             if let transfer = request.transfer {
@@ -102,7 +106,9 @@ struct GitSyncReview: View {
                 }
                 commits(transfer.tip == nil ? "Branch history" : "Outgoing since last fetch", transfer)
             }
-        case .fetch: EmptyView()
+        case .fetch(let remote):
+            Text("Fetch branches from this remote and update the local tracking refs.")
+            endpoint(remote.fetch)
         }
     }
 
@@ -114,8 +120,14 @@ struct GitSyncReview: View {
         }.font(.headline).textSelection(.enabled)
     }
 
-    private func endpoint(_ endpoint: GitRemote.Endpoint?) -> some View {
+    private var insecureWarning: some View {
+        Label("This transfer is unencrypted. Use HTTPS or SSH to protect the connection.",
+              systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+    }
+
+    @ViewBuilder private func endpoint(_ endpoint: GitRemote.Endpoint?) -> some View {
         Text(verbatim: endpoint?.label ?? "").textSelection(.enabled).foregroundStyle(.secondary)
+        if endpoint?.insecure == true { insecureWarning }
     }
 
     private func commits(_ title: String, _ transfer: GitSyncRequest.Transfer) -> some View {

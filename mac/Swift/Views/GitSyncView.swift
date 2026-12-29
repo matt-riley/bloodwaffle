@@ -5,6 +5,7 @@ struct GitSyncView: View {
     let project: UInt64
     let folder: String
     @Environment(\.dismiss) private var dismiss
+    @State private var inspectionAccepted = false
     @State private var state: GitSyncState?
     @State private var selected: Data?
     @State private var remoteID: Data?
@@ -39,7 +40,7 @@ struct GitSyncView: View {
                 }
                 Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }
                     .keyboardShortcut("r").accessibilityLabel("Refresh branches").help("Refresh local Git state (⌘R)")
-                    .disabled(working)
+                    .disabled(working || !inspectionAccepted)
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
             }.padding(.horizontal, 16).frame(height: 54)
             Divider()
@@ -58,7 +59,18 @@ struct GitSyncView: View {
                 }.padding(12)
                 Divider()
             }
-            if let state {
+            if !inspectionAccepted {
+                ContentUnavailableView {
+                    Label("Inspect this local repository?", systemImage: "arrow.triangle.branch")
+                } description: {
+                    Text(verbatim: folder).textSelection(.enabled)
+                    Text("This panel runs Git on your Mac to inspect local branches, remotes and tracking history. Repository settings can run commands. Continue only if you trust this repository.")
+                    Text("Git transfers start when you choose Fetch or Pull, or confirm a push.")
+                } actions: {
+                    Button("Inspect Local Repository") { inspectionAccepted = true }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else if let state {
                 HSplitView {
                     branchList(state).frame(minWidth: 215, idealWidth: 245, maxWidth: 290)
                     if let branch = visible.first(where: { $0.id == selected }) {
@@ -100,7 +112,7 @@ struct GitSyncView: View {
                 run(confirmed)
             }
         }
-        .task { await reload() }
+        .task(id: inspectionAccepted) { if inspectionAccepted { await reload() } }
     }
 
     private func worktreeHint(_ state: GitSyncState) -> String? {
@@ -239,7 +251,9 @@ struct GitSyncView: View {
         guard !working, let state, !blocked(action, state) else { return }
         var request = GitSyncRequest(state: state, action: action)
         switch action {
-        case .fetch, .pull, .push: run(request); return
+        case .fetch(let remote), .pull(let remote):
+            if remote.fetch?.insecure != true { run(request); return }
+        case .push: run(request); return
         case .addRemote: request.name = state.remotes.isEmpty ? "origin" : ""
         case .rename(let branch), .checkout(let branch): request.name = branch.name
         default: break
@@ -277,6 +291,7 @@ struct GitSyncView: View {
     }
 
     private func reload(keepMessage: Bool = false) async {
+        guard inspectionAccepted else { return }
         guard active else { progress = nil; dismiss(); return }
         if !keepMessage { failure = nil; result = nil }
         progress = "Reading branches…"

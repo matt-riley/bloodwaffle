@@ -9,8 +9,8 @@ extension NativeIntegration {
         let remote = root.appendingPathComponent("Shared remote.git")
         let secondary = root.appendingPathComponent("Fork.git")
         @discardableResult
-        func git(_ at: URL, _ args: String...) throws -> String {
-            let data = try GitProcess(root: at.path).run(args)
+        func git(_ at: URL, _ args: String..., transport: GitProcess.Transport = .local) throws -> String {
+            let data = try GitProcess(root: at.path).run(args, transport: transport)
             return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
         }
         func write(_ at: URL, _ contents: String, file: String = "price.txt") throws {
@@ -73,9 +73,40 @@ extension NativeIntegration {
         try await apply(GitSyncRequest(state: local, action: .addRemote, name: "origin", address: remote.path))
         let first = try await load()
         let origin = first.defaultRemote!
+        for bad in ["-v", "team/origin", "../other", "host:path", "bad.lock", "name with spaces", "one\ntwo"] {
+            let invalid = GitRemote(name: bad, fetch: origin.fetch, push: origin.push)
+            check(!GitRemote.validName(bad))
+            try await reject("remote name", GitSyncRequest(state: first, action: .fetch(invalid)))
+            try await reject("remote name", GitSyncRequest(state: first, action: .addRemote, name: bad, address: remote.path))
+        }
+        try git(repo, "remote", "add", "team/nested", secondary.path)
+        check(try await load().remotes.map(\.name) == ["origin"])
+        try git(repo, "remote", "remove", "team/nested")
+        do {
+            try git(repo, "ls-remote", "--", remote.path)
+            preconditionFailure("An ordinary local Git call must not connect to a remote.")
+        } catch { check(!error.localizedDescription.contains(remote.path)) }
+        do {
+            try git(repo, "show", "private-fixture-detail")
+            preconditionFailure("Expected unknown revision.")
+        } catch { check(!error.localizedDescription.contains("private-fixture-detail")) }
         let publish = try await preview(first, .push(origin))
         check(publish.transfer?.count == 1 && publish.transfer?.tip == nil && publish.transfer?.subjects.first?.contains("Initial") == true)
         check(try git(remote, "for-each-ref").isEmpty)
+        // Change just the reviewed destination at the last authorization
+        // boundary, after the remote inventory was checked.
+        let config = repo.appendingPathComponent(".git/config")
+        let original = try Data(contentsOf: config)
+        let changed = String(decoding: original, as: UTF8.self).replacingOccurrences(of: remote.path, with: secondary.path)
+        let service = GitSyncRepository(project: id, folder: repo.path, api: api)
+        do {
+            _ = try await service.run(publish) { try Data(changed.utf8).write(to: config, options: .atomic) }
+            preconditionFailure("The destination changed after review.")
+        } catch {
+            check(error.localizedDescription.contains("remote changed"))
+        }
+        try original.write(to: config, options: .atomic)
+        check(try git(secondary, "for-each-ref").isEmpty)
         try git(repo, "remote", "set-url", "--push", "origin", secondary.path)
         try await reject("remote changed", publish)
         check(try git(secondary, "for-each-ref").isEmpty)
@@ -103,7 +134,18 @@ extension NativeIntegration {
         let linked = try await load()
         check(linked.upstream == GitTarget(remote: "origin", branch: "main"))
         check(linked.distance == GitDistance(ahead: 0, behind: 0))
-        try git(root, "clone", "-q", "--no-local", "--", remote.path, peer.path)
+        try git(root, "clone", "-q", "--no-local", "--", remote.path, peer.path, transport: .transfer)
+        try git(remote, "config", "uploadpack.allowFilter", "true")
+        let partial = root.appendingPathComponent("Partial clone")
+        try git(root, "clone", "-q", "--no-local", "--no-checkout", "--filter=blob:none", "--", remote.path, partial.path, transport: .transfer)
+        let blob = try git(repo, "rev-parse", "HEAD:price.txt")
+        let missing = "?" + blob
+        check(try git(partial, "rev-list", "--objects", "--all", "--missing=print").contains(missing))
+        do {
+            try git(partial, "cat-file", "-e", blob)
+            preconditionFailure("Reading a missing object must not trigger a transfer.")
+        } catch { check(!error.localizedDescription.contains(remote.path)) }
+        check(try git(partial, "rev-list", "--objects", "--all", "--missing=print").contains(missing))
 
         // Create a branch for agent edits without disturbing its staged or disk versions.
         try write(repo, "two\n")
@@ -144,7 +186,7 @@ extension NativeIntegration {
         try write(peer, "tracked remote file\n", file: "private.local")
         try git(peer, "add", "--", "private.local")
         try commit(peer, "Incoming")
-        try git(peer, "push", "-q", "origin", "main", "HEAD:refs/heads/releases/v2")
+        try git(peer, "push", "-q", "origin", "main", "HEAD:refs/heads/releases/v2", transport: .transfer)
         try await apply(GitSyncRequest(state: worktrees, action: .fetch(origin)))
         let fetched = try await load()
         check(try read() == "one\n" && fetched.distance == GitDistance(ahead: 0, behind: 1))
@@ -194,13 +236,13 @@ extension NativeIntegration {
         check(outbound.transfer?.count == 2)
         try await apply(outbound)
         check(try git(remote, "show", "main:price.txt") == "outgoing too")
-        try git(peer, "pull", "--ff-only", "-q")
+        try git(peer, "pull", "--ff-only", "-q", transport: .transfer)
         try write(peer, "peer wins\n")
         try commit(peer, "Concurrent work")
         try write(repo, "local wins\n")
         try commit(repo, "Local work")
         let race = try await preview(load(), .push(origin))
-        try git(peer, "push", "-q", "origin", "main")
+        try git(peer, "push", "-q", "origin", "main", transport: .transfer)
         try await reject("push was rejected", race)
         try await reject("diverged", GitSyncRequest(state: try await load(), action: .pull(origin)))
         check(try read() == "local wins\n" && git(remote, "show", "main:price.txt") == "peer wins")
@@ -237,6 +279,10 @@ extension NativeIntegration {
         check(GitSyncRepository.endpoint(secret)?.label == "https://host.invalid/team/project.git")
         check(GitSyncRepository.endpoint("git@host.invalid:team/repo.git")?.label == "host.invalid:team/repo.git")
         check(GitSyncRepository.endpoint("ext::helper") == nil)
+        check(GitSyncRepository.endpoint("http://host.invalid/repo")?.insecure == true)
+        check(GitSyncRepository.endpoint("git://host.invalid/repo")?.insecure == true)
+        check(GitSyncRepository.endpoint("https://host.invalid/repo")?.insecure == false)
+        check(GitSyncRepository.endpoint("git@host.invalid:repo")?.insecure == false)
         check(GitSyncRepository.validAddress(remote.absoluteString))
         check(GitSyncRepository.validAddress("git@host.invalid:org/example.git"))
         check(!GitSyncRepository.validAddress("ssh://username:password@host.invalid/repo"))

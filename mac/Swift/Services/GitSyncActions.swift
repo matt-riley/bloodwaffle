@@ -23,11 +23,12 @@ extension GitSyncRepository {
     }
 
     private func fetch(_ remote: GitRemote, branch: String = "*") throws {
+        guard try self.remote(named: remote.name) == remote else { throw GitSyncRequest.stale }
         // Like a normal clone, accept rewritten history only into this
         // remote's tracking namespace. Never apply '+' to a push or local head.
         let refspec = "+refs/heads/\(branch):refs/remotes/\(remote.name)/\(branch)"
         try git.run(["fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-auto-maintenance",
-                     "--atomic", "--no-write-fetch-head", "--refmap=", "--", remote.name, refspec], network: true)
+                     "--atomic", "--no-write-fetch-head", "--refmap=", "--", remote.name, refspec], transport: .transfer)
     }
 
     private func preview(_ action: GitSyncAction, state: GitSyncState, remote: GitRemote,
@@ -108,6 +109,9 @@ extension GitSyncRepository {
     // range. A push preview is entirely local. No remote write before review.
     @concurrent func run(_ request: GitSyncRequest,
                          authorize: @MainActor @Sendable () throws -> Void) async throws -> GitSyncResult {
+        if let name = request.action.remote?.name ?? request.action.branch?.remote, !GitRemote.validName(name) {
+            throw ClientError.rejected("Unsupported remote name. Use a simple remote name without paths or options.")
+        }
         let state = try await recheck(request)
         try verifyName(request)
         if let remote = request.action.remote {
@@ -181,9 +185,10 @@ extension GitSyncRepository {
             // Pin the source object, specify just one destination branch and
             // opt out of implicit tags, mirrors and recursive submodule pushes.
             let refspec = "\(snapshot.head):refs/heads/\(target.branch)"
+            guard try self.remote(named: remote.name) == remote else { throw GitSyncRequest.stale }
             try git.run(["-c", "remote.\(remote.name).mirror=false", "push", "--porcelain", "--no-mirror",
                          "--no-follow-tags", "--recurse-submodules=no", "--no-force", "--no-prune",
-                         "--", remote.name, refspec], network: true)
+                         "--", remote.name, refspec], transport: .transfer)
             let sent = "Pushed \(snapshot.head.prefix(8)) to \(target.display)."
             if remote.separatePush {
                 return .done(sent + " Git can update the local tracking ref on push. Fetch to compare with the separate upstream.")

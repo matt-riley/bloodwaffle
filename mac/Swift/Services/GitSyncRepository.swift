@@ -2,11 +2,14 @@ import CryptoKit
 import Foundation
 
 // Git may echo a credential-bearing URL or arbitrary output from a hook or
-// server. Never forward raw transfer diagnostics to the UI or the workspace.
+// server. Never forward raw diagnostics to the UI or the workspace.
 enum GitSyncError {
     static func diagnostic(_ output: String, network: Bool) -> ClientError {
         let text = output.lowercased()
         func mentions(_ strings: String...) -> Bool { strings.contains { text.contains($0) } }
+        if !network && mentions("not allowed", "promisor remote", "lazy fetch") {
+            return .rejected("Local Git could not read the required objects. Fetch missing history explicitly, then refresh.")
+        }
         if mentions("authentication", "permission denied", "username", "access denied", "403", "publickey", "terminal prompts disabled") {
             return .rejected("Git could not authenticate. Check access, your Git credential helper or your SSH agent, then retry.")
         }
@@ -35,7 +38,7 @@ struct GitSyncRepository: Sendable {
     let project: UInt64
     let folder: String
     let api: WorkspaceAPI
-    var git: GitProcess { GitProcess(root: folder, sync: true) }
+    var git: GitProcess { GitProcess(root: folder) }
 
     func text(_ arguments: [String], allowAbsent: Bool = false) throws -> String {
         let bytes = try git.run(arguments, allowAbsent: allowAbsent)
@@ -80,16 +83,17 @@ struct GitSyncRepository: Sendable {
         return address.wholeMatch(of: /(?:[\w.-]+@)?[\w.-]+:.+/) != nil
     }
 
+    func remote(named name: String) throws -> GitRemote {
+        guard GitRemote.validName(name) else { throw GitSyncRequest.stale }
+        let fetch = try text(["remote", "get-url", "--all", "--", name])
+        let push = try text(["remote", "get-url", "--push", "--all", "--", name])
+        let mirror = try text(["config", "--type=bool", "--default=false", "--get", "remote.\(name).mirror"])
+        return GitRemote(name: name, fetch: Self.endpoint(fetch), push: mirror == "true" ? nil : Self.endpoint(push))
+    }
+
     private func remotes() throws -> [GitRemote] {
         let names = try text(["remote"]).split(separator: "\n").map(String.init)
-        return try names.compactMap { name in
-            guard !name.hasPrefix("-"), !name.hasPrefix("/"), !name.contains(".."), !name.contains(":"),
-                  !name.contains("*"), !name.contains("@{"), name != "." else { return nil }
-            let fetch = try text(["remote", "get-url", "--all", "--", name])
-            let push = try text(["remote", "get-url", "--push", "--all", "--", name])
-            let mirror = try text(["config", "--type=bool", "--default=false", "--get", "remote.\(name).mirror"])
-            return GitRemote(name: name, fetch: Self.endpoint(fetch), push: mirror == "true" ? nil : Self.endpoint(push))
-        }
+        return try names.filter(GitRemote.validName).map(remote(named:))
     }
 
     private func branches(_ remotes: [GitRemote]) throws -> [GitBranch] {
