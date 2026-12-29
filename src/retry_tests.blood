@@ -1,0 +1,34 @@
+namespace bloodwaffle
+
+test "later retries require completed overload responses, spare attempts and enough active time" {
+    provide { Native, HostControl, std.sys.Host } {
+        for status in [429i32, 502i32, 503i32, 529i32] {
+            let model = Model { name: "test", id: "test", url: "", api: "openai-completions" }
+            let job = Job { id: 1, who: OWNER, started: 1000, model, round: 2, children: Vec.new_linear<std.sys.IoChild>() }
+            defer close_job(move job)
+            model_failure(mut job, status, -status, 2, 3000)
+            assert job.error.is_empty() && job.retryAt == 5000 && job.retries == 1
+        }
+        for scenario in ["transport", "body lost", "timeout", "server", "gateway timeout", "partial", "too long", "attempts", "requests", "elapsed", "sending"] {
+            let model = Model { name: "test", id: "test", url: "", api: "openai-completions" }
+            let job = Job { id: 1, who: OWNER, started: 1000, model, round: 4, children: Vec.new_linear<std.sys.IoChild>() }
+            defer close_job(move job)
+            let status = match scenario {
+                "transport" => 0i32
+                "timeout" => 408i32
+                "server" => 500i32
+                "gateway timeout" => 504i32
+                _ => 429i32
+            }
+            let result = if scenario == "transport" || scenario == "body lost" { -1056i32 } else { -status }
+            if scenario == "partial" { job.flow.bytes = 3 }
+            if scenario == "attempts" { job.retries = 2 }
+            if scenario == "requests" { job.round = 80 }
+            if scenario == "sending" { job.sending.push(QueuedInput { at: 1, login: 1 }) }
+            let delay = if scenario == "too long" { 31u64 } else { 1u64 }
+            let now = if scenario == "elapsed" { 3600000u64 } else { 2000u64 }
+            model_failure(mut job, status, result, delay, now)
+            assert job.retryAt == 0 && !job.error.is_empty()
+        }
+    }
+}
