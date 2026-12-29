@@ -25,9 +25,10 @@ struct QuitTests {
         owner.begin { preconditionFailure("Must wait for the worker") }
         precondition(!owner.confirm() && warnings == 2)
         precondition(waffleChoice() == 2)
-        var finished = false
-        client.begin { finished = true }
-        precondition(finished)
+        var finishes = 0
+        client.begin { finishes += 1 }
+        client.begin { finishes += 1 }
+        precondition(finishes == 1)
         let stop = ServerQuit(owner: true) { _ in .alertThirdButtonReturn }
         precondition(stop.confirm())
         stop.begin { preconditionFailure("Must wait for the worker") }
