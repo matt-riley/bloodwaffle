@@ -17,6 +17,10 @@ struct NativeIntegration {
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
+        if CommandLine.arguments.dropFirst().first == "--suggestions", let folder = readLine() {
+            try await verifySuggestions(api: api, project: folder)
+            return
+        }
         let store = WorkspaceStore(api: api)
         defer { store.close() }
         func wait(_ label: String, until condition: () -> Bool) async throws {
@@ -583,7 +587,6 @@ struct NativeIntegration {
         await store.send()
         precondition(store.error != nil && store.draft?.text.count == 65537)
         store.error = nil
-        try await verifySuggestions(api: api, project: project)
         try await verifyModels(api: api, server: server)
         try await verifyAttachments(api: api, project: project)
         try await verifyTurns(api: api, project: project)

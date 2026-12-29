@@ -12,6 +12,7 @@ import { contracts } from "./request-contract.mjs";
 // Deliberately lose replies *after* the real server commits input. Never
 // log the forwarded bearer token or any prompt or shell data.
 async function unreliableLink(t, base) {
+  let suggestions = 0;
   let profile = Promise.withResolvers();
   const revoke = Promise.withResolvers();
   let heldDevice = null;
@@ -36,6 +37,11 @@ async function unreliableLink(t, base) {
       let raw = "";
       for await (const part of req) raw += part;
       const body = JSON.parse(raw);
+      if (body.op === "suggestions") suggestions++;
+      if (body.op === "count-suggestions") {
+        res.end(JSON.stringify({ id: suggestions, token: "" }));
+        return;
+      }
       if (body.op === "release-profile" || body.op === "release-revoke") {
         if (body.op === "release-profile") {
           await profileStarted.promise;
@@ -319,6 +325,33 @@ test("native request contract matches shared fixtures and the live API", async (
       ),
     process.env.BW_NATIVE_SERVER,
   );
+});
+
+test("native suggestions stay scoped to the current source", async (t) => {
+  const { base, link, folder } = await setup(t, {
+    executable: process.env.BW_NATIVE_SERVER,
+  });
+  const proxy = await unreliableLink(t, base);
+  const binary = await integrationBinary();
+  await new Promise((resolve, reject) => {
+    const child = execFile(
+      binary,
+      ["--suggestions"],
+      {
+        timeout: 30000,
+        env: {
+          ...process.env,
+          HOME: join(folder, ".."),
+          XDG_CONFIG_HOME: join(folder, "..", "config"),
+        },
+      },
+      (err, stdout, stderr) => {
+        if (err) return reject(new Error(stderr || stdout || err.message));
+        resolve();
+      },
+    );
+    child.stdin.end([proxy.url + "/#owner=" + link, folder, ""].join("\n"));
+  });
 });
 
 test("native connection lifetime and bounded responses", async (t) => {

@@ -29,14 +29,24 @@ extension WorkspaceStore {
 }
 
 struct PromptQuery: Equatable {
-    let source, instance, folder, marker, term: String
-    let item, revision: UInt64
+    private struct Document: Equatable {
+        let id, version, role: UInt64
+        let name: Data
+    }
+
+    let source, instance, marker, term: String
+    let item, who, role: UInt64
     let range: NSRange
-    let visit: UUID
+    let visit, draft: UUID
+    private let connection: ObjectIdentifier
+    private let folder, textBytes: Data
+    private let documents: [Document]
 
     @MainActor init?(_ store: WorkspaceStore, cursor: NSRange) {
-        guard store.canSuggest, let text = store.draft?.text, let state = store.detail,
-              cursor.length == 0, let caret = Range(cursor, in: text)?.lowerBound else { return nil }
+        guard store.canSuggest, let outgoing = store.draft, let state = store.detail,
+              let current = state.current, cursor.length == 0,
+              let caret = Range(cursor, in: outgoing.text)?.lowerBound else { return nil }
+        let text = outgoing.text
         let prefix = text[..<caret]
         let start = prefix.lastIndex(where: \.isWhitespace).map { prefix.index(after: $0) } ?? prefix.startIndex
         let token = prefix[start...]
@@ -46,24 +56,34 @@ struct PromptQuery: Equatable {
         guard !term.contains(marker), marker != "/" || term != "plan" else { return nil }
         source = text
         instance = store.instance
-        folder = state.folder
+        folder = Data(state.folder.utf8)
+        textBytes = Data(text.utf8)
         item = state.selected
-        revision = state.revision
+        who = state.who
+        role = current.role
+        connection = ObjectIdentifier(store.api)
         visit = store.navigation
+        draft = outgoing.id
+        // Only document mentions depend on other visible items. Session
+        // activity and the global revision do not change a template lookup.
+        let filter = term
+        documents = marker == "@" ? state.rows.compactMap { row in
+            guard row.active, row.kind == "document",
+                  filter.isEmpty || row.name.localizedCaseInsensitiveContains(filter) else { return nil }
+            return Document(id: row.id, version: row.version, role: row.role, name: Data(row.name.utf8))
+        } : []
         range = NSRange(token.startIndex..<caret, in: text)
     }
 
     @MainActor func current(_ store: WorkspaceStore) -> Bool {
-        store.canSuggest && store.navigation == visit && store.instance == instance &&
-            store.detail?.selected == item && store.detail?.revision == revision &&
-            store.detail?.folder.utf8.elementsEqual(folder.utf8) == true &&
-            store.draft?.text.utf8.elementsEqual(source.utf8) == true
+        self == PromptQuery(store, cursor: NSRange(location: NSMaxRange(range), length: 0))
     }
 }
 
 struct PromptSuggestion: Decodable, Equatable {
     let name, kind, description: String
     var document: UInt64?
+    var path, version: String?
 }
 
 @MainActor @Observable
@@ -72,10 +92,12 @@ final class PromptSuggestions {
     private(set) var index = 0
     private(set) var query: PromptQuery?
     private var generation = UUID()
+    private var choosing = false
 
     func cancel() {
         query = nil
         generation = UUID()
+        choosing = false
         items = []
         index = 0
     }
@@ -104,12 +126,12 @@ final class PromptSuggestions {
         catch { /* Ordinary text and plan commands stay editable when offline. */ }
     }
 
-    func key(_ key: UInt16, store: WorkspaceStore, selected: (Int) -> Void) throws -> Bool {
+    func key(_ key: UInt16, selected: (Int) -> Void) -> Bool {
         guard !items.isEmpty else { return false }
         switch key {
         case 125: return move(1)
         case 126: return move(-1)
-        case 36, 76, 48: selected(try choose(index, store: store)); return true
+        case 36, 76, 48: if !choosing { selected(index) }; return true
         case 53: cancel(); return true
         default: return false
         }
@@ -122,13 +144,26 @@ final class PromptSuggestions {
     }
 
     @discardableResult
-    func choose(_ position: Int, store: WorkspaceStore) throws -> Int {
-        defer { cancel() }
+    func choose(_ position: Int, store: WorkspaceStore) async throws -> Int {
+        guard !choosing else { throw CancellationError() }
+        choosing = true
+        let session = generation
+        defer { if session == generation { cancel() } }
         guard let query, query.current(store), items.indices.contains(position) else {
             throw ClientError.rejected("The available suggestions changed. Choose again.")
         }
         let item = items[position]
-        if let document = item.document { try store.attachDocument(document) }
+        if let document = item.document {
+            try store.attachDocument(document)
+        } else {
+            // Project files can change without a workspace revision. Confirm
+            // the selected source, including its body, just before insertion.
+            let latest = try await store.api.suggestions(id: query.item)
+            guard !Task.isCancelled, session == generation else { throw CancellationError() }
+            guard query.current(store), latest.contains(item) else {
+                throw ClientError.rejected("The available suggestions changed. Choose again.")
+            }
+        }
         let insertion = query.marker + item.name + " "
         store.draft?.text = (query.source as NSString).replacingCharacters(in: query.range, with: insertion)
         return query.range.location + insertion.utf16.count
