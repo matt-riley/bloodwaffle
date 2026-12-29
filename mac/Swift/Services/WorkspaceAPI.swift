@@ -26,6 +26,14 @@ struct Command: Encodable, Sendable {
     var files: [PromptFile]?
     var contextWindow: Int?
     var maxTokens: Int?
+
+    static func encoder() -> JSONEncoder {
+        // Keep retries byte-identical and avoid doubling slash-heavy base64
+        // in a 4 MiB transfer past the server’s 6 MiB HTTP limit.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+        return encoder
+    }
 }
 
 struct Answer: Decodable {
@@ -119,12 +127,7 @@ actor WorkspaceAPI {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-        // Keep retries byte-identical, including nested attachment fields.
-        // Escaping slash-heavy base64 can double a 4 MiB transfer past the
-        // server’s 6 MiB HTTP limit.
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
-        req.httpBody = try encoder.encode(command)
+        req.httpBody = try Command.encoder().encode(command)
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw ClientError.malformed }
         if http.statusCode == 401 { throw ClientError.expired }
@@ -398,9 +401,9 @@ extension WorkspaceAPI {
     func issueLink(_ kind: WorkspaceLink.Kind, id: UInt64, role: UInt64 = 0,
                    stamp: String?, host: String) async throws -> WorkspaceLink {
         let base = try WorkspaceLink.destination(host.isEmpty ? origin : "https://" + host).origin
-        let request = kind == .invite ? Command(op: "invite", id: id, token: stamp, role: role) :
-            Command(op: "pair", subject: id, token: stamp)
-        let result = try await perform(request)
+        let request = kind == .invite ? Command(op: "invite", id: id, role: role) :
+            Command(op: "pair", subject: id)
+        let result = try await perform(stamp == nil ? request : request.reviewedAccess(stamp))
         return try WorkspaceLink(base + "/#" + kind.rawValue + "=" + result.token)
     }
 }

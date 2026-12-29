@@ -174,6 +174,8 @@ CI and the container builder use Node.js 24. Run `node --test tests/toolchain.te
 
 ## Verify
 
+The [reviewed request contract](docs/request-contract.md) describes the shared web and Mac payload fixtures, field limits and retry rules.
+
 ```sh
 blood check && blood lint && blood test && blood test --release
 npm test
