@@ -1,5 +1,11 @@
 import Foundation
 
+// Swift String equality normalizes Unicode. The server identifies files by
+// their original UTF-8 bytes, including names with equivalent spellings.
+extension String {
+    var pathBytes: Data { Data(utf8) }
+}
+
 // Only navigation metadata is Codable. Buffers, undo stacks, server credentials,
 // file edit tokens and terminal state are never part of this archive.
 struct EditorLocation: Codable, Equatable {
@@ -8,6 +14,11 @@ struct EditorLocation: Codable, Equatable {
     let length: Int
     let scrollY: Double?
     let draftRevision: UUID?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.path.pathBytes == rhs.path.pathBytes && lhs.offset == rhs.offset && lhs.length == rhs.length &&
+            lhs.scrollY == rhs.scrollY && lhs.draftRevision == rhs.draftRevision
+    }
 
     init(path: String, range: NSRange, scrollY: Double? = nil, draftRevision: UUID? = nil) {
         self.path = path
@@ -77,12 +88,12 @@ struct EditorLayout: Codable, Equatable {
     // Reload through the same authenticated, folder-bound endpoint as Quick
     // Open. A single missing file must not prevent the other tabs from opening.
     func loadFiles(api: WorkspaceAPI, id: UInt64) async throws -> [ProjectDraft] {
-        var seen = Set<String>()
+        var seen = Set<Data>()
         var files = [ProjectDraft]()
         for location in tabs {
             try Task.checkCancellation()
             let path = location.path
-            guard location.isProjectPath, seen.insert(path).inserted else { continue }
+            guard location.isProjectPath, seen.insert(path.pathBytes).inserted else { continue }
             do {
                 let file = try await api.files(id: id, path: path, folder: folder)
                 if let draft = ProjectDraft(id: id, folder: folder, path: path, file: file, allowReadOnly: true) {

@@ -14,6 +14,7 @@ struct WorkspaceView: View {
                 HStack {
                     Label(warning, systemImage: "exclamationmark.triangle")
                     Spacer()
+                    if store.canSkipRestore { Button("Skip Restore") { store.skipRestore() } }
                     if !store.expired { Button("Retry") { store.refresh() } }
                 }.padding(10).background(.orange.opacity(0.14))
             }

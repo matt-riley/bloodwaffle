@@ -211,7 +211,8 @@ final class EditorTab: Identifiable {
     // Quick Open can finish before the filesystem notification. Route that
     // authenticated read through the same logic without replacing the tab.
     func receive(_ file: ProjectDraft) {
-        guard !writing, base.id == file.id, path == file.path, base.folder == file.folder else { return }
+        guard !writing, base.id == file.id, path.pathBytes == file.path.pathBytes,
+              base.folder.pathBytes == file.folder.pathBytes else { return }
         if dirty && file.readOnly {
             diskIssue = "The file is now read only. Your edits are still here."
             return

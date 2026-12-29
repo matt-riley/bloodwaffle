@@ -32,6 +32,32 @@ extension NativeIntegration {
         let source = try await api.files(id: code.id, path: "recovery.swift", folder: code.folder)
         guard let file = ProjectDraft(id: code.id, folder: code.folder, path: "recovery.swift", file: source)
         else { preconditionFailure("Missing recovery fixture") }
+        func project(_ id: UInt64, _ parent: UInt64) -> Place {
+            Place(id: id, parent: parent, role: 4, updated: 0, pending: 0, version: 1,
+                  name: "Cycle", kind: "project", active: true, running: false, pinned: false, archived: false)
+        }
+        let cycle = [project(1, 2), project(2, 1)]
+        precondition(Snapshot.writableScopes(cycle, from: 1).map(\.id) == [1, 2])
+        precondition(Snapshot.writableScopes([project(3, 9)], from: 3).map(\.id) == [3])
+        // Swift considers these strings equal. The remote filesystem can have
+        // two different files, so recovery and editor history must not.
+        let composed = "caf\u{e9}.swift", decomposed = "cafe\u{301}.swift"
+        let one = ProjectDraft(id: code.id, folder: code.folder, path: composed, file: source)!
+        let two = ProjectDraft(id: code.id, folder: code.folder, path: decomposed, file: source)!
+        let variants = EditorTabs(one)
+        variants.enableRecovery(archive)
+        variants.active.text = "first spelling"
+        variants.toggleSplit()
+        variants.open(two)
+        precondition(variants.tabs.count == 2, "Distinct UTF-8 paths must not reuse one tab")
+        variants.active.text = "second spelling"
+        precondition(variants.finishRecovery(discard: false))
+        let spellings = archive.restore([WindowLayout(who: 1, selection: file.id, editor: variants.layout)])
+        precondition(spellings.warning == nil && spellings.windows.first?.drafts.count == 2)
+        let exact = EditorTabs(restoring: variants.layout, files: [two, one], drafts: spellings.windows[0].drafts)!
+        precondition(exact.left.path.utf8.elementsEqual(composed.utf8) && exact.left.text == "first spelling")
+        precondition(exact.active.path.utf8.elementsEqual(decomposed.utf8) && exact.active.text == "second spelling")
+        precondition(variants.finishRecovery(discard: true) && copies().isEmpty)
         // A paused writer must not stall typing. Bound the queue by identity
         // and retain a single replacement for an edit already in flight.
         let entered = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
@@ -113,6 +139,18 @@ extension NativeIntegration {
         let saved = archive.restore(layout.load())
         precondition(saved.windows.count == 2 && saved.warning == nil)
         precondition(saved.windows[0].drafts.count == 2 && saved.windows[1].drafts.first?.text == "Other window")
+        // Retry one group after skipping automatic restore. The next group's
+        // records must still be discoverable without restarting the app.
+        let both = try await launch(RestoredWindow(layout: session, drafts: saved.windows.flatMap(\.drafts)))
+        precondition(both.recoverableFiles.count == 3)
+        both.recoverFiles()
+        try await eventually("first recovery group") { both.fileEditor?.id == tabs.id }
+        both.fileEditor = nil
+        precondition(both.recoverableFiles.count == 1 && both.recoverableFiles[0].group == other.id)
+        both.recoverFiles()
+        try await eventually("second recovery group") { both.fileEditor?.id == other.id }
+        precondition(both.fileEditor?.active.text == "Other window" && copies().count == 3)
+        both.close()
         precondition(other.finishRecovery(discard: true) && copies().count == 2)
         original.close()
 
@@ -214,6 +252,16 @@ extension NativeIntegration {
         let partial = archive.restore([])
         precondition(partial.warning != nil && partial.windows.count == 1)
         let correct = partial.windows[0]
+        let offline = WorkspaceStore(api: api, restoring: WindowLayout(who: 1, selection: 99116),
+                                     recovery: archive, drafts: correct.drafts)
+        defer { offline.close() }
+        offline.refresh()
+        try await eventually("offline restore can be skipped") { offline.offline != nil && offline.canSkipRestore }
+        offline.skipRestore()
+        try await eventually("home after unavailable restore") { offline.detail?.selected == 2 }
+        precondition(!offline.canSkipRestore && copies().first?.text == "guarded")
+        offline.select(file.id)
+        try await eventually("saved copy after skip") { offline.recoverableFiles.first?.text == "guarded" }
         var wrong = correct
         wrong.layout = WindowLayout(who: 9, selection: file.id, editor: correct.layout.editor)
         let inaccessible = try await launch(wrong)
