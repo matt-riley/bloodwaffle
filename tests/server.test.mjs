@@ -17,6 +17,27 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { agent, setup, until, repository } from "./fixture.mjs";
+import { contracts } from "./request-contract.mjs";
+
+test("browser request contract matches shared fixtures and the live API", async (t) => {
+  const { promptRequest, approvalRequest, turnRequest, accessRequest } =
+    await import("../web/requests.js");
+  await contracts(t, (inputs) =>
+    inputs.map(({ op, stamp, ...body }) => {
+      try {
+        if (op === "prompt" || op === "plan") return promptRequest(op, body);
+        if (op === "approve" || op === "approve-plan")
+          return approvalRequest(body.approval, body.subject);
+        if (["abort", "dialog", "follow_up", "steer"].includes(op))
+          return turnRequest(op, body);
+        return accessRequest(op, body, stamp);
+      } catch (error) {
+        if (error instanceof RangeError) return null;
+        throw error;
+      }
+    }),
+  );
+});
 
 test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
   const { link, api, folder } = await setup(t);

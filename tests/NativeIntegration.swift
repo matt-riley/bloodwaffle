@@ -4,6 +4,10 @@ import AppKit
 @main @MainActor
 struct NativeIntegration {
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--request-contract" {
+            try encodeRequests()
+            return
+        }
         let key = String(repeating: "a", count: 64)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798@other.invalid/#owner=\(key)") == nil)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)

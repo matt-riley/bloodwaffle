@@ -165,6 +165,8 @@ These examples assume mise is activated in your shell. If the pinned Blood binar
 
 ## Verify
 
+The [reviewed request contract](docs/request-contract.md) describes the shared web and Mac payload fixtures, field limits and retry rules.
+
 ```sh
 blood check && blood lint && blood test && blood test --release
 npm test
