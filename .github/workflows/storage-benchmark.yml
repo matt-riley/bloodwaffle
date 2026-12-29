@@ -1,0 +1,48 @@
+name: Workspace storage benchmark
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/storage-benchmark.yml
+      - tests/storage-bench*
+      - tests/storage-memory.c
+      - tests/storage-probe.blood
+
+permissions:
+  contents: read
+
+concurrency:
+  group: storage-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
+        with:
+          github_token: ${{ github.token }}
+      - name: Install Linux development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang libcurl4-openssl-dev libssl-dev
+      - name: Compare disposable workspaces and verify their restart
+        run: |
+          node --test tests/storage-bench.test.mjs
+          sh tests/storage-bench.sh
+          cat build/storage-bench.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: storage-benchmark-linux-amd64
+          if-no-files-found: error
+          path: |
+            build/storage-bench.md
+            build/storage-bench.json
