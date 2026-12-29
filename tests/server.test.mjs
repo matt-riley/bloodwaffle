@@ -6074,3 +6074,27 @@ test("another user's traffic cannot evict a valid send receipt", async (t) => {
     1,
   );
 });
+
+test("unknown site metadata blocks startup and backup without changing the snapshots", async (t) => {
+  const { dir, start, stop, cli } = await setup(t);
+  await stop();
+  const source = join(dir, "site.json");
+  const history = join(dir, "history-1.json");
+  const original = JSON.parse(await readFile(source, "utf8"));
+  await writeFile(history, "original history");
+  for (const change of [
+    (db) => (db.schema = 2),
+    (db) => (db.futureField = true),
+    (db) => (db.places[0].usage.newCounter = 42),
+    (db) => delete db.schema,
+  ]) {
+    const db = structuredClone(original);
+    change(db);
+    const bytes = JSON.stringify(db, null, 2);
+    await writeFile(source, bytes);
+    await assert.rejects(start(), /site|snapshot/i);
+    assert.throws(() => cli("backup"), /site|snapshot/i);
+    assert.equal(await readFile(source, "utf8"), bytes);
+    assert.equal(await readFile(history, "utf8"), "original history");
+  }
+});
