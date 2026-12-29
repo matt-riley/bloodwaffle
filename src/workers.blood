@@ -125,7 +125,7 @@ struct Settings {
     instructions: str = ""
 }
 
-fn inherited_settings(db: Site, id: u64, fallback: str) -> Settings {
+fn inherited_settings(db: Site, id: u64, fallback: str, project: u64 = 0, folder: str = "") -> Settings {
     let out = Settings {}
     let current = id
     for _ in 0..db.places.len() {
@@ -133,7 +133,9 @@ fn inherited_settings(db: Site, id: u64, fallback: str) -> Settings {
         let p = db.places[i]
         if p.plan.active { out.planning = true }
         if !out.coding.own && p.coding.own { out.coding = p.coding }
-        if out.folder.is_empty() && !p.folder.is_empty() {
+        if out.folder.is_empty() && project == current && p.kind == "project" {
+            out.folder = folder.clone()
+        } else if out.folder.is_empty() && !p.folder.is_empty() {
             out.folder = p.folder.clone()
             out.trusted = p.trusted
         }
@@ -168,34 +170,25 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     if !can_run(rt.db, who, a.id) { fail denied() }
     let previous = replay_send(rt.db, who, a, now)?
     if previous is .Some(result) { return result }
-    let db = rt.db.clone()
-    let id = a.id
-    let i = locate(db, id)?
-    if db.places[i].kind != "session" {
+    let i = locate(rt.db, a.id)?
+    let draft: Option<NewPlace> = .None
+    if rt.db.places[i].kind != "session" {
         if a.op != "prompt" && a.op != "plan" { fail invalid("Choose a session.") }
         let label = clip(a.text.trim().replace("\n", " ").replace("\r", " ").replace("\t", " "), 72)
-        id = new_place(mut db, who, Action { op: "create", id, kind: "session", name: label }, now)?
-        i = locate(db, id)?
+        draft = .Some(prepare_place(rt.db, who, Action { op: "create", id: a.id, kind: "session", name: label }, now)?)
     }
-    if db.places[i].running { fail conflict("This session is running.") }
+    if draft.is_none() && rt.db.places[i].running { fail conflict("This session is running.") }
     let prompt = a.text.clone()
-    let folder = settings(db, id, rt.cfg.folder).folder
+    let opts = settings(rt.db, a.id, rt.cfg.folder)
     let planning = a.op == "plan"
-    if db.places[i].plan.active && db.places[i].plan.folder != folder {
+    if draft.is_none() && rt.db.places[i].plan.active && rt.db.places[i].plan.folder != opts.folder {
         fail conflict("The project folder changed. Exit this plan and start a new one.")
     }
-    if a.op == "approve-plan" { prompt = approve_plan(mut db, who, i, a, folder)? }
+    let request: u64 = 0
+    if a.op == "approve-plan" { prompt = approved_plan_prompt(rt.db, who, i, a, opts.folder)? }
     if a.op == "approve" {
-        let found = for e in mut db.places[i].events {
-            if e.id == a.subject && e.kind == "request" {
-                e.kind = "approved"
-                prompt = e.text.clone()
-                break true
-            }
-        } else { false }
-        if !found { fail missing() }
-        db.places[i].pending -= 1
-        db.places[i].eventVersion += 1
+        request = pending_request(rt.db.places[i], a.subject)?
+        prompt = rt.db.places[i].events[request].text.clone()
         // A collaborator can ask to plan a task. Approving that request
         // never delegates permission to approve a plan or exit the mode.
         let text = prompt.trim()
@@ -205,44 +198,40 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
             planning = true
         }
     }
-    if planning && !db.places[i].plan.active { db.places[i].plan = Plan { active: true, folder: folder.clone() } }
     if prompt.trim().is_empty() || (a.op != "approve-plan" && prompt.len() > 65536) { fail invalid("Enter a prompt of up to 64 KiB.") }
     validate_model(a.model ?? "", a.thinking ?? "")?
     if a.op != "approve" && a.op != "approve-plan" {
         // Omitted fields keep the current setting. An explicit empty string
         // selects inheritance again.
-        if a.model is .Some(model) { db.places[i].model = model.clone() }
-        if a.thinking is .Some(level) { db.places[i].thinking = level.clone() }
+        let parent = if draft.is_some() { a.id } else { rt.db.places[i].parent }
+        if a.model is .Some(model) {
+            opts.model = if model.is_empty() { settings(rt.db, parent, rt.cfg.folder).model } else { model.clone() }
+        }
+        if a.thinking is .Some(level) {
+            opts.thinking = if level.is_empty() { settings(rt.db, parent, rt.cfg.folder).thinking } else { level.clone() }
+        }
     }
-    let u = person(db, who)?
-    let name = db.people[u].name.clone()
-    let opts = settings(db, id, rt.cfg.folder)
+    let u = person(rt.db, who)?
+    let name = rt.db.people[u].name.clone()
     if opts.trusted && a.op != "approve-plan" { prompt = expand_prompt(opts, rt.cfg.dir, prompt) }
     let planVersion: u64 = 0
-    let doc = db.places[i].plan.document
+    let doc = if draft.is_some() || a.op == "approve-plan" { 0u64 } else { rt.db.places[i].plan.document }
     let versioned = a.op == "plan" && (a.subject != 0 || a.version != 0)
     if versioned && (doc == 0 || doc != a.subject) {
         fail conflict("The plan changed. Review the current draft first.")
     }
     if opts.planning && doc != 0 {
-        let j = check(db, who, doc, PARTICIPATE)?
-        if !active(db, doc) { fail conflict("Restore the plan or exit planning first.") }
-        planVersion = db.places[j].version
+        let j = check(rt.db, who, doc, PARTICIPATE)?
+        if !active(rt.db, doc) { fail conflict("Restore the plan or exit planning first.") }
+        planVersion = rt.db.places[j].version
         if versioned && a.version != planVersion {
             fail conflict("The plan changed. Review the current draft before revising.")
         }
         let intent = if planning { "Revision request. Return the full updated plan" }
             else { "Discussion only. Answer in chat without replacing the draft" }
-        prompt = "Current plan draft (version $planVersion):\n${db.places[j].text}\n\n$intent.\n$prompt"
+        prompt = "Current plan draft (version $planVersion):\n${rt.db.places[j].text}\n\n$intent.\n$prompt"
     }
     let input = prepare_prompt(rt, who, a, prompt)?
-    if a.op == "approve" {
-        let _ = append_event(mut db, i, "notice", who, name, "Approved the request to run the agent.", now)
-    } else if a.op == "approve-plan" {
-        let _ = append_event(mut db, i, "notice", who, name, "Approved plan version ${a.version} for implementation.", now)
-    } else {
-        let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label)
-    }
     if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
     let model = choose_model(rt, opts.model)?
     // Native clients display the effective provider before sending. A
@@ -252,6 +241,24 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         fail conflict("The provider, thinking level or project changed. Review the current settings before sending.")
     }
     check_thinking(model, opts.thinking)?
+    let db = rt.db.clone()
+    let id = a.id
+    if draft is .Some(new) {
+        i = db.places.len()
+        id = insert_place(mut db, who, move new)
+    }
+    if planning && !db.places[i].plan.active { db.places[i].plan = Plan { active: true, folder: opts.folder.clone() } }
+    if a.op == "approve" {
+        settle_request(mut db.places[i], request, "approved")
+        let _ = append_event(mut db, i, "notice", who, name, "Approved the request to run the agent.", now)
+    } else if a.op == "approve-plan" {
+        db.places[i].plan = Plan {}
+        let _ = append_event(mut db, i, "notice", who, name, "Approved plan version ${a.version} for implementation.", now)
+    } else {
+        if a.model is .Some(selected) { db.places[i].model = selected.clone() }
+        if a.thinking is .Some(level) { db.places[i].thinking = level.clone() }
+        let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label)
+    }
     let recovery = db.places[i].recovery.clone()
     let baseline = db.places[i].baseline.clone()
     db.places[i].baseline = Sample {}

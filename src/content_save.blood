@@ -5,10 +5,9 @@ namespace bloodwaffle
 // The caller holds the state mutex throughout validation and commit.
 fn save_content(mut rt: Runtime, who: u64, a: Action, now: u64) -> Answer needs { std.sys.Fs } fails { Problem } {
     require_storage(rt)?
-    if a.op != "edit" && a.op != "widget-state" { fail invalid("Expected a content change.") }
-    let i = locate(rt.db, a.id)?
+    let i = content_target(rt.db, who, a)?
     let prior = rt.db.places[i].clone()
-    let result = change(mut rt.db, who, a, now)?
+    let result = apply_content(mut rt.db.places[i], a, now)
     let saved = match try commit_content(mut rt, i) {
         .Ok(state) => state
         .Err(e) => {
