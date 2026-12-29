@@ -1416,6 +1416,236 @@ async function runningSession(t, attach = false) {
   assert.equal(await page.locator("#prompt").inputValue(), "My next prompt");
   return { ...f, id, token };
 }
+async function pairedTurn(t, approval = false) {
+  const fixture = await ownerPage(t, {
+    respond: (_, round) =>
+      approval && round <= 2
+        ? {
+            calls: [
+              {
+                name: "write",
+                args: { path: "review.txt", content: "Attempt " + round },
+              },
+            ],
+          }
+        : { text: "Working " + round, hold: true },
+  });
+  const { page, base, api } = fixture;
+  const token = await browserToken(page);
+  if (approval)
+    await api(token, {
+      op: "coding",
+      id: 2,
+      coding: { own: true, confirm: true },
+    });
+  const { id } = await api(token, { op: "prompt", id: 2, text: "First task" });
+  const url = base + "/#" + id;
+  const login = await api("", {
+    op: "join",
+    kind: "login",
+    token: (await api(token, { op: "pair", subject: 1 })).token,
+  });
+  const peer = await anotherDevice(t, page, url, login.token);
+  await page.goto(url);
+  const ready = (p, round) =>
+    approval
+      ? btn(p, "Allow write?").waitFor()
+      : p.getByText("Working " + round, { exact: true }).waitFor();
+  await Promise.all([ready(page, 1), ready(peer, 1)]);
+  const snapshot = () => api(token, { op: "state", id });
+  const first = (await snapshot()).live;
+  const replace = async (restart = false) => {
+    await click(peer, "Stop agent");
+    await btn(peer, "Send").waitFor();
+    if (restart) {
+      // Keep polls away from the closed port but send the delayed control
+      // over the original URL after the same server directory reopens.
+      const pause = (route) =>
+        route.request().postDataJSON().op === "state"
+          ? route.fulfill({ status: 204 })
+          : route.fallback();
+      for (const p of [page, peer]) await p.route("**/api", pause);
+      await fixture.stop();
+      await fixture.start();
+      for (const p of [page, peer]) await p.unroute("**/api", pause);
+    }
+    await peer.locator("#prompt").fill("Replacement task");
+    await click(peer, "Send");
+    await ready(peer, 2);
+    const live = (await snapshot()).live;
+    assert.ok(live.turn && live.turn !== first.turn);
+    if (restart)
+      assert.notEqual(live.turn.split(":")[0], first.turn.split(":")[0]);
+    return live;
+  };
+  return { ...fixture, first, snapshot, replace, id };
+}
+
+for (const [label, op] of [
+  ["Steer agent", "steer"],
+  ["Queue text", "follow_up"],
+  ["Stop agent", "abort"],
+  ["Confirm", "dialog"],
+  ["Decline", "dialog"],
+])
+  test(
+    label + " stays bound to its displayed turn during replacement",
+    async (t) => {
+      const { page, first, id, snapshot, replace, requests } = await pairedTurn(
+        t,
+        op === "dialog",
+      );
+      if (op === "dialog") await click(page, "Allow write?");
+      if (op === "steer") {
+        await click(page, "Running…");
+        await click(page, label);
+      }
+      if (op === "steer" || op === "follow_up")
+        await page.locator("#prompt").fill("Old instruction");
+      let release;
+      const hold = new Promise((resolve) => (release = resolve));
+      await page.route("**/api", async (route) => {
+        if (route.request().postDataJSON().op === op) await hold;
+        return route.continue();
+      });
+      allowApiFailure(page, op, 409);
+      let replacement;
+      let response;
+      try {
+        const sent = page.waitForRequest(
+          (r) => r.url().endsWith("/api") && r.postDataJSON().op === op,
+        );
+        await click(page, op === "steer" ? "Send" : label);
+        await sent;
+        replacement = await replace(op === "abort");
+        response = apiResponse(page, op);
+      } finally {
+        release();
+      }
+      const result = await response;
+      assert.equal(result.status(), 409);
+      const body = result.request().postDataJSON();
+      assert.equal(body.id, id);
+      assert.equal(body.token, first.turn);
+      if (op === "dialog") {
+        assert.equal(body.name, first.dialogs[0].id);
+        assert.equal(!!body.flag, label === "Confirm");
+      }
+      const after = await snapshot();
+      assert.equal(after.live.turn, replacement.turn);
+      assert.deepEqual(after.live.dialogs, replacement.dialogs);
+      assert.ok(
+        !after.events.some((event) => event.text === "Old instruction"),
+      );
+      assert.equal(requests.length, 2);
+    },
+  );
+
+test("a stale approval cannot answer the next dialog and a valid decision settles once", async (t) => {
+  const { page, replace, folder } = await pairedTurn(t, true);
+  const decisions = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
+      decisions.push(r.postDataJSON());
+  });
+  await click(page, "Allow write?");
+  await page.locator("pre.review").filter({ hasText: "Attempt 1" }).waitFor();
+  const live = await replace();
+  await page
+    .locator(".entry.prompt")
+    .filter({ hasText: "Replacement task" })
+    .waitFor();
+  await click(page, "Confirm");
+  await page.getByText(/approval is no longer active/).waitFor();
+  assert.deepEqual(decisions, []);
+  await click(page, "Allow write?");
+  await page.locator("pre.review").filter({ hasText: "Attempt 2" }).waitFor();
+  await btn(page, "Confirm").evaluate((button) => {
+    button.click();
+    button.click();
+    button.form.querySelector("[data-act=agent-dialog-cancel]").click();
+  });
+  await page.getByText("Working 3", { exact: true }).waitFor();
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].name, live.dialogs[0].id);
+  assert.equal(decisions[0].token, live.turn);
+  assert.equal(await readFile(join(folder, "review.txt"), "utf8"), "Attempt 2");
+});
+
+test("a draft typed during a turn requires a new choice after replacement", async (t) => {
+  const { page, replace, snapshot } = await pairedTurn(t);
+  const prompt = page.locator("#prompt");
+  await prompt.fill("For the first run");
+  const live = await replace();
+  await page.getByText("Working 2", { exact: true }).waitFor();
+  await click(page, "Queue text");
+  await page.getByText(/Choose a message mode for your draft/).waitFor();
+  assert.equal(await prompt.inputValue(), "For the first run");
+  assert.ok(
+    !(await snapshot()).events.some((e) => e.text === "For the first run"),
+  );
+  await click(page, "Running…");
+  await click(page, "Queue follow-up");
+  const response = apiResponse(page, "follow_up");
+  await click(page, "Send");
+  const result = await response;
+  assert.equal(result.status(), 200);
+  assert.equal(result.request().postDataJSON().token, live.turn);
+  await page.waitForFunction(() => !document.querySelector("#prompt").value);
+  await click(page, "Stop agent");
+  await btn(page, "Attach or change message mode").waitFor();
+  await prompt.fill("My next task");
+  const sent = apiResponse(page, "prompt");
+  await click(page, "Send");
+  assert.equal((await sent).status(), 200);
+});
+
+test("an ambiguous queue response replays the original body after a replacement starts", async (t) => {
+  const { page, replace, snapshot, first } = await pairedTurn(t);
+  const bodies = [];
+  let release, committed;
+  const hold = new Promise((resolve) => (release = resolve));
+  const ready = new Promise((resolve) => (committed = resolve));
+  await page.route("**/api", async (route) => {
+    const request = route.request();
+    if (request.postDataJSON().op !== "follow_up") return route.continue();
+    bodies.push(request.postData());
+    if (bodies.length > 1) return route.continue();
+    const result = await route.fetch();
+    committed(result.status());
+    await hold;
+    allowApiFailure(page, "follow_up", 504);
+    return route.fulfill({
+      status: 504,
+      json: { error: "Lost acknowledgement" },
+    });
+  });
+  await click(page, "Running…");
+  await click(page, "Queue follow-up");
+  await page.locator("#prompt").fill("Original queue");
+  let replacement;
+  try {
+    await click(page, "Send");
+    assert.equal(await ready, 200);
+    replacement = await replace();
+    await page.getByText("Working 2", { exact: true }).waitFor();
+  } finally {
+    release();
+  }
+  await page.waitForFunction(() => !document.querySelector("#prompt").value);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0], bodies[1]);
+  const request = JSON.parse(bodies[0]);
+  assert.ok(request.requestId);
+  assert.equal(request.token, first.turn);
+  const after = await snapshot();
+  assert.equal(after.live.turn, replacement.turn);
+  assert.equal(
+    after.events.filter((e) => e.text === "Original queue").length,
+    1,
+  );
+});
+
 test("a second client starting a run cannot turn attachments into a silent text-only submission", async (t) => {
   const { page, api, token, id } = await runningSession(t, true);
   const sent = [];

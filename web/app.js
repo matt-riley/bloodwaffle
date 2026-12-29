@@ -164,6 +164,7 @@ let state,
 let model = "",
   level = "",
   mode = "prompt",
+  modeTurn = "",
   modalSubmit,
   sequence = 0,
   toastTimer,
@@ -405,6 +406,10 @@ function loadTabDrafts() {
   }
 }
 prompt.addEventListener("input", () => {
+  if (mode === "prompt") {
+    if (!prompt.value) modeTurn = "";
+    else if (item()?.running) modeTurn ||= state.live.turn;
+  }
   if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) revisions.delete(selected);
   saveTabDrafts();
 });
@@ -423,6 +428,7 @@ function signOut(message = "", remove = true) {
   clearTabDrafts();
   $("#updates").textContent = "";
   pendingSend = null;
+  modeTurn = "";
   widgetDraft = null;
   clearSuggestions();
   sequence++;
@@ -685,7 +691,12 @@ async function refresh(force = false, route = null) {
     if (route || selected !== next.selected) {
       if (selected && !lost) {
         if (prompt.value || attachments.length)
-          drafts.set(selected, { text: prompt.value, attachments, mode });
+          drafts.set(selected, {
+            text: prompt.value,
+            attachments,
+            mode,
+            modeTurn,
+          });
         else drafts.delete(selected);
       }
       closePanel();
@@ -738,6 +749,7 @@ async function refresh(force = false, route = null) {
       model = state.model;
       level = state.thinking;
       mode = drafts.get(selected)?.mode || (worker(p) ? "prompt" : "message");
+      modeTurn = drafts.get(selected)?.modeTurn || "";
     } else {
       if (model === previous.model) model = state.model;
       if (level === previous.thinking) level = state.thinking;
@@ -1076,12 +1088,24 @@ function composerStatus(p) {
     return '<span class="status off"></span>Choose a model';
   return '<span class="status"></span>Agent ready';
 }
+// A session can start another turn (or the server can restart) while this
+// control is on screen. Capture the displayed turn, including its instance.
+const turnControl = (id, name) =>
+  JSON.stringify({ id, token: state.live.turn, name });
+const currentTurn = ({ id, token }) =>
+  !!token &&
+  id === selected &&
+  item()?.running &&
+  worker(item()) &&
+  token === state.live.turn;
+const queuedMode = (mode) => mode === "steer" || mode === "follow_up";
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
   if (!canRun && mode !== "request") mode = "message";
   if (!isRoom && mode === "request") mode = "message";
-  if (!p.running && (mode === "steer" || mode === "follow_up")) mode = "prompt";
+  if (!p.running && queuedMode(mode) && !prompt.value) mode = "prompt";
+  if (!prompt.value && mode === "prompt") modeTurn = "";
   const setup = mode === "prompt" && !p.running && !state.models.length;
   if (!isRoom) renderWelcome(canRun, setup);
   const ideas = $("#starters");
@@ -1139,7 +1163,7 @@ function renderComposer(p) {
   else actions = icon("chat") + "Message";
   actions += '<span class="end"></span>';
   if (p.running && canRun)
-    actions += ib("abort", "Stop agent", "stop", "", "danger");
+    actions += ib("abort", "Stop agent", "stop", turnControl(p.id), "danger");
   if (setup) {
     if (owner())
       actions += button(
@@ -1380,7 +1404,7 @@ function renderChat(p) {
           "agent-dialog",
           d.title || "Approval required",
           "chat",
-          d.id,
+          turnControl(p.id, d.id),
           "outline",
         ),
       )
@@ -1514,13 +1538,30 @@ async function sendOnce(p, text) {
     attachments,
     revision,
   ]);
-  if (pendingSend?.key !== key) {
+  // A poll may also change model defaults. They have no bearing on the
+  // identity of a queued text retry, even after its turn has finished.
+  const retryQueue =
+    queuedMode(pendingSend?.op) &&
+    pendingSend.mode === mode &&
+    pendingSend.body.id === p.id &&
+    pendingSend.body.text === text;
+  if (!retryQueue && pendingSend?.key !== key) {
+    const token = mode === "prompt" ? modeTurn || state.live.turn : modeTurn;
+    if (
+      (queuedMode(op) || (mode === "prompt" && modeTurn)) &&
+      !currentTurn({ id: p.id, token })
+    )
+      throw new Error(
+        "This turn has finished. Choose a message mode for your draft.",
+      );
     pendingSend = {
       key,
       op,
+      mode,
       body: {
         id: p.id,
         text,
+        ...(queuedMode(op) && { token }),
         ...revision,
         ...(model !== state.model && { model }),
         ...(level !== state.thinking && { thinking: level }),
@@ -2363,8 +2404,18 @@ function choices() {
   if (worker(p)) {
     if (p.running)
       list +=
-        button("mode", "Steer agent", "right", "steer") +
-        button("mode", "Queue follow-up", "plus", "follow_up");
+        button(
+          "queue-mode",
+          "Steer agent",
+          "right",
+          turnControl(p.id, "steer"),
+        ) +
+        button(
+          "queue-mode",
+          "Queue follow-up",
+          "plus",
+          turnControl(p.id, "follow_up"),
+        );
     else list += button("mode", "Ask agent", "terminal", "prompt");
   } else if (p.kind === "session")
     list += button("mode", "Request a run", "inbox", "request");
@@ -2455,9 +2506,10 @@ function chooseModel(value) {
   renderComposer(item());
   prompt.focus();
 }
-function agentDialog(id) {
-  const d = state.live.dialogs.find((d) => d.id === id);
-  if (!d) return;
+function agentDialog(turn) {
+  const credential = auth;
+  const d = state.live.dialogs.find((d) => d.id === turn.name);
+  if (!d || !currentTurn(turn)) return;
   const control =
     d.method === "select"
       ? '<select name="text">' +
@@ -2478,17 +2530,41 @@ function agentDialog(id) {
       "</pre>" +
       control +
       '<div class="line">' +
-      button("agent-dialog-cancel", "Decline", "close", id, "outline") +
+      button("agent-dialog-cancel", "Decline", "close", "", "outline") +
       submit(d.method === "confirm" ? "Confirm" : "Submit") +
       "</div>",
-    (data) =>
-      update("dialog", {
-        id: selected,
-        name: id,
-        flag: true,
-        text: data.text || "",
-      }),
+    (data) => respond(true, data.text || ""),
   );
+  const form = $("#dialogForm");
+  form.querySelector("[data-act=agent-dialog-cancel]").onclick = (e) => {
+    e.stopPropagation();
+    run(() => respond(false));
+  };
+  async function respond(flag, text = "") {
+    if (form.inert || !form.isConnected || !modal.open || credential !== auth)
+      return;
+    if (
+      !currentTurn(turn) ||
+      !state.live.dialogs.some((entry) => entry.id === turn.name)
+    ) {
+      modal.close();
+      return toast(
+        "This approval is no longer active. Review the current turn.",
+      );
+    }
+    form.inert = true;
+    try {
+      await api("dialog", {
+        ...turn,
+        flag,
+        text,
+        ...(flag ? {} : { kind: "cancel" }),
+      });
+    } finally {
+      if (form.isConnected) modal.close();
+    }
+    await refresh(true);
+  }
 }
 
 const terminals = new Map();
@@ -3163,12 +3239,18 @@ async function act(key, value, size) {
       }
       break;
     }
-    case "mode":
-      mode = value;
+    case "queue-mode":
+    case "mode": {
+      const target = key === "queue-mode" ? JSON.parse(value) : null;
       modal.close();
+      if (target && !currentTurn(target))
+        return toast("This turn has finished. Review the current turn.");
+      mode = target?.name || value;
+      modeTurn = target?.token || "";
       renderComposer(item());
       prompt.focus();
       break;
+    }
     case "attach":
       attach([{ document: id }]);
       break;
@@ -3230,14 +3312,16 @@ async function act(key, value, size) {
       await update(key, { id: selected, subject: id });
       break;
     case "agent-dialog":
-      agentDialog(value);
+      agentDialog(JSON.parse(value));
       break;
-    case "agent-dialog-cancel":
-      await update("dialog", { id: selected, name: value, kind: "cancel" });
+    case "abort": {
+      const turn = JSON.parse(value);
+      if (!currentTurn(turn))
+        return toast("This turn has finished. Review the current turn.");
+      await api("abort", turn);
+      await refresh(true);
       break;
-    case "abort":
-      await update("abort", { id: selected });
-      break;
+    }
     case "resend": {
       const entry = state.events.find((e) => e.id === id);
       if (busy || !canResend(entry, p)) break;
