@@ -237,14 +237,18 @@ test("the browser and Mac checks depend only on their own builds", () => {
     "chromium",
     "webkit",
   ]);
-  assert.deepEqual(
-    jobs["mac-test"].strategy.matrix.include
+  const macRunners = (name) =>
+    jobs[name].strategy.matrix.include
       .map(({ arch, runner }) => [arch, runner])
-      .sort(),
-    [
-      ["amd64", "macos-26-intel"],
-      ["arm64", "macos-latest"],
-    ],
+      .sort();
+  assert.deepEqual(macRunners("mac-test"), [
+    ["amd64", "macos-15-intel"],
+    ["arm64", "macos-latest"],
+  ]);
+  assert.deepEqual(
+    macRunners("signed-smoke"),
+    macRunners("mac-test"),
+    "test published downloads on the same hardware and OS as the Mac archives",
   );
   for (const name of ["mac", "linux"]) {
     assert.equal(jobs[name].needs, "request");

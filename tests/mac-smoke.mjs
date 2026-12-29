@@ -18,9 +18,14 @@ const deadline = setTimeout(() => {
       { timeout: 5000, killSignal: "SIGKILL" },
     );
     if (result.status === 0) {
-      const graph = readFileSync(file, "utf8").split("Call graph:")[1];
-      if (graph)
-        console.error(graph.split("Total number in stack")[0].slice(0, 16000));
+      // The top of a long SwiftUI stack can be entirely framework
+      // bookkeeping. Keep the blocked end of the main thread.
+      const graph = readFileSync(file, "utf8")
+        .split("Call graph:")[1]
+        ?.split("Total number in stack")[0]
+        .trim()
+        .split(/\n\s*\d+ Thread_/)[0];
+      if (graph) console.error(graph.replace(/^[ \t+]+/gm, "").slice(-16000));
     } else console.error("Could not sample the stalled launcher");
   } finally {
     app.kill("SIGKILL");

@@ -24,7 +24,9 @@ if [ -z "${BW_WINDOW_TEST:-}" ]; then
   BW_WINDOW_TEST="$root/mac-window"
   xcrun swiftc -swift-version 6 -parse-as-library mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o "$BW_WINDOW_TEST"
 fi
+echo "Checking quit choices with AppKit"
 "$BW_WINDOW_TEST"
+echo "Launching the SwiftUI workspace with its bundled server"
 node tests/mac-smoke.mjs "$app"
 test -f "$root/data/site.json"
 test ! -e "$root/data/native-workspace-v1.json"
