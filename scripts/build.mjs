@@ -43,6 +43,8 @@ try {
   if (process.env.TARGET === "darwin_amd64") {
     // Full LTO avoids invalid x86_64 Mach-O relocations with Blood 0.0.23.
     args.push("--target", "x86_64-apple-darwin", "--lto", "full");
+  } else if (process.env.TARGET === "darwin_arm64" && process.arch !== "arm64") {
+    args.push("--target", "aarch64-apple-darwin");
   }
   execFileSync(
     "blood",

@@ -1,0 +1,40 @@
+name: Mac host build
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mac-host.yml'
+      - 'scripts/mac.sh'
+      - 'scripts/build.mjs'
+      - 'tests/mac-rebuild.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-host-${{ github.ref }}
+  cancel-in-progress: true
+
+# Archive builds use an explicit cross-target. Exercise the local default
+# on a real Intel host when the build scripts change.
+jobs:
+  intel:
+    name: Verify the Intel developer build
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
+        with:
+          github_token: ${{ github.token }}
+      - name: Build without an explicit target
+        run: |
+          test "$(uname -m)" = x86_64
+          blood pkg fetch
+          npm ci --ignore-scripts --no-audit --no-fund
+          env -u TARGET npm run build:mac
+          for f in build/Bloodwaffle.app/Contents/MacOS/* mac/build/*.a; do
+            lipo "$f" -verify_arch x86_64
+          done
+          sh tests/mac-rebuild.sh

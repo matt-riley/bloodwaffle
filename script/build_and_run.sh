@@ -16,6 +16,12 @@ if running; then
   echo "Quit the running copy in $app before rebuilding." >&2
   exit 1
 fi
+# Keep development state out of the installation and the checked-out project.
+workspace=$(printf '%s' "$PWD" | shasum -a 256 | cut -c1-16)
+dev="$HOME/Library/Application Support/Bloodwaffle Development/$workspace"
+export BLOODWAFFLE_DIR="${BLOODWAFFLE_DIR:-$dev/data}"
+export BLOODWAFFLE_FOLDER="${BLOODWAFFLE_FOLDER:-$dev/project}"
+export BLOODWAFFLE_PORT="${BLOODWAFFLE_PORT:-18798}"
 if command -v mise >/dev/null; then
   mise exec -- npm run build:mac
 else

@@ -10,13 +10,20 @@ contents="$app/Contents"
 mkdir -p mac/build "$contents/MacOS" "$contents/Resources"
 export SDKROOT
 SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-arch=arm64
 mode=${1:-}
 set -- --release
-if [ "${TARGET:-}" = darwin_amd64 ]; then
-  arch=x86_64
-  set -- "$@" --target x86_64-apple-darwin --lto full
-fi
+host="$(uname -m)"
+case "${TARGET:-$host}" in
+  x86_64|darwin_amd64)
+    arch=x86_64
+    export TARGET=darwin_amd64
+    set -- "$@" --target x86_64-apple-darwin --lto full ;;
+  arm64|darwin_arm64)
+    arch=arm64
+    export TARGET=darwin_arm64
+    if [ "$host" != arm64 ]; then set -- "$@" --target aarch64-apple-darwin; fi ;;
+  *) echo "Choose darwin_arm64 or darwin_amd64 for TARGET." >&2; exit 2 ;;
+esac
 # Archive the Swift targets and link the macOS slice of the pinned XCFramework.
 build_ui() {
   xcrun swift build --package-path mac/Swift --scratch-path build/ghostty \
@@ -38,6 +45,9 @@ products="$(build_ui --show-bin-path)"
 ghostty=build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64
 cp "$products/libWaffleUI.a" mac/build/libWaffleUI.a
 install -m 644 "$ghostty/libghostty.a" mac/build/libghostty.a
+for archive in mac/build/libWaffleUI.a mac/build/libghostty.a; do
+  lipo "$archive" -verify_arch "$arch"
+done
 ditto "$ghostty/Headers/Licenses" "$contents/Resources/Licenses"
 install -m 644 build/ghostty/checkouts/DisplayLink/LICENSE "$contents/Resources/Licenses/DisplayLink.txt"
 ditto "$products/GhosttyKit_GhosttyTerminal.bundle" "$contents/Resources/GhosttyKit_GhosttyTerminal.bundle"
@@ -52,6 +62,9 @@ done
 sh scripts/notices.sh "$stage/legal"
 cp mac/Bloodwaffle.icns "$stage/legal/NOTICE.txt" "$contents/Resources/"
 cp "${BW_BINARY:-bloodwaffle}" "$contents/MacOS/bloodwaffle-server"
+for binary in "$contents/MacOS/"*; do
+  lipo "$binary" -verify_arch "$arch"
+done
 codesign --force --sign - --timestamp=none "$contents/MacOS/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --deep "$app"

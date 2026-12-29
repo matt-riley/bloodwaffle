@@ -139,7 +139,7 @@ npm run build
 ./bloodwaffle --version
 ```
 
-These examples assume mise is activated in your shell. If the pinned Blood binary is already on `PATH`, skip `mise install`. For the native Mac app, run `npm run build:mac` to create `build/Bloodwaffle.app` or `./script/build_and_run.sh` to build and launch it. For fast development, use `npm run assets` and `blood build --dev -o bloodwaffle`. Development builds load `web/` next to the executable. Release builds use an isolated copy of the sources and embed the same assets.
+These examples assume mise is activated in your shell. If the pinned Blood binary is already on `PATH`, skip `mise install`. For the native Mac app, run `npm run build:mac` to create `build/Bloodwaffle.app` or `./script/build_and_run.sh` to build and launch it. The default target matches the Mac running the build. Set `TARGET=darwin_amd64` or `TARGET=darwin_arm64` for a specific architecture. The development launcher gives each checkout a separate site and sample project under `~/Library/Application Support/Bloodwaffle Development/` and uses port 18798. Override `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` or `BLOODWAFFLE_PORT` explicitly when needed. For fast development, use `npm run assets` and `blood build --dev -o bloodwaffle`. Development builds load `web/` next to the executable. Release builds use an isolated copy of the sources and embed the same assets.
 
 ## Verify
 
