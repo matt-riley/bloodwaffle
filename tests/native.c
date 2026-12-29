@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <stdio.h>
+#include <signal.h>
+static int inspect_child(const char *, char *const[], char *const[]);
 static int read_fault, sync_fault, read_attempts, sync_calls;
 static const char *swap_from, *swap_to;
 static ssize_t test_read(int fd, void *data, size_t count) {
@@ -34,14 +36,14 @@ static int test_sync(int fd) {
     return fsync(fd);
 }
 static int lock_error;
-static int waits;
+static int waits = -1;
 static int test_lock(int fd, int flags) {
     (void)fd; (void)flags;
     errno = lock_error;
     return -1;
 }
 static pid_t test_wait(pid_t pid, int *status, int flags) {
-    (void)status; (void)flags;
+    if (waits < 0) return waitpid(pid, status, flags);
     if (!waits++) { errno = EINTR; return -1; }
     return pid;
 }
@@ -59,7 +61,7 @@ static ssize_t test_write(int fd, const void *buf, size_t count) {
     assert(++write_calls <= 8);
     if (write_calls == 2) {
         if (write_scenario == 2) return 0;
-        errno = write_scenario == 1 ? EINTR : ENOSPC;
+        errno = write_scenario == 1 ? EINTR : write_scenario == 4 ? EAGAIN : ENOSPC;
         return -1;
     }
     return write(fd, buf, count > 2 ? 2 : count);
@@ -69,10 +71,12 @@ static ssize_t test_write(int fd, const void *buf, size_t count) {
 #define write test_write
 #define flock test_lock
 #define waitpid test_wait
+#define execve inspect_child
 #define linkat test_linkat
 #include "../src/host.c"
 #undef linkat
 #undef waitpid
+#undef execve
 #undef flock
 #undef write
 #undef fsync
@@ -86,6 +90,7 @@ static CURLMcode test_add(CURLM *multi, CURL *easy) {
 #define curl_multi_add_handle test_add
 #include "../src/transport.c"
 #undef curl_multi_add_handle
+#include "terminal.h"
 
 static void check_empty(int id) {
     Transfer *t = &transfers[id - 1];
@@ -349,7 +354,13 @@ int main(void) {
     // Reject a local URL at the transport boundary before any transfer.
     const char url[] = "file:///dev/null";
     assert(!bw_connect(url,strlen(url),"",0,"",0));
+    waits = 0;
     assert(reap_child(42,0)==42 && waits==2);
+    waits = -1;
+    terminal_ownership(0);
+    terminal_ownership(1);
+    terminal_writes();
+    terminal_inheritance();
     int fd = open("/dev/null", O_WRONLY | O_APPEND);
     assert(fd >= 0 && configure_master(fd));
     assert((fcntl(fd,F_GETFL) & (O_APPEND|O_NONBLOCK))==(O_APPEND|O_NONBLOCK));

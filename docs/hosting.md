@@ -213,6 +213,8 @@ For repeatable measurements of workspace size, save costs and interactive latenc
 
 The browser pauses state polling in a hidden tab. The Mac app polls an inactive or covered window every six seconds. Failed state reads back off to at most 15 seconds. Returning to a visible window or tab refreshes the state immediately. Terminal output continues to drain in the background, with slower polling when the shell is idle. After 20 minutes without foreground activity or new input, the server closes the shell. Background drainage and duplicate replies do not renew that deadline.
 
+Temporary backpressure keeps only unwritten terminal input queued. A hard write failure closes the handle and reports an error. Some bytes may already have reached the shell. Check the command's effects before entering it again. Closing a terminal ends jobs still in its session, even after the interactive shell exits. A job that deliberately starts its own session can outlive the terminal.
+
 ### Back up and restore
 
 Run `bloodwaffle backup` while the server is running or stopped. It prints the path to a private snapshot of the last committed `site.json` in the data directory. Pass the same `--dir` as the server. A live backup excludes partial replies, open terminals and other in-memory state. It includes attachments, private model history, project paths, grants and hashed sign-in credentials. Keep a protected copy off the host. Manual backups remain until you remove them.

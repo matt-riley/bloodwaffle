@@ -3683,6 +3683,32 @@ test("closing a PTY ends job-control groups that keep running after a hangup", a
   await assert.rejects(stat(join(folder, "orphan")), { code: "ENOENT" });
 });
 
+test("backpressured terminal input survives a retry exactly once through EOF", async (t) => {
+  const { call, api, token, folder } = await agent(t);
+  const key = await call("term-open", { id: 2 });
+  const request = { id: 2, token: key.token, subject: 80, version: 24 };
+  const text = "abcdefghijklmnop".repeat(2048);
+  const suffix = "end";
+  await call("term", {
+    ...request,
+    serial: 1,
+    text: `stty raw -echo; echo ready > raw; sleep 1; dd bs=1 count=${text.length + suffix.length} > typed 2>/dev/null; exit\r`,
+  });
+  await until(() => stat(join(folder, "raw")).catch(() => false));
+  const packet = { ...request, serial: 2, text };
+  const ack = await call("term", packet);
+  assert.equal(ack.serial, 2);
+  assert.deepEqual(await call("term", packet), ack);
+  await call("term", { ...request, serial: 3, text: suffix });
+  let serial = 3;
+  await until(
+    async () => (await call("term", { ...request, serial: ++serial })).ended,
+  );
+  assert.equal(await readFile(join(folder, "typed"), "utf8"), text + suffix);
+  await api(token, { ...packet, op: "term" }, 404);
+  await api(token, { ...request, op: "term-close" }, 404);
+});
+
 test("terminal retries return the last reply without duplicating accepted input", async (t) => {
   const { call, api, token, folder } = await agent(t);
   const key = await call("term-open", { id: 2 });
