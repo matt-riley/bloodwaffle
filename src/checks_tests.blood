@@ -1,0 +1,64 @@
+namespace bloodwaffle
+
+test "common runner summaries need nonempty successes without failures" {
+    for output in [
+        "ok  \texample.test/project/pkg\t0.011s",
+        "ok  \texample.test/project/pkg\t(cached)",
+        "  2 passing (14ms)",
+        "Ran 2 tests in 0.001s\n\nOK (skipped=1)",
+        "Ran 1 test in 0.001s\n\nOK",
+        "1 success / 0 failures / 0 errors / 0 pending : 0.003 seconds",
+        "3 successes / 0 failures / 0 errors / 1 pending : 0.01 seconds",
+    ] { assert test_activity(output) is .Ran }
+    for output in [
+        "ok  \texample.test/project/pkg\t0.011s [no tests to run]",
+        "0 passing (1ms)\n  2 pending",
+        "Ran 0 tests in 0.000s\n\nOK",
+        "Ran 2 tests in 0.001s\n\nOK (skipped=2)",
+        "0 successes / 0 failures / 0 errors / 1 pending : 0.01 seconds",
+    ] { assert test_activity(output) is .Empty }
+    for output in [
+        "ok  \texample.test/project/pkg\t0.011s\nFAIL",
+        "1 passing (20ms)\n1 failing",
+        "1 passed, 1 failed in 0.3s",
+        "Ran 2 tests in 0.01s\n\nFAILED (failures=1)",
+        "1 success / 1 failure / 0 errors / 0 pending : 0.01 seconds",
+    ] { assert test_activity(output) is .Failed }
+    assert test_activity("ok example.test/project/pkg 0.01s\nFAIL", "example.test/project/pkg") is .Failed
+    assert test_activity("pass 3\nfail 0") is .Ran
+    for output in ["ok package elapsed", "Ran 3 tests in 0.1s", "Ran 3 tests in (cached)\nOK", "Running 6 tests", "1 passing through"] {
+        assert test_activity(output) is .Unknown
+    }
+}
+
+test "scoped runner flags and relative directories keep project boundaries" {
+    let files: Vec<str> = ["lib/package.json", "other/package.json", "pkg/pyproject.toml", "go.mod", "inner/go.mod"]
+    for cmd in ["cd ./lib/ && mocha", "cd lib/ && npx mocha --reporter spec", "cd ./lib/. && mocha tests/app.spec.js"] {
+        assert check_covers(cmd, "lib/app.js", files)
+        assert !check_covers(cmd, "other/app.js", files)
+        assert evidence_kind(cmd) == "project tests"
+    }
+    for cmd in ["cd ./pkg/ && pytest -q", "cd pkg/ && python3 -m pytest -v tests/test_app.py",
+        "cd pkg/ && python -m unittest discover -v", "cd pkg/ && python3 -m unittest -q"] {
+        assert check_covers(cmd, "pkg/app.py", files)
+        assert !check_covers(cmd, "app.py", files)
+        assert evidence_kind(cmd) == "project tests"
+    }
+    for cmd in ["go test -v ./lib/", "go test -count=1 ./lib/...", "go test -race ./..."] {
+        assert check_covers(cmd, "lib/app.go", files)
+        assert !check_covers(cmd, "inner/app.go", files)
+    }
+    assert check_covers("go test -v", "main.go", files)
+    assert !check_covers("go test -v", "lib/app.go", files)
+    assert check_covers("cd lib/ && busted -v", "lib/app.lua", files)
+    assert evidence_kind("busted -v") == "project tests"
+    for cmd in ["cd lib/ && mocha --grep selected", "cd lib/ && mocha unrelated.spec.js", "cd lib/ && mocha | cat",
+        "cd ./lib/../lib && mocha"] { assert !check_covers(cmd, "lib/app.js", files) }
+    for cmd in ["pytest -q -k one", "python3 -m unittest discover -s other", "pytest -q tests/test_other.py"] {
+        assert !check_covers(cmd, "app.py", files)
+    }
+    assert !check_covers("go test ./lib -run None", "lib/app.go", files)
+    assert !check_covers("busted --filter pattern", "lib/app.lua", files)
+    assert !check_covers("mocha other/tests/app.spec.js", "app.js", files)
+    assert !check_covers("pytest pkg/tests/test_app.py", "app.py", files)
+}

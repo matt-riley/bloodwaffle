@@ -6287,6 +6287,72 @@ test("zero and skipped-only test runs stay unverified and unknown output is labe
   }
 });
 
+test("Go verification credits the changed package only after a nonempty run at its current revision", async (t) => {
+  let name;
+  const { call, dir, done, folder, requests } = await agent(t, {
+    toolPath: true,
+    respond: ({ messages }) => {
+      if (messages.at(-1).content === "Check " + name)
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "pkg/" + name + ".go", content: "package pkg\n" },
+            },
+            { name: "bash", args: { command: "go test -count=1 ./..." } },
+          ],
+        };
+      return { text: "Explained." };
+    },
+  });
+  await writeFile(join(folder, "go.mod"), "module example.test/demo\n");
+  await mkdir(join(dir, "../tools"));
+  for (const [label, script, expected] of [
+    [
+      "passing",
+      "echo 'ok example.test/demo/pkg 0.003s'",
+      /Passed · project tests/,
+    ],
+    ["unrelated", "echo 'ok example.test/demo/other 0.003s'", /Unverified/],
+    [
+      "empty",
+      "echo '? example.test/demo/pkg [no test files]'\necho 'ok example.test/demo/other 0.003s'",
+      /No tests ran/,
+    ],
+    [
+      "changed",
+      "echo '// edited by test' >> pkg/changed.go\necho 'ok example.test/demo/pkg 0.003s'",
+      /Unverified/,
+    ],
+    [
+      "failed",
+      "echo 'FAIL example.test/demo/pkg 0.001s'\nexit 1",
+      /Failed · project tests/,
+    ],
+  ]) {
+    name = label;
+    await writeFile(join(dir, "../tools/go"), "#!/bin/sh\n" + script + "\n", {
+      mode: 0o700,
+    });
+    const before = requests.length;
+    const { id } = await call("prompt", { id: 2, text: "Check " + label });
+    const approval = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: approval.id, flag: true });
+    const result = await done(id);
+    const report = result.events.find((e) => e.kind === "verification").text;
+    assert.match(report, expected);
+    if (label !== "passing")
+      assert.doesNotMatch(report, /Passed · project tests/);
+    const reminders = requests
+      .slice(before)
+      .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
+    assert.equal(reminders.length, label === "passing" ? 0 : 1);
+    assert.equal(result.events.at(-1).text, "Explained.");
+  }
+});
+
 test("an open terminal blocks inherited project changes until closed but permits unchanged and unrelated roots", async (t) => {
   const { call, folder } = await agent(t);
   const other = join(folder, "other");
