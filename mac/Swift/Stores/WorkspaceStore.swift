@@ -900,7 +900,8 @@ final class WorkspaceStore {
             if let pending = pendingSends[item.id] {
                 command = pending
             } else {
-                command = try submission(outgoing, text: text, item: item, state: state)
+                command = try outgoing.submission(text: text, item: item, state: state,
+                                                  instance: instance, requestId: UUID().uuidString)
                 pendingSends[item.id] = command
             }
             let answer: Answer
@@ -931,55 +932,14 @@ final class WorkspaceStore {
         }
     }
 
-    private func submission(_ outgoing: Draft, text: String, item: Place, state: Snapshot) throws -> Command {
-        if let problem = outgoing.deliveryProblem(in: state) { throw ClientError.rejected(problem) }
-        let requestID = UUID().uuidString
-        switch outgoing.audience {
-        case .request, .requestPlan:
-            let message = outgoing.audience == .requestPlan ? "/plan " + text : text
-            guard message.utf8.count <= 65536, outgoing.attachments.isEmpty else {
-                throw ClientError.rejected("Use up to 64 KiB of text without attachments.")
-            }
-            return Command(op: "request", id: item.id, text: message, requestId: requestID)
-        case .team:
-            return Command(op: "message", id: item.id, kind: item.isSpace ? "session" : nil,
-                           text: text, requestId: requestID)
-        case .steer, .followUp:
-            guard state.canReview else { throw ClientError.rejected("Agent access changed.") }
-            return Command(op: outgoing.audience == .steer ? "steer" : "follow_up", id: item.id,
-                           text: text, token: state.live.turn, requestId: requestID)
-        case .agent:
-            guard !outgoing.needsPlanReview else {
-                throw ClientError.rejected("Choose a planning action or explicitly switch message mode first.")
-            }
-            let plan = outgoing.plan
-            if let plan, !state.actions.contains(plan) {
-                throw ClientError.rejected("This planning action is no longer available. Review the session first.")
-            }
-            if !outgoing.attachments.isEmpty {
-                if ["/plan","/plan edit","/plan approve","/plan off","/plan exit","/plan cancel"].contains(text) {
-                    throw ClientError.rejected("Remove attachments before using this plan control.")
-                }
-            }
-            let files = try outgoing.promptFiles(in: state, instance: instance)
-            let reviewed = state.modelCatalog != nil
-            return Command(op: plan == nil ? "prompt" : "plan", id: item.id, subject: plan?.subject,
-                           version: plan?.version, name: reviewed ? state.effectiveModel(outgoing.model) : nil,
-                           kind: reviewed ? "reviewed-model" : nil, text: text, model: outgoing.selectedModel,
-                           thinking: outgoing.selectedThinking, token: state.modelCatalog,
-                           cursor: reviewed ? state.effectiveThinking(outgoing.thinking) : nil,
-                           folder: reviewed || files != nil ? state.folder : nil, requestId: requestID, files: files)
-        }
-    }
-
     // A second window can resolve a dialog while this window is reviewing it.
     // Only send the exact decision still on screen, once per server acknowledgment.
     func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil) async {
         guard selection == id, detail?.pendingDecision == decision,
               turn == nil || turn == detail?.live.turn, submitted[id] != decision.id else { return }
         await write {
-            _ = try await api.perform(Command(op: "dialog", id: id, name: decision.id,
-                                              text: allow ? text : "", flag: allow, token: detail?.live.turn))
+            _ = try await api.perform(Command.turn("dialog", id: id, turn: detail?.live.turn,
+                                                   name: decision.id, flag: allow, text: text))
             submitted[id] = decision.id
         }
     }
@@ -1004,13 +964,15 @@ final class WorkspaceStore {
 
     func control(_ request: Command) async {
         guard request.id == selection, let state = detail, state.current?.canWrite == true else { return }
-        var command = request
-        if command.op == "abort" {
+        if request.op == "abort" {
             guard state.canReview, state.current?.running == true,
-                  command.token == nil || command.token == state.live.turn else { return }
-            command.token = state.live.turn
+                  request.token == nil || request.token == state.live.turn else { return }
+            await write {
+                _ = try await api.perform(Command.turn("abort", id: state.selected, turn: state.live.turn))
+            }
+        } else {
+            await write { _ = try await api.perform(request) }
         }
-        await write { _ = try await api.perform(command) }
     }
 
     func openBrowser() async {

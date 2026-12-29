@@ -45,9 +45,7 @@ final class AccessEditor {
     @discardableResult
     func change(_ command: Command) async throws -> Answer {
         try await apply { stamp in
-            var request = command
-            request.token = stamp
-            return try await api.perform(request)
+            try await api.perform(command.reviewedAccess(stamp))
         }
     }
 

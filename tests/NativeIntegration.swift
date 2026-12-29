@@ -4,6 +4,10 @@ import AppKit
 @main @MainActor
 struct NativeIntegration {
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--request-contract" {
+            try encodeRequests()
+            return
+        }
         let key = String(repeating: "a", count: 64)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798@other.invalid/#owner=\(key)") == nil)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
@@ -408,9 +412,10 @@ struct NativeIntegration {
         await store.declineRequest(in: destination, event: declined.id)
         try await wait("declined request") { store.detail?.current?.pending == 1 }
         let run = store.detail!.approving(approved.id)!
-        precondition(run.command.model == nil && run.command.thinking == nil)
-        precondition(run.command.kind == "reviewed-model" && run.command.name == "localtest/alternate")
-        precondition(run.command.folder == store.detail?.folder && run.command.cursor == "medium")
+        let runCommand = try run.command
+        precondition(runCommand.model == nil && runCommand.thinking == nil)
+        precondition(runCommand.kind == "reviewed-model" && runCommand.name == "localtest/alternate")
+        precondition(runCommand.folder == store.detail?.folder && runCommand.cursor == "medium")
         await store.approve(run)
         try await wait("approved request") {
             store.detail?.current?.pending == 0 && store.detail?.events.last?.kind == "assistant"
@@ -551,7 +556,8 @@ struct NativeIntegration {
         store.refresh()
         try await wait("child settings") { store.detail?.thinking == "high" }
         precondition(reviewedSeven.matches(store.detail))
-        precondition(reviewedSeven.command.cursor == "medium")
+        let planCommand = try reviewedSeven.command
+        precondition(planCommand.cursor == "medium")
         _ = try await api.perform(Command(op: "defaults", id: destination, thinking: "low"))
         store.refresh()
         try await wait("session settings") { store.detail?.approval?.thinking == "low" }
