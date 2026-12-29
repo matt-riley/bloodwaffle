@@ -1571,9 +1571,20 @@ async function pairedTurn(t, approval = false) {
       await fixture.stop();
       await fixture.start();
       for (const p of [page, peer]) await p.unroute("**/api", pause);
+      // Only the delayed Stop should come from the old instance. Reload
+      // the sending device so its model review belongs to the new server.
+      await peer.reload();
+      await btn(peer, "Send").waitFor();
     }
     await peer.locator("#prompt").fill("Replacement task");
+    const sent = apiResponse(peer, "prompt");
     await click(peer, "Send");
+    const reply = await sent;
+    assert.equal(reply.status(), 200);
+    assert.equal(
+      reply.request().postDataJSON().token,
+      (await snapshot()).modelCatalog,
+    );
     await ready(peer, 2);
     const live = (await snapshot()).live;
     assert.ok(live.turn && live.turn !== first.turn);
