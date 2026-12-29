@@ -181,7 +181,7 @@ enum AccountChange {
     Redeem(Redemption)
     Issue(Ticket)
     Logout
-    LogoutAll
+    LogoutAll(Option<LocalLink>)
     Revoke
     Withdraw
 }
@@ -208,7 +208,7 @@ fn prepare_account(db: Site, who: u64, a: Action, now: u64, dir: str) -> Account
             .Redeem(prepare_redemption(db, ticket, who, if accept { "" } else { a.name.clone() }, now)?)
         }
         "logout" => .Logout
-        "logoutAll" => .LogoutAll
+        "logoutAll" => .LogoutAll(if who == OWNER { current_owner_link(dir)? } else { .None })
         "revoke" => {
             if a.id == 0 { fail missing() }
             .Revoke
@@ -236,7 +236,10 @@ fn account(mut db: Site, who: u64, a: Action, digest: str, now: u64, move change
         }
         .Redeem(plan) => result = apply_redemption(mut db, move plan)?
         .Logout => db.logins.retain { l => l.digest != digest }
-        .LogoutAll => {
+        .LogoutAll(current) => {
+            // Revoke only the host link observed in preflight. A concurrent
+            // CLI login can replace login.json while the site is published.
+            if current is .Some(link) { db.ownerClaim = link.digest }
             db.logins.retain { l => l.person != who }
             db.tickets.retain { t => t.person != who && (t.person == 0 || t.issuedBy != who) }
         }

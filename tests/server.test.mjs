@@ -3053,24 +3053,89 @@ test("terminal retries return the last reply without duplicating accepted input"
   assert.equal(await readFile(join(folder, "typed.txt"), "utf8"), "xy");
 });
 
-test("an owner link survives a failed site commit and becomes single use on success", async (t) => {
-  const { dir, api, link, cli } = await setup(t);
+async function withBlockedSiteCommit(dir, operation) {
   const file = join(dir, "site.json");
-  const joinOwner = { op: "join", kind: "owner", token: link };
   await rename(file, file + ".saved");
   await mkdir(file);
   try {
-    await api("", joinOwner, 503);
+    await operation();
   } finally {
     await rename(file, file + ".blocked");
     await rename(file + ".saved", file);
   }
+}
+
+test("an owner link survives a failed site commit and becomes single use on success", async (t) => {
+  const { dir, api, link, cli } = await setup(t);
+  const joinOwner = { op: "join", kind: "owner", token: link };
+  await withBlockedSiteCommit(dir, () => api("", joinOwner, 503));
   const { token } = await api("", joinOwner);
   await api("", joinOwner, 410);
   assert.equal((await api(token, { op: "devices" })).length, 1);
   const fresh = cli("login").split("#owner=")[1];
   await api("", { ...joinOwner, token: fresh });
   await api("", { ...joinOwner, token: fresh }, 410);
+});
+
+test("owner-wide sign-out revokes host and device links with the account, even after restart", async (t) => {
+  const { dir, api, link, cli, stop, start } = await setup(t);
+  const redeem = (token, status) =>
+    api("", { op: "join", kind: "owner", token }, status);
+  const { token } = await redeem(link);
+  const { token: other } = await redeem(cli("login").split("#owner=")[1]);
+  const pair = await api(token, { op: "pair", subject: 1 });
+  const outstanding = cli("login").split("#owner=")[1];
+  const denied = async () => {
+    await api(token, { op: "devices" }, 401);
+    await api(other, { op: "devices" }, 401);
+    await api("", { op: "join", kind: "login", token: pair.token }, 410);
+    await redeem(outstanding, 410);
+  };
+  await api(token, { op: "logoutAll" });
+  await denied();
+  const site = JSON.parse(await readFile(join(dir, "site.json"), "utf8"));
+  const digest = createHash("sha256").update(outstanding).digest("hex");
+  assert.equal(site.ownerClaim, digest);
+  await stop();
+  await start();
+  await denied();
+  const fresh = cli("login").split("#owner=")[1];
+  assert.equal((await redeem(fresh)).id, 1);
+  await redeem(fresh, 410);
+});
+
+test("failed, single-device and guest sign-outs preserve the pending owner link", async (t) => {
+  const { dir, api, link, cli } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const invite = await api(token, { op: "invite", id: 3, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Guest",
+  });
+  const pending = {
+    op: "join",
+    kind: "owner",
+    token: cli("login").split("#owner=")[1],
+  };
+  await withBlockedSiteCommit(dir, () => api(token, { op: "logoutAll" }, 503));
+  assert.equal((await api(token, { op: "devices" })).length, 1);
+  await api(guest.token, { op: "logoutAll" });
+  await api(token, { op: "logout" });
+  assert.equal((await api("", pending)).id, 1);
+  await api("", pending, 410);
+});
+
+test("owner-wide sign-out tolerates a missing host link and refuses an unreadable generation", async (t) => {
+  const { dir, api, link } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const file = join(dir, "login.json");
+  await writeFile(file, "{");
+  await api(token, { op: "logoutAll" }, 503);
+  assert.equal((await api(token, { op: "devices" })).length, 1);
+  await rename(file, file + ".invalid");
+  await api(token, { op: "logoutAll" });
+  await api(token, { op: "devices" }, 401);
 });
 
 test("send and create are one transaction and retries survive restart without duplicate sessions", async (t) => {
@@ -5953,7 +6018,9 @@ test("sign-out keeps authorised agent work but revocation stops just the selecte
       (r) => r.id === background,
     ).running,
   );
+  const outstanding = cli("login").split("#owner=")[1];
   await call("logoutAll");
+  await api("", { op: "join", kind: "owner", token: outstanding }, 410);
   const { token } = await api("", {
     op: "join",
     kind: "owner",

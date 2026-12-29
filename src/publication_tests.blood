@@ -326,3 +326,75 @@ test "a pending revocation closes a running child before sync recovers" {
         }
     }
 }
+
+// Simulate bloodwaffle login replacing the CLI link after the server read
+// the previous generation but before it publishes the account update.
+priv layer IssueOwnerLink(link: LocalLink): std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if (to.to_str() ?? "") == "/site/site.json" {
+            std.sys.Fs.write_atomic("/site/login.json", std.json.encode(link))?
+        }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}
+
+test "owner-wide sign-out claims the previous generation, preserving a concurrent CLI link" {
+    provide { Native, HostControl, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let db = fresh("Owner", "/work", 1)
+            begin_login(mut db, OWNER, "desktop", 1)
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            let old = LocalLink { digest: fingerprint(std.text.repeat("A", 64)), expires: 100 }
+            std.sys.Fs.write_atomic("/site/login.json", std.json.encode(old))?
+            let token = std.text.repeat("B", 64)
+            let newLink = LocalLink { digest: fingerprint(token), expires: 100 }
+            provide { IssueOwnerLink(newLink) } {
+                let _ = transact(mut rt, OWNER, "desktop", Action { op: "logoutAll" }, 2)?
+            }
+            assert rt.db.ownerClaim == old.digest && rt.db.logins.is_empty()
+            let restored = load_site("/site", "Owner", "/work", 3)?
+            assert restored.ownerClaim == old.digest
+            let join = Action { op: "join", kind: "owner", token }
+            let _ = transact(mut rt, 0, "", join, 4)?
+            assert rt.db.ownerClaim == newLink.digest && rt.db.logins.len() == 1
+            assert (try transact(mut rt, 0, "", join, 5)).is_err()
+        }
+    }
+}
+
+test "owner-wide sign-out cancels access and claims the link precisely on publication" {
+    provide { Native, HostControl, std.sys.Host } {
+        for stage in ["rename", "directory"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let db = fresh("Owner", "/work", 1)
+                begin_login(mut db, OWNER, "desktop", 1)
+                let login = db.logins[0].id
+                save(db, "/site")?
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let token = std.text.repeat("A", 64)
+                let link = LocalLink { digest: fingerprint(token), expires: 100 }
+                std.sys.Fs.write_atomic("/site/login.json", std.json.encode(link))?
+                let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+                rt.jobs.push_linear(Job { id: 2, who: OWNER, login, model, started: 1, children: Vec.new_linear<std.sys.IoChild>() })
+                rt.shells.push(Shell { key: "test", who: OWNER, login, id: 2, pid: -1, fd: -1, last: 1 })
+                provide { SnapshotFault(stage) } {
+                    assert (try transact(mut rt, OWNER, "desktop", Action { op: "logoutAll" }, 2)).is_err()
+                }
+                let visible = stage == "directory"
+                assert rt.syncPending == visible
+                assert (rt.db.ownerClaim == link.digest) == visible
+                assert rt.jobs.view_linear()[0].stopping == visible
+                assert rt.shells.is_empty() == visible
+                assert rt.db.logins.is_empty() == visible
+                assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                let restored = load_site("/site", "Owner", "/work", 3)?
+                assert (try check_owner_link(restored, "/site", link.digest, 4)).is_err() == visible
+            }
+        }
+    }
+}
