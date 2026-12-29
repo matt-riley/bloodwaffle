@@ -10,6 +10,7 @@ struct Attachment {
     path: str = ""
     root: str = ""
     document: u64 = 0
+    version: u64 = 0
 }
 
 struct Prepared { message: Message, label: str = "" }
@@ -140,7 +141,10 @@ fn prepare_prompt(rt: Runtime, who: u64, a: Action, prompt: str) -> Prepared nee
         if f.document != 0 {
             let i = check(rt.db, who, f.document, VIEW)?
             let doc = rt.db.places[i]
-            if doc.kind != "document" { fail invalid("Attach a document.") }
+            if doc.kind != "document" || !active(rt.db, doc.id) { fail invalid("Attach an active document.") }
+            if f.version != 0 && doc.version != f.version {
+                fail conflict("An attached document changed. Review it and attach the current version.")
+            }
             name = doc.name.clone()
             data = std.bytes.of_str(doc.text)
         } else if !f.path.is_empty() {

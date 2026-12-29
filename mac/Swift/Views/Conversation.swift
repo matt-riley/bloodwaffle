@@ -110,6 +110,7 @@ private struct EntryView: View {
     let store: WorkspaceStore
     let state: Snapshot
     let entry: Entry
+    @State private var confirmResend = false
 
     var body: some View {
         if entry.kind == "tool" || entry.kind == "tool-error" {
@@ -126,8 +127,14 @@ private struct EntryView: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(entry.name).font(.headline)
                         if entry.kind != "assistant" && entry.kind != "message" {
-                            Text(entry.kind.replacingOccurrences(of: "_", with: " ").capitalized)
+                            Text(entry.kind == "follow_up" ? "Follow-up" :
+                                entry.kind.replacingOccurrences(of: "_", with: " ").capitalized)
                                 .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let delivery = entry.deliveryTitle {
+                            Text(delivery).font(.caption.bold())
+                                .foregroundStyle(entry.delivery == "unsent" || entry.delivery == "unconfirmed"
+                                                 ? Color.orange : Color.secondary)
                         }
                         Spacer()
                         Text(entry.date, style: .time).font(.caption).foregroundStyle(.secondary)
@@ -146,6 +153,19 @@ private struct EntryView: View {
                                 .disabled(state.current?.running == true || state.models.isEmpty)
                         }
                         .disabled(store.busy || store.offline != nil)
+                    }
+                    if entry.delivery != nil && store.canResend(entry) {
+                        Button("Edit and resend") {
+                            if entry.delivery == "unconfirmed" { confirmResend = true }
+                            else { store.editForResend(entry) }
+                        }
+                        .controlSize(.small)
+                        .alert("Delivery unconfirmed", isPresented: $confirmResend) {
+                            Button("Cancel", role: .cancel) {}
+                            Button("Edit as new prompt") { store.editForResend(entry) }
+                        } message: {
+                            Text("The model may have received this message. Sending it again could duplicate work. Review the text before sending.")
+                        }
                     }
                     if entry.kind == "prompt" && !entry.detail.isEmpty {
                         Text(entry.detail).font(.caption).foregroundStyle(.secondary)

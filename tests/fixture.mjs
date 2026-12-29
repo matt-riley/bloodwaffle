@@ -49,6 +49,7 @@ async function listen(server) {
 export async function setup(
   t,
   {
+    firstPort,
     quiet = false,
     host = "",
     respond,
@@ -170,9 +171,6 @@ export async function setup(
     }
   });
   const provider = await listen(model);
-  const probe = createServer();
-  const port = await listen(probe);
-  await new Promise((r) => probe.close(r));
   await mkdir(folder);
   await mkdir(dir, { mode: 0o700 });
   const providerBase = "http://127.0.0.1:" + provider + "/v1";
@@ -200,7 +198,7 @@ export async function setup(
         },
       }),
     );
-  const base = "http://127.0.0.1:" + port;
+  let port, base;
   const exe = resolve(executable || "bloodwaffle");
   const env = {
     HOME: root,
@@ -288,7 +286,34 @@ export async function setup(
     );
     return r.ok && text ? JSON.parse(text) : null;
   }
-  const link = await start();
+  // The CLI needs a concrete port. Probe immediately before spawning,
+  // but a sibling fixture (or any process) can still bind it first.
+  // Change ports only on that exact failure during initial startup.
+  // Restarts keep their original address and every other error propagates.
+  let link;
+  for (let attempt = 0; ; attempt++) {
+    if (attempt === 0 && firstPort) port = firstPort;
+    else {
+      const probe = createServer();
+      port = await listen(probe);
+      await new Promise((resolve) => probe.close(resolve));
+    }
+    base = "http://127.0.0.1:" + port;
+    try {
+      link = await start();
+      break;
+    } catch (error) {
+      if (
+        attempt >= 3 ||
+        proc.exitCode === null ||
+        error.message.trim() !==
+          "server startup: bloodwaffle: Cannot listen on " +
+            base +
+            ". Check the port."
+      )
+        throw error;
+    }
+  }
   return {
     async crash() {
       const exited = once(proc, "exit");

@@ -60,7 +60,7 @@ The macOS archives also include **Bloodwaffle.app**. It attaches to the local se
 
 ### Native Mac workspace
 
-The native SwiftUI app shows the workspace tree, selected conversation and a collapsible details pane. Select a space and send a prompt or team message to create a session. Use **⇧⌘N** to name a session first. **⌘Return** sends, **⌘R** refreshes and **⌥⌘I** toggles details. A prompt sent during an agent run queues a follow-up. By default unsent messages stay in memory per window and session. Turn on **Settings → Drafts → Restore conversation drafts on this Mac** to recover text and audience on this Mac. Review restored messages and reselect any planning action before sending.
+The native SwiftUI app shows the workspace tree, selected conversation and a collapsible details pane. Select a space and send a prompt or team message to create a session. Use **⇧⌘N** to name a session first. **⌘Return** sends, **⌘R** refreshes and **⌥⌘I** toggles details. By default unsent messages stay in memory per window and session. Turn on **Settings → Drafts → Restore conversation drafts on this Mac** to recover text and audience on this Mac. Review restored messages and reselect any planning action before sending. Attachments stay in memory. If the app closes, review the recovered text and reattach any missing files.
 
 Open the selected item’s actions with **⇧⌘.** or right-click it. Choose **New Space** to create a child, optionally choosing a project folder as owner. You can rename, pin or archive items here. Pins are personal. Archiving hides a branch and stops its active turns. In **Archive**, restore the parent before an archived child.
 
@@ -72,7 +72,15 @@ To set up the agent on macOS, choose **Set up provider** or press **⌘,** and s
 
 In **Settings → Agent**, choose a space, session or Global under **Applies to**. Set the default model, thinking level and instructions, then save. Choose a folder for a space and review its files before enabling project instructions. **Coding tools** controls file access, Bash, confirmations and output limits. A session inherits its parent’s tools until you override them.
 
+The model menu shows the effective model and thinking level. Choose **Inherit** to follow the parent or **Provider default** to send no explicit effort. Switching providers may share earlier messages and tool results with the new provider. Open Details to see context limits and the last request’s usage. Under **Providers → Limits**, adjust limits for a managed provider.
+
+Choose a starter in an empty agent composer, type `@` for documents and trusted project skills, or type `/` at the start for templates. Use the arrow keys to select, Return or Tab to insert and Escape to dismiss. Edit the text before sending.
+
+Use the paperclip, drag files or paste files from Finder to attach local copies to a prompt. In **Files**, select **Attach to prompt** for a project file. A local attachment never creates a project file. Choose up to eight items totalling 4 MiB. UTF-8 text is limited to 256 KiB per item. Images can be PNG, JPEG, GIF or WebP. The model receives attachments and everyone in the session can read the prompt and replies.
+
 Select **Ask agent** in the composer and press **⌘Return** to send. If the reply is lost, retry the unchanged draft to recover the original submission. Editing the message or switching its audience starts a new submission. In a long conversation, scroll up to read older messages and choose **Latest** to follow the live turn again. Expand a tool call to inspect its arguments, result or error. To review every write, edit and shell command, enable **Ask before writes, edits and commands** in **Settings → Coding tools**. Some actions always require approval or are blocked by the server.
+
+During a turn, choose **Steer agent** to guide the next step and skip pending calls, **Queue follow-up** to wait for the turn to finish, or **Message team** to chat. These choices send text only. Attachments stay in your draft. After an interruption, check the delivery label. With an idle session and an empty composer, **Edit and resend** restores your unsent text for review. A message marked **Delivery unconfirmed** may already have reached the provider.
 
 When the agent pauses, choose **Review** above the composer. Check the project folder, any warning and the proposed action. Edits show each requested replacement. Writes show the full proposed file, which can replace existing contents. **Approve once** allows just that call, **Decline** refuses it and **Later** leaves the agent waiting. For a teammate’s request, choose **Run request** or **Decline** in the conversation.
 
@@ -121,7 +129,9 @@ Turn on **Vim** in the document editor for inline motions. The app remembers you
 
 Choose **Plan** in the composer, describe the task and press ⌘Return. The agent can use read and search tools while planning. Use **Review plan** to edit the draft, **Revise plan** to ask the agent for changes or **Exit plan** to leave it unimplemented. Include a Verification heading with at least one check. Choose **Approve v… and implement** and confirm the displayed source. If the plan changes, review the latest revision before approving it. Implementation returns to the session and uses its normal tool permissions.
 
-Use **Open web client** in Details for sharing, widgets and file transfers. This opens a fresh one-use sign-in link in your default browser. Keep the app running while using its bundled server. The steps below describe the web client.
+In **Files**, choose **Upload Here** to copy Finder files to the displayed project folder. Select a file and choose **Download** to save a local copy. Each file can be up to 4 MiB. Both actions require a new destination name. If the project changes or the server restarts, select the folder again.
+
+Use **Open web client** in Details for sharing and widgets. This opens a fresh one-use sign-in link in your default browser. Keep the app running while using its bundled server. The steps below describe the web client.
 
 ## Start working
 

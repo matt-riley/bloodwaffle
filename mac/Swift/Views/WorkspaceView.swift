@@ -120,6 +120,7 @@ struct WorkspaceView: View {
             } else { Spacer() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: store.focusComposer) { showingFiles = false }
         .onChange(of: store.selection) { showingFiles = false }
         .onChange(of: store.revealedEvent) { if store.revealedEvent != nil { showingFiles = false } }
         .onChange(of: store.showSearch) {
@@ -183,7 +184,14 @@ private struct Inspector: View {
                             field("Project folder", detail.folder, "folder.badge.gearshape")
                         }
                         if item.canWrite && detail.work {
-                            field("Model", detail.model.isEmpty ? (detail.models.isEmpty ? "Not configured" : "Inherited") : detail.model, "cpu")
+                            let model = store.draft?.model ?? detail.model
+                            field("Model", detail.effectiveModel(model) ?? "Unavailable", "cpu")
+                            if let limits = detail.options(model: model)?.limits {
+                                field("Model limits", limits, "gauge.with.dots.needle.67percent")
+                            }
+                            if let usage = detail.usage, usage.contextWindow > 0 {
+                                field("Last request", usage.summary, "chart.bar")
+                            }
                             if state.who == 1 {
                                 Button("Agent settings…") { store.settingsPage = .defaults }
                                     .buttonStyle(.link).disabled(!store.canConfigure)

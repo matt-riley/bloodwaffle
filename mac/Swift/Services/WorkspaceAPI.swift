@@ -23,6 +23,9 @@ struct Command: Encodable, Sendable {
     var serial: UInt64?
     var requestId: String?
     var role: UInt64?
+    var files: [PromptFile]?
+    var contextWindow: Int?
+    var maxTokens: Int?
 }
 
 struct Answer: Decodable {
@@ -106,7 +109,12 @@ actor WorkspaceAPI {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-        req.httpBody = try JSONEncoder().encode(command)
+        // Keep retries byte-identical, including nested attachment fields.
+        // Escaping slash-heavy base64 can double a 4 MiB transfer past the
+        // server’s 6 MiB HTTP limit.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+        req.httpBody = try encoder.encode(command)
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw ClientError.malformed }
         if http.statusCode == 401 { throw ClientError.expired }
@@ -130,6 +138,11 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode([WorkspaceHit].self, from: data)
     }
 
+    func suggestions(id: UInt64) async throws -> [PromptSuggestion] {
+        let (data, _) = try await request(Command(op: "suggestions", id: id))
+        return try JSONDecoder().decode([PromptSuggestion].self, from: data)
+    }
+
     func history(id: UInt64, version: UInt64) async throws -> DocumentHistory {
         let (data, _) = try await request(Command(op: "history", id: id, version: version))
         return try JSONDecoder().decode(DocumentHistory.self, from: data)
@@ -148,7 +161,17 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(ProjectFiles.self, from: data)
     }
 
+    func upload(id: UInt64, directory: String, root: String, name: String, data: Data) async throws {
+        guard !root.isEmpty, data.count <= LocalImport.limit else {
+            throw ClientError.rejected("Choose a file up to 4 MiB and a current folder.")
+        }
+        let (reply, _) = try await request(Command(op: "upload", id: id, name: name,
+                                                   text: data.base64EncodedString(), folder: directory, root: root))
+        _ = try JSONDecoder().decode(ShellOutput.self, from: reply)
+    }
+
     func download(id: UInt64, path: String, root: String?) async throws -> Data {
+        guard root?.isEmpty == false else { throw ClientError.rejected("Reopen Files on a server with transfer support.") }
         let (data, _) = try await request(Command(op: "download", id: id, folder: path, root: root))
         return try JSONDecoder().decode(ShellOutput.self, from: data).data
     }

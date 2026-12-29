@@ -7,18 +7,19 @@ struct ApprovalPrompt: View {
     let state: Snapshot
     let decision: Decision
     @State private var reviewing = false
+    @State private var reviewedTurn: String?
 
     var body: some View {
         HStack {
             Label(decision.title.isEmpty ? "Approval required" : decision.title, systemImage: "hand.raised.fill")
                 .font(.headline)
             Spacer()
-            Button("Review…") { reviewing = true }.buttonStyle(.borderedProminent)
+            Button("Review…") { reviewedTurn = state.live.turn; reviewing = true }.buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, 18).padding(.vertical, 10).background(.orange.opacity(0.13))
         .sheet(isPresented: $reviewing) {
             ApprovalView(store: store, session: state.selected, folder: state.folder,
-                         tool: state.live.tool, decision: decision)
+                         tool: state.live.tool, decision: decision, turn: reviewedTurn)
         }
     }
 }
@@ -28,11 +29,12 @@ private struct ApprovalView: View {
     let session: UInt64
     let folder, tool: String
     let decision: Decision
+    let turn: String?
     @Environment(\.dismiss) private var dismiss
     @State private var response = ""
 
     private var current: Bool {
-        store.selection == session && store.detail?.pendingDecision == decision
+        store.selection == session && store.detail?.pendingDecision == decision && store.detail?.live.turn == turn
     }
 
     var body: some View {
@@ -82,7 +84,7 @@ private struct ApprovalView: View {
 
     private func submit(_ allow: Bool) {
         Task {
-            await store.respond(in: session, to: decision, allow: allow, text: response)
+            await store.respond(in: session, to: decision, allow: allow, text: response, turn: turn)
             dismiss()
         }
     }

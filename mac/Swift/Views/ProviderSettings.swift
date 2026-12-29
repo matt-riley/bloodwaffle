@@ -5,6 +5,7 @@ struct ProviderList: View {
     let add: () -> Void
     @State private var cards: [ProviderCard]?
     @State private var removal: ProviderCard?
+    @State private var editing: ProviderCard?
     @State private var failure: String?
     @State private var loading = false
 
@@ -19,11 +20,17 @@ struct ProviderList: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    if let first = store.snapshot?.models.first {
-                        LabeledContent("Server default", value: first)
-                    } else {
-                        Text(store.snapshot?.modelError ?? "No models configured.").foregroundStyle(.secondary)
+                    if let state = store.snapshot {
+                        if state.missingDefault == true {
+                            Label("Server default unavailable. Choose a working model before sending.",
+                                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        } else {
+                            LabeledContent("Server default", value: state.models.first ?? "No models configured")
+                        }
+                        if !state.modelError.isEmpty { Text(verbatim: state.modelError).foregroundStyle(.orange) }
                     }
+                    Text("A new provider may receive earlier messages, attachments and tool results from shared sessions.")
+                        .font(.callout).foregroundStyle(.secondary)
                     if let failure { Text(failure).foregroundStyle(.red) }
                 }
                 if let cards {
@@ -44,7 +51,14 @@ struct ProviderList: View {
                                         Text(card.models.joined(separator: ", ")).textSelection(.enabled)
                                     }
                                     Spacer()
-                                    Button("Remove…", role: .destructive) { removal = card }
+                                    VStack(alignment: .trailing) {
+                                        if let context = card.contextWindow, let output = card.maxTokens {
+                                            Text("\(context.formatted()) context · \(output.formatted()) output")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                            Button("Limits…") { editing = card }
+                                        }
+                                        Button("Remove…", role: .destructive) { removal = card }
+                                    }
                                 }.padding(.vertical, 4)
                             }
                         }
@@ -71,6 +85,12 @@ struct ProviderList: View {
         }
         .disabled(loading || !store.canConfigure)
         .task { await load(nil) }
+        .sheet(item: $editing) { card in
+            EditProviderLimits(store: store, provider: card) {
+                editing = nil
+                Task { await load(nil) }
+            }
+        }
         .alert("Remove \(removal?.name ?? "provider")?", isPresented: Binding(
             get: { removal != nil }, set: { if !$0 { removal = nil } }), presenting: removal) { card in
             Button("Cancel", role: .cancel) {}
@@ -138,6 +158,7 @@ struct ProviderForm: View {
                 } footer: {
                     Text("Use exact model IDs that support streaming and tool calls.")
                 }
+                LimitFields(limits: $provider.limits)
                 Section {
                     SecureField("API key", text: $key, prompt: Text("Optional · $MODEL_API_KEY"))
                 } footer: {
@@ -167,6 +188,61 @@ struct ProviderForm: View {
         do {
             try await store.configure(provider.command(key: key))
             key = ""
+            finish()
+        } catch { failure = error.localizedDescription }
+    }
+}
+
+private struct LimitFields: View {
+    @Binding var limits: ProviderLimits
+
+    var body: some View {
+        Section {
+            TextField("Context window", text: $limits.context)
+            TextField("Maximum output tokens", text: $limits.output)
+        } footer: {
+            Text("All models on this provider share these limits. Use 2,048–2,000,000 context tokens and 64–128,000 output tokens, below the context window.")
+        }
+    }
+}
+
+private struct EditProviderLimits: View {
+    let store: WorkspaceStore
+    let provider: ProviderCard
+    let finish: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var limits: ProviderLimits
+    @State private var failure: String?
+    @State private var saving = false
+
+    init(store: WorkspaceStore, provider: ProviderCard, finish: @escaping () -> Void) {
+        self.store = store
+        self.provider = provider
+        self.finish = finish
+        _limits = State(initialValue: ProviderLimits(context: String(provider.contextWindow ?? 0),
+                                                    output: String(provider.maxTokens ?? 0)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text("Token limits · " + provider.name).font(.title2.bold())
+            Form { LimitFields(limits: $limits) }.formStyle(.grouped).frame(height: 180)
+            if let failure { Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { Task { await save() } }
+                    .keyboardShortcut(.defaultAction).disabled(!store.canConfigure)
+            }
+        }.padding(18).frame(width: 460).disabled(saving).interactiveDismissDisabled(saving)
+    }
+
+    private func save() async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await store.configure(limits.command(provider: provider.name))
             finish()
         } catch { failure = error.localizedDescription }
     }

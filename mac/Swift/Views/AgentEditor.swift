@@ -63,24 +63,33 @@ struct AgentEditor: View {
     }
 
     @ViewBuilder private func defaults(_ value: Binding<AgentSettings>) -> some View {
-        let models = store.snapshot?.models ?? []
-        let model = value.wrappedValue.model
+        let state = store.snapshot
+        let models = state?.models ?? []
+        let settings = value.wrappedValue
+        let model = settings.model
+        let parent = settings.inheritedModel ?? ""
+        let levels = state?.levels(model: model, inherited: parent) ?? ["", "default"]
         Section {
             Picker("Default model", selection: value.model) {
-                Text(place.id == 1 ? "Server default" : "Inherit").tag("")
+                Text((place.id == 1 ? "Server default · " : "Inherit · ") +
+                     (state?.effectiveModel("", inherited: parent) ?? "Unavailable")).tag("")
                 if !model.isEmpty && !models.contains(model) {
                     Text("Unavailable · " + model).tag(model).disabled(true)
                 }
                 ForEach(models, id: \.self) { Text($0).tag($0) }
             }
-            Picker("Thinking", selection: value.thinking) {
-                ForEach(AgentSettings.levels, id: \.self) {
-                    Text($0.isEmpty ? "Inherit" : $0.capitalized).tag($0)
+            ThinkingPicker(level: value.thinking, levels: levels, inherited: settings.inheritedThinking)
+            if let limits = state?.options(model: model, inherited: parent)?.limits {
+                LabeledContent("Token limits", value: limits)
+            }
+            if let state {
+                if let message = settings.choiceError(in: state) {
+                    Text(message).foregroundStyle(.orange)
                 }
+                if !state.modelError.isEmpty { Text(verbatim: state.modelError).foregroundStyle(.orange) }
             }
         } footer: {
-            Text(place.id == 1 ? "These defaults apply unless a space or session overrides them." :
-                "Inherited values come from the nearest parent with a default.")
+            Text("Inherited values come from the nearest parent with a default. Switching providers can share prior conversation and tool results with the new provider.")
         }
 
         if place.kind == "project" {
@@ -177,6 +186,10 @@ struct AgentEditor: View {
                 }
                 try await store.configure(value.toolsCommand(for: place))
             } else {
+                if let state = store.snapshot, let message = value.choiceError(in: state),
+                   value.model != original?.model || value.thinking != original?.thinking {
+                    throw ClientError.rejected(message)
+                }
                 try await store.configure(value.defaultsCommand(for: place))
             }
             // Keep controls bound to the committed values during the read-back.
@@ -188,5 +201,26 @@ struct AgentEditor: View {
                 failure = "Saved. Reopen settings to refresh the values."
             }
         } catch { failure = error.localizedDescription }
+    }
+}
+
+struct ThinkingPicker: View {
+    @Binding var level: String
+    let levels: [String]
+    let inherited: String?
+
+    var body: some View {
+        Picker("Thinking", selection: $level) {
+            if !levels.contains(level) {
+                Text("Unsupported · " + AgentSettings.label(level)).tag(level).disabled(true)
+            }
+            ForEach(levels, id: \.self) { choice in
+                if choice.isEmpty {
+                    Text("Inherit · " + AgentSettings.label((inherited?.isEmpty == false ? inherited : nil) ?? "default")).tag(choice)
+                } else {
+                    Text(AgentSettings.label(choice)).tag(choice)
+                }
+            }
+        }
     }
 }

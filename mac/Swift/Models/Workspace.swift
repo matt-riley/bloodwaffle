@@ -4,6 +4,7 @@ struct Place: Decodable, Identifiable {
     let id, parent, role, updated, pending, version: UInt64
     let name, kind: String
     let active, running, pinned, archived: Bool
+    var documentBytes: UInt64?
 
     var isSpace: Bool { kind == "project" || kind == "global" }
     var canWrite: Bool { active && role >= 2 && (isSpace || kind == "session") }
@@ -23,6 +24,17 @@ struct Place: Decodable, Identifiable {
 struct Entry: Decodable, Identifiable {
     let id, author, time: UInt64
     let name, kind, text, detail: String
+    var delivery: String?
+    var deliveryTitle: String? {
+        switch delivery {
+        case "queued": "Queued"
+        case "sending": "Sending"
+        case "sent": "Sent"
+        case "unsent": "Unsent"
+        case "unconfirmed": "Delivery unconfirmed"
+        default: nil
+        }
+    }
     var date: Date { Date(timeIntervalSince1970: Double(time) / 1000) }
 }
 
@@ -74,6 +86,7 @@ struct PlanAction: Decodable, Equatable {
 struct Snapshot: Decodable {
     struct Live: Decodable {
         let partial, tool, progress: String
+        var turn: String?
         let dialogs: [Decision]
     }
     struct Peer: Decodable, Identifiable {
@@ -104,6 +117,10 @@ struct Snapshot: Decodable {
         events = events.isEmpty ? previous.events : previous.events + events
     }
     let models: [String]
+    let modelOptions: [ModelOptions]?
+    let modelCatalog, inheritedModel, inheritedThinking: String?
+    let missingDefault: Bool?
+    let usage: ModelUsage?
     let live: Live
     let online: [Peer]
     var current: Place? { rows.first { $0.id == selected } }
@@ -134,18 +151,66 @@ struct Snapshot: Decodable {
 enum Audience: String, Codable {
     case agent = "Ask agent"
     case team = "Message team"
+    case steer = "Steer agent"
+    case followUp = "Queue follow-up"
+    var duringTurn: Bool { self == .steer || self == .followUp }
 }
 
 struct Draft: Equatable {
+    let id = UUID()
+    var attachments: [PromptAttachment] = []
+    var attachmentTarget: AttachmentTarget?
     var text = ""
     var plan: PlanAction?
     var needsPlanReview = false
+    var needsAttachmentReview = false
     var audience: Audience
-    var model, thinking: String
+    var targetTurn: String?
+    private(set) var selectedModel: String?
+    private(set) var selectedThinking: String?
+    private var savedModel, savedThinking: String
+    var model: String {
+        get { selectedModel ?? savedModel }
+        set { selectedModel = newValue }
+    }
+    var thinking: String {
+        get { selectedThinking ?? savedThinking }
+        set { selectedThinking = newValue }
+    }
+
+    mutating func refreshSettings(model: String, thinking: String) {
+        savedModel = model
+        savedThinking = thinking
+    }
+
+    func deliveryProblem(in state: Snapshot) -> String? {
+        if audience.duringTurn && (state.current?.running != true || targetTurn != state.live.turn || targetTurn == nil) {
+            return "That turn ended. Choose where to send this text."
+        }
+        if audience == .agent {
+            if state.current?.running == true {
+                return "Wait for the turn to finish, or choose Steer agent or Queue follow-up for text only."
+            }
+            if needsAttachmentReview { return "Review the recovered text. Attachments were kept in memory only." }
+            return problem(in: state)
+        }
+        return nil
+    }
+
+    func problem(in state: Snapshot) -> String? {
+        guard state.work, let effective = state.effectiveModel(model), state.models.contains(effective) else {
+            return "Choose an available model before sending."
+        }
+        let level = state.effectiveThinking(thinking)
+        if state.modelOptions != nil && !state.levels(model: model).contains(level) {
+            return "This model doesn’t support the selected thinking level. Choose Provider default or another level."
+        }
+        return nil
+    }
 
     init(_ state: Snapshot) {
         audience = state.work && !state.models.isEmpty ? .agent : .team
-        model = state.model
-        thinking = state.thinking
+        savedModel = state.model
+        savedThinking = state.thinking
     }
 }
