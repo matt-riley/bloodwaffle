@@ -173,10 +173,19 @@ async function unreliableLink(t, base) {
 
 test("native store drives an isolated Blood server and streaming model", async (t) => {
   const turns = [];
+  const checks = [];
   const { link, base, providerBase, requests, folder } = await setup(t, {
     blank: true,
     executable: process.env.BW_NATIVE_SERVER,
     respond(body, _n, req) {
+      if (body.messages[0]?.content === "Reply OK.") {
+        checks.push({
+          body,
+          authorized:
+            req.headers.authorization === "Bearer disposable-server-only",
+        });
+        return body.model === "reject" ? { status: 401 } : { text: "OK" };
+      }
       turns.push({
         authorized:
           req.headers.authorization === "Bearer disposable-server-only",
@@ -312,7 +321,21 @@ test("native store drives an isolated Blood server and streaming model", async (
       .length,
     1,
   );
-  const prompts = requests.map((messages) => messages.at(-1).content);
+  assert.deepEqual(
+    checks,
+    ["fast", "reject"].map((model) => ({
+      authorized: true,
+      body: {
+        model,
+        stream: true,
+        max_completion_tokens: 16,
+        messages: [{ role: "user", content: "Reply OK." }],
+      },
+    })),
+  );
+  const prompts = requests
+    .filter((messages) => messages[0]?.content !== "Reply OK.")
+    .map((messages) => messages.at(-1).content);
   assert.equal(
     prompts[0],
     "wait here",

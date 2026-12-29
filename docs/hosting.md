@@ -56,6 +56,8 @@ Replace the local port and model ID with those on your inference server. For a m
 
 Prefer a key reference such as `$MODEL_API_KEY`. The variable must exist in the **server process**. Set it before startup and restart the service after changing it. An empty key works for local providers that allow unauthenticated connections. Keys typed literally into the form are stored as plain text in `providers.json`. The settings response only indicates whether a credential exists.
 
+The owner can choose **Check connection** in provider settings. Select a saved model and review its full endpoint before choosing **Send check**. Only this last step contacts the provider. It sends the configured credential and “Reply OK.” with a limit of 16 output tokens. Your provider may charge for the request. The check runs outside the session, sends no workspace content or tool definitions, and leaves session usage unchanged. A successful response verifies the connection and response format. It cannot confirm which thinking levels or tools a model supports.
+
 Operators can instead place `models.json` in the data directory. The application reads it separately from settings saved by either client and leaves it untouched.
 
 ```json
@@ -72,7 +74,9 @@ Operators can instead place `models.json` in the data directory. The application
 }
 ```
 
-Use distinct provider names in the two files. After editing the file, choose **Settings → Providers → Reload models** in the Mac app or open the model picker in the browser. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+Use distinct provider names in the two files and unique model IDs within each provider. The `defaultModel` can refer to a validated model from either file. After editing the file, choose **Settings → Providers → Reload models** in the Mac app or open the model picker in the browser. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+
+**Apply token preset** fills in either 8,192 context and 2,048 output tokens or 32,768 context and 8,192 output tokens. Both fields stay editable. Check the limits against the provider’s documentation. Changing API format preserves a custom base URL and the current limits. For Messages providers with thinking enabled, **Thinking mode** lets you choose automatic detection, adaptive thinking or manual budgets. You can change that choice later under **Limits**.
 
 Under **Settings → Providers → Limits** on macOS or **Settings → Model providers → Limits** in the browser, set the context window and maximum output tokens for all models on a managed provider. Defaults are 32,768 and 8,192. For per-model limits, use `models.json`. Supply `contextWindow` and `maxTokens` as positive JSON integers. Missing values use defaults. An invalid limit disables that provider and leaves its siblings available. The server sends the output limit as [`max_completion_tokens` for Chat](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [`max_output_tokens` for Responses](https://developers.openai.com/api/docs/guides/reasoning) or `max_tokens` for Messages. If a reply hits the limit, review the marked partial answer before asking the agent to continue. Unfinished tools never run.
 

@@ -207,24 +207,29 @@ fn adapt_history(mut history: Vec<Message>, model: Model) {
     }
 }
 
+fn model_headers(m: Model) -> str {
+    let headers = "Content-Type: application/json\nAccept: text/event-stream\nExpect:\n"
+    if m.api == "anthropic-messages" {
+        headers.push("anthropic-version: 2023-06-01\n")
+        if !m.key.is_empty() { headers.push("x-api-key: ${m.key}\n") }
+    } else if !m.key.is_empty() { headers.push("Authorization: Bearer ${m.key}\n") }
+    headers
+}
+
 fn request_model(m: Model, settings: Settings, original: Vec<Message>, active: u64, compact: bool,
     mut flow: Flow, mut delivered: Vec<DeliveredRead>) -> i32 needs { HostControl, Native } fails { Problem } {
     let opts = settings.clone()
     check_thinking(m, opts.thinking)?
     let history = request_history(m, mut opts, original, active, compact, mut flow.usage)?
-    let headers = "Content-Type: application/json\nAccept: text/event-stream\nExpect:\n"
     let body = ""
     if m.api == "openai-completions" || m.api == "openai-responses" {
-        if !m.key.is_empty() { headers.push("Authorization: Bearer ${m.key}\n") }
         body = if m.api == "openai-responses" { responses_body(m, opts, history) } else { chat_body(m, opts, history) }
     } else if m.api == "anthropic-messages" {
-        headers.push("anthropic-version: 2023-06-01\n")
-        if !m.key.is_empty() { headers.push("x-api-key: ${m.key}\n") }
         flow.prefix = bind_thinking(mut history, m, opts)
         body = anthropic_body(m, opts, history)
     } else { fail invalid("Unsupported provider API.") }
     if body.len() > 24 * 1024 * 1024 { fail invalid("The model request is too large. Start a new session.") }
-    let handle = HostControl.connect(m.url, headers, body)
+    let handle = HostControl.connect(m.url, model_headers(m), body)
     if handle <= 0 { fail unavailable("Could not start a model request.") }
     delivered.clear()
     for msg in history {

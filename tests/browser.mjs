@@ -1198,6 +1198,82 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   assert.equal(await chips.count(), 8);
 });
 
+test("provider form keeps a custom URL and checks the chosen model only after confirmation", async (t) => {
+  const checks = [];
+  const { page, providerBase, requests } = await ownerPage(t, {
+    respond(body, _n, req) {
+      checks.push({
+        body,
+        authorized:
+          req.headers.authorization === "Bearer disposable-server-only",
+      });
+      return body.model === "reject" ? { status: 401 } : { text: "OK" };
+    },
+  });
+  await click(page, "Settings");
+  await click(page, "Model providers");
+  await click(page, "Add provider");
+  await page.getByLabel("Provider name").fill("custom");
+  const format = page.getByLabel("API format");
+  const url = page.getByLabel("Base URL", { exact: true });
+  await format.selectOption("anthropic-messages");
+  assert.equal(await url.inputValue(), "https://api.anthropic.com");
+  await url.fill(providerBase);
+  await format.selectOption("openai-responses");
+  assert.equal(await url.inputValue(), providerBase);
+  await format.selectOption("anthropic-messages");
+  await page.getByLabel("These models support thinking levels").check();
+  await page.getByLabel("Thinking mode").selectOption("manual");
+  await page.getByLabel("Apply token preset").selectOption("compact");
+  assert.equal(await page.getByLabel("Context window").inputValue(), "8192");
+  assert.equal(
+    await page.getByLabel("Maximum output tokens").inputValue(),
+    "2048",
+  );
+  await page.getByLabel("Context window").fill("16384");
+  await format.selectOption("openai-responses");
+  await format.selectOption("openai-completions");
+  assert.equal(await url.inputValue(), providerBase);
+  assert.equal(await page.getByLabel("Context window").inputValue(), "16384");
+  assert(!(await page.getByLabel("Thinking mode").isVisible()));
+  await page.getByLabel("Model IDs").fill("alias,reject");
+  await page.getByLabel("API key or").fill("$BW_TEST_PROVIDER_KEY");
+  await click(page, "Save provider");
+  await page.getByText("Provider added").waitFor();
+  await click(page, "Settings");
+  await click(page, "Model providers");
+  await click(page, "Check connection");
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByText(providerBase + "/chat/completions", { exact: true })
+    .waitFor();
+  assert.match(await dialog.innerText(), /may charge/i);
+  assert.match(await dialog.innerText(), /No workspace content/i);
+  assert.equal(requests.length, 0);
+  const picker = dialog.getByRole("combobox", { name: "Model", exact: true });
+  await picker.selectOption("custom/reject");
+  allowApiFailure(page, "check-provider", 400);
+  await click(dialog, "Send check");
+  await dialog
+    .getByText(
+      "The provider returned HTTP 401. Check the credentials and model ID.",
+    )
+    .waitFor();
+  await picker.selectOption("custom/alias");
+  await click(dialog, "Send check");
+  await page.getByText("Connection verified").waitFor();
+  assert.equal(checks.length, 2);
+  assert.deepEqual(checks[1], {
+    authorized: true,
+    body: {
+      model: "alias",
+      stream: true,
+      max_completion_tokens: 16,
+      messages: [{ role: "user", content: "Reply OK." }],
+    },
+  });
+});
+
 test("the model picker explains an unavailable default and still offers working providers", async (t) => {
   const { page, dir } = await ownerPage(t);
   const path = join(dir, "models.json");

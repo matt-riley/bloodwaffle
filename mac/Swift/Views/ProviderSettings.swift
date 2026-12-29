@@ -6,6 +6,7 @@ struct ProviderList: View {
     @State private var cards: [ProviderCard]?
     @State private var removal: ProviderCard?
     @State private var editing: ProviderCard?
+    @State private var checking = false
     @State private var failure: String?
     @State private var loading = false
 
@@ -78,6 +79,9 @@ struct ProviderList: View {
                 Button("Reload models", systemImage: "arrow.clockwise") {
                     Task { await load(Command(op: "models")) }
                 }
+                if store.snapshot?.models.isEmpty == false {
+                    Button("Check connection…") { checking = true }
+                }
                 Spacer()
                 Button("Add provider…", systemImage: "plus", action: add)
                     .buttonStyle(.borderedProminent)
@@ -85,6 +89,7 @@ struct ProviderList: View {
         }
         .disabled(loading || !store.canConfigure)
         .task { await load(nil) }
+        .sheet(isPresented: $checking) { ProviderConnection(store: store) }
         .sheet(item: $editing) { card in
             EditProviderLimits(store: store, provider: card) {
                 editing = nil
@@ -115,6 +120,66 @@ struct ProviderList: View {
     }
 }
 
+private struct ProviderConnection: View {
+    let store: WorkspaceStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var targets: [ProviderTarget] = []
+    @State private var selection = ""
+    @State private var checking = false
+    @State private var result: String?
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Check connection").font(.title2.bold())
+            if let target = targets.first(where: { $0.name == selection }) {
+                Picker("Model", selection: $selection) {
+                    ForEach(targets) { item in
+                        Text(verbatim: item.name).tag(item.name)
+                    }
+                }
+                .disabled(checking)
+                .onChange(of: selection) { result = nil; failure = nil }
+                Text("Destination").foregroundStyle(.secondary)
+                Text(verbatim: target.endpoint).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text("Send “Reply OK.” with a limit of 16 output tokens. Your provider may charge for this request. No workspace content or tools are sent.")
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if failure == nil { ProgressView().controlSize(.small) }
+            if let failure { Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let result { Text(result) }
+            HStack {
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(checking)
+                if let target = targets.first(where: { $0.name == selection }) {
+                    Button(checking ? "Checking…" : "Send check") {
+                        Task { await check(target) }
+                    }.disabled(checking || !store.canConfigure)
+                }
+            }
+        }
+        .padding(20).frame(width: 460).interactiveDismissDisabled(checking)
+        .task {
+            do {
+                targets = try await store.api.providerTargets()
+                if let first = targets.first { selection = first.name }
+                else { failure = "Choose a configured model." }
+            } catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func check(_ target: ProviderTarget) async {
+        guard !checking else { return }
+        checking = true
+        failure = nil
+        result = nil
+        defer { checking = false }
+        do {
+            try await store.api.checkProvider(target)
+            result = "Connection verified"
+        } catch { failure = error.localizedDescription }
+    }
+}
+
 struct ProviderForm: View {
     let store: WorkspaceStore
     let finish: () -> Void
@@ -138,13 +203,11 @@ struct ProviderForm: View {
             Form {
                 Section {
                     TextField("Provider name", text: $provider.name, prompt: Text("e.g. local"))
-                    Picker("API format", selection: $provider.format) {
+                    Picker("API format", selection: Binding(
+                        get: { provider.format }, set: { provider.selectFormat($0) })) {
                         ForEach(ProviderFormat.allCases, id: \.self) { format in
                             Text(format.title).tag(format)
                         }
-                    }
-                    .onChange(of: provider.format) { old, new in
-                        if provider.baseURL == old.baseURL { provider.baseURL = new.baseURL }
                     }
                     TextField("Base URL", text: $provider.baseURL)
                         .autocorrectionDisabled()
@@ -155,6 +218,9 @@ struct ProviderForm: View {
                     TextField("Model IDs", text: $provider.models, prompt: Text("Separate IDs with commas"))
                         .autocorrectionDisabled()
                     Toggle("Models support thinking levels", isOn: $provider.reasoning)
+                    if provider.reasoning && provider.format == .messages {
+                        ThinkingModePicker(mode: $provider.thinkingMode)
+                    }
                 } footer: {
                     Text("Use exact model IDs that support streaming and tool calls.")
                 }
@@ -193,11 +259,27 @@ struct ProviderForm: View {
     }
 }
 
+private struct ThinkingModePicker: View {
+    @Binding var mode: String
+
+    var body: some View {
+        Picker("Thinking mode", selection: $mode) {
+            Text("Automatic").tag("")
+            Text("Adaptive").tag("adaptive")
+            Text("Manual budget").tag("manual")
+        }
+    }
+}
+
 private struct LimitFields: View {
     @Binding var limits: ProviderLimits
 
     var body: some View {
         Section {
+            Menu("Apply token preset") {
+                Button("8,192 context · 2,048 output") { limits = .compact }
+                Button("32,768 context · 8,192 output") { limits = ProviderLimits() }
+            }
             TextField("Context window", text: $limits.context)
             TextField("Maximum output tokens", text: $limits.output)
         } footer: {
@@ -212,6 +294,7 @@ private struct EditProviderLimits: View {
     let finish: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var limits: ProviderLimits
+    @State private var thinkingMode: String
     @State private var failure: String?
     @State private var saving = false
 
@@ -219,6 +302,7 @@ private struct EditProviderLimits: View {
         self.store = store
         self.provider = provider
         self.finish = finish
+        _thinkingMode = State(initialValue: provider.thinkingMode ?? "")
         _limits = State(initialValue: ProviderLimits(context: String(provider.contextWindow ?? 0),
                                                     output: String(provider.maxTokens ?? 0)))
     }
@@ -226,7 +310,12 @@ private struct EditProviderLimits: View {
     var body: some View {
         VStack(alignment: .leading) {
             Text("Token limits · " + provider.name).font(.title2.bold())
-            Form { LimitFields(limits: $limits) }.formStyle(.grouped).frame(height: 180)
+            Form {
+                LimitFields(limits: $limits)
+                if provider.api == ProviderFormat.messages.rawValue && provider.reasoning == true {
+                    ThinkingModePicker(mode: $thinkingMode)
+                }
+            }.formStyle(.grouped).frame(height: 270)
             if let failure { Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
@@ -242,7 +331,8 @@ private struct EditProviderLimits: View {
         saving = true
         defer { saving = false }
         do {
-            try await store.configure(limits.command(provider: provider.name))
+            let mode = provider.api == ProviderFormat.messages.rawValue && provider.reasoning == true ? thinkingMode : nil
+            try await store.configure(limits.command(provider: provider.name, thinking: mode))
             finish()
         } catch { failure = error.localizedDescription }
     }

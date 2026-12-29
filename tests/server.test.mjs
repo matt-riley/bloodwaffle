@@ -3438,6 +3438,240 @@ test("send and create are one transaction and retries survive restart without du
   assert.equal(requests.length, 1);
 });
 
+test("managed aliases resolve file defaults only after validation and retain explicit thinking and limits", async (t) => {
+  const seen = [];
+  const { dir, call, done, providerBase, start, stop } = await agent(t, {
+    onModel({ body, res }) {
+      seen.push(body);
+      stream(
+        res,
+        blockStart(0, { type: "text", text: "OK" }),
+        blockStop(0),
+        { type: "message_delta", delta: { stop_reason: "end_turn" } },
+        { type: "message_stop" },
+      );
+    },
+  });
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  config.defaultModel = "custom/alias";
+  await writeFile(path, JSON.stringify(config));
+  await call("models");
+  assert.equal((await call("state")).missingDefault, true);
+  const provider = {
+    name: "custom",
+    model: "alias",
+    folder: providerBase,
+    kind: "anthropic-messages",
+    text: "$BW_TEST_PROVIDER_KEY",
+    flag: true,
+    thinking: "manual",
+    maxTokens: 4096,
+    contextWindow: 16384,
+  };
+  await call("add-provider", provider);
+  const state = await call("state");
+  assert.equal(state.missingDefault, false);
+  assert.deepEqual(state.models, ["custom/alias", "localtest/test-model"]);
+  assert.equal(state.modelOptions[0].contextWindow, 16384);
+  assert.equal(state.modelOptions[0].maxTokens, 4096);
+  assert(state.modelOptions[0].levels.includes("off"));
+  await assert.rejects(call("add-provider", provider), /different provider/);
+  await assert.rejects(
+    call("add-provider", {
+      ...provider,
+      name: "duplicate",
+      model: "same,same",
+    }),
+    /unique model IDs/,
+  );
+  for (const change of [
+    { kind: "openai-responses" },
+    { flag: false },
+    { thinking: "auto" },
+  ])
+    await assert.rejects(
+      call("add-provider", { ...provider, name: "unsupported", ...change }),
+      /thinking/,
+    );
+  await call("provider-limits", {
+    name: "custom",
+    contextWindow: 8192,
+    maxTokens: 2048,
+  });
+  await stop();
+  await start();
+  const [card] = await call("providers");
+  assert.equal(card.thinkingMode, "manual");
+  assert.equal(card.reasoning, true);
+  assert.equal(card.contextWindow, 8192);
+  const { id } = await call("prompt", {
+    id: 2,
+    thinking: "high",
+    text: "Manual",
+  });
+  await done(id);
+  assert.equal(seen[0].max_tokens, 2048);
+  assert.deepEqual(seen[0].thinking, { type: "enabled", budget_tokens: 1024 });
+  await call("provider-limits", {
+    name: "custom",
+    contextWindow: 16384,
+    maxTokens: 4096,
+    thinking: "adaptive",
+  });
+  const updated = await call("state");
+  assert(!updated.modelOptions[0].levels.includes("off"));
+  await call("prompt", { id, thinking: "high", text: "Adaptive" });
+  await done(id);
+  assert.equal(seen[1].max_tokens, 4096);
+  assert.deepEqual(seen[1].thinking, { type: "adaptive" });
+  assert.deepEqual(seen[1].output_config, { effort: "high" });
+  await call("remove-provider", { name: "custom" });
+  assert.equal((await call("state")).missingDefault, true);
+  assert.equal(seen.length, 2);
+});
+
+test("owner connection checks are explicit, destination-bound and free of workspace content", async (t) => {
+  const calls = [];
+  const { dir, call, api, providerBase, token } = await agent(t, {
+    blank: true,
+    onModel({ body, req, res }) {
+      calls.push({
+        body,
+        path: req.url,
+        authenticated:
+          req.headers.authorization === "Bearer disposable-server-only" ||
+          req.headers["x-api-key"] === "disposable-server-only",
+      });
+      if (body.model === "reject")
+        return httpFailure(res, 401, "disposable-server-only");
+      if (body.model === "malformed") return res.end("OK");
+      if (body.model === "unexpected-tools") return stream(res, readAndWrite());
+      if (req.url.endsWith("/responses"))
+        return stream(res, {
+          type: "response.completed",
+          response: {
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                content: [{ type: "output_text", text: "OK" }],
+              },
+            ],
+          },
+        });
+      if (req.url.endsWith("/messages"))
+        return stream(
+          res,
+          blockStart(0, { type: "text", text: "OK" }),
+          blockStop(0),
+          { type: "message_delta", delta: { stop_reason: "end_turn" } },
+          { type: "message_stop" },
+        );
+      stream(res, chatEvent({ content: "OK" }, "stop"));
+    },
+  });
+  const invite = await call("invite", { id: 2, role: 4 });
+  const { token: guest } = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Guest",
+  });
+  await call("defaults", { id: 2, text: "Private workspace instructions." });
+  const formats = [
+    ["openai-completions", "chat/completions", "max_completion_tokens"],
+    ["openai-responses", "responses", "max_output_tokens"],
+    ["anthropic-messages", "messages", "max_tokens"],
+  ];
+  for (const [kind] of formats)
+    await call("add-provider", {
+      name: kind,
+      model:
+        kind === "openai-completions"
+          ? "alias,reject,malformed,unexpected-tools"
+          : "alias",
+      kind,
+      folder: providerBase,
+      text: "$BW_TEST_PROVIDER_KEY",
+    });
+  await api(guest, { op: "provider-targets" }, 403);
+  const targets = await call("provider-targets");
+  assert(!JSON.stringify(targets).includes("disposable-server-only"));
+  const command = ({ name, endpoint, catalog }) => ({
+    op: "check-provider",
+    kind: "start",
+    name,
+    folder: endpoint,
+    token: catalog,
+  });
+  await api(guest, command(targets[0]), 403);
+  await api(
+    token,
+    { ...command(targets[0]), folder: providerBase + "/changed" },
+    409,
+  );
+  await api(token, { ...command(targets[0]), token: "old" }, 409);
+  assert.equal(calls.length, 0);
+  async function check(target) {
+    const { pending } = await api(token, command(target));
+    assert.ok(pending);
+    const poll = { op: "check-provider", kind: "status", token: pending };
+    await api(guest, poll, 403);
+    await until(async () => !(await api(token, poll)).pending);
+  }
+  for (const [kind, path, limit] of formats) {
+    const target = targets.find((t) => t.name === kind + "/alias");
+    assert.equal(target.endpoint, providerBase + "/" + path);
+    await check(target);
+    const entry = calls.at(-1);
+    assert.equal(entry.path, "/v1/" + path);
+    assert(entry.authenticated);
+    assert.deepEqual(entry.body, {
+      stream: true,
+      model: "alias",
+      [limit]: 16,
+      [kind === "openai-responses" ? "input" : "messages"]: [
+        { role: "user", content: "Reply OK." },
+      ],
+    });
+  }
+  for (const [name, pattern] of [
+    ["reject", /HTTP 401/],
+    ["malformed", /valid model response/],
+    ["unexpected-tools", /valid model response/],
+  ]) {
+    await assert.rejects(
+      check(targets.find((t) => t.name.endsWith("/" + name))),
+      (e) =>
+        pattern.test(e.message) &&
+        !e.message.includes("disposable-server-only"),
+    );
+  }
+  assert.equal(calls.length, 6);
+  assert(
+    (await readFile(join(dir, "providers.json"), "utf8")).includes(
+      "$BW_TEST_PROVIDER_KEY",
+    ),
+  );
+  const listener = createServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const unavailable = "http://127.0.0.1:" + listener.address().port;
+  await new Promise((resolve) => listener.close(resolve));
+  await call("add-provider", {
+    name: "unreachable",
+    model: "alias",
+    kind: "openai-completions",
+    folder: unavailable,
+  });
+  await api(token, command(targets[0]), 409);
+  await assert.rejects(
+    check((await call("provider-targets")).at(-1)),
+    /Could not connect/,
+  );
+  assert.equal(calls.length, 6);
+});
+
 test("provider configuration failures stay isolated and never silently reroute an explicit default", async (t) => {
   const { dir, call, done, providerBase, requests } = await agent(t);
   const path = join(dir, "models.json");

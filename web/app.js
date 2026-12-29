@@ -3517,17 +3517,30 @@ async function act(key, value, size) {
     case "add-provider":
       addProvider();
       break;
+    case "provider-check":
+      await checkProvider();
+      break;
     case "provider-limits": {
       const provider = (await api("providers")).find((p) => p.name === value);
-      if (provider)
+      if (provider) {
+        const override =
+          provider.api === "anthropic-messages" && provider.reasoning;
         dialog(
           "Model limits · " + value,
-          limitFields(provider) + submit("Save limits"),
+          limitFields(provider) +
+            (override ? thinkingField(provider.thinkingMode) : "") +
+            submit("Save limits"),
           async (d) => {
-            await update("provider-limits", { name: value, ...modelLimits(d) });
+            await update("provider-limits", {
+              name: value,
+              thinking: d.thinking,
+              ...modelLimits(d),
+            });
             toast("Model limits updated");
           },
         );
+        bindPresets();
+      }
       break;
     }
     case "remove-provider":
@@ -4306,19 +4319,95 @@ async function providers() {
           "</p></div>"
         : "") +
       rows +
+      (state.models.length
+        ? button("provider-check", "Check connection", "link")
+        : "") +
       button("add-provider", "Add provider", "plus", "", "row primary"),
     null,
     true,
   );
 }
+async function checkProvider() {
+  const targets = await api("provider-targets");
+  if (!targets.length) throw new Error("Choose a configured model.");
+  dialog(
+    "Check connection",
+    '<label>Model<select name="name">' +
+      targets.map((t) => opt(t.name, t.name, targets[0].name)).join("") +
+      '</select></label><p>Destination</p><p id="providerEndpoint" class="dim"></p>' +
+      "<p>Send “Reply OK.” with a limit of 16 output tokens. Your provider may charge for this request. No workspace content or tools are sent.</p>" +
+      submit("Send check"),
+    async ({ name }) => {
+      const { endpoint, catalog } = targets.find((t) => t.name === name);
+      picker.disabled = true;
+      $("#modalError").hidden = true;
+      const save = modal.querySelector('[type="submit"]');
+      save.textContent = "Checking…";
+      try {
+        let { pending } = await api("check-provider", {
+          kind: "start",
+          name,
+          folder: endpoint,
+          token: catalog,
+        });
+        while (pending) {
+          await new Promise((resolve) => setTimeout(resolve, 125));
+          ({ pending } = await api("check-provider", {
+            kind: "status",
+            token: pending,
+          }));
+        }
+        if (modal.open && picker.isConnected) {
+          modal.close();
+          toast("Connection verified");
+        }
+      } catch (error) {
+        if (modal.open && picker.isConnected) throw error;
+      } finally {
+        save.textContent = "Send check";
+        picker.disabled = false;
+      }
+    },
+  );
+  const picker = modal.querySelector('[name="name"]');
+  picker.onchange = () => {
+    $("#providerEndpoint").textContent = targets.find(
+      (t) => t.name === picker.value,
+    ).endpoint;
+    $("#modalError").hidden = true;
+  };
+  picker.onchange();
+}
+function thinkingField(mode = "") {
+  return (
+    '<label id="thinkingMode">Thinking mode<select name="thinking">' +
+    opt("", "Automatic", mode) +
+    opt("adaptive", "Adaptive", mode) +
+    opt("manual", "Manual budget", mode) +
+    "</select></label>"
+  );
+}
 function limitFields({ contextWindow = 32768, maxTokens = 8192 } = {}) {
   return (
+    '<label>Apply token preset<select id="limitPreset"><option value="">Keep current values</option><option value="compact">8,192 context · 2,048 output</option><option value="standard">32,768 context · 8,192 output</option></select></label>' +
     '<label>Context window (tokens)<input type="number" min="2048" max="2000000" name="contextWindow" required value="' +
     contextWindow +
     '"></label><label>Maximum output tokens<input type="number" min="64" max="128000" name="maxTokens" required value="' +
     maxTokens +
     '"></label><p class="dim">These limits apply to all models on this provider. Leave room for prompts, tools and history.</p>'
   );
+}
+function bindPresets() {
+  const preset = $("#limitPreset");
+  preset.onchange = () => {
+    if (!preset.value) return;
+    const compact = preset.value === "compact";
+    modal.querySelector('[name="contextWindow"]').value = compact
+      ? 8192
+      : 32768;
+    modal.querySelector('[name="maxTokens"]').value = compact ? 2048 : 8192;
+    preset.value = "";
+  };
 }
 function modelLimits(d) {
   return {
@@ -4350,6 +4439,7 @@ function addProvider() {
       '<p class="dim">Use the exact IDs from your provider. Choose models that support streaming and tool calls.</p>' +
       limitFields() +
       '<label class="line"><input type="checkbox" name="reasoning">These models support thinking levels</label>' +
+      thinkingField() +
       '<label>API key or $VARIABLE (optional)<input name="text" type="password" autocomplete="new-password"></label>' +
       '<p class="dim">Enter a variable set on the server, such as <code>$MODEL_API_KEY</code>. Pasted keys are stored in plain text in <code>providers.json</code>.</p>' +
       submit("Save provider"),
@@ -4367,11 +4457,24 @@ function addProvider() {
     },
     true,
   );
+  bindPresets();
   const picker = modal.querySelector('[name="kind"]');
+  const url = modal.querySelector('[name="folder"]');
+  const reasoning = modal.querySelector('[name="reasoning"]');
+  const updateThinking = () => {
+    const hidden = picker.value !== "anthropic-messages" || !reasoning.checked;
+    $("#thinkingMode").hidden = hidden;
+    modal.querySelector('[name="thinking"]').disabled = hidden;
+  };
+  reasoning.onchange = updateThinking;
+  updateThinking();
+  let edited = false;
+  url.oninput = () => {
+    edited = true;
+  };
   picker.onchange = () => {
-    modal.querySelector('[name="folder"]').value = formats.find(
-      (f) => f[0] === picker.value,
-    )[2];
+    if (!edited) url.value = formats.find((f) => f[0] === picker.value)[2];
+    updateThinking();
   };
 }
 

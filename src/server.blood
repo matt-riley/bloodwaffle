@@ -147,6 +147,16 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
         "search" => http.Response.json(200, search(rt.db, who, a.text)?)
         "devices" => http.Response.json(200, devices(rt.db, who, digest, now))
         "providers" => http.Response.json(200, provider_cards(rt.cfg.dir, who)?)
+        "provider-targets" | "check-provider" => {
+            if who != OWNER { fail denied() }
+            if a.op == "provider-targets" {
+                reload_models(mut rt)
+                return http.Response.json(200, provider_targets(rt))
+            }
+            require_storage(rt)?
+            let login = login_id(rt.db, who, digest, now)?
+            http.Response.json(200, check_provider(mut rt, login, a)?)
+        }
         "add-provider" | "remove-provider" | "provider-limits" => {
             set_provider(mut rt, who, a)?
             http.Response.json(200, Answer {})

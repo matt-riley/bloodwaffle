@@ -258,6 +258,26 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode([ProviderCard].self, from: data)
     }
 
+    func providerTargets() async throws -> [ProviderTarget] {
+        let (data, _) = try await request(Command(op: "provider-targets"))
+        return try JSONDecoder().decode([ProviderTarget].self, from: data)
+    }
+
+    func checkProvider(_ target: ProviderTarget) async throws {
+        struct Status: Decodable { let pending: String }
+        var command = Command(op: "check-provider", name: target.name, kind: "start",
+                              token: target.catalog, folder: target.endpoint)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(25))
+        while ContinuousClock.now < deadline {
+            let (data, _) = try await request(command)
+            let result = try JSONDecoder().decode(Status.self, from: data)
+            if result.pending.isEmpty { return }
+            command = Command(op: "check-provider", kind: "status", token: result.pending)
+            try await Task.sleep(for: .milliseconds(125))
+        }
+        throw ClientError.rejected("The provider check expired. Review the destination before trying again.")
+    }
+
     func settings(for place: Place) async throws -> AgentSettings {
         let (data, _) = try await request(Command(op: "share", id: place.id))
         var settings = try JSONDecoder().decode(AgentSettings.self, from: data)

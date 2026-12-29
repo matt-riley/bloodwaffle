@@ -35,6 +35,13 @@ struct ProviderCard: Decodable, Identifiable {
     let models: [String]
     let credential: Bool
     let contextWindow, maxTokens: Int?
+    let reasoning: Bool?
+    let thinkingMode: String?
+    var id: String { name }
+}
+
+struct ProviderTarget: Decodable, Identifiable {
+    let name, endpoint, catalog: String
     var id: String { name }
 }
 
@@ -44,7 +51,13 @@ struct NewProvider {
     var baseURL = ProviderFormat.chat.baseURL
     var models = ""
     var reasoning = false
+    var thinkingMode = ""
     var limits = ProviderLimits()
+
+    mutating func selectFormat(_ next: ProviderFormat) {
+        if baseURL == format.baseURL { baseURL = next.baseURL }
+        format = next
+    }
 
     func command(key: String) throws -> Command {
         let provider = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,9 +77,13 @@ struct NewProvider {
         guard (1...64).contains(ids.count), ids.allSatisfy({ !$0.isEmpty }) else {
             throw ClientError.rejected("Enter one to 64 model IDs separated by commas.")
         }
+        guard Set(ids).count == ids.count else {
+            throw ClientError.rejected("Choose unique model IDs for each provider.")
+        }
         let values = try limits.validated()
         return Command(op: "add-provider", name: provider, kind: format.rawValue, text: key,
-                       model: ids.joined(separator: ","), flag: reasoning, folder: url,
+                       model: ids.joined(separator: ","), thinking: reasoning && format == .messages ? thinkingMode : nil,
+                       flag: reasoning, folder: url,
                        contextWindow: values.context, maxTokens: values.output)
     }
 }
@@ -120,6 +137,7 @@ struct AgentSettings: Decodable, Equatable {
 }
 
 struct ProviderLimits: Equatable {
+    static let compact = ProviderLimits(context: "8192", output: "2048")
     var context = "32768"
     var output = "8192"
 
@@ -133,9 +151,10 @@ struct ProviderLimits: Equatable {
         return (context, output)
     }
 
-    func command(provider: String) throws -> Command {
+    func command(provider: String, thinking: String? = nil) throws -> Command {
         let values = try validated()
-        return Command(op: "provider-limits", name: provider, contextWindow: values.context, maxTokens: values.output)
+        return Command(op: "provider-limits", name: provider, thinking: thinking,
+                       contextWindow: values.context, maxTokens: values.output)
     }
 }
 

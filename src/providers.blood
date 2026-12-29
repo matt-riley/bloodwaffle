@@ -150,11 +150,14 @@ fn file_models(provider: str, p: std.json.DocNode) -> Vec<Model> needs { std.sys
     let .Some(list) = p.get("models") else { fail invalid("List models for every provider in models.json.") }
     if !list.is_array() || list.len() == 0 { fail invalid("Expected a nonempty models array.") }
     let out: Vec<Model> = []
+    let seen = std.Map.new<str, bool>()
     for index in 0..list.len() {
         let .Some(m) = list.at(index) else { continue }
         let id = clean_name(field(m, "id"))?
         let name = "$provider/$id"
         validate_model(name, "")?
+        if seen.get(name) ?? false { fail invalid("Choose unique model IDs for each provider.") }
+        seen.insert(name.clone(), true)
         let mode = field(m, "thinkingMode")
         if !mode.is_empty() && mode != "adaptive" && mode != "manual" { fail invalid("Choose adaptive or manual thinking.") }
         let context = token_limit(m, "contextWindow", 32768)?
@@ -192,7 +195,10 @@ fn models_from_file(mut list: ModelList, dir: str) needs { std.sys.Env, std.sys.
             .Ok(provider) => add_models(mut list, provider, try file_models(provider, entry.value))
         }
     }
-    if list.preferred.is_empty() { return }
+}
+
+fn resolve_default(mut list: ModelList) {
+    if list.preferred.is_empty() || list.missingDefault { return }
     for i in 0..list.models.len() {
         if list.models[i].name == list.preferred {
             let old = list.models[0].clone()
@@ -247,6 +253,7 @@ struct Provider {
     apiKey: str
     models: Vec<str>
     reasoning: bool = false
+    thinkingMode: str = ""
     maxTokens: u64 = 8192
     contextWindow: u64 = 32768
 }
@@ -258,6 +265,8 @@ struct ProviderCard {
     baseUrl: str
     models: Vec<str>
     credential: bool
+    reasoning: bool
+    thinkingMode: str
     maxTokens: u64
     contextWindow: u64
 }
@@ -289,13 +298,23 @@ fn provider_cards(dir: str, who: u64) -> Vec<ProviderCard> needs { std.sys.Fs } 
     let list = managed_providers(dir) ?? Managed {}
     for p in list.entries {
         rows.push(ProviderCard { name: p.name.clone(), api: p.api.clone(), baseUrl: p.baseUrl.clone(),
+            reasoning: p.reasoning, thinkingMode: p.thinkingMode.clone(),
             models: p.models.clone(), credential: !p.apiKey.is_empty(), maxTokens: p.maxTokens, contextWindow: p.contextWindow })
     }
     rows
 }
 
+fn check_override(p: Provider) fails { Problem } {
+    if p.thinkingMode.is_empty() { return }
+    if !p.reasoning || p.api != "anthropic-messages" ||
+        (p.thinkingMode != "manual" && p.thinkingMode != "adaptive") {
+        fail invalid("Choose manual or adaptive thinking only for Messages models with thinking enabled.")
+    }
+}
+
 fn managed_models(p: Provider) -> Vec<Model> needs { std.sys.Env } fails { Problem } {
     validate_limits(p.contextWindow, p.maxTokens)?
+    check_override(p)?
     let url = endpoint(p.baseUrl, p.api)?
     let key = credential(p.apiKey)?
     if p.models.is_empty() { fail invalid("List at least one model.") }
@@ -303,8 +322,9 @@ fn managed_models(p: Provider) -> Vec<Model> needs { std.sys.Env } fails { Probl
     for id in p.models {
         let name = "${p.name}/${clean_name(id)?}"
         validate_model(name, "")?
+        for entry in out { if entry.name == name { fail invalid("Choose unique model IDs for each provider.") } }
         out.push(Model { name, api: p.api.clone(), id: id.clone(), key: key.clone(), url: url.clone(),
-            reasoning: p.reasoning, maxTokens: p.maxTokens, context: p.contextWindow })
+            reasoning: p.reasoning, thinkingMode: p.thinkingMode.clone(), maxTokens: p.maxTokens, context: p.contextWindow })
     }
     out
 }
@@ -327,6 +347,7 @@ fn read_models(dir: str) -> ModelList needs { std.sys.Fs, std.sys.Env } {
             }
         }
     }
+    resolve_default(mut list)
     list
 }
 
@@ -347,6 +368,8 @@ fn set_provider(mut rt: Runtime, who: u64, a: Action) needs { std.sys.Fs, std.sy
             if p.name != name { continue }
             p.maxTokens = a.maxTokens
             p.contextWindow = a.contextWindow
+            if a.thinking is .Some(mode) { p.thinkingMode = mode.clone() }
+            check_override(p)?
             break true
         } else { false }
         if !found { fail missing() }
@@ -359,13 +382,14 @@ fn set_provider(mut rt: Runtime, who: u64, a: Action) needs { std.sys.Fs, std.sy
         let names = a.model ?? ""
         for part in names.split(",") {
             let model = clean_name(part)?
-            if !models.contains(model) { models.push(model) }
+            if models.contains(model) { fail invalid("Choose unique model IDs for each provider.") }
+            models.push(model)
         }
         if models.is_empty() || models.len() > 64 { fail invalid("List one to 64 models per provider.") }
         let existing = read_models(rt.cfg.dir)
         let _ = reserve_provider(mut existing, name)?
         let provider = Provider { name, api: a.kind.clone(), baseUrl: a.folder.trim(), apiKey: a.text.clone(), models,
-            reasoning: a.flag, maxTokens: a.maxTokens, contextWindow: a.contextWindow }
+            reasoning: a.flag, thinkingMode: (a.thinking ?? "").clone(), maxTokens: a.maxTokens, contextWindow: a.contextWindow }
         let _ = managed_models(provider)?
         list.push(provider)
     }
