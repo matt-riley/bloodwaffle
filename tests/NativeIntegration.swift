@@ -8,6 +8,10 @@ struct NativeIntegration {
             try encodeRequests()
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--connections", let link = readLine() {
+            try await verifyConnections(link)
+            return
+        }
         let key = String(repeating: "a", count: 64)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798@other.invalid/#owner=\(key)") == nil)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
@@ -28,6 +32,8 @@ struct NativeIntegration {
         try await wait("blank workspace") { store.detail?.models.isEmpty == true }
         guard let server = readLine(), let space = store.detail?.current else { exit(1) }
         precondition(store.canSearchProject)
+        let largeSnapshot = try await api.read(id: space.id, frame: "large-response", revision: 0, instance: "")
+        precondition(largeSnapshot?.0.text.utf8.count == 9 * 1024 * 1024)
         let prior = try await api.read(id: space.id, frame: "old-server", revision: 0, instance: "")
         precondition(prior?.0.supportsProjectSearch == false)
         precondition(prior?.0.storageWarning == nil)
