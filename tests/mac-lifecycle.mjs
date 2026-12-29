@@ -9,6 +9,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setup, until } from "./fixture.mjs";
+import { withDesktopPort } from "./fixture-port.mjs";
 
 test("a server with a vanished launcher refuses to start before opening a site", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "bw-owner-"));
@@ -142,12 +143,6 @@ test(
     await mkdir(dir, { mode: 0o700 });
     model.listen(0, "127.0.0.1");
     await once(model, "listening");
-    const portProbe = createServer();
-    portProbe.listen(0, "127.0.0.1");
-    await once(portProbe, "listening");
-    env.BLOODWAFFLE_PORT = String(portProbe.address().port);
-    const base = "http://127.0.0.1:" + env.BLOODWAFFLE_PORT;
-    await new Promise((resolve) => portProbe.close(resolve));
     await writeFile(
       join(dir, "models.json"),
       JSON.stringify({
@@ -193,6 +188,11 @@ test(
           null,
           "desktop exited before sign-in completed",
         );
+        assert.equal(
+          proc.signalCode,
+          null,
+          "desktop stopped before sign-in completed",
+        );
         return log.includes("Desktop ready");
       }, 20000);
       assert.doesNotMatch(diagnostics, /#owner=/);
@@ -218,7 +218,11 @@ test(
         return log;
       };
     };
-    const quitOwner = await launch("owner");
+    const quitOwner = await withDesktopPort(env, (selected) => {
+      Object.assign(env, selected);
+      return launch("owner");
+    });
+    const base = "http://127.0.0.1:" + env.BLOODWAFFLE_PORT;
     const before = cli("status");
     const metadata = join(dir, "server.json");
     const raw = await readFile(metadata, "utf8");
@@ -319,27 +323,9 @@ test(
       return t.skip("Covered by the last-window launch");
     const root = await mkdtemp(join(tmpdir(), "bw-close-"));
     const dir = join(root, "data");
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1");
-    await once(probe, "listening");
-    const port = String(probe.address().port);
-    await new Promise((resolve) => probe.close(resolve));
-    const app = spawn(
-      resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
-      ["--smoke-test", "--wait-for-quit"],
-      {
-        env: {
-          ...process.env,
-          BLOODWAFFLE_DIR: dir,
-          BLOODWAFFLE_PORT: port,
-          BLOODWAFFLE_FOLDER: join(root, "project"),
-          BLOODWAFFLE_SMOKE_CHOICES: "cancel,keep,retry,stop",
-        },
-      },
-    );
-    const exit = once(app, "close");
+    let app, exit;
     t.after(async () => {
-      if (app.exitCode === null && !app.signalCode) app.kill("SIGTERM");
+      if (app && app.exitCode === null && !app.signalCode) app.kill("SIGTERM");
       try {
         execFileSync(resolve("bloodwaffle"), ["stop", "--dir", dir], {
           stdio: "ignore",
@@ -349,14 +335,32 @@ test(
       await rm(root, { force: true, recursive: true });
     });
     let log = "";
-    app.stdout.on("data", (chunk) => (log += chunk));
     const wait = (line) =>
       until(() => {
         if (log.includes(line)) return true;
         assert.equal(app.exitCode, null, "Desktop ended before " + line);
+        assert.equal(app.signalCode, null, "Desktop stopped before " + line);
         return false;
       }, 20000);
-    await wait("Desktop ready");
+    await withDesktopPort(
+      {
+        ...process.env,
+        BLOODWAFFLE_DIR: dir,
+        BLOODWAFFLE_FOLDER: join(root, "project"),
+        BLOODWAFFLE_SMOKE_CHOICES: "cancel,keep,retry,stop",
+      },
+      async (env) => {
+        log = "";
+        app = spawn(
+          resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
+          ["--smoke-test", "--wait-for-quit"],
+          { env },
+        );
+        exit = once(app, "close");
+        app.stdout.on("data", (chunk) => (log += chunk));
+        await wait("Desktop ready");
+      },
+    );
     const metadata = join(dir, "server.json");
     const before = await readFile(metadata, "utf8");
     app.stdin.write("close\n");

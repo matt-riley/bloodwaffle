@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync, execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { Lexer, Parser, Evaluator, data } from "@actions/expressions";
 
@@ -8,6 +11,125 @@ const workflow = parse(readFileSync(".github/workflows/release.yml", "utf8"));
 const { jobs } = workflow;
 const branch = "refs/heads/main";
 const repo = "matt-riley/bloodwaffle";
+const homebrew = parse(readFileSync(".github/workflows/homebrew.yml", "utf8"));
+const host = parse(readFileSync(".github/workflows/mac-host.yml", "utf8"));
+
+test("the Intel host check and tap only run for their intended events", () => {
+  assert.deepEqual(Object.keys(host.on), ["pull_request"]);
+  assert.equal(host.jobs.intel.needs, "compiler");
+  assert.equal(host.jobs.intel["runs-on"], "macos-15-intel");
+  assert.deepEqual(host.permissions, { contents: "read" });
+  assert.deepEqual(Object.keys(homebrew.on), ["workflow_dispatch"]);
+  assert.deepEqual(homebrew.permissions, { contents: "read" });
+  assert.equal(homebrew.jobs.formula.needs, "verify");
+  assert.deepEqual(homebrew.jobs.cask.needs, ["verify", "formula"]);
+  for (const wf of [homebrew, host, workflow]) {
+    for (const job of Object.values(wf.jobs))
+      for (const step of [job, ...(job.steps || [])]) {
+        if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
+        if (step.uses?.startsWith("actions/checkout@"))
+          assert.equal(step.with["persist-credentials"], false);
+      }
+  }
+  assert(
+    jobs.linux.steps.some((step) =>
+      step.run?.includes("shellcheck script/*.sh scripts/*.sh tests/*.sh"),
+    ),
+  );
+});
+
+test("a bad tap dispatch fails before checkout or credentials", () => {
+  const verify = homebrew.jobs.verify;
+  assert(!verify.if);
+  const guard = verify.steps[0];
+  assert(!guard.if && guard.run && !guard.env);
+  const env = {
+    GITHUB_REF: "refs/tags/v1.2.3",
+    GITHUB_REPOSITORY: repo,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+  };
+  const run = (overrides) =>
+    spawnSync("bash", ["-ec", guard.run], {
+      encoding: "utf8",
+      env: { ...env, ...overrides },
+    });
+  assert.equal(run({}).status, 0);
+  for (const override of [
+    { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_REPOSITORY: "fork/app" },
+    { GITHUB_REF: "refs/heads/main" },
+    { GITHUB_REF: "refs/tags/v1.2.3-beta" },
+    { GITHUB_REF: "refs/tags/v1.2" },
+  ]) {
+    const result = run(override);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /stable release tag/);
+  }
+});
+
+test("the tap compares the exact cask blob and cannot overwrite a concurrent edit", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bw-cask-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const update = homebrew.jobs.cask.steps.at(-1).run;
+  const path = "Casks/bloodwaffle-app.rb";
+  const blob = "fixture\n";
+  const current = execFileSync("git", ["hash-object", "--stdin"], {
+    input: blob,
+    encoding: "utf8",
+  }).trim();
+  const old = "a".repeat(40);
+  const file = (sha) => ({ type: "file", path, sha });
+  writeFileSync(
+    join(dir, "gh"),
+    [
+      "#!/bin/sh",
+      "set -eu",
+      'if [ "$2" = --method ]; then',
+      '  echo "$*"',
+      '  exit "$PUT_RESULT"',
+      "fi",
+      "test \"$2\" = 'repos/matt-riley/homebrew-tools/contents/Casks/bloodwaffle-app.rb?ref=main'",
+      "printf '%s' \"$RESPONSE\"",
+      'exit "$GET_RESULT"',
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  function run(item, get = 0, put = 0) {
+    return spawnSync("bash", ["-c", update], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: dir + ":" + process.env.PATH,
+        HOME: dir,
+        RESPONSE: JSON.stringify(item),
+        GET_RESULT: String(get),
+        PUT_RESULT: String(put),
+        CASK: Buffer.from(blob).toString("base64"),
+        GITHUB_REF_NAME: "v1.2.3",
+      },
+    });
+  }
+  const equal = run(file(current));
+  assert.equal(equal.status, 0, equal.stderr);
+  assert.match(equal.stdout, /already up to date/);
+  const edit = run(file(old));
+  assert.equal(edit.status, 0, edit.stderr);
+  assert(edit.stdout.includes("sha=" + old));
+  assert.equal(run(file(old), 0, 1).status, 1);
+  const create = run({ status: "404" }, 1);
+  assert.equal(create.status, 0, create.stderr);
+  assert.match(create.stdout, /--method PUT/);
+  assert.doesNotMatch(create.stdout, /sha=/);
+  for (const result of [
+    run({ truncated: true, tree: [] }),
+    run({ status: "403" }, 1),
+    run({ ...file(old), path: "other" }),
+    run(file("")),
+  ]) {
+    assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.stdout, /--method PUT/);
+  }
+});
 
 // Evaluate the checked-in conditions with GitHub's expression library. Model
 // the runner's additional implicit success() for skipped ancestor jobs.
@@ -364,4 +486,25 @@ test("both archive jobs exercise the bundled server and Intel downloads its nati
     integration.run,
     /Bloodwaffle.app\/Contents\/MacOS\/bloodwaffle-server/,
   );
+  assert.match(
+    integration.run,
+    /lipo build\/native-integration -verify_arch x86_64/,
+  );
+  const steps = jobs["mac-test"].steps;
+  assert(
+    steps.some((step) =>
+      step.run?.includes("lipo build/mac-window -verify_arch"),
+    ),
+  );
+  const native = steps.find((step) => step.run?.includes("tests/native.c"));
+  assert.match(native.if, /matrix.arch == 'amd64'/);
+  const signed = jobs["signed-smoke"];
+  const sparse = signed.steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(sparse.with["persist-credentials"], false);
+  assert.match(sparse.with["sparse-checkout"], /tests\/fixture-port.mjs/);
+  const launch = signed.steps.find((step) => step.id === "smoke").run;
+  assert.match(launch, /tests\/mac-smoke.mjs/);
+  assert.doesNotMatch(launch, /BLOODWAFFLE_PORT=\d/);
 });

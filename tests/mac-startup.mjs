@@ -15,6 +15,48 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { withDesktopPort } from "./fixture-port.mjs";
+
+test("the archive smoke retries an occupied port without contacting its listener", async (t) => {
+  const HOME = await mkdtemp(join(tmpdir(), "bw-busy-"));
+  let contacted = false;
+  const blocker = createServer((socket) => {
+    contacted = true;
+    socket.destroy();
+  });
+  t.after(async () => {
+    blocker.close();
+    await rm(HOME, { force: true, recursive: true });
+  });
+  blocker.listen(0, "127.0.0.1");
+  await once(blocker, "listening");
+  const ports = [];
+  await withDesktopPort(
+    {
+      ...process.env,
+      HOME,
+      BLOODWAFFLE_DIR: join(HOME, "site"),
+      BLOODWAFFLE_FOLDER: join(HOME, "project"),
+    },
+    async (env) => {
+      ports.push(Number(env.BLOODWAFFLE_PORT));
+      const app = spawnSync(
+        resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
+        ["--smoke-test"],
+        { env, timeout: 20000, encoding: "utf8" },
+      );
+      assert(!/#owner=/.test(app.stdout + app.stderr));
+      if (app.status !== 0)
+        throw new Error("Desktop exited " + (app.signal || app.status));
+    },
+    blocker.address().port,
+  );
+  assert.equal(ports.length, 2);
+  assert.equal(ports[0], blocker.address().port);
+  assert.notEqual(ports[0], ports[1]);
+  await new Promise(setImmediate);
+  assert(!contacted);
+});
 
 test("Mac launch failures use bounded, private categories even when the site is unavailable", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "bw-launch-"));

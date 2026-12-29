@@ -24,7 +24,7 @@ chmod +x "$bin/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$bin/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$root/Bloodwaffle.app"
 export BLOODWAFFLE_DIR="$root/data" BLOODWAFFLE_FOLDER="$root/project"
-export BLOODWAFFLE_PORT="${BLOODWAFFLE_PORT:-18793}"
+unset BLOODWAFFLE_PORT
 # Resolve shims before clearing PATH. A shim may repopulate it.
 node_bin=$(node -p process.execPath)
 export HOME="$root" BLOODWAFFLE_OPERATIONAL_EVENTS=1

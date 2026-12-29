@@ -88,6 +88,19 @@ The packaging script resolves the selected `blood` compiler, following symbolic 
 
 With signing enabled, separate Intel and Apple Silicon jobs verify the signed archive checksums, code signature and Gatekeeper assessment, then launch the packaged app without signing credentials. Publication waits for both jobs. The ad-hoc release path still carries the Gatekeeper warning. The signing helper sends keychain passwords via standard input and limits notarization diagnostics to validated fields. Use the credential setup helper’s generated password. Distribution archives carry the compiler license as `notices/Blood-LICENSE`. The builder combines the project license and third-party notices into `NOTICE.txt`, which Homebrew copies into the CLI keg. An identical copy lives in `Bloodwaffle.app/Contents/Resources` before signing. CI stages a disposable keg and app to check these files.
 
+### Mac verification by architecture
+
+| Check | Apple silicon | Intel |
+|---|---|---|
+| Release build | Native Blood and Swift build | Cross-built on Apple silicon with full LTO for the CLI and launcher |
+| Developer build | Local default target | The Mac host workflow bootstraps the compiler and builds its standard library on Intel |
+| Native C fault and PTY checks | Native build job | Native archive job |
+| Extracted archive | CLI integration, native store, AppKit quit dialog, sign-in and attached-server shutdown | Same checks on macOS 15 with the Intel integration and dialog binaries from the matching build |
+| Additional lifecycle checks | Noisy startup, occupied port, process-directed termination | Deterministic owner and attached client quit choices |
+| Signed download, when enabled | Digest, signature, Gatekeeper and app launch | Same checks on the Intel runner |
+
+Both archive jobs check the architecture of prebuilt test executables before use. Launches use disposable sites and kernel-selected loopback ports. A new process retries a documented bind failure without probing the service that already owns the port.
+
 To exercise a macOS quit request after building the app, run these commands from the repository root.
 
 ```sh

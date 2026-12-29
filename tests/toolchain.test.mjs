@@ -108,6 +108,7 @@ test("Node has an explicit local floor and a tested major in CI", () => {
       "mac-test",
       "prepare",
       "sign-macos",
+      "signed-smoke",
       "publish",
       "release-status",
     ],
