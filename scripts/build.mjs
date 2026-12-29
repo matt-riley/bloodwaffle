@@ -17,6 +17,7 @@ const files = [
   "vendor/xterm.css",
   "frame.html",
   "widgets.js",
+  "requests.js",
 ];
 const source = [
   "namespace bloodwaffle",

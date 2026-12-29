@@ -439,9 +439,9 @@ extension WorkspaceAPI {
     func issueLink(_ kind: WorkspaceLink.Kind, id: UInt64, role: UInt64 = 0,
                    stamp: String?, host: String) async throws -> WorkspaceLink {
         let base = try WorkspaceLink.destination(host.isEmpty ? origin : "https://" + host).origin
-        let request = kind == .invite ? Command(op: "invite", id: id, token: stamp, role: role) :
-            Command(op: "pair", subject: id, token: stamp)
-        let result = try await perform(request)
+        let request = kind == .invite ? Command(op: "invite", id: id, role: role) :
+            Command(op: "pair", subject: id)
+        let result = try await perform(stamp == nil ? request : request.reviewedAccess(stamp))
         return try WorkspaceLink(base + "/#" + kind.rawValue + "=" + result.token)
     }
 }
