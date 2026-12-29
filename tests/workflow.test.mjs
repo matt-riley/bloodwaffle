@@ -311,6 +311,12 @@ test("only Linux amd64 pull requests fetch history for release recovery", () => 
   );
   const upgrade = steps.find((step) => step.run === "sh tests/upgrade.sh");
   assert.equal(checkout.with["persist-credentials"], false);
+  for (const name of ["web", "mac", "mac-test", "container"]) {
+    const target = jobs[name].steps.find((s) =>
+      s.uses?.startsWith("actions/checkout@"),
+    );
+    assert.equal(target.with["fetch-depth"], undefined);
+  }
   const depth = checkout.with["fetch-depth"].match(/^\$\{\{(.*)\}\}$/)[1];
   for (const event_name of ["pull_request", "push", "workflow_dispatch"])
     for (const platform of ["linux_amd64", "linux_arm64", "darwin_arm64"]) {

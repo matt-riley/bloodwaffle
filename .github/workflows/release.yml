@@ -42,6 +42,11 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: scripts/publish.mjs
+      - &node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       - id: request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,13 +74,13 @@ jobs:
       TARGET: ${{ matrix.platform }}
       BLOOD_CPU: generic
     steps:
-      - &checkout-target
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
           # Only the Linux upgrade rehearsal needs the earlier tagged sources.
           fetch-depth: ${{ matrix.platform == 'linux_amd64' && github.event_name == 'pull_request' && '0' || '1' }}
+      - *node
       - &mise
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
         with:
@@ -105,6 +110,7 @@ jobs:
           blood --version
           blood pkg fetch
           npm ci --ignore-scripts --no-audit --no-fund
+          if [ -f tests/toolchain.test.mjs ]; then node --test tests/toolchain.test.mjs; fi
       - name: Check and test Blood
         run: &blood-tests |
           blood check
@@ -163,7 +169,12 @@ jobs:
     env:
       BW_BROWSER: ${{ matrix.browser }}
     steps:
-      - *checkout-target
+      - &checkout-target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
+          persist-credentials: false
+      - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: bloodwaffle-linux_amd64
@@ -194,6 +205,13 @@ jobs:
       BLOOD_CPU: generic
     steps:
       - *checkout-target
+      - *node
+      - &xcode
+        name: Select a compatible Xcode
+        if: hashFiles('scripts/select-xcode.sh') != ''
+        run: |
+          developer="$(sh scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
       - *mise
       - name: Test native error paths
         if: matrix.platform == 'darwin_arm64'
@@ -273,6 +291,8 @@ jobs:
       TARGET: darwin_${{ matrix.arch }}
     steps:
       - *checkout-target
+      - *node
+      - *xcode
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bloodwaffle-darwin_*
@@ -362,6 +382,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: scripts/publish.mjs
+      - *node
       - id: draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -395,6 +416,7 @@ jobs:
           sparse-checkout: |
             scripts/publish.mjs
             scripts/sign-macos.mjs
+      - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bloodwaffle-darwin_*
@@ -500,6 +522,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: scripts/publish.mjs
+      - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bloodwaffle-linux_*
@@ -566,6 +589,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: scripts/publish.mjs
+      - *node
       - name: Require the requested release and a complete manifest
         env:
           GH_TOKEN: ${{ github.token }}
