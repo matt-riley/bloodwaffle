@@ -199,7 +199,6 @@ export async function setup(
         },
       }),
     );
-  let port, base;
   const exe = resolve(executable || "bloodwaffle");
   const env = {
     HOME: root,
@@ -214,7 +213,7 @@ export async function setup(
       encoding: "utf8",
       stdio: "pipe",
     }).trim();
-  const start = async (server = exe) => {
+  const launch = async (server, port) => {
     proc = spawn(
       server,
       [
@@ -290,32 +289,34 @@ export async function setup(
   }
   // The CLI needs a concrete port. Probe immediately before spawning,
   // but a sibling fixture (or any process) can still bind it first.
-  // Change ports only on that exact failure during initial startup.
-  // Restarts keep their original address and every other error propagates.
-  let link;
-  for (let attempt = 0; ; attempt++) {
-    if (attempt === 0 && firstPort) port = firstPort;
-    else {
-      const probe = createServer();
-      port = await listen(probe);
-      await new Promise((resolve) => probe.close(resolve));
-    }
-    base = "http://127.0.0.1:" + port;
-    try {
-      link = await start();
-      break;
-    } catch (error) {
-      if (
-        attempt >= 3 ||
-        proc.exitCode === null ||
-        error.message.trim() !==
-          "server startup: bloodwaffle: Cannot listen on " +
-            base +
-            ". Check the port."
-      )
-        throw error;
+  // Validation of damaged sites also needs a free port, since the listener
+  // is reserved before loading. Ordinary restarts retain their exact URL.
+  async function available(firstPort) {
+    for (let attempt = 0; ; attempt++) {
+      let port;
+      if (attempt === 0 && firstPort) port = firstPort;
+      else {
+        const probe = createServer();
+        port = await listen(probe);
+        await new Promise((resolve) => probe.close(resolve));
+      }
+      const base = "http://127.0.0.1:" + port;
+      try {
+        return { port, base, link: await launch(exe, port) };
+      } catch (error) {
+        if (
+          attempt >= 3 ||
+          proc.exitCode === null ||
+          error.message.trim() !==
+            "server startup: bloodwaffle: Cannot listen on " +
+              base +
+              ". Check the port."
+        )
+          throw error;
+      }
     }
   }
+  const { port, base, link } = await available(firstPort);
   return {
     async crash() {
       const exited = once(proc, "exit");
@@ -328,7 +329,8 @@ export async function setup(
     base,
     link,
     api,
-    start,
+    start: (server = exe) => launch(server, port),
+    probeStartup: available,
     stop,
     cli,
     providerBase,
