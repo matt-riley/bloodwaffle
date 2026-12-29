@@ -85,16 +85,32 @@ struct EditorTextView: NSViewRepresentable {
 private struct Buffer {
     let text: NSString
     var length: Int { text.length }
-    func next(_ i: Int) -> Int { i < length ? NSMaxRange(text.rangeOfComposedCharacterSequence(at: i)) : length }
-    func previous(_ i: Int) -> Int { i > 0 ? text.rangeOfComposedCharacterSequence(at: i - 1).location : 0 }
+    // NSString can split CRLF into two composed-character ranges. Moving
+    // either way across a Windows line break must consume the entire pair.
+    private func cluster(_ i: Int) -> NSRange {
+        if i + 1 < length && text.character(at: i) == 13 && text.character(at: i + 1) == 10 {
+            return NSRange(location: i, length: 2)
+        }
+        if i > 0 && text.character(at: i) == 10 && text.character(at: i - 1) == 13 {
+            return NSRange(location: i - 1, length: 2)
+        }
+        return text.rangeOfComposedCharacterSequence(at: i)
+    }
+    func next(_ i: Int) -> Int { i < length ? NSMaxRange(cluster(i)) : length }
+    func previous(_ i: Int) -> Int { i > 0 ? cluster(i - 1).location : 0 }
     func character(_ i: Int) -> String {
-        i < length ? text.substring(with: text.rangeOfComposedCharacterSequence(at: i)) : ""
+        i < length ? text.substring(with: cluster(i)) : ""
     }
     func line(_ i: Int) -> (start: Int, end: Int, after: Int) {
         var start = 0, end = 0, after = 0
         text.getLineStart(&start, end: &after, contentsEnd: &end, for: NSRange(location: i, length: 0))
         return (start, end, after)
     }
+    var lineEnding: String {
+        let first = text.rangeOfCharacter(from: .newlines)
+        return first.location == NSNotFound ? "\n" : character(first.location)
+    }
+
     func down(_ i: Int, _ count: Int) -> Int {
         var j = i
         for _ in 0..<count {
@@ -164,8 +180,14 @@ private struct Buffer {
             while j < length && kind(j) == 0 { j = next(j) }
             while next(j) < length && kind(next(j)) == kind(j) { j = next(j) }
         default:
-            while j < length && kind(j) == kind(i) { j = next(j) }
-            while j < length && kind(j) == 0 { j = next(j) }
+            if kind(i) != 0 {
+                while j < length && kind(j) == kind(i) { j = next(j) }
+            }
+            while j < length && kind(j) == 0 {
+                // In Vim an empty line is itself a word.
+                if j != i, character(j).first?.isNewline == true, line(j).start == j { break }
+                j = next(j)
+            }
         }
         return j
     }
@@ -298,6 +320,12 @@ final class WorkspaceTextView: NSTextView {
             handle("esc")
         } else if mode == .insert {
             super.keyDown(with: event)
+        } else if prefix == "r" {
+            // An arrow or control chord must never become its motion letter.
+            if event.modifierFlags.contains(.control) { handle("esc") }
+            else if event.keyCode == 36 || event.keyCode == 76 { handle("\r") }
+            else if event.keyCode == 48 { handle("\t") }
+            else { handle(event.characters ?? "") }
         } else if event.modifierFlags.contains(.control) && event.charactersIgnoringModifiers == "r" {
             handle("redo")
         } else if let arrow = [123: "h", 124: "l", 125: "j", 126: "k"][Int(event.keyCode)] {
@@ -337,13 +365,18 @@ final class WorkspaceTextView: NSTextView {
         linewise = lines
         if action == "y" { move(range.location); return }
         var cut = range
+        let terminated = register.last?.isNewline == true
         if lines && NSMaxRange(range) == b.length && range.location > 0 &&
-            !register.hasSuffix("\n") && action == "d" {
+            !terminated && action == "d" {
             let start = b.previous(range.location)
             cut = NSRange(location: start, length: b.length - start)
         }
-        let replacement = lines && action == "c" && register.hasSuffix("\n") ? "\n" : ""
+        let replacement = lines && action == "c" && terminated ? b.lineEnding : ""
         replace(cut, with: replacement, cursor: cut.location)
+        if lines && action == "d" {
+            let buffer = Buffer(text: string as NSString)
+            move(buffer.normal(buffer.first(min(cut.location, buffer.previous(buffer.length)))))
+        }
     }
 
     // The same motion supplies a cursor, a visual selection or an operator range.
@@ -379,10 +412,23 @@ final class WorkspaceTextView: NSTextView {
                     guard end < row.end else { return }
                     end = b.next(end)
                 }
-                if end > start {
-                    replace(NSRange(location: start, length: end - start),
-                            with: String(repeating: key, count: n), cursor: start)
+                let value: String
+                let cursor: Int
+                if key == "\r" || key == "\n" {
+                    value = b.lineEnding
+                    cursor = start + value.utf16.count
+                } else {
+                    guard key == "\t" || (key.count == 1 && key.unicodeScalars.allSatisfy({
+                        switch $0.properties.generalCategory {
+                        case .control, .privateUse, .lineSeparator, .paragraphSeparator, .unassigned: false
+                        case .format: key.unicodeScalars.count > 1
+                        default: true
+                        }
+                    })) else { return }
+                    value = String(repeating: key, count: n)
+                    cursor = start + (n - 1) * key.utf16.count
                 }
+                replace(NSRange(location: start, length: end - start), with: value, cursor: cursor)
                 return
             }
             if prefix == "i" || prefix == "a" {
@@ -443,7 +489,8 @@ final class WorkspaceTextView: NSTextView {
                 case "I": move(b.first(start))
                 case "o", "O":
                     let i = key == "o" ? row.end : row.start
-                    replace(NSRange(location: i, length: 0), with: "\n", cursor: key == "o" ? i + 1 : i)
+                    let ending = b.lineEnding
+                    replace(NSRange(location: i, length: 0), with: ending, cursor: key == "o" ? i + ending.utf16.count : i)
                 default: move(start)
                 }
                 return
@@ -462,10 +509,11 @@ final class WorkspaceTextView: NSTextView {
                 var offset = 0
                 if linewise {
                     i = key == "p" ? row.after : row.start
-                    if !value.hasSuffix("\n") { value += "\n" }
+                    let ending = b.lineEnding
+                    if value.last?.isNewline != true { value += ending }
                     if key == "p", row.end == row.after {
-                        value = "\n" + value.dropLast()
-                        offset = 1
+                        value = ending + value.dropLast()
+                        offset = ending.utf16.count
                     }
                 }
                 let range = visual ? selectedRange() : NSRange(location: i, length: 0)
@@ -479,6 +527,7 @@ final class WorkspaceTextView: NSTextView {
                 replay(redoing: key != "u")
                 return
             case "f", "F", "t", "T", "r":
+                guard key != "r" || op.isEmpty else { return }
                 prefix = key; pending = true; return
             case "g", "G":
                 if key == "g" && prefix.isEmpty { prefix = "g"; pending = true; return }
@@ -491,7 +540,6 @@ final class WorkspaceTextView: NSTextView {
                 for _ in 0..<n where end < row.end { end = b.next(end) }
             case "j", "k":
                 let target = column ?? b.text.substring(with: NSRange(location: row.start, length: start - row.start)).count
-                column = target
                 for _ in 0..<n {
                     let current = b.line(end)
                     if key == "j" {
@@ -502,6 +550,8 @@ final class WorkspaceTextView: NSTextView {
                         end = b.line(b.previous(current.start)).start
                     }
                 }
+                guard b.line(end).start != row.start else { return }
+                column = target
                 lines = true
                 let limit = b.line(end).end
                 end = b.line(end).start
@@ -523,7 +573,18 @@ final class WorkspaceTextView: NSTextView {
                 end = match
                 inclusive = true
             case "w", "W", "e", "E", "b", "B":
-                for _ in 0..<n { end = b.word(end, key) }
+                for step in 1...n {
+                    let before = b.line(end)
+                    let next = b.word(end, key)
+                    // The last w of an operator stops at the end of its
+                    // line, leaving the following line's indentation alone.
+                    if !op.isEmpty, step == n, key.lowercased() == "w", next >= before.end {
+                        if before.start == before.end && row.start == start {
+                            lines = true
+                            end = before.start
+                        } else { end = before.end }
+                    } else { end = next }
+                }
                 inclusive = key == "e" || key == "E"
                 if op == "c" && (key == "w" || key == "W") && b.category(start) != 0 {
                     while end > start && b.category(b.previous(end)) == 0 { end = b.previous(end) }

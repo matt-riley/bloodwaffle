@@ -239,7 +239,7 @@ test("native store drives an isolated Blood server and streaming model", async (
   );
   assert.match(
     prompts[planning + 2],
-    /^Implement this approved plan \(version 5\)[\s\S]*Test again\n- Native check 🧇$/,
+    /^Implement this approved plan \(version 7\)[\s\S]*Test again\n- Native check 🧇$/,
   );
   assert.ok(turns[planning + 2].tools.includes("edit"));
   assert.equal(prompts.length, planning + 4);

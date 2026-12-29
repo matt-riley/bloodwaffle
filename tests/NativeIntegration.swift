@@ -50,6 +50,8 @@ struct NativeIntegration {
         } catch ClientError.rejected {}
 
         _ = NSApplication.shared
+        verifyVimOperators()
+        verifyRichMarkdown()
         let sourcePath = "Samples/edit.swift"
         let source = try await api.files(id: space.id, path: sourcePath)
         guard let project = store.detail?.folder,
@@ -495,6 +497,17 @@ struct NativeIntegration {
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
         try await wait("concurrent plan change") { action("approve-plan")?.version == 5 }
+        let reviewedFive = action("approve-plan")!
+        try await store.restoreRevision(id: planID, from: 2, current: 5, text: oldText)
+        try await wait("restored plan is unapproved") { action("approve-plan")?.version == 6 }
+        await store.planAction(reviewedFive, reviewedText: changed)
+        precondition(store.error != nil && store.selection == planID)
+        store.error = nil
+        try await store.restoreRevision(id: planID, from: 5, current: 6, text: changed)
+        try await wait("restored text needs new approval") { action("approve-plan")?.version == 7 }
+        await store.planAction(reviewedFive, reviewedText: changed)
+        precondition(store.error != nil && store.selection == planID)
+        store.error = nil
         await store.planAction(action("approve-plan")!, reviewedText: changed)
         try await wait("implementation") {
             store.selection == destination && store.detail?.events.last?.kind == "assistant" && action("cancel-plan") == nil
@@ -514,7 +527,22 @@ struct NativeIntegration {
         precondition(remaining.isEmpty)
         try await verifyGitChanges(api: api, project: project)
         try await verifyGitSync(api: api, project: project)
+        try await verifyWorkspaceRoutes(api: api, project: project)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = ConversationArchive(directory: dir)
+        let expiring = WorkspaceStore(api: api, messages: archive)
+        expiring.refresh()
+        try await wait("expiring account") { expiring.detail != nil }
+        expiring.setConversationRecovery(true)
+        expiring.draft?.text = "signed out"
+        archive.record(expiring.draft, in: UUID(), item: expiring.selection)
+        precondition(archive.flush() && archive.enabled)
         _ = try await api.perform(Command(op: "logout"))
+        expiring.refresh()
+        try await wait("account finished") { expiring.expired }
+        precondition(!expiring.hasUnsent && !FileManager.default.fileExists(atPath: archive.url.path))
         store.refresh()
         try await wait("revocation") { store.expired }
         precondition(store.snapshot == nil && store.draft == nil)

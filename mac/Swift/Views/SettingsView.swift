@@ -41,7 +41,7 @@ struct SettingsView: View {
                     Text("Settings").font(.title2.bold())
                     Spacer()
                     Picker("Section", selection: $page) {
-                        ForEach([SettingsPage.providers, .defaults, .tools]) { tab in
+                        ForEach([SettingsPage.providers, .defaults, .tools, .recovery]) { tab in
                             Text(tab.rawValue).tag(tab)
                         }
                     }
@@ -49,7 +49,9 @@ struct SettingsView: View {
                     .disabled(dirty || store.busy)
                 }.padding()
                 Divider()
-                if page == .providers {
+                if page == .recovery {
+                    ConversationSettings(store: store)
+                } else if page == .providers {
                     ProviderList(store: store, add: { page = .add })
                 } else {
                     Picker("Applies to", selection: $scope) {
@@ -80,5 +82,39 @@ struct SettingsView: View {
             Button("Discard changes", role: .destructive) { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
+    }
+}
+
+private struct ConversationSettings: View {
+    let store: WorkspaceStore
+    @State private var clearing = false
+
+    var body: some View {
+        Form {
+            Section("Unsent messages") {
+                Toggle("Restore conversation drafts on this Mac", isOn: Binding(
+                    get: { store.messages?.enabled == true },
+                    set: { enabled in
+                        if enabled { store.setConversationRecovery(true) }
+                        else { clearing = true }
+                    }))
+                Text("Off by default. Save unsent text and its audience in owner-only files inside this site’s data directory. Each window and conversation has its own draft. Restored drafts are never sent automatically.")
+                Text("Attachments, sign-in links, model choices and approvals are excluded. Sign-out and loss of access clear affected drafts. Project file recovery is separate.")
+                    .foregroundStyle(.secondary)
+                if let warning = store.messages?.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    if store.messages?.enabled == true {
+                        Button("Retry Saving") { store.setConversationRecovery(true) }
+                    }
+                }
+                Button("Disable and Clear Saved Drafts…", role: .destructive) { clearing = true }
+                    .disabled(store.messages?.enabled != true && store.messages?.warning == nil)
+            }
+        }
+        .formStyle(.grouped).disabled(store.messages == nil || !store.canConfigure)
+        .alert("Clear all saved conversation drafts?", isPresented: $clearing) {
+            Button("Cancel", role: .cancel) {}
+            Button("Disable and Clear", role: .destructive) { store.setConversationRecovery(false) }
+        } message: { Text("Current messages stay in memory while their windows are open.") }
     }
 }

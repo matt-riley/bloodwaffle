@@ -3,7 +3,7 @@ import Foundation
 struct Place: Decodable, Identifiable {
     let id, parent, role, updated, pending, version: UInt64
     let name, kind: String
-    let active, running, pinned: Bool
+    let active, running, pinned, archived: Bool
 
     var isSpace: Bool { kind == "project" || kind == "global" }
     var canWrite: Bool { active && role >= 2 && (isSpace || kind == "session") }
@@ -31,12 +31,31 @@ struct Decision: Decodable, Identifiable, Equatable {
     let options: [String]
 }
 
-struct DocumentDraft: Identifiable {
+struct DocumentDraft: Identifiable, Equatable {
     let id: UInt64 // Parent for a new document, document itself for edits.
-    var version: UInt64 = 0
-    var name = ""
-    var text = ""
+    var version: UInt64
+    var name: String
+    var text: String
+    private var original: String
+
+    init(id: UInt64, version: UInt64 = 0, name: String = "", text: String = "") {
+        self.id = id
+        self.version = version
+        self.name = name
+        self.text = text
+        original = version == 0 ? "" : text
+    }
+
     var isNew: Bool { version == 0 }
+    var dirty: Bool { !original.utf8.elementsEqual(text.utf8) || (isNew && !name.isEmpty) }
+
+    mutating func updateBase(_ latest: Snapshot, reload: Bool) {
+        guard !isNew, latest.selected == id, let current = latest.current,
+              current.canEditDocument, current.version >= version else { return }
+        version = current.version
+        original = latest.text
+        if reload { text = latest.text }
+    }
 }
 
 struct DocumentHistory: Decodable {
@@ -103,14 +122,16 @@ struct Snapshot: Decodable {
     // A session and its children share the same destination for New Session.
     var space: Place? {
         var node = current
+        var seen = Set<UInt64>()
         while let place = node, !place.isSpace {
+            guard seen.insert(place.id).inserted else { return nil }
             node = rows.first { $0.id == place.parent }
         }
         return node
     }
 }
 
-enum Audience: String {
+enum Audience: String, Codable {
     case agent = "Ask agent"
     case team = "Message team"
 }
@@ -118,6 +139,7 @@ enum Audience: String {
 struct Draft: Equatable {
     var text = ""
     var plan: PlanAction?
+    var needsPlanReview = false
     var audience: Audience
     var model, thinking: String
 

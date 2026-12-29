@@ -6,6 +6,8 @@ struct WorkspaceView: View {
     @State private var showingFiles = false
     @State private var creating = false
     @State private var name = ""
+    @State private var parent: Place?
+    @State private var searchFocus = WorkspaceFocus()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,10 +21,18 @@ struct WorkspaceView: View {
             if store.fileEditor == nil { RestoreNotice(store: store) }
             if let state = store.snapshot {
                 HSplitView {
-                    Sidebar(store: store, rows: state.rows, create: { name = ""; creating = true })
+                    if store.sidebarVisible {
+                        Sidebar(store: store, rows: state.rows, create: {
+                            name = ""
+                            parent = store.detail?.space
+                            creating = parent != nil
+                        })
                         .frame(minWidth: 185, idealWidth: 236, maxWidth: 270)
+                    }
                     VStack(spacing: 0) {
                         HStack(spacing: 12) {
+                            Button { store.sidebarVisible.toggle() } label: { Image(systemName: "sidebar.left") }
+                                .accessibilityLabel("Toggle Sidebar").help("Toggle Sidebar (⌃⌘S)")
                             Text(state.rows.first { $0.id == store.selection }?.name ?? "Workspace")
                                 .font(.headline).lineLimit(1)
                             Spacer()
@@ -65,7 +75,7 @@ struct WorkspaceView: View {
                                     .disabled(!store.canConfigure)
                             }
                             Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                                .keyboardShortcut("r").help("Refresh (⌘R)")
+                                .help("Reload (⌘R)")
                             Button { inspector.toggle() } label: { Image(systemName: "sidebar.right") }
                                 .keyboardShortcut("i", modifiers: [.command, .option])
                                 .help("Toggle inspector")
@@ -91,6 +101,10 @@ struct WorkspaceView: View {
                                         .id(ObjectIdentifier(terminal))
                                 }
                             }.id(place.id)
+                        } else if !store.navigating && !state.rows.contains(where: \.active) {
+                            ContentUnavailableView("No accessible items", systemImage: "lock",
+                                description: Text("Check Archive or ask a workspace Admin for access."))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -107,7 +121,14 @@ struct WorkspaceView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: store.selection) { showingFiles = false }
-        .disabled(store.restoring)
+        .onChange(of: store.revealedEvent) { if store.revealedEvent != nil { showingFiles = false } }
+        .onChange(of: store.showSearch) {
+            if store.showSearch { searchFocus.capture(store.selection) }
+        }
+        .sheet(isPresented: $store.showSearch, onDismiss: { searchFocus.restore(store.selection) }) {
+            WorkspaceSearchPanel(store: store)
+        }
+        .disabled(store.restoring || store.reviewingClose)
         .overlay {
             if store.restoring {
                 HStack {
@@ -130,12 +151,12 @@ struct WorkspaceView: View {
             TextField("Session name", text: $name)
             Button("Cancel", role: .cancel) {}
             Button("Create") {
-                if let space = store.detail?.space {
+                if let space = parent, store.snapshot?.place(space.id)?.canWrite == true {
                     Task { await store.create(name: name, in: space.id) }
                 }
             }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: {
-            Text("In \(store.detail?.space?.name ?? "workspace")")
+            Text("In \(parent?.name ?? "workspace")")
         }
         .alert("Bloodwaffle", isPresented: Binding(get: { store.error != nil },
                 set: { if !$0 { store.error = nil } })) {
@@ -205,13 +226,39 @@ struct RestoreNotice: View {
     let store: WorkspaceStore
 
     var body: some View {
-        if let message = store.restoreNotice {
+        if !store.recoverableFiles.isEmpty {
+            HStack {
+                Label("Unsaved files are available for this project.", systemImage: "doc.badge.clock")
+                Spacer()
+                Button("Recover Files") { store.recoverFiles() }
+            }.padding(10).background(.secondary.opacity(0.08))
+        }
+        if let message = store.messages?.warning ?? store.restoreNotice {
             HStack {
                 Label(message, systemImage: "info.circle")
                     .lineLimit(1).truncationMode(.middle).help(message)
                 Spacer()
-                Button("Dismiss") { store.restoreNotice = nil }
+                if store.messages?.warning != nil {
+                    Button("Recovery Settings") { store.settingsPage = .recovery }
+                } else { Button("Dismiss") { store.restoreNotice = nil } }
             }.padding(10).background(.secondary.opacity(0.08))
         }
+    }
+}
+
+@MainActor private final class WorkspaceFocus {
+    private weak var responder: NSResponder?
+    private weak var window: NSWindow?
+    private var item: UInt64?
+
+    func capture(_ id: UInt64) {
+        window = NSApp.keyWindow
+        responder = window?.firstResponder
+        item = id
+    }
+
+    func restore(_ id: UInt64) {
+        guard id == item, let responder, let window, window.attachedSheet == nil else { return }
+        window.makeFirstResponder(responder)
     }
 }

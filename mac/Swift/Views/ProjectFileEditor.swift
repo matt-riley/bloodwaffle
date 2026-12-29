@@ -55,7 +55,7 @@ struct ProjectFileEditor: View {
             footer(tab).padding(.horizontal, 16).frame(height: 48)
         }
         .frame(minWidth: editor.split ? 940 : 760, idealWidth: 990, minHeight: 460, idealHeight: 640)
-        .disabled(editor.saving)
+        .disabled(editor.saving || store.reviewingClose)
         .interactiveDismissDisabled()
         .onChange(of: editor.focusID) { store.workspaceChanged?() }
         .onChange(of: editor.split) { store.workspaceChanged?() }
@@ -64,9 +64,19 @@ struct ProjectFileEditor: View {
         .sheet(item: $editor.review) { review in
             MergeReview(store: store, review: review)
         }
-        .alert(discard.count > 1 ? "Discard changes to \(discard.count) files?" : "Discard unsaved changes?",
+        .alert(discard.count > 1 ? "Save changes to \(discard.count) files?" : "Save changes before closing?",
                isPresented: Binding(get: { !discard.isEmpty }, set: { if !$0 { discard = [] } }),
                presenting: discard) { tabs in
+            Button(closingAll ? "Save All and Close" : "Save and Close") {
+                let all = closingAll
+                Task {
+                    guard let first = tabs.first else { return }
+                    if !all { editor.select(first) }
+                    await editor.save(store, all: all)
+                    guard !tabs.contains(where: \.dirty) else { return }
+                    if all { closeEditor() } else { remove(first) }
+                }
+            }.disabled(!tabs.allSatisfy { $0.canSave(store) })
             Button("Keep editing", role: .cancel) {}
             Button(closingAll ? "Discard and close editor" : "Discard", role: .destructive) {
                 if closingAll { closeEditor() }
