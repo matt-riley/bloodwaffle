@@ -1962,6 +1962,97 @@ test("guardrail blocks credentials and requires separate review for destructive,
   assert.equal(await readFile(join(folder, "keep.txt"), "utf8"), "still here");
 });
 
+function reviewedApproval({ approval: target }) {
+  return {
+    kind: "reviewed-model",
+    token: target.catalog,
+    name: target.model,
+    cursor: target.thinking,
+    folder: target.folder,
+    flag: target.planning,
+    serial: target.document,
+    version: target.version,
+  };
+}
+
+test("request and plan approvals bind the session, draft and inherited settings through collaborative edits", async (t) => {
+  const draft = "# Work\n\nRead the notes.\n\n## Verification\nCheck it.";
+  const changed = draft.replace("notes", "guide");
+  const revised = changed.replace("guide", "handbook");
+  const tools = [];
+  const { call, api, token, requests, done } = await agent(t, {
+    reasoning: true,
+    respond(body, turn) {
+      tools.push((body.tools ?? []).map((tool) => tool.function.name));
+      return {
+        text: [draft, revised, "Discussion only.", "Implemented."][turn - 1],
+      };
+    },
+  });
+  const { id } = await call("plan", { id: 2, text: "Prepare notes" });
+  const doc = (await done(id)).actions.find((a) => a.op === "open").id;
+  const invitation = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: invitation.token,
+    name: "Team member",
+  });
+  const request = async (text) =>
+    (await api(guest.token, { op: "request", id, text })).id;
+  const state = (id) => call("state", { id });
+  const subject = await request("/plan Use the handbook");
+  const pending = await state(id);
+  const approval = { op: "approve", id, subject };
+  await api(token, approval, 409);
+  assert.equal(pending.approval.draft, draft);
+  assert.equal(pending.approval.document, doc);
+  assert.ok(!(await api(guest.token, { op: "state", id })).approval);
+  const before = { ...approval, ...reviewedApproval(pending) };
+  await api(guest.token, { op: "edit", id: doc, version: 1, text: changed });
+  await api(token, before, 409);
+  const review = { ...approval, ...reviewedApproval(await state(id)) };
+  await api(token, { ...review, serial: doc + 1 }, 409);
+  await call("defaults", { id: 2, thinking: "low" });
+  await api(token, review, 409);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    (await state(id)).events.find((e) => e.id === subject).kind,
+    "request",
+  );
+  await api(token, { ...approval, ...reviewedApproval(await state(id)) });
+  await done(id);
+  assert.match(requests[1].at(-1).content, /Revision request/);
+  assert.ok(requests[1].at(-1).content.includes(changed));
+  assert.ok(requests[1].at(-1).content.includes("Use the handbook"));
+  const question = await request("Why this guide?");
+  await call("approve", {
+    id,
+    subject: question,
+    ...reviewedApproval(await state(id)),
+  });
+  await done(id);
+  assert.match(requests[2].at(-1).content, /Discussion only/);
+  for (const offered of tools)
+    for (const name of ["bash", "edit", "write"])
+      assert(!offered.includes(name));
+  await call("defaults", { id: doc, thinking: "high" });
+  const child = await state(doc);
+  assert.equal(child.thinking, "high");
+  assert.equal(child.approval.thinking, "low");
+  assert.equal(child.approval.id, id);
+  assert.equal(child.text, revised);
+  const implement = child.actions.find((a) => a.op === "approve-plan");
+  await api(token, implement, 409);
+  await call("defaults", { id: 2, thinking: "medium" });
+  await api(token, { ...implement, ...reviewedApproval(child) }, 409);
+  assert.equal(requests.length, 3);
+  await api(token, { ...implement, ...reviewedApproval(await state(doc)) });
+  await done(id);
+  assert.ok(requests[3].at(-1).content.endsWith(revised));
+  assert.ok(tools[3].includes("write"));
+  assert.equal((await state(id)).thinking, "");
+});
+
 test("plan mode survives restart, suppresses changes and binds implementation to an approved document version", async (t) => {
   const offered = [];
   const draft =
@@ -2039,7 +2130,10 @@ test("plan mode survives restart, suppresses changes and binds implementation to
     id: 2,
     coding: { own: true, read: true, edit: false, write: true, bash: false },
   });
-  await api(token, { ...approval, version: 2 });
+  await api(token, {
+    ...approval,
+    ...reviewedApproval(await call("state", { id: doc })),
+  });
   const result = await done(id);
   assert(!result.status.includes("plan"));
   assert(offered[2].includes("write"));
@@ -2775,9 +2869,11 @@ test("a participant can request read-only planning but cannot queue approval or 
   });
   const request = async (text) =>
     (await api(guest.token, { op: "request", id, text })).id;
+  const subject = await request("/plan Review the task");
   await call("approve", {
     id,
-    subject: await request("/plan Review the task"),
+    subject,
+    ...reviewedApproval(await call("state", { id })),
   });
   const s = await done(id);
   assert.match(s.status, /read.only/i);

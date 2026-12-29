@@ -327,6 +327,7 @@ test("native store drives an isolated Blood server and streaming model", async (
   );
   assert.ok(turns[planning + 2].tools.includes("edit"));
   assert.equal(prompts.pop(), "Plan the guest change");
+  assert.equal(turns.at(-1).model, "test-model");
   assert.ok(
     !turns.at(-1).tools.includes("write") &&
       !turns.at(-1).tools.includes("bash"),
@@ -358,9 +359,12 @@ test("native store drives an isolated Blood server and streaming model", async (
     turns.slice(0, 2).map((turn) => turn.model),
     ["test-model", "alternate"],
   );
-  for (const turn of turns) {
+  for (const [index, turn] of turns.entries()) {
     assert.ok(turn.authorized);
-    assert.equal(turn.effort, "medium");
+    // The reviewed session switches to low before implementation and keeps
+    // it for the next plan. Its child document's high setting never applies.
+    const changed = index === planning + 2 || index === planning + 3;
+    assert.equal(turn.effort, changed ? "low" : "medium");
     assert.ok(turn.tools.includes("read"));
     assert.ok(!turn.tools.includes("bash"));
   }

@@ -19,6 +19,30 @@ struct AgentAction {
     text: str = ""
 }
 
+// Approvals always run in the session, even from its plan document.
+// Only project a draft to a reviewer who can already open that document.
+@derive(std.Json)
+struct ApprovalTarget {
+    id: u64, model: str, thinking: str, folder: str, catalog: str
+    planning: bool, document: u64, version: u64 = 0, draft: str = ""
+}
+
+fn approval_target(mut out: Snapshot, db: Site, who: u64, session: Place, document: bool, fallback: str) {
+    let opts = settings(db, session.id, fallback)
+    let model = opts.model.clone()
+    if model.is_empty() && !out.missingDefault && !out.models.is_empty() { model = out.models[0].clone() }
+    let target = ApprovalTarget { id: session.id, model, thinking: opts.thinking.clone(), folder: opts.folder.clone(),
+        catalog: out.modelCatalog.clone(), planning: session.plan.active, document: session.plan.document }
+    if target.document != 0 {
+        let role = if document { VIEW } else { PARTICIPATE }
+        let .Ok(j) = try check(db, who, target.document, role) else { return }
+        if !active(db, target.document) { return }
+        target.version = db.places[j].version
+        if !document { target.draft = db.places[j].text.clone() }
+    }
+    out.approval = .Some(target)
+}
+
 fn has_verification(text: str) -> bool {
     let fence = ""
     let section: u64 = 0
@@ -63,6 +87,10 @@ fn plan_actions(mut out: Snapshot, db: Site, who: u64, index: u64, fallback: str
     let session = db.places[s]
     let machine = can_run(db, who, id)
     let plan = session.plan
+    if machine && session.kind == "session" && !session.running &&
+        ((!document && session.pending != 0) || (document && p.id == plan.document && plan.active)) {
+        approval_target(mut out, db, who, session, document, fallback)
+    }
     if !plan.active {
         if !is_content(p.kind) && !p.running && machine {
             out.actions.push(AgentAction { op: "compose", label: "Plan", id, text: "/plan " })

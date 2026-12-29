@@ -4,13 +4,7 @@ struct PlanControls: View {
     let store: WorkspaceStore
     let state: Snapshot
     var focus: () -> Void = {}
-    @State private var review: Review?
-
-    private struct Review: Identifiable {
-        let action: PlanAction
-        let text: String
-        var id: UInt64 { action.subject }
-    }
+    @State private var review: RunApproval?
 
     var body: some View {
         if !state.status.isEmpty {
@@ -24,28 +18,7 @@ struct PlanControls: View {
             .controlSize(.small)
             .disabled(store.busy || store.offline != nil || store.waitingForRevision)
             .sheet(item: $review) { item in
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Implement plan v\(item.action.version)?").font(.title2.bold())
-                    Text("The agent will receive this exact text and use the session’s normal tool permissions.")
-                    SourceText(text: item.text)
-                    let current = store.detail?.actions.contains(item.action) == true &&
-                        store.detail?.text.utf8.elementsEqual(item.text.utf8) == true
-                    if !current {
-                        Label("The plan changed. Close this review and check the latest version.",
-                              systemImage: "exclamationmark.triangle")
-                    }
-                    HStack {
-                        Spacer()
-                        Button("Cancel") { review = nil }.keyboardShortcut(.cancelAction)
-                        Button(item.action.label) {
-                            review = nil
-                            Task { await store.planAction(item.action, reviewedText: item.text) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!current || store.busy || store.offline != nil)
-                    }
-                }
-                .padding(20).frame(width: 650, height: 510)
+                RunApprovalSheet(store: store, review: item)
             }
         }
     }
@@ -61,8 +34,9 @@ struct PlanControls: View {
                     }.disabled(state.models.isEmpty)
                 }
             case "approve-plan":
-                Button(action.label) { review = Review(action: action, text: state.text) }
+                Button(action.label) { review = state.approving(action) }
                     .buttonStyle(.borderedProminent)
+                    .disabled(state.approval == nil)
             case "open", "cancel-plan":
                 Button(action.label) { Task { await store.planAction(action) } }
             default: EmptyView()

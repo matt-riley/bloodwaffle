@@ -168,6 +168,7 @@ let model = "",
   mode = "prompt",
   modeTurn = "",
   modalSubmit,
+  approvalIsCurrent,
   sequence = 0,
   toastTimer,
   connected = true;
@@ -268,6 +269,7 @@ function run(task) {
 }
 function dialog(title, html, onSubmit = null, wide = false) {
   widgetDraft = null;
+  approvalIsCurrent = null;
   modalSubmit = onSubmit;
   modal.className = wide ? "wide" : "";
   modal.innerHTML =
@@ -466,6 +468,7 @@ function signOut(message = "", remove = true) {
     setHTML($(selector), "");
   modal.replaceChildren();
   modalSubmit = null;
+  approvalIsCurrent = null;
   if (remove && credential && credential === localStorage.getItem(storageKey))
     localStorage.removeItem(storageKey);
   history.replaceState(null, "", "/");
@@ -632,6 +635,7 @@ function purgeRevoked(next) {
     modal.close();
     modal.replaceChildren();
     modalSubmit = null;
+    approvalIsCurrent = null;
   }
   const revoked = lost(selected);
   if (machine || revoked) {
@@ -991,6 +995,12 @@ const actionButton = (a) =>
     a.version ? "primary small" : "outline small",
   );
 function render(unchangedRows = false) {
+  if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
+    modal.querySelector('[type="submit"]').disabled = true;
+    toast(
+      "The request, draft or session settings changed. Close this dialog and review again.",
+    );
+  }
   const p = item(),
     start = p?.kind === "global" || p?.kind === "project",
     doc = p?.kind === "document",
@@ -1572,6 +1582,100 @@ function destinationText(target) {
       (target.cursor ? thinkingLabel(target.cursor) : "Provider default"),
     "Project · " + target.folder,
   ].join("\n");
+}
+function reviewApproval(action, request) {
+  const target = state.approval;
+  if (
+    !target ||
+    target.id !== action.id ||
+    (!request &&
+      (target.document !== action.subject ||
+        target.version !== action.version)) ||
+    !state.models.includes(target.model)
+  )
+    return toast(
+      "Check the session, plan and available models before approving.",
+    );
+  const id = selected,
+    credential = auth;
+  const body = {
+    id: target.id,
+    subject: action.subject,
+    version: target.version,
+    flag: target.planning,
+    serial: target.document,
+    kind: "reviewed-model",
+    token: target.catalog,
+    name: target.model,
+    cursor: target.thinking,
+    folder: target.folder,
+  };
+  const current = () =>
+    id === selected &&
+    credential === auth &&
+    !navigation &&
+    JSON.stringify(target) === JSON.stringify(state.approval) &&
+    (request
+      ? state.events.some(
+          (e) =>
+            e.id === request.id &&
+            e.kind === "request" &&
+            e.text === request.text,
+        )
+      : state.actions.some(
+          (a) =>
+            a.op === action.op &&
+            a.subject === action.subject &&
+            a.version === action.version,
+        ));
+  const planning = request && /^\/plan(?:\s|$)/.test(request.text.trim());
+  const access = planning
+    ? "Read-only planning. Implementation needs separate approval."
+    : request && target.planning
+      ? "Read-only discussion. The draft stays unchanged."
+      : "This run uses the session’s normal tool permissions.";
+  const preview = (label, text) =>
+    "<strong>" +
+    esc(label) +
+    '</strong><pre class="review" tabindex="0">' +
+    esc(text) +
+    "</pre>";
+  dialog(
+    request ? "Run shared request?" : action.label + "?",
+    preview(row(target.id).name, destinationText(body)) +
+      "<p>" +
+      access +
+      "</p>" +
+      (request
+        ? preview("Shared input from " + request.name, request.text)
+        : "") +
+      (target.document
+        ? preview(
+            "Shared draft v" + target.version,
+            request ? target.draft : state.text,
+          )
+        : "") +
+      '<div class="line">' +
+      button("close", "Cancel", "", "", "outline") +
+      submit(request ? "Run once" : action.label) +
+      "</div>",
+    async () => {
+      if (!current())
+        return toast("The review changed. Close this dialog and review again.");
+      modal.close();
+      try {
+        const result = await api(action.op, body);
+        if (selected === id && result.id !== selected)
+          await navigate(result.id);
+        else await refresh(true);
+      } catch (error) {
+        if (error.status === 409) await refresh(true);
+        throw error;
+      }
+    },
+    true,
+  );
+  approvalIsCurrent = current;
 }
 function reviewPrompt() {
   const current = destination(state, overrides);
@@ -3117,10 +3221,10 @@ async function act(key, value, size) {
         prompt.focus();
       } else if (a.op === "open") {
         await navigate(a.id);
+      } else if (a.op === "approve-plan") {
+        reviewApproval(a);
       } else {
         const current = selected;
-        if (a.version && !(await ask(a.label + "?", state.text, a.label)))
-          return;
         const result = await api(a.op, {
           id: a.id,
           subject: a.subject,
@@ -3413,7 +3517,14 @@ async function act(key, value, size) {
       renderComposer(item());
       prompt.focus();
       break;
-    case "approve":
+    case "approve": {
+      const request = state.events.find(
+        (e) => e.id === id && e.kind === "request",
+      );
+      if (request)
+        reviewApproval({ op: key, id: selected, subject: id }, request);
+      break;
+    }
     case "dismiss":
       await update(key, { id: selected, subject: id });
       break;

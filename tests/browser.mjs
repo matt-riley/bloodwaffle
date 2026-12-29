@@ -151,6 +151,13 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await b.locator(".entry.request").waitFor();
     await click(a, "Please check this project");
     await click(a, "Run request");
+    const approval = a.getByRole("dialog");
+    assert.match(await approval.innerText(), /Shared input/);
+    assert.match(
+      await approval.innerText(),
+      /Create a short note in proof.txt/,
+    );
+    await click(approval, "Run once");
     await a.locator(".entry.assistant").waitFor();
     await b.locator(".entry.assistant").waitFor();
     await snap(a, "chat");
@@ -467,6 +474,94 @@ test("resend restores unsent text for review without sending or losing a new dra
   } finally {
     await browser.close();
   }
+});
+
+test("reviewing a shared plan request flags a changed draft and binds the fresh revision", async (t) => {
+  const draft =
+    "# Shared plan\n\nOriginal instructions\n\n## Verification\nTest once.";
+  const { page, api, requests } = await ownerPage(t, {
+    reasoning: true,
+    respond(_, turn) {
+      return {
+        text: turn === 1 ? draft : draft.replace("Original", "Revised"),
+      };
+    },
+  });
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "plan",
+    id: 2,
+    text: "Shared planning",
+  });
+  await click(page, "Shared planning");
+  await btn(page, "Review plan").waitFor();
+  const invitation = await api(token, { op: "invite", id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: invitation.token,
+    name: "Team member",
+  });
+  const state = await api(token, { op: "state", id });
+  const doc = state.actions.find((a) => a.op === "open").id;
+  await api(guest.token, {
+    op: "request",
+    id,
+    text: "/plan Revise <initial> notes",
+  });
+  await click(page, "Run request");
+  const review = page.getByRole("dialog");
+  await review.getByText(/Original instructions/).waitFor();
+  const text = await review.innerText();
+  assert.ok(text.includes("/plan Revise <initial> notes"));
+  assert.ok(
+    text.includes("localtest/test-model") && text.includes(state.folder),
+  );
+  assert.match(text, /Read-only/);
+  assert.match(text, /draft v1/i);
+  await api(guest.token, {
+    op: "edit",
+    id: doc,
+    version: 1,
+    text: draft.replace("Original", "Collaborative"),
+  });
+  await review.getByText(/changed.*review again/i).waitFor();
+  assert.ok(await btn(review, "Run once").isDisabled());
+  await click(review, "Cancel");
+  await click(page, "Run request");
+  await review.getByText(/Collaborative instructions/).waitFor();
+  assert.equal(requests.length, 1);
+  const response = apiResponse(page, "approve");
+  await click(review, "Run once");
+  const body = (await response).request().postDataJSON();
+  assert.equal(body.serial, doc);
+  assert.equal(body.version, 2);
+  assert.equal(body.kind, "reviewed-model");
+  assert.ok(!("model" in body) && !("thinking" in body));
+  await page.locator(".entry.assistant").nth(1).waitFor();
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].at(-1).content, /Collaborative instructions/);
+  await api(token, { op: "defaults", id: doc, thinking: "high" });
+  await click(page, "Review plan");
+  await click(page, "Approve v3 and implement");
+  assert.match(await review.innerText(), /Thinking · Provider default/);
+  assert.ok((await review.innerText()).includes(state.folder));
+  await api(token, { op: "defaults", id: 2, thinking: "low" });
+  await review.getByText(/changed.*review again/i).waitFor();
+  assert.ok(await btn(review, "Approve v3 and implement").isDisabled());
+  await click(review, "Cancel");
+  await click(page, "Approve v3 and implement");
+  assert.match(await review.innerText(), /Thinking · low/);
+  assert.equal(requests.length, 2);
+  const approved = apiResponse(page, "approve-plan");
+  await click(review, "Approve v3 and implement");
+  const command = (await approved).request().postDataJSON();
+  assert.equal(command.cursor, "low");
+  assert.equal(command.id, id);
+  assert.equal(command.version, 3);
+  await page.locator(".entry.assistant").nth(2).waitFor();
+  assert.ok(
+    requests[2].at(-1).content.endsWith(draft.replace("Original", "Revised")),
+  );
 });
 
 test("a person can plan, review, revise and approve from the workspace", async (t) => {
