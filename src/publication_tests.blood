@@ -398,3 +398,43 @@ test "owner-wide sign-out cancels access and claims the link precisely on public
         }
     }
 }
+
+test "failed pre-upgrade backup preserves the exact earlier snapshot" {
+    for stage in ["write", "sync", "rename", "directory"] {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let prior = std.json.encode(fresh("Owner", "/work", 1)).replace(r#""historySlot":0,"#, "")
+            std.sys.Fs.write_atomic("/site/site.json", prior)?
+            provide { SnapshotFault(stage) } {
+                let .Err(problem) = try load_site("/site", "Owner", "/work", 2) else { fail missing() }
+                assert problem.error.contains("backup")
+            }
+            assert std.sys.Fs.read_text("/site/site.json")? == prior
+            let loaded = load_site("/site", "Owner", "/work", 3)?
+            assert std.json.encode(loaded) != prior
+            let _ = load_site("/site", "Owner", "/work", 4)?
+            let files = std.sys.Fs.list("/site")?
+            assert files.len() == 2
+            for file in files {
+                if file.name == "site.json" { continue }
+                assert file.name.starts_with("pre-upgrade-")
+                assert std.sys.Fs.read_text("/site/${file.name}")? == prior
+            }
+        }
+    }
+}
+
+test "compatible formatting changes and unsupported fields never trigger an upgrade backup" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site")?
+        let current = std.json.encode(fresh("Owner", "/work", 1))
+        std.sys.Fs.write_atomic("/site/site.json", "  $current\n")?
+        let _ = load_site("/site", "Owner", "/work", 2)?
+        assert std.sys.Fs.list("/site")?.len() == 1
+        let newer = current.replace(r#""historySlot":0"#, r#""futureField":42"#)
+        std.sys.Fs.write_atomic("/site/site.json", newer)?
+        assert (try load_site("/site", "Owner", "/work", 3)).is_err()
+        assert std.sys.Fs.read_text("/site/site.json")? == newer
+        assert std.sys.Fs.list("/site")?.len() == 1
+    }
+}

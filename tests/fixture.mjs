@@ -213,9 +213,9 @@ export async function setup(
       encoding: "utf8",
       stdio: "pipe",
     }).trim();
-  const start = async () => {
+  const start = async (server = exe) => {
     proc = spawn(
-      exe,
+      server,
       [
         "--dir",
         dir,
