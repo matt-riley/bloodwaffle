@@ -103,6 +103,7 @@ private struct EntryView: View {
     let state: Snapshot
     let entry: Entry
     @State private var confirmResend = false
+    @State private var review: RunApproval?
 
     var body: some View {
         if entry.kind == "tool" || entry.kind == "tool-error" {
@@ -140,9 +141,11 @@ private struct EntryView: View {
                     }
                     if entry.kind == "request" && state.canReview {
                         HStack {
-                            Button("Decline", role: .destructive) { review(false) }
-                            Button("Run request") { review(true) }
-                                .disabled(state.current?.running == true || state.models.isEmpty)
+                            Button("Decline", role: .destructive) {
+                                Task { await store.declineRequest(in: state.selected, event: entry.id) }
+                            }
+                            Button("Run request") { review = state.approving(entry.id) }
+                                .disabled(state.approval == nil || state.models.isEmpty)
                         }
                         .disabled(store.busy || store.offline != nil)
                     }
@@ -164,6 +167,7 @@ private struct EntryView: View {
                     }
                 }
             }
+            .sheet(item: $review) { item in RunApprovalSheet(store: store, review: item) }
             .contextMenu {
                 Button("Copy message") {
                     NSPasteboard.general.clearContents()
@@ -171,8 +175,5 @@ private struct EntryView: View {
                 }
             }
         }
-    }
-    private func review(_ run: Bool) {
-        Task { await store.reviewRequest(in: state.selected, event: entry.id, run: run) }
     }
 }

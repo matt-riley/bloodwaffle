@@ -504,9 +504,17 @@ test("native turn controls reject a stale run even when a new one is active", as
   assert.equal(requests.length, 2);
 });
 
-test("native model review protects inherited settings, limits and project destination", async (t) => {
-  const { call, api, token, folder, requests } = await agent(t, {
-    reasoning: true,
+test("reviewed sends survive an unchanged reload on a second device and replay once", async (t) => {
+  const { call, api, token, folder, requests, stop, start, done } = await agent(
+    t,
+    {
+      reasoning: true,
+    },
+  );
+  const device = await api("", {
+    op: "join",
+    kind: "login",
+    token: (await call("pair", { subject: 1 })).token,
   });
   const { id } = await call("create", {
     id: 2,
@@ -523,15 +531,87 @@ test("native model review protects inherited settings, limits and project destin
     kind: "reviewed-model",
     name: model.name,
     token: state.modelCatalog,
-    folder,
+    folder: state.folder,
     cursor: state.inheritedThinking,
+    requestId: "reviewed-send",
   };
   await api(token, { ...command, name: "replaced/model" }, 409);
   await api(token, { ...command, folder: folder + "/other" }, 409);
   await call("defaults", { id: 2, folder, thinking: "medium" });
   await api(token, command, 409);
-  await call("models");
-  await api(token, { ...command, cursor: "medium" }, 409);
+  assert.equal(requests.length, 0);
+  assert.deepEqual((await call("state", { id })).events, []);
+  await api(device.token, { op: "models" });
+  const reloaded = await call("state", { id });
+  assert.equal(reloaded.inheritedThinking, "medium");
+  assert.equal(reloaded.folder, state.folder);
+  assert.equal(reloaded.modelCatalog, state.modelCatalog);
+  const reviewed = { ...command, cursor: "medium" };
+  const accepted = await api(token, reviewed);
+  await done(id);
+  await stop();
+  await start();
+  assert.notEqual(
+    (await call("state", { id })).modelCatalog,
+    state.modelCatalog,
+  );
+  await api(token, { ...reviewed, requestId: "stale" }, 409);
+  assert.deepEqual(await api(token, reviewed), accepted);
+  await api(token, { ...reviewed, text: "changed" }, 409);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    (await call("state", { id })).events.filter((e) => e.kind === "prompt")
+      .length,
+    1,
+  );
+});
+
+test("model review is invalidated by private settings, order, capabilities, limits and defaults", async (t) => {
+  const { call, api, token, requests, dir } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Review",
+  });
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  const provider = config.providers.localtest;
+  const first = provider.models[0];
+  const privateValue = "catalog-credential-fixture";
+  const changes = [
+    () => (provider.apiKey = privateValue),
+    () => (provider.baseUrl += "/other"),
+    () => (provider.api = "openai-responses"),
+    () => (first.contextWindow -= 1024),
+    () => (first.maxTokens -= 128),
+    () => (first.reasoning = true),
+    () => (first.thinkingMode = "manual"),
+    () => provider.models.push({ id: "second" }, { id: "third" }),
+    () => provider.models.splice(1, 2, { id: "third" }, { id: "second" }),
+    () => (config.defaultModel = "localtest/second"),
+  ];
+  let state = await call("state", { id });
+  for (const change of changes) {
+    const command = {
+      op: "prompt",
+      id,
+      kind: "reviewed-model",
+      text: "Do not dispatch",
+      name: state.models[0],
+      token: state.modelCatalog,
+      folder: state.folder,
+      cursor: state.inheritedThinking,
+    };
+    change();
+    await writeFile(path, JSON.stringify(config));
+    await call("models");
+    const next = await call("state", { id });
+    assert.notEqual(next.modelCatalog, state.modelCatalog);
+    assert.match(next.modelCatalog, /^[a-f0-9]+:[0-9]+$/);
+    assert(!JSON.stringify(next).includes(privateValue));
+    await api(token, command, 409);
+    state = next;
+  }
   assert.equal(requests.length, 0);
   assert.deepEqual((await call("state", { id })).events, []);
 });
@@ -1162,6 +1242,46 @@ async function pendingWrite(t) {
   assert.equal(dialog.title, "Allow write?");
   return { ...fixture, id, dialog };
 }
+
+test("tool approval rows are actionable only for current machine reviewers", async (t) => {
+  const { call, api, base, token, id, dialog, done } = await pendingWrite(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Collaborator",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const state = (key, selected = 2, previous) =>
+    workspaceUpdate(base, key, selected, previous);
+  const row = (s) => s.rows.find((p) => p.id === id);
+  const owner = await state(token);
+  assert.equal(row(owner).awaitingTool, true);
+  assert.equal(row(owner).pending, 0);
+  assert.deepEqual(owner.live.dialogs, []);
+  assert.equal(owner.live.approvalMs, 0);
+  const hidden = (s) => {
+    assert.equal(row(s).awaitingTool, false);
+    assert.deepEqual(s.live.dialogs, []);
+    assert.equal(s.live.approvalMs, 0);
+    assert.equal(s.live.tool, "");
+  };
+  hidden(await state(guest.token, id));
+  await call("work", { subject: guest.id, flag: true });
+  const allowed = await state(guest.token, id);
+  assert.equal(row(allowed).awaitingTool, true);
+  assert.deepEqual(allowed.live.dialogs, [dialog]);
+  assert(allowed.live.approvalMs > 0 && allowed.live.approvalMs <= 1800000);
+  await call("grant", { id, subject: guest.id, role: 1 });
+  hidden(await state(guest.token, id, allowed));
+  await call("work", { subject: guest.id, flag: false });
+  await call("grant", { id, subject: guest.id, role: 2 });
+  hidden(await state(guest.token, id));
+  const before = await state(token);
+  await call("dialog", { id, name: dialog.id, flag: false });
+  const cleared = await state(token, 2, before);
+  assert.equal(cleared.partialRows, true);
+  assert.equal(row(cleared).awaitingTool, false);
+  assert.equal(row(await done(id)).awaitingTool, false);
+});
 
 test("turning off future confirmations leaves an existing write pending", async (t) => {
   const { call, done, id, dialog, folder } = await pendingWrite(t);
@@ -1987,6 +2107,97 @@ test("guardrail blocks credentials and requires separate review for destructive,
   assert.equal(await readFile(join(folder, "keep.txt"), "utf8"), "still here");
 });
 
+function reviewedApproval({ approval: target }) {
+  return {
+    kind: "reviewed-model",
+    token: target.catalog,
+    name: target.model,
+    cursor: target.thinking,
+    folder: target.folder,
+    flag: target.planning,
+    serial: target.document,
+    version: target.version,
+  };
+}
+
+test("request and plan approvals bind the session, draft and inherited settings through collaborative edits", async (t) => {
+  const draft = "# Work\n\nRead the notes.\n\n## Verification\nCheck it.";
+  const changed = draft.replace("notes", "guide");
+  const revised = changed.replace("guide", "handbook");
+  const tools = [];
+  const { call, api, token, requests, done } = await agent(t, {
+    reasoning: true,
+    respond(body, turn) {
+      tools.push((body.tools ?? []).map((tool) => tool.function.name));
+      return {
+        text: [draft, revised, "Discussion only.", "Implemented."][turn - 1],
+      };
+    },
+  });
+  const { id } = await call("plan", { id: 2, text: "Prepare notes" });
+  const doc = (await done(id)).actions.find((a) => a.op === "open").id;
+  const invitation = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: invitation.token,
+    name: "Team member",
+  });
+  const request = async (text) =>
+    (await api(guest.token, { op: "request", id, text })).id;
+  const state = (id) => call("state", { id });
+  const subject = await request("/plan Use the handbook");
+  const pending = await state(id);
+  const approval = { op: "approve", id, subject };
+  await api(token, approval, 409);
+  assert.equal(pending.approval.draft, draft);
+  assert.equal(pending.approval.document, doc);
+  assert.ok(!(await api(guest.token, { op: "state", id })).approval);
+  const before = { ...approval, ...reviewedApproval(pending) };
+  await api(guest.token, { op: "edit", id: doc, version: 1, text: changed });
+  await api(token, before, 409);
+  const review = { ...approval, ...reviewedApproval(await state(id)) };
+  await api(token, { ...review, serial: doc + 1 }, 409);
+  await call("defaults", { id: 2, thinking: "low" });
+  await api(token, review, 409);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    (await state(id)).events.find((e) => e.id === subject).kind,
+    "request",
+  );
+  await api(token, { ...approval, ...reviewedApproval(await state(id)) });
+  await done(id);
+  assert.match(requests[1].at(-1).content, /Revision request/);
+  assert.ok(requests[1].at(-1).content.includes(changed));
+  assert.ok(requests[1].at(-1).content.includes("Use the handbook"));
+  const question = await request("Why this guide?");
+  await call("approve", {
+    id,
+    subject: question,
+    ...reviewedApproval(await state(id)),
+  });
+  await done(id);
+  assert.match(requests[2].at(-1).content, /Discussion only/);
+  for (const offered of tools)
+    for (const name of ["bash", "edit", "write"])
+      assert(!offered.includes(name));
+  await call("defaults", { id: doc, thinking: "high" });
+  const child = await state(doc);
+  assert.equal(child.thinking, "high");
+  assert.equal(child.approval.thinking, "low");
+  assert.equal(child.approval.id, id);
+  assert.equal(child.text, revised);
+  const implement = child.actions.find((a) => a.op === "approve-plan");
+  await api(token, implement, 409);
+  await call("defaults", { id: 2, thinking: "medium" });
+  await api(token, { ...implement, ...reviewedApproval(child) }, 409);
+  assert.equal(requests.length, 3);
+  await api(token, { ...implement, ...reviewedApproval(await state(doc)) });
+  await done(id);
+  assert.ok(requests[3].at(-1).content.endsWith(revised));
+  assert.ok(tools[3].includes("write"));
+  assert.equal((await state(id)).thinking, "");
+});
+
 test("plan mode survives restart, suppresses changes and binds implementation to an approved document version", async (t) => {
   const offered = [];
   const draft =
@@ -2064,7 +2275,10 @@ test("plan mode survives restart, suppresses changes and binds implementation to
     id: 2,
     coding: { own: true, read: true, edit: false, write: true, bash: false },
   });
-  await api(token, { ...approval, version: 2 });
+  await api(token, {
+    ...approval,
+    ...reviewedApproval(await call("state", { id: doc })),
+  });
   const result = await done(id);
   assert(!result.status.includes("plan"));
   assert(offered[2].includes("write"));
@@ -2879,9 +3093,11 @@ test("a participant can request read-only planning but cannot queue approval or 
   });
   const request = async (text) =>
     (await api(guest.token, { op: "request", id, text })).id;
+  const subject = await request("/plan Review the task");
   await call("approve", {
     id,
-    subject: await request("/plan Review the task"),
+    subject,
+    ...reviewedApproval(await call("state", { id })),
   });
   const s = await done(id);
   assert.match(s.status, /read.only/i);
