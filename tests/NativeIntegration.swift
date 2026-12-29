@@ -1,0 +1,503 @@
+import Foundation
+import AppKit
+
+@main @MainActor
+struct NativeIntegration {
+    static func main() async throws {
+        let key = String(repeating: "a", count: 64)
+        precondition(WorkspaceAPI(link: "http://127.0.0.1:8798@other.invalid/#owner=\(key)") == nil)
+        precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
+        guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
+        try await api.signIn()
+        let store = WorkspaceStore(api: api)
+        defer { store.close() }
+        func wait(_ label: String, until condition: () -> Bool) async throws {
+            for _ in 0..<150 {
+                if condition() { return }
+                if store.error != nil || store.offline != nil { break }
+                try await Task.sleep(for: .milliseconds(80))
+            }
+            throw ClientError.rejected("Failed: \(label). \(store.error ?? store.offline ?? "Timeout")")
+        }
+
+        store.refresh()
+        try await wait("blank workspace") { store.detail?.models.isEmpty == true }
+        guard let server = readLine(), let space = store.detail?.current else { exit(1) }
+        let root = try await api.files(id: space.id, path: "")
+        precondition(root.directory && root.ordered.first?.directory == true)
+        precondition(root.files.contains { $0.directory && $0.name == "Samples" })
+        let nested = try await api.files(id: space.id, path: "Samples")
+        precondition(nested.files.count == 5)
+        let text = try await api.files(id: space.id, path: "Samples/résumé.txt")
+        precondition(!text.directory && text.text == "A λ and a waffle 🧇\n")
+        let empty = try await api.files(id: space.id, path: "Samples/empty")
+        precondition(empty.text.isEmpty && empty.preview.isEmpty && !empty.directory)
+        let binary = try await api.files(id: space.id, path: "Samples/binary")
+        precondition(binary.preview == "Binary file")
+        precondition(binary.root?.isEmpty == false && binary.root == root.root)
+        let bytes = try await api.download(id: space.id, path: "Samples/binary", root: binary.root)
+        precondition(bytes == Data([0, 1, 2]))
+        let large = try await api.files(id: space.id, path: "Samples/large")
+        precondition(large.preview.contains("512 KiB") && large.text.isEmpty)
+        do {
+            _ = try await api.files(id: space.id, path: "../data/site.json")
+            preconditionFailure("Project traversal must fail")
+        } catch ClientError.rejected {}
+
+        _ = NSApplication.shared
+        let sourcePath = "Samples/edit.swift"
+        let source = try await api.files(id: space.id, path: sourcePath)
+        guard let project = store.detail?.folder,
+              let code = ProjectDraft(id: space.id, folder: project, path: sourcePath, file: source),
+              let syntax = SourceSyntax(path: sourcePath) else { exit(1) }
+        precondition(code.crlf && !code.text.contains("\r\n"))
+        precondition(ProjectDraft(id: space.id, folder: project, path: "Samples/binary", file: binary) == nil)
+        precondition(ProjectDraft(id: space.id, folder: project, path: "Samples/large", file: large) == nil)
+        let index = try await api.searchProject(id: space.id, folder: project, query: ProjectQuery(mode: .files))
+        let quick = QuickFile("smpledtsw:2:5")
+        precondition(quick.ranked(index.files).first == sourcePath && quick.line == 2 && quick.column == 5)
+        precondition(QuickFile("edit.swift").ranked(["edit.swift.bak", sourcePath]).first == sourcePath)
+        precondition(QuickFile("Sources/a:b.swift:9").query == "sources/a:b.swift")
+        let search = ProjectQuery(mode: .text, text: "café", caseSensitive: true)
+        let result = try await api.searchProject(id: space.id, folder: project, query: search)
+        guard let hit = result.hits.first(where: { $0.path == sourcePath }),
+              let match = SourceJump.match(hit, in: code.text),
+              let line = SourceJump.position(line: 2, column: 5, in: code.text) else { exit(1) }
+        precondition((code.text as NSString).substring(with: match.range) == "café")
+        precondition((code.text as NSString).substring(from: line.range.location) == "count = 42\n")
+        precondition(SourceJump.position(line: 4, in: code.text) == nil)
+        precondition(SourceJump.position(line: 0, in: code.text) == nil)
+        precondition(SourceJump.position(line: 1, column: 9, in: "🧇") == nil)
+        precondition(SourceJump.position(line: 2, column: 3, in: "abc\r\n🧇é")?.range.location == 8)
+        precondition(SourceJump.position(line: 1, in: "")?.range.location == 0)
+        precondition(SourceJump.label(offset: 8, in: "abc\r\n🧇é") == "Ln 2, Col 3")
+        precondition(SourceJump.label(offset: line.range.location, in: code.text) == "Ln 2, Col 5")
+        let spans = syntax.spans(code.text)
+        func tokens(_ style: SourceSyntax.Style) -> [String] {
+            spans.filter { $0.style == style }.map { (code.text as NSString).substring(with: $0.range) }
+        }
+        precondition(tokens(.keyword) == ["let", "let"] && tokens(.number) == ["42"])
+        precondition(tokens(.comment) == ["// café"] && tokens(.string) == ["\"🧇\""])
+        precondition(SourceSyntax(path: "README.txt") == nil)
+        let sourceView = WorkspaceTextView(frame: NSRect(x: 0, y: 0, width: 540, height: 260))
+        sourceView.isRichText = false
+        sourceView.string = code.text
+        sourceView.syntax = syntax
+        sourceView.setVim(true, focus: false)
+        sourceView.highlight()
+        try await wait("temporary keyword coloring") {
+            sourceView.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil) != nil
+        }
+        sourceView.navigate(to: match)
+        try await wait("selected UTF-16 match") { sourceView.selectedRange() == match.range }
+        sourceView.navigate(to: line)
+        try await wait("jump to line and column") { sourceView.selectedRange() == line.range }
+        for key in "G$ciw" { sourceView.handle(String(key)) }
+        sourceView.insertText("43", replacementRange: sourceView.selectedRange())
+        sourceView.handle("esc")
+        precondition(sourceView.string == code.text.replacingOccurrences(of: "42", with: "43"))
+        let nextToken = try await store.saveFile(code, text: sourceView.string)
+        do {
+            _ = try await api.files(id: space.id, path: sourcePath, folder: project, token: hit.token)
+            preconditionFailure("Outdated match was opened")
+        } catch ClientError.rejected {}
+        let persistedFile = try await api.files(id: space.id, path: sourcePath)
+        precondition(persistedFile.editToken == nextToken && persistedFile.text == code.encoded(sourceView.string))
+        do {
+            _ = try await store.saveFile(code, text: "Discarded")
+            preconditionFailure("Stale file write succeeded")
+        } catch ClientError.fileChanged {}
+
+        do {
+            // Open files keep independent AppKit buffers, undo stacks and selections.
+            guard let notes = ProjectDraft(id: space.id, folder: project, path: "Samples/résumé.txt", file: text),
+                  let blank = ProjectDraft(id: space.id, folder: project, path: "Samples/empty", file: empty)
+            else { exit(1) }
+            let tabs = EditorTabs(notes)
+            let first = tabs.active
+            first.surface.view.insertText("One ", replacementRange: NSRange(location: 0, length: 0))
+            first.surface.view.breakUndoCoalescing()
+            let selection = NSRange(location: 4, length: 1)
+            first.surface.view.setSelectedRange(selection)
+            tabs.toggleSplit()
+            tabs.open(blank)
+            let second = tabs.active
+            precondition(tabs.left === first && tabs.right === second)
+            second.surface.view.insertText("Two", replacementRange: NSRange(location: 0, length: 0))
+            second.surface.view.breakUndoCoalescing()
+            tabs.open(notes)
+            precondition(tabs.tabs.count == 2 && tabs.active === first && first.text == "One " + notes.text)
+            precondition(first.dirty && second.dirty && second.text == "Two")
+            tabs.travel(backwards: true)
+            precondition(tabs.active === second && tabs.canGoForward)
+            tabs.travel(backwards: false)
+            precondition(tabs.active === first && first.pendingJump?.range == selection)
+            tabs.select(first, jump: SourceJump(range: NSRange(location: 0, length: 0)))
+            tabs.travel(backwards: true)
+            precondition(first.pendingJump?.range == selection)
+            tabs.cycle(1)
+            precondition(!tabs.canGoForward && tabs.active === second)
+            precondition(second.surface.view.undoManager?.canUndo == true, "No undo recorded")
+            second.surface.view.undo(nil)
+            precondition(!second.dirty && first.dirty, "Undo returned \(second.surface.view.string) / \(second.text)")
+            second.surface.view.redo(nil)
+            precondition(second.text == "Two")
+            tabs.toggleSplit()
+            precondition(!tabs.split && tabs.left === second && tabs.right == nil)
+            tabs.openBeside(first)
+            precondition(tabs.left === second && tabs.right === first)
+            tabs.focusOther()
+            precondition(tabs.active === second)
+            tabs.focusOther()
+            precondition(tabs.active === first)
+            await tabs.save(store, all: false)
+            precondition(!first.dirty && second.dirty)
+            // The earlier edit changed this token on disk. Save All must focus the
+            // conflict, preserve its draft and leave already saved tabs intact.
+            tabs.open(code)
+            let stale = tabs.active
+            stale.surface.view.insertText("// local\n", replacementRange: NSRange(location: 0, length: 0))
+            tabs.select(second)
+            await tabs.save(store, all: true)
+            precondition(!second.dirty && tabs.active === stale && stale.latest?.token == nextToken)
+            precondition(stale.dirty && stale.text.hasPrefix("// local"))
+            let savedNotes = try await api.files(id: space.id, path: notes.path)
+            let savedBlank = try await api.files(id: space.id, path: blank.path)
+            precondition(savedNotes.text == "One " + notes.text && savedBlank.text == "Two")
+            precondition(SourceJump.sameLine(2, in: "longer\nb", and: "a\nb"))
+            precondition(!SourceJump.sameLine(2, in: "longer\nc", and: "a\nb"))
+            try await verifyWorkspaceRestoration(api: api, code: code, nextToken: nextToken, notes: notes,
+                                                 blank: blank, match: match, line: line)
+            tabs.remove(stale)
+            precondition(tabs.split && tabs.left !== tabs.right && tabs.active !== stale)
+            tabs.remove(first)
+            precondition(tabs.left === second && tabs.active === second && !tabs.split)
+            while tabs.canGoBack {
+                tabs.travel(backwards: true)
+                precondition(tabs.active === second)
+            }
+        }
+
+        verifyMergeRules()
+        try await verifyWatching(api: api, code: code)
+        try await verifyDraftRecovery(api: api, code: code, nextToken: nextToken)
+        store.openTerminal()
+        guard let shell = store.terminal else { exit(1) }
+        var buffer = Data()
+        shell.output = { buffer.append($0) }
+        func output() -> String { String(decoding: buffer, as: UTF8.self) }
+        shell.resize(columns: 95, rows: 32)
+        shell.start()
+        shell.send("pwd; stty size; printf 'value=%s\\n' ")
+        shell.send("$((9+2)); cat Samples/résumé.txt\r")
+        try await wait("terminal input, size and UTF-8 output") {
+            output().contains("value=11") && output().contains("32 95") && output().contains("A λ and a waffle 🧇")
+        }
+        precondition(output().contains(shell.folder) && shell.connected)
+        shell.resize(columns: 84, rows: 21)
+        shell.send("stty size; sleep 30\r")
+        try await wait("resized PTY") { output().contains("21 84") }
+        shell.send("\u{03}")
+        shell.send("printf 'resumed=%s\\n' yes\r")
+        try await wait("interrupt") { output().contains("resumed=yes") }
+        shell.send("exit\r")
+        try await wait("process exit") { shell.ended }
+        precondition(shell.failure == nil)
+        store.openTerminal()
+        guard let replacement = store.terminal else { exit(1) }
+        replacement.start()
+        try await wait("restart") { replacement.connected }
+        store.select(3)
+        precondition(replacement.ended && store.terminal == nil)
+        store.select(space.id)
+        try await wait("workspace restored") { store.detail?.selected == space.id }
+        precondition(store.draft?.audience == .team)
+        var provider = NewProvider(name: "localtest", baseURL: server, models: "test-model, alternate", reasoning: true)
+        for invalid in ["http://remote.invalid/v1", "https://user@remote.invalid", "http://127.0.0.1:80@other.invalid"] {
+            provider.baseURL = invalid
+            precondition((try? provider.command(key: "")) == nil)
+        }
+        provider.baseURL = server
+        do {
+            try await store.configure(provider.command(key: "$MISSING_FIXTURE_VARIABLE"))
+            preconditionFailure("Missing server variables must be rejected")
+        } catch ClientError.rejected(let reason) {
+            precondition(reason.contains("missing"))
+        }
+        try await store.configure(provider.command(key: "$BW_TEST_PROVIDER_KEY"))
+        try await wait("model list") { store.detail?.models == ["localtest/test-model", "localtest/alternate"] }
+        precondition(store.draft?.audience == .agent)
+        let cards = try await api.providers()
+        precondition(cards.count == 1 && cards[0].credential && cards[0].models == ["test-model", "alternate"])
+        try await store.configure(Command(op: "models"))
+        var defaults = try await api.settings(for: space)
+        precondition(!defaults.trusted && !defaults.folder.isEmpty)
+        defaults.model = "localtest/alternate"
+        defaults.thinking = "medium"
+        defaults.instructions = "Native settings integration"
+        try await store.configure(defaults.defaultsCommand(for: space))
+        try await wait("saved defaults") { store.draft?.model == "localtest/alternate" }
+        let persisted = try await api.settings(for: space)
+        precondition(persisted == defaults)
+        defaults.coding.own = true
+        defaults.coding.bash = false
+        defaults.coding.confirm = true
+        defaults.coding.maxLines = 500
+        try await store.configure(defaults.toolsCommand(for: space))
+        store.draft?.text = "First message"
+        store.draft?.audience = .team
+        await store.send()
+        try await wait("team session") { store.detail?.events.last?.text == "First message" }
+        guard let room = store.detail?.current else { exit(1) }
+        let inherited = try await api.settings(for: room)
+        precondition(!inherited.coding.own && !inherited.coding.bash && inherited.coding.confirm && inherited.coding.maxLines == 500)
+        let session = store.selection
+        precondition(session != 2)
+        store.draft?.text = "Unsent"
+        store.select(3)
+        try await wait("document") { store.detail?.text.contains("Welcome") == true }
+        store.select(2)
+        store.select(session)
+        try await wait("session history") { store.detail?.events.first?.kind == "message" }
+        precondition(store.draft?.text == "Unsent")
+        store.draft?.audience = .agent
+        store.draft?.model = "localtest/test-model"
+        store.draft?.text = "wait here"
+        await store.send()
+        try await wait("streaming") { store.detail?.live.partial == "Hello " }
+        precondition(store.detail?.current?.running == true)
+        await store.control(Command(op: "abort", id: session))
+        try await wait("stop") { store.detail?.current?.running == false }
+        store.select(2)
+        try await wait("space") { store.detail?.current?.isSpace == true }
+        store.draft?.audience = .agent
+        store.draft?.text = "New prompt"
+        await store.send()
+        try await wait("new conversation") {
+            store.detail?.events.last?.text == "Hello **from Bloodwaffle**."
+        }
+        precondition(store.selection != session && store.draft?.text == "")
+        let reviewID = store.selection
+        let initial = try await api.changes(id: reviewID, path: "note.txt")
+        precondition(initial.files.contains { $0.path == "note.txt" && $0.status == "MM" })
+        guard let first = initial.history.first else { exit(1) }
+        let committed = try await api.changes(id: reviewID, commit: first.oid, path: "note.txt")
+        precondition(committed.patch.contains("+Old line"))
+        precondition(ToolInput.parse("{\"truncated\":") == nil)
+        let shellInput = ToolInput.parse(#"{"command":"echo test","timeout":3}"#)
+        precondition(shellInput?.command == "echo test" && shellInput?.timeout == 3)
+        let legacy = ToolInput.parse(#"{"oldText":"a","newText":"b\n"}"#)
+        precondition(legacy?.editPatch == "@@ Replacement 1 @@\n-a\n\\ No newline at end of snippet\n+b\n")
+
+        // Observe the same pending action from two independent windows.
+        let other = WorkspaceStore(api: api)
+        other.select(reviewID)
+        store.draft?.text = "Review tools"
+        await store.send()
+        try await wait("edit approval") { store.detail?.pendingDecision != nil && other.detail?.pendingDecision != nil }
+        guard let edit = store.detail?.pendingDecision, let arguments = ToolInput.parse(edit.message) else { exit(1) }
+        precondition(arguments.path == "note.txt" && arguments.replacements.count == 2)
+        precondition(arguments.editPatch.contains("-New line\n+Approved\n"))
+        precondition(arguments.editPatch.contains("-Another\n+Second\n"))
+        let before = try await api.changes(id: reviewID, path: "note.txt")
+        precondition(before.patch == initial.patch)
+        store.select(2)
+        await store.respond(in: reviewID, to: edit, allow: true)
+        store.select(reviewID)
+        try await wait("still waiting after navigation") { store.detail?.pendingDecision == edit }
+        // The actual approved tool call writes behind another window's open
+        // buffer. The watcher must preserve its unsaved text for review.
+        var livePatch = ""
+        let tree = Task {
+            await ProjectFileWatcher.observeTree(folder: project) { watching in
+                precondition(watching)
+                livePatch = (try? await api.changes(id: reviewID, path: "note.txt"))?.patch ?? ""
+            }
+        }
+        defer { tree.cancel() }
+        try await wait("live changes before approval") { !livePatch.isEmpty && livePatch == before.patch }
+        let live = try await api.files(id: reviewID, path: "note.txt", folder: project)
+        let watching = EditorTabs(ProjectDraft(id: reviewID, folder: project, path: "note.txt", file: live)!)
+        other.fileEditor = watching
+        watching.active.surface.view.insertText("personal\n", replacementRange: NSRange(location: 0, length: 0))
+        await other.respond(in: reviewID, to: edit, allow: true)
+        try await wait("agent edit watcher") { watching.active.latest?.text == "Approved\nSecond\n" }
+        try await wait("live changes after approval") { livePatch.contains("+Approved") }
+        tree.cancel()
+        await tree.value
+        guard let agentReview = watching.active.review else { preconditionFailure() }
+        let merge = ThreeWayMerge(base: agentReview.original, mine: agentReview.mine, disk: agentReview.disk.text)
+        precondition(merge.result([:]) == "personal\nApproved\nSecond\n")
+        precondition(watching.active.text == "personal\nNew line\nAnother\n")
+        precondition(!watching.active.canSave(other))
+        try await wait("write approval") { store.detail?.live.tool == "write" && store.detail?.pendingDecision != nil }
+        guard let write = store.detail?.pendingDecision else { exit(1) }
+        precondition(write.id != edit.id && write.message.contains("[redacted]") && !write.message.contains("fixture_value"))
+        precondition(ToolInput.parse(write.message)?.path == "declined.txt")
+        await store.respond(in: reviewID, to: edit, allow: true)
+        precondition(store.error == nil && store.detail?.pendingDecision == write)
+        await store.respond(in: reviewID, to: write, allow: false)
+        await store.respond(in: reviewID, to: write, allow: true)
+        try await wait("tool results") { store.detail?.current?.running == false }
+        let events = store.detail?.events ?? []
+        precondition(events.contains { $0.kind == "tool" && $0.name == "edit" && $0.text == "Edited note.txt" })
+        precondition(events.contains { $0.kind == "tool-error" && $0.name == "write" && $0.text.contains("declined") })
+        let after = try await api.changes(id: reviewID, path: "note.txt")
+        let blocks = DiffBlock.blocks(after.patch)
+        precondition(blocks.contains { $0.style == .removed && $0.text == "-Old line" })
+        precondition(blocks.contains { $0.style == .added && $0.text == "+Approved\n+Second" })
+        other.close()
+        try await verifyAgentCommit(store: store, project: project)
+
+        await store.create(name: "Session by name", in: 2)
+        try await wait("named session") { store.detail?.current?.name == "Session by name" }
+        let destination = store.selection
+        let declined = try await api.perform(Command(op: "request", id: destination, text: "Declined request"))
+        let approved = try await api.perform(Command(op: "request", id: destination, text: "Accepted request"))
+        store.refresh()
+        try await wait("pending requests") { store.detail?.current?.pending == 2 }
+        await store.reviewRequest(in: destination, event: declined.id, run: false)
+        try await wait("declined request") { store.detail?.current?.pending == 1 }
+        await store.reviewRequest(in: destination, event: approved.id, run: true)
+        try await wait("approved request") {
+            store.detail?.current?.pending == 0 && store.detail?.events.last?.kind == "assistant"
+        }
+        precondition(store.detail?.events.contains { $0.kind == "dismissed" && $0.id == declined.id } == true)
+        precondition(store.detail?.events.contains { $0.kind == "approved" && $0.id == approved.id } == true)
+        _ = NSApplication.shared
+        let editor = WorkspaceTextView(frame: NSRect(x: 0, y: 0, width: 540, height: 260))
+        editor.isRichText = false
+        editor.string = "# Notes\nRemove\nCafé"
+        editor.setVim(true, focus: false)
+        var mode = ""
+        var notes = editor.string
+        editor.status = { mode = $0 }
+        editor.changed = { notes = $0 }
+        func keys(_ input: String) { for key in input { editor.handle(String(key)) } }
+        func insert(_ text: String) {
+            precondition(mode == "INSERT")
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            editor.handle("esc")
+            precondition(mode == "NORMAL")
+        }
+        keys("ggjddGA")
+        insert(" 🧇")
+        precondition(notes == "# Notes\nCafé 🧇")
+        keys("hvll")
+        precondition(mode == "VISUAL" && (notes as NSString).substring(with: editor.selectedRange()) == " 🧇")
+        editor.handle("esc")
+        keys("0ciw")
+        insert("Test")
+        precondition(notes == "# Notes\nTest 🧇")
+        keys("0dw")
+        precondition(notes == "# Notes\n🧇")
+        keys("i")
+        insert("Café ")
+        keys("ggyyp")
+        precondition(notes == "# Notes\n# Notes\nCafé 🧇")
+        keys("ggVjd")
+        precondition(notes == "Café 🧇")
+        keys("O")
+        insert("# Notes")
+        keys("gg2w")
+        precondition(editor.selectedRange().location == 8)
+        keys("ggfN")
+        precondition(editor.selectedRange().location == 2)
+        keys("G$x")
+        precondition(notes == "# Notes\nCafé ")
+        keys("A")
+        insert("🧇")
+        precondition(notes == "# Notes\nCafé 🧇")
+        editor.changed = nil
+        editor.string = "(a[b])\n\nnext\n"
+        keys("gg%")
+        precondition(editor.selectedRange().location == 5)
+        keys("}")
+        precondition(editor.selectedRange().location == 7)
+        keys("G")
+        precondition(editor.selectedRange().location == 8)
+        keys("gg2dd")
+        precondition(editor.string == "next\n")
+        editor.setVim(false, focus: false)
+        try await store.saveDocument(DocumentDraft(id: destination, name: "Notes", text: notes))
+        try await wait("native document") { store.detail?.current?.canEditDocument == true }
+        let docID = store.selection
+        precondition(store.detail?.text == notes)
+        let draft = DocumentDraft(id: docID, version: 1, text: "Local")
+        _ = try await api.perform(Command(op: "edit", id: docID, version: 1, text: "Remote"))
+        do {
+            try await store.saveDocument(draft)
+            preconditionFailure("Concurrent edit overwritten")
+        } catch ClientError.rejected {}
+        store.refresh()
+        try await wait("remote edit") { store.detail?.text == "Remote" }
+        try await store.saveDocument(DocumentDraft(id: docID, version: 2, text: "Merged"))
+        try await wait("merged edit") { store.detail?.current?.version == 3 }
+        let history = try await api.history(id: docID, version: 1)
+        precondition(history.text == notes && history.versions.map(\.version) == [1, 2, 3])
+
+        func action(_ op: String) -> PlanAction? { store.detail?.actions.first { $0.op == op } }
+        store.select(destination)
+        try await wait("plan option") { action("compose") != nil }
+        store.draft?.audience = .team
+        store.draft?.text = "Plan the release"
+        store.composePlan(action("compose")!)
+        store.composePlan(action("compose")!)
+        precondition(store.draft?.text == "Plan the release" && store.draft?.plan != nil && store.draft?.audience == .agent)
+        await store.send()
+        try await wait("plan generated") { action("open") != nil && action("compose") != nil }
+        precondition(store.detail?.status.contains("Read-only") == true)
+        await store.planAction(action("open")!)
+        try await wait("missing verification") { store.detail?.status.contains("Verification") == true }
+        let planID = store.selection
+        precondition(action("approve-plan") == nil)
+        try await store.saveDocument(DocumentDraft(id: planID, version: 1, text: "# Release\n## Verification\n- Test"))
+        try await wait("valid plan") { action("approve-plan") != nil }
+        let old = action("approve-plan")!
+        let oldText = store.detail!.text
+        await store.planAction(action("open")!)
+        try await wait("revise option") { action("compose")?.label == "Revise plan" }
+        store.composePlan(action("compose")!)
+        store.draft?.text = "Revise the release"
+        await store.send()
+        try await wait("revised plan") {
+            store.detail?.rows.first { $0.id == planID }?.version == 3 && action("open") != nil
+        }
+        await store.planAction(action("open")!)
+        try await wait("review revision") { action("approve-plan")?.version == 3 }
+        await store.planAction(old, reviewedText: oldText)
+        precondition(store.error != nil && store.selection == planID)
+        store.error = nil
+        let changed = store.detail!.text + "\n- Native check 🧇"
+        let reviewed = action("approve-plan")!
+        let displayed = store.detail!.text
+        _ = try await api.perform(Command(op: "edit", id: planID, version: 3, text: changed))
+        await store.planAction(reviewed, reviewedText: displayed)
+        precondition(store.error != nil && store.selection == planID)
+        store.error = nil
+        try await wait("concurrent plan change") { action("approve-plan")?.version == 4 }
+        await store.planAction(action("approve-plan")!, reviewedText: changed)
+        try await wait("implementation") {
+            store.selection == destination && store.detail?.events.last?.kind == "assistant" && action("cancel-plan") == nil
+        }
+        store.draft?.text = "/plan Plan the release"
+        await store.send()
+        try await wait("second plan") { action("cancel-plan") != nil }
+        await store.planAction(action("cancel-plan")!)
+        try await wait("exit without implementing") { action("compose")?.label == "Plan" && action("open") == nil }
+        store.draft?.text = String(repeating: "x", count: 65537)
+        await store.send()
+        precondition(store.error != nil && store.draft?.text.count == 65537)
+        store.error = nil
+        try await store.configure(Command(op: "remove-provider", name: "localtest"))
+        try await wait("provider removal") { store.snapshot?.models.isEmpty == true }
+        let remaining = try await api.providers()
+        precondition(remaining.isEmpty)
+        try await verifyGitChanges(api: api, project: project)
+        try await verifyGitSync(api: api, project: project)
+        _ = try await api.perform(Command(op: "logout"))
+        store.refresh()
+        try await wait("revocation") { store.expired }
+        precondition(store.snapshot == nil && store.draft == nil)
+    }
+}

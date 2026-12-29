@@ -106,15 +106,19 @@ fn map_files(c: Catalog, scope: str, depth: u64, opts: Settings, dir: str) -> st
 }
 
 fn search_matcher(n: std.json.DocNode) -> regex.Matcher fails { Problem } {
-    let pattern = field(n, "query")
+    code_matcher(field(n, "query"), yes(n, "caseSensitive"), yes(n, "wholeWord"), yes(n, "regex"))?
+}
+
+priv fn code_matcher(query: str, sensitive: bool, word: bool, use_regex: bool) -> regex.Matcher fails { Problem } {
+    let pattern = query.clone()
     if pattern.is_empty() || pattern.len() > 256 || pattern.contains("\n") { fail invalid("Use a query of 1–256 bytes on one line.") }
-    if !yes(n, "regex") {
+    if !use_regex {
         for ch in ["\\", ".", "?", "*", "+", "[", "]", "(", ")", "{", "}", "^", "$$", "|"] {
             pattern = pattern.replace(ch, "\\$ch")
         }
     }
-    if !yes(n, "caseSensitive") { pattern = "(?i)$pattern" }
-    let matcher = regex.Matcher.compile(pattern, regex.CompileOptions { word: yes(n, "wholeWord") }) ?? fail invalid("Invalid or overly complex search pattern.")
+    if !sensitive { pattern = "(?i)$pattern" }
+    let matcher = regex.Matcher.compile(pattern, regex.CompileOptions { word }) ?? fail invalid("Invalid or overly complex search pattern.")
     if matcher.matches("") { fail invalid("Use a pattern that does not match empty text.") }
     matcher
 }
@@ -215,4 +219,52 @@ fn search_project(tool: str, n: std.json.DocNode, opts: Settings, dir: str) -> s
     if tool == "repo_map" { return map_files(c, path, number(n, "depth", 4), opts, dir)? }
     if tool == "code_search" { return search_text(n, opts, dir, c, path)? }
     navigate_symbol(tool, n, opts, dir, c, path)?
+}
+
+// Native navigation uses project access, independent of an agent or provider.
+// Keep byte ranges separate from display snippets for accurate Unicode jumps.
+@derive(std.Json)
+struct ProjectMatch {
+    path: str
+    line: u64
+    start: u64
+    end: u64
+    snippet: str
+    token: str
+}
+
+@derive(std.Json)
+struct ProjectResults {
+    files: Vec<str> = []
+    hits: Vec<ProjectMatch> = []
+    partial: bool = false
+}
+
+fn project_search(rt: Runtime, who: u64, a: Action) -> ProjectResults needs { Native, std.sys.Fs } fails { Problem } {
+    if !can_run(rt.db, who, a.id) { fail denied() }
+    let root = settings(rt.db, a.id, rt.cfg.folder).folder
+    if root != a.folder { fail conflict("The project folder changed. Reopen search.") }
+    let catalog = project_catalog(root, rt.cfg.dir)
+    if a.kind == "files" { return ProjectResults { files: catalog.files.clone(), partial: catalog.partial } }
+    if a.kind != "text" { fail invalid("Choose file or text search.") }
+    let pattern = code_matcher(a.text, a.caseSensitive, a.wholeWord, a.useRegex)?
+    let out = ProjectResults { partial: catalog.partial }
+    let total: u64 = 0
+    for path in catalog.files {
+        let .Some(source) = source_text(root, path, rt.cfg.dir, EDIT_FILE_LIMIT) else { continue }
+        total += source.len()
+        if total > SCAN_BYTES { out.partial = true; break }
+        if !a.useRegex && !regex.is_match(pattern, source) { continue }
+        let lines = source.lines()
+        let hash = file_token("$root/$path", source)
+        for i in 0..lines.len() {
+            let .Some(span) = regex.find(pattern, lines[i]) else { continue }
+            if out.hits.len() >= 300 { out.partial = true; return out }
+            let from = if span.lo > 96 { lines[i].floor_char_boundary(span.lo - 96) } else { 0u64 }
+            let snippet = clip(lines[i][from..].trim(), 320)
+            out.hits.push(ProjectMatch { path: path.clone(), line: i + 1, start: span.lo, end: span.hi,
+                snippet, token: hash.clone() })
+        }
+    }
+    out
 }

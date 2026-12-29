@@ -845,11 +845,14 @@ test("streaming keeps selected text, focus, open progress and the reader's scrol
   await click(page, "Allow bash?");
   await click(page, "Confirm");
   const summary = page.locator("#transcript summary", { hasText: "Progress" });
-  await summary.click();
-  await page
+  // The pre-command project scan can briefly show its own Progress panel.
+  // Wait for the shell's first line before expanding the stream under test.
+  const firstLine = page
     .locator("#transcript pre")
-    .filter({ hasText: /^phase1\s*$/ })
-    .waitFor();
+    .filter({ hasText: /^phase1\s*$/ });
+  await firstLine.waitFor({ state: "attached" });
+  await summary.click();
+  await firstLine.waitFor({ state: "visible" });
   await summary.evaluate((s) => {
     s.focus();
     const body = document.querySelector(".entry.prompt .body");

@@ -40,6 +40,85 @@ int32_t bw_real(const char *src, size_t n, char *out, size_t len) {
     return (int32_t)strlen(full);
 }
 
+static int editable_source(const struct stat *st) {
+    return S_ISREG(st->st_mode) && st->st_nlink == 1 && st->st_uid == geteuid()
+        && (st->st_mode & S_IWUSR) && !(st->st_mode & (S_ISUID | S_ISGID));
+}
+
+int32_t bw_file_writable(const char *src, size_t n) {
+    char path[PATH_MAX];
+    struct stat st;
+    return !path_arg(path, src, n) && !lstat(path, &st) && editable_source(&st)
+        && !access(path, W_OK);
+}
+
+// Pin every parent directory without following symlinks. Stage beside the
+// destination so a failed write leaves the original intact. Return 1 on a
+// concurrent edit and -1 on an I/O or permissions failure.
+int32_t bw_replace_file(const char *src, size_t n, const char *prior, size_t prior_len,
+                        const char *text, size_t len, const char *tmp, size_t tmp_len) {
+    char path[PATH_MAX], temp[PATH_MAX];
+    if (path_arg(path, src, n) || path[0] != '/' || path_arg(temp, tmp, tmp_len)
+        || strchr(temp, '/')) return -1;
+    int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    int dir = open("/", flags), fd = -1, out = -1, result = -1;
+    if (dir < 0) return -1;
+    char *name = path + 1, *slash;
+    while ((slash = strchr(name, '/'))) {
+        *slash = 0;
+        if (!*name || !strcmp(name, "..") || !strcmp(name, ".")) goto done;
+        int next = openat(dir, name, flags);
+        if (next < 0) goto done;
+        close(dir);
+        dir = next;
+        name = slash + 1;
+    }
+
+    struct stat before, after;
+    fd = openat(dir, name, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0 || fstat(fd, &before) || !editable_source(&before)) goto done;
+    out = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (out < 0) goto done;
+    for (size_t at = 0; at < len; ) {
+        ssize_t w = write(out, text + at, len - at);
+        if (w <= 0) goto done;
+        at += w;
+    }
+    struct stat staged;
+    if (fstat(out, &staged)) goto done;
+    if (staged.st_gid != before.st_gid && fchown(out, (uid_t)-1, before.st_gid)) goto done;
+    if (fchmod(out, before.st_mode & 0777) || fsync(out)) goto done;
+
+    result = 1;
+    if (before.st_size != (off_t)prior_len) goto done;
+    for (size_t at = 0; at < prior_len; ) {
+        char buf[8192];
+        ssize_t r = read(fd, buf, sizeof buf);
+        if (r <= 0 || (size_t)r > prior_len - at || memcmp(buf, prior + at, r)) goto done;
+        at += r;
+    }
+    if (fstatat(dir, name, &after, AT_SYMLINK_NOFOLLOW) || before.st_ino != after.st_ino
+        || before.st_dev != after.st_dev || before.st_size != after.st_size
+        || before.st_mode != after.st_mode || before.st_gid != after.st_gid
+        || !editable_source(&after)) goto done;
+#ifdef __APPLE__
+    if (before.st_ctimespec.tv_sec != after.st_ctimespec.tv_sec ||
+        before.st_ctimespec.tv_nsec != after.st_ctimespec.tv_nsec) goto done;
+#else
+    if (before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
+        before.st_ctim.tv_nsec != after.st_ctim.tv_nsec) goto done;
+#endif
+    result = renameat(dir, temp, dir, name);
+done:
+    if (out >= 0) {
+        if (result != 0) unlinkat(dir, temp, 0);
+        close(out);
+    }
+    if (fd >= 0) close(fd);
+    close(dir);
+    return result;
+}
+
 // The working directory is a project and may contain an unrelated web/ tree.
 // Only serve trusted assets beside the executable unless --web overrides it.
 int32_t bw_bin_dir(char *out, size_t len) {
@@ -158,6 +237,12 @@ int32_t bw_term_open(const char *src, size_t n, int32_t *master, size_t count) {
             }
         }
     }
+#ifdef __APPLE__
+    // Finder and minimal launch environments may omit a locale. Without
+    // UTF-8, macOS sh's line editor drops non-ASCII characters from input.
+    // An absent LANG leaves one free entry in the allowlisted array.
+    if (!getenv("LANG") && !getenv("LC_ALL")) env[used++] = "LANG=en_US.UTF-8";
+#endif
     char *args[] = {"sh", "-i", NULL};
     struct winsize ws = {.ws_row = 24, .ws_col = 80};
     int fd;

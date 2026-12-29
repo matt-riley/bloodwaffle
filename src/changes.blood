@@ -5,13 +5,28 @@ namespace bloodwaffle
 struct Revision { oid: str, subject: str }
 
 @derive(std.Json)
-struct Change { path: str, status: str }
+struct Change { path: str, status: str, version: str = "" }
+
+// Only the native, folder-bound review requests this snapshot. It grants
+// no write capability. A later action can re-read it before using local Git.
+@derive(std.Json)
+struct GitSnapshot {
+    root: str = ""
+    gitDir: str = ""
+    branch: str = ""
+    head: str = ""
+    index: str = ""
+    operation: str = ""
+    partial: bool = false
+}
 
 @derive(std.Json)
 struct Review {
     history: Vec<Revision> = []
     files: Vec<Change> = []
     patch: str = ""
+    repository: GitSnapshot = GitSnapshot {}
+    warning: str = ""
     truncated: bool = false
     historyIncomplete: bool = false
     patchTruncated: bool = false
@@ -19,9 +34,9 @@ struct Review {
     nextOffset: u64 = 0
 }
 
-fn review_change(mut out: Review, path: str, status: str) {
+fn review_change(mut out: Review, path: str, status: str, version: str = "") {
     if out.files.len() >= 2000 { out.truncated = true; return }
-    out.files.push(Change { path: path.clone(), status: status.clone() })
+    out.files.push(Change { path: path.clone(), status: status.clone(), version: version.clone() })
 }
 
 // Tree and status paths are repository-relative. Compare whole components
@@ -57,6 +72,108 @@ fn patch(mut store: git.object.Store, path: str, old: Option<git.Oid>, new: Opti
     } else { b = before(new, mut store)? }
     let diff = git.diff.format_file_patch(path, from, to, old, new, a, b, 3)
     std.text.from_utf8_lossy(diff.view_of())
+}
+
+// Git's index.skipHash writes an all-zero trailer, including when enabled by
+// feature.manyFiles. Blood 0.0.23 expects a populated trailer. Adapt only a
+// full read of this worktree's index in memory. Never replace a nonzero value
+// or change any repository files, and keep the library's normal parser.
+priv layer ReviewIndex(path: str, format: git.ObjectFormat): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Fs.read_at(fd, at, len, mut into)?
+        let size = into.len()
+        let width = format.checksum()
+        if n == 0 || at + n != size || size < 12 + width || !std.bytes.starts_with(into.view_of(), "DIRC") { return n }
+        let end = size - width
+        for i in end..size { if into.view_of()[i] != 0 { return n } }
+        let file = std.sys.Fs.stat_fd(fd)?
+        let index = std.sys.Fs.stat(path) ?? return n
+        if file.len != size || file.inode == 0 || file.dev != index.dev ||
+            file.inode != index.inode || file.inode_hi != index.inode_hi { return n }
+        if format is .Sha256 {
+            let digest = std.crypto.sha256(into.view_of()[0..end])
+            for i in 0..32 { into.set(end + i, digest[i]) }
+        } else {
+            let digest = std.crypto.sha1(into.view_of()[0..end])
+            for i in 0..20 { into.set(end + i, digest[i]) }
+        }
+        n
+    }
+    ..
+}
+
+priv fn git_snapshot(repo: git.Repo, format: git.ObjectFormat) -> GitSnapshot needs { Native, std.sys.Fs } fails { Problem } {
+    let state = GitSnapshot { root: canonical(repo.root)?, gitDir: canonical(repo.git_dir)? }
+    let head = git.refs.resolve_head_fmt(repo, format) ?? fail invalid("Cannot resolve HEAD.")
+    if head is .Some(id) { state.head = id.to_hex() }
+    let branch = git.refs.head_branch(repo) ?? fail invalid("Cannot read the current branch.")
+    state.branch = branch ?? ""
+    // Use the actual bytes, including index.skipHash, not just the list of
+    // changed paths. A different staged edit can have exactly the same XY.
+    let index = try std.sys.Fs.read_regular_bounded_nofollow(repo.index_path(), 268435456)
+    if index is .Ok(bytes) {
+        let hash = Vec.filled(32, 0u8)
+        Native.sha(bytes.view_of(), mut hash)
+        state.index = std.enc.hex_str(hash)
+    } else if index is .Err(e) {
+        if !(e.kind is .NotFound) { fail invalid("Cannot verify the Git index.") }
+        state.index = "missing"
+    }
+    for name in ["MERGE_HEAD", "rebase-apply", "rebase-merge", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"] {
+        if std.sys.Fs.exists("${repo.git_dir}/$name") ?? true {
+            state.operation = name.clone()
+            break
+        }
+    }
+    state
+}
+
+priv fn git_file_version(path: str, dir: str) -> str needs { Native, std.sys.Fs } {
+    if inside_data(path, dir) { return "" }
+    let info = try std.sys.Fs.lstat(path)
+    if info is .Err(e) {
+        if e.kind is .NotFound { return "missing" }
+        return ""
+    }
+    let .Ok(s) = info else { return "" }
+    // A selected file must not turn into a recursive add or follow a link.
+    if !(s.kind is .File) || (canonical(path) ?? "") != path { return "" }
+    fingerprint("$path:${s.dev}:${s.inode}:${s.inode_hi}:${s.len}:${s.mode}:${s.modified.ns}:${s.changed.ns}")
+}
+
+priv fn local_patch(repo: git.Repo, mut store: git.object.Store, old_tree: Option<git.Oid>,
+    path: str, rel: str, a: ReviewInput) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    let kind = a.kind
+    let old: Option<git.Oid> = .None
+    let from: u32 = 0
+    if kind != "unstaged" && old_tree is .Some(tree) {
+        let obj: Option<git.object.TreeEntry> = try store.read_tree_path(tree, path)
+        if obj is .Some(file) { old = .Some(file.oid); from = file.mode }
+    }
+    if kind == "staged" || kind == "unstaged" {
+        let index = git.index.read_with(repo.git_dir, git.index.Options.all_with_oids()) ?? fail invalid("Cannot read the Git index.")
+        let blob: Option<git.Oid> = .None
+        let mode: u32 = 0
+        if index.find(path) is .Some(i) && index.entry(i) is .Some(entry) {
+            if !entry.stage0() { fail invalid("Resolve the unmerged index entries first.") }
+            if !entry.intent_to_add() {
+                blob = index.entry_oid(i)
+                mode = entry.mode
+            }
+        }
+        if kind == "staged" { return patch(mut store, rel, old, blob, from, mode, "")? }
+        old = blob
+        from = mode
+    }
+    let to: u32 = 0
+    let base = a.base
+    let disk = "$base/$rel"
+    if std.sys.Fs.exists(disk) ?? false {
+        let actual = canonical(disk)?
+        if actual != disk || inside_data(actual, a.dir) { fail denied() }
+        to = worktree_mode(repo, path, disk)?
+    }
+    patch(mut store, rel, old, .None, from, to, a.base)?
 }
 
 fn worktree_mode(repo: git.Repo, path: str, disk: str) -> u32 needs { std.sys.Fs } fails { Problem } {
@@ -145,6 +262,8 @@ fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput) -> Review 
     let prefix = if project.is_empty() { "" } else { "$project/" }
     let store = git.object.Store.open(repo) ?? fail invalid("Cannot open the Git object store.")
     let out = Review {}
+    let native = !a.kind.is_empty()
+    if native { out.repository = git_snapshot(repo, store.format)? }
     let old_tree: Option<git.Oid> = .None
     if head is .Some(h) {
         let oid = h
@@ -191,26 +310,35 @@ fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput) -> Review 
     }
     if !a.name.is_empty() && out.historyIncomplete { fail invalid("Commit or parent unavailable in this checkout.") }
     if !a.name.is_empty() { fail invalid("This commit is no longer in the latest 50 commits.") }
-    let rows = git.status.status(repo, git.status.Options.default()) ?? fail invalid("Cannot read repository status.")
-    for r in rows {
-        let .Some(rel) = review_path(r.path, prefix, a) else { continue }
-        review_change(mut out, rel, r.xy())
-        if out.truncated && a.text.is_empty() { break }
-        if rel != a.text { continue }
-        let old: Option<git.Oid> = .None
-        let from: u32 = 0
-        if old_tree is .Some(tree) {
-            let obj: Option<git.object.TreeEntry> = try store.read_tree_path(tree, r.path)
-            if obj is .Some(file) { old = .Some(file.oid); from = file.mode }
+    provide { ReviewIndex(repo.index_path(), store.format) } {
+        let rows = git.status.status(repo, git.status.Options.default()) ?? fail invalid("Cannot read repository status.")
+        for r in rows {
+            let .Some(rel) = review_path(r.path, prefix, a) else { continue }
+            let disk = "$base/$rel"
+            let version = if native { git_file_version(disk, a.dir) } else { "" }
+            review_change(mut out, rel, r.xy(), version)
+            if out.truncated && a.text.is_empty() { break }
+            if rel != a.text { continue }
+            let preview = try local_patch(repo, mut store, old_tree, r.path, rel, a)
+            match preview {
+                .Ok(diff) => { out.patch = diff }
+                .Err(e) => {
+                    if !native { fail e }
+                    out.warning = e.error.clone()
+                }
+            }
+            if native && version != git_file_version(disk, a.dir) {
+                fail conflict("The file changed during review. Refresh and try again.")
+            }
         }
-        let to: u32 = 0
-        let disk = "$base/$rel"
-        if std.sys.Fs.exists(disk) ?? false {
-            let path = canonical(disk)?
-            if path != disk || inside_data(path, a.dir) { fail denied() }
-            to = worktree_mode(repo, r.path, disk)?
+        // Even a filtered-out staged file would be included in a commit.
+        if native { out.repository.partial = out.truncated || rows.len() != out.files.len() }
+    }
+    if native {
+        let fresh = git_snapshot(repo, store.format)?
+        if out.repository.index != fresh.index || out.repository.head != fresh.head || out.repository.branch != fresh.branch {
+            fail conflict("The repository changed during review. Refresh and try again.")
         }
-        out.patch = patch(mut store, rel, old, .None, from, to, base)?
     }
     out
 }

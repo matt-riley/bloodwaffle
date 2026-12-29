@@ -16,15 +16,25 @@ The browser keeps a 30-day bearer credential in local storage. Under **Settings 
 
 Ordinary sign-out keeps already started agent runs going. Signing out another device from the device list stops the runs it started. **Sign out on all devices** stops every run started by that account, including runs left in the background. Every sign-out ends the affected terminals, discards instructions still queued on those devices and invalidates their unused tool approvals. Requests already sent to a provider and tools already started cannot be recalled. Use **Stop agent** to cancel a particular run.
 
-For the Mac app, `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` and `BLOODWAFFLE_PORT` override the defaults for a local launch. The app uses an ephemeral WebKit store. A running command-line server with the same data directory is reused. A Finder launch may have a different environment from your shell.
+For the Mac app, `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` and `BLOODWAFFLE_PORT` override the defaults for a local launch. Native windows share one in-memory sign-in. A running command-line server with the same data directory is reused. A Finder launch may have a different environment from your shell.
 
 Use `bloodwaffle status` to see the running build and desktop compatibility level. The app asks before connecting to a different build or a server that predates version reporting. **Connect** uses the running server’s features. **Cancel** leaves pending login links intact. A newer unsupported compatibility level requires an app update. The launcher never restarts a shared server to change its version. To upgrade the server, arrange a quiet time with other users before stopping it and starting the new build.
 
 Quitting or closing the last window of the app that started the server asks how to handle it, including when idle. **Keep Server Running** lets the app exit and leaves the same server and active turns available to everyone. Reopening attaches to that server. Use `bloodwaffle stop` with the same `--dir` to shut it down later. If you installed just the app, its CLI is under `Bloodwaffle.app/Contents/MacOS/bloodwaffle-server`. **Cancel** keeps the app open. **Stop Server and Quit** interrupts running turns and disconnects other clients. An attached app exits without stopping the server. An unexpected exit of the owning app still triggers shutdown.
 
+## Native Mac recovery
+
+The Mac app stores navigation details, project folders and relative filenames in `native-workspace-v1.json` under the private data directory (`~/.bloodwaffle` by default). Automatic restoration opens up to 24 windows, matching the server’s presence limit.
+
+Unsaved project files have separate, local JSON copies in `native-drafts-v1/` in the same directory. Each copy contains both the draft and its original text in plain text, its project and tab identifiers, cursor position and a fingerprint of the original file version. The original lets you review a three-way merge even if an external tool edits the file while the app is closed. Older copies without that text still open for manual comparison. Keep this directory and any backups private. The app creates the directory with permissions `0700` and writes each file atomically with permissions `0600`. Drafts stay out of `site.json`. Saving or explicitly discarding an edit removes its copy.
+
+If a recovery write fails, the editor shows a warning and keeps the last successful copy. Check disk space and permissions, then choose **Retry**. Draft text can occupy up to 4 MiB. The complete recovery record can occupy up to 8 MiB, including the original text and JSON escaping. The editor’s project file save limit is 512 KiB.
+
+To reset the layout, quit the Mac app and move `native-workspace-v1.json` aside. Drafts can still reopen without a layout. For a completely fresh editor, also move `native-drafts-v1/` to a private backup location while the app is closed. This leaves projects and conversations intact.
+
 ## Model providers
 
-In **Settings → Model providers** add a unique provider name, API format, base URL, and one or more model IDs. Choose a model with streaming and tool calling. A vision model is needed for images. Select the model in the composer. Configure default models and instructions globally or per space. Use an exact `provider/model` name for a default.
+On macOS open **Settings → Providers → Add provider** with **⌘,**. In the browser open **Settings → Model providers**. Enter a unique provider name, API format, base URL, and one or more model IDs. Choose a model with streaming and tool calling. A vision model is needed for images. Select the model in the composer. Configure default models and instructions globally or per space. Use an exact `provider/model` name for a default.
 
 | Format | Example base URL | Endpoint suffix |
 | --- | --- | --- |
@@ -36,7 +46,7 @@ Replace the local port and model ID with those on your inference server. For a m
 
 Prefer a key reference such as `$MODEL_API_KEY`. The variable must exist in the **server process**. Set it before startup and restart the service after changing it. An empty key works for local providers that allow unauthenticated connections. Keys typed literally into the form are stored as plain text in `providers.json`. The settings response only indicates whether a credential exists.
 
-Operators can instead place `models.json` in the data directory. The application reads it separately from settings made in the web interface and leaves it untouched.
+Operators can instead place `models.json` in the data directory. The application reads it separately from settings saved by either client and leaves it untouched.
 
 ```json
 {
@@ -52,7 +62,7 @@ Operators can instead place `models.json` in the data directory. The application
 }
 ```
 
-Use distinct provider names in the two files. Open the model picker to refresh configuration after editing the file. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+Use distinct provider names in the two files. After editing the file, choose **Settings → Providers → Reload models** in the Mac app or open the model picker in the browser. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
 
 Under **Settings → Model providers → Limits**, set the context window and maximum output tokens for all models on a managed provider. Defaults are 32,768 and 8,192. For per-model limits, use `models.json`. Supply `contextWindow` and `maxTokens` as positive JSON integers. Missing values use defaults. An invalid limit disables that provider and leaves its siblings available. The server sends the output limit as [`max_completion_tokens` for Chat](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [`max_output_tokens` for Responses](https://developers.openai.com/api/docs/guides/reasoning) or `max_tokens` for Messages. If a reply hits the limit, review the marked partial answer before asking the agent to continue. Unfinished tools never run.
 
@@ -114,7 +124,9 @@ Only the owner can browse the full directory. An item Admin can manage the peopl
 
 **Machine access is a separate, account-wide grant.** With Participant or higher on an active item, it enables agent runs, approvals, files, Git review and terminal access. The terminal and Bash can reach anything the service account can reach, including outside the project and stored credentials. Tool switches and confirmation prompts control the coding agent only. The filtered shell environment reduces accidental exposure. It does not isolate people from each other at OS level. Use separate installations for separate trust boundaries.
 
-Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
+The Mac owner can [stage, unstage and commit](features.md#git-review-and-commits) and [manage branches and sync](features.md#branches-and-sync) with the local Git installation. These are manual actions in the native client. The HTTP Git review endpoint only reads repository data. Opening a review runs no Git hooks. Explicit actions can run repository hooks, filters, SSH and credential helpers under the Mac account. Use trusted repositories and check the displayed push destination. Git credentials belong in local Git helpers or the SSH agent. The Blood server does not handle Git authentication or expose branch, fetch, pull or push commands.
+
+Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. With machine access and Participant rights, people can save project files directly from the Mac editor. These manual edits bypass agent tool prompts. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
 
 Plans are shared documents. A participant can revise a plan, so read the exact version shown at approval. **Approve and implement** requires machine access and permission to participate in the session. The server checks the version again before sending it to the configured model. Review individual tool requests separately. Local checks can flag suspicious commands and withhold recognised credentials from results, but cannot reliably interpret arbitrary shell scripts.
 

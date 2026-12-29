@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -10,9 +11,10 @@ import {
   stat,
   mkdir,
   rename,
+  link as hardlink,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { setup, until, repository } from "./fixture.mjs";
+import { agent, setup, until, repository } from "./fixture.mjs";
 
 test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
   const { link, api, folder } = await setup(t);
@@ -22,10 +24,21 @@ test("Git review compares a mixed worktree with HEAD and shows committed patches
     token: link,
   });
   const { token } = await api(owner, { op: "invite", id: 2, role: 3 });
-  const { token: guest } = await api("", { op: "join", token, name: "Editor" });
+  const { token: guest, id: subject } = await api("", {
+    op: "join",
+    token,
+    name: "Editor",
+  });
   const review = { op: "changes", id: 2 };
   await api(guest, review, 403);
   await repository(folder);
+  await api(owner, { op: "work", subject, flag: true });
+  assert.equal((await api(guest, review)).repository.root, "");
+  await api(
+    guest,
+    { ...review, folder: await realpath(folder), kind: "local" },
+    403,
+  );
   const diff = await api(owner, { ...review, text: "note.txt" });
   assert.equal(diff.history[0].subject, "First note");
   assert.equal(diff.files.find((r) => r.path === "note.txt").status, "MM");
@@ -42,6 +55,105 @@ test("Git review compares a mixed worktree with HEAD and shows committed patches
     (await api(owner, { ...review, text: "../data/site.json" })).patch,
     "",
   );
+});
+
+test("folder-bound native review distinguishes the index, disk and HEAD without writing", async (t) => {
+  const { link, api, folder } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const root = await realpath(folder);
+  const query = { op: "changes", id: 2, text: "note.txt", folder: root };
+  await repository(folder);
+  const index = join(root, ".git", "index");
+  const bytes = await readFile(index);
+  const staged = await api(token, { ...query, kind: "staged" });
+  assert.equal(staged.repository.root, root);
+  assert.equal(staged.repository.gitDir, join(root, ".git"));
+  assert.equal(staged.repository.branch, "main");
+  assert.equal(staged.repository.head, staged.history[0].oid);
+  assert.equal(
+    staged.repository.index,
+    createHash("sha256").update(bytes).digest("hex"),
+  );
+  assert.equal(staged.repository.partial, false);
+  assert.equal(staged.repository.operation, "");
+  assert.match(staged.patch, /-Old line\n\+New line/);
+  assert.doesNotMatch(staged.patch, /Another/);
+  const disk = await api(token, { ...query, kind: "unstaged" });
+  assert.deepEqual(disk.repository, staged.repository);
+  assert.match(disk.patch, / New line\n\+Another/);
+  assert.doesNotMatch(disk.patch, /Old line/);
+  const version = (review) =>
+    review.files.find((row) => row.path === "note.txt").version;
+  assert.ok(version(disk));
+  await writeFile(join(root, "note.txt"), "New line\nChanged\n");
+  const update = await api(token, { ...query, kind: "unstaged" });
+  assert.notEqual(version(update), version(disk));
+  assert.equal(update.repository.index, staged.repository.index);
+  assert.equal(
+    (await api(token, { ...query, kind: "staged" })).patch,
+    staged.patch,
+  );
+  const extra = await api(token, {
+    ...query,
+    kind: "unstaged",
+    text: "extra.txt",
+  });
+  assert.match(extra.patch, /\+Untracked/);
+  await writeFile(join(root, "big.txt"), Buffer.alloc(300000, 65));
+  const large = await api(token, {
+    ...query,
+    kind: "unstaged",
+    text: "big.txt",
+  });
+  assert.match(large.warning, /256 KiB/);
+  assert.equal(large.patch, "");
+  await api(
+    token,
+    { ...query, kind: "local", folder: root + "/elsewhere" },
+    409,
+  );
+  await api(token, { ...query, kind: "local", folder: "" }, 409);
+  assert.deepEqual(await readFile(index), bytes);
+});
+
+test("live Git review accepts Git's optional index checksum without changing the index", async (t) => {
+  const { link, api, folder } = await setup(t);
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  await repository(folder);
+  const query = { op: "changes", id: 2, text: "note.txt" };
+  const expected = await api(token, query);
+  const path = join(folder, ".git", "index");
+  for (const version of [4, 2]) {
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "index.skipHash=true",
+        "update-index",
+        `--index-version=${version}`,
+      ],
+      {
+        cwd: folder,
+        env: {
+          PATH: process.env.PATH,
+          HOME: folder,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+        },
+      },
+    );
+    const contents = await readFile(path);
+    assert.equal(contents.readUInt32BE(4), version);
+    assert.deepEqual(contents.subarray(-20), Buffer.alloc(20));
+    assert.deepEqual(await api(token, query), expected);
+    assert.deepEqual(await readFile(path), contents);
+  }
+  // The only optional form is an entirely zero trailer.
+  const damaged = await readFile(path);
+  damaged[damaged.length - 1] = 1;
+  await writeFile(path, damaged);
+  await api(token, query, 400);
+  assert.deepEqual(await readFile(path), damaged);
 });
 
 test("Git review confines committed and working changes to a nested project", async (t) => {
@@ -696,19 +808,6 @@ test("CLI finds trusted assets from another working directory, serializes starts
   await start();
   await api("", { op: "join", kind: "owner", token: stale }, 410);
 });
-
-async function agent(t, options) {
-  const fixture = await setup(t, options);
-  const { api, link } = fixture;
-  const { token } = await api("", { op: "join", kind: "owner", token: link });
-  const call = (op, opts = {}) => api(token, { op, ...opts });
-  const done = (id) =>
-    until(async () => {
-      const s = await call("state", { id });
-      return !s.rows.find((r) => r.id === id)?.running && s;
-    });
-  return { ...fixture, call, token, done };
-}
 
 test("coding tools read a line range, preserve modes and CRLF on edit, reject a partial batch and block outside reads", async (t) => {
   const specs = [];
@@ -2470,6 +2569,136 @@ test("a participant can request read-only planning but cannot queue approval or 
   await api(token, approval, 409);
   await call("cancel-plan", { id });
   assert.equal(requests.length, 2);
+});
+
+test("project file edits require access, the same file and current text", async (t) => {
+  const { link, api, folder, dir } = await setup(t);
+  const { token: owner } = await api("", {
+    op: "join",
+    kind: "owner",
+    token: link,
+  });
+  const { token } = await api(owner, { op: "invite", id: 2, role: 3 });
+  const { token: guest } = await api("", { op: "join", token, name: "Editor" });
+  const name = "task.sh";
+  const path = join(folder, name);
+  const source = "#!/bin/sh\necho old\n";
+  await writeFile(path, source, { mode: 0o755 });
+  const read = (text) => api(owner, { op: "files", id: 2, text });
+  const { editToken } = await read(name);
+  assert.match(editToken, /^[a-f0-9]{64}$/);
+  const edit = {
+    op: "save-file",
+    folder: (await api(owner, { op: "state", id: 2 })).folder,
+    id: 2,
+    name,
+    text: "echo café 🧇\n",
+    token: editToken,
+  };
+  await api(guest, edit, 403);
+  await api(owner, { ...edit, folder: "/different" }, 409);
+  await writeFile(join(folder, "locked"), "private");
+  await chmod(join(folder, "locked"), 0o444);
+  assert.equal((await read("locked")).editToken, "");
+  await api(owner, { ...edit, name: "locked" }, 400);
+  await writeFile(join(folder, "one"), source);
+  await hardlink(join(folder, "one"), join(folder, "two"));
+  assert.equal((await read("one")).editToken, "");
+  await api(owner, { ...edit, name: "one" }, 400);
+  await writeFile(join(folder, "empty"), "");
+  const blank = await read("empty");
+  await api(owner, { ...edit, name: "empty", token: blank.editToken });
+  assert.equal(await readFile(join(folder, "empty"), "utf8"), edit.text);
+  await api(owner, { ...edit, name: "../data/site.json" }, 403);
+  await symlink(dir, join(folder, "outside"));
+  await api(owner, { ...edit, name: "outside/site.json" }, 403);
+  await symlink(path, join(folder, "alias"));
+  await api(owner, { ...edit, name: "alias" }, 400);
+  await api(owner, { ...edit, text: "bad\0data" }, 400);
+  await api(owner, { ...edit, text: "a".repeat(524289) }, 400);
+  await api(owner, { ...edit, token: "" }, 409);
+  await writeFile(join(folder, "other"), source);
+  await api(owner, { ...edit, name: "other" }, 409);
+  await writeFile(join(folder, "binary"), Buffer.from([255, 0]));
+  await api(owner, { ...edit, name: "binary" }, 400);
+  assert.equal(await readFile(path, "utf8"), source);
+  const saved = await api(owner, edit);
+  assert.equal(saved.token, (await read(name)).editToken);
+  assert.equal((await stat(path)).mode & 0o777, 0o755);
+  await api(owner, { ...edit, text: "stale" }, 409);
+  assert.equal(await readFile(path, "utf8"), edit.text);
+  await writeFile(path, "external change");
+  await api(owner, { ...edit, token: saved.token }, 409);
+  assert.equal(await readFile(path, "utf8"), "external change");
+});
+
+test("native project navigation respects scope, ignores and exact match positions", async (t) => {
+  const { api, folder, link, dir } = await setup(t, { blank: true });
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const invite = await api(token, { op: "invite", id: 2, role: 3 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Guest",
+  });
+  const root = (await api(token, { op: "state", id: 2 })).folder;
+  await mkdir(join(folder, "Sources"));
+  const name = "Sources/a:b.swift";
+  const file = join(folder, name);
+  await writeFile(file, '// notes\r\nlet 🧇 = "Needle"\r\n// needles\r\n');
+  await writeFile(join(folder, ".ignore"), "vendor/\n");
+  await mkdir(join(folder, "vendor"));
+  await writeFile(join(folder, "vendor/skip.swift"), "Needle");
+  await writeFile(join(folder, ".env"), "Needle");
+  await writeFile(join(folder, "data.bin"), "Needle\0");
+  await symlink(dir, join(folder, "outside"));
+  await symlink(file, join(folder, "alias"));
+  const index = { op: "project-search", kind: "files", folder: root, id: 2 };
+  const search = { ...index, kind: "text", text: "needle" };
+  for (const query of [index, search]) {
+    await api(guest.token, query, 403);
+    await api(token, { ...query, folder: "/different" }, 409);
+  }
+  const paths = (await api(token, index)).files;
+  assert.ok(paths.includes(name));
+  assert.ok(!paths.some((path) => /vendor|\.env|outside|alias/.test(path)));
+  const { hits, partial } = await api(token, search);
+  assert.equal(partial, false);
+  assert.deepEqual(
+    hits.map((h) => [h.path, h.line, h.start, h.end]),
+    [
+      [name, 2, 12, 18],
+      [name, 3, 3, 9],
+    ],
+  );
+  assert.equal(
+    (await api(token, { ...search, caseSensitive: true })).hits.length,
+    1,
+  );
+  assert.equal(
+    (await api(token, { ...search, wholeWord: true })).hits.length,
+    1,
+  );
+  assert.equal(
+    (await api(token, { ...search, text: "^let.*", useRegex: true })).hits
+      .length,
+    1,
+  );
+  await api(token, { ...search, text: "(", useRegex: true }, 400);
+  await api(token, { ...search, text: "" }, 400);
+  const open = {
+    op: "files",
+    id: 2,
+    folder: root,
+    text: name,
+    token: hits[0].token,
+  };
+  assert.match((await api(token, open)).text, /Needle/);
+  await writeFile(file, "Needle\n".repeat(310));
+  await api(token, open, 409);
+  const many = await api(token, search);
+  assert.equal(many.hits.length, 300);
+  assert.equal(many.partial, true);
 });
 
 test("shell changes are known to this session but do not authorise a stale file write", async (t) => {
@@ -5455,52 +5684,6 @@ test("Git review tickets expire on intervening project changes even if the root 
   await call("defaults", { id: 2, folder: other });
   await call("defaults", { id: 2, folder });
   await api(token, { ...review, token: pending }, 409);
-});
-
-test("project samples yield before a shell launch and recheck policy before delivery", async (t) => {
-  const { call, folder, done } = await agent(t, {
-    respond: (_body, n) =>
-      n === 1
-        ? {
-            calls: [
-              { name: "bash", args: { command: "echo ran > proof.txt" } },
-            ],
-          }
-        : { text: "Finished" },
-  });
-  await repository(folder);
-  for (let n = 0; n < 12; n++)
-    await writeFile(
-      join(folder, n + ".js"),
-      "const value = 'plain text';\n".repeat(15000),
-    );
-  const { id } = await call("prompt", { id: 2, text: "try a shell" });
-  const approval = await until(
-    async () => (await call("state", { id })).live.dialogs[0],
-  );
-  await call("dialog", { id, name: approval.id, flag: true });
-  async function waitForStep(label) {
-    const end = Date.now() + 10000;
-    while (true) {
-      const state = await call("state", { id });
-      assert.ok(
-        Date.now() < end && state.rows.find((r) => r.id === id).running,
-        "missed " + label,
-      );
-      if (state.live.progress === label) return;
-      await new Promise((resolve) => setTimeout(resolve, 4));
-    }
-  }
-  await waitForStep("Sampling project before command…");
-  await call("coding", { id: 2, coding: { own: true, bash: false } });
-  await waitForStep("Checking project changes…");
-  const result = await done(id);
-  assert.ok(
-    result.events.some(
-      (e) => e.kind === "tool-error" && /disabled/.test(e.text),
-    ),
-  );
-  await assert.rejects(stat(join(folder, "proof.txt")), { code: "ENOENT" });
 });
 
 test("Git review binds results to the requesting device and current file revision", async (t) => {

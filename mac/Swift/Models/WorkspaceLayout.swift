@@ -1,0 +1,140 @@
+import Foundation
+
+// Only navigation metadata is Codable. Buffers, undo stacks, server credentials,
+// file edit tokens and terminal state are never part of this archive.
+struct EditorLocation: Codable, Equatable {
+    let path: String
+    let offset: Int
+    let length: Int
+    let scrollY: Double?
+    let draftRevision: UUID?
+
+    init(path: String, range: NSRange, scrollY: Double? = nil, draftRevision: UUID? = nil) {
+        self.path = path
+        offset = range.location
+        length = range.length
+        self.scrollY = scrollY
+        self.draftRevision = draftRevision
+    }
+
+    var isProjectPath: Bool {
+        !path.contains("\0") && path.utf8.count <= 4096 &&
+        path.split(separator: "/", omittingEmptySubsequences: false)
+            .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    // Keep the cursor with unchanged text when an external edit moves
+    // a line. Clamp endpoints inside the replaced region independently.
+    func relocated(from old: String, to new: String) -> NSRange {
+        let before = range(in: old)
+        var prefix = 0
+        for (a, b) in zip(old.utf16, new.utf16) {
+            if a != b { break }
+            prefix += 1
+        }
+        let oldCount = old.utf16.count, newCount = new.utf16.count
+        var suffix = 0
+        for (a, b) in zip(old.utf16.reversed(), new.utf16.reversed()) {
+            if a != b || suffix + prefix >= min(oldCount, newCount) { break }
+            suffix += 1
+        }
+        func move(_ position: Int) -> Int {
+            if position < prefix { return position }
+            if position >= oldCount - suffix { return position + newCount - oldCount }
+            return min(position, newCount - suffix)
+        }
+        let start = move(before.location)
+        let mapped = NSRange(location: start, length: move(NSMaxRange(before)) - start)
+        return EditorLocation(path: path, range: mapped).range(in: new)
+    }
+
+    // Files can change while the app is closed, or between two history visits.
+    // Clamp before adding offsets and avoid landing inside a composed character.
+    func range(in source: String) -> NSRange {
+        let text = source as NSString
+        let start = min(max(0, offset), text.length)
+        let count = min(max(0, length), text.length - start)
+        if count > 0 {
+            return text.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: count))
+        }
+        let cursor = start == text.length ? start : text.rangeOfComposedCharacterSequence(at: start).location
+        return NSRange(location: cursor, length: 0)
+    }
+}
+
+struct EditorLayout: Codable, Equatable {
+    let folder: String
+    var tabs: [EditorLocation]
+    let active: String
+    let left: String
+    let right: String?
+    let split: Bool
+    let fraction: Double
+    let back: [EditorLocation]
+    let forward: [EditorLocation]
+    var group: UUID? // Optional for layouts saved before draft recovery.
+
+    // Reload through the same authenticated, folder-bound endpoint as Quick
+    // Open. A single missing file must not prevent the other tabs from opening.
+    func loadFiles(api: WorkspaceAPI, id: UInt64) async throws -> [ProjectDraft] {
+        var seen = Set<String>()
+        var files = [ProjectDraft]()
+        for location in tabs {
+            try Task.checkCancellation()
+            let path = location.path
+            guard location.isProjectPath, seen.insert(path).inserted else { continue }
+            do {
+                let file = try await api.files(id: id, path: path, folder: folder)
+                if let draft = ProjectDraft(id: id, folder: folder, path: path, file: file, allowReadOnly: true) {
+                    files.append(draft)
+                }
+            } catch ClientError.rejected {
+                continue
+            }
+        }
+        return files
+    }
+}
+
+struct WindowLayout: Codable, Equatable {
+    let who: UInt64
+    let selection: UInt64
+    var editor: EditorLayout?
+}
+
+// The launcher signs into the server associated with this private directory.
+// Ports and one-use sign-in links can change every time the app launches.
+struct WorkspaceArchive {
+    let url: URL
+    static let windowLimit = 24
+    var drafts: DraftArchive { DraftArchive(directory: url.deletingLastPathComponent()) }
+    private static let limit = 4 * 1024 * 1024
+
+    init(directory: URL) {
+        url = directory.appendingPathComponent("native-workspace-v1.json")
+    }
+
+    static var local: Self {
+        let env = ProcessInfo.processInfo.environment
+        let home = env["HOME"] ?? NSHomeDirectory()
+        return Self(directory: URL(fileURLWithPath: env["BLOODWAFFLE_DIR"] ?? home + "/.bloodwaffle",
+                                   isDirectory: true))
+    }
+
+    func load() -> [WindowLayout] {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? Int, size <= Self.limit,
+              let data = try? Data(contentsOf: url), data.count <= Self.limit,
+              let windows = try? JSONDecoder().decode([WindowLayout].self, from: data) else { return [] }
+        // Bound automatic window creation to the server's per-person presence limit.
+        return Array(windows.lazy.filter { $0.selection != 0 && $0.who == 1 }.prefix(Self.windowLimit))
+    }
+
+    func save(_ windows: [WindowLayout]) throws {
+        let data = try JSONEncoder().encode(windows)
+        guard data.count <= Self.limit else { throw CocoaError(.fileWriteOutOfSpace) }
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
