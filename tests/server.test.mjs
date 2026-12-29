@@ -20,6 +20,18 @@ import { join } from "node:path";
 import { agent, setup, until, repository } from "./fixture.mjs";
 import { contracts } from "./request-contract.mjs";
 
+test("the server ships the reviewed request builders as an explicit script", async (t) => {
+  const { base } = await setup(t);
+  const response = await fetch(base + "/requests.js");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /^text\/javascript/);
+  assert.equal(
+    await response.text(),
+    await readFile(new URL("../web/requests.js", import.meta.url), "utf8"),
+  );
+  assert.equal((await fetch(base + "/request-contract.json")).status, 404);
+});
+
 test("browser request contract matches shared fixtures and the live API", async (t) => {
   const { promptRequest, approvalRequest, turnRequest, accessRequest } =
     await import("../web/requests.js");
