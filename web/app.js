@@ -2993,7 +2993,7 @@ function choices() {
       "<hr>" +
       button("attach-device", "Attach from this device", "up") +
       button("attach-project", "Browse project files", "folder") +
-      '<p class="dim">Attach up to eight items. The model receives their contents, and answers are visible to everyone in this session.</p>';
+      '<p class="dim">Attach up to eight items, 256 KiB per text file or document and 4 MiB in total. Images can be PNG, JPEG, GIF or WebP. The model receives their contents, and answers are visible to everyone in this session.</p>';
     if (p.role >= 3)
       list +=
         "<hr>" +
@@ -3522,6 +3522,9 @@ async function files(path = "") {
         '<div class="file-actions">' +
         upload +
         "</div>" +
+        (r.truncated
+          ? '<p role="status">Showing only the first 5,000 entries. This folder has more items.</p>'
+          : "") +
         (ordered
           .map((f) =>
             button(
@@ -3541,7 +3544,16 @@ async function files(path = "") {
           : "") +
         "</div>";
       const attachButton = el.querySelector('[data-act="attach-path"]');
-      if (attachButton) attachButton.dataset.size = r.size;
+      if (attachButton) {
+        attachButton.dataset.size = r.size;
+        if (!r.preview && r.size > textLimit) {
+          attachButton.disabled = true;
+          const note = document.createElement("p");
+          note.setAttribute("role", "status");
+          note.textContent = textLimitMessage;
+          el.append(note);
+        }
+      }
       const pre = document.createElement("pre");
       pre.textContent = r.preview || r.text;
       el.append(pre);
@@ -4545,6 +4557,9 @@ async function versions(p, version = 0) {
 }
 
 const pendingFiles = new WeakMap();
+const textLimit = 256 * 1024;
+const textLimitMessage =
+  "Limit each text attachment to 256 KiB. Larger attachments must be PNG, JPEG, GIF or WebP.";
 const documentFile = (doc) => ({ document: doc.id, version: doc.version });
 function checkAttachments(files) {
   const all = [...attachments, ...files];
@@ -4557,6 +4572,7 @@ function checkAttachments(files) {
       throw new Error(
         "An attached document changed or is unavailable. Remove it and review the current version.",
       );
+    if (doc.documentBytes > textLimit) throw new Error(textLimitMessage);
   }
   const bytes = all.reduce(
     (n, f) => n + (f.document ? row(f.document)?.documentBytes || 0 : f.size),
@@ -4583,6 +4599,23 @@ async function loadFile(file) {
   for (let i = 0; i < bytes.length; i += 8192)
     binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return { name: file.name, size: file.size, data: btoa(binary) };
+}
+async function loadAttachment(file) {
+  if (file.size > textLimit) {
+    // Match image_type's prefixes before reading a large local attachment.
+    // The server checks the actual submitted bytes, including project files.
+    const header = String.fromCharCode(
+      ...new Uint8Array(await file.slice(0, 12).arrayBuffer()),
+    );
+    if (
+      !header.startsWith("\x89PNG\r\n\x1a\n") &&
+      !header.startsWith("\xff\xd8\xff") &&
+      !header.startsWith("GIF8") &&
+      !(header.startsWith("RIFF") && header.endsWith("WEBP"))
+    )
+      throw new Error(textLimitMessage);
+  }
+  return loadFile(file);
 }
 function chooseFiles(upload) {
   const picker = document.createElement("input"),
@@ -4630,7 +4663,7 @@ async function attachLocal(files, id) {
   pending.add(files);
   let contents;
   try {
-    contents = await Promise.all(files.map(loadFile));
+    contents = await Promise.all(files.map(loadAttachment));
   } finally {
     pending.delete(files);
   }

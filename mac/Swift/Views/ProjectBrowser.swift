@@ -7,6 +7,7 @@ struct ProjectBrowser: View {
     let folder: String
     @State private var components: [String] = []
     @State private var items: [ProjectFiles.Item] = []
+    @State private var truncated = false
     @State private var query = ""
     @State private var selected: String?
     @State private var loading = true
@@ -80,7 +81,7 @@ struct ProjectBrowser: View {
                             Text(items.isEmpty ? "Empty folder" : "No matches").foregroundStyle(.secondary)
                         }
                     }
-                    if items.count == 5000 { Text("First 5,000 entries").font(.caption).padding(6) }
+                    if truncated { Text("Showing only the first 5,000 entries").font(.caption).padding(6) }
                 }.frame(minWidth: 132, idealWidth: 185, maxWidth: 245)
                 Group {
                     if let failure {
@@ -122,10 +123,12 @@ struct ProjectBrowser: View {
                 guard listing.directory else { throw ClientError.rejected("This path is no longer a folder.") }
                 location = ProjectSelection(store, directory: directory, root: listing.root)
                 items = listing.ordered
+                truncated = listing.truncated == true
                 if !items.contains(where: { !$0.directory && $0.name == selected }) { selected = nil }
             } catch {
                 guard !Task.isCancelled else { return }
                 items = []
+                truncated = false
                 location = nil
                 failure = error.localizedDescription
                 if case ClientError.expired = error { store.refresh() }
@@ -173,6 +176,7 @@ struct ProjectBrowser: View {
         report = nil
         selected = nil
         items = []
+        truncated = false
         query = ""
         components = path
         reload += 1

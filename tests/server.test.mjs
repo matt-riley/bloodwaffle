@@ -6388,6 +6388,32 @@ test("uploads and agent creation pin the selected directory and preserve competi
   assert.deepEqual(await readFile(join(folder, "real/file.bin")), binary);
 });
 
+test("a full directory is incomplete only when another visible entry exists", async (t) => {
+  const { call, folder } = await agent(t);
+  const path = join(folder, "directory");
+  await mkdir(path);
+  // Keep the worker pool bounded. Private paths never count toward the limit.
+  await writeFile(join(path, ".env"), "");
+  for (let i = 0; i < 4999; i += 100) {
+    await Promise.all(
+      Array.from({ length: Math.min(100, 4999 - i) }, (_, n) =>
+        writeFile(join(path, "entry" + (i + n)), ""),
+      ),
+    );
+  }
+  const browse = () => call("files", { id: 2, text: "directory" });
+  for (const count of [4999, 5000, 5001]) {
+    if (count > 4999) await mkdir(join(path, "folder" + count));
+    const listing = await browse();
+    assert.equal(listing.files.length, Math.min(5000, count));
+    assert.equal(
+      listing.files.some((f) => f.name === ".env"),
+      false,
+    );
+    assert.equal(listing.truncated, count > 5000);
+  }
+});
+
 test("uploads, downloads and file attachments require the root that the person reviewed", async (t) => {
   const { folder, call, api, token, done, requests, stop, start } =
     await agent(t);

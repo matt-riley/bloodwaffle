@@ -37,6 +37,7 @@ struct NativeIntegration {
         precondition(current?.0.supportsProjectSearch == true && current?.1 != prior?.1)
         let root = try await api.files(id: space.id, path: "")
         precondition(root.directory && root.ordered.first?.directory == true)
+        precondition(root.truncated == false)
         precondition(root.files.contains { $0.directory && $0.name == "Samples" })
         let nested = try await api.files(id: space.id, path: "Samples")
         precondition(nested.files.count == 5)

@@ -1353,6 +1353,125 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   assert.equal(final.rows.find((r) => r.id === id).version, 4);
 });
 
+test("Files distinguishes complete and truncated directory listings", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await mkdir(join(folder, "directory"));
+  for (let i = 0; i < 5000; i += 100)
+    await Promise.all(
+      Array.from({ length: 100 }, (_, n) =>
+        writeFile(join(folder, "directory", "file" + (i + n)), ""),
+      ),
+    );
+  await click(page, "Files");
+  await click(page, "directory");
+  const entries = page.locator('#panel [data-act="path"]');
+  await entries.nth(4999).waitFor({ state: "attached" });
+  const notice = page.locator("#panel").getByRole("status");
+  assert.equal(await notice.count(), 0);
+  await mkdir(join(folder, "directory", "one more"));
+  await page.locator('#panel [data-act="reload-panel"]').click();
+  await notice.waitFor();
+  assert.match(await notice.innerText(), /only the first 5,000/);
+  assert.equal(await entries.count(), 5000);
+});
+
+async function dropAttachment(page, name, size, image = false) {
+  await page.locator("#composer").evaluate(
+    (composer, { name, size, image }) => {
+      const bytes = new Uint8Array(size).fill(65);
+      if (image) bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+      const dataTransfer = new DataTransfer();
+      // A filename and a declared MIME type are not reliable content checks.
+      dataTransfer.items.add(
+        new File([bytes], name, { type: image ? "text/plain" : "image/png" }),
+      );
+      composer.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer,
+        }),
+      );
+    },
+    { name, size, image },
+  );
+}
+
+test("text size preflight preserves a draft, an attached document and permitted images", async (t) => {
+  const { page, api, folder } = await ownerPage(t);
+  const limit = 256 * 1024;
+  const token = await browserToken(page);
+  await api(token, {
+    op: "edit",
+    id: 3,
+    version: 1,
+    text: "é".repeat(limit / 2),
+  });
+  await page.reload();
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Review this");
+  await click(page, "Attach or change message mode");
+  const dialog = page.getByRole("dialog");
+  assert.match(await dialog.innerText(), /256 KiB/);
+  assert.match(await dialog.innerText(), /4 MiB/);
+  await click(dialog, "Welcome");
+  const chips = page.locator("#attachment button");
+  await chips.first().waitFor();
+  await dropAttachment(page, "below.txt", limit - 1);
+  await chips.nth(1).waitFor();
+  await dropAttachment(page, "exact.txt", limit);
+  await chips.nth(2).waitFor();
+  await dropAttachment(page, "image.txt", limit + 1, true);
+  await chips.nth(3).waitFor();
+  await dropAttachment(page, "text.png", limit + 1);
+  await page.locator("#toast").filter({ hasText: "256 KiB" }).waitFor();
+  assert.equal(await prompt.inputValue(), "Review this");
+  const expected = ["Welcome", "below.txt", "exact.txt", "image.txt"];
+  assert.deepEqual(await chips.allTextContents(), expected);
+  await writeFile(join(folder, "oversize.png"), "a".repeat(limit + 1));
+  await click(page, "Files");
+  await click(page, "oversize.png");
+  await page
+    .locator("#panel")
+    .getByText(/256 KiB/)
+    .waitFor();
+  assert.ok(await btn(page, "Attach to prompt").isDisabled());
+  await click(page, "Close panel");
+  assert.deepEqual(await chips.allTextContents(), expected);
+  assert.equal(await prompt.inputValue(), "Review this");
+});
+
+test("attachment totals below, at and above 4 MiB include reads still in flight", async (t) => {
+  const { page } = await ownerPage(t);
+  const total = 4 * 1024 * 1024;
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      if (this.name === "waiting.txt")
+        await new Promise((resolve) => (window.finishRead = resolve));
+      return read.call(this);
+    };
+  });
+  const chips = page.locator("#attachment button");
+  await dropAttachment(page, "waiting.txt", 256 * 1024);
+  await page.waitForFunction(() => !!window.finishRead);
+  await dropAttachment(page, "allowed.png", total - 256 * 1024 - 1, true);
+  await chips.first().waitFor();
+  await dropAttachment(page, "last.txt", 1);
+  await chips.nth(1).waitFor();
+  await dropAttachment(page, "excess.txt", 1);
+  await page
+    .getByText("Attachments exceed 4 MiB in total.", { exact: true })
+    .waitFor();
+  await page.evaluate(() => window.finishRead());
+  await chips.nth(2).waitFor();
+  assert.deepEqual(await chips.allTextContents(), [
+    "allowed.png",
+    "last.txt",
+    "waiting.txt",
+  ]);
+});
+
 test("attachment limit covers earlier selections and concurrent file reads", async (t) => {
   const { page, folder } = await ownerPage(t);
   await writeFile(join(folder, "project.png"), Buffer.alloc(1800 * 1024));
@@ -1360,9 +1479,9 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
     page.locator("#composer").evaluate((composer, files) => {
       for (const [name, kib] of files) {
         const dataTransfer = new DataTransfer();
-        dataTransfer.items.add(
-          new File([new Uint8Array(kib * 1024)], name, { type: "image/png" }),
-        );
+        const bytes = new Uint8Array(kib * 1024);
+        bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+        dataTransfer.items.add(new File([bytes], name, { type: "image/png" }));
         composer.dispatchEvent(
           new DragEvent("drop", {
             bubbles: true,
