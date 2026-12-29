@@ -6,7 +6,7 @@ namespace bloodwaffle
 struct Suggestion { name: str, description: str, kind: str, path: str, manual: bool = false }
 
 fn local_text(opts: Settings, dir: str, relative: str) -> str needs { Native, std.sys.Fs } {
-    let .Ok(path) = try tool_path(opts, dir, relative, false) else { return "" }
+    let .Ok(path) = try tool_path(opts, dir, relative) else { return "" }
     let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 65536) else { return "" }
     (bytes.to_str() ?? "").replace("\r\n", "\n")
 }
@@ -42,11 +42,29 @@ fn split_markdown(text: str) -> (str, str) {
     ("", text.clone())
 }
 
+fn command_identifier(name: str) -> bool {
+    let bytes: [u8] = name
+    if bytes.len == 0 || bytes.len > 120 || !std.text.is_ascii_alnum(bytes[0]) { return false }
+    for i in 1..bytes.len {
+        let b = bytes[i]
+        if !std.text.is_ascii_alnum(b) && b != 95 && b != 45 && b != 46 { return false }
+    }
+    true
+}
+
+fn command_description(raw: str) -> str {
+    let line = std.text.join(std.text.split_whitespace(raw.replace("\u{2028}", " ").replace("\u{2029}", " ")), " ")
+    for c in line.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 8234 && c <= 8238) || (c >= 8294 && c <= 8297) { return "" }
+    }
+    clip(line, 300)
+}
+
 fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native, std.sys.Fs } {
     let out: Vec<Suggestion> = []
     if !opts.trusted { return out }
     for base in [".bloodwaffle/prompts", ".bloodwaffle/skills", ".agents/skills"] {
-        let .Ok(path) = try tool_path(opts, dir, base, false) else { continue }
+        let .Ok(path) = try tool_path(opts, dir, base) else { continue }
         let .Ok(list) = try std.sys.Fs.list(path) else { continue }
         let template = base == ".bloodwaffle/prompts"
         for row in list {
@@ -63,6 +81,7 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
                 if !(row.kind is .Dir) { continue }
                 relative.push("/SKILL.md")
             }
+            if !command_identifier(name) { continue }
             let (header, body) = split_markdown(local_text(opts, dir, relative))
             if body.trim().is_empty() { continue }
             let description = header_field(header, "description")
@@ -73,12 +92,13 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
                 let title = header_field(header, "name")
                 if !title.is_empty() { name = title }
             }
-            if name.is_empty() || name.contains(" ") || name.contains("/") || name.len() > 120 { continue }
+            description = command_description(description)
+            if !command_identifier(name) || (!template && description.is_empty()) { continue }
             let duplicate = for item in out {
                 if item.kind == kind && item.name == name { break true }
             } else { false }
             if !duplicate {
-                out.push(Suggestion { name, kind, description: clip(description, 300), path: relative,
+                out.push(Suggestion { name, kind, description, path: relative,
                     manual: header_field(header, "disable-model-invocation") == "true" })
             }
         }
@@ -92,7 +112,7 @@ fn priority_text(opts: Settings, dir: str, name: str) -> str needs { Native, std
         if err.kind is .NotFound { return "" }
         fail message
     }
-    let path = tool_path(opts, dir, name, false) ?? fail message
+    let path = tool_path(opts, dir, name) ?? fail message
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) ?? fail message
     let text = bytes.to_str() ?? fail message
     if text.contains("\u{0}") { fail message }
@@ -111,7 +131,7 @@ fn add_instructions(mut opts: Settings, dir: str) needs { Native, std.sys.Fs } f
     let list = project_commands(opts, dir)
     for item in list {
         if item.kind == "skill" && !item.manual {
-            opts.instructions.push("\nSkill ${item.name}: ${item.description}. Read ${item.path} before using it.")
+            opts.instructions.push("\nAvailable skill ${item.name} (description only): ${q(item.description)}. Read ${item.path} before using it.")
         }
     }
 }
@@ -169,25 +189,38 @@ fn fill_template(template: str, raw: str) -> str {
     output
 }
 
-fn expand_prompt(opts: Settings, dir: str, text: str) -> str needs { Native, std.sys.Fs } {
-    let entries = project_commands(opts, dir)
+struct Expansion { text: str, label: str = "" }
+
+fn expand_prompt(opts: Settings, dir: str, text: str, documents: Vec<str>) -> Expansion needs { Native, std.sys.Fs } {
+    let out = Expansion { text: text.clone() }
+    if !opts.trusted || (!text.starts_with("/") && !text.starts_with("@")) { return out }
     let words = std.text.split_whitespace(text)
-    let out = text.clone()
     if words.is_empty() { return out }
+    let entries = project_commands(opts, dir)
+    let labels: Vec<str> = []
     for item in entries {
-        if item.kind == "template" && words[0] == "/${item.name}" && text.starts_with("/") {
+        if item.kind == "template" && words[0] == "/${item.name}" {
             let (_, body) = split_markdown(local_text(opts, dir, item.path))
-            out = fill_template(body, text[words[0].len()..text.len()].trim())
+            out.text = fill_template(body, text[words[0].len()..text.len()].trim())
+            labels.push(words[0].clone())
             break
         }
     }
+    // Match the user's leading command only. Templates retain their explicit
+    // @skill arguments, but can never invoke a manual skill on someone's behalf.
+    let template = !labels.is_empty()
     for item in entries {
-        if item.kind == "skill" && words.contains("@${item.name}") {
-            let skill = local_text(opts, dir, item.path)
-            out.push("\n\nSkill ${item.name} from ${item.path}:\n$skill")
-            if out.len() >= 262144 { break }
+        let token = "@${item.name}"
+        if item.kind == "skill" && !documents.contains(token) &&
+            (words[0] == token || (template && !item.manual && words.contains(token))) {
+            let (_, skill) = split_markdown(local_text(opts, dir, item.path))
+            if skill.trim().is_empty() { continue }
+            labels.push(token)
+            out.text.push("\n\nSkill ${item.name} from ${item.path}:\n$skill")
+            if out.text.len() >= 262144 { break }
         }
     }
+    if !labels.is_empty() { out.label = "Expanded ${std.text.join(labels, ", ")}" }
     out
 }
 

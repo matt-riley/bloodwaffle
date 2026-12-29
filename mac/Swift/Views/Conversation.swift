@@ -162,7 +162,7 @@ private struct EntryView: View {
                             Text("The model may have received this message. Sending it again could duplicate work. Review the text before sending.")
                         }
                     }
-                    if entry.kind == "prompt" && !entry.detail.isEmpty {
+                    if ["prompt", "steer", "follow_up"].contains(entry.kind) && !entry.detail.isEmpty {
                         Text(entry.detail).font(.caption).foregroundStyle(.secondary)
                     }
                 }

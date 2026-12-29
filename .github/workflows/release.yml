@@ -74,6 +74,8 @@ jobs:
         with:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
+          # Only the Linux upgrade rehearsal needs the earlier tagged sources.
+          fetch-depth: ${{ matrix.platform == 'linux_amd64' && github.event_name == 'pull_request' && '0' || '1' }}
       - &mise
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
         with:
@@ -118,6 +120,9 @@ jobs:
             set -- "$@" tests/native.mjs
           fi
           node --test --test-concurrency=3 "$@"
+      - name: Rehearse upgrades and restore with earlier releases
+        if: matrix.platform == 'linux_amd64' && github.event_name == 'pull_request'
+        run: sh tests/upgrade.sh
       - name: Check formatting, packaging and release logic
         if: matrix.platform == 'linux_amd64'
         run: |

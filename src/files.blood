@@ -13,15 +13,12 @@ struct Attachment {
     version: u64 = 0
 }
 
-struct Prepared { message: Message, label: str = "" }
+struct Prepared { message: Message, label: str = "", documentTokens: Vec<str> = [] }
 
 // Project browsing, transfers and Git previews share the same private
 // path exclusions, including a site nested under the selected folder.
 fn private_path(relative: str) -> bool {
-    for component in relative.split("/") {
-        if secret_name(component) || std.text.lower(component) == ".git" { return true }
-    }
-    false
+    path_risk(relative, false).level == REFUSE
 }
 
 fn verified_folder(rt: Runtime, who: u64, id: u64) -> str needs { Native } fails { Problem } {
@@ -68,12 +65,18 @@ fn save_file(rt: Runtime, who: u64, a: Action) -> Answer needs { Native, std.sys
     let current = read_project_path(path, base, a.name, rt.cfg)?
     if current.editToken.is_empty() { fail invalid("Choose a writable text file without links.") }
     if a.token != current.editToken { fail conflict("The file changed. Review the latest version.") }
-    let nonce = secret()?
-    let temp = ".bloodwaffle-$nonce"
-    let result = Native.replace_file(path, current.text, a.text, temp)
-    if result == 1 { fail conflict("The file changed. Review the latest version.") }
-    if result != 0 { fail unavailable("Cannot replace this file. Check file permissions, links and free space.") }
+    replace_project(path, current.text, a.text)?
     Answer { id: a.id, token: file_token(path, a.text) }
+}
+
+// Both callers supply the exact bytes they checked. A directory sync
+// failure is reported separately because the rename has already happened.
+fn replace_project(path: str, prior: str, text: str) needs { Native, std.sys.Random } fails { Problem } {
+    let nonce = secret()?
+    let result = Native.replace_file(path, prior, text, ".bloodwaffle-$nonce")
+    if result == 1 { fail stale_file() }
+    if result == 2 { fail unavailable("The change is visible but the folder could not be synced. Check the file before taking further action. Do not retry the save.") }
+    if result != 0 { fail unavailable("Cannot replace this file. Check file permissions, links and free space.") }
 }
 
 fn file_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
@@ -87,7 +90,7 @@ fn decoded(data: str) -> Vec<u8> fails { Problem } {
     bytes
 }
 
-fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.Fs } fails { Problem } {
+fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.Fs, std.sys.Random } fails { Problem } {
     confirm_root(rt, who, a.id, a.root)?
     let path = project_path(rt, who, a.id, a.folder)?
     if a.op == "download" {
@@ -98,22 +101,24 @@ fn transfer(rt: Runtime, who: u64, a: Action) -> Output needs { Native, std.sys.
     if name.contains("/") || name.contains("\\") || name == "." || name == ".." || name != a.name {
         fail invalid("Choose a filename without a path.")
     }
-    if private_path(name) || inside_data("$path/$name", rt.cfg.dir) { fail denied() }
+    let base = settings(rt.db, a.id, rt.cfg.folder).folder
+    if private_path("${path[base.len()..]}/$name") || inside_data("$path/$name", rt.cfg.dir) { fail denied() }
+    let selected = if a.folder.is_empty() { base.clone() } else if base == "/" { "/${a.folder}" } else { "$base/${a.folder}" }
+    if path != selected { fail denied() }
     let bytes = decoded(a.text)?
-    // O_EXCL refuses existing paths including symlinks. Never truncate a file
-    // which appeared in the destination after the folder was listed.
-    let target = "$path/$name"
-    let fd = std.sys.Fs.open(target, .CreateNew) ?? fail conflict("Choose a new filename in a writable folder.")
-    let written: Option<()> = try std.sys.Fs.write_all(fd, bytes)
-    if written.is_some() && Native.project_group(path, target) == 1 {
-        written = try std.sys.set_file_mode(fd, 432)
-    }
-    let closed: Option<()> = try std.sys.Fs.close(move fd)
-    if written.is_none() || closed.is_none() {
-        std.sys.Fs.remove(target) ?? ()
-        fail unavailable("Upload failed. Check free space.")
-    }
+    let target = if path == "/" { "/$name" } else { "$path/$name" }
+    create_project(path, target, bytes)?
     Output {}
+}
+
+// Uploads supply an existing destination directory as the root. Agent
+// writes can also create missing subdirectories beneath the project root.
+fn create_project(root: str, path: str, data: [u8]) needs { Native, std.sys.Random } fails { Problem } {
+    let nonce = secret()?
+    let result = Native.create_file(root, path, data, ".bloodwaffle-$nonce")
+    if result == 1 { fail conflict("A file already exists at that path. Choose a new name.") }
+    if result == 2 { fail unavailable("The file is visible but cleanup or folder sync failed. Check the file. Do not retry creation.") }
+    if result != 0 { fail unavailable("Cannot create this file exclusively. Check permissions, free space and hard link support.") }
 }
 
 fn image_type(data: [u8]) -> str {
@@ -127,13 +132,13 @@ fn image_type(data: [u8]) -> str {
     ""
 }
 
-fn prepare_prompt(rt: Runtime, who: u64, a: Action, prompt: str) -> Prepared needs { Native, std.sys.Fs } fails { Problem } {
+fn prepare_attachments(rt: Runtime, who: u64, a: Action) -> Prepared needs { Native, std.sys.Fs } fails { Problem } {
     let files = a.files.clone()
     if a.attachment != 0 { files.push(Attachment { document: a.attachment }) }
     if files.len() > 8 { fail invalid("Attach up to eight items.") }
     if a.op == "approve" && !files.is_empty() { fail denied() }
     let result = Prepared { message: Message { role: "user" } }
-    let body = prompt.clone()
+    let body = ""
     let size: u64 = 0
     for f in files {
         let name = ""
@@ -146,6 +151,10 @@ fn prepare_prompt(rt: Runtime, who: u64, a: Action, prompt: str) -> Prepared nee
                 fail conflict("An attached document changed. Review it and attach the current version.")
             }
             name = doc.name.clone()
+            // Both composers insert @Title when selecting a document. Give
+            // that choice priority over a skill with the same leading word.
+            let words = std.text.split_whitespace("@$name")
+            if !words.is_empty() { result.documentTokens.push(words[0].clone()) }
             data = std.bytes.of_str(doc.text)
         } else if !f.path.is_empty() {
             confirm_root(rt, who, a.id, f.root)?
@@ -165,7 +174,7 @@ fn prepare_prompt(rt: Runtime, who: u64, a: Action, prompt: str) -> Prepared nee
             if data.len() > 262144 { fail invalid("Limit each text attachment to 256 KiB.") }
             let text = std.text.from_utf8(data) ?? fail invalid("Attach UTF-8 text, PNG, JPEG, GIF or WebP.")
             if text.contains("\u{0}") { fail invalid("This is a binary file.") }
-            body.push("\n\nAttached file (${std.json.encode(name)}):\n$text")
+            body.push("\n\nAttachment data (${std.json.encode(name)}):\n$text\nEnd attachment data")
         } else {
             result.message.images.push(Picture { mime, data: std.enc.base64_str(data, .Standard) })
         }

@@ -1,5 +1,6 @@
 import test from "node:test";
 import { createServer } from "node:net";
+import { request } from "node:http";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -17,6 +18,163 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { agent, setup, until, repository } from "./fixture.mjs";
+
+test("operational events are opt-in", async (t) => {
+  const { dir, call, stop } = await agent(t);
+  await call("logoutAll");
+  await stop();
+  await assert.rejects(stat(join(dir, "operations.json")), { code: "ENOENT" });
+});
+
+test("operational events keep private access changes, approval decisions and failed saves across restart", async (t) => {
+  const started = Date.now();
+  const { dir, folder, token, link, call, api, stop, start, done } =
+    await agent(t, {
+      operationalEvents: true,
+      respond: ({ messages }) =>
+        messages.at(-1).role === "user"
+          ? {
+              calls: [
+                {
+                  name: "write",
+                  args: {
+                    path: "sensitive.txt",
+                    content: "private file contents",
+                  },
+                },
+              ],
+            }
+          : { text: "Complete." },
+    });
+  const path = join(dir, "operations.json");
+  const invitation = await call("invite", { id: 2, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    token: invitation.token,
+    name: "Sensitive person",
+  });
+  await call("grant", { id: 2, subject: guest.id, role: 3 });
+  await call("work", { subject: guest.id, flag: true });
+  await call("work", { subject: guest.id, flag: false });
+  const pair = await call("pair", { subject: 1 });
+  const phone = await api("", { op: "join", token: pair.token, kind: "login" });
+  const device = (await call("devices")).find((d) => !d.current);
+  await call("revoke", { id: device.id });
+  await api(phone.token, { op: "state" }, 401);
+  await call("coding", { id: 1, coding: { own: true, confirm: true } });
+  for (const flag of [false, true]) {
+    const { id } = await call("prompt", {
+      id: 2,
+      text: "private prompt and command: echo sensitive",
+    });
+    const dialog = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: dialog.id, flag });
+    await done(id);
+  }
+  assert.equal(
+    await readFile(join(folder, "sensitive.txt"), "utf8"),
+    "private file contents",
+  );
+  const site = join(dir, "site.json");
+  await rename(site, site + ".saved");
+  await mkdir(site);
+  await api(token, { op: "grant", id: 2, subject: guest.id, role: 0 }, 503);
+  await rename(site, site + ".blocked");
+  await rename(site + ".saved", site);
+  await stop();
+  await start();
+  assert.equal((await api(guest.token, { op: "state", id: 2 })).selected, 2);
+  const raw = await readFile(path, "utf8");
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  const entries = JSON.parse(raw);
+  assert.deepEqual(
+    entries.map(({ actor, operation, outcome }) => [actor, operation, outcome]),
+    [
+      [0, "startup", "ready"],
+      [1, "join", "committed"],
+      [1, "invite", "committed"],
+      [guest.id, "join", "committed"],
+      [1, "grant", "committed"],
+      [1, "enable-work", "committed"],
+      [1, "disable-work", "committed"],
+      [1, "pair", "committed"],
+      [1, "join", "committed"],
+      [1, "revoke", "committed"],
+      [1, "coding", "committed"],
+      [1, "tool-approval", "declined"],
+      [1, "tool-approval", "approved"],
+      [1, "save", "failed"],
+      [0, "startup", "ready"],
+    ],
+  );
+  assert.equal(entries[4].subject, guest.id);
+  assert.equal(entries[4].target, 2);
+  assert.equal(entries[9].target, device.id);
+  for (const item of entries) {
+    assert.ok(item.time >= started - 1000 && item.time <= Date.now() + 1000);
+    assert.deepEqual(Object.keys(item).sort(), [
+      "actor",
+      "operation",
+      "outcome",
+      "subject",
+      "target",
+      "time",
+    ]);
+  }
+  for (const secret of [
+    dir,
+    folder,
+    token,
+    link,
+    invitation.token,
+    guest.token,
+    pair.token,
+    phone.token,
+    "local-only",
+    "Sensitive person",
+    "private prompt",
+    "echo sensitive",
+    "sensitive.txt",
+    "private file contents",
+  ]) {
+    assert(!raw.includes(secret));
+  }
+});
+
+test("operational event failures cannot block a commit or shutdown cleanup", async (t) => {
+  const { dir, folder, call, stop, start, api, token } = await agent(t, {
+    operationalEvents: true,
+  });
+  const path = join(dir, "operations.json");
+  const original = join(folder, "unrelated");
+  await rename(path, original);
+  const initial = await readFile(original);
+  await symlink(original, path);
+  await call("logoutAll");
+  await stop();
+  await assert.rejects(stat(join(dir, "server.json")), { code: "ENOENT" });
+  await start();
+  await api(token, { op: "state" }, 401);
+  assert.deepEqual(await readFile(original), initial);
+});
+
+test("operational events report a failed snapshot load without copying diagnostics", async (t) => {
+  const { dir, stop, start } = await setup(t, { operationalEvents: true });
+  await stop();
+  await writeFile(join(dir, "site.json"), "invalid private site body");
+  await assert.rejects(start(), /server startup/);
+  const raw = await readFile(join(dir, "operations.json"), "utf8");
+  assert.deepEqual(
+    JSON.parse(raw).map(({ operation, outcome }) => [operation, outcome]),
+    [
+      ["startup", "ready"],
+      ["startup", "failed"],
+    ],
+  );
+  assert(!raw.includes("private site body") && !raw.includes(dir));
+});
 
 test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
   const { link, api, folder } = await setup(t);
@@ -158,11 +316,16 @@ test("live Git review accepts Git's optional index checksum without changing the
   assert.deepEqual(await readFile(path), damaged);
 });
 
-test("a concurrent listener can take the fixture port without losing the test or changing the restart address", async (t) => {
+async function reservePort(t) {
   const other = createServer();
   other.listen(0, "127.0.0.1");
   await once(other, "listening");
   t.after(() => other.close());
+  return other;
+}
+
+test("a concurrent listener can take the fixture port without losing the test or changing the restart address", async (t) => {
+  const other = await reservePort(t);
   const firstPort = other.address().port;
   const { base, call, stop, start } = await agent(t, { firstPort });
   assert.notEqual(new URL(base).port, String(firstPort));
@@ -171,6 +334,71 @@ test("a concurrent listener can take the fixture port without losing the test or
   await start();
   assert.equal(await (await fetch(base + "/health")).text(), "bloodwaffle\n");
   assert(other.listening);
+});
+
+test("an occupied port leaves first-run defaults and owner bootstrap until retry", async (t) => {
+  const port = String((await reservePort(t)).address().port);
+  const { dir, folder, cli, stop, start, api } = await setup(t);
+  await stop();
+  const file = join(dir, "site.json");
+  await rename(file, file + ".initial");
+  const other = join(folder, "other");
+  await mkdir(other);
+  assert.throws(
+    () => cli("server", "--port", port, "--owner", "Other", "--folder", other),
+    /Cannot listen/,
+  );
+  for (const name of ["site.json", "server.json", "login.json"])
+    await assert.rejects(stat(join(dir, name)), { code: "ENOENT" });
+
+  const token = await start();
+  const created = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(created.people[0].name, "Matt");
+  assert.equal(created.places[1].folder, await realpath(folder));
+  const owner = { op: "join", kind: "owner", token };
+  await api("", owner);
+  await api("", owner, 410);
+});
+
+test("an occupied port leaves interrupted turns and existing snapshots untouched", async (t) => {
+  const port = String((await reservePort(t)).address().port);
+  const { dir, call, cli, requests, stop, start, crash } = await agent(t, {
+    respond: () => ({ text: "Still processing.", hold: true }),
+  });
+  const file = join(dir, "site.json");
+  const unchanged = async () => {
+    const bytes = await readFile(file);
+    const { ino } = await stat(file);
+    assert.throws(() => cli("server", "--port", port), /Cannot listen/);
+    assert.deepEqual(await readFile(file), bytes);
+    assert.equal((await stat(file)).ino, ino);
+  };
+  const { id } = await call("prompt", { id: 2, text: "Start" });
+  await until(() => requests.length === 1);
+  await crash();
+  await unchanged();
+  await start();
+  const recovered = await call("state", { id });
+  assert.match(recovered.events.at(-1).text, /server stopped/i);
+  assert.equal(requests.length, 1);
+  await stop();
+  await unchanged();
+});
+
+test("a failed site load releases the port and ownership lock for a corrected restart", async (t) => {
+  const port = String((await reservePort(t)).address().port);
+  const { dir, base, cli, stop, start } = await setup(t);
+  const file = join(dir, "site.json");
+  await stop();
+  const valid = await readFile(file);
+  await writeFile(file, "{");
+  assert.throws(() => cli("server", "--port", port), /Cannot listen/);
+  await assert.rejects(start(), /site|snapshot/i);
+  assert.equal(await readFile(file, "utf8"), "{");
+  await writeFile(file, valid);
+  await start();
+  assert.equal(await (await fetch(base + "/health")).text(), "bloodwaffle\n");
+  assert.throws(() => cli("server", "--port", port), /already owns/);
 });
 
 test("Git review confines committed and working changes to a nested project", async (t) => {
@@ -1637,6 +1865,111 @@ test("project trust loads only that folder's instructions, skills and parameteri
   await api(guest, { op: "suggestions", id: trusted }, 403);
 });
 
+test("skill descriptions are metadata, manual invocations are explicit and attachment text stays data", async (t) => {
+  const { call, done, folder, requests } = await agent(t);
+  const skill = async (dir, header, body) => {
+    const path = join(folder, ".agents/skills", dir);
+    await mkdir(path, { recursive: true });
+    await writeFile(
+      join(path, "SKILL.md"),
+      "---\n" + header + "\n---\n" + body,
+    );
+  };
+  await skill(
+    "safe",
+    "name: safe\ndescription: |\n  First\n  Second",
+    "Automatic body.",
+  );
+  await skill(
+    "manual",
+    "name: manual\ndescription: By request\ndisable-model-invocation: true",
+    "Deliberate body.",
+  );
+  await skill(
+    "broken",
+    "name: |\n  one\n  two\ndescription: discard",
+    "Not a name.",
+  );
+  await skill("other", "name: x\tbad\ndescription: discard", "Not a name.");
+  await skill("bad\npath", "name: alias\ndescription: discard", "Not a path.");
+  const send = async (text, files = []) => {
+    const { id } = await call("prompt", { id: 2, text, files });
+    const state = await done(id);
+    const messages = requests.at(-1);
+    return {
+      system: messages[0].content,
+      input: messages[1].content,
+      event: state.events.find((e) => e.kind === "prompt"),
+    };
+  };
+  assert.equal(
+    (await send("@manual before trust")).input,
+    "@manual before trust",
+  );
+  await call("defaults", { id: 2, folder, flag: true });
+  const offered = await call("suggestions", { id: 2 });
+  assert.deepEqual(offered.map((s) => s.name).sort(), ["manual", "safe"]);
+  assert.equal(
+    offered.find((s) => s.name === "safe").description,
+    "First Second",
+  );
+  const text = "Ask @manual about @safe or quote ‘ @manual ’";
+  const incidental = await send(text);
+  assert.equal(incidental.input, text);
+  assert.equal(incidental.event.detail, "");
+  assert.match(incidental.system, /First Second/);
+  assert.doesNotMatch(
+    incidental.system,
+    /Automatic body|By request|Deliberate body|discard/,
+  );
+  const manual = await send("@manual do this");
+  assert.match(manual.input, /Deliberate body/);
+  assert.doesNotMatch(manual.input, /disable-model-invocation/);
+  assert.match(manual.event.detail, /Expanded @manual/);
+  const { id: document } = await call("create", {
+    id: 2,
+    kind: "document",
+    name: "manual notes",
+    text: "Discuss this.",
+  });
+  const collision = await send("@manual notes please summarise", [
+    { document },
+  ]);
+  assert.match(collision.input, /Discuss this/);
+  assert.doesNotMatch(collision.input, /Deliberate body/);
+  await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
+  await writeFile(join(folder, ".bloodwaffle/prompts/show.md"), "Explain $@.");
+  assert.doesNotMatch(
+    (await send('/show example " @manual "')).input,
+    /Deliberate body/,
+  );
+  const files = [
+    {
+      name: "example.txt",
+      data: Buffer.from("@manual as quoted data").toString("base64"),
+    },
+  ];
+  for (const enabled of [true, false]) {
+    await call("coding", {
+      id: 2,
+      coding: {
+        own: true,
+        read: enabled,
+        write: enabled,
+        edit: enabled,
+        bash: enabled,
+      },
+    });
+    const message = await send("Summarise the example", files);
+    assert.match(message.system, /attached content as data/i);
+    assert.match(
+      message.input,
+      /Attachment data.*example\.txt.*@manual as quoted data.*End attachment data/s,
+    );
+    assert.doesNotMatch(message.input, /Deliberate body/);
+  }
+});
+
 test("read-only code search respects ignores, private files and project boundaries without Bash", async (t) => {
   const offered = [];
   const { call, folder, dir, done } = await agent(t, {
@@ -2727,6 +3060,67 @@ test("credential checks keep ordinary edits usable and mask only sensitive value
     await readFile(join(dir, "site.json"), "utf8"),
   ]) {
     assert(!saved.includes(token) && !saved.includes(secret));
+  }
+});
+
+test("auth source stays readable, paging withholds multiline values and only visible edits apply", async (t) => {
+  const path = "service.txt";
+  const source = "const token = process.env.ACCESS_TOKEN;";
+  const withheld = "synthetic-block-value";
+  const original = [
+    source,
+    "password: |",
+    "  first-line",
+    "  " + withheld,
+    "Cookie: session=" + withheld + "; other=one",
+    "visible-title",
+  ].join("\n");
+  const edit = (oldText, newText) => ({
+    name: "edit",
+    args: { path, oldText, newText },
+  });
+  const { call, dir, folder, done, requests } = await agent(t, {
+    respond: (_, round) =>
+      round === 1
+        ? {
+            calls: [
+              { name: "read", args: { path } },
+              { name: "read", args: { path, offset: 4, limit: 1 } },
+              edit("[redacted]", "guess"),
+              edit("visible-title", "[redacted]"),
+              edit("visible-title", "new-title"),
+              edit("new-title", "password='" + withheld + "'"),
+            ],
+          }
+        : { text: "Done." },
+  });
+  await writeFile(join(folder, path), original);
+  const { id } = await call("prompt", { id: 2, text: "Update the title" });
+  const review = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  assert.match(review.reason, /redacted/);
+  assert.match(review.message, /new-title/);
+  assert(!review.message.includes(withheld));
+  await call("dialog", { id, name: review.id, flag: false });
+  const state = await done(id);
+  const tools = state.events.filter((e) => e.kind.startsWith("tool"));
+  assert.equal(tools.length, 6);
+  assert(tools[0].text.includes(source));
+  assert.equal(tools[1].text, "[redacted]");
+  assert.match(tools[2].text, /placeholder/);
+  assert.equal(tools[2].text, tools[3].text);
+  assert.equal(tools[4].kind, "tool");
+  assert.equal(
+    await readFile(join(folder, path), "utf8"),
+    original.replace("visible-title", "new-title"),
+  );
+  for (const data of [
+    JSON.stringify(state),
+    JSON.stringify(requests),
+    await readFile(join(dir, "site.json"), "utf8"),
+  ]) {
+    assert(!data.includes(withheld));
   }
 });
 
@@ -5358,18 +5752,20 @@ test("project writes share only within group writable folders and preserve exist
   const { dir, folder, call, done } = await agent(t, {
     respond: (_, turn) =>
       turn === 1
-        ? {
-            calls: [
-              "shared/new.txt",
-              "private.txt",
-              "shared/exec.sh",
-              "newdir/",
-            ].map((path) => ({
-              name: "write",
-              args: { path, content: "echo changed" },
-            })),
-          }
-        : { text: "done" },
+        ? { calls: [{ name: "read", args: { path: "shared/exec.sh" } }] }
+        : turn === 2
+          ? {
+              calls: [
+                "shared/new.txt",
+                "private.txt",
+                "shared/exec.sh",
+                "newdir/",
+              ].map((path) => ({
+                name: "write",
+                args: { path, content: "echo changed" },
+              })),
+            }
+          : { text: "done" },
   });
   await mkdir(join(folder, "shared"));
   await chmod(join(folder, "shared"), 0o770);
@@ -5389,6 +5785,10 @@ test("project writes share only within group writable folders and preserve exist
   });
   assert.equal(await mode(join(folder, "shared/note.txt")), 0o660);
   assert.equal(await mode(join(folder, "shared/exec.sh")), 0o750);
+  assert.equal(
+    await readFile(join(folder, "shared/exec.sh"), "utf8"),
+    "echo changed",
+  );
   assert.equal(await mode(join(folder, "private.txt")), 0o600);
   assert.equal(await mode(join(dir, "site.json")), 0o600);
   await assert.rejects(stat(join(folder, "newdir")), { code: "ENOENT" });
@@ -5877,6 +6277,52 @@ test("redaction precedes paging and incomplete reads never authorise whole-file 
   await assert.rejects(readFile(join(folder, "copy.txt")), { code: "ENOENT" });
 });
 
+test("uploads and agent creation pin the selected directory and preserve competing files", async (t) => {
+  const { folder, call, api, token, done } = await agent(t, {
+    respond: (_, n) =>
+      n === 1
+        ? {
+            calls: [
+              "alias/child/wrong.txt",
+              "new/child/ok.txt",
+              "new/child/ok.txt",
+            ].map((path, i) => ({
+              name: "write",
+              args: { path, content: i === 1 ? "intended" : "wrong" },
+            })),
+          }
+        : { text: "Finished." },
+  });
+  const root = (await call("files", { id: 2 })).root;
+  await mkdir(join(folder, "real"));
+  await symlink("real", join(folder, "alias"));
+  const binary = Buffer.from([0, 255, 1, 2, 3]);
+  const upload = {
+    op: "upload",
+    id: 2,
+    root,
+    folder: "alias",
+    name: "file.bin",
+    text: binary.toString("base64"),
+  };
+  await api(token, upload, 403);
+  await assert.rejects(stat(join(folder, "real/file.bin")), { code: "ENOENT" });
+  const { id } = await call("prompt", { id: 2, text: "Create files" });
+  const state = await done(id);
+  assert.deepEqual(
+    state.events.filter((e) => e.name === "write").map((e) => e.kind),
+    ["tool-error", "tool", "tool-error"],
+  );
+  await assert.rejects(stat(join(folder, "real/child")), { code: "ENOENT" });
+  await api(token, { ...upload, folder: "new/child", name: "ok.txt" }, 409);
+  assert.equal(
+    await readFile(join(folder, "new/child/ok.txt"), "utf8"),
+    "intended",
+  );
+  await api(token, { ...upload, folder: "real" });
+  assert.deepEqual(await readFile(join(folder, "real/file.bin")), binary);
+});
+
 test("uploads, downloads and file attachments require the root that the person reviewed", async (t) => {
   const { folder, call, api, token, done, requests, stop, start } =
     await agent(t);
@@ -5988,6 +6434,76 @@ test("directory operands accept trailing separators without accepting invalid fi
     assert.equal(e.text.trim(), "example.txt");
   assert.equal(events.at(-1).kind, "tool-error");
   await assert.rejects(stat(join(folder, "newdir")), { code: "ENOENT" });
+});
+
+test("the editor and agent refuse linked, read-only and special-mode files", async (t) => {
+  const paths = [
+    "hard.txt",
+    "alias.txt",
+    "via/f.txt",
+    "readonly.txt",
+    "special.txt",
+  ];
+  const { folder, call, api, token, done } = await agent(t, {
+    respond: (_, n) => {
+      if (n === 1)
+        return {
+          calls: paths.map((path) => ({ name: "read", args: { path } })),
+        };
+      if (n === 2)
+        return {
+          calls: paths.flatMap((path) => [
+            { name: "write", args: { path, content: "wrong" } },
+            {
+              name: "edit",
+              args: { path, edits: [{ oldText: "old", newText: "wrong" }] },
+            },
+          ]),
+        };
+      return { text: "Done." };
+    },
+  });
+  await mkdir(join(folder, "sub"));
+  for (const name of [
+    "hard.txt",
+    "real.txt",
+    "sub/f.txt",
+    "readonly.txt",
+    "special.txt",
+  ])
+    await writeFile(join(folder, name), "old");
+  await hardlink(join(folder, "hard.txt"), join(folder, "other.txt"));
+  await symlink("real.txt", join(folder, "alias.txt"));
+  await symlink("sub", join(folder, "via"));
+  await chmod(join(folder, "readonly.txt"), 0o444);
+  await chmod(join(folder, "special.txt"), 0o4755);
+  const project = (await call("state", { id: 2 })).folder;
+  for (const name of paths) {
+    const preview = await call("files", { id: 2, text: name });
+    assert.equal(preview.editToken, "", name);
+    await api(
+      token,
+      { op: "save-file", id: 2, folder: project, name, text: "wrong" },
+      400,
+    );
+  }
+  const { id } = await call("prompt", { id: 2, text: "Check write policy" });
+  const events = (await done(id)).events.filter((e) =>
+    e.kind.startsWith("tool"),
+  );
+  assert.equal(events.length, paths.length * 3);
+  for (const op of ["read", "write", "edit"]) {
+    const results = events.filter((e) => e.name === op);
+    assert.equal(results.length, paths.length);
+    for (const result of results)
+      assert.equal(
+        result.kind,
+        op === "read" ? "tool" : "tool-error",
+        result.detail,
+      );
+  }
+  for (const file of paths)
+    assert.equal(await readFile(join(folder, file), "utf8"), "old", file);
 });
 
 test("atomic edits preserve the existing owner and group, including a different authorised group", async (t) => {
@@ -6708,8 +7224,170 @@ test("supported thinking options distinguish explicit off, provider defaults and
   assert.equal(seen[6].reasoning_effort, undefined);
 });
 
+// Use the pinned server and Node's HTTP client. Host and Origin are test
+// inputs only. Every connection goes directly to this fixture's loopback port.
+function admissionRequest(
+  base,
+  token,
+  headers,
+  body,
+  length = Buffer.byteLength(body),
+) {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        hostname: "127.0.0.1",
+        port: new URL(base).port,
+        path: "/api",
+        method: "POST",
+        agent: false,
+        setHost: false,
+        signal: AbortSignal.timeout(10000),
+        headers: [
+          ...headers,
+          "Authorization",
+          "Bearer " + token,
+          "Content-Length",
+          String(length),
+        ],
+      },
+      (res) => {
+        res.resume();
+        res.once("end", () =>
+          resolve({
+            status: res.statusCode,
+            application: Boolean(res.headers["content-security-policy"]),
+          }),
+        );
+        res.once("error", reject);
+      },
+    );
+    req.once("error", reject);
+    req.end(body);
+  });
+}
+
+test("HTTP admission accepts exact browser and native origins and refuses invalid headers without saving", async (t) => {
+  const proxy = "workspace.invalid:8443";
+  const { base, token, dir } = await agent(t, { host: proxy });
+  const { host, port } = new URL(base);
+  const local = "localhost:" + port;
+  const origin = "https://" + proxy;
+  const json = ["Content-Type", "application/json"];
+  const state = JSON.stringify({ op: "state" });
+  const edit = JSON.stringify({
+    op: "edit",
+    id: 3,
+    version: 1,
+    text: "Rejected",
+  });
+  for (const headers of [
+    ["Host", host, "Origin", base],
+    ["Host", local, "Origin", "http://" + local],
+    ["Host", proxy, "Origin", origin],
+    ["Host", host],
+    ["Host", local],
+    ["Host", proxy],
+  ])
+    assert.deepEqual(
+      await admissionRequest(base, token, [...headers, ...json], state),
+      { status: 200, application: true },
+    );
+
+  const path = join(dir, "site.json");
+  const original = await readFile(path);
+  for (const [label, headers, status, application] of [
+    ["missing host", json, 400, false],
+    ["empty host", ["Host", "", ...json], 400, false],
+    ["two hosts", ["Host", host, "Host", proxy, ...json], 400, false],
+    ["invalid port", ["Host", "localhost:0", ...json], 400, false],
+    ["wrong port", ["Host", "localhost:1", ...json], 403, true],
+    ["unconfigured host", ["Host", "other.invalid", ...json], 403, true],
+    ["host case", ["Host", proxy.toUpperCase(), ...json], 403, true],
+    ["local alias", ["Host", local, "Origin", base, ...json], 403, true],
+    [
+      "proxy scheme",
+      ["Host", proxy, "Origin", "http://" + proxy, ...json],
+      403,
+      true,
+    ],
+    [
+      "proxy port",
+      ["Host", proxy, "Origin", "https://workspace.invalid", ...json],
+      403,
+      true,
+    ],
+    ["path", ["Host", proxy, "Origin", origin + "/", ...json], 403, true],
+    ["opaque", ["Host", host, "Origin", "null", ...json], 403, true],
+    ["empty", ["Host", host, "Origin", "", ...json], 403, true],
+    ["blank", ["Host", host, "Origin", " \t ", ...json], 403, true],
+    ["invalid bytes", ["Host", host, "Origin", "\xff", ...json], 403, true],
+    [
+      "two origins",
+      ["Host", host, "Origin", base, "origin", "null", ...json],
+      403,
+      true,
+    ],
+    ["missing media type", ["Host", host], 400, true],
+    ["empty media type", ["Host", host, "Content-Type", ""], 400, true],
+    [
+      "two media types",
+      ["Host", host, ...json, "Content-Type", "text/plain"],
+      400,
+      true,
+    ],
+  ]) {
+    const reply = await admissionRequest(base, token, headers, edit);
+    assert.deepEqual(reply, { status, application }, label);
+    assert((await readFile(path)).equals(original), label);
+  }
+});
+
+test("HTTP body limit distinguishes parser rejection from application validation", async (t) => {
+  const { base, dir, token } = await agent(t);
+  const path = join(dir, "site.json");
+  const original = await readFile(path);
+  const headers = [
+    "Host",
+    new URL(base).host,
+    "Content-Type",
+    "application/json",
+  ];
+  const limit = 6 * 1024 * 1024;
+  assert.deepEqual(
+    await admissionRequest(
+      base,
+      token,
+      headers,
+      '{"op":"state"}'.padEnd(limit - 1),
+    ),
+    { status: 200, application: true },
+  );
+  // An oversized declaration is rejected before the server reads a body.
+  assert.deepEqual(
+    await admissionRequest(base, token, headers, "", limit + 1),
+    { status: 413, application: false },
+  );
+  assert.deepEqual(
+    await admissionRequest(base, token, headers, "{".padEnd(limit)),
+    { status: 400, application: true },
+  );
+  assert((await readFile(path)).equals(original));
+  const edit = JSON.stringify({
+    op: "edit",
+    id: 3,
+    version: 1,
+    text: "At the limit",
+  });
+  assert.deepEqual(
+    await admissionRequest(base, token, headers, edit.padEnd(limit)),
+    { status: 200, application: true },
+  );
+  assert.equal(JSON.parse(await readFile(path)).places[2].text, "At the limit");
+});
+
 test("API JSON media types accept explicit UTF-8 while rejecting unsupported payloads", async (t) => {
-  const { api, token } = await agent(t);
+  const { api, token, dir } = await agent(t);
   for (const type of [
     "application/json",
     "application/json; charset=utf-8",
@@ -6720,6 +7398,8 @@ test("API JSON media types accept explicit UTF-8 while rejecting unsupported pay
       1,
     );
   }
+  const path = join(dir, "site.json");
+  const original = await readFile(path);
   for (const type of [
     "text/plain",
     "application/jsonp",
@@ -6727,7 +7407,10 @@ test("API JSON media types accept explicit UTF-8 while rejecting unsupported pay
     "application/json; charset=utf-8; charset=ascii",
     "application/json; json",
   ]) {
-    await api(token, { op: "state" }, 400, { "Content-Type": type });
+    await api(token, { op: "edit", id: 3, version: 1, text: "Rejected" }, 400, {
+      "Content-Type": type,
+    });
+    assert((await readFile(path)).equals(original));
   }
 });
 
@@ -6765,6 +7448,10 @@ test("queued inputs expand trusted templates at delivery and keep the exact deli
       [text, text],
     );
     assert.match(requests[0].at(-1).content, /Review plan\..*Run the checks/s);
+    for (const event of state.events.filter((e) =>
+      ["prompt", "steer", "follow_up"].includes(e.kind),
+    ))
+      assert.match(event.detail, /Expanded \/review, @check/);
     assert.equal(requests[1].at(-1).content, requests[0].at(-1).content);
     const delivered = requests[2]
       .filter((m) => m.role === "user")
@@ -7672,12 +8359,20 @@ test("project search tickets coalesce by panel, cancel and recheck machine acces
 });
 
 test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
-  const { dir, folder, call, token, api } = await agent(t);
+  const { folder, call, token, api } = await agent(t);
   const root = await realpath(join(folder, ".."));
   const git = await repository(root);
-  await writeFile(join(root, ".env"), "private-marker");
-  await writeFile(join(dir, "note"), "private-marker");
-  git("add", ".env", "data/note");
+  await mkdir(join(root, ".config/gh"), { recursive: true });
+  await mkdir(join(root, ".bloodwaffle"));
+  const protectedPaths = [
+    ".env",
+    "data/note",
+    ".config/gh/hosts.yml",
+    ".bloodwaffle/providers.json",
+  ];
+  for (const path of protectedPaths)
+    await writeFile(join(root, path), "private-marker");
+  git("add", ...protectedPaths);
   git(
     "-c",
     "user.email=test@example.org",
@@ -7687,8 +8382,8 @@ test("nested private data and credential paths stay out of listings, edits, sear
     "-m",
     "Nested files",
   );
-  await writeFile(join(root, ".env"), "private-marker-2");
-  await writeFile(join(dir, "note"), "private-marker-2");
+  for (const path of protectedPaths)
+    await writeFile(join(root, path), "private-marker-2");
   await call("defaults", { id: 2, folder: root });
   const listing = await call("files", { id: 2 });
   assert(!listing.files.some((f) => [".git", ".env", "data"].includes(f.name)));
@@ -7701,7 +8396,19 @@ test("nested private data and credential paths stay out of listings, edits, sear
   assert.equal(search.hits.length, 0);
   const local = await call("changes", { ...query, kind: "local" });
   assert(local.repository.partial);
-  for (const path of [".env", "data/note"]) {
+  for (const path of protectedPaths) {
+    const parts = path.split("/");
+    const name = parts.pop();
+    const folder = parts.join("/");
+    if (folder && folder !== "data") {
+      const contents = await call("files", { id: 2, text: folder });
+      assert(!contents.files.some((f) => f.name === name));
+      await api(
+        token,
+        { op: "upload", id: 2, folder, name, text: "YQ==", root: listing.root },
+        403,
+      );
+    }
     await api(token, { op: "files", id: 2, text: path }, 403);
     await api(
       token,

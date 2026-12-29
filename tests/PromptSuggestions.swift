@@ -34,9 +34,11 @@ extension NativeIntegration {
             await menu.update(query, store: store)
         }
         await show("🧇 @ch ok", "🧇 @ch")
-        precondition(menu.items.contains { $0.name == "check" && $0.kind == "skill" })
+        precondition(!menu.items.contains { $0.kind == "skill" })
         menu.cancel()
         precondition(menu.items.isEmpty && store.draft?.text == "🧇 @ch ok")
+        await show("@ch ok", "@ch")
+        precondition(menu.items.contains { $0.name == "check" && $0.kind == "skill" })
         await show("🧇 @Des tail", "🧇 @Des")
         precondition(menu.items.first?.document == page.id)
         let cursor = try menu.choose(0, store: store)

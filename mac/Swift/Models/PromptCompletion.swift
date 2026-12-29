@@ -89,7 +89,7 @@ final class PromptSuggestions {
             let commands = try await store.api.suggestions(id: input.item)
             guard !Task.isCancelled, session == generation, input.current(store), let state = store.detail else { return }
             let kind = input.marker == "/" ? "template" : "skill"
-            var choices = commands.filter { $0.kind == kind && $0.document == nil }
+            var choices = commands.filter { $0.kind == kind && $0.document == nil && input.range.location == 0 }
             if input.marker == "@" {
                 let docs = state.rows.filter { $0.active && $0.kind == "document" }.map {
                     PromptSuggestion(name: $0.name, kind: "document", description: "Attach document", document: $0.id)
