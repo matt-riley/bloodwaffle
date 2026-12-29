@@ -1,0 +1,102 @@
+namespace bloodwaffle
+
+// The journal holds IDs only. A delta projects today's fields with the
+// viewer's current grants. Any change to inheritance or visibility drops
+// the journal, so the client replaces its whole tree on the next poll.
+@derive(Copy)
+struct RowChange { revision: u64, id: u64 }
+
+@derive(Copy, Eq)
+struct RowStamp { updated: u64 = 0, events: u64 = 0, plan: u64 = 0 }
+
+fn row_stamp(db: Site, id: u64) -> RowStamp {
+    let .Ok(i) = try locate(db, id) else { return RowStamp {} }
+    RowStamp { updated: db.places[i].updated, events: db.places[i].events.len(), plan: db.places[i].plan.document }
+}
+
+fn invalidate_rows(mut rt: Runtime) {
+    rt.rowChanges.clear()
+    rt.rowsSince = rt.revision
+}
+
+fn row_changed(mut rt: Runtime, id: u64) {
+    if rt.rowChanges.len() >= 64 {
+        rt.rowsSince = rt.rowChanges[0].revision
+        rt.rowChanges.drop_front(1)
+    }
+    rt.rowChanges.push(RowChange { revision: rt.revision, id })
+}
+
+fn changed_rows(mut rows: Vec<Row>, rt: Runtime, who: u64, u: u64, after: u64) {
+    let seen: Vec<u64> = []
+    for mark in rt.rowChanges {
+        if mark.revision <= after || seen.contains(mark.id) { continue }
+        seen.push(mark.id)
+        let role = access(rt.db, who, mark.id)
+        if role == 0 { continue }
+        let .Ok(i) = try locate(rt.db, mark.id) else { continue }
+        let parent = rt.db.places[i].parent
+        let visible = if access(rt.db, who, parent) > 0 { parent } else { 0 }
+        rows.push(visible_row(rt.db, u, i, role, visible, active(rt.db, mark.id)))
+    }
+}
+
+@derive(Copy)
+struct RowAccess { role: u64 = 0, active: bool = false }
+
+// Parents are always older than children. Inherit each computed result
+// once. At grant boundaries use the same permission resolver as writes.
+fn all_rows(mut rows: Vec<Row>, db: Site, who: u64, u: u64) {
+    if db.people[u].blocked { return }
+    let parents = std.Map.new<u64, RowAccess>()
+    let grants = std.Map.new<u64, bool>()
+    if who != OWNER {
+        let subjects = std.Map.new<u64, bool>()
+        subjects.insert(who, true)
+        for g in db.groups { if g.members.contains(who) { subjects.insert(g.id, true) } }
+        for g in db.grants { if subjects.get(g.subject) ?? false { grants.insert(g.place, true) } }
+    }
+    for i in 0..db.places.len() {
+        let p = db.places[i]
+        let parent = parents.get_cloned(p.parent) ?? RowAccess {}
+        let available = (p.id == ROOT || parent.active) && !p.archived
+        let role = if who == OWNER { ADMIN }
+            else if grants.get(p.id) ?? false { access(db, who, p.id) }
+            else if p.isolated && parent.role != ADMIN { 0 }
+            else { parent.role }
+        parents.insert(p.id, RowAccess { role, active: available })
+        if role == 0 { continue }
+        let visible = if parent.role > 0 { p.parent } else { 0 }
+        rows.push(visible_row(db, u, i, role, visible, available))
+    }
+}
+
+test "indexed rows match direct access, hidden parents and activity across inherited and local grants" {
+    let site = fresh("Owner", "/work", 1)
+    let id = mint(mut site)
+    site.people.push(Person { id, name: "Guest" })
+    let team = mint(mut site)
+    site.groups.push(Group { id: team, name: "Team", members: [id] })
+    let parent: u64 = 2
+    for n in 0..55 {
+        parent = new_place(mut site, OWNER, Action { op: "create", id: parent, name: "Space $n", kind: "project", flag: n % 6 == 1 }, n)?
+        if n % 8 == 3 { set_grant(mut site, parent, team, n % 4, false)? }
+        if n % 10 == 4 { set_grant(mut site, parent, id, n % 3, false)? }
+        if n == 43 { set_grant(mut site, parent, team, ADMIN, false)? }
+    }
+    site.places[38].archived = true
+    for person_id in [OWNER, id] {
+        let rows: Vec<Row> = []
+        all_rows(mut rows, site, person_id, person(site, person_id)?)
+        let n: u64 = 0
+        for p in site.places {
+            let role = access(site, person_id, p.id)
+            if role == 0 { continue }
+            let expected = if access(site, person_id, p.parent) > 0 { p.parent } else { 0 }
+            assert rows[n].id == p.id && rows[n].parent == expected
+            assert rows[n].role == role && rows[n].active == active(site, p.id)
+            n += 1
+        }
+        assert n == rows.len()
+    }
+}

@@ -1,0 +1,101 @@
+namespace bloodwaffle
+
+// Polling tickets keep the HTTP loop responsive during a Git walk. A
+// worker receives a narrow read-only request, never a Site or a credential.
+struct ReviewInput {
+    token: str, base: str, dir: str, name: str, text: str, cursor: str, after: u64, kind: str
+}
+struct ReviewResult { token: str, encoded: str = "", stamps: Vec<Stamp> = [], error: Option<Problem> = .None }
+struct ReviewTicket {
+    token: str, login: u64, id: u64, base: str, epoch: u64, expires: u64
+    task: Option<ReviewInput>, done: Option<ReviewResult> = .None
+}
+struct Reviews {
+    epoch: u64 = 0
+    queue: Vec<ReviewTicket> = []
+    workers: Vec<std.sys.Thread<ReviewResult>> = Vec.new_linear<std.sys.Thread<ReviewResult>>()
+}
+
+@derive(std.Json)
+struct PendingReview { pending: str }
+
+fn review_request(mut rt: Runtime, who: u64, login: u64, a: Action) -> http.Response needs { Native, std.sys.Random, std.sys.Fs } fails { Problem } {
+    if !can_run(rt.db, who, a.id) { fail denied() }
+    let base = settings(rt.db, a.id, rt.cfg.folder).folder
+    if canonical(base)? != base || inside_data(base, rt.cfg.dir) { fail denied() }
+    if !a.token.is_empty() {
+        for n in 0..rt.reviews.queue.len() {
+            if rt.reviews.queue[n].token != a.token { continue }
+            if rt.reviews.queue[n].login != login || rt.reviews.queue[n].id != a.id { fail denied() }
+            if a.kind == "cancel" {
+                let _ = rt.reviews.queue.remove(n) ?? fail missing()
+                return http.Response.no_content()
+            }
+            if rt.reviews.queue[n].base != base || rt.reviews.queue[n].epoch != rt.reviews.epoch ||
+                rt.reviews.queue[n].expires <= rt.uptime {
+                let _ = rt.reviews.queue.remove(n) ?? fail missing()
+                fail conflict("Project or permissions changed. Refresh Changes.")
+            }
+            if rt.reviews.queue[n].done.is_none() {
+                return http.Response.json(202, PendingReview { pending: a.token.clone() })
+            }
+            let item = rt.reviews.queue.remove(n) ?? fail missing()
+            let .Some(done) = item.done else { fail missing() }
+            if done.error is .Some(e) { fail e }
+            check_review_stamps(done.stamps)?
+            return http.Response.ok(done.encoded).with_content_type("application/json")
+        }
+        fail conflict("Review expired. Refresh Changes.")
+    }
+    let native = a.kind == "local" || a.kind == "staged" || a.kind == "unstaged"
+    if native && who != OWNER { fail denied() }
+    if (native || !a.folder.is_empty()) && base != a.folder {
+        fail conflict("The project folder changed. Reopen Changes.")
+    }
+    if a.text.len() > 8192 || a.name.len() > 64 || a.cursor.len() > 64 { fail invalid("Invalid Git selection.") }
+    let count: u64 = 0
+    for item in rt.reviews.queue { if item.login == login { count += 1 } }
+    if rt.reviews.queue.len() >= 8 || count >= 3 { fail unavailable("The review queue is full. Try again shortly.") }
+    let token = secret()?
+    let task = ReviewInput { token: token.clone(), base: base.clone(), dir: rt.cfg.dir.clone(),
+        name: a.name.clone(), text: a.text.clone(), cursor: a.cursor.clone(), after: a.after,
+        kind: if native { a.kind.clone() } else { "" } }
+    rt.reviews.queue.push(ReviewTicket { token: token.clone(), login, id: a.id, base, epoch: rt.reviews.epoch,
+        expires: rt.uptime + 60000, task: .Some(task) })
+    http.Response.json(202, PendingReview { pending: token })
+}
+
+fn poll_reviews(mut pool: Reviews, uptime: u64) needs { Native, std.sys.Fs, std.sys.Threads } {
+    let epoch = pool.epoch
+    pool.queue.retain { q => q.expires > uptime && q.epoch == epoch }
+    let n = pool.workers.len()
+    while n > 0 {
+        n -= 1
+        if !std.sys.Thread.is_finished(pool.workers.view_linear()[n]) { continue }
+        let .Ok(thread) = try pool.workers.swap_remove(n) else { continue }
+        let result = std.sys.Thread.join(move thread)
+        for q in mut pool.queue {
+            if q.token == result.token { q.done = .Some(result); break }
+        }
+    }
+    for q in mut pool.queue {
+        if pool.workers.len() >= 2 { break }
+        let .Some(task) = std.mem.take(mut q.task) else { continue }
+        let spawned = std.sys.Thread.spawn(move task, { move input =>
+            let result = try review(input)
+            match result {
+                .Ok(view) => view
+                .Err(e) => ReviewResult { token: input.token, error: .Some(e) }
+            }
+        })
+        match spawned {
+            .Ok(thread) => pool.workers.push_linear(move thread)
+            .Err(_) => q.done = .Some(ReviewResult { token: q.token.clone(), error: .Some(unavailable("Cannot start the Git worker.")) })
+        }
+    }
+}
+
+fn close_reviews(move pool: Reviews) {
+    let Reviews { workers, .. } = move pool
+    for thread in move workers { let _ = std.sys.Thread.join(move thread) }
+}

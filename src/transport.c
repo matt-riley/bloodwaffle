@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 typedef struct {
     CURLM *multi;
@@ -20,9 +21,12 @@ static const int slots = sizeof(transfers) / sizeof(transfers[0]);
 
 static size_t receive(char *bytes, size_t width, size_t count, void *ctx) {
     Transfer *t = ctx;
-    if (!width || count > SIZE_MAX / width) return 0;
+    if (!count || !width || count > SIZE_MAX / width) return 0;
     size_t n = width * count;
-    if (n > 8u * 1024 * 1024 - t->size) return 0;
+    if (n > 16u * 1024 * 1024 - t->size) {
+        t->done = -2;
+        return 0;
+    }
     if (t->capacity < t->size + n) {
         size_t cap = (t->size + n) * 2;
         char *buf = realloc(t->bytes, cap);
@@ -46,8 +50,31 @@ void bw_disconnect(int32_t id) {
     *t = (Transfer){0};
 }
 
+// Let libcurl interpret the operator's proxy variables, including wildcard
+// and address exclusions. Disable proxies outright for local model endpoints.
+static int proxy_policy(CURL *easy, const char *address) {
+    CURLU *url = curl_url();
+    char *host = NULL;
+    if (!url) return 0;
+    int ok = curl_url_set(url, CURLUPART_URL, address, 0) == CURLUE_OK &&
+             curl_url_get(url, CURLUPART_HOST, &host, 0) == CURLUE_OK;
+    if (ok) {
+        size_t len = strlen(host);
+        if (len && host[len - 1] == '.') host[--len] = 0;
+        if (!strcasecmp(host, "localhost") || (len > 10 && !strcasecmp(host + len - 10, ".localhost")) ||
+            !strcmp(host, "127.0.0.1") || !strcmp(host, "[::1]") || !strcmp(host, "::1") ||
+            !strcasecmp(host, "host.docker.internal")) {
+            ok = curl_easy_setopt(easy, CURLOPT_PROXY, "") == CURLE_OK;
+        }
+    }
+    curl_free(host);
+    curl_url_cleanup(url);
+    return ok;
+}
+
 int32_t bw_connect(const char *url, size_t n, const char *headers, size_t h,
                    const char *body, size_t len) {
+    if (!((n >= 7 && !memcmp(url, "http://", 7)) || (n >= 8 && !memcmp(url, "https://", 8)))) return 0;
     static int ready = 0;
     if (!ready && curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return 0;
     ready = 1;
@@ -67,13 +94,19 @@ int32_t bw_connect(const char *url, size_t n, const char *headers, size_t h,
         t->headers = list;
     }
 #define SET(name, v) if (curl_easy_setopt(t->easy, CURLOPT_##name, (v)) != CURLE_OK) goto fail
+#if LIBCURL_VERSION_NUM >= 0x075500
+    SET(PROTOCOLS_STR, "http,https");
+#else
+    SET(PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#endif
     SET(URL, address);
     SET(HTTPHEADER, t->headers);
     SET(NOSIGNAL, 1L);
     SET(CONNECTTIMEOUT, 15L);
-    SET(TIMEOUT, 300L);
+    // Blood tracks inactivity and the remaining turn budget independently.
+    SET(TIMEOUT, 3600L);
     SET(FOLLOWLOCATION, 0L);
-    SET(NOPROXY, "localhost,127.0.0.1,::1,host.docker.internal");
+    if (!proxy_policy(t->easy, address)) goto fail;
     SET(WRITEFUNCTION, receive);
     SET(WRITEDATA, t);
     SET(POSTFIELDSIZE_LARGE, (curl_off_t)len);
@@ -90,6 +123,20 @@ fail:
     return 0;
 }
 
+int32_t bw_status(int32_t id) {
+    if (id <= 0 || id > slots || !transfers[id - 1].easy) return 0;
+    long status = 0;
+    curl_easy_getinfo(transfers[id - 1].easy, CURLINFO_RESPONSE_CODE, &status);
+    return (int32_t)status;
+}
+
+uint64_t bw_retry_after(int32_t id) {
+    if (id <= 0 || id > slots || !transfers[id - 1].easy) return 0;
+    curl_off_t seconds = 0;
+    curl_easy_getinfo(transfers[id - 1].easy, CURLINFO_RETRY_AFTER, &seconds);
+    return seconds > 0 ? (uint64_t)seconds : 0;
+}
+
 // Positive is data, zero means pending. End returns a negative HTTP status
 // or -(1000 + CURLcode) for transport failures.
 int32_t bw_receive(int32_t id, char *out, size_t cap) {
@@ -99,6 +146,7 @@ int32_t bw_receive(int32_t id, char *out, size_t cap) {
     if (!t->size && !t->done) {
         int active = 0;
         if (curl_multi_perform(t->multi, &active) != CURLM_OK) return -1;
+        if (t->done == -2) return -2;
         if (!active) {
             long status = 0;
             int left = 0;

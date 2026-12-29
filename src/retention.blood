@@ -1,0 +1,127 @@
+namespace bloodwaffle
+
+// Hysteresis leaves room for more edits before taking another full backup.
+// Count the actual content, including private model fields, without encoding
+// and copying potentially large histories just to measure them.
+const MIB: u64 = 1024 * 1024
+
+fn old_editions(p: Place) -> u64 {
+    let bytes: u64 = 0
+    for edition in p.editions { bytes += edition.text.len() }
+    if p.editions.len() <= 50 && bytes <= 8 * MIB { return 0 }
+    let n: u64 = 0
+    while p.editions.len() - n > 40 || bytes > 6 * MIB {
+        bytes -= p.editions[n].text.len()
+        n += 1
+    }
+    n
+}
+
+fn message_bytes(m: Message) -> u64 {
+    let size = m.text.len() + m.ref.len() + m.provider.len() + m.chatField.len() + m.prefix.len()
+    for image in m.images { size += image.data.len() + image.mime.len() }
+    for call in m.calls { size += call.name.len() + call.id.len() + call.args.len() }
+    for r in m.reasoning { size += r.len() }
+    for t in m.thinking { size += t.thinking.len() + t.data.len() + t.signature.len() }
+    size
+}
+
+fn old_messages(p: Place) -> u64 {
+    let bytes: u64 = 0
+    for m in p.conversation { bytes += message_bytes(m) }
+    let total = p.conversation.len()
+    if total <= 512 && bytes <= 16 * MIB { return 0 }
+    // Only resume on a new user input. An assistant call and its results
+    // must leave history together, including an oversize final exchange.
+    let n: u64 = 0
+    while n < total {
+        if total - n <= 384 && bytes <= 12 * MIB && p.conversation[n].role == "user" { break }
+        bytes -= message_bytes(p.conversation[n])
+        n += 1
+    }
+    n
+}
+
+fn event_bytes(e: Event) -> u64 { e.text.len() + e.detail.len() + e.name.len() }
+
+fn keep_event(e: Event) -> bool {
+    e.kind == "request" || e.delivery == "queued" || e.delivery == "sending"
+}
+
+fn old_events(p: Place) -> u64 {
+    let bytes: u64 = 0
+    for event in p.events { bytes += event_bytes(event) }
+    let count = p.events.len()
+    if count <= 1000 && bytes <= 8 * MIB { return 0 }
+    let through: u64 = 0
+    for i in 0..p.events.len() {
+        if (count <= 800 && bytes <= 6 * MIB) || i + 1 == p.events.len() { break }
+        if keep_event(p.events[i]) { continue }
+        bytes -= event_bytes(p.events[i])
+        count -= 1
+        through = p.events[i].id
+    }
+    through
+}
+
+// Only the changed item and its plan are candidates. A restored site can
+// be inspected before editing, and active jobs keep stable queue positions.
+fn save_history(mut db: Site, dir: str, i: u64) needs { std.sys.Fs } fails { Problem } {
+    if db.places[i].running || db.places[i].journal.active { save(db, dir)?; return }
+    let doc = db.places[i].plan.document
+    let j = if doc == 0 { i } else { locate(db, doc) ?? i }
+    let editions = old_editions(db.places[j])
+    let messages = old_messages(db.places[i])
+    let through = old_events(db.places[i])
+    if editions == 0 && messages == 0 && through == 0 { save(db, dir)?; return }
+    let slot = db.historySlot % 3
+    if !write_snapshot(db, "$dir/history-$slot.json") {
+        fail unavailable("Could not back up the site before trimming history. Check disk space and permissions.")
+    }
+    let staged = db.clone()
+    staged.historySlot = (slot + 1) % 3
+    if editions > 0 { staged.places[j].editions.drop_front(editions) }
+    if messages > 0 { staged.places[i].conversation.drop_front(messages) }
+    if through != 0 {
+        staged.places[i].events.retain { e => e.id > through || keep_event(e) }
+        staged.places[i].eventVersion += 1
+    }
+    save(staged, dir)?
+    db = move staged
+}
+
+test "history byte budgets include large revisions, attachments, tool arguments and thoughts" {
+    let p = Place { id: 4, parent: 2, kind: "session", name: "Large" }
+    let text = std.text.repeat("x", 262144)
+    for n in 0..33 {
+        p.editions.push(Edition { version: n + 1, time: n, text: text.clone() })
+        p.events.push(Event { id: n + 1, kind: "assistant", name: "", author: 0, text: text.clone(), time: n })
+        p.conversation.push(Message { role: "user", images: [Picture { mime: "image/png", data: text.clone() }] })
+        p.conversation.push(Message { role: "assistant", calls: [Call { args: text.clone() }],
+            thinking: [Thought { signature: "signed" }], reasoning: ["hidden"] })
+    }
+    assert old_editions(p) == 9
+    assert old_events(p) == 9
+    assert old_messages(p) == 20
+    assert message_bytes(p.conversation[1]) == text.len() + 12
+}
+
+test "retention defers active work and keeps memory and disk on a failed site commit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data")?
+        let db = fresh("Owner", "/work", 1)
+        let _ = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Busy" }, 2)?
+        for n in 0..1001 { let _ = append_event(mut db, 3, "message", OWNER, "Owner", "Entry $n", n) }
+        db.places[3].running = true
+        save_history(mut db, "/data", 3)?
+        assert !std.sys.Fs.exists("/data/history-0.json")?
+        assert db.places[3].events.len() == 1001
+        db.places[3].running = false
+        std.sys.Fs.rename("/data/site.json", "/data/original.json")?
+        std.sys.Fs.make_dir_all("/data/site.json")?
+        assert (try save_history(mut db, "/data", 3)).is_err()
+        assert db.places[3].events.len() == 1001 && db.historySlot == 0
+        let backup = read_snapshot("/data/history-0.json")?
+        assert backup.places[3].events.len() == 1001
+    }
+}

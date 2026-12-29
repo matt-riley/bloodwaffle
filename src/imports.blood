@@ -14,6 +14,12 @@ fn parse_line(mut state: SourceParser, line: str, lang: str) -> SourceRow {
     }
     let row = lex_source(mut state.lexer, input)
     if lang == "TypeScript" || lang == "JavaScript" || lang == "Rust" {
+        // A closing brace can end a local export without a semicolon. Only
+        // a following "from" (possibly after comments) continues the row.
+        if !state.pending.is_empty() && state.pending[0] == "export" &&
+            state.pending[state.pending.len()-1] == "}" && !row.words.is_empty() && row.words[0] != "from" {
+            state.pending.clear()
+        }
         if !state.pending.is_empty() {
             for token in row.words { state.pending.push(token.clone()) }
             if state.pending.len() > 512 { state.pending.clear(); return SourceRow {} }
@@ -125,7 +131,7 @@ fn resolve_source(mut query: SymbolQuery, c: Catalog, opts: Settings, dir: str) 
         seen.push(file.clone())
         let .Some(body) = source_text(opts.folder, file, dir) else { break }
         let lang = language(file)
-        let parser = SourceParser { lexer: SourceLex { lua: lang == "Lua", rust: lang == "Rust" } }
+        let parser = SourceParser { lexer: source_lexer(lang) }
         let next = ""
         for line in body.lines() {
             if line.len() > 16384 { continue }

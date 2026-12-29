@@ -68,4 +68,27 @@ gh workflow run release.yml --repo matt-riley/bloodwaffle --ref main \
   -f release_sha=FULL_COMMIT_SHA
 ```
 
-The workflow uses the release scripts on `main`, tests the exact requested commit and requires it to be part of `main` history. Published releases cannot be overwritten through this retry.
+The workflow uses the release scripts on `main`, tests the exact requested commit and requires it to be part of `main` history. A matching published release is verified without replacing its files or redispatching Homebrew. If only a tap update failed, rerun the Homebrew workflow on the latest published tag.
+
+The **Verify publication and report unresolved drafts** job checks all stable drafts on every completed main run. It lists each unresolved tag and commit so operators can inspect the failed run before choosing a retry. An ordinary push cannot publish a stranded draft by itself. A retry must pass the same archive, version, signature and launch checks as a new release. Older commits that lack the required packaging or tests can fail these checks. Do not move a tag to a different commit to make it pass.
+
+A push that discovers a release for a different commit requests an exact rebuild on `main` and waits for the [workflow run returned by GitHub](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event). Rebuilds run separately from pushes so the parent cannot block its own child. Publication is serialized. The workflow compares stable version numbers before setting [Latest](https://docs.github.com/en/rest/releases/releases#update-a-release). Repairing an older draft keeps the newer release as Latest and skips both Homebrew updates. A new latest release waits for the tap workflow to finish.
+
+For signed retries, the launch jobs explicitly check cancellation and successful signing because [skipped dependencies affect the default job condition](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions). Each CPU must report the digest it actually launched before publication proceeds.
+
+## Verifying the packaged app
+
+With signing enabled, separate Intel and Apple Silicon jobs verify the signed archive checksums, code signature and Gatekeeper assessment, then launch the packaged app without signing credentials. Publication waits for both jobs. The ad-hoc release path still carries the Gatekeeper warning. The signing helper sends keychain passwords via standard input and limits notarization diagnostics to validated fields. Use the credential setup helper’s generated password. Distribution archives carry the compiler license as `notices/Blood-LICENSE`. The builder combines the project license and third-party notices into `NOTICE.txt`, which Homebrew copies into the CLI keg. An identical copy lives in `Bloodwaffle.app/Contents/Resources` before signing. CI stages a disposable keg and app to check these files.
+
+To exercise a macOS quit request after building the app, run these commands from the repository root.
+
+```sh
+npm run build:mac
+helper=$(mktemp -d)
+clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$helper/mac-quit"
+BW_SYSTEM_QUIT="$helper/mac-quit" node --test tests/mac-lifecycle.mjs
+```
+
+The helper checks the fixture PID and executable path before requesting termination. Apple Silicon CI runs it alongside the deterministic test. Both exercise the owner and an attached client during a coding turn, check the termination acknowledgement and confirm that the original model request finishes. The delegate treats Cancel as a refusal and waits for the Blood worker to hand off or stop the server before approving an owner quit. An attached client can quit immediately.
+
+**Manual logout check still required.** In a disposable macOS VM, start a turn with the test provider, request logout from the Apple menu, and exercise both cancellation and confirmation in separate runs. Check that cancellation keeps the same turn alive and confirmation lets logout finish without repeated prompts. Log back in, reopen the site and verify that the server lock is available and saved history loads. Repeat with a client connected to a separately started server. A process quit request alone cannot verify the login window’s logout sequence.

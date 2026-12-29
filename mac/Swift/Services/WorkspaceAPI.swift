@@ -13,7 +13,9 @@ struct Command: Encodable, Sendable {
     var flag: Bool?
     var token: String?
     var after: UInt64?
+    var cursor: String?
     var folder: String?
+    var root: String?
     var coding: ToolPolicy?
     var caseSensitive: Bool?
     var wholeWord: Bool?
@@ -82,7 +84,8 @@ actor WorkspaceAPI {
         guard let http = response as? HTTPURLResponse else { throw ClientError.malformed }
         if http.statusCode == 401 { throw ClientError.expired }
         if http.statusCode == 409 && command.op == "save-file" { throw ClientError.fileChanged }
-        guard http.statusCode == 200 || http.statusCode == 204 else {
+        guard http.statusCode == 200 || http.statusCode == 204 ||
+              (command.op == "changes" && http.statusCode == 202) else {
             struct Failure: Decodable { let error: String }
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
             throw ClientError.rejected(failure?.error ?? "Server returned HTTP \(http.statusCode).")
@@ -112,8 +115,8 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(ProjectFiles.self, from: data)
     }
 
-    func download(id: UInt64, path: String) async throws -> Data {
-        let (data, _) = try await request(Command(op: "download", id: id, folder: path))
+    func download(id: UInt64, path: String, root: String?) async throws -> Data {
+        let (data, _) = try await request(Command(op: "download", id: id, folder: path, root: root))
         return try JSONDecoder().decode(ShellOutput.self, from: data).data
     }
 
@@ -122,10 +125,47 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(ShellOutput.self, from: data)
     }
 
+    private func reviewPage(_ command: Command) async throws -> RepositoryReview {
+        struct Ticket: Decodable { let pending: String }
+        var (data, response) = try await request(command)
+        if response.statusCode == 202 {
+            let ticket = try JSONDecoder().decode(Ticket.self, from: data).pending
+            guard !ticket.isEmpty else { throw ClientError.malformed }
+            let poll = Command(op: "changes", id: command.id, token: ticket)
+            do {
+                repeat {
+                    try await Task.sleep(for: .milliseconds(50))
+                    (data, response) = try await request(poll)
+                } while response.statusCode == 202
+            } catch {
+                // A cancelled selection must release its slot in the review queue.
+                Task { _ = try? await request(Command(op: "changes", id: command.id, kind: "cancel", token: ticket)) }
+                throw error
+            }
+        }
+        return try JSONDecoder().decode(RepositoryReview.self, from: data)
+    }
+
     func changes(id: UInt64, commit: String = "", path: String = "",
                  folder: String? = nil, kind: String? = nil) async throws -> RepositoryReview {
-        let (data, _) = try await request(Command(op: "changes", id: id, name: commit, kind: kind, text: path, folder: folder))
-        return try JSONDecoder().decode(RepositoryReview.self, from: data)
+        var query = Command(op: "changes", id: id, name: commit, kind: kind, text: path, folder: folder)
+        var page = try await reviewPage(query)
+        var patch = page.patch
+        while page.patchTruncated == true {
+            guard let cursor = page.patchCursor, !cursor.isEmpty,
+                  let offset = page.nextOffset, offset == patch.utf8.count,
+                  offset > (query.after ?? 0) else { throw ClientError.malformed }
+            query.cursor = cursor
+            query.after = offset
+            let next = try await reviewPage(query)
+            guard !next.patch.isEmpty, let current = next.repository,
+                  page.repository?.matches(current) == true
+            else { throw GitRequest.stale }
+            patch += next.patch
+            page = next
+        }
+        page.patch = patch
+        return page
     }
 
     func providers() async throws -> [ProviderCard] {

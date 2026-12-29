@@ -40,12 +40,23 @@ fn simple_path(path: str) -> bool {
     true
 }
 
+fn check_language(path: str) -> str {
+    match command_name(path) {
+        "package.blood" | "package.lock" => "Blood"
+        "Cargo.toml" | "Cargo.lock" => "Rust"
+        "go.mod" | "go.sum" => "Go"
+        "package.json" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" => "JavaScript"
+        "requirements.txt" | "pyproject.toml" => "Python"
+        _ => language(path)
+    }
+}
+
 fn check_hint(path: str, files: Vec<str>) -> str {
     if !simple_path(path) { return "" }
     if path.ends_with(".sh") || path.ends_with(".bash") { return "bash -n $path" }
     let command = ""
     let scope = ""
-    match language(path) {
+    match check_language(path) {
         "Blood" => { command = "blood test"; scope = scope_for(files, path, "package.blood") }
         "Rust" => { command = "cargo test"; scope = scope_for(files, path, "Cargo.toml") }
         "Go" => {
@@ -59,23 +70,100 @@ fn check_hint(path: str, files: Vec<str>) -> str {
             scope = scope_for(files, path, "tsconfig.json")
             if !scope.is_empty() || files.contains("tsconfig.json") { command = "tsc --noEmit -p tsconfig.json" }
         }
-        "JavaScript" => if !path.ends_with(".jsx") { command = "node --check $path" }
-        "Python" => command = "python -m py_compile $path"
+        "JavaScript" => {
+            if dependency_file(path) {
+                scope = scope_for(files, path, "package.json")
+                command = "npm test"
+            } else if !path.ends_with(".jsx") { command = "node --check $path" }
+        }
+        "Python" => {
+            if dependency_file(path) {
+                scope = scope_for(files, path, "pyproject.toml")
+                command = "python -m pytest"
+            } else { command = "python -m py_compile $path" }
+        }
         _ => {}
     }
-    if scope.is_empty() { return command }
+    if scope.is_empty() || command.is_empty() { return command }
     "cd $scope && $command"
+}
+
+// A named test is supporting project evidence, never proof of line coverage.
+fn related_test(target: str, rel: str, python: bool) -> bool {
+    if !simple_path(target) { return false }
+    let file = command_name(std.text.strip_prefix(target, "./") ?? target.clone())
+    let source = command_name(rel)
+    if python { return source.ends_with(".py") && (file == "test_$source" || file == "${source[0..source.len()-3]}_test.py") }
+    let stem = module_stem(source)
+    let name = module_stem(file)
+    (language(file) == "JavaScript" || language(file) == "TypeScript") && (name == "$stem.test" || name == "$stem.spec")
+}
+
+fn evidence_kind(command: str) -> str {
+    let cmd = command.trim()
+    if (try std.text.split_once(cmd, "&&")) is .Ok(pair) { cmd = pair.after.trim() }
+    if cmd.contains("py_compile ") || cmd.starts_with("node --check ") || cmd.starts_with("node -c ") ||
+        cmd.starts_with("luac -p ") || cmd.starts_with("sh -n ") || cmd.starts_with("bash -n ") { return "syntax" }
+    let words = std.text.split_whitespace(cmd)
+    if words.contains("lint") || words.contains("clippy") || words.contains("vet") || cmd.starts_with("selene ") { return "lint" }
+    if words.contains("test") || words.contains("--test") || words.contains("pytest") || words.contains("vitest") ||
+        words.contains("jest") || cmd == "busted" { return "project tests" }
+    "project check"
+}
+
+@derive(Copy)
+enum TestActivity { Unknown, Empty, Ran }
+
+// Only use explicit runner summaries. Starting a suite or returning status
+// zero does not establish that any test actually ran.
+fn summary_count(value: str) -> Option<u64> {
+    let count: Option<u64> = try std.num.parse_u64(value)
+    count
+}
+
+fn test_activity(output: str) -> TestActivity {
+    let empty = false
+    for raw in output.lines() {
+        let line = std.text.lower(raw.trim())
+        if line.starts_with("no tests found") || line.contains("no tests ran") ||
+            line.contains("[no test files]") || line.contains("[no tests to run]") { empty = true }
+        let words = std.text.split_whitespace(line.replace(";", " ").replace(",", " "))
+        for i in 0..words.len() {
+            if (try std.text.strip_prefix(words[i], "passed=")) is .Ok(value) {
+                if summary_count(value) is .Some(count) {
+                    if count > 0 { return .Ran }
+                    empty = true
+                }
+            }
+            if i+1 >= words.len() { continue }
+            let key = words[i]
+            let value = words[i+1]
+            if key == "pass" || key == "tests" || key == "tests:" {
+                if summary_count(value) is .Some(count) {
+                    if key == "pass" && count > 0 { return .Ran }
+                    if count == 0 { empty = true }
+                }
+            }
+            if value == "passed" || value == "pass" || value == "skipped" || value == "tests" {
+                if summary_count(key) is .Some(count) {
+                    if value == "skipped" || count == 0 { empty = true }
+                    else if value != "tests" { return .Ran }
+                }
+            }
+        }
+    }
+    if empty { .Empty } else { .Unknown }
 }
 
 fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool {
     if words.is_empty() || !in_scope(path, scope) { return false }
     let rel = std.text.strip_prefix(path, "$scope/") ?? path.clone()
-    let lang = language(path)
+    let lang = check_language(path)
     let cmd = std.text.join(words, " ")
     let n = words.len()
     if n == 3 {
         let target = std.text.strip_prefix(words[2], "./") ?? words[2].clone()
-        if target == rel && simple_path(target) {
+        if target == rel && simple_path(target) && !dependency_file(path) {
             if (words[0] == "bash" || words[0] == "sh") && words[1] == "-n" {
                 return path.ends_with(".sh") || path.ends_with(".bash")
             }
@@ -111,7 +199,11 @@ fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool 
                 (!scope.is_empty() || files.contains("tsconfig.json")) &&
                 (cmd == "tsc --noEmit" || cmd == "tsc --noEmit -p tsconfig.json" ||
                  cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit") { return true }
-            if scope != scope_for(files, path, "package.json") || (scope.is_empty() && !files.contains("package.json")) { return false }
+            if scope != scope_for(files, path, "package.json") { return false }
+            if cmd == "node --test" || cmd == "vitest" || cmd == "vitest run" || cmd == "jest" ||
+                cmd == "npx vitest run" || cmd == "npx jest" { return true }
+            if n == 3 && words[0] == "node" && words[1] == "--test" { return related_test(words[2], rel, false) }
+            if scope.is_empty() && !files.contains("package.json") && rel != "package.json" { return false }
             if words[0] != "npm" && words[0] != "pnpm" && words[0] != "yarn" && words[0] != "bun" { return false }
             if n != 2 && (n != 3 || words[1] != "run") { return false }
             match words[n-1] {
@@ -120,8 +212,17 @@ fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool 
             }
         }
         "Lua" => cmd == "busted" || cmd == "selene $rel"
-        "Python" => cmd == "python -m py_compile $rel" || cmd == "python3 -m py_compile $rel" ||
-            cmd == "pytest $rel" || cmd == "python -m pytest $rel"
+        "Python" => {
+            if !dependency_file(path) && (cmd == "python -m py_compile $rel" || cmd == "python3 -m py_compile $rel") { return true }
+            if scope != scope_for(files, path, "pyproject.toml") { return false }
+            let runner: u64 = 0
+            if words[0] == "pytest" { runner = 1 }
+            else if n >= 3 && (words[0] == "python" || words[0] == "python3") &&
+                words[1] == "-m" && words[2] == "pytest" { runner = 3 }
+            else { return false }
+            n == runner || (n == runner+1 && path.ends_with(".py") &&
+                (words[runner] == rel || related_test(words[runner], rel, true)))
+        }
         _ => false
     }
 }
@@ -166,4 +267,46 @@ test "checks must be relevant to the edit and report their own exit status" {
     assert !check_covers("bash -n a.sh", "c.ts", files)
     assert !check_covers("go test -run Nothing", "a.go", files)
     assert check_hint("file; echo bad.sh", files).is_empty()
+}
+
+test "verification recognises scoped suites, named tests and dependency manifests" {
+    let files: Vec<str> = ["package.json","lib/package.json","pkg/pyproject.toml","Cargo.toml","go.mod","package.blood"]
+    for command in ["pytest", "python -m pytest", "python3 -m pytest", "pytest tests/test_app.py"] {
+        assert check_covers(command, "src/app.py", files)
+        assert !check_covers(command, "pkg/src/app.py", files)
+    }
+    assert !check_covers("pytest tests/test_other.py", "src/app.py", files)
+    assert check_covers("cd pkg && pytest", "pkg/src/app.py", files)
+    for command in ["node --test","vitest run","jest","node --test tests/app.test.mjs"] {
+        assert check_covers(command, "src/app.mjs", files)
+        assert !check_covers(command, "lib/src/app.mjs", files)
+    }
+    assert !check_covers("node --test tests/unrelated.mjs","src/app.mjs",files)
+    assert !check_covers("pytest -k selected","src/app.py",files)
+    assert check_covers("npm test", "package.json", files)
+    assert check_covers("cargo test", "Cargo.toml", files)
+    assert check_covers("go test ./...", "go.mod", files)
+    assert check_covers("blood test", "package.blood", files)
+}
+
+test "evidence labels respect command names instead of path substrings" {
+    assert evidence_kind("node --check lint.test.js") == "syntax"
+    assert evidence_kind("node --test lint.test.js") == "project tests"
+    assert evidence_kind("cargo check") == "project check"
+    assert evidence_kind("blood lint") == "lint"
+}
+
+test "test evidence distinguishes completed examples from skipped suites or unrecognised output" {
+    for summary in ["# tests 0\n# pass 0\n# fail 0", "ℹ tests 3\nℹ pass 0\nℹ skipped 3", "no tests ran in 0.01s",
+        "No tests found, exiting with code 0", "test result: ok. 0 passed; 0 failed; 1 ignored", "2 skipped in 0.02s",
+        "? package [no test files]", "ok listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=0"] {
+        assert test_activity(summary) is .Empty
+    }
+    for summary in ["# tests 2\n# pass 2", "ℹ pass 2", "test result: ok. 2 passed; 0 failed\n0 passed; 0 failed",
+        "=== 4 passed in 0.02s ===", "ok executed=4 passed=4 failed=0"] {
+        assert test_activity(summary) is .Ran
+    }
+    for summary in ["", "build looks good", "Running 6 tests", "skipped something", "0 errors", "unknown 7"] {
+        assert test_activity(summary) is .Unknown
+    }
 }

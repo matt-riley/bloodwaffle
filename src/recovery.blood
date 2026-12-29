@@ -24,8 +24,17 @@ fn provisional_answer(p: Place) -> str {
 }
 
 fn checkpoint(db: Site, dir: str) -> bool needs { std.sys.Fs } {
-    let .Ok(file) = try std.sys.AtomicFile.create("$dir/site.json", 384) else { return false }
-    if (try file.write_all(std.json.encode(db))).is_err() {
+    write_snapshot(db, "$dir/site.json")
+}
+
+fn write_snapshot(db: Site, path: str) -> bool needs { std.sys.Fs } {
+    write_parts(path, std.json.encode(db))
+}
+
+fn write_parts(path: str, body: str, cache: ContentCache = ContentCache {}) -> bool needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.AtomicFile.create(path, 384) else { return false }
+    if (!cache.before.is_empty() && (try file.write_all(cache.before)).is_err()) ||
+        (try file.write_all(body)).is_err() || (!cache.after.is_empty() && (try file.write_all(cache.after)).is_err()) {
         std.sys.AtomicFile.abort(move file)
         return false
     }
@@ -68,16 +77,23 @@ fn recovery_text(journal: TurnJournal) -> str {
 }
 
 fn recovery_note(mut db: Site, i: u64, now: u64) {
-    for event in mut db.places[i].events {
-        if event.delivery == "queued" { event.delivery = "unsent" }
-        if event.delivery == "sending" { event.delivery = "unconfirmed" }
+    for j in 0..db.places[i].events.len() {
+        if db.places[i].events[j].delivery == "queued" { set_delivery(mut db.places[i], j, "unsent") }
+        if db.places[i].events[j].delivery == "sending" { set_delivery(mut db.places[i], j, "unconfirmed") }
     }
     let answer = provisional_answer(db.places[i])
     if !answer.is_empty() {
         let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", answer, now)
         let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Verification was interrupted. This is the last complete answer.", now)
     }
-    let text = recovery_text(db.places[i].journal)
+    // A provider failure or stop before dispatch has no tool outcome to
+    // investigate. Keep any previous unresolved note until a turn succeeds.
+    let journal = db.places[i].journal
+    if journal.active && journal.pending.is_empty() && journal.completed.is_empty() && journal.earlier == 0 {
+        db.places[i].journal = TurnJournal {}
+        return
+    }
+    let text = recovery_text(journal)
     db.places[i].recovery = text.clone()
     let _ = append_event(mut db, i, "recovery", 0, "Recovery", text, now)
     db.places[i].journal = TurnJournal {}

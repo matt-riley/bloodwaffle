@@ -14,7 +14,13 @@ In another terminal use `bloodwaffle login`. Keep the resulting link private. It
 
 The browser keeps a 30-day bearer credential in local storage. Under **Settings → Devices and links**, pair an additional device with a one-use 15-minute link, check sessions, revoke a device or sign out everywhere. If the owner has lost browser access, issue a fresh link on the host.
 
+Ordinary sign-out keeps already started agent runs going. Signing out another device from the device list stops the runs it started. **Sign out on all devices** stops every run started by that account, including runs left in the background. Every sign-out ends the affected terminals, discards instructions still queued on those devices and invalidates their unused tool approvals. Requests already sent to a provider and tools already started cannot be recalled. Use **Stop agent** to cancel a particular run.
+
 For the Mac app, `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` and `BLOODWAFFLE_PORT` override the defaults for a local launch. Native windows share one in-memory sign-in. A running command-line server with the same data directory is reused. A Finder launch may have a different environment from your shell.
+
+Use `bloodwaffle status` to see the running build and desktop compatibility level. The app asks before connecting to a different build or a server that predates version reporting. **Connect** uses the running server’s features. **Cancel** leaves pending login links intact. A newer unsupported compatibility level requires an app update. The launcher never restarts a shared server to change its version. To upgrade the server, arrange a quiet time with other users before stopping it and starting the new build.
+
+Quitting or closing the last window of the app that started the server asks how to handle it, including when idle. **Keep Server Running** lets the app exit and leaves the same server and active turns available to everyone. Reopening attaches to that server. Use `bloodwaffle stop` with the same `--dir` to shut it down later. If you installed just the app, its CLI is under `Bloodwaffle.app/Contents/MacOS/bloodwaffle-server`. **Cancel** keeps the app open. **Stop Server and Quit** interrupts running turns and disconnects other clients. An attached app exits without stopping the server. An unexpected exit of the owning app still triggers shutdown.
 
 ## Native Mac recovery
 
@@ -50,13 +56,31 @@ Operators can instead place `models.json` in the data directory. The application
       "api": "openai-completions",
       "baseUrl": "http://127.0.0.1:1234/v1",
       "apiKey": "",
-      "models": [{ "id": "coder" }]
+      "models": [{ "id": "coder", "contextWindow": 32768, "maxTokens": 8192 }]
     }
   }
 }
 ```
 
-Use distinct provider names in the two files. On macOS choose **Settings → Providers → Reload models** after editing the file. In the browser open the model picker. A malformed configuration or missing key variable stops model selection. The owner can still remove a provider from Settings.
+Use distinct provider names in the two files. After editing the file, choose **Settings → Providers → Reload models** in the Mac app or open the model picker in the browser. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+
+Under **Settings → Model providers → Limits**, set the context window and maximum output tokens for all models on a managed provider. Defaults are 32,768 and 8,192. For per-model limits, use `models.json`. Supply `contextWindow` and `maxTokens` as positive JSON integers. Missing values use defaults. An invalid limit disables that provider and leaves its siblings available. The server sends the output limit as [`max_completion_tokens` for Chat](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [`max_output_tokens` for Responses](https://developers.openai.com/api/docs/guides/reasoning) or `max_tokens` for Messages. If a reply hits the limit, review the marked partial answer before asking the agent to continue. Unfinished tools never run.
+
+Open the model picker in a session to see the last request's reported token counts or an input estimate. The server reserves the output limit, counts the system instructions and tool definitions, and budgets 2,048 tokens per image. Estimates depend on the tokenizer and image dimensions. Bloodwaffle preserves current instructions and the latest tool batch, shortens long tool results when necessary and omits older turns as units. This affects only the outgoing request. If the current instructions cannot fit, the request stops locally. If the provider rejects the estimated context size on an opening request, Bloodwaffle can retry once without earlier turns. Later requests in that turn retain every recent tool batch that still fits.
+
+Enable thinking levels only on models that support them. In `models.json`, set `"reasoning": true` on the model. For Messages, Bloodwaffle selects [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/adaptive) by default and uses [manual budgets](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) for older Claude 3.7 and 4.0–4.5 IDs. Set `thinkingMode` to `manual` or `adaptive` to override detection for an alias. Manual thinking needs more than 1,024 output tokens.
+
+**Inherit** uses the parent’s setting. **Provider default** sends no explicit effort, even when a parent sets one. **off** sends an explicit disable instruction only on supported models, using [disabled thinking for Messages](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration) or [none for compatible OpenAI models](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.1). Reasoning-enabled aliases get low, medium and high by default. Choose Provider default if a model change makes an inherited level unavailable.
+
+Provider-specific reasoning metadata, including [signed and redacted blocks](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks), can be stored in the private model history. Bloodwaffle only replays it to the same provider name, model, protocol and endpoint. For Messages, the server also checks the [original prefix](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks) of each signed block. Verification reminders stay in private Messages history to preserve that prefix. A change to instructions, tools or earlier messages causes the affected thinking to be omitted. This metadata stays out of the shared transcript.
+
+Streaming providers should separate SSE records with a blank line. The server joins multiple `data:` lines in a record. Chat completions must end with `tool_calls` when returning calls, or `stop` for text. Empty choices with usage counts are allowed after the final choice. Further choices and incomplete tool inputs end the turn before dispatch.
+
+The transport honours libcurl’s proxy settings and `NO_PROXY` or `no_proxy` exclusions for remote providers. Localhost, 127.0.0.1, ::1 and host.docker.internal connections always bypass the proxy. The workspace API accepts `application/json` with an optional UTF-8 charset.
+
+A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget. Invalid streams and responses over 16 MiB are closed as soon as the parser detects the error.
+
+Bloodwaffle retries the opening request at most twice for connection failures before headers and HTTP 408, 429, 500, 502, 503, 504 or 529. Delays start at 0.5 and 1 second. It honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user. Output, pending instructions, or a completed model round disable automatic retries. Cancelling the turn cancels the wait. Structured provider errors include a short explanation with the configured key and recognised credentials redacted.
 
 ### Try a local model on Apple silicon
 
@@ -78,7 +102,7 @@ This is a connectivity and tool check. Small models can skip tools, give an inco
 
 ## Access and sharing
 
-Open **Share** on the narrowest item needed. Invitations are single-use for 24 hours. Anyone with the link can redeem it. Send it privately and withdraw unused invitations. An existing signed-in recipient can add the shared item to their account. The owner can manage people, groups and machine access in **Settings → People and groups**.
+Open **Share** on the narrowest item needed. Invitations are single-use for 24 hours. Anyone with the link can redeem it. Send it privately and withdraw unused invitations. Only the owner and the issuing Admin can see and withdraw an outstanding invitation. The issuer must still be an Admin on that item. The 32-link limit is shared across issuers. An existing signed-in recipient can add the shared item to their account. The owner can manage people, groups and machine access in **Settings → People and groups**.
 
 | Access | Abilities |
 | --- | --- |
@@ -92,6 +116,10 @@ Personal and group grants descend through the tree. A personal **None** can remo
 
 Only the owner can browse the full directory. An item Admin can manage the people who have access and any person or group with an explicit role on that item, including **None**. Use an invitation link to bring someone new into an item.
 
+**Directory capacity.** The owner can see workspace totals in **Settings → People and groups**. The limits are 512 accounts including the owner, 128 groups, 4,096 group memberships and 16,384 explicit roles across the site. An explicit **None** also occupies a role. Older sites over a limit retain existing access and can replace or remove entries. Failed redemptions leave the invitation available until expiry. An invitation can add access to an existing account even when the account limit has been reached.
+
+**Removing access.** Block a person to revoke sign-ins and machine access while keeping their membership for a possible return. Unblocking leaves machine access disabled. To release their place permanently, choose **Remove account** on the blocked account and confirm. This removes its memberships, explicit roles, links and retry receipts. Messages keep their historical author name and ID. A new invitation creates a separate account. An owner can remove an empty group and its roles with **Remove group**. Review any change to inherited access before removing roles. Existing backups may still contain earlier directory records.
+
 **Upgrading from v0.1.2 or earlier** — Earlier versions could give an inherited Admin a personal Admin role when they made an item private. Changing privacy now leaves roles alone. Existing grants have no record of how they were created. As owner, review **Share → Access** on items that were ever private, including ones made public again. Confirm each personal **Admin** entry with the team and choose **Inherit** for anyone who should rely solely on a group or parent role.
 
 **Machine access is a separate, account-wide grant.** With Participant or higher on an active item, it enables agent runs, approvals, files, Git review and terminal access. The terminal and Bash can reach anything the service account can reach, including outside the project and stored credentials. Tool switches and confirmation prompts control the coding agent only. The filtered shell environment reduces accidental exposure. It does not isolate people from each other at OS level. Use separate installations for separate trust boundaries.
@@ -101,6 +129,12 @@ The Mac owner can [stage, unstage and commit](features.md#git-review-and-commits
 Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. With machine access and Participant rights, people can save project files directly from the Mac editor. These manual edits bypass agent tool prompts. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
 
 Plans are shared documents. A participant can revise a plan, so read the exact version shown at approval. **Approve and implement** requires machine access and permission to participate in the session. The server checks the version again before sending it to the configured model. Review individual tool requests separately. Local checks can flag suspicious commands and withhold recognised credentials from results, but cannot reliably interpret arbitrary shell scripts.
+
+### Reviewing Git changes
+
+The Changes panel shows the first 2,000 paths and compares files up to 256 KiB per side. Larger patches have **Next page** and **Previous page** controls. If the file changes between pages, refresh the review. A shallow checkout can still show working changes. History stops when Bloodwaffle cannot compare a commit to its parent.
+
+Git reviews run on two background workers. The server holds up to eight reviews, with three per device, for one minute. API clients should poll a `202` response by repeating `changes` with the same item ID and the returned `pending` value as `token`. A `409` means the review needs to be restarted. Continue a patch when `patchTruncated` is true by sending `nextOffset` as `after` and `patchCursor` as `cursor` with the original file selection. The separate `truncated` field applies to the path list.
 
 ## Compose and remote access
 
@@ -117,10 +151,60 @@ Run the second command in a different terminal. In Compose, append `--public-hos
 
 ## Storage and recovery
 
-Stop the server before taking a consistent copy. Use `bloodwaffle stop` and wait for exit, or `docker compose stop`. Keep `site.json`, `models.json` and `providers.json` if present, plus the project directories. Back up both volumes when using Compose. The site includes message history, attachments, document revisions, grants and hashed login tokens. Protect backups like the server account itself.
+Send retries use a request ID scoped to the account. Bloodwaffle keeps the most recent 256 accepted IDs per account for up to 24 hours across restarts. Earlier receipts expire when either limit is reached. The server rechecks current access on a retry. If the receipt has expired or a backup was restored, check the transcript before sending again. Reusing an ID outside that window can create a second message or run.
 
-Restore to a private directory under the same user with the same project paths. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind. Start the server and issue a fresh owner link. An interrupted turn is recorded in the session. Inspect the project before resuming because writes and commands may already have completed.
+Each durable save replaces the complete `site.json` atomically. Document edits and widget updates keep a rollback copy of the affected item. Consecutive saves to the same item on an idle site can reuse the unchanged JSON around it. The server keeps this cache for one item and only builds it for snapshots between 128 KiB and 32 MiB. A different site revision invalidates it. Allow disk space and write time for a complete snapshot even on a small edit.
 
-Each session records tool starts before dispatch and completed results before the next call. If the start cannot be saved, the tool does not run. After interruption, **Recovery** lists the last 20 completed calls, a count of older calls and any unresolved operation. The next prompt includes a recovery note and changes require confirmation during that turn. Nothing is automatically retried.
+The browser asks for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` option still receive complete rows.
+
+### Back up and restore
+
+Run `bloodwaffle backup` while the server is running or stopped. It prints the path to a private snapshot of the last committed `site.json` in the data directory. Pass the same `--dir` as the server. A live backup excludes partial replies, open terminals and other in-memory state. It includes attachments, private model history, project paths, grants and hashed sign-in credentials. Keep a protected copy off the host. Manual backups remain until you remove them.
+
+Restore only trusted snapshots. Use a new directory under the same account with the original project paths. To try a restore while the original server is running, use another port and avoid writing to the same projects from both servers.
+
+```sh
+snapshot=$(bloodwaffle backup)
+bloodwaffle restore --from "$snapshot" --dir "$HOME/bloodwaffle-restored"
+bloodwaffle server --dir "$HOME/bloodwaffle-restored" --port 8799
+```
+
+Restore refuses existing directories. It preserves people, spaces and grants, clears logins, pending links and send receipts, and issues a fresh owner link on normal startup. Turns in progress appear as interrupted. Inspect the project before continuing because commands or writes may already have completed.
+
+Back up `models.json`, `providers.json`, environment secrets and project folders separately. For a consistent copy across files, stop the server with `bloodwaffle stop` and wait for exit, or run `docker compose stop`. Back up both Compose volumes. For an online site snapshot in Compose, run `docker compose exec bloodwaffle bloodwaffle backup` and copy the printed path out of the data volume. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind.
+
+### Automatic retention
+
+Before trimming, Bloodwaffle durably saves the complete site, including the latest change, in a private file. The three most recent automatic snapshots rotate through `history-0.json`, `history-1.json` and `history-2.json`. Check modification times for the newest one. Restore any of them with `--from`. These copies share the site's disk and can still contain removed text.
+
+| Per item | Trim when either limit is exceeded | Keep up to |
+| --- | --- | --- |
+| Previous document or widget revisions | 50 or 8 MiB | 40 and 6 MiB, plus the current version |
+| Session events | 1,000 or 8 MiB | 800 and 6 MiB |
+| Private model messages | 512 or 16 MiB | 384 and 12 MiB |
+
+Sizes count content bytes before JSON encoding, including images, tool arguments and private reasoning. The newest transcript event and outstanding requests are protected even if this exceeds a target. Model history drops entire exchanges up to the next user message so tool calls stay paired with results. An oversized exchange can leave the next prompt with no prior model context. The transcript has its own limits.
+
+Trimming runs on edits, session messages and completed turns. A running job keeps its queue positions until the turn ends. Restoring or reading a large item leaves its history intact. If the snapshot fails, the edit or message fails without trimming. A finished turn keeps its full history and records the storage error. Allow room for the live site, the backup rotation and temporary files.
+
+Each account can have 32 pending sign-in links, each item 32 pending invitations and each session 32 outstanding requests. Use, withdraw or resolve one to free capacity. The site accepts up to 4,096 items including archived items. Existing items stay accessible on larger sites.
+
+### Interrupted turns
+
+Each session records tool starts before dispatch and completed results before the next call. If the start cannot be saved, the tool does not run. When a turn is interrupted after tools start, **Recovery** lists the last 20 completed calls, a count of older calls and any unresolved operation. The next prompt includes the recovery note. Changes need confirmation, while ordinary inspection commands follow the workspace policy. No tool is automatically replayed.
+
+Stopping a response before tools start does not trigger recovery. Bloodwaffle marks partial text as interrupted in the transcript and the model history, and discards incomplete tool calls. If verification was in progress, the last complete answer is retained.
 
 The journal stores call names, identifiers and completion status. The site also holds the separate model conversation with tool arguments and results, plan state, file paths and content fingerprints. Only people with machine access and Participant rights in a session can view its detailed recovery, file change and verification entries. Back up the site before upgrading. Existing sites acquire the new fields when loaded.
+
+## Project files and drafts
+
+Agent writes and browser uploads create files with mode `0600`. In a group-writable parent directory they use `0660` when the new file belongs to the directory’s group. Set the setgid bit on shared directories where needed for group inheritance. Edits preserve existing file modes. Server data stays private. Shell commands and terminals inherit the restrictive `0077` umask because they can change directories.
+
+The composer keeps drafts in memory by default. **Settings → Restore draft text in this tab** saves text and message mode in browser session storage. Attachments stay in memory. Browsers can restore tabs after a restart, so leave this off on shared devices. Signing out or turning the option off clears saved drafts.
+
+## Changing the Compose port
+
+Set `BLOODWAFFLE_PORT=18798` in the Compose project’s `.env` file and run `docker compose up -d --build`. Open `http://127.0.0.1:18798` using a fresh login link. Compose keeps the loopback mapping, listener and health check on the same port (default 8798). Changing only the published port can cause Host or Origin validation to reject requests. A shell value takes precedence over `.env`. The Compose smoke test reads its own server’s port and checks its loopback mapping before making any HTTP request.
+
+Back up the site and workspace before upgrading. Recreate the service with the same Compose project name to reuse both volumes. Avoid `down -v` on a live deployment. The service restarts unless explicitly stopped. The disposable Compose test checks login, health and data preservation across container recreation.

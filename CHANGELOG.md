@@ -1,5 +1,50 @@
 # Changelog
 
+## [0.1.5](https://github.com/matt-riley/bloodwaffle/compare/v0.1.4...v0.1.5) (2026-12-28)
+
+
+### Bug Fixes
+
+* Keep edits, attachments, model choices and approvals tied to the open workspace. Preserve unrelated drafts when permissions change. ([#11](https://github.com/matt-riley/bloodwaffle/pull/11))
+* Mask sensitive tool output before splitting it into pages. Prevent incomplete reads from replacing a file and recheck the project before transferring files. ([#12](https://github.com/matt-riley/bloodwaffle/pull/12))
+* Preserve valid conversation history across tool calls, retries and plan revisions. Reject conflicting stream events before running tools. ([#14](https://github.com/matt-riley/bloodwaffle/pull/14))
+* Report how many tests ran and flag empty runs. Expand trusted prompts when they leave the queue and respect proxy exclusions. ([#15](https://github.com/matt-riley/bloodwaffle/pull/15))
+* Keep shells running when their panel is hidden. Ordinary sign-out lets active agent work continue. Revoking a device stops its work. Signing out everywhere stops all work for that account. ([#17](https://github.com/matt-riley/bloodwaffle/pull/17))
+* Keep the workspace responsive during Git review and project scans. Show large patches in pages and label gaps in shallow history. ([#41](https://github.com/matt-riley/bloodwaffle/pull/41))
+* Return just the changed items for incremental workspace updates. Reuse unchanged data during repeated edits while retaining atomic saves. ([#47](https://github.com/matt-riley/bloodwaffle/pull/47))
+* Show directory limits to owners and let them remove blocked accounts or empty groups. Keep retry records per account and recognise outstanding v0.1.4 retries. ([#55](https://github.com/matt-riley/bloodwaffle/pull/55))
+* Warn before connecting to an older server. Let macOS complete an approved quit after the server stops or the user chooses to keep it running. ([#56](https://github.com/matt-riley/bloodwaffle/pull/56))
+* Test the packaged Linux CLI on both architectures, include license notices with installed packages and check the actual Compose port. ([#57](https://github.com/matt-riley/bloodwaffle/pull/57))
+* Report unfinished releases and verify both Mac launches when Developer ID signing is enabled. Prevent repairs to older releases from rolling back Homebrew. ([#58](https://github.com/matt-riley/bloodwaffle/pull/58))
+
+### Upgrade notes
+
+* Back up your workspace before upgrading. Let active work finish and restart the server to use this version.
+* The Mac downloads remain ad-hoc signed. Gatekeeper may block the app. Linux downloads target Ubuntu 24.04 on x86-64 and ARM64.
+
+## [0.1.4](https://github.com/matt-riley/bloodwaffle/compare/v0.1.3...v0.1.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* address 38 P2 review findings across the agent, shared workspace and Mac app ([aa6f89a](https://github.com/matt-riley/bloodwaffle/commit/aa6f89a2303989a421b6539f9f197864afc78595))
+* address all 18 P3 review findings ([56c767c](https://github.com/matt-riley/bloodwaffle/commit/56c767c6655b90a67f0c033c7474933834fc887a))
+* protect drafts and reconcile collaborative browser updates ([09871a7](https://github.com/matt-riley/bloodwaffle/commit/09871a71e07c0b5b59c4a06bda08b59b78150732))
+* separate active turn time from approvals and harden project operations ([4c3e43c](https://github.com/matt-riley/bloodwaffle/commit/4c3e43c24ee6d0b641015423a7b86827c3aff709))
+* verify desktop lifecycle, container upgrades and release artifacts ([d8f2331](https://github.com/matt-riley/bloodwaffle/commit/d8f2331c1c7641e38c8c520dfd634e3fb4f6e833))
+
+## [0.1.3](https://github.com/matt-riley/bloodwaffle/compare/v0.1.2...v0.1.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* finish empty Anthropic tool inputs at block completion ([970798d](https://github.com/matt-riley/bloodwaffle/commit/970798d184a4467a8a3412bbf067ccb007f67e0f))
+* keep sharing grants consistent with item visibility ([daec9cc](https://github.com/matt-riley/bloodwaffle/commit/daec9cc5029d31250253a80588b8f53e4cdd2da5))
+* mask credential values and apply shell policy consistently ([cd189c7](https://github.com/matt-riley/bloodwaffle/commit/cd189c7590d0b8e852cc41ab3e6de2d2c5391145))
+* preserve queued messages and answers across interrupted turns ([e003e0f](https://github.com/matt-riley/bloodwaffle/commit/e003e0f3aa68c951cf8ddca25d6c8b30b385c461))
+* protect shared access, preserve agent work and harden tool handling ([e5ae013](https://github.com/matt-riley/bloodwaffle/commit/e5ae013d41cfe826ef88e8318b1073a9c5126090))
+* require explicit revisions to replace reviewed plan drafts ([3a9a7ac](https://github.com/matt-riley/bloodwaffle/commit/3a9a7ac9842db887a418896ab02db7ebec8a24d4))
+
 ## [0.1.2](https://github.com/matt-riley/bloodwaffle/compare/v0.1.1...v0.1.2) (2026-12-27)
 
 

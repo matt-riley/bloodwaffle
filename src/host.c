@@ -1,16 +1,18 @@
 // Narrow POSIX boundary. The application, permissions, agent and HTTP live in Blood.
 #include <fcntl.h>
-#include <stdio.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
+#include <libproc.h>
 #else
 #include <openssl/sha.h>
 #endif
@@ -135,12 +137,38 @@ int32_t bw_bin_dir(char *out, size_t len) {
     return (int32_t)n;
 }
 
+// Never expose a new file to a different group from its shared directory.
+int32_t bw_project_group(const char *dir, size_t dn, const char *file, size_t fn) {
+    char parent[PATH_MAX], path[PATH_MAX];
+    struct stat folder, staged;
+    return !path_arg(parent, dir, dn) && !path_arg(path, file, fn) &&
+        !lstat(parent, &folder) && S_ISDIR(folder.st_mode) && (folder.st_mode & S_IWGRP) &&
+        !lstat(path, &staged) && S_ISREG(staged.st_mode) && folder.st_gid == staged.st_gid;
+}
+
+// A staged file normally inherits the directory group. Reusing the old
+// mode with that group would silently change who can read the replacement.
+int32_t bw_preserve_group(const char *src, size_t sn, const char *dst, size_t dn, uint32_t mode) {
+    char original[PATH_MAX], staged[PATH_MAX];
+    struct stat from, to;
+    if (path_arg(original, src, sn) || path_arg(staged, dst, dn) ||
+        lstat(original, &from) || !S_ISREG(from.st_mode) || (from.st_mode & 0777) != mode)
+        return 0;
+    int fd = open(staged, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    int ok = !fstat(fd, &to) && S_ISREG(to.st_mode) && to.st_nlink == 1 &&
+        to.st_uid == geteuid() && to.st_uid == from.st_uid &&
+        (to.st_gid == from.st_gid || !fchown(fd, (uid_t)-1, from.st_gid)) &&
+        !fstat(fd, &to) && to.st_gid == from.st_gid;
+    return close(fd) == 0 && ok;
+}
+
 // Refuse shared or symlinked state dirs. Hold an advisory lock for the server's lifetime.
 int32_t bw_private(const char *src, size_t n, int32_t lock) {
     char path[PATH_MAX];
     if (path_arg(path, src, n)) return -1;
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0) return errno == ENOENT ? -3 : -1;
     struct stat st;
     if (fstat(fd, &st) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
         close(fd);
@@ -150,7 +178,13 @@ int32_t bw_private(const char *src, size_t n, int32_t lock) {
     int file = openat(fd, "server.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     close(fd);
     if (file < 0) return -1;
-    if (flock(file, LOCK_EX | LOCK_NB)) { close(file); return -2; }
+    int rc;
+    do { rc = flock(file, LOCK_EX | LOCK_NB); } while (rc && errno == EINTR);
+    if (rc) {
+        int busy = errno == EWOULDBLOCK || errno == EAGAIN;
+        close(file);
+        return busy ? -2 : -4;
+    }
     return file;
 }
 
@@ -158,7 +192,6 @@ void bw_private_mode(void) { umask(0077); }
 void bw_unlock(int32_t fd) { close(fd); }
 int32_t bw_pid(void) { return (int32_t)getpid(); }
 
-#include <errno.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -166,7 +199,22 @@ int32_t bw_pid(void) { return (int32_t)getpid(); }
 #include <util.h>
 #else
 #include <pty.h>
+#include <dirent.h>
 #endif
+
+static int configure_master(int fd) {
+    int desc = fcntl(fd, F_GETFD);
+    int flags = fcntl(fd, F_GETFL);
+    return desc != -1 && flags != -1 &&
+        fcntl(fd, F_SETFD, desc | FD_CLOEXEC) != -1 &&
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1;
+}
+
+static pid_t reap_child(pid_t pid, int flags) {
+    pid_t result;
+    do { result = waitpid(pid, NULL, flags); } while (result < 0 && errno == EINTR);
+    return result;
+}
 
 // The shell has exactly the host account's authority. Only Blood's explicit
 // machine-access check can allocate a terminal. Input is never passed to -c.
@@ -211,12 +259,12 @@ int32_t bw_term_open(const char *src, size_t n, int32_t *master, size_t count) {
         execve("/bin/sh", args, env);
         _exit(127);
     }
-    if (fcntl(fd, F_SETFD, FD_CLOEXEC) == -1 ||
-        fcntl(fd, F_SETFL, O_NONBLOCK) == -1) {
+    if (!configure_master(fd)) {
         close(fd);
         kill(pid, SIGKILL);
-        waitpid(pid, NULL, 0);
-        return -1;
+        // The owner will reap this child outside the server mutex.
+        *master = -1;
+        return pid;
     }
     *master = fd;
     return pid;
@@ -238,11 +286,54 @@ int32_t bw_term_read(int32_t fd, char *buf, size_t n) {
     return r > 0 ? (int32_t)r : -1;
 }
 
+// Interactive shells give background jobs separate process groups. Only
+// signal a job still in this forkpty session, before reaping its leader.
+static void end_job(pid_t session, pid_t member) {
+    if (member <= 1 || getsid(member) != session) return;
+    pid_t group = getpgid(member);
+    if (group > 1 && group != session && group != getpgrp() && getsid(member) == session)
+        kill(-group, SIGKILL);
+}
+
+// A pipeline or a nested interactive shell can start more job-control
+// groups, even after its parent exits. The unreaped session leader keeps
+// the session ID reserved while we find those groups. Never follow setsid.
+static void end_terminal_jobs(pid_t pid, int fd) {
+    if (fd >= 0) end_job(pid, tcgetpgrp(fd));
+#ifdef __APPLE__
+    int size = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    if (size <= 0 || size > INT_MAX - 4096) return;
+    size += 4096;
+    pid_t *members = malloc((size_t)size);
+    if (!members) return;
+    int bytes = proc_listpids(PROC_ALL_PIDS, 0, members, size);
+    for (int i = 0; i < bytes / (int)sizeof(pid_t); ++i) end_job(pid, members[i]);
+    free(members);
+#else
+    DIR *processes = opendir("/proc");
+    if (!processes) return;
+    struct dirent *entry;
+    while ((entry = readdir(processes))) {
+        char *end;
+        long member = strtol(entry->d_name, &end, 10);
+        if (!*end && member > 1 && member <= INT_MAX) end_job(pid, (pid_t)member);
+    }
+    closedir(processes);
+#endif
+}
+
 void bw_term_close(int32_t pid, int32_t fd) {
-    close(fd);
-    if (waitpid(pid, NULL, WNOHANG) == 0) {
+    if (pid <= 1) { close(fd); return; }
+    if (getsid(pid) == pid) {
+        kill(-pid, SIGSTOP);
+        end_terminal_jobs(pid, fd);
+        kill(-pid, SIGKILL);
+        end_terminal_jobs(pid, fd);
+    }
+    if (fd >= 0) close(fd);
+    if (reap_child(pid, WNOHANG) == 0) {
         kill(pid, SIGKILL);
-        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        reap_child(pid, 0);
     }
 }
 int32_t bw_parent_pid(void) { return (int32_t)getppid(); }

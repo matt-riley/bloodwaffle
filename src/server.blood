@@ -7,7 +7,13 @@ fn admitted(cfg: Config, host: str, origin: str) -> bool {
     !cfg.host.is_empty() && host == cfg.host && (origin.is_empty() || origin == "https://$host")
 }
 
-fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, std.sys.Random, std.sys.Fs } fails { Problem } {
+fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, HostControl, std.sys.Random, std.sys.Fs } fails { Problem } {
+    if a.op == "edit" || a.op == "widget-state" { return save_content(mut rt, who, a, now)? }
+    let sending = a.op == "message" || a.op == "request"
+    if sending && !a.requestId.is_empty() {
+        let previous = replay_send(rt.db, who, a, now)?
+        if previous is .Some(result) { return result }
+    }
     let db = rt.db.clone()
     let result = Answer {}
     if a.op == "join" {
@@ -15,7 +21,7 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         let hash = fingerprint(a.token)
         let user: u64 = 0
         if a.kind == "owner" {
-            claim_owner(rt.cfg.dir, hash, now)?
+            claim_owner(mut db, rt.cfg.dir, hash, now)?
             user = OWNER
         } else {
             for t in db.tickets {
@@ -26,14 +32,21 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             user = redeem(mut db, hash, who, a.name, now)?
         }
         let token = secret()?
+        // Replace the presenting device only after successful redemption.
+        if who != 0 { db.logins.retain { l => l.digest != digest } }
         begin_login(mut db, user, fingerprint(token), now, a.text)
         result.id = user
         result.token = token
     } else if a.op == "dismiss" {
         if !can_run(db, who, a.id) { fail denied() }
         let i = locate(db, a.id)?
-        for e in mut db.places[i].events {
-            if e.kind == "request" && e.id == a.subject { e.kind = "dismissed" }
+        for j in 0..db.places[i].events.len() {
+            if db.places[i].events[j].kind == "request" && db.places[i].events[j].id == a.subject {
+                db.places[i].events[j].kind = "dismissed"
+                db.places[i].pending -= 1
+                db.places[i].eventVersion += 1
+                break
+            }
         }
     } else {
         let cmd = a.clone()
@@ -46,6 +59,11 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         if cmd.op == "defaults" {
             // A session may inherit its folder from a distant ancestor. Compare
             // the effective paths before committing a change to the tree.
+            for shell in rt.shells {
+                if settings(db, shell.id, rt.cfg.folder).folder != settings(rt.db, shell.id, rt.cfg.folder).folder {
+                    fail conflict("End the open terminal before changing its project folder.")
+                }
+            }
             for job in rt.jobs.view_linear() {
                 let before = settings(rt.db, job.id, rt.cfg.folder).folder
                 if settings(db, job.id, rt.cfg.folder).folder != before {
@@ -54,21 +72,57 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             }
         }
     }
-    save(db, rt.cfg.dir)?
+    if sending { remember_send(mut db, who, a, result, now) }
+    if sending {
+        let i = locate(db, result.destination)?
+        save_history(mut db, rt.cfg.dir, i)?
+    } else { save(db, rt.cfg.dir)? }
     rt.db = move db
+    rt.contentCache = ContentCache {}
+    match a.op {
+        "retire" | "work" | "block" | "member" | "grant" | "inherit" | "archive" | "privacy" | "defaults" => { rt.reviews.epoch += 1; rt.scans.epoch += 1 }
+        "coding" => rt.scans.epoch += 1
+        _ => ()
+    }
+    if a.op == "retire" || (a.op == "block" && a.flag) { rt.online.retain { p => p.who != a.subject } }
+    if !rt.shells.is_empty() { close_shells(mut rt, now) }
+    // Ordinary logout leaves authorised background work running. Apply
+    // stronger cancellation only after the revocation has been saved.
+    if a.op == "logoutAll" || a.op == "revoke" {
+        for job in mut rt.jobs {
+            if job.who == who && (a.op == "logoutAll" || job.login == a.id) { job.stopping = true }
+        }
+    }
     rt.revision += 1
+    if sending { row_changed(mut rt, result.destination) }
+    else if a.op == "rename" || a.op == "dismiss" || a.op == "cancel-plan" {
+        row_changed(mut rt, a.id)
+    } else { invalidate_rows(mut rt) }
     rt.dirty = false
     rt.failed = false
     result
 }
 
-fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
-    if (req.header("content-type") ?? "") != "application/json" { fail invalid("Expected application/json.") }
+fn json_media_type(header: str) -> bool {
+    let parts = std.text.lower(header).split(";")
+    if parts.is_empty() || parts[0].trim() != "application/json" || parts.len() > 2 { return false }
+    if parts.len() == 1 { return true }
+    let .Ok(pair) = try std.text.split_once(parts[1], "=") else { return false }
+    let value = pair.after.trim()
+    pair.before.trim() == "charset" && (value == "utf-8" || value == "\"utf-8\"")
+}
+
+fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
+    if !json_media_type(req.header("content-type") ?? "") { fail invalid("Expected application/json.") }
     let a = req.json<Action>() ?? fail invalid("Invalid command.")
     let now = timestamp()
+    rt.uptime = monotonic_ms()
     let digest = fingerprint(req.bearer() ?? "")
     if a.op == "join" {
         let current = authenticated(rt.db, digest, now) ?? 0
+        if current == 0 && a.kind == "invite" && !(req.bearer() ?? "").is_empty() {
+            fail Problem { status: 401, error: "Your session expired. Enter a name to accept the invitation." }
+        }
         return http.Response.json(200, transact(mut rt, current, digest, a, now)?)
     }
     let who = authenticated(rt.db, digest, now)?
@@ -76,12 +130,14 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.
         "state" => {
             presence(mut rt, who, a.id, a.name, now)
             if a.after == rt.revision && a.token == rt.instance { return http.Response.no_content() }
-            http.Response.json(200, snapshot(rt, who, a.id)?).with_header("X-Instance", rt.instance)
+            let cursor = if a.token == rt.instance { a.cursor.clone() } else { "" }
+            let after = if a.token == rt.instance && a.kind == "delta" && a.subject == who { a.after } else { 0 }
+            http.Response.json(200, snapshot(rt, who, a.id, cursor, after)?).with_header("X-Instance", rt.instance)
         }
         "search" => http.Response.json(200, search(rt.db, who, a.text)?)
         "devices" => http.Response.json(200, devices(rt.db, who, digest, now))
         "providers" => http.Response.json(200, provider_cards(rt.cfg.dir, who)?)
-        "add-provider" | "remove-provider" => {
+        "add-provider" | "remove-provider" | "provider-limits" => {
             set_provider(mut rt, who, a)?
             http.Response.json(200, Answer {})
         }
@@ -91,8 +147,11 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.
             http.Response.json(200, Answer {})
         }
         "share" => http.Response.json(200, sharing(rt.db, who, a.id, now)?)
-        "term-open" | "term" | "term-close" => http.Response.json(200, terminal(mut rt, who, a, now)?)
-        "changes" => http.Response.json(200, review(rt, who, a)?)
+        "term-open" | "term" | "term-close" => http.Response.json(200, terminal(mut rt, who, digest, a, now)?)
+        "changes" => {
+            let device = login_id(rt.db, who, digest, now)?
+            review_request(mut rt, who, device, a)?
+        }
         "project-search" => http.Response.json(200, project_search(rt, who, a)?)
         "files" => http.Response.json(200, browse(rt, who, a)?)
         "save-file" => http.Response.json(200, save_file(rt, who, a)?)
@@ -109,7 +168,8 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.
         }
         "approve" | "prompt" | "plan" | "approve-plan" => http.Response.json(200, prompt_action(mut rt, who, digest, a, now)?)
         "abort" | "steer" | "follow_up" | "dialog" => {
-            control(mut rt, who, a, now)?
+            let login = login_id(rt.db, who, digest, now)?
+            control(mut rt, who, a, now, login)?
             http.Response.json(200, Answer {})
         }
         _ => http.Response.json(200, transact(mut rt, who, digest, a, now)?)
@@ -130,7 +190,7 @@ fn security(move r: http.Response, frame: bool) -> http.Response {
         .with_header("Cross-Origin-Resource-Policy", "same-origin")
 }
 
-fn assets(override_dir: str) -> Vec<str> needs { Native, std.sys.Fs } fails { Problem } {
+fn assets(override_dir: str) -> Vec<str> needs { HostControl, std.sys.Fs } fails { Problem } {
     let web = override_dir.clone()
     if web.is_empty() && embedded_asset("index.html").is_empty() { web = adjacent_web()? }
     let files: Vec<str> = []
@@ -144,7 +204,7 @@ fn assets(override_dir: str) -> Vec<str> needs { Native, std.sys.Fs } fails { Pr
     files
 }
 
-fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
+fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
     if !admitted(rt.cfg, req.header("host") ?? "", req.header("origin") ?? "") {
         return http.Response.text(403, "Host or origin not allowed.")
     }
@@ -173,7 +233,7 @@ fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native,
 }
 
 layer WorkspaceServer(state: std.sync.Shared<std.sync.Mutex<Runtime>>): http.App
-    needs { Native, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
+    needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 1)?
         b.add(.Get, "/app.js", 2)?
@@ -209,7 +269,7 @@ test "a shared child cannot reveal its parent, machine details, credentials or u
     db.people.push(Person { id: guest, name: "Lin" })
     set_grant(mut db, 3, guest, VIEW, false)?
     begin_login(mut db, guest, "private-digest", 1)
-    provide { Native, std.sys.Host } {
+    provide { Native, HostControl, std.sys.Host } {
     let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/private", folder: "/hidden" } }
     defer close_runtime(move rt)
     let s = snapshot(rt, guest, 3)?

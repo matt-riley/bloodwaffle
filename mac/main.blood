@@ -4,8 +4,17 @@ namespace desktop
 // SwiftUI exchanges the one-use owner link for a shared in-memory session.
 extern service Mac {
     fn resources(mut out: [u8]) -> i32 = "waffle_resources"
-    fn window(url: [u8], smoke: i32) -> i32 = "waffle_window"
+    fn window(url: [u8], smoke: i32, owner: i32) -> i32 = "waffle_window"
+    fn version(mut out: [u8]) -> i32 = "waffle_version"
+    fn confirm(message: [u8]) -> i32 = "waffle_confirm"
     fn error(message: [u8]) = "waffle_error"
+}
+
+// One owner, one worker. AppKit signals a choice and continues servicing its
+// modal run loop until the worker has detached or reaped the child.
+shareable extern service Shutdown {
+    fn choice() -> i32 = "waffle_choice"
+    fn completed(status: i32) = "waffle_completed"
 }
 
 fn link(text: str) -> str {
@@ -28,13 +37,101 @@ fn failure(message: str, smoke: bool) -> u8 needs { Mac, std.sys.Stdio } {
     1
 }
 
-fn show(url: str, smoke: bool) -> u8 needs { Mac, std.sys.Stdio } {
+priv fn show(url: str, smoke: bool, owner: bool = false) -> u8 needs { Mac, std.sys.Stdio, std.sys.Env } {
     if url.is_empty() { return failure("The server did not return a local sign-in link.", smoke) }
-    if Mac.window(url, if smoke { 1 } else { 0 }) != 0 { return 1 }
-    0
+    let mode = if !smoke { 0 } else if std.os.args().contains("--system-quit") { 3 }
+        else if std.os.args().contains("--wait-for-quit") { 2 } else { 1 }
+    if Mac.window(url, mode, if owner { 1 } else { 0 }) == 0 { 0 } else { 1 }
 }
 
-fn launch() -> u8 needs { Mac, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+@derive(std.Json)
+struct ServerInfo {
+    pid: u32
+    instance: str
+    version: str = ""
+    compatibility: u64 = 0
+}
+
+fn notice(info: ServerInfo, version: str) -> str {
+    if info.compatibility > 1 { return "The running server uses an unsupported compatibility level. Update the app before connecting. The server will keep running." }
+    if info.compatibility == 0 || info.version.is_empty() {
+        return "The running server does not report its version or compatibility. This app is version $version."
+    }
+    if info.version != version {
+        return "The running server is a different version (${info.version}) from this app ($version)."
+    }
+    ""
+}
+
+fn owned_instance(dir: str, pid: u32) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text("$dir/server.json") ?? ""
+    let .Ok(info) = try std.json.decode<ServerInfo>(raw) else { return "" }
+    if pid == 0 || info.pid != pid || info.instance.len() != 64 || !std.enc.is_lower_hex(info.instance) { return "" }
+    info.instance
+}
+
+fn attach(exe: str, dir: str, smoke: bool) -> u8 needs { Mac, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let raw = std.sys.Fs.read_text("$dir/server.json") ?? ""
+    let .Ok(info) = try std.json.decode<ServerInfo>(raw) else { return failure("Invalid server status.", smoke) }
+    if owned_instance(dir, info.pid).is_empty() { return failure("Invalid server identity.", smoke) }
+    let buf = Vec.filled(128, 0u8)
+    let n = Mac.version(mut buf)
+    if n < 1 { return failure("The app version is missing.", smoke) }
+    let version = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? ""
+    let message = notice(info, version)
+    if info.compatibility > 1 { return failure(message, smoke) }
+    if !message.is_empty() {
+        let prompt = "$message You’ll use the running server’s features until you restart it. Connecting leaves other sessions running."
+        if smoke { std.sys.Stdio.eprintln(prompt) }
+        else if Mac.confirm(prompt) == 0 { return 0 }
+    }
+    // A cancelled or incompatible attachment must not rotate an owner link.
+    if raw != (std.sys.Fs.read_text("$dir/server.json") ?? "") { return failure("The server changed. Reopen the app to connect.", smoke) }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["login", "--dir", dir.clone()]
+    cmd.timeout_ns = 5_000_000_000
+    let login: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(reply) = login else { return failure("Could not sign in to the running server.", smoke) }
+    if raw != (std.sys.Fs.read_text("$dir/server.json") ?? "") { return failure("The server changed. Reopen the app to connect.", smoke) }
+    show(link(reply.stdout), smoke)
+}
+
+struct Owner {
+    child: std.sys.IoChild
+    instance: str
+    dir: str
+    smoke: bool
+}
+
+fn cleanup(move task: Owner) -> u8 needs { Shutdown, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let Owner { child, instance, dir, smoke } = move task
+    let choice = Shutdown.choice()
+    let status = 0u8
+    while choice == 2 && (child.try_wait() ?? .None).is_none() {
+        if (try std.sys.Fs.write_atomic("$dir/keep-running", instance)).is_ok() {
+            match std.sys.IoChild.detach(move child) {
+                .Ok(_) => return 0
+                .Err(err) => {
+                    let std.sys.IoDetachError { child: orphan, .. } = move err
+                    std.sys.IoChild.abort(move orphan)
+                    return 1
+                }
+            }
+        }
+        if smoke { status = 1; break }
+        Shutdown.completed(2)
+        choice = Shutdown.choice()
+    }
+    if (child.try_wait() ?? .None).is_none() {
+        std.sys.Fs.write_atomic("$dir/stop", instance) ?? std.sys.Stdio.eprintln("Could not request a graceful shutdown.")
+    }
+    if (child.wait_within(4_000_000_000) ?? .None).is_some() {
+        if (try std.sys.IoChild.close_exit(move child)).is_err() { std.sys.Stdio.eprintln("Server shutdown failed.") }
+    } else { std.sys.IoChild.abort(move child) }
+    status
+}
+
+fn launch() -> u8 needs { std.sys.Clock, Mac, Shutdown, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Threads } {
     let smoke = std.os.args().contains("--smoke-test")
     let buf = Vec.filled(4096, 0u8)
     let n = Mac.resources(mut buf)
@@ -45,52 +142,90 @@ fn launch() -> u8 needs { Mac, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.P
     if home.is_empty() { return failure("HOME is missing.", smoke) }
     let dir = std.sys.Env.var("BLOODWAFFLE_DIR") ?? "$home/.bloodwaffle"
     let cmd = std.sys.command(exe)
-    cmd.args = ["login", "--dir", dir.clone()]
+    cmd.args = ["status", "--dir", dir.clone()]
     cmd.timeout_ns = 5_000_000_000
     let running: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    if running is .Some(result) {
-        return show(link(result.stdout), smoke)
-    }
+    if running.is_some() { return attach(exe, dir, smoke) }
     let folder = std.sys.Env.var("BLOODWAFFLE_FOLDER") ?? "$home/Bloodwaffle"
     if (try std.sys.Fs.make_dir_all(folder)).is_err() { return failure("Could not create $folder.", smoke) }
     let port = std.sys.Env.var("BLOODWAFFLE_PORT") ?? "8798"
-    cmd.args = ["server", "--dir", dir.clone(), "--port", port.clone(), "--folder", folder, "--watch-parent"]
+    cmd.args = ["server", "--dir", dir.clone(), "--port", port.clone(), "--folder", folder, "--watch-parent", "--no-login-link"]
     cmd.timeout_ns = 0
-    let .Ok(child) = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) else {
+    // Never pipe a long-lived server into a launcher blocked in AppKit.
+    // No sign-in links or provider diagnostics can reach a startup alert.
+    let streams = std.sys.SpawnOptions.piped()
+    streams.stdin = .Null
+    streams.stdout = .Null
+    streams.stderr = .Null
+    let .Ok(child) = try std.sys.spawn_io(cmd, streams) else {
         return failure("Could not start the bundled server.", smoke)
     }
-    let output = std.bytes.Bytes.new()
-    let url = ""
-    for _ in 0..30 {
-        let result = try child.read_stdout_within(mut output, 400_000_000)
-        if result is .Ok(count) {
-            if count == 0 { break }
-            url = link(output.to_str() ?? "")
-            if !url.is_empty() { break }
+    let instance = ""
+    let until = std.sys.Clock.now() + 12_000_000_000
+    while std.sys.Clock.now() < until {
+        if (child.try_wait() ?? .None).is_some() { break }
+        instance = owned_instance(dir, child.pid())
+        if !instance.is_empty() { break }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
+    }
+    if instance.is_empty() {
+        std.sys.IoChild.abort(move child)
+        return failure("Could not start the local server. Check the port, project folder and private data directory.", smoke)
+    }
+    cmd.args = ["login", "--dir", dir.clone()]
+    cmd.timeout_ns = 5_000_000_000
+    let login: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let url = if login is .Some(reply) { link(reply.stdout) } else { "" }
+    if url.is_empty() || instance != owned_instance(dir, child.pid()) {
+        std.sys.IoChild.abort(move child)
+        return failure("Could not sign in to the bundled server.", smoke)
+    }
+    let owner = Owner { child: move child, instance, dir, smoke }
+    let worker = std.sys.Thread.spawn(move owner, { move task =>
+        let status = cleanup(move task)
+        Shutdown.completed(status.to_i32())
+        status
+    })
+    match worker {
+        .Err(err) => {
+            let std.sys.Thread.SpawnError { arg: original, .. } = move err
+            let Owner { child: orphan, .. } = move original
+            std.sys.IoChild.abort(move orphan)
+            failure("Could not start the server shutdown worker.", smoke)
+        }
+        .Ok(handle) => {
+            let status = show(url, smoke, true)
+            let result = std.sys.Thread.join(move handle)
+            if result != 0 { return failure("Could not detach the bundled server.", smoke) }
+            status
         }
     }
-    if url.is_empty() {
-        let err = std.bytes.Bytes.new()
-        let _ = child.read_stderr_within(mut err, 100_000_000) ?? 0
-        std.sys.IoChild.abort(move child)
-        let detail = err.to_str() ?? ""
-        return failure("Unable to start Bloodwaffle on port $port.\n$detail", smoke)
+}
+
+test "attachment distinguishes matching, older, unknown and incompatible servers" {
+    let info = ServerInfo { pid: 3, instance: "", version: "1.2.3", compatibility: 1 }
+    assert notice(info, "1.2.3").is_empty()
+    assert notice(info, "1.2.4").contains("1.2.3")
+    info.compatibility = 0
+    assert notice(info, "1.2.3").contains("does not report")
+    info.compatibility = 2
+    assert notice(info, "1.2.3").contains("unsupported")
+}
+
+test "server ownership is bound to the exact child" {
+    provide { std.sys.MemFs } {
+        let token = "a1".repeat(32)
+        let info = ServerInfo { pid: 16, instance: token.clone() }
+        std.sys.write_text("/server.json", std.json.encode(info))?
+        assert owned_instance("", 16) == token
+        assert owned_instance("", 17).is_empty()
+        std.sys.write_text("/server.json", "{}")?
+        assert owned_instance("", 16).is_empty()
     }
-    let status = show(url, smoke)
-    cmd.args = ["stop", "--dir", dir]
-    cmd.timeout_ns = 3_000_000_000
-    if (child.try_wait() ?? .None).is_none() {
-        let stopped: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-        if stopped.is_none() { std.sys.Stdio.eprintln("Could not request a graceful shutdown.") }
-    }
-    if (child.wait_within(4_000_000_000) ?? .None).is_some() {
-        if (try std.sys.IoChild.close_exit(move child)).is_err() { std.sys.Stdio.eprintln("Server shutdown failed.") }
-    } else { std.sys.IoChild.abort(move child) }
-    status
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Mac } { launch() }
+    provide { std.sys.Host, std.sys.Threads.Live, Mac, Shutdown } { launch() }
 }
 
 test "only local owner links are passed to SwiftUI" {

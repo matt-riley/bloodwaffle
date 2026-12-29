@@ -6,13 +6,16 @@ import SwiftUI
 #else
 @_cdecl("waffle_window")
 #endif
-public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke: Int32) -> Int32 {
+public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke: Int32, _ owner: Int32) -> Int32 {
     guard Thread.isMainThread, let bytes, count <= 4096,
           let link = String(bytes: UnsafeBufferPointer(start: bytes, count: Int(count)), encoding: .utf8),
-          let api = WorkspaceAPI(link: link) else { return 1 }
+          let api = WorkspaceAPI(link: link) else {
+        if owner != 0 { ServerQuit.abortLaunch() }
+        return 1
+    }
     return MainActor.assumeIsolated {
         let app = NSApplication.shared
-        let host = Application(api: api, smoke: smoke != 0)
+        let host = Application(api: api, mode: smoke, owner: owner != 0)
         app.setActivationPolicy(host.smoke ? .accessory : .regular)
         app.delegate = host
         app.run()
@@ -24,7 +27,10 @@ public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke:
 @MainActor
 private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let api: WorkspaceAPI
-    let smoke: Bool
+    private let mode: Int32
+    private let serverQuit: ServerQuit
+    private var replyingToQuit = false
+    var smoke: Bool { mode != 0 }
     var status: Int32 = 1
     private var windows: [NSWindow: WorkspaceStore] = [:]
     private var ready = false
@@ -34,9 +40,18 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private let archive = WorkspaceArchive.local
     private var cleanup: [Task<Void, Never>] = []
 
-    init(api: WorkspaceAPI, smoke: Bool) {
+    init(api: WorkspaceAPI, mode: Int32, owner: Bool) {
         self.api = api
-        self.smoke = smoke
+        self.mode = mode
+        serverQuit = ServerQuit(owner: owner) { alert in
+            if mode == 0 { return alert.runModal() }
+            Self.report(alert.buttons[0].title)
+            return .alertFirstButtonReturn
+        }
+    }
+
+    private static func report(_ message: String) {
+        FileHandle.standardOutput.write(Data((message + "\n").utf8))
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -71,7 +86,14 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 if status != 0 { print(store.offline ?? "The native workspace did not load.") }
-                stop()
+                guard status == 0, mode == 2 || mode == 3 else { stop(); return }
+                Self.report("Desktop ready")
+                if mode == 2 {
+                    DispatchQueue.global().async {
+                        _ = FileHandle.standardInput.availableData
+                        DispatchQueue.main.async { NSApp.terminate(nil) }
+                    }
+                }
             } catch {
                 if smoke { print(error.localizedDescription) }
                 else { NSAlert(error: error).runModal() }
@@ -150,8 +172,9 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !savingToQuit, let store = windows[sender] else { return false }
-        return !store.gitBusy && store.editor == nil && store.fileEditor?.saving != true && store.fileEditor?.hasChanges != true
+        guard !savingToQuit, !stopping, let store = windows[sender], !store.gitBusy, store.editor == nil,
+              store.fileEditor?.saving != true, store.fileEditor?.hasChanges != true else { return false }
+        return serverQuit.confirm(remainingWindows: windows.count - 1)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -162,8 +185,17 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if smoke { Self.report("Desktop quit callback") }
+        if replyingToQuit { return .terminateLater }
+        guard !savingToQuit, !stopping else { return .terminateCancel }
         requestQuit()
-        return .terminateCancel
+        guard stopping || savingToQuit else { return .terminateCancel }
+        replyingToQuit = true
+        return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if smoke { Self.report("Desktop approved termination") }
     }
 
     // AppKit can cancel terminate: before asking the delegate while the
@@ -200,7 +232,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             case .alertSecondButtonReturn:
                 savingToQuit = true
                 Task {
-                    defer { savingToQuit = false }
+                    defer {
+                        savingToQuit = false
+                        if !stopping && replyingToQuit {
+                            replyingToQuit = false
+                            NSApp.reply(toApplicationShouldTerminate: false)
+                        }
+                    }
                     for window in dirty {
                         guard let store = windows[window], let editor = store.fileEditor else { continue }
                         await editor.save(store, all: true)
@@ -233,6 +271,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             prompt.addButton(withTitle: "Quit Anyway")
             guard prompt.runModal() == .alertSecondButtonReturn else { return }
         }
+        guard serverQuit.confirm() else { return }
         // Canceling any of the prompts above must leave every copy intact.
         for window in orderedWindows {
             guard let editor = windows[window]?.fileEditor else { continue }
@@ -249,7 +288,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         stop()
     }
 
-    // Let Blood resume after NSApp.run() to reap only its own server.
+    // Drain terminal sessions before asking Blood to detach or reap its server.
     private func stop() {
         guard !stopping else { return }
         stopping = true
@@ -258,7 +297,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         for store in windows.values {
             if let task = store.close() { cleanup.append(task) }
         }
-        guard !cleanup.isEmpty else { finish(); return }
+        guard !cleanup.isEmpty else {
+            // Let the delegate return .terminateLater before replying.
+            RunLoop.main.perform(inModes: [.modalPanel, .default]) {
+                MainActor.assumeIsolated { self.finish() }
+            }
+            return
+        }
         // An attached server outlives this app. Give it a chance to reap PTYs
         // without holding up Quit indefinitely if the server is unreachable.
         Task {
@@ -273,7 +318,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func finish() {
         guard stopping else { return }
-        stopping = false
+        serverQuit.begin { [self] in
+            if replyingToQuit { NSApp.reply(toApplicationShouldTerminate: true) }
+            else { stopRunLoop() }
+        }
+    }
+
+    private func stopRunLoop() {
         NSApp.stop(nil)
         if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
             timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {

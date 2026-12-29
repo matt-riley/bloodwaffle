@@ -28,9 +28,27 @@ const files = (root) => {
 };
 
 // Keep secrets out of child environments and failed-command diagnostics.
+export function securityInput(args) {
+  if (
+    ![
+      "create-keychain",
+      "unlock-keychain",
+      "import",
+      "set-key-partition-list",
+    ].includes(args[0])
+  )
+    return;
+  // The credential helper generates hex passwords. Never interpolate arbitrary
+  // data into security's interactive command grammar.
+  if (args.some((a) => !/^[-A-Za-z0-9_./:,+=]+$/.test(a)))
+    throw new Error("Unexpected character in signing arguments");
+  return args.join(" ") + "\n";
+}
 function run(program, ...args) {
   const { HOME, TMPDIR, DEVELOPER_DIR } = process.env;
-  const { status, stdout, stderr } = spawnSync(program, args, {
+  const input = program === "security" ? securityInput(args) : undefined;
+  const { status, stdout, stderr } = spawnSync(program, input ? ["-i"] : args, {
+    input,
     env: {
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
       HOME,
@@ -42,7 +60,10 @@ function run(program, ...args) {
     encoding: "utf8",
   });
   if (status !== 0) {
-    const detail = program === "security" ? "" : (stderr || "").trim();
+    const detail =
+      program === "security" || args[0] === "notarytool"
+        ? ""
+        : (stderr || "").trim();
     throw new Error(`${program} ${args[0]} failed. ${detail}`);
   }
   return (
@@ -74,7 +95,8 @@ export function stageArchives(dir, root, sha, version) {
     if (
       field("CFBundleIdentifier") !== identifier ||
       field("CFBundleExecutable") !== "Bloodwaffle" ||
-      field("CFBundleShortVersionString") !== version
+      field("CFBundleShortVersionString") !== version ||
+      field("CFBundleVersion") !== version
     )
       throw new Error("Unexpected Mac bundle identity or version");
     for (const binary of [cli, server, join(app, "Contents/MacOS/Bloodwaffle")])
@@ -216,9 +238,14 @@ export function signAndNotarise(root, credentials, execute = run) {
       ),
     );
     rmSync(key);
-    if (!result.id || result.status !== "Accepted")
+    if (
+      typeof result?.id !== "string" ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(result.id)
+    )
+      throw new Error("Apple notarisation returned no valid submission ID");
+    if (result.status !== "Accepted")
       throw new Error(
-        `Apple notarisation ${result.id} returned ${result.status}`,
+        `Apple notarisation ${result.id} returned ${["In Progress", "Invalid", "Rejected"].includes(result.status) ? result.status : "an unexpected status"}`,
       );
     for (const arch of targets)
       execute("xcrun", "stapler", "staple", join(root, arch, bundle));
@@ -316,6 +343,7 @@ if (
           "COMMIT",
           "version.txt",
           "LICENSE",
+          "NOTICE.txt",
           "README.md",
           "docs",
           "notices",

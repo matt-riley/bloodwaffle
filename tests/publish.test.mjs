@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -11,7 +12,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { publish, releaseTarget } from "../scripts/publish.mjs";
+import * as releases from "../scripts/publish.mjs";
+import { publish, releaseTarget, verifyArchives } from "../scripts/publish.mjs";
 import { renderCask } from "../scripts/homebrew.mjs";
 
 const commit = "a".repeat(40);
@@ -41,13 +43,36 @@ function fixture(
     version = "0.1.0",
     failUpload = false,
     failPublish = false,
+    history = [],
+    dispatchID = "901",
+    latest = "v" + version,
     compare = "ahead",
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "waffle-release-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const calls = [];
+  const remote = {
+    tag_name: "v" + version,
+    target_commitish: target,
+    draft: isDraft,
+    prerelease: false,
+    assets: [],
+  };
   const gh = (...args) => {
+    if (args[0] === "api" && args.includes("--slurp")) {
+      assert(args.includes("--paginate"));
+      return JSON.stringify([[remote], history]);
+    }
+    if (args[0] === "api" && args[1].endsWith("/releases/latest"))
+      return latest;
+    if (args[0] === "release" && args[1] === "download")
+      return readFileSync(join(dir, "checksums.txt"), "utf8").trimEnd();
+    if (args[0] === "api" && args[1].includes("/dispatches")) {
+      assert(args.includes("X-GitHub-Api-Version: 2026-03-10"));
+      calls.push(["api", "dispatch", ...args.slice(1)]);
+      return dispatchID;
+    }
     if (args[0] === "api" && args[1].includes("/commits/")) return sha;
     if (args[0] === "api" && args[1].includes("/contents/")) return version;
     if (args[0] === "api" && args[1].includes("/compare/")) {
@@ -58,12 +83,28 @@ function fixture(
       return compare;
     }
     if (args[0] === "release" && args[1] === "view")
-      return JSON.stringify({ isDraft, targetCommitish: target });
+      return JSON.stringify({
+        isDraft: remote.draft,
+        targetCommitish: target,
+        isPrerelease: remote.prerelease,
+      });
     calls.push(args);
     if (failUpload && args[1] === "upload") throw new Error("interrupted");
     if (failPublish && args[1] === "edit") throw new Error("still a draft");
+    if (args[1] === "upload") {
+      remote.assets = args
+        .filter((f) => f.startsWith(dir + "/"))
+        .map((f) => ({
+          name: f.split("/").at(-1),
+          state: "uploaded",
+          digest:
+            "sha256:" +
+            createHash("sha256").update(readFileSync(f)).digest("hex"),
+        }));
+    }
+    if (args[1] === "edit") remote.draft = false;
   };
-  const bundle = (source = commit, app = true) => {
+  const bundle = (source = commit, app = true, fault = "") => {
     for (const name of [
       "COMMIT",
       "version.txt",
@@ -71,7 +112,7 @@ function fixture(
       "README.md",
       "bloodwaffle",
       "notices/Earendil-LICENSE",
-      "notices/LICENSE",
+      "notices/Blood-LICENSE",
       "notices/LICENSE-fit",
       "notices/LICENSE-xterm",
       "notices/THIRD-PARTY-NOTICES.md",
@@ -92,9 +133,41 @@ function fixture(
             : "fixture",
       );
     }
+    const notice = [
+      "LICENSE",
+      "Blood-LICENSE",
+      "Earendil-LICENSE",
+      "LICENSE-fit",
+      "LICENSE-xterm",
+      "THIRD-PARTY-NOTICES.md",
+      "UNICODE-LICENSE.txt",
+    ]
+      .map((name) => "----- " + name + " -----\nfixture\n")
+      .join("");
+    writeFileSync(
+      join(dir, "NOTICE.txt"),
+      fault === "cli-notice" ? "incomplete" : notice,
+    );
+    writeFileSync(
+      join(dir, "Bloodwaffle.app/Contents/Resources/NOTICE.txt"),
+      fault === "app-notice" ? "incomplete" : notice,
+    );
     for (const os of ["darwin", "linux"])
       for (const arch of ["amd64", "arm64"]) {
-        writeFileSync(join(dir, "bloodwaffle"), os + "-" + arch);
+        const cli = join(dir, "bloodwaffle");
+        if (os === "linux") {
+          const header = Buffer.alloc(64);
+          header.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+          header.writeUInt16LE(3, 16);
+          header.writeUInt16LE(
+            (arch === "amd64") !== (fault === "swapped") ? 62 : 183,
+            18,
+          );
+          header.writeUInt32LE(1, 20);
+          header.writeUInt16LE(64, 52);
+          writeFileSync(cli, fault === "invalid" ? "not ELF" : header);
+        } else writeFileSync(cli, os + "-" + arch);
+        chmodSync(cli, os === "linux" && fault === "mode" ? 0o644 : 0o755);
         const paths = [
           "COMMIT",
           "version.txt",
@@ -102,6 +175,7 @@ function fixture(
           "README.md",
           "bloodwaffle",
           "notices",
+          "NOTICE.txt",
         ];
         if (os === "darwin" && app) paths.push("Bloodwaffle.app");
         execFileSync(
@@ -122,8 +196,27 @@ function fixture(
         .digest("hex");
     return result;
   };
-  return { calls, gh, dir, bundle, signed };
+  return { calls, gh, dir, bundle, signed, remote };
 }
+
+test("publication rejects swapped architectures, invalid ELF files and lost execute bits", (t) => {
+  const { dir, bundle } = fixture(t);
+  for (const fault of ["swapped", "invalid", "mode"]) {
+    bundle(commit, true, fault);
+    assert.throws(
+      () => verifyArchives(dir, commit, "0.1.0", ["linux"]),
+      fault === "mode" ? /executable/ : /ELF/,
+    );
+  }
+});
+
+test("publication requires complete installable notices in both packages", (t) => {
+  const { dir, bundle } = fixture(t);
+  for (const fault of ["cli-notice", "app-notice"]) {
+    bundle(commit, true, fault);
+    assert.throws(() => verifyArchives(dir, commit, "0.1.0"), /NOTICE/);
+  }
+});
 
 test("only a matching tagged draft may receive the four checked archives", (t) => {
   const { dir, gh, calls, bundle, signed } = fixture(t);
@@ -140,20 +233,14 @@ test("only a matching tagged draft may receive the four checked archives", (t) =
     );
   assert.deepEqual(
     calls.map((c) => c[1]),
-    ["upload", "edit", "run"],
+    ["upload", "edit", "dispatch"],
   );
   assert.equal(calls[0].filter((n) => n.endsWith(".tar.gz")).length, 4);
   assert(!calls[0].some((n) => n.includes("unrelated")));
   assert(calls[1].includes("--draft=false"));
-  assert.deepEqual(calls[2], [
-    "workflow",
-    "run",
-    "homebrew.yml",
-    "--repo",
-    env.GITHUB_REPOSITORY,
-    "--ref",
-    tag,
-  ]);
+  assert(calls[1].includes("--latest=true"));
+  assert(calls[2][2].endsWith("/homebrew.yml/dispatches"));
+  assert(calls[2].includes("ref=" + tag));
 });
 
 test("a main-branch rebuild starts Homebrew only after the draft is public", (t) => {
@@ -170,21 +257,158 @@ test("a main-branch rebuild starts Homebrew only after the draft is public", (t)
       publish(signed(rebuild), gh, dir);
       assert.deepEqual(
         calls.map((c) => c[1]),
-        ["upload", "edit", "run"],
+        ["upload", "edit", "dispatch"],
       );
-      assert.equal(calls[2][2], "homebrew.yml");
-      assert.deepEqual(calls[2].slice(-2), ["--ref", tag]);
+      assert(calls[2][2].endsWith("/homebrew.yml/dispatches"));
+      assert(calls[2].includes("ref=" + tag));
     }
   }
 });
 
-test("a stale main run requests the exact tag commit via the trusted branch", (t) => {
-  const { gh, dir, calls } = fixture(t);
-  publish({ ...env, GITHUB_SHA: other }, gh, dir);
+test("overlapping pushes track the exact rebuild without uploading the wrong commit", (t) => {
+  const { gh, calls } = fixture(t);
+  const target = releases.prepare({ ...env, GITHUB_SHA: other }, gh);
+  assert.equal(target.mode, "delegated");
+  assert.equal(target.run, "901");
+  assert.equal(target.sha, commit);
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].slice(0, 3), ["workflow", "run", "release.yml"]);
-  assert(calls[0].includes("release_sha=" + commit));
-  assert.equal(calls[0][calls[0].indexOf("--ref") + 1], "main");
+  assert(calls[0][2].endsWith("/release.yml/dispatches"));
+  assert(calls[0].includes("inputs[release_sha]=" + commit));
+  assert(calls[0].includes("ref=main"));
+  assert.throws(
+    () =>
+      releases.prepare(
+        { ...env, GITHUB_SHA: other },
+        fixture(t, { dispatchID: "" }).gh,
+      ),
+    /run ID/,
+  );
+});
+
+test("a stranded draft fails later green runs and a retry is idempotent", (t) => {
+  const { gh, calls, dir, bundle, signed, remote } = fixture(t);
+  bundle();
+  assert.throws(() => releases.verifyOutcome({}, gh), /v0.1.0.*aaaa/);
+  const target = releases.prepare(rebuild, gh);
+  assert.equal(target.mode, "publish");
+  const receipt = publish(signed(rebuild), gh, dir);
+  assert.equal(receipt.run, "901");
+  const verified = {
+    ...rebuild,
+    MODE: "publish",
+    PREPARED_TAG: tag,
+    PREPARED_SHA: commit,
+    PUBLISH_RESULT: "success",
+    TRACK_RESULT: "success",
+    RUN_ID: receipt.run,
+  };
+  releases.verifyOutcome(verified, gh);
+  assert.throws(
+    () =>
+      releases.verifyOutcome({ ...verified, PUBLISH_RESULT: "skipped" }, gh),
+    /publish/i,
+  );
+  assert.throws(
+    () => releases.verifyOutcome({ ...verified, TRACK_RESULT: "failure" }, gh),
+    /run|dispatch/i,
+  );
+  assert.throws(
+    () => releases.verifyOutcome({ ...verified, PREPARED_SHA: other }, gh),
+    /commit/i,
+  );
+  releases.verifyOutcome(
+    { ...verified, MODE: "delegated", PUBLISH_RESULT: "skipped" },
+    gh,
+  );
+  const count = calls.length;
+  assert.equal(releases.prepare(rebuild, gh).mode, "published");
+  releases.verifyOutcome(
+    {
+      ...verified,
+      MODE: "published",
+      RUN_ID: "",
+      PUBLISH_RESULT: "skipped",
+      TRACK_RESULT: "skipped",
+    },
+    gh,
+  );
+  assert.equal(calls.length, count);
+  remote.assets[0].digest = "sha256:" + "0".repeat(64);
+  assert.throws(() => releases.verifyOutcome(verified, gh), /checksum|digest/i);
+  remote.assets.pop();
+  assert.throws(() => releases.verifyOutcome(verified, gh), /asset/i);
+});
+
+test("a failed publish remains a visible draft on a later push", (t) => {
+  const { gh, dir, bundle, signed } = fixture(t, { failPublish: true });
+  bundle();
+  assert.throws(() => publish(signed(env), gh, dir), /draft/);
+  assert.throws(
+    () => releases.verifyOutcome({ ...env, TAG: "" }, gh),
+    /v0.1.0.*aaaa/,
+  );
+  assert.throws(
+    () =>
+      releases.verifyOutcome(
+        { ...env, TAG: "", RELEASE_CREATED: "true" },
+        fixture(t, { isDraft: false }).gh,
+      ),
+    /prepar|publish/i,
+  );
+});
+
+test("historical repair preserves Latest and skips both Homebrew updates", (t) => {
+  const stable = (tag_name) => ({ tag_name, draft: false, prerelease: false });
+  for (const [version, newer] of [
+    ["1.0.1", "v1.0.2"],
+    ["1.0.9", "v1.0.10"],
+    ["9.9.9", "v10.0.0"],
+  ]) {
+    const { gh, dir, calls, bundle, remote } = fixture(t, {
+      version,
+      history: [stable(newer)],
+      latest: newer,
+    });
+    bundle();
+    const receipt = publish({ ...rebuild, MACOS_SIGNING: "disabled" }, gh, dir);
+    assert.deepEqual(
+      calls.map((c) => c[1]),
+      ["upload", "edit"],
+    );
+    assert(calls[1].includes("--latest=false"));
+    assert.equal(receipt.run, "");
+    assert.equal(remote.draft, false);
+    releases.verifyOutcome(
+      {
+        ...rebuild,
+        MODE: "publish",
+        PREPARED_TAG: remote.tag_name,
+        PREPARED_SHA: commit,
+        PUBLISH_RESULT: "success",
+        TRACK_RESULT: "skipped",
+      },
+      gh,
+    );
+    assert.equal(releases.canBeLatest(remote.tag_name, [stable(newer)]), false);
+  }
+  assert(
+    releases.canBeLatest("v1.1.0", [
+      stable("v1.0.99"),
+      { ...stable("v2.0.0"), draft: true },
+      { ...stable("v2.0.0"), prerelease: true },
+      stable("v2.0.1-pre"),
+    ]),
+  );
+});
+
+test("publication will not dispatch Homebrew against another Latest release", (t) => {
+  const { gh, dir, calls, bundle, signed } = fixture(t, { latest: "v1.1.0" });
+  bundle();
+  assert.throws(() => publish(signed(env), gh, dir), /latest/i);
+  assert.deepEqual(
+    calls.map((c) => c[1]),
+    ["upload", "edit"],
+  );
 });
 
 test("signing is restricted to a matching release on main or its history", (t) => {
@@ -233,7 +457,7 @@ test("only an explicit disabled setting permits publishing ad-hoc archives", (t)
   publish({ ...env, MACOS_SIGNING: "disabled" }, gh, dir);
   assert.deepEqual(
     calls.map((c) => c[1]),
-    ["upload", "edit", "run"],
+    ["upload", "edit", "dispatch"],
   );
   const cask = renderCask(tagged, release, dir, () => ({ notarised: false }));
   assert.match(cask, /ad-hoc signed/);
@@ -339,6 +563,14 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
       /release/i,
     );
   }
+  assert.throws(
+    () =>
+      renderCask(tagged, release, dir, () => ({ notarised: false }), [
+        release,
+        { ...release, tag_name: "v0.1.1", target_commitish: other },
+      ]),
+    /newer stable release/,
+  );
   assert.throws(() => renderCask(env, release, dir), /tag/i);
   assert.throws(
     () =>
@@ -358,4 +590,18 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
   assert.throws(() => renderCask(tagged, release, dir), /commit/i);
   bundle(commit, false);
   assert.throws(() => renderCask(tagged, release, dir), /Bloodwaffle.app/);
+});
+
+test("Release Please tracks both Mac bundle versions in the source plist", () => {
+  const version = readFileSync("version.txt", "utf8").trim();
+  const plist = readFileSync("mac/Info.plist", "utf8");
+  for (const key of ["CFBundleShortVersionString", "CFBundleVersion"]) {
+    const line = plist
+      .split("\n")
+      .find((s) => s.includes("<key>" + key + "</key>"));
+    assert(line.includes("<string>" + version + "</string>"));
+    assert(line.includes("x-release-please-version"));
+  }
+  const config = JSON.parse(readFileSync("release-please-config.json", "utf8"));
+  assert(config.packages["."]["extra-files"].includes("mac/Info.plist"));
 });

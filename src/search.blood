@@ -85,7 +85,7 @@ fn map_files(c: Catalog, scope: str, depth: u64, opts: Settings, dir: str) -> st
         let relative = std.text.strip_prefix(file, "$scope/") ?? file.clone()
         let parts = relative.split("/")
         let label = file.clone()
-        if parts.len() > depth {
+        if file != scope && parts.len() > depth {
             label = if scope.is_empty() { "" } else { "$scope/" }
             for i in 0..depth { label.push("${parts[i]}/") }
             if !entries.is_empty() && entries[entries.len()-1] == label { continue }
@@ -158,7 +158,7 @@ fn search_text(n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, scope:
         let before = hits.len()
         let hash = fingerprint(s)
         let lang = language(file)
-        let lexer = SourceLex { lua: lang == "Lua", rust: lang == "Rust" }
+        let lexer = source_lexer(lang)
         let owner = ""
         for j in 0..lines.len() {
             let row = SourceRow {}
@@ -198,7 +198,7 @@ fn search_text(n: std.json.DocNode, opts: Settings, dir: str, c: Catalog, scope:
             current = h.file.clone()
             let .Some(s) = source_text(opts.folder, current, dir) else { fail conflict("File changed during search. Retry.") }
             if fingerprint(s) != h.hash { fail conflict("File changed during search. Retry.") }
-            lines = s.lines()
+            lines = inspect_credentials(s, .Source).text.lines()
         }
         if h.line > lines.len() { fail conflict("File changed during search. Retry.") }
         let sample = excerpt(lines, h.line-1, context)

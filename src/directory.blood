@@ -1,0 +1,54 @@
+namespace bloodwaffle
+
+// Limits apply to growth. Older installations over a limit can still
+// sign in, adjust existing grants and free capacity deliberately.
+const MAX_PEOPLE: u64 = 512
+const MAX_GROUPS: u64 = 128
+const MAX_MEMBERSHIPS: u64 = 4096
+const MAX_GRANTS: u64 = 16384
+
+@derive(std.Json, Copy)
+struct Capacity {
+    people: u64, groups: u64, memberships: u64, grants: u64
+    maxPeople: u64 = MAX_PEOPLE, maxGroups: u64 = MAX_GROUPS
+    maxMemberships: u64 = MAX_MEMBERSHIPS, maxGrants: u64 = MAX_GRANTS
+}
+
+fn capacity(db: Site) -> Capacity {
+    let count: u64 = 0
+    for team in db.groups { count += team.members.len() }
+    Capacity { people: db.people.len(), groups: db.groups.len(), memberships: count, grants: db.grants.len() }
+}
+
+fn grant_space(db: Site) fails { Problem } {
+    if db.grants.len() >= MAX_GRANTS { fail conflict("The site has reached its grant limit. Remove an explicit role first.") }
+}
+
+// A block is reversible. Retirement needs a second, explicit owner action.
+// Event names and author IDs are historical records. Never recycle an ID.
+fn retire(mut db: Site, who: u64, a: Action) fails { Problem } {
+    if who != OWNER || a.subject == OWNER { fail denied() }
+    let subject = a.subject
+    match a.kind {
+        "person" => {
+            let i = person(db, subject)?
+            if !db.people[i].blocked || db.people[i].name != a.name {
+                fail conflict("Check the account and block it before removal.")
+            }
+            db.logins.retain { l => l.person != subject }
+            db.tickets.retain { t => t.person != subject && t.issuedBy != subject }
+            db.sends.retain { s => s.who != subject }
+            for team in mut db.groups { team.members.retain { id => id != subject } }
+            let _ = db.people.remove(i) ?? fail missing()
+        }
+        "group" => {
+            let i = group(db, subject)?
+            if !db.groups[i].members.is_empty() || db.groups[i].name != a.name {
+                fail conflict("Check the group and remove its members first.")
+            }
+            let _ = db.groups.remove(i) ?? fail missing()
+        }
+        _ => fail invalid("Choose a blocked account or an empty group.")
+    }
+    db.grants.retain { g => g.subject != subject }
+}

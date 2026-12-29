@@ -12,16 +12,27 @@ fn local_text(opts: Settings, dir: str, relative: str) -> str needs { Native, st
 }
 
 fn header_field(header: str, key: str) -> str {
+    let block = ""
+    let values: Vec<str> = []
     for line in header.lines() {
+        if !block.is_empty() {
+            if !line.trim().is_empty() && !line.starts_with(" ") && !line.starts_with("\t") { break }
+            values.push(line.trim())
+            continue
+        }
         if line.starts_with("$key:") {
             let s = line[key.len()+1..line.len()].trim()
+            if s == ">" || s == ">-" || s == ">+" || s == "|" || s == "|-" || s == "|+" {
+                block = s.clone()
+                continue
+            }
             if s.len() >= 2 && ((s.starts_with("\"") && s.ends_with("\"")) || (s.starts_with("'") && s.ends_with("'"))) {
                 return s[1..s.len()-1].clone()
             }
             return s
         }
     }
-    ""
+    std.text.join(values, if block.starts_with("|") { "\n" } else { " " }).trim()
 }
 
 fn split_markdown(text: str) -> (str, str) {
@@ -75,11 +86,24 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
     out
 }
 
-fn add_instructions(mut opts: Settings, dir: str) needs { Native, std.sys.Fs } {
+fn priority_text(opts: Settings, dir: str, name: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    let message = invalid("Cannot load $name. Check permissions and use a UTF-8 project file of at most 64 KiB.")
+    if (try std.sys.Fs.lstat("${opts.folder}/$name")) is .Err(err) {
+        if err.kind is .NotFound { return "" }
+        fail message
+    }
+    let path = tool_path(opts, dir, name, false) ?? fail message
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) ?? fail message
+    let text = bytes.to_str() ?? fail message
+    if text.contains("\u{0}") { fail message }
+    text.replace("\r\n", "\n")
+}
+
+fn add_instructions(mut opts: Settings, dir: str) needs { Native, std.sys.Fs } fails { Problem } {
     if !opts.trusted { return }
     for name in ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] {
-        let text = local_text(opts, dir, name)
-        if !text.is_empty() {
+        let text = priority_text(opts, dir, name)?
+        if !text.trim().is_empty() {
             opts.instructions.push("\nProject instructions from $name:\n$text\n")
             break
         }
@@ -113,7 +137,7 @@ fn fill_template(template: str, raw: str) -> str {
         if next == 64 {
             output.push(raw)
             i += 2
-        } else if template[i..template.len()].starts_with(r#"$ARGUMENTS"#) {
+        } else if template[i..template.len()].starts_with(r#"$ARGUMENTS"#) && (i+10 == bytes.len || !word_byte(bytes[i+10])) {
             output.push(raw)
             i += 10
         } else if next >= 48 && next <= 57 {
@@ -170,4 +194,10 @@ fn expand_prompt(opts: Settings, dir: str, text: str) -> str needs { Native, std
 test "template placeholders, defaults and Unicode arguments are data" {
     assert fill_template(r#"First $1 | $@ | $ARGUMENTS | $2"#, "a b") == "First a | a b | a b | b"
     assert fill_template(r#"$1 and $2"#, r#"$2 café"#) == r#"$2 and café"#
+}
+
+test "frontmatter block fields and template boundaries" {
+    assert header_field("description: >-\n  one\n  two\nnext: other", "description") == "one two"
+    assert header_field("description: |\n  one\n  two", "description") == "one\ntwo"
+    assert fill_template(r#"$ARGUMENTS_FOO $ARGUMENTS!"#, "x") == r#"$ARGUMENTS_FOO x!"#
 }

@@ -13,7 +13,10 @@ struct RepositoryReview: Decodable, Sendable {
 
     let history: [Commit]
     let files: [File]
-    let patch: String
+    var patch: String
+    let patchTruncated: Bool?
+    let patchCursor: String?
+    let nextOffset: UInt64?
     let warning: String?
     let repository: GitSnapshot?
 

@@ -15,6 +15,7 @@ struct Row {
     version: u64
     running: bool
     pending: u64 = 0
+    documentBytes: u64 = 0
 }
 
 @derive(std.Json)
@@ -29,6 +30,9 @@ struct Live {
 struct Peer { id: u64, name: str, frame: str, since: u64, value: str }
 
 @derive(std.Json)
+struct ModelOptions { name: str, levels: Vec<str> }
+
+@derive(std.Json)
 struct Snapshot {
     revision: u64
     who: u64
@@ -36,9 +40,13 @@ struct Snapshot {
     work: bool
     publicHost: str = ""
     rows: Vec<Row> = []
+    partialRows: bool = false
     online: Vec<Peer> = []
     models: Vec<str> = []
+    modelOptions: Vec<ModelOptions> = []
+    inheritedModel: str = ""
     modelError: str = ""
+    missingDefault: bool = false
     loading: bool = false
     selected: u64 = 0
     text: str = ""
@@ -46,6 +54,9 @@ struct Snapshot {
     data: str = "{}"
     dataVersion: u64 = 0
     events: Vec<Event> = []
+    cursor: str = ""
+    append: bool = false
+    usage: Usage = Usage {}
     live: Live = Live {}
     actions: Vec<AgentAction> = []
     status: str = ""
@@ -57,31 +68,34 @@ struct Snapshot {
 
 fn machine_event(kind: str) -> bool { kind == "recovery" || kind == "drift" || kind == "verification" }
 
-fn visible_row(db: Site, who: u64, u: u64, i: u64, role: u64) -> Row {
+fn visible_row(db: Site, u: u64, i: u64, role: u64, parent: u64, active: bool) -> Row {
     let p = db.places[i]
-    let parent = if access(db, who, p.parent) > 0 { p.parent } else { 0 }
     let row = Row {
         id: p.id, name: p.name.clone(), kind: p.kind.clone(), parent, role,
         isolated: p.isolated, pinned: db.people[u].pins.contains(p.id), updated: p.updated,
-        version: p.version, active: active(db, p.id), archived: p.archived, running: p.running,
+        version: p.version, active, pending: p.pending, archived: p.archived, running: p.running,
     }
-    for e in p.events { if e.kind == "request" { row.pending += 1 } }
+    if p.kind == "document" { row.documentBytes = p.text.len() }
     row
 }
 
 // Deliberately project fields. Never serialize Site, Job, Person or Ticket over HTTP.
-fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
+fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) -> Snapshot fails { Problem } {
     let u = person(rt.db, who)?
     let work = has_work(rt.db, who)
     let out = Snapshot { revision: rt.revision, who, name: rt.db.people[u].name.clone(), work, failed: rt.failed }
     out.publicHost = rt.cfg.host.clone()
-    for i in 0..rt.db.places.len() {
-        let role = access(rt.db, who, rt.db.places[i].id)
-        if role > 0 { out.rows.push(visible_row(rt.db, who, u, i, role)) }
-    }
+    if after >= rt.rowsSince && after < rt.revision {
+        out.partialRows = true
+        changed_rows(mut out.rows, rt, who, u, after)
+    } else { all_rows(mut out.rows, rt.db, who, u) }
     if work {
         out.models = rt.models.clone()
+        for model in rt.providers {
+            out.modelOptions.push(ModelOptions { name: model.name.clone(), levels: thinking_levels(model) })
+        }
         out.modelError = rt.modelError.clone()
+        out.missingDefault = rt.missingDefault
     }
     if id == 0 || access(rt.db, who, id) == 0 { return out }
     let idx = locate(rt.db, id)?
@@ -91,14 +105,41 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
     out.text = p.text.clone()
     if p.kind == "document" { out.html = md.to_html(p.text) }
     if p.kind == "widget" { out.data = p.data.clone(); out.dataVersion = p.dataVersion }
-    let machine = work && access(rt.db, who, id) >= PARTICIPATE
+    let role = access(rt.db, who, id)
+    let machine = work && role >= PARTICIPATE
     if machine {
+        out.usage = p.usage.clone()
         out.folder = settings(rt.db, id, rt.cfg.folder).folder
         out.model = p.model.clone()
+        if p.parent != 0 { out.inheritedModel = inherited_settings(rt.db, p.parent, "").model }
         out.thinking = p.thinking.clone()
     }
-    for event in p.events {
+    // A cursor is only a hint about the last visible event. Scope it to
+    // this exact projection, and replace the transcript after any edit.
+    let prefix = "$who-$id-$role-$work-${p.eventVersion}-"
+    let from: u64 = 0
+    let last: u64 = 0
+    if (try std.text.strip_prefix(cursor, prefix)) is .Ok(tail) {
+        let parsed: Option<u64> = try std.num.parse_u64(tail)
+        if parsed is .Some(at) {
+            if at == 0 { out.append = true }
+            let n = p.events.len()
+            while n > 0 && at != 0 {
+                n -= 1
+                if p.events[n].id < at { break }
+                if p.events[n].id == at && (machine || !machine_event(p.events[n].kind)) {
+                    from = n + 1
+                    last = at
+                    out.append = true
+                    break
+                }
+            }
+        }
+    }
+    for j in from..p.events.len() {
+        let event = p.events[j]
         if !machine && machine_event(event.kind) { continue }
+        last = event.id
         let e = event.clone()
         // Attachment labels can reveal private document titles or file paths.
         if e.kind == "prompt" && (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
@@ -109,6 +150,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64) -> Snapshot fails { Problem } {
         if e.kind == "assistant" { e.detail = md.to_html(e.text) }
         out.events.push(e)
     }
+    out.cursor = "$prefix$last"
     for job in rt.jobs.view_linear() {
         if job.id != id { continue }
         out.live.partial = job.flow.partial.clone()
@@ -142,12 +184,12 @@ fn presence(mut rt: Runtime, who: u64, id: u64, frame: str, now: u64) {
             if p.frame != frame { continue }
             if p.id != current { rt.revision += 1; p.since = now; p.value = "null" }
             p.id = current
-            p.seen = now
+            p.seen = rt.uptime
             return
         }
     }
     if count >= 24 { return }
-    rt.online.push(Presence { who, id: current, seen: now, since: now, frame: frame.clone() })
+    rt.online.push(Presence { who, id: current, seen: rt.uptime, since: now, frame: frame.clone() })
     rt.revision += 1
 }
 
@@ -169,6 +211,7 @@ struct Pending { id: u64, role: u64, expires: u64, person: u64 }
 
 @derive(std.Json)
 struct Sharing {
+    capacity: Option<Capacity> = .None
     trusted: bool = false
     coding: Coding = Coding {}
     effective: Coding = Coding {}
@@ -176,6 +219,7 @@ struct Sharing {
     invites: Vec<Pending> = []
     folder: str = ""
     model: str = ""
+    inheritedModel: str = ""
     thinking: str = ""
     instructions: str = ""
 }
@@ -184,11 +228,14 @@ fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
     let i = check(db, who, id, ADMIN)?
     let out = Sharing {}
     if who == OWNER {
+        out.capacity = .Some(capacity(db))
         out.coding = db.places[i].coding
         out.trusted = db.places[i].trusted
         out.effective = inherited_settings(db, id, "").coding
         out.folder = db.places[i].folder.clone()
         out.model = db.places[i].model.clone()
+        let parent = db.places[i].parent
+        if parent != 0 { out.inheritedModel = inherited_settings(db, parent, "").model }
         out.thinking = db.places[i].thinking.clone()
         out.instructions = db.places[i].instructions.clone()
     }
@@ -210,7 +257,7 @@ fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
         out.rows.push(row)
     }
     for t in db.tickets {
-        if t.place == id && t.expires > now && (who == OWNER || t.issuedBy == who) {
+        if visible_invite(t, who, id, now) {
             out.invites.push(Pending { id: t.id, role: t.role, expires: t.expires, person: t.person })
         }
     }
@@ -246,13 +293,14 @@ fn search(db: Site, who: u64, query: str) -> Vec<Hit> fails { Problem } {
 struct FileInfo { name: str, directory: bool }
 
 @derive(std.Json)
-struct Files { editToken: str = "", files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false }
+struct Files { editToken: str = "", root: str = "", files: Vec<FileInfo> = [], text: str = "", preview: str = "", directory: bool = false, size: u64 = 0 }
 
 fn browse(rt: Runtime, who: u64, a: Action) -> Files needs { Native, std.sys.Fs } fails { Problem } {
     let path = project_path(rt, who, a.id, a.text)?
     let base = settings(rt.db, a.id, rt.cfg.folder).folder
     if !a.folder.is_empty() && a.folder != base { fail conflict("The project folder changed. Reopen search.") }
     let result = read_project_path(path, base, a.text)?
+    result.root = project_root(rt, who, a.id)?
     if !a.token.is_empty() && (result.directory || !result.preview.is_empty() || file_token(path, result.text) != a.token) {
         fail conflict("The file changed. Refresh your search results.")
     }
@@ -273,10 +321,11 @@ fn read_project_path(path: str, base: str, relative: str) -> Files needs { Nativ
         }
     } else {
         if !(stat.kind is .File) { fail missing() }
+        out.size = stat.len
         let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, EDIT_FILE_LIMIT)
-            else { return Files { preview: "Cannot preview this file. The preview limit is 512 KiB." } }
-        let .Ok(text) = try bytes.to_str() else { return Files { preview: "Binary file" } }
-        if text.contains("\u{0}") { return Files { preview: "Binary file" } }
+            else { out.preview = "Cannot preview this file. The preview limit is 512 KiB."; return out }
+        let .Ok(text) = try bytes.to_str() else { out.preview = "Binary file"; return out }
+        if text.contains("\u{0}") { out.preview = "Binary file"; return out }
         let expected = if base == "/" { "/$relative" } else { "$base/$relative" }
         // A preview may follow a link within the project. Edits never do.
         if path == expected && Native.file_writable(path) == 1 { out.editToken = file_token(path, text) }

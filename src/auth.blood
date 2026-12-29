@@ -16,6 +16,20 @@ fn fingerprint(value: str) -> str needs { Native } {
     std.enc.hex_str(out)
 }
 
+fn login_id(db: Site, who: u64, digest: str, now: u64) -> u64 fails { Problem } {
+    for l in db.logins {
+        if l.person == who && l.digest == digest && l.expires > now { return l.id }
+    }
+    fail denied()
+}
+
+fn has_login(db: Site, who: u64, login: u64, now: u64) -> bool {
+    for l in db.logins {
+        if l.id == login && l.person == who && l.expires > now { return true }
+    }
+    false
+}
+
 fn authenticated(db: Site, digest: str, now: u64) -> u64 fails { Problem } {
     for l in db.logins {
         if l.expires > now && l.digest == digest {
@@ -29,6 +43,7 @@ fn authenticated(db: Site, digest: str, now: u64) -> u64 fails { Problem } {
 fn prune(mut db: Site, now: u64) {
     db.logins.retain { l => l.expires > now }
     db.tickets.retain { t => t.expires > now }
+    db.sends.retain { s => s.expires > now }
 }
 
 fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fails { Problem } {
@@ -45,10 +60,22 @@ fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fai
         if a.role < VIEW || a.role > ADMIN { fail invalid("Choose an invitation role.") }
     }
     prune(mut db, now)
+    let pending: u64 = 0
+    for t in db.tickets {
+        if (place == 0 && t.person == a.subject) || (place != 0 && t.place == place) { pending += 1 }
+    }
+    if pending >= 32 {
+        if place != 0 { fail conflict("This item has 32 pending invitations. Ask the owner or an issuer to revoke a link, or wait for one to expire.") }
+        fail conflict("Revoke or use a pending device link first. The limit is 32 per person.")
+    }
     let id = mint(mut db)
     db.tickets.push(Ticket { id, place, role: a.role, person: a.subject,
         digest: digest.clone(), expires, issuedBy: who })
     Answer { id }
+}
+
+fn visible_invite(t: Ticket, who: u64, place: u64, now: u64) -> bool {
+    place != 0 && t.place == place && t.expires > now && (who == OWNER || t.issuedBy == who)
 }
 
 fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 fails { Problem } {
@@ -63,6 +90,8 @@ fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 f
         } else {
             if access(db, t.issuedBy, t.place) < ADMIN { fail denied() }
             if who == 0 {
+                if db.people.len() >= MAX_PEOPLE { fail conflict("The site has reached its account limit. Ask the owner to free a place.") }
+                grant_space(db)?
                 let label = clean_name(name)?
                 who = mint(mut db)
                 db.people.push(Person { id: who, name: label })
@@ -79,6 +108,12 @@ fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 f
 
 fn begin_login(mut db: Site, who: u64, digest: str, now: u64, device: str = "") {
     prune(mut db, now)
+    let active: Vec<u64> = []
+    for login in db.logins { if login.person == who { active.push(login.id) } }
+    if active.len() >= 32 {
+        let oldest = active[active.len()-32]
+        db.logins.retain { l => l.person != who || l.id > oldest }
+    }
     let id = mint(mut db)
     db.logins.push(Login { id, person: who, digest: digest.clone(), expires: now + 30 * DAY,
         created: now, device: clip(device, 100) })
@@ -129,9 +164,16 @@ fn account(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer n
         }
         "withdraw" => {
             let _ = check(db, who, a.id, ADMIN)?
-            db.tickets.retain { t => t.place != a.id || t.id != a.subject }
+            let count = db.tickets.len()
+            db.tickets.retain { t => t.id != a.subject || !visible_invite(t, who, a.id, now) }
+            if db.tickets.len() == count { fail missing() }
         }
         _ => return change(mut db, who, a, now)?
     }
     Answer {}
+}
+
+// Process-local deadlines must not move with calendar corrections.
+fn monotonic_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000
 }

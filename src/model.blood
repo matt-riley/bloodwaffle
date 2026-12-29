@@ -80,7 +80,10 @@ struct Place {
     data: str = "{}"
     dataVersion: u64 = 1
     events: Vec<Event> = []
+    eventVersion: u64 = 0
+    pending: u64 = 0
     conversation: Vec<Message> = []
+    usage: Usage = Usage {}
     journal: TurnJournal = TurnJournal {}
     recovery: str = ""
     observed: Vec<Observation> = []
@@ -93,6 +96,8 @@ struct Place {
 @derive(std.Json)
 struct Site {
     schema: u64 = 1
+    ownerClaim: str = ""
+    historySlot: u64 = 0
     next: u64 = 4
     people: Vec<Person>
     places: Vec<Place>
@@ -100,6 +105,7 @@ struct Site {
     grants: Vec<Grant> = []
     tickets: Vec<Ticket> = []
     logins: Vec<Login> = []
+    sends: Vec<SendReceipt> = []
 }
 
 @derive(std.Json)
@@ -114,8 +120,8 @@ struct Action {
     kind: str = ""
     text: str = ""
     folder: str = ""
-    model: str = ""
-    thinking: str = ""
+    model: Option<str> = .None
+    thinking: Option<str> = .None
     flag: bool = false
     token: str = ""
     attachment: u64 = 0
@@ -124,6 +130,12 @@ struct Action {
     wholeWord: bool = false
     useRegex: bool = false
     after: u64 = 0
+    cursor: str = ""
+    serial: u64 = 0
+    requestId: str = ""
+    root: str = ""
+    maxTokens: u64 = 8192
+    contextWindow: u64 = 32768
 }
 
 @derive(std.Json)
@@ -179,7 +191,16 @@ fn mint(mut db: Site) -> u64 {
 }
 
 fn locate(db: Site, id: u64) -> u64 fails { Problem } {
-    for i in 0..db.places.len() { if db.places[i].id == id { return i } }
+    // Place IDs are minted monotonically. read_snapshot validates the
+    // order once, including snapshots from older versions.
+    let lo: u64 = 0
+    let hi = db.places.len()
+    while lo < hi {
+        let i = lo + (hi-lo)/2
+        let key = db.places[i].id
+        if key == id { return i }
+        if key < id { lo = i+1 } else { hi = i }
+    }
     fail missing()
 }
 
@@ -273,6 +294,7 @@ fn new_place(mut db: Site, who: u64, a: Action, now: u64) -> u64 fails { Problem
     let required = if is_chat { PARTICIPATE } else { EDIT }
     let p = check(db, who, a.id, required)?
     if !active(db, a.id) { fail conflict("Restore the parent first.") }
+    if db.places.len() >= 4096 { fail conflict("This site has reached its 4,096-item limit, including archived items.") }
     if a.flag && access(db, who, a.id) < ADMIN { fail denied() }
     if !is_chat && a.kind != "project" && !is_content(a.kind) { fail invalid("Unknown kind.") }
     let parent = db.places[p].kind.clone()
@@ -280,17 +302,20 @@ fn new_place(mut db: Site, who: u64, a: Action, now: u64) -> u64 fails { Problem
     if !a.folder.is_empty() && (who != OWNER || a.kind != "project") { fail denied() }
     if a.text.len() > 262144 || (!is_content(a.kind) && !a.text.is_empty()) { fail invalid("Invalid content. The limit is 256 KiB.") }
     let name = clean_name(a.name)?
+    let direct = who != OWNER && access(db, who, a.id) >= EDIT
+    if direct { grant_space(db)? }
     let id = mint(mut db)
     db.places.push(Place {
         id, parent: a.id, kind: a.kind.clone(), name, folder: a.folder.clone(),
         isolated: a.flag, updated: now, text: a.text.clone(),
     })
-    if who != OWNER && access(db, who, a.id) >= EDIT { db.grants.push(Grant { place: id, subject: who, role: ADMIN }) }
+    if direct { db.grants.push(Grant { place: id, subject: who, role: ADMIN }) }
     id
 }
 
 fn append_event(mut db: Site, i: u64, kind: str, who: u64, name: str, text: str, time: u64, detail: str = "") -> u64 {
     let id = mint(mut db)
+    if kind == "request" { db.places[i].pending += 1 }
     db.places[i].events.push(Event { id, kind: kind.clone(), author: who, name: name.clone(),
         text: text.clone(), time, detail: detail.clone() })
     db.places[i].updated = time
@@ -316,12 +341,21 @@ fn share_role(db: Site, who: u64, id: u64, subject: u64) -> Option<ShareRole> {
 fn set_grant(mut db: Site, id: u64, subject: u64, role: u64, remove: bool) fails { Problem } {
     if subject == OWNER || role > ADMIN { fail invalid("Invalid grant.") }
     if (try person(db, subject)).is_err() && (try group(db, subject)).is_err() { fail missing() }
+    if !remove {
+        for i in 0..db.grants.len() {
+            if db.grants[i].place == id && db.grants[i].subject == subject {
+                db.grants[i].role = role
+                return
+            }
+        }
+        grant_space(db)?
+    }
     db.grants.retain { g => g.place != id || g.subject != subject }
     if !remove { db.grants.push(Grant { place: id, subject, role }) }
 }
 
 fn valid_thinking(value: str) -> bool {
-    value == "" || value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh"
+    value == "" || value == "default" || value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh"
 }
 
 fn validate_model(model: str, thinking: str) fails { Problem } {
@@ -358,8 +392,10 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
                 db.tickets.retain { t => t.person != a.subject && t.issuedBy != a.subject }
             }
         }
+        "retire" => retire(mut db, who, a)?
         "group" => {
             if who != OWNER { fail denied() }
+            if db.groups.len() >= MAX_GROUPS { fail conflict("The site has reached its group limit. Remove an empty group first.") }
             let id = mint(mut db)
             db.groups.push(Group { id, name: clean_name(a.name)? })
             return Answer { id }
@@ -368,6 +404,9 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
             if who != OWNER { fail denied() }
             let g = group(db, a.id)?
             let _ = person(db, a.subject)?
+            if a.flag && !db.groups[g].members.contains(a.subject) && capacity(db).memberships >= MAX_MEMBERSHIPS {
+                fail conflict("The site has reached its membership limit. Remove a group membership first.")
+            }
             db.groups[g].members.retain { m => m != a.subject }
             if a.flag { db.groups[g].members.push(a.subject) }
         }
@@ -384,11 +423,22 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
         }
         "message" | "request" => {
             let i = check(db, who, a.id, PARTICIPATE)?
-            if db.places[i].kind != "session" || !active(db, a.id) { fail invalid("Choose an active session.") }
             if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
+            if db.places[i].kind != "session" && a.kind == "session" {
+                let label = clip(std.text.join(std.text.split_whitespace(a.text), " "), 72)
+                let session = new_place(mut db, who, Action { op:"create", kind:"session", name:label, id:a.id }, now)?
+                i = locate(db, session)?
+            }
+            if db.places[i].kind != "session" || !active(db, db.places[i].id) { fail invalid("Choose an active session.") }
+            if db.places[i].running && db.places[i].events.len() >= 1000 {
+                fail conflict("Wait for this turn to finish before adding to this long session.")
+            }
+            if a.op == "request" {
+                if db.places[i].pending >= 32 { fail conflict("Resolve a pending request first. A session can have up to 32.") }
+            }
             let name = db.people[u].name.clone()
             let id = append_event(mut db, i, a.op, who, name, a.text, now)
-            return Answer { id }
+            return Answer { id, destination: db.places[i].id }
         }
         "edit" | "rename" | "archive" | "privacy" | "defaults" => {
             let admin = a.op == "privacy" || a.op == "defaults"
@@ -409,11 +459,11 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
                 "privacy" => db.places[i].isolated = a.flag
                 "defaults" => {
                     if who != OWNER { fail denied() }
-                    validate_model(a.model, a.thinking)?
+                    validate_model(a.model ?? "", a.thinking ?? "")?
                     if a.text.len() > 32768 { fail invalid("Instructions exceed 32 KiB.") }
                     db.places[i].instructions = a.text.clone()
-                    db.places[i].model = a.model.clone()
-                    db.places[i].thinking = a.thinking.clone()
+                    db.places[i].model = a.model.clone() ?? ""
+                    db.places[i].thinking = a.thinking.clone() ?? ""
                     if db.places[i].kind == "project" {
                         db.places[i].folder = a.folder.clone()
                         db.places[i].trusted = !a.folder.is_empty() && a.flag
@@ -427,4 +477,15 @@ fn change(mut db: Site, who: u64, a: Action, now: u64) -> Answer fails { Problem
         _ => fail invalid("Unknown action.")
     }
     Answer { id: a.id }
+}
+
+test "the place cap counts archived items but lets existing items change" {
+    let db = fresh("Owner", "/work", 1)
+    while db.places.len() < 4096 {
+        let id = mint(mut db)
+        db.places.push(Place { id, parent: 2, name: "Archived", kind: "session", archived: true })
+    }
+    assert (try new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Extra" }, 2)).is_err()
+    let _ = change(mut db, OWNER, Action { op: "rename", id: 2, name: "Home" }, 3)?
+    assert db.places[1].name == "Home"
 }

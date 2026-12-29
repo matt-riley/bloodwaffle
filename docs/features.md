@@ -16,7 +16,7 @@ Documents keep a version history. If someone changes a document while you’re e
 
 With a model configured and machine access, choose **Explore code**, **Review changes** or **Find tests** to draft a prompt. Edit it before sending. Use the paperclip to attach files or switch to a team message. During a run, open the menu beside the prompt to steer the agent or queue a follow-up. Stopping a run leaves completed changes in place.
 
-**Steer agent** lets a running command finish, skips any tools in the batch that have yet to start (including calls awaiting approval) and sends your instructions on the next model request. **Queue follow-up** waits for a reply with no further tool calls. Steering takes priority.
+**Steer agent** lets a running command finish, skips any tools in the batch that have yet to start (including calls awaiting approval) and sends your instructions on the next model request. **Queue follow-up** waits for a reply with no further tool calls. Steering takes priority. On a trusted project, steering and follow-ups expand templates and explicitly named skills at delivery. The transcript keeps what you typed. If trust is off when a message is sent, the model receives the literal text.
 
 Queued messages are saved immediately. **Sent** means the provider completed a reply. **Unsent** means the message never left the queue, for example after a stop, error, restart, loss of access or turn limit. **Delivery unconfirmed** means a request may have reached the provider. Check the session before retrying. Neither status causes an automatic retry. With machine access, choose **Edit and resend** on your message to restore it to an empty composer, review the text and press **Send**.
 
@@ -56,7 +56,7 @@ For an edited tab, **Review Merge** shows the original, your draft and the curre
 
 Missing, oversized or binary files are skipped unless they have a draft. In that case the draft opens read-only with **Copy Draft**. Positions are clamped to the restored text and history entries for missing tabs are removed. Choosing **Skip** during restoration leaves the recovery files for the next launch. The layout file contains only navigation metadata. Undo history, login tokens and terminal sessions are excluded from both files.
 
-The browser Files panel supports previews, new uploads and downloads. The native Mac client can also edit existing project text files up to 512 KiB. It highlights source code, shares Vim motions with the document editor and checks for external changes before replacing a file. The terminal uses a separate pseudo-terminal per connection, with handles bound to the signed-in person and item.
+In the browser, the Files panel supports previews, new uploads and downloads. If the owner changes the project folder or the server restarts, reopen Files and choose the item again. API clients must return the listing’s opaque `root` value on uploads, downloads and each path attachment. Changes compares the worktree with HEAD and can display patches from the most recent 50 first-parent commits. Git review is read-only. A terminal belongs to the login, tab and item that opened it. Closing the panel, opening Files or navigating away hides the shell. Reopen Terminal on the same item to return to it. Hidden shells expire after 20 minutes without input. Choose **End terminal** before moving the project to another folder. Ending the terminal closes its shell and jobs in the same operating system session. Programs that deliberately detach into a new session manage their own lifetime. The native Mac client can also edit existing project text files up to 512 KiB. It highlights source code, shares Vim motions with the document editor and checks for external changes before replacing a file.
 
 ### Git review and commits
 
@@ -85,7 +85,7 @@ Choose **Plan** or send `/plan Add an export command`. The session allows only t
 
 ![A read-only planning session with Review plan and Exit plan actions](planning.png)
 
-1. Use **Review plan** to open the draft. It inherits the session's access and keeps document history. Participants can edit it. Ask ordinary questions in chat without changing the draft. Choose **Revise plan** or send `/plan` followed by the requested changes to ask the agent for a new version. A concurrent edit or a reply without verification steps leaves the proposal in chat.
+1. Use **Review plan** to open the draft. It inherits the session's access and keeps document history. Participants can edit it. Ask ordinary questions in chat without changing the draft. Choose **Revise plan** or send `/plan` followed by the requested changes to ask the agent for a new version. The action uses the version you selected. A concurrent edit or a reply without verification steps leaves the proposal in chat. Steering a pending revision switches to discussion. Choose **Revise plan** again to update the draft.
 2. Include a `## Verification` section with concrete checks. A heading inside a code example does not count. Review the entire draft, including any changes made by other people.
 3. A person with machine access and permission to run the session can select **Approve v… and implement**. Confirm the displayed text. The server rejects a stale version, a different document or a changed project folder. Implementation uses the approved text and the current owner settings.
 
@@ -97,13 +97,15 @@ Ask “Where is the input validated, and which files call that function?” The 
 
 The catalog honours local `.gitignore`, `.ignore` and Git exclude rules. It skips symlinks, private application data, known credential paths and common dependency directories. An ignore rule limits discovery. It does not prevent an explicit file read. Scans are bounded to 4,096 files, 1 MiB per text file and 16 MiB of text per pass. Narrow a partial result with `path`. If matching files change while paging, restart the search without its cursor.
 
+Up to two project navigation tools scan in the background across the site. Additional searches wait for a slot. Stopping a turn discards its results, though the worker may finish reading files before it releases its slot. Read access and output limits are checked again before delivery.
+
 ### Review and file changes
 
 Bloodwaffle checks agent calls locally. It rejects recognised credential paths, including paths in Git revisions, and dangerous operations such as raw disk writes, scheduling jobs and deleting a filesystem root. Destructive commands, remote writes, changes to automation or agent instructions and unfamiliar shell commands require an explicit decision. Inspect the reason and arguments before approving. The agent cannot approve its own call.
 
 The server blocks writes containing recognised key formats. An assignment that might contain a credential prompts for review. Previews and tool results mask sensitive values with `[redacted]`. Decline the request if you cannot verify the intended change. The checks can miss secrets and cannot interpret every shell command. Keep secrets out of the project.
 
-The agent must read an existing file before replacing or editing it. Bloodwaffle compares its content with the session's last observation and checks again before publishing a replacement. If another editor changes it, the agent must read it again. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
+The agent must read an existing file before replacing or editing it. Bloodwaffle compares its content with the session's last observation and checks again before publishing a replacement. If another editor changes it, the agent must read it again. A partial or masked read permits targeted edits only. The agent cannot write a redaction placeholder. A replacement must preserve the file owner, group and permissions or the operation fails. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
 
 With read access, the next prompt can report changed files and Git HEAD movement. The session tracks up to 256 directly observed files and samples up to 512 project files at a Git root between successful turns. The notice names up to 12 changed paths. Reverted changes and files outside the sample may go unnoticed.
 
@@ -113,7 +115,7 @@ After a restart, inspect **Recovery** in the session. It lists completed tools a
 
 After code edits, **Verification** lists relevant check commands and their exit results. Another code edit invalidates earlier checks. A passing syntax check only establishes that the command exited successfully. An unrelated command, a masked failure like `test-command || true` or a command launched in the background cannot establish a pass.
 
-For unverified work the agent receives a private reminder to check the current changes or explain the gap. A new failure can trigger another reminder, up to three per turn. These extra model requests count toward the turn limit. The reminder never runs commands or enables Bash. With read access, bounded before-and-after scans also detect source changes made while Bash ran. Documentation-only changes, reverted edits and ignored output normally need no reminder. The checks are heuristic, so review the diff and exercise important behaviour yourself.
+For unverified work the agent receives a private reminder to check the current changes or explain the gap. A changed file revision or a new failure can trigger another reminder, up to three per turn. Repeating an identical write does not renew a reminder. A successful test command with an explicit zero or skipped-only summary is marked **No tests ran**. When no supported summary reports a passing count, the report shows **test count unknown**. Both leave the edit unverified unless another check covers it. These extra model requests count toward the turn limit. The reminder never runs commands or enables Bash. If you steer during verification, the last complete answer appears before your new instruction. With read access, bounded before-and-after scans also detect source changes made while Bash ran. Documentation-only changes, reverted edits and ignored output normally need no reminder. The checks are heuristic, so review the diff and exercise important behaviour yourself.
 
 Bloodwaffle saves the last complete answer before asking for verification. A completed replacement supersedes it. If the request fails, you stop the run or the server restarts, the session keeps that answer and flags the interrupted verification.
 
@@ -121,7 +123,7 @@ Bloodwaffle saves the last complete answer before asking for verification. A com
 
 The owner can explicitly enable **Load project instructions, skills and templates** for a folder. Only the configured folder is scanned. Choose this after reviewing its contents. A different folder needs its own decision.
 
-- Instructions use the first matching file, starting with `AGENTS.override.md`, `AGENTS.md`, then the supported casing variants and `CLAUDE.md`.
+- Instructions use the first non-empty file, starting with `AGENTS.override.md`, `AGENTS.md`, then the supported casing variants and `CLAUDE.md`. A higher-priority file that cannot be read as UTF-8 within 64 KiB stops the run and names the file. Fix it or remove it before retrying.
 - `.bloodwaffle/prompts/review.md` defines `/review`. Templates accept `$1`, `$2`, `$@` and `$ARGUMENTS`. Expansion treats the arguments as text.
 - `.bloodwaffle/skills/check/SKILL.md` or `.agents/skills/check/SKILL.md` defines `@check`. Include a front matter `description` and optionally `name`. Use `disable-model-invocation: true` to omit a skill from automatic suggestions to the model. An explicit mention includes the skill text.
 - Use `@` in the composer to find a document you can read. Attach at most eight items totaling 4 MiB per prompt. Each text attachment is limited to 256 KiB. The client also accepts PNG, JPEG, GIF and WebP.
@@ -152,7 +154,7 @@ The bridge also provides `state.get()`, `presence.set(value)`, `presence.watch(c
 | CLI, HTTP routes and persistence | `src/main.blood`, `server.blood`, `storage.blood` |
 | Roles, invitations and filtered views | `src/model.blood`, `auth.blood`, `views.blood` |
 | Agent loop and context | `src/workers.blood`, `project.blood`, `messages.blood` |
-| Project navigation | `src/catalog.blood`, `search.blood`, `symbols.blood`, `imports.blood` |
+| Project navigation | `src/catalog.blood`, `scans.blood`, `search.blood`, `symbols.blood`, `imports.blood` |
 | Planning and tool policy | `src/planning.blood`, `guardrail.blood`, `credentials.blood` |
 | Change detection and recovery | `src/drift.blood`, `sampling.blood`, `recovery.blood` |
 | Verification | `src/checks.blood`, `verification.blood` |

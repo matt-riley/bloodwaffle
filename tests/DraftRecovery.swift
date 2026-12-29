@@ -149,7 +149,7 @@ extension NativeIntegration {
 
         // Empty edits are real edits. Never recreate a deleted file or write
         // through a now-binary or unavailable path.
-        let old = ProjectFiles(directory: false, files: [], text: "before", preview: "", editToken: "old")
+        let old = ProjectFiles(directory: false, files: [], text: "before", preview: "", root: nil, editToken: "old")
         let missing = ProjectDraft(id: file.id, folder: file.folder, path: "Samples/missing", file: old)!
         let binary = ProjectDraft(id: file.id, folder: file.folder, path: "Samples/binary", file: old)!
         let unavailable = EditorTabs(missing)

@@ -191,7 +191,7 @@ struct FilePreview: View {
                     editable = ProjectDraft(id: id, folder: folder, path: path, file: file)
                 }
                 else if ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"].contains((path as NSString).pathExtension.lowercased()) {
-                    let data = try await store.api.download(id: id, path: path)
+                    let data = try await store.api.download(id: id, path: path, root: file.root)
                     try Task.checkCancellation()
                     image = await Self.thumbnail(data)
                     if image == nil { message = file.preview }

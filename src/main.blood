@@ -1,18 +1,21 @@
 namespace bloodwaffle
 
-const VERSION: str = "0.1.2" // x-release-please-version
+const VERSION: str = "0.1.5" // x-release-please-version
 const HELP: str = """
 Bloodwaffle · a self-hosted coding workspace
 
-bloodwaffle [server|login|status|stop|paths] [options]
+bloodwaffle [server|login|status|stop|paths|backup|restore] [options]
 
   server             Run in the foreground on loopback (default)
   login              Issue a fresh one-use owner link for this server
-  status             Show the running server's address and PID
+  status             Show the running server's address, PID and build
   stop               Ask the local server to shut down
   paths              Show the private data directory
+  backup             Save a private site snapshot and print its path
+  restore            Restore --from FILE into a new --dir PATH
 
   --dir PATH         Private data directory (default ~/.bloodwaffle)
+  --from FILE        Trusted site snapshot to restore
   --folder PATH      Initial project folder (default current directory)
   --owner NAME       Initial owner name
   --port NUMBER      Loopback port (default 8798)
@@ -24,23 +27,30 @@ bloodwaffle [server|login|status|stop|paths] [options]
 """
 
 @derive(std.Json)
-struct Info { pid: i32, base: str, publicHost: str, started: u64, instance: str }
+struct Info {
+    pid: i32, base: str, publicHost: str, started: u64, instance: str
+    // Servers predating the desktop handshake have neither of these fields.
+    version: str = "unknown"
+    compatibility: u64 = 0
+}
 
-fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { Native } fails { Problem } {
+fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { HostControl } fails { Problem } {
     let cmd = "server"
     let cfg = Config { dir: "$home/.bloodwaffle", folder: ".", owner: user.clone() }
     let i: u64 = 0
+    let specified = false
     if !args.is_empty() && !args[0].starts_with("-") { cmd = args[0].clone(); i = 1 }
     while i < args.len() {
         let key = args[i]
         if key == "-h" || key == "--help" { return ("help", cfg) }
         if key == "--version" { return ("version", cfg) }
         if key == "--no-login-link" { cfg.quiet = true; i += 1; continue }
-        if key == "--watch-parent" { cfg.parent = Native.parent_pid(); i += 1; continue }
+        if key == "--watch-parent" { cfg.parent = HostControl.parent_pid(); i += 1; continue }
         let value = args.get(i + 1) ?? fail invalid("Missing value for $key.")
         if value.is_empty() { fail invalid("Missing value for $key.") }
         match key {
-            "--dir" => cfg.dir = value
+            "--dir" => { cfg.dir = value; specified = true }
+            "--from" => cfg.source = value
             "--owner" => cfg.owner = clean_name(value)?
             "--folder" => cfg.folder = value
             "--web" => cfg.web = value
@@ -66,6 +76,8 @@ fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { Native }
         i += 2
     }
     if home.is_empty() && cfg.dir == "/.bloodwaffle" { fail invalid("Set HOME or pass --dir.") }
+    if cmd == "restore" && (!specified || cfg.source.is_empty()) { fail invalid("Use restore --from FILE --dir NEW_DIRECTORY.") }
+    if cmd != "restore" && !cfg.source.is_empty() { fail invalid("--from is only valid with restore.") }
     (cmd, cfg)
 }
 
@@ -73,19 +85,31 @@ fn store_info(info: Info, dir: str) needs { std.sys.Fs } fails { Problem } {
     std.sys.Fs.write_atomic("$dir/server.json", std.json.encode(info)) ?? fail unavailable("Cannot write the server status.")
 }
 
-fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     let now = timestamp()
-    if rt.lastCheck + 500 <= now {
-        rt.lastCheck = now
-        if rt.cfg.parent != 0 && Native.parent_pid() != rt.cfg.parent { return .Stop }
+    rt.uptime = monotonic_ms()
+    if rt.lastCheck + 500 <= rt.uptime {
+        rt.lastCheck = rt.uptime
+        if rt.cfg.parent != 0 && HostControl.parent_pid() != rt.cfg.parent {
+            // A deliberate desktop handoff is scoped to this exact child.
+            // An unexpected parent exit or a stale file still stops it.
+            let marker = "${rt.cfg.dir}/keep-running"
+            if (std.sys.Fs.read_text(marker) ?? "") != rt.instance { return .Stop }
+            rt.cfg.parent = 0
+            std.sys.Fs.remove(marker) ?? ()
+        }
         close_shells(mut rt, now)
         if (std.sys.Fs.read_text("${rt.cfg.dir}/stop") ?? "") == rt.instance { return .Stop }
     }
-    if !rt.jobs.is_empty() || rt.dirty || !rt.online.is_empty() { tick(mut rt, now) }
+    collect_reapers(mut rt.reapers)
+    if !rt.reviews.queue.is_empty() || !rt.reviews.workers.is_empty() {
+        provide { std.sys.SystemFs } { poll_reviews(mut rt.reviews, rt.uptime) }
+    }
+    if !rt.jobs.is_empty() || !rt.scans.threads.is_empty() || !rt.scans.inspections.is_empty() || rt.dirty || !rt.online.is_empty() { tick(mut rt, now) }
     .Continue
 }
 
-fn flush(mut rt: Runtime) needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
+fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
     for _ in 0..rt.jobs.len() {
         let .Ok(job) = try rt.jobs.pop_linear() else { break }
         job.stopping = true
@@ -94,7 +118,7 @@ fn flush(mut rt: Runtime) needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Pro
     save(rt.db, rt.cfg.dir)?
 }
 
-fn server(cfg: Config) needs { Native, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process } fails { Problem } {
+fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Threads } fails { Problem } {
     let now = timestamp()
     let web = assets(cfg.web)?
     let db = load_site(cfg.dir, cfg.owner, cfg.folder, now)?
@@ -104,9 +128,10 @@ fn server(cfg: Config) needs { Native, std.sys.Env, std.sys.Stdio, std.sys.Clock
     defer { std.sys.Net.close(move listener) ?? () }
     let signals = std.sys.Signals.open([.Int, .Term]) ?? fail unavailable("Cannot receive process signals.")
     defer signals.close() ?? ()
-    let info = Info { pid: Native.pid(), base: addr.clone(), publicHost: cfg.host.clone(), started: now, instance: secret()? }
+    let info = Info { pid: HostControl.pid(), base: addr.clone(), publicHost: cfg.host.clone(), started: now, instance: secret()?, version: VERSION, compatibility: 1 }
     // A CLI link issued against an earlier process cannot sign in here.
     std.sys.Fs.remove("${cfg.dir}/login.json") ?? ()
+    std.sys.Fs.remove("${cfg.dir}/keep-running") ?? ()
     store_info(info, cfg.dir)?
     defer {
         std.sys.Fs.remove("${cfg.dir}/server.json") ?? ()
@@ -134,7 +159,7 @@ fn server(cfg: Config) needs { Native, std.sys.Env, std.sys.Stdio, std.sys.Clock
     }
 }
 
-fn run(args: Vec<str>) needs { Native, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process } fails { Problem } {
+fn run(args: Vec<str>) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Threads } fails { Problem } {
     let (cmd, cfg) = parse(args, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("USER") ?? "Owner")?
     for key in ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "LC_ALL", "TERM"] {
         if std.sys.Env.var(key) is .Some(v) { cfg.shell_env.push("$key=$v") }
@@ -142,16 +167,28 @@ fn run(args: Vec<str>) needs { Native, std.sys.Env, std.sys.Stdio, std.sys.Clock
     if cmd == "help" { std.sys.Stdio.write_out("$HELP\n") ?? (); return }
     if cmd == "version" { std.sys.Stdio.write_out("bloodwaffle $VERSION\n") ?? (); return }
     if cmd == "paths" { std.sys.Stdio.write_out("${cfg.dir}\n") ?? (); return }
+    HostControl.private_mode()
+    if cmd == "backup" {
+        let path = backup_site(cfg.dir)?
+        std.sys.Stdio.write_out("$path\n") ?? fail unavailable("Could not print the backup path.")
+        return
+    }
+    if cmd == "restore" {
+        restore_site(cfg.source, cfg.dir)?
+        std.sys.Stdio.write_out("Restored site to ${cfg.dir}. Start the server to issue a new owner link.\n") ?? ()
+        return
+    }
     if cmd != "server" && cmd != "login" && cmd != "status" && cmd != "stop" { fail invalid("Unknown command. See --help.") }
-    Native.private_mode()
     if cmd == "server" {
         std.sys.Fs.make_dir_all(cfg.dir) ?? fail unavailable("Unable to create the private data directory.")
     }
-    let fd = Native.open_dir(cfg.dir, 1)
+    let fd = HostControl.open_dir(cfg.dir, 1)
+    if fd == -3 { fail unavailable("No server is running. Data directory does not exist: ${cfg.dir}") }
+    if fd == -4 { fail unavailable("Could not lock the data directory. Check filesystem locking support.") }
     if fd == -1 { fail unavailable("Use a private data directory owned by you with mode 0700.") }
     cfg.dir = canonical(cfg.dir)?
     if fd >= 0 {
-        defer Native.unlock(fd)
+        defer HostControl.unlock(fd)
         if cmd != "server" { fail unavailable("No server is running in ${cfg.dir}.") }
         cfg.folder = folder_path(cfg.folder)?
         if cfg.folder == cfg.dir || cfg.folder.starts_with("${cfg.dir}/") { fail invalid("Choose a folder outside the data directory.") }
@@ -174,12 +211,12 @@ fn run(args: Vec<str>) needs { Native, std.sys.Env, std.sys.Stdio, std.sys.Clock
             std.sys.Fs.write_atomic("${cfg.dir}/stop", info.instance) ?? fail unavailable("Could not request shutdown.")
             std.sys.Stdio.write_out("Shutdown requested.\n") ?? ()
         }
-        _ => std.sys.Stdio.write_out("${info.base} (pid ${info.pid})\n${cfg.dir}\n") ?? ()
+        _ => std.sys.Stdio.write_out("${info.base} (pid ${info.pid})\n${cfg.dir}\nServer ${info.version} (compatibility ${info.compatibility})\n") ?? ()
     }
 }
 
 pub fn main() -> u8 {
-    provide { Native, std.sys.Host } {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
         try { run(std.os.args())?; 0u8 } catch {
             Problem { error, .. } => { std.sys.Stdio.eprintln("bloodwaffle: $error"); 1u8 }
         }

@@ -35,6 +35,7 @@ export async function repository(folder) {
   git("add", "note.txt");
   await writeFile(join(folder, "note.txt"), "New line\nAnother\n");
   await writeFile(join(folder, "extra.txt"), "Untracked\n");
+  return git;
 }
 
 // A minimal PATH and an empty HOME isolate the fixture. Only the model is
@@ -47,7 +48,15 @@ async function listen(server) {
 
 export async function setup(
   t,
-  { quiet = false, host = "", respond, blank = false, onModel } = {},
+  {
+    quiet = false,
+    host = "",
+    respond,
+    blank = false,
+    onModel,
+    reasoning = false,
+    toolPath = false,
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "bloodwaffle-integration-"));
   const dir = join(root, "data"),
@@ -180,6 +189,7 @@ export async function setup(
               {
                 id: "test-model",
                 name: "Test",
+                reasoning,
                 input: ["text", "image"],
                 contextWindow: 32768,
                 maxTokens: 4096,
@@ -193,7 +203,7 @@ export async function setup(
   const exe = resolve(process.env.BW_BINARY || "bloodwaffle");
   const env = {
     HOME: root,
-    PATH: "/usr/bin:/bin",
+    PATH: (toolPath ? join(root, "tools") + ":" : "") + "/usr/bin:/bin",
     TERM: "xterm-256color",
     BW_TEST_PROVIDER_KEY: "disposable-server-only",
   };
@@ -241,7 +251,7 @@ export async function setup(
     }
     throw new Error("server startup: " + errors);
   };
-  async function api(token, body, status = 200, extra = {}) {
+  async function api(token, body, status = 200, extra = {}, polls = 0) {
     const r = await fetch(base + "/api", {
       method: "POST",
       headers: {
@@ -254,6 +264,18 @@ export async function setup(
       signal: AbortSignal.timeout(5000),
     });
     const text = await r.text();
+    if (r.status === 202 && body.op === "changes" && status !== 202) {
+      const { pending } = JSON.parse(text);
+      assert.ok(pending && polls < 500, "Review did not complete");
+      await delay(35);
+      return api(
+        token,
+        { op: "changes", id: body.id, token: pending },
+        status,
+        extra,
+        polls + 1,
+      );
+    }
     assert.equal(
       r.status,
       status,

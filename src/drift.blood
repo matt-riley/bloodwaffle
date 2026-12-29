@@ -3,7 +3,7 @@ namespace bloodwaffle
 // One session's observations never refresh another session's write authority.
 // The key is a canonical path, so changing project folders changes the key.
 @derive(std.Json)
-struct Observation { path: str, hash: str, reported: str = "" }
+struct Observation { path: str, hash: str, reported: str = "", complete: bool = false }
 
 fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
     let st = try std.sys.Fs.lstat(path)
@@ -21,33 +21,37 @@ fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
     fingerprint(text)
 }
 
-fn remember_file(mut seen: Vec<Observation>, path: str, hash: str) {
+fn remember_file(mut seen: Vec<Observation>, path: str, hash: str, complete: bool = true) {
     seen.retain { item => item.path != path }
     if seen.len() >= 256 { seen.drop_front(1) }
-    seen.push(Observation { path: path.clone(), hash: hash.clone() })
+    seen.push(Observation { path: path.clone(), hash: hash.clone(), complete })
 }
 
 fn stale_file() -> Problem {
     conflict("The file changed since it was read. Read it again and reconsider the change before retrying.")
 }
 
-fn check_revision(seen: Vec<Observation>, path: str, hash: str) fails { Problem } {
+fn check_revision(seen: Vec<Observation>, path: str, hash: str, replace: bool = false) -> bool fails { Problem } {
     for obs in seen {
         if obs.path != path { continue }
         if obs.hash != hash { fail stale_file() }
-        return
+        if replace && hash != "missing" && !obs.complete {
+            fail conflict("The read was incomplete or masked. Use a targeted edit, or read the complete file before replacing it.")
+        }
+        return obs.complete
     }
     if hash != "missing" { fail conflict("Read the existing file before editing or overwriting it.") }
+    true
 }
 
-fn drift_note(mut session: Place, opts: Settings, dir: str) -> str needs { Native, std.sys.Fs } {
+fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, dir: str) -> str needs { Native, std.sys.Fs } {
     if !opts.coding.read { return "" }
     let changed: Vec<str> = []
     let more: u64 = 0
     let moved = false
     let partial = false
     let known: Vec<str> = []
-    for obs in mut session.observed {
+    for obs in mut observed {
         let .Ok(rel) = try std.text.strip_prefix(obs.path, "${opts.folder}/") else { continue }
         known.push(rel.clone())
         let current = disk_hash(obs.path) ?? "unavailable"
@@ -56,11 +60,11 @@ fn drift_note(mut session: Place, opts: Settings, dir: str) -> str needs { Nativ
         obs.reported = current
         if changed.len() < 12 { changed.push(q(rel)) } else { more += 1 }
     }
-    if session.baseline.root == opts.folder {
+    if baseline.root == opts.folder {
         let current = sample_project(opts, dir, false)
-        moved = !current.head.is_empty() && current.head != session.baseline.head
-        partial = current.partial || session.baseline.partial
-        for delta in differences(session.baseline, current) {
+        moved = !current.head.is_empty() && current.head != baseline.head
+        partial = current.partial || baseline.partial
+        for delta in differences(baseline, current) {
             if known.contains(delta.path) { continue }
             if changed.len() < 12 { changed.push(q(delta.path)) } else { more += 1 }
         }

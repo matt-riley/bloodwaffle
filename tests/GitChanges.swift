@@ -79,6 +79,15 @@ extension NativeIntegration {
             precondition(value, "Git integration failed on line \(line)")
         }
 
+        // A worker returns a ticket, then pages the diff by UTF-8 byte offset.
+        // Reviewing a file must include its tail before it can be staged.
+        let long = String(repeating: "line 🧇\n", count: 16000) + "last line\n"
+        try write("long.txt", long)
+        let paged = try await review("long.txt", "unstaged")
+        check(paged.patch.utf8.count > 131072 && paged.patch.hasSuffix("+last line\n"))
+        check(paged.patch.components(separatedBy: "+line 🧇\n").count == 16001)
+        try fs.removeItem(at: url("long.txt"))
+
         let literal = ":(glob)* [new].txt"
         let other = "-another file"
         try write(literal, "first\n")

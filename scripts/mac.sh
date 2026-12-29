@@ -1,7 +1,11 @@
 #!/bin/sh
 # Build both executables for the same architecture. The server embeds the UI.
 set -eu
-app=build/Bloodwaffle.app
+mkdir -p build
+stage="$(mktemp -d build/bundle.XXXXXX)"
+trap 'rm -rf "$stage"' EXIT
+dest=build/Bloodwaffle.app
+app="$stage/Bloodwaffle.app"
 contents="$app/Contents"
 mkdir -p mac/build "$contents/MacOS" "$contents/Resources"
 export SDKROOT
@@ -27,15 +31,22 @@ install -m 644 build/ghostty/checkouts/DisplayLink/LICENSE "$contents/Resources/
 ditto "$products/GhosttyKit_GhosttyTerminal.bundle" "$contents/Resources/GhosttyKit_GhosttyTerminal.bundle"
 # The Blood linker drives clang, which needs Swift's back-deployment archives.
 swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
-(cd mac && LIBRARY_PATH="$swift_lib${LIBRARY_PATH:+:$LIBRARY_PATH}" blood build "$@" -o ../build/desktop)
+(cd mac && LIBRARY_PATH="$swift_lib${LIBRARY_PATH:+:$LIBRARY_PATH}" blood build "$@" -o "../$contents/MacOS/Bloodwaffle")
 cp mac/Info.plist "$contents/Info.plist"
-plutil -replace CFBundleShortVersionString -string "$(cat version.txt)" "$contents/Info.plist"
-plutil -replace CFBundleVersion -string "$(cat version.txt)" "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"
-cp mac/Bloodwaffle.icns "$contents/Resources/"
-cp build/desktop "$contents/MacOS/Bloodwaffle"
+for key in CFBundleShortVersionString CFBundleVersion; do
+  test "$(plutil -extract "$key" raw "$contents/Info.plist")" = "$(cat version.txt)"
+done
+sh scripts/notices.sh "$stage/legal"
+cp mac/Bloodwaffle.icns "$stage/legal/NOTICE.txt" "$contents/Resources/"
 cp "${BW_BINARY:-bloodwaffle}" "$contents/MacOS/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$contents/MacOS/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --deep "$app"
-echo "Built $app"
+# Replace the generated bundle only after a clean build passes verification.
+if [ -e "$dest" ] || [ -L "$dest" ]; then mv "$dest" "$stage/previous"; fi
+if ! mv "$app" "$dest"; then
+  if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then mv "$stage/previous" "$dest"; fi
+  exit 1
+fi
+echo "Built $dest"

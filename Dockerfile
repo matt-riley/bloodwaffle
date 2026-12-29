@@ -1,5 +1,5 @@
-# syntax=docker/dockerfile:1
-FROM node:24-trixie-slim AS builder
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS builder
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential clang libssl-dev libcurl4-openssl-dev \
  && rm -rf /var/lib/apt/lists/*
@@ -22,11 +22,11 @@ COPY scripts/assets.mjs scripts/build.mjs ./scripts/
 RUN BLOOD_CPU=generic node scripts/build.mjs
 COPY LICENSE ./
 COPY notices ./notices
-RUN cp /opt/blood/LICENSE /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt web/vendor/LICENSE-* notices/
+RUN cp /opt/blood/LICENSE notices/Blood-LICENSE && cp /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt web/vendor/LICENSE-* notices/
 COPY tests ./tests
 RUN --network=none node --test tests/server.test.mjs
 
-FROM debian:trixie-slim AS app
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep bash \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1000 -s /bin/bash waffle

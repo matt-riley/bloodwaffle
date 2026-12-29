@@ -1,29 +1,38 @@
 namespace bloodwaffle
 
-extern service Native {
+// Thread-safe wrappers use only caller-owned buffers and resources. A
+// terminal reaper takes exclusive ownership of the closed handle and PID.
+shareable extern service Native {
+    fn term_close(pid: i32, fd: i32) = "bw_term_close"
+    fn preserve_group(original: [u8], staged: [u8], mode: u32) -> i32 = "bw_preserve_group"
+    fn project_group(parent: [u8], path: [u8]) -> i32 = "bw_project_group"
+    fn real(path: [u8], mut buf: [u8]) -> i32 = "bw_real"
+    fn file_writable(path: [u8]) -> i32 = "bw_file_writable"
+    fn replace_file(path: [u8], prior: [u8], text: [u8], temp: [u8]) -> i32 = "bw_replace_file"
+    fn sha(data: [u8], mut buf: [u8]) = "bw_sha"
+}
+
+extern service HostControl {
     fn connect(url: [u8], headers: [u8], body: [u8]) -> i32 = "bw_connect"
     fn receive(id: i32, mut bytes: [u8]) -> i32 = "bw_receive"
+    fn http_status(id: i32) -> i32 = "bw_status"
+    fn retry_after(id: i32) -> u64 = "bw_retry_after"
     fn disconnect(id: i32) = "bw_disconnect"
     fn private_mode() = "bw_private_mode"
     fn open_dir(path: [u8], lock: i32) -> i32 = "bw_private"
     fn unlock(fd: i32) = "bw_unlock"
-    fn real(path: [u8], mut buf: [u8]) -> i32 = "bw_real"
-    fn file_writable(path: [u8]) -> i32 = "bw_file_writable"
-    fn replace_file(path: [u8], prior: [u8], text: [u8], temp: [u8]) -> i32 = "bw_replace_file"
     fn bin_dir(mut buf: [u8]) -> i32 = "bw_bin_dir"
-    fn sha(data: [u8], mut buf: [u8]) = "bw_sha"
     fn term_open(folder: [u8], mut fd: [i32]) -> i32 = "bw_term_open"
     fn term_size(fd: i32, cols: i32, rows: i32) -> i32 = "bw_term_size"
     fn term_write(fd: i32, data: [u8]) -> i32 = "bw_term_write"
     fn term_read(fd: i32, mut data: [u8]) -> i32 = "bw_term_read"
-    fn term_close(pid: i32, fd: i32) = "bw_term_close"
     fn pid() -> i32 = "bw_pid"
     fn parent_pid() -> i32 = "bw_parent_pid"
 }
 
-fn adjacent_web() -> str needs { Native } fails { Problem } {
+fn adjacent_web() -> str needs { HostControl } fails { Problem } {
     let buf = Vec.filled(4096, 0u8)
-    let n = Native.bin_dir(mut buf)
+    let n = HostControl.bin_dir(mut buf)
     if n < 0 { fail unavailable("Unable to locate the web directory. Set --web.") }
     let dir = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? fail invalid("Expected a UTF-8 path.")
     "$dir/web"
@@ -57,11 +66,7 @@ fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys
         save(db, dir)?
         return db
     }
-    let text = std.sys.Fs.read_text(path) ?? fail unavailable("Cannot read site.json.")
-    let db = std.json.decode<Site>(text) ?? fail unavailable("Invalid site.json. Restore a backup before starting.")
-    if db.schema != 1 || db.people.is_empty() || db.places.is_empty() || db.people[0].id != OWNER || db.places[0].id != ROOT {
-        fail unavailable("Unexpected site format.")
-    }
+    let db = read_snapshot(path)?
     for i in 0..db.places.len() {
         if db.places[i].running {
             db.places[i].running = false
@@ -81,6 +86,52 @@ fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys
     db
 }
 
+fn read_snapshot(path: str) -> Site needs { std.sys.Fs } fails { Problem } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, std.sys.MAX_FILE_LEN) ?? fail unavailable("Cannot read the site snapshot.")
+    let text = bytes.to_str() ?? fail unavailable("Invalid site encoding.")
+    let db = std.json.decode<Site>(text) ?? fail unavailable("Invalid site.json. Restore a backup before starting.")
+    if db.schema != 1 || db.people.is_empty() || db.places.is_empty() || db.people[0].id != OWNER || db.places[0].id != ROOT {
+        fail unavailable("Unexpected site format.")
+    }
+    let prior: u64 = 0
+    for i in 0..db.places.len() {
+        if db.places[i].id <= prior || db.places[i].id >= db.next || db.places[i].parent >= db.places[i].id {
+            fail unavailable("Invalid place ordering in the site snapshot.")
+        }
+        prior = db.places[i].id
+        let pending: u64 = 0
+        for e in db.places[i].events { if e.kind == "request" { pending += 1 } }
+        db.places[i].pending = pending
+    }
+    db
+}
+
+fn backup_site(dir: str) -> str needs { Native, HostControl, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Problem } {
+    if HostControl.open_dir(dir, 0) != 0 { fail unavailable("Use a private data directory owned by you with mode 0700.") }
+    // One open sees an entire committed site, even across an atomic rename.
+    let db = read_snapshot("$dir/site.json")?
+    let suffix = secret()?
+    let path = "${canonical(dir)?}/backup-${timestamp()}-${suffix[0..16]}.json"
+    if !write_snapshot(db, path) { fail unavailable("Cannot write the backup.") }
+    path
+}
+
+fn restore_site(path: str, dir: str) needs { HostControl, std.sys.Fs } fails { Problem } {
+    let db = read_snapshot(path)?
+    // Never overwrite an installation, including a stopped one. Do not
+    // revive browser credentials, old invites or pending send receipts.
+    std.sys.Fs.create_dir_mode(dir, 448) ?? fail unavailable("Restore needs a new directory. Choose an unused --dir path.")
+    let fd = HostControl.open_dir(dir, 1)
+    if fd < 0 { fail unavailable("Cannot lock the new directory for restore.") }
+    defer HostControl.unlock(fd)
+    db.logins.clear()
+    db.tickets.clear()
+    db.sends.clear()
+    db.ownerClaim = ""
+    db.historySlot = 0
+    save(db, dir)?
+}
+
 @derive(std.Json)
 struct LocalLink { digest: str, expires: u64 }
 
@@ -91,12 +142,14 @@ fn owner_link(dir: str, base: str, now: u64) -> str needs { std.sys.Fs, std.sys.
     "$base/#owner=$key"
 }
 
-fn claim_owner(dir: str, digest: str, now: u64) needs { std.sys.Fs } fails { Problem } {
+fn claim_owner(mut db: Site, dir: str, digest: str, now: u64) needs { std.sys.Fs } fails { Problem } {
     let bad = Problem { status: 410, error: "Owner link is invalid or expired. Run bloodwaffle login for a new one." }
     let text = std.sys.Fs.read_text("$dir/login.json") ?? fail bad
     let link = std.json.decode<LocalLink>(text) ?? fail bad
-    if now >= link.expires || digest != link.digest { fail bad }
-    std.sys.Fs.remove("$dir/login.json") ?? fail bad
+    if now >= link.expires || digest != link.digest || db.ownerClaim == digest { fail bad }
+    // Commit the receipt and the session in the same atomic site update.
+    // A concurrently issued CLI link must never be removed by this request.
+    db.ownerClaim = digest.clone()
 }
 
 test "private storage loads and interrupted runs are reconciled" {

@@ -26,3 +26,25 @@ void waffle_error(const char *p, size_t n) {
         [alert runModal];
     }
 }
+
+int32_t waffle_version(char *out, size_t len) {
+    @autoreleasepool {
+        NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        const char *v = version.UTF8String;
+        if (!v || strlen(v) > len) return -1;
+        memcpy(out, v, strlen(v));
+        return (int32_t)strlen(v);
+    }
+}
+
+int32_t waffle_confirm(const char *p, size_t n) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Connect to the running server?";
+        alert.informativeText = string(p, n);
+        [alert addButtonWithTitle:@"Connect"];
+        [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\e";
+        return [alert runModal] == NSAlertFirstButtonReturn;
+    }
+}
