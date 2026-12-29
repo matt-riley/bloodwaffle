@@ -539,7 +539,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         let received = chunk.view_of()[0..n.to_u64()]
         if status == 200 {
             feed(mut job.flow, job.model.api, received)
-            db.places[i].usage = job.flow.usage.clone()
+            db.places[i].usage = reported_usage(job.flow.usage)
             if job.flow.error.is_empty() { return true }
         } else if job.flow.buffer.len() + received.len() <= ERROR_BYTES {
             job.flow.buffer.push_bytes(received)
@@ -551,7 +551,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     HostControl.disconnect(job.connection)
     job.connection = 0
     if n == -200 { end_stream(mut job.flow, job.model.api) }
-    db.places[i].usage = job.flow.usage.clone()
+    db.places[i].usage = reported_usage(job.flow.usage)
     if !job.flow.error.is_empty() {
         job.error = provider_detail(job.flow.error, job.model.key)
         if job.error.is_empty() { job.error = "The provider refused this request." }
@@ -769,7 +769,9 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         .Ok(handle) => {
             job.connection = handle
             job.lastByte = job.uptime
-            db.places[i].usage = job.flow.usage.clone()
+            if job.round > 1 { job.flow.usage.turn = db.places[i].usage.turn.clone() }
+            job.flow.usage.session = db.places[i].usage.session.clone()
+            db.places[i].usage = reported_usage(job.flow.usage)
         }
         .Err(e) => {
             mark_unsent(mut db.places[i], job.sending)

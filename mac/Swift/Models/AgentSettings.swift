@@ -152,18 +152,61 @@ extension ModelOptions {
     }
 }
 
+struct UsageTotals: Decodable {
+    let requests, inputReports, outputReports, cachedReports, creationReports: UInt64
+    let inputTokens, outputTokens, cachedTokens, creationTokens: UInt64
+
+    func details(_ title: String, last: Bool = false) -> UsageDetails {
+        var items: [String] = []
+        if !last { items.append("\(requests) " + (requests == 1 ? "request" : "requests")) }
+        func add(_ name: String, _ count: UInt64, _ reports: UInt64, required: Bool = false) {
+            if reports == 0 {
+                if required { items.append("unknown " + name) }
+                return
+            }
+            let coverage = reports < requests ? " (\(reports)/\(requests) reported)" : ""
+            items.append("\(count) \(name)" + coverage)
+        }
+        add("input", inputTokens, inputReports, required: true)
+        add("output", outputTokens, outputReports, required: true)
+        add("cached", cachedTokens, cachedReports)
+        add("cache creation", creationTokens, creationReports)
+        return UsageDetails(title: title, items: items)
+    }
+}
+
+struct UsageDetails {
+    let title: String
+    let items: [String]
+}
+
 struct ModelUsage: Decodable {
     let inputTokens, outputTokens, cachedTokens, contextWindow, outputLimit: UInt64
     let estimatedInput, omitted, shortened: UInt64
+    let creationTokens: UInt64?
+    let inputKnown, outputKnown, cachedKnown, creationKnown: Bool?
+    let turn, session: UsageTotals?
+
+    var details: [UsageDetails] {
+        let latest = UsageTotals(requests: 1,
+                                 inputReports: inputKnown == true || inputTokens > 0 ? 1 : 0,
+                                 outputReports: outputKnown == true || outputTokens > 0 ? 1 : 0,
+                                 cachedReports: cachedKnown == true || cachedTokens > 0 ? 1 : 0,
+                                 creationReports: creationKnown == true || (creationTokens ?? 0) > 0 ? 1 : 0,
+                                 inputTokens: inputTokens, outputTokens: outputTokens,
+                                 cachedTokens: cachedTokens, creationTokens: creationTokens ?? 0)
+        var lines = [latest.details("Last request", last: true)]
+        if let turn, turn.requests > 0 { lines.append(turn.details("Turn")) }
+        if let session, session.requests > 0 { lines.append(session.details("Session")) }
+        var budget = ["\(estimatedInput)", "\(contextWindow) context", "\(outputLimit) output limit"]
+        if omitted != 0 { budget.append("\(omitted) older messages omitted") }
+        if shortened != 0 { budget.append("\(shortened) tool results shortened") }
+        lines.append(UsageDetails(title: "Estimated input", items: budget))
+        return lines
+    }
 
     var summary: String {
-        var parts = [inputTokens == 0 ? "\(estimatedInput) estimated input" : "\(inputTokens) input (provider)"]
-        if outputTokens != 0 { parts.append("\(outputTokens) output (provider)") }
-        if cachedTokens != 0 { parts.append("\(cachedTokens) cached") }
-        if omitted != 0 { parts.append("\(omitted) messages omitted") }
-        if shortened != 0 { parts.append("\(shortened) results shortened") }
-        parts.append("\(contextWindow) context · \(outputLimit) output limit")
-        return parts.joined(separator: " · ")
+        details.map { ([$0.title] + $0.items).joined(separator: " · ") }.joined(separator: "\n")
     }
 }
 

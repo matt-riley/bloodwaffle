@@ -368,7 +368,13 @@ private struct ModelMenu: View {
             }
             if let limits = state.options(model: model)?.limits { Text(limits) }
             if let usage = state.usage, usage.contextWindow > 0 {
-                Menu("Last request") { Text(usage.summary) }
+                Menu("Token usage") {
+                    ForEach(usage.details, id: \.title) { group in
+                        Section(group.title) {
+                            ForEach(group.items, id: \.self) { Text(verbatim: $0) }
+                        }
+                    }
+                }
             }
             Divider()
             Text("Switching providers shares prior context.")

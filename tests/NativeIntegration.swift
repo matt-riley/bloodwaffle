@@ -294,7 +294,8 @@ struct NativeIntegration {
             store.detail?.events.last?.text == "Hello **from Bloodwaffle**."
         }
         precondition(store.selection != session && store.draft?.text == "")
-        precondition(store.detail?.usage?.summary.contains("estimated") == true)
+        precondition(store.detail?.usage?.summary.contains("Estimated input · ") == true)
+        precondition(store.detail?.usage?.summary.contains("Turn · 1 request · unknown input · unknown output") == true)
         let reviewID = store.selection
         let initial = try await api.changes(id: reviewID, path: "note.txt")
         precondition(initial.files.contains { $0.path == "note.txt" && $0.status == "MM" })

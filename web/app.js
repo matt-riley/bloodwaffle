@@ -2685,16 +2685,44 @@ function choices() {
 }
 function usageNote() {
   const u = state.usage;
-  if (!u?.estimatedInput) return "";
-  const tokens =
-    u.inputTokens || u.outputTokens
-      ? u.inputTokens + " input · " + u.outputTokens + " output tokens"
-      : "About " + u.estimatedInput + " input tokens";
-  const details = ["Last request · " + tokens];
-  if (u.cachedTokens) details.push(u.cachedTokens + " cached");
-  if (u.omitted) details.push(u.omitted + " older messages omitted");
-  if (u.shortened) details.push(u.shortened + " tool results shortened");
-  return '<p class="dim">' + esc(details.join(" · ")) + "</p>";
+  if (!u?.contextWindow) return "";
+  function counts(label, report) {
+    const n = report.requests;
+    const parts = [label];
+    if (n) parts.push(n + (n === 1 ? " request" : " requests"));
+    for (const [field, name] of [
+      ["input", "input"],
+      ["output", "output"],
+      ["cached", "cached"],
+      ["creation", "cache creation"],
+    ]) {
+      const value = report[field + "Tokens"];
+      const reported = n
+        ? report[field + "Reports"]
+        : report[field + "Known"] || value > 0;
+      if (reported) {
+        const observed =
+          n && reported < n ? " (" + reported + "/" + n + " reported)" : "";
+        parts.push(value + " " + name + observed);
+      } else if (field === "input" || field === "output") {
+        parts.push("unknown " + name);
+      }
+    }
+    return parts.join(" · ");
+  }
+  const lines = [counts("Last request", u)];
+  if (u.turn?.requests) lines.push(counts("Turn", u.turn));
+  if (u.session?.requests) lines.push(counts("Session", u.session));
+  const budget = [
+    "Estimated input",
+    u.estimatedInput,
+    u.contextWindow + " context",
+    u.outputLimit + " output limit",
+  ];
+  if (u.omitted) budget.push(u.omitted + " older messages omitted");
+  if (u.shortened) budget.push(u.shortened + " tool results shortened");
+  lines.push(budget.join(" · "));
+  return lines.map((line) => '<p class="dim">' + esc(line) + "</p>").join("");
 }
 async function models() {
   dialog("Choose a model", '<p class="dim">Reading configured models…</p>');

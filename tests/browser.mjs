@@ -1217,8 +1217,12 @@ test("the model picker explains an unavailable default and still offers working 
 
 test("model picker distinguishes reported usage from the request budget", async (t) => {
   const { page } = await ownerPage(t, {
-    onModel({ res }) {
+    onModel({ res, turn }) {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (turn === 2)
+        return res.end(
+          'data: {"choices":[{"delta":{"content":"Uncounted."},"finish_reason":"stop"}]}\n\n',
+        );
       res.end(
         'data: {"choices":[{"delta":{"content":"Checked."},"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":220,"completion_tokens":11}}\n\n',
       );
@@ -1231,6 +1235,25 @@ test("model picker distinguishes reported usage from the request budget", async 
   const dialog = page.getByRole("dialog");
   await btn(dialog, "localtest/test-model").waitFor();
   assert.match(await dialog.innerText(), /220 input.*11 output/i);
+  assert.match(
+    await dialog.innerText(),
+    /Turn · 1 request · 220 input · 11 output/,
+  );
+  assert.match(await dialog.innerText(), /Estimated input · [1-9]/);
+  await page.keyboard.press("Escape");
+  await page.locator("#prompt").fill("No counts");
+  await click(page, "Send");
+  await page.getByText("Uncounted.", { exact: true }).waitFor();
+  await click(page, "Default model");
+  await btn(dialog, "localtest/test-model").waitFor();
+  const usage = await dialog.innerText();
+  assert.match(usage, /Last request · unknown input · unknown output/);
+  assert.match(usage, /Turn · 1 request · unknown input · unknown output/);
+  assert.match(
+    usage,
+    /Session · 2 requests · 220 input \(1\/2 reported\) · 11 output \(1\/2 reported\)/,
+  );
+  await snap(page, "usage");
 });
 test(
   "widget reconciles a remote update during a failed commit and isolates watchers",

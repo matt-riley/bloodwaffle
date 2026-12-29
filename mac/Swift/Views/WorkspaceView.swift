@@ -202,7 +202,7 @@ private struct Inspector: View {
                                 field("Model limits", limits, "gauge.with.dots.needle.67percent")
                             }
                             if let usage = detail.usage, usage.contextWindow > 0 {
-                                field("Last request", usage.summary, "chart.bar")
+                                field("Token usage", usage.summary, "chart.bar")
                             }
                             if state.who == 1 {
                                 Button("Agent settings…") { store.settingsPage = .defaults }

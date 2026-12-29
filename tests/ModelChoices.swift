@@ -51,6 +51,20 @@ extension NativeIntegration {
         precondition(draft.problem(in: missing) == nil)
         let usage = missing.usage!
         precondition(usage.summary.contains("cached") && usage.summary.contains("omitted") && usage.summary.contains("shortened"))
+        precondition(usage.summary.contains("300 input · unknown output · 45 cached"))
+        let report = Data("""
+        {"inputTokens":0,"outputTokens":0,"cachedTokens":0,"contextWindow":8192,"outputLimit":2048,
+         "estimatedInput":540,"omitted":0,"shortened":0,
+         "turn":{"requests":1,"inputReports":0,"outputReports":0,"cachedReports":0,"creationReports":0,
+                 "inputTokens":0,"outputTokens":0,"cachedTokens":0,"creationTokens":0},
+         "session":{"requests":2,"inputReports":1,"outputReports":1,"cachedReports":0,"creationReports":0,
+                    "inputTokens":220,"outputTokens":11,"cachedTokens":0,"creationTokens":0}}
+        """.utf8)
+        let partial = try JSONDecoder().decode(ModelUsage.self, from: report)
+        precondition(partial.summary.contains("Last request · unknown input · unknown output"))
+        precondition(partial.summary.contains("Estimated input · 540"))
+        precondition(partial.summary.contains("Turn · 1 request · unknown input · unknown output"))
+        precondition(partial.summary.contains("Session · 2 requests · 220 input (1/2 reported) · 11 output (1/2 reported)"))
         _ = try await api.perform(Command(op: "remove-provider", name: "plain"))
     }
 }

@@ -4337,18 +4337,31 @@ const readAndWrite = () =>
   );
 
 test("later overload and context rejections retry one request without replaying tools", async (t) => {
-  const { call, done, folder, requests, stop, start } = await agent(t, {
+  const { call, done, dir, folder, requests, stop, start } = await agent(t, {
     onModel({ res, turn }) {
       if (turn === 1)
-        return stream(res, chatEvent({ content: "Before" }, "stop"));
-      if (turn === 2) return stream(res, readAndWrite());
+        return stream(res, chatEvent({ content: "Before" }, "stop"), {
+          choices: [],
+          usage: { prompt_tokens: 20, completion_tokens: 3 },
+        });
+      if (turn === 2)
+        return stream(
+          res,
+          readAndWrite(),
+          { choices: [], usage: { prompt_tokens: 41, completion_tokens: 4 } },
+          {
+            choices: [],
+            usage: { prompt_tokens_details: { cached_tokens: 7 } },
+          },
+        );
       if (turn === 3) return httpFailure(res, 502, "After tool");
       if (turn === 4)
         return httpFailure(res, 400, "maximum context length exceeded");
-      stream(res, chatEvent({ content: "Recovered" }, "stop"), {
+      const final = {
         choices: [],
         usage: { prompt_tokens: 100, completion_tokens: 11 },
-      });
+      };
+      stream(res, chatEvent({ content: "Recovered" }, "stop"), final, final);
     },
   });
   await writeFile(join(folder, "input.txt"), "a read");
@@ -4370,8 +4383,43 @@ test("later overload and context rejections retry one request without replaying 
   assert.equal(result.usage.inputTokens, 100);
   assert.equal(result.usage.outputTokens, 11);
   assert(result.usage.omitted > 0);
+  const turn = {
+    requests: 4,
+    inputReports: 2,
+    outputReports: 2,
+    cachedReports: 1,
+    creationReports: 0,
+    inputTokens: 141,
+    outputTokens: 15,
+    cachedTokens: 7,
+    creationTokens: 0,
+  };
+  assert.deepEqual(result.usage.turn, turn);
+  assert.deepEqual(result.usage.session, {
+    ...turn,
+    requests: 5,
+    inputReports: 3,
+    outputReports: 3,
+    inputTokens: 161,
+    outputTokens: 18,
+  });
   await stop();
+  const site = join(dir, "site.json");
+  const db = JSON.parse(await readFile(site, "utf8"));
+  const room = db.places.find((p) => p.id === id);
+  for (let n = 0; n < 260; n++)
+    room.conversation.push(
+      { role: "user", text: "Query " + n },
+      { role: "assistant", text: "Reply " + n },
+    );
+  await writeFile(site, JSON.stringify(db));
   await start();
+  await call("message", { id, text: "Trigger retention" });
+  const saved = JSON.parse(await readFile(site, "utf8")).places.find(
+    (p) => p.id === id,
+  );
+  assert.equal(saved.conversation.length, 384);
+  assert.deepEqual((await call("state", { id })).usage, result.usage);
   assert.equal(await readFile(join(folder, "once.txt"), "utf8"), "once");
   assert.equal(
     (await call("state", { id })).events.filter((e) => e.kind === "tool")
@@ -4689,7 +4737,7 @@ test("Responses and Messages track reported usage without exposing it to ordinar
         {
           type: "message_delta",
           delta: { stop_reason: "end_turn" },
-          usage: { output_tokens: 9 },
+          usage: { input_tokens: 90, output_tokens: 9 },
         },
         { type: "message_stop" },
       );
@@ -4721,8 +4769,17 @@ test("Responses and Messages track reported usage without exposing it to ordinar
       [usage.inputTokens, usage.outputTokens, usage.cachedTokens],
       [input, output, cached],
     );
+    assert.equal(usage.turn.inputTokens, input);
+    assert.equal(usage.session.outputTokens, output);
+    assert.equal(usage.turn.cachedTokens, cached);
+    assert.equal(
+      usage.turn.creationTokens,
+      kind === "anthropic-messages" ? 7 : 0,
+    );
     const shared = await api(guest.token, { op: "state", id });
     assert(!shared.usage?.inputTokens);
+    assert(!shared.usage?.session?.requests);
+    assert(!shared.usage?.turn?.requests);
   }
 });
 
