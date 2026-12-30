@@ -72,7 +72,8 @@ swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
 cp mac/Info.plist "$contents/Info.plist"
 # Keep the checked-in legacy icon even when Icon Composer is unavailable.
 mkdir "$stage/icon"
-if sh scripts/compile-icon.sh "$stage/icon" && [ -s "$stage/icon/Assets.car" ]; then
+# Do not let a long-lived asset compiler service inherit the bundle lock.
+if sh scripts/compile-icon.sh "$stage/icon" 9>&- && [ -s "$stage/icon/Assets.car" ]; then
   cp "$stage/icon/Assets.car" "$contents/Resources/"
   plutil -insert CFBundleIconName -string Bloodwaffle "$contents/Info.plist"
 else
