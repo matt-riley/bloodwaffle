@@ -1,6 +1,6 @@
 # Bloodwaffle
 
-[![CI and release](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml/badge.svg)](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml)
+[![CI](https://github.com/matt-riley/bloodwaffle/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/matt-riley/bloodwaffle/actions/workflows/ci.yml)
 
 Bloodwaffle is a self-hosted coding workspace for small, trusted teams. Ask the agent to explore a project, edit its plan together and review the resulting diff. You can invite a teammate into a single session without giving them a shell.
 
@@ -51,7 +51,7 @@ Check the cask caveats for the version you install. The cask warns when its app 
 
 ## Run a binary
 
-Choose the matching archive from [Releases](https://github.com/matt-riley/bloodwaffle/releases) and verify it against the release's `checksums.txt`. [Actions](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml) keeps successful build archives for seven days. Extract the tarball and run the command from the extracted directory.
+Choose the matching archive from [Releases](https://github.com/matt-riley/bloodwaffle/releases) and verify it against the release's `checksums.txt`. [Actions](https://github.com/matt-riley/bloodwaffle/actions/workflows/ci.yml) keeps successful build archives for seven days. Extract the tarball and run the command from the extracted directory.
 
 **Linux** builds target Ubuntu 24.04 on ARM64 and x86-64. CI builds on this baseline and runs the extracted CLI in a clean Ubuntu 24.04 image for each architecture. Install `ca-certificates`, `bash`, [libcurl4t64](https://packages.ubuntu.com/noble/libcurl4t64) and [libssl3t64](https://packages.ubuntu.com/noble/libssl3t64). For other distributions, check for glibc with `GLIBC_ABI_DT_RELR`, the OpenSSL variant of libcurl with `CURL_OPENSSL_4`, and libcrypto with `OPENSSL_3.0.0`. The Ubuntu 22.04 loader lacks the required RELR support. On older systems use the container or build from source.
 

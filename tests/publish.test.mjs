@@ -430,24 +430,22 @@ test("a main-branch rebuild starts Homebrew only after the draft is public", (t)
   }
 });
 
-test("overlapping pushes track the exact rebuild without uploading the wrong commit", (t) => {
-  const { gh, calls } = fixture(t);
-  const target = releases.prepare({ ...env, GITHUB_SHA: other }, gh);
-  assert.equal(target.mode, "delegated");
-  assert.equal(target.run, "901");
-  assert.equal(target.sha, commit);
-  assert.equal(calls.length, 1);
-  assert(calls[0][2].endsWith("/release.yml/dispatches"));
-  assert(calls[0].includes("inputs[release_sha]=" + commit));
-  assert(calls[0].includes("ref=main"));
+test("a tag is handed to release.yml for its exact commit, even behind the tip", (t) => {
+  for (const GITHUB_SHA of [commit, other]) {
+    const { gh, calls } = fixture(t);
+    const target = releases.requestRelease({ ...env, GITHUB_SHA }, gh);
+    assert.equal(target.run, "901");
+    assert.equal(target.sha, commit);
+    assert.equal(calls.length, 1);
+    assert(calls[0][2].endsWith("/release.yml/dispatches"));
+    assert(calls[0].includes("inputs[release_sha]=" + commit));
+    assert(calls[0].includes("ref=main"));
+  }
   assert.throws(
-    () =>
-      releases.prepare(
-        { ...env, GITHUB_SHA: other },
-        fixture(t, { dispatchID: "" }).gh,
-      ),
+    () => releases.requestRelease(env, fixture(t, { dispatchID: "" }).gh),
     /run ID/,
   );
+  assert.throws(() => releases.prepare(env, fixture(t).gh), /release_sha/);
 });
 
 test("a stranded draft fails later green runs and a retry is idempotent", (t) => {
@@ -480,10 +478,6 @@ test("a stranded draft fails later green runs and a retry is idempotent", (t) =>
   assert.throws(
     () => releases.verifyOutcome({ ...verified, PREPARED_SHA: other }, gh),
     /commit/i,
-  );
-  releases.verifyOutcome(
-    { ...verified, MODE: "delegated", PUBLISH_RESULT: "skipped" },
-    gh,
   );
   const count = calls.length;
   assert.equal(releases.prepare(rebuild, gh).mode, "published");

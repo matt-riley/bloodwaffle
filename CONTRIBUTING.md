@@ -59,7 +59,7 @@ BW_NATIVE_SERVER="$PWD/build/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server" 
 
 With a local Docker Engine and Compose, `sh tests/compose.sh` checks the disposable service before and after restart and removes its own temporary volumes on exit. Set `BLOODWAFFLE_PORT` to an unused port if 8798 is busy.
 
-[CI and release](.github/workflows/release.yml) tests Linux on x86-64 and ARM64. Chromium and WebKit run independently against the packaged Linux server. Run `node --test tests/ci-server.mjs tests/sampling.test.mjs` to exercise the server as in CI. The sampling test has its own process so other fixtures cannot interrupt its progress checks. Use `node --test --test-concurrency=1 tests/server.test.mjs tests/sampling.test.mjs` for serial debugging.
+[CI](.github/workflows/ci.yml) runs the shared [checks](.github/workflows/checks.yml). They test Linux on x86-64 and ARM64. Chromium and WebKit run independently against the packaged Linux server. Run `node --test tests/ci-server.mjs tests/sampling.test.mjs` to exercise the server as in CI. The sampling test has its own process so other fixtures cannot interrupt its progress checks. Use `node --test --test-concurrency=1 tests/server.test.mjs tests/sampling.test.mjs` for serial debugging.
 
 The [Mac target selector](scripts/mac-ci.mjs) checks the current and previous names of changed files on PRs into `main` and `griddle/**`. Use the latter prefix for stacked Griddle branches so each layer runs CI and Blood scan before the stack merges.
 

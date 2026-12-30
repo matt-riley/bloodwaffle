@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, "griddle/**"]
+    # Leaving draft must start the Mac jobs that the draft skipped.
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+
+concurrency:
+  group: bloodwaffle-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    # release.yml runs the same checks on the commit that Release Please tags.
+    if: >-
+      github.event_name != 'push' ||
+      !startsWith(github.event.head_commit.message, 'chore(main): release ')
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/checks.yml

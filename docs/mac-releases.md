@@ -59,22 +59,24 @@ gh variable set MACOS_SIGNING --repo matt-riley/bloodwaffle --body enabled
 
 ## Verify or retry a release
 
-After Release Please creates the draft, the workflow checks the tag, version and exact commit. The signing job checks the Mac archive, imports the identity into a temporary keychain, signs the CLI, bundled server and app with hardened runtime and a secure timestamp, then removes the keychain. It submits the app and CLI together to [Apple's notary service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Apple can staple a ticket to an app bundle. The standalone CLI participates in notarization but cannot carry a stapled ticket.
+[Release Please](../.github/workflows/release-please.yml) runs on every push to `main`. When it creates a draft and its tag, it requests [the release workflow](../.github/workflows/release.yml) for that commit and finishes without waiting. That workflow runs the same [checks](../.github/workflows/checks.yml) as CI, which skips release commits. It then checks the tag, version and exact commit. The signing job checks the Mac archive, imports the identity into a temporary keychain, signs the CLI, bundled server and app with hardened runtime and a secure timestamp, then removes the keychain. It submits the app and CLI together to [Apple's notary service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Apple can staple a ticket to an app bundle. The standalone CLI participates in notarization but cannot carry a stapled ticket.
 
 The job repacks the Mac archive, extracts it again and checks the signatures, team, tickets, `spctl` and `syspolicy_check`. The publishing job verifies the final digests before uploading the archives and checksums. A failure stops publication and the tap update. Check the Actions log for the failed step and Apple submission ID. For a rejected submission, inspect Apple's log locally with `xcrun notarytool log SUBMISSION_ID --key PATH_TO_P8 --key-id KEY_ID --issuer ISSUER_ID`.
 
-To rebuild an existing draft after correcting a problem, substitute its full 40-character tag commit in this command.
+A release reads the caches that CI saved on `main` and never writes them. To rebuild an existing draft after correcting a problem, substitute its full 40-character tag commit in this command.
 
 ```sh
 gh workflow run release.yml --repo matt-riley/bloodwaffle --ref main \
   -f release_sha=FULL_COMMIT_SHA
 ```
 
+Add `-f no_cache=true` to build without restoring any cache.
+
 The workflow uses the release scripts on `main`, tests the exact requested commit and requires it to be part of `main` history. A matching published release is verified without replacing its files or redispatching Homebrew. If only a tap update failed, rerun the Homebrew workflow on the latest published tag.
 
-The **Verify publication and report unresolved drafts** job checks all stable drafts on every completed main run. It lists each unresolved tag and commit so operators can inspect the failed run before choosing a retry. An ordinary push cannot publish a stranded draft by itself. A retry must pass the same archive, version, signature and launch checks as a new release. Older commits that lack the required packaging or tests can fail these checks. Do not move a tag to a different commit to make it pass.
+The **Verify publication and report unresolved drafts** job checks all stable drafts at the end of every release run, so a run can fail because a newer draft is still building. It lists each unresolved tag and commit so operators can inspect the failed run before choosing a retry. An ordinary push cannot publish a stranded draft by itself, and no longer reports one. A retry must pass the same archive, version, signature and launch checks as a new release. Older commits that lack the required packaging or tests can fail these checks. Do not move a tag to a different commit to make it pass.
 
-A push that discovers a release for a different commit requests an exact rebuild on `main` and waits for the [workflow run returned by GitHub](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event). Rebuilds run separately from pushes so the parent cannot block its own child. Publication is serialized. The workflow compares stable version numbers before setting [Latest](https://docs.github.com/en/rest/releases/releases#update-a-release). Repairing an older draft keeps the newer release as Latest and skips both Homebrew updates. A new latest release waits for the tap workflow to finish.
+Each release commit has its own concurrency group, separate from CI and Release Please. Publication is serialized. The workflow compares stable version numbers before setting [Latest](https://docs.github.com/en/rest/releases/releases#update-a-release). Repairing an older draft keeps the newer release as Latest and skips both Homebrew updates. A new latest release waits for the tap workflow to finish.
 
 For signed retries, the launch job explicitly checks cancellation and successful signing because [skipped dependencies affect the default job condition](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions). The job must report the digest it actually launched before publication proceeds.
 

@@ -13,8 +13,14 @@ import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { Lexer, Parser, Evaluator, data } from "@actions/expressions";
 
-const workflow = parse(readFileSync(".github/workflows/release.yml", "utf8"));
-const { jobs } = workflow;
+const load = (name) =>
+  parse(readFileSync(".github/workflows/" + name + ".yml", "utf8"));
+const ci = load("ci");
+const checks = load("checks");
+const workflow = load("release");
+const releasePlease = load("release-please");
+// The build jobs live in checks.yml, which ci.yml and release.yml both call.
+const jobs = { ...checks.jobs, ...workflow.jobs };
 const branch = "refs/heads/main";
 const repo = "matt-riley/bloodwaffle";
 const homebrew = parse(readFileSync(".github/workflows/homebrew.yml", "utf8"));
@@ -36,9 +42,10 @@ test("the tap publishes only the verified formula and cask", () => {
     );
   assert.deepEqual(Object.keys(homebrew.on), ["workflow_dispatch"]);
   assert.deepEqual(homebrew.permissions, { contents: "read" });
-  for (const wf of [homebrew, workflow]) {
+  for (const wf of [homebrew, ci, checks, workflow, releasePlease]) {
     for (const job of Object.values(wf.jobs))
       for (const step of [job, ...(job.steps || [])]) {
+        if (step.uses === "./.github/workflows/checks.yml") continue;
         if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
         if (step.uses?.startsWith("actions/checkout@"))
           assert.equal(step.with["persist-credentials"], false);
@@ -155,13 +162,31 @@ function evaluate(expression, context, cancelled = false, succeeded = true) {
     call: () =>
       new data.BooleanData(name === "cancelled" ? cancelled : succeeded),
   }));
+  functions.push(
+    {
+      name: "startsWith",
+      minArgs: 2,
+      maxArgs: 2,
+      call: (value, prefix) =>
+        new data.BooleanData(
+          value.coerceString().startsWith(prefix.coerceString()),
+        ),
+    },
+    {
+      // Every guarded file exists in this checkout.
+      name: "hashFiles",
+      minArgs: 1,
+      maxArgs: 255,
+      call: () => new data.StringData("hash"),
+    },
+  );
   const body = expression.trim().replace(/^\$\{\{([\s\S]+)\}\}$/, "$1");
   const tokens = new Lexer(body).lex().tokens;
   const parsed = new Parser(tokens, Object.keys(context), functions).parse();
   const value = new Evaluator(
     parsed,
     JSON.parse(JSON.stringify(context), data.reviver),
-    new Map(functions.map((fn) => [fn.name, fn])),
+    new Map(functions.map((fn) => [fn.name.toLowerCase(), fn])),
   ).evaluate();
   return value instanceof data.Array
     ? JSON.parse(JSON.stringify(value, data.replacer))
@@ -179,25 +204,20 @@ function allows(name, ...args) {
   return jobAllows(jobs[name], ...args);
 }
 
-function release(retry, signed) {
+function release(signed) {
   const success = { result: "success" };
   const skipped = { result: "skipped" };
   return {
     github: {
       repository: repo,
       ref: branch,
-      event_name: retry ? "workflow_dispatch" : "push",
+      event_name: "workflow_dispatch",
     },
-    inputs: { release_sha: retry ? "a".repeat(40) : "" },
+    inputs: { release_sha: "a".repeat(40), no_cache: false },
     needs: {
-      request: retry ? { ...success, outputs: { mode: "publish" } } : skipped,
+      request: { ...success, outputs: { mode: "publish" } },
+      checks: success,
       linux: success,
-      web: success,
-      mac: success,
-      container: success,
-      "release-please": retry
-        ? skipped
-        : { ...success, outputs: { release_created: "true" } },
       prepare: {
         ...success,
         outputs: {
@@ -213,46 +233,53 @@ function release(retry, signed) {
       "signed-smoke": signed
         ? { ...success, outputs: { arm64: "arm" } }
         : skipped,
-      publish: success,
+      publish: { ...success, outputs: { run: "1234" } },
     },
   };
 }
 
-for (const retry of [true, false])
-  for (const signed of [true, false]) {
-    const path =
-      (retry ? "manual retry" : "normal release") +
-      (signed ? " with signing" : " without signing");
-    test(path + " runs the required checks and verifies the outcome", () => {
-      const context = release(retry, signed);
-      assert.equal(allows("release-please", context), !retry);
-      assert.equal(allows("prepare", context, false, !retry), true);
-      assert.equal(allows("sign-macos", context, false, !retry), signed);
-      assert.equal(
-        allows("signed-smoke", context, false, !retry && signed),
-        signed,
-      );
-      assert.equal(allows("publish", context, false, !retry && signed), true);
+// An ordinary CI push, which calls checks.yml without release inputs.
+function push(message = "fix: something") {
+  return {
+    github: {
+      repository: repo,
+      ref: branch,
+      event_name: "push",
+      event: { head_commit: { message } },
+    },
+    inputs: {},
+    needs: {
+      changes: { result: "skipped", outputs: {} },
+      linux: { result: "success" },
+    },
+  };
+}
+
+for (const signed of [true, false])
+  test(
+    "a release" +
+      (signed ? " with signing" : " without signing") +
+      " runs the required checks and verifies the outcome",
+    () => {
+      const context = release(signed);
+      assert.equal(allows("checks", context), true);
+      assert.equal(allows("prepare", context, false, false), true);
+      assert.equal(allows("sign-macos", context, false, false), signed);
+      assert.equal(allows("signed-smoke", context, false, false), signed);
+      assert.equal(allows("publish", context, false, false), true);
       for (const job of ["prepare", "sign-macos", "signed-smoke", "publish"]) {
         assert.equal(allows(job, context, true, false), false, job);
       }
       context.needs.publish = { result: "skipped" };
       assert(allows("release-status", context, false, false));
-      for (const job of ["web", "mac", "container"]) {
-        for (const result of ["skipped", "failure", "cancelled"]) {
-          const failed = release(retry, signed);
-          failed.needs[job] = { result };
-          for (const gate of ["release-please", "prepare"]) {
-            assert(jobs[gate].needs.includes(job));
-            assert(
-              !allows(gate, failed, false, false),
-              gate + " after " + job + " " + result,
-            );
-          }
-        }
+      assert(jobs.prepare.needs.includes("checks"));
+      for (const result of ["skipped", "failure", "cancelled"]) {
+        const failed = release(signed);
+        failed.needs.checks = { result };
+        assert(!allows("prepare", failed, false, false), result);
       }
-    });
-  }
+    },
+  );
 
 test("a missing or failed signed launch prevents publication, including on retry", () => {
   const smoke = jobs["signed-smoke"];
@@ -261,108 +288,168 @@ test("a missing or failed signed launch prevents publication, including on retry
     ["arm64"],
   );
   assert.equal(smoke.strategy["fail-fast"], false);
-  for (const retry of [true, false]) {
-    const context = release(retry, true);
-    const arch = "arm64";
-    const receipt = context.needs["signed-smoke"].outputs;
-    const expected = receipt[arch];
-    for (const actual of ["", "different"]) {
-      receipt[arch] = actual;
-      assert(!allows("publish", context, false, false));
-    }
-    receipt[arch] = expected;
-    for (const result of ["skipped", "failure", "cancelled"]) {
-      context.needs["signed-smoke"].result = result;
-      assert(!allows("publish", context, false, false));
-      context.needs["sign-macos"].result = result;
-      assert(!allows("signed-smoke", context, false, false));
-    }
+  const context = release(true);
+  const receipt = context.needs["signed-smoke"].outputs;
+  const expected = receipt.arm64;
+  for (const actual of ["", "different"]) {
+    receipt.arm64 = actual;
+    assert(!allows("publish", context, false, false));
+  }
+  receipt.arm64 = expected;
+  for (const result of ["skipped", "failure", "cancelled"]) {
+    context.needs["signed-smoke"].result = result;
+    assert(!allows("publish", context, false, false));
+    context.needs["sign-macos"].result = result;
+    assert(!allows("signed-smoke", context, false, false));
   }
 });
 
-test("delegated and already published targets never sign or upload a second time", () => {
-  for (const mode of ["delegated", "published"]) {
-    const context = release(false, true);
-    context.needs.prepare.outputs.mode = mode;
-    for (const job of ["sign-macos", "signed-smoke", "publish"])
-      assert(!allows(job, context, false, false), job);
+test("already published targets never build, sign or upload a second time", () => {
+  const context = release(true);
+  context.needs.request.outputs.mode = "published";
+  context.needs.prepare = { result: "skipped", outputs: {} };
+  for (const job of ["checks", "sign-macos", "signed-smoke", "publish"])
+    assert(!allows(job, context, false, false), job);
+  assert(allows("release-status", context, false, false));
+  assert(jobs["release-status"].needs.includes("request"));
+  const failed = release(true);
+  failed.needs.request.result = "failure";
+  for (const job of ["checks", "prepare"]) {
+    failed.needs.checks = { result: "skipped" };
+    assert(!allows(job, failed, false, false), job);
   }
-  const ordinary = release(false, false);
-  ordinary.needs["release-please"].outputs.release_created = "false";
-  assert(!allows("prepare", ordinary));
-  assert(allows("release-status", ordinary, false, false));
-  ordinary.github.event_name = "pull_request";
-  assert(!allows("release-status", ordinary, false, false));
+  context.github.ref = "refs/heads/topic";
+  assert(!allows("request", context));
 });
 
-test("the parent never holds the concurrency slot needed by its rebuild", () => {
-  const group = workflow.concurrency.group;
-  const key = (context) =>
-    group.replace(/\$\{\{(.*?)\}\}/g, (_, expr) => evaluate(expr, context));
-  assert.notEqual(key(release(true, true)), key(release(false, true)));
-  assert(jobs.publish.concurrency);
-});
-
-test("rebuilds serialize separately from pushes and each dispatched run must finish", () => {
-  const expr = workflow.concurrency.group.match(/\$\{\{(.*?)\}\}/)[1];
-  const retry = release(true, false);
-  const another = release(true, false);
-  another.inputs.release_sha = "b".repeat(40);
-  assert.equal(evaluate(expr, retry), evaluate(expr, another));
-  const parent = release(false, false);
-  parent.needs.publish = { result: "skipped" };
-  parent.needs.prepare.outputs.run = "1234";
-  assert(allows("track", parent, false, false));
-  parent.needs.prepare.outputs.run = "";
-  assert(!allows("track", parent, false, false));
-  parent.needs.publish = { result: "success", outputs: { run: "4567" } };
-  assert(allows("track", parent, false, false));
-  assert(!allows("track", parent, true, false));
+test("each release commit has its own slot and publication is serialized", () => {
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.equal(workflow.on.workflow_dispatch.inputs.release_sha.required, true);
+  assert.equal(workflow.on.workflow_dispatch.inputs.no_cache.type, "boolean");
+  assert.equal(
+    workflow.concurrency.group,
+    "bloodwaffle-release-${{ inputs.release_sha }}",
+  );
+  assert.equal(workflow.concurrency["cancel-in-progress"], false);
+  assert.deepEqual(jobs.publish.concurrency, {
+    group: "bloodwaffle-publication",
+    "cancel-in-progress": false,
+  });
+  assert.deepEqual(jobs.checks.with, {
+    release_sha: "${{ inputs.release_sha }}",
+    no_cache: "${{ inputs.no_cache }}",
+  });
+  const context = release(false);
+  assert(allows("track", context, false, false));
+  context.needs.publish.outputs.run = "";
+  assert(!allows("track", context, false, false));
   assert.match(
     jobs.track.steps.at(-1).run,
     /gh run watch "\$RUN_ID".*--exit-status/,
   );
 });
 
-test("Release Please can update its PR under read-only workflow defaults", () => {
-  assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.deepEqual(jobs["release-please"].permissions, {
+test("CI is read-only, cancels stale runs and leaves release commits to release.yml", () => {
+  assert.deepEqual(Object.keys(ci.on), ["push", "pull_request", "merge_group"]);
+  assert.deepEqual(ci.permissions, { contents: "read" });
+  assert.deepEqual(checks.permissions, { contents: "read" });
+  assert.equal(ci.concurrency["cancel-in-progress"], true);
+  assert.deepEqual(Object.keys(ci.jobs), ["checks"]);
+  assert.equal(ci.jobs.checks.uses, "./.github/workflows/checks.yml");
+  assert.equal(ci.jobs.checks.with, undefined);
+  for (const wf of [ci, checks])
+    for (const job of Object.values(wf.jobs))
+      for (const [scope, access] of Object.entries(job.permissions ?? {}))
+        assert.equal(access, "read", scope);
+  assert.doesNotMatch(JSON.stringify([ci, checks]), /secrets\.|environment"/);
+  assert(jobAllows(ci.jobs.checks, push()));
+  assert(!jobAllows(ci.jobs.checks, push("chore(main): release 1.2.3 (#4)")));
+});
+
+test("Release Please runs at once and hands the tag over without waiting", () => {
+  assert.deepEqual(releasePlease.on, { push: { branches: ["main"] } });
+  assert.deepEqual(releasePlease.permissions, { contents: "read" });
+  assert.equal(releasePlease.concurrency.group, "release-please-main");
+  assert.equal(releasePlease.concurrency["cancel-in-progress"], false);
+  const { "release-please": create, dispatch } = releasePlease.jobs;
+  assert.equal(create.needs, undefined);
+  assert.deepEqual(create.permissions, {
     contents: "write",
     issues: "write",
     "pull-requests": "write",
   });
-  const pr = release(false, false);
-  pr.github.event_name = "pull_request";
-  pr.github.ref = "refs/pull/42/merge";
-  pr.needs["release-please"] = { result: "skipped" };
-  for (const name of ["release-please", "prepare", "release-status"])
-    assert(!allows(name, pr), name);
+  assert.equal(dispatch.needs, "release-please");
+  assert.deepEqual(dispatch.permissions, {
+    contents: "write",
+    actions: "write",
+  });
+  assert.equal(
+    dispatch.steps.at(-1).run,
+    "node scripts/publish.mjs --dispatch",
+  );
+  assert.doesNotMatch(JSON.stringify(releasePlease), /gh run watch/);
+  const context = push();
+  for (const [created, expected] of [
+    ["true", true],
+    ["false", false],
+    ["", false],
+  ]) {
+    context.needs["release-please"] = {
+      result: "success",
+      outputs: { release_created: created },
+    };
+    assert.equal(jobAllows(dispatch, context), expected);
+  }
 });
 
-test("verify an explicit tag before checkout and do not rebuild a published tag", () => {
-  for (const retry of [true, false]) {
-    const context = release(retry, true);
-    assert.equal(allows("request", context), retry);
-    for (const job of ["linux", "mac", "container", "web"])
-      assert(allows(job, context, false, retry), job);
-    assert.equal(allows("release-please", context, false, false), !retry);
-    const failed = release(retry, false);
-    failed.needs.linux = { result: "failure" };
-    failed.needs.web = { result: "skipped" };
-    assert(!allows("web", failed, false, false));
-    assert(!allows("release-please", failed, false, false));
+test("releases only read main's caches, and none with no_cache", () => {
+  const cached = Object.values(checks.jobs)
+    .flatMap((job) => job.steps ?? [])
+    .filter((step) => step.uses?.startsWith("actions/cache"));
+  const writers = cached.filter((s) => s.uses.startsWith("actions/cache@"));
+  const readers = cached.filter((s) =>
+    s.uses.startsWith("actions/cache/restore@"),
+  );
+  assert.equal(writers.length + readers.length, cached.length);
+  // Only these have a restore step. Upgrade binaries and browsers are rebuilt.
+  assert.deepEqual(
+    readers.map((step) => step.with.key.split("-${{")[0]),
+    ["blood-pkgs", "waffle-ui", "native-integration"],
+  );
+  const context = (release_sha, no_cache) => ({
+    inputs: { release_sha, no_cache },
+    matrix: { platform: "linux_amd64" },
+    steps: {
+      "swift-ui": { outputs: { key: no_cache ? "" : "k" } },
+      harness: { outputs: { key: no_cache ? "" : "k" } },
+    },
+  });
+  const active = (step, ctx) =>
+    evaluate(step.if, ctx) !== "false" && evaluate(step.if, ctx) !== "";
+  const sha = "a".repeat(40);
+  for (const step of cached) assert.equal(step.with["restore-keys"], undefined);
+  for (const step of writers) {
+    assert(!active(step, context(sha, false)), step.name);
+    assert(!active(step, context(sha, true)), step.name);
   }
-  const published = release(true, true);
-  published.needs.request.outputs.mode = "published";
-  for (const name of ["linux", "mac", "container"]) {
-    assert(!allows(name, published));
-    const failed = release(true, true);
-    failed.needs.request.result = "failure";
-    assert(!allows(name, failed, false, false));
+  for (const step of readers) {
+    assert(active(step, context(sha, false)), step.name);
+    assert(!active(step, context(sha, true)), step.name);
+    assert(!active(step, context("", false)), step.name);
   }
-  assert(jobs["release-status"].needs.includes("request"));
-  published.github.ref = "refs/heads/topic";
-  assert(!allows("request", published));
+  const mise = checks.jobs.linux.steps.find((step) =>
+    step.uses?.startsWith("jdx/mise-action@"),
+  );
+  for (const [release_sha, no_cache, read, write] of [
+    ["", undefined, "true", "true"],
+    [sha, false, "true", "false"],
+    [sha, true, "false", "false"],
+  ]) {
+    const ctx = { inputs: { release_sha, no_cache } };
+    const value = (text) => evaluate(text, ctx);
+    assert.equal(value(mise.with.cache), read);
+    assert.equal(value(mise.with.cache_save), write);
+  }
 });
 
 test("the browser and Mac checks use their own builds and matching runners", () => {
@@ -383,8 +470,8 @@ test("the browser and Mac checks use their own builds and matching runners", () 
       "test published downloads on the same hardware and OS as the Mac archives",
     );
   }
-  assert.equal(jobs.linux.needs, "request");
-  assert.deepEqual(jobs.mac.needs, ["request", "changes"]);
+  assert.equal(jobs.linux.needs, undefined);
+  assert.equal(jobs.mac.needs, "changes");
   assert.equal(jobs.mac.env.TARGET, "darwin_${{ matrix.arch }}");
   assert.doesNotMatch(
     JSON.stringify(jobs.mac),
@@ -417,9 +504,8 @@ test("the browser and Mac checks use their own builds and matching runners", () 
         tag || current,
       );
     }
-    const pr = release(false, false);
-    pr.github.event_name = "pull_request";
-    pr.github.ref = "refs/pull/59/merge";
+    if (!jobs[job].if) continue;
+    const pr = pullRequest("arm64");
     assert(allows(job, pr, false, false));
     assert(!allows(job, pr, true, false));
   }
@@ -443,7 +529,7 @@ test("both Linux architectures run ordinary and instrumented native checks", () 
   assert.match(native[1].env.ASAN_OPTIONS, /detect_leaks=1/);
 });
 
-test("Linux amd64 seeds upgrade binaries on main and rehearses recovery even on PR cache hits", () => {
+test("Linux amd64 rehearses upgrades everywhere but only reuses binaries in CI", () => {
   const steps = jobs.linux.steps;
   const checkout = steps.find((step) =>
     step.uses?.startsWith("actions/checkout@"),
@@ -467,12 +553,11 @@ test("Linux amd64 seeds upgrade binaries on main and rehearses recovery even on 
     assert.equal(target.with["fetch-depth"], undefined);
   }
   const depth = checkout.with["fetch-depth"].match(/^\$\{\{(.*)\}\}$/)[1];
-  for (const event_name of ["pull_request", "push", "workflow_dispatch"])
+  for (const release_sha of ["", "a".repeat(40)])
     for (const platform of ["linux_amd64", "linux_arm64", "darwin_arm64"]) {
-      const context = { github: { event_name }, matrix: { platform } };
-      const runs =
-        platform === "linux_amd64" && event_name !== "workflow_dispatch";
-      assert.equal(evaluate(cache.if, context), String(runs));
+      const context = { inputs: { release_sha }, matrix: { platform } };
+      const runs = platform === "linux_amd64";
+      assert.equal(evaluate(cache.if, context), String(runs && !release_sha));
       assert.equal(evaluate(depth, context), runs ? "0" : "1");
       assert.equal(evaluate(upgrade.if, context), String(runs));
     }
@@ -480,24 +565,26 @@ test("Linux amd64 seeds upgrade binaries on main and rehearses recovery even on 
 
 test("Mac builds verify locked Blood packages even after restoring the package store", () => {
   const { steps } = jobs.mac;
-  const cache = steps.find(
+  const caches = steps.filter(
     (step) => step.with?.path === "~/.cache/blood/v1/pkgs",
   );
   const fetch = steps.find((step) => step.run?.includes("blood pkg fetch"));
-  assert.match(cache.uses, /^actions\/cache@/);
-  assert.match(cache.with.key, /hashFiles\('mise.toml', 'package.lock'\)/);
-  assert.equal(cache.if, "github.event_name != 'workflow_dispatch'");
-  assert(steps.indexOf(cache) < steps.indexOf(fetch));
+  assert.equal(caches.length, 2);
+  assert.deepEqual(caches[0].with, caches[1].with);
+  for (const cache of caches) {
+    assert.match(cache.with.key, /hashFiles\('mise.toml', 'package.lock'\)/);
+    assert(steps.indexOf(cache) < steps.indexOf(fetch));
+  }
   assert.equal(fetch.if, undefined);
 });
 
-test("Mac UI reuse pins Swift sources and tools while dispatched builds compile fresh", () => {
+test("Mac UI reuse pins Swift sources and tools unless caches are refused", () => {
   const { steps } = jobs.mac;
   const inputs = steps.find((step) => step.id === "swift-ui");
-  const cache = steps.find(
+  const caches = steps.filter(
     (step) => step.with?.path === "${{ runner.temp }}/waffle-ui",
   );
-  assert.equal(inputs.if, "github.event_name != 'workflow_dispatch'");
+  assert.match(inputs.if, /!inputs\.no_cache/);
   for (const input of [
     "HEAD:mac/Swift",
     "HEAD:scripts/mac.sh",
@@ -508,17 +595,19 @@ test("Mac UI reuse pins Swift sources and tools while dispatched builds compile 
   ])
     assert(inputs.run.includes(input), input);
   assert(inputs.run.includes("BW_SWIFT_CACHE=$RUNNER_TEMP/waffle-ui"));
-  assert.equal(cache.if, "steps.swift-ui.outputs.key != ''");
-  assert.equal(
-    cache.with.key,
-    "waffle-ui-${{ runner.arch }}-${{ steps.swift-ui.outputs.key }}",
-  );
-  assert.equal(cache.with["restore-keys"], undefined);
-  assert(steps.indexOf(inputs) < steps.indexOf(cache));
-  assert(
-    steps.indexOf(cache) <
-      steps.findIndex((step) => step.run?.includes("npm run build:mac")),
-  );
+  assert.equal(caches.length, 2);
+  for (const cache of caches) {
+    assert.match(cache.if, /steps\.swift-ui\.outputs\.key != ''/);
+    assert.equal(
+      cache.with.key,
+      "waffle-ui-${{ runner.arch }}-${{ steps.swift-ui.outputs.key }}",
+    );
+    assert(steps.indexOf(inputs) < steps.indexOf(cache));
+    assert(
+      steps.indexOf(cache) <
+        steps.findIndex((step) => step.run?.includes("npm run build:mac")),
+    );
+  }
 });
 
 test("Mac packaging waits for both the build and every Blood check", (t) => {
@@ -619,7 +708,7 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
   const integration = steps.find((step) =>
     step.run?.includes("BW_NATIVE_SERVER="),
   );
-  assert.equal(key.if, "github.event_name != 'workflow_dispatch'");
+  assert.match(key.if, /!inputs\.no_cache/);
   assert.match(key.run, /node tests\/native-build\.mjs --cache-key/);
   assert.equal(
     cache.with.path,
@@ -630,7 +719,16 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
     "native-integration-${{ runner.arch }}-${{ steps.harness.outputs.key }}",
   );
   assert.equal(cache.with["restore-keys"], undefined);
-  assert.equal(reuse.if, "steps.native-cache.outputs.cache-hit == 'true'");
+  for (const id of ["native-cache", "native-restore"]) {
+    const other = id === "native-cache" ? "native-restore" : "native-cache";
+    const context = {
+      steps: {
+        [id]: { outputs: { "cache-hit": "true" } },
+        [other]: { outputs: {} },
+      },
+    };
+    assert.equal(evaluate(reuse.if, context), "true", id);
+  }
   assert(steps.indexOf(key) < steps.indexOf(cache));
   assert(steps.indexOf(cache) < steps.indexOf(reuse));
   assert(steps.indexOf(reuse) < steps.indexOf(integration));
@@ -716,11 +814,8 @@ test("the third-party Blood scan is pinned, read-only and separate from releases
     push: { branches: ["main"] },
     pull_request: { branches: ["main", "griddle/**"] },
   });
-  assert.deepEqual(
-    workflow.on.pull_request.branches,
-    scan.on.pull_request.branches,
-  );
-  assert.deepEqual(workflow.on.push.branches, ["main"]);
+  assert.deepEqual(ci.on.pull_request.branches, scan.on.pull_request.branches);
+  assert.deepEqual(ci.on.push.branches, ["main"]);
   assert.deepEqual(scan.permissions, { contents: "read" });
   assert.doesNotMatch(text, /secrets\.|github\.token/);
   assert.deepEqual(Object.keys(scan.jobs), ["scan"]);
@@ -733,13 +828,13 @@ test("the third-party Blood scan is pinned, read-only and separate from releases
   assert.equal(actions[0].with["persist-credentials"], false);
   assert.equal(actions[1].with.fail_on_severity, "high");
   assert.doesNotMatch(
-    readFileSync(".github/workflows/release.yml", "utf8"),
+    JSON.stringify([ci, checks, workflow, releasePlease]),
     /blood-scanner/,
   );
 });
 
 function pullRequest(mac, result = "success", head = "topic") {
-  const context = release(false, false);
+  const context = push();
   context.github = {
     ...context.github,
     event_name: "pull_request",
@@ -799,10 +894,10 @@ function checkMacMatrix(arches) {
   assert.deepEqual(jobs.mac.strategy.matrix, { arch: arches });
 }
 
-test("push, manual CI and tagged retries always build and stage the Mac archive", () => {
-  const manual = release(false, false);
-  manual.github.event_name = "workflow_dispatch";
-  for (const context of [release(false, false), manual, release(true, true)]) {
+test("push and release builds always build and stage the Mac archive", () => {
+  const retry = release(true);
+  retry.needs.changes = { result: "skipped", outputs: {} };
+  for (const context of [push(), retry]) {
     // Even a stray PR output must never narrow release coverage.
     for (const changes of [
       { result: "skipped", outputs: {} },
@@ -822,7 +917,7 @@ test("push, manual CI and tagged retries always build and stage the Mac archive"
 });
 
 test("Mac checks skip only drafts and confirmed documentation changes", () => {
-  assert(workflow.on.pull_request.types.includes("ready_for_review"));
+  assert(ci.on.pull_request.types.includes("ready_for_review"));
   const arm = ["arm64"];
   for (const [label, context, arches] of [
     ["ordinary", pullRequest("arm64"), ["arm64"]],
@@ -844,7 +939,8 @@ test("Mac checks skip only drafts and confirmed documentation changes", () => {
     assert.equal(allows("changes", context), label !== "draft", label);
     assert.equal(allows("mac", context, false, false), run, label);
     if (run) checkMacMatrix(arches);
+    // These always run.
     for (const job of ["linux", "container"])
-      assert(allows(job, context, false, false), label + " " + job);
+      assert.equal(jobs[job].if, undefined, label + " " + job);
   }
 });
