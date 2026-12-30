@@ -553,6 +553,9 @@ async function streamingStore(t) {
       if (prompt === "Change course") return { text: "Direction changed" };
       if (prompt === "Deliver later") return { text: "Later delivered" };
       if (prompt === "Plan the release") return { text: "# Release\n\nDraft" };
+      if (prompt.endsWith("Plan the guest change")) {
+        return { text: "# Guest change\n\n## Verification\n- Check access" };
+      }
       if (prompt.endsWith("Revise the release")) {
         return { text: "# Release\n\n## Verification\n- Test again" };
       }

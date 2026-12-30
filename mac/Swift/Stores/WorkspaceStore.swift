@@ -48,9 +48,17 @@ final class WorkspaceStore {
     }
     var compactDetails = false
     var showFiles = false
-    var filesSelected = false
+    struct PlanPane {
+        let id = UUID()
+        let document: UInt64
+        var source: Snapshot?
+    }
+    private(set) var planPane: PlanPane?
+    var planReview: PlanReview?
+    @ObservationIgnored let planFocus = WorkspaceFocus()
+    var reviewSelected = false
     @ObservationIgnored let conversationFocus = WorkspaceFocus()
-    @ObservationIgnored let filesFocus = WorkspaceFocus()
+    @ObservationIgnored let reviewFocus = WorkspaceFocus()
     @ObservationIgnored let detailsFocus = WorkspaceFocus()
     var projectSearch: ProjectSearchMode?
     var showChanges = false
@@ -369,7 +377,8 @@ final class WorkspaceStore {
         guard !expired, !closed, !gitBusy else { return }
         error = nil
         showFiles = false
-        filesSelected = false
+        planPane = nil
+        reviewSelected = false
         compactDetails = false
         projectSearch = nil
         closeTerminal()
@@ -456,6 +465,8 @@ final class WorkspaceStore {
     @discardableResult
     func close() -> Task<Void, Never>? {
         closeTerminal()
+        planPane = nil
+        planReview = nil
         closed = true
         fileEditor?.watchFiles(nil)
         poll?.cancel()
@@ -506,6 +517,9 @@ final class WorkspaceStore {
                     showSearch = false
                 }
                 if snapshot == nil && next.who != 1 { geometry = WorkspaceGeometry() }
+                if let pane = planPane, next.planDocument?.id != pane.document || instance != server {
+                    closePlan()
+                }
                 instance = server
                 if !next.canReview || snapshot?.folder.pathBytes != next.folder.pathBytes {
                     showFiles = false
@@ -733,15 +747,18 @@ final class WorkspaceStore {
         pendingLayout = nil
         submitted.removeAll()
         conversationFocus.reset()
-        filesFocus.reset()
+        reviewFocus.reset()
         detailsFocus.reset()
+        planFocus.reset()
+        planReview = nil
         showRequests = false
         shareItem = nil
         newSessionParent = nil
         projectSearch = nil
         showChanges = false
         showFiles = false
-        filesSelected = false
+        planPane = nil
+        reviewSelected = false
         compactDetails = false
         geometry = WorkspaceGeometry()
         error = nil
@@ -955,6 +972,83 @@ final class WorkspaceStore {
         } catch ClientError.expired {
             expire()
             throw ClientError.expired
+        }
+    }
+
+    var currentPlan: Snapshot? {
+        guard !closed, offline == nil, let source = planPane?.source, detail?.containsPlan(source) == true else { return nil }
+        return source
+    }
+
+    func openPlan(_ action: PlanAction) {
+        guard canNavigate, !busy, offline == nil, action.op == "open",
+              detail?.actions.contains(action) == true, detail?.planDocument?.id == action.id else { return }
+        conversationFocus.capture(selection, window: window)
+        showFiles = false
+        planPane = PlanPane(document: action.id)
+        reviewSelected = true
+    }
+
+    func closePlan() {
+        guard planPane != nil else { return }
+        planPane = nil
+        planReview = nil
+        reviewSelected = false
+    }
+
+    func readPlan() async throws {
+        guard let pane = planPane, let session = detail, session.planDocument?.id == pane.document,
+              !closed, offline == nil else { throw CancellationError() }
+        let source: Snapshot
+        do {
+            source = try await api.reviewPlan(id: pane.document, instance: instance)
+        } catch {
+            guard !Task.isCancelled, planPane?.id == pane.id, detail?.revision == session.revision else {
+                throw CancellationError()
+            }
+            planPane?.source = nil
+            if case ClientError.expired = error { expire() }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard planPane?.id == pane.id, detail?.revision == session.revision else { throw CancellationError() }
+        guard source.revision >= session.revision, session.containsPlan(source) else {
+            planPane?.source = nil
+            refresh()
+            throw ClientError.rejected("The plan changed. Review its latest version.")
+        }
+        planPane?.source = source
+    }
+
+    private var planScope: UUID { planPane?.id ?? navigation }
+    private var planSource: Snapshot? { planPane == nil ? detail : currentPlan }
+
+    func reviewPlan(_ approval: RunApproval) {
+        guard !busy, !closed, !editing, offline == nil, !waitingForRevision, planReview == nil,
+              approval.plan != nil, approval.matches(planSource) else { return }
+        planFocus.capture(selection, window: window)
+        planReview = PlanReview(scope: planScope, server: instance, approval: approval)
+    }
+
+    func matches(_ review: PlanReview) -> Bool {
+        review.scope == planScope && review.server == instance && review.approval.matches(planSource)
+    }
+
+    func confirmPlan(_ review: PlanReview) async {
+        guard planReview?.id == review.id else { return }
+        planReview = nil
+        guard matches(review), !editing, !waitingForRevision else { return }
+        await write {
+            let approval = review.approval
+            let source = try await api.reviewPlan(id: approval.target.document, instance: instance)
+            guard !closed, !editing, offline == nil, matches(review), approval.matches(source),
+                  source.who == detail?.who, source.revision >= (detail?.revision ?? 0) else {
+                throw ClientError.rejected("The plan or its destination changed. Review it again.")
+            }
+            let result = try await api.perform(approval.command)
+            guard review.scope == planScope else { return }
+            if planPane != nil { closePlan() }
+            else if selection != result.id { select(result.id) }
         }
     }
 

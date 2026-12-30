@@ -275,6 +275,33 @@ test("A collaborator review loses stale evidence when another reviewer resolves 
   );
 });
 
+test("Plan review keeps the draft and invalidates a changed revision", async (t) => {
+  const site = await agent(t, {
+    executable,
+    respond: () => ({ text: "# Release\n## Verification\n- Check v1" }),
+  });
+  const { id } = await site.call("plan", { id: 2, text: "Plan the release" });
+  const state = await site.done(id);
+  const document = state.actions.find((action) => action.op === "open").id;
+  await site.call("edit", {
+    id: document,
+    version: 1,
+    text: "# Release\n## Verification\n- Check v2",
+  });
+  await interact(site, "planReview", id);
+  const after = await site.done(id);
+  assert.equal(after.rows.find((row) => row.id === document).version, 3);
+  assert.equal(after.status, "Planning · Read-only tools");
+  assert.equal(
+    after.events.some((event) => event.text.includes("Approved plan")),
+    false,
+  );
+  assert.equal(
+    after.events.some((event) => event.text === "Keep my discussion"),
+    false,
+  );
+});
+
 test("ApprovalView approves exactly one harmless fixture command", async (t) => {
   const site = await agent(t, {
     executable,

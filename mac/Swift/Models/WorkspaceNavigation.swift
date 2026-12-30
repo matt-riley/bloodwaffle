@@ -240,7 +240,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         switch self {
         case .details: store.showingDetails ? "Hide Details" : "Show Details"
         case .files:
-            store.showFiles && (store.filesSelected || store.placement.review > 0)
+            store.showFiles && (store.reviewSelected || store.placement.review > 0)
                 ? "Return to Conversation" : "Show Files"
         case .terminal: store.terminal == nil ? "Open Terminal" : "Close Terminal"
         case .sidebar: store.sidebarVisible ? "Hide Sidebar" : "Show Sidebar"

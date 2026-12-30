@@ -25,8 +25,10 @@ import AppKit
 }
 
 extension WorkspaceStore {
+    var showingPane: Bool { showFiles || planPane != nil }
+
     var placement: WorkspacePlacement {
-        geometry.placement(width: window?.contentLayoutRect.width ?? 1190, files: showFiles)
+        geometry.placement(width: window?.contentLayoutRect.width ?? 1190, files: showingPane)
     }
 
     var showingDetails: Bool { compactDetails || placement.details > 0 }
@@ -43,20 +45,21 @@ extension WorkspaceStore {
     }
 
     func toggleFiles() {
-        if showFiles && (filesSelected || placement.review > 0) {
+        if showFiles && (reviewSelected || placement.review > 0) {
             showFiles = false
-            filesSelected = false
+            reviewSelected = false
         } else {
-            conversationFocus.capture(selection, window: window)
+            if planPane == nil { conversationFocus.capture(selection, window: window) }
+            closePlan()
             showFiles = true
-            filesSelected = true
+            reviewSelected = true
         }
     }
 
-    func switchPane(toFiles: Bool) {
-        guard showFiles, toFiles != filesSelected else { return }
-        let current = toFiles ? conversationFocus : filesFocus
+    func switchPane(toReview: Bool) {
+        guard showingPane, toReview != reviewSelected else { return }
+        let current = toReview ? conversationFocus : reviewFocus
         current.capture(selection, window: window)
-        filesSelected = toFiles
+        reviewSelected = toReview
     }
 }

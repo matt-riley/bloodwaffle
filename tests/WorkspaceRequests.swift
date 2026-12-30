@@ -93,6 +93,22 @@ extension NativeIntegration {
         precondition(first.detail?.events.filter { $0.kind == "approved" }.count == 1)
         precondition(!previous.matches(first.detail))
         precondition(first.detail?.status.contains("Read-only") == true)
+        try await eventually("guest can read plan") { writer.detail?.planDocument != nil }
+        let open = writer.detail!.actions.first { $0.op == "open" }!
+        writer.openPlan(open)
+        try await writer.readPlan()
+        precondition(writer.currentPlan?.approval == nil && writer.currentPlan?.actions.contains { $0.op == "approve-plan" } == false)
+        let document = writer.currentPlan!.selected
+        let firstVersion = try await guest.api.history(id: document, version: 1)
+        precondition(firstVersion.earlierVersions(than: 1).isEmpty)
+        _ = try await api.perform(Command(op: "privacy", id: document, flag: true))
+        writer.refresh()
+        try await eventually("restricted plan") { writer.detail?.planDocument == nil }
+        precondition(writer.planPane == nil && writer.currentPlan == nil)
+        do {
+            _ = try await guest.api.history(id: document, version: 1)
+            preconditionFailure("Restricted history still visible")
+        } catch ClientError.rejected {}
         writer.draft?.text = "Keep my typed request"
         _ = try await api.perform(Command(op: "grant", id: b.id, subject: who, role: 1))
         writer.refresh()

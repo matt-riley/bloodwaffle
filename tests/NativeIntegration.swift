@@ -566,8 +566,37 @@ struct NativeIntegration {
         let oldText = store.detail!.text
         await store.planAction(action("open")!)
         try await wait("revise option") { action("compose")?.label == "Revise plan" }
-        store.composePlan(action("compose")!)
         store.draft?.text = "Revise the release"
+        let discussion = store.draft!
+        store.openPlan(action("open")!)
+        try await store.readPlan()
+        precondition(store.selection == destination && store.draft == discussion)
+        precondition(store.currentPlan?.text.utf8.elementsEqual(oldText.utf8) == true)
+        precondition(store.currentPlan?.current?.version == 2)
+        let historyTwo = try await api.history(id: planID, version: 2)
+        precondition(historyTwo.earlierVersions(than: 2) == [1])
+        precondition(historyTwo.earlierVersions(than: 1).isEmpty)
+        let changes = PlanComparison(earlier: "# Café\nKeep\n🧇\n", current: "# Cafe\u{301}\nKeep\nNew\nMore")
+        precondition(changes.removed == "− # Café\n− 🧇")
+        precondition(changes.added == "+ # Cafe\u{301}\n+ New\n+ More")
+        let unchanged = PlanComparison(earlier: oldText, current: oldText)
+        precondition(unchanged.removed.isEmpty && unchanged.added.isEmpty)
+        let largePlan = String(repeating: "λ 🧇\r\n", count: 20_000)
+        let appended = PlanComparison(earlier: largePlan, current: largePlan + "最後の行")
+        precondition(appended.removed.isEmpty && appended.added == "+ 最後の行")
+        let paneApproval = store.currentPlan!.approving(old.plan!)!
+        store.reviewPlan(paneApproval)
+        let dismissed = store.planReview!
+        store.planReview = nil
+        await store.confirmPlan(dismissed)
+        precondition(store.error == nil && store.detail?.current?.running == false)
+        store.reviewPlan(paneApproval)
+        let stalePane = store.planReview!
+        store.closePlan()
+        await store.confirmPlan(stalePane)
+        precondition(store.error == nil && store.detail?.current?.running == false)
+        precondition(store.currentPlan == nil && store.draft == discussion)
+        store.composePlan(action("compose")!)
         let remotePlan = oldText + "\n- Check latest revision"
         _ = try await api.perform(Command(op: "edit", id: planID, version: 2, text: remotePlan))
         await store.send()
@@ -615,10 +644,31 @@ struct NativeIntegration {
         await store.approve(reviewedSeven)
         precondition(store.error != nil && store.selection == planID)
         store.error = nil
-        await store.approve(store.detail!.approving(action("approve-plan")!)!)
+        store.select(destination)
+        try await wait("open plan in discussion") { action("open") != nil }
+        store.draft?.text = "Keep this message"
+        let unsent = store.draft!
+        store.openPlan(action("open")!)
+        try await store.readPlan()
+        store.reviewPlan(store.currentPlan!.approving(store.currentPlan!.actions.first { $0.op == "approve-plan" }!)!)
+        let staleDestination = store.planReview!
+        _ = try await api.perform(Command(op: "defaults", id: destination, model: "localtest/test-model", thinking: "low"))
+        await store.confirmPlan(staleDestination)
+        precondition(store.error != nil && store.selection == destination && store.draft?.text == unsent.text)
+        store.error = nil
+        try await wait("provider change in discussion") { store.detail?.model == "localtest/test-model" }
+        try await store.readPlan()
+        precondition(!store.matches(staleDestination))
+        store.reviewPlan(store.currentPlan!.approving(store.currentPlan!.actions.first { $0.op == "approve-plan" }!)!)
+        let confirmed = store.planReview!
+        precondition(confirmed.approval.target.version == 7 && confirmed.approval.target.model == "localtest/test-model")
+        await store.confirmPlan(confirmed)
+        await store.confirmPlan(confirmed)
         try await wait("implementation") {
             store.selection == destination && store.detail?.events.last?.kind == "assistant" && action("cancel-plan") == nil
         }
+        precondition(store.planPane == nil && store.draft?.text == unsent.text)
+        precondition(store.detail!.events.filter { $0.text == "Approved plan version 7 for implementation." }.count == 1)
         store.draft?.text = "/plan Plan the release"
         await store.send()
         try await wait("second plan") { action("cancel-plan") != nil }

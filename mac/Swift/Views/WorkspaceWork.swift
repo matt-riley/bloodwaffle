@@ -8,19 +8,20 @@ struct WorkspaceWork: View {
     @FocusState private var switchFocused: Bool
     @State private var conversationHeight: CGFloat = 520
 
-    private var files: Bool { store.showFiles && state.canReview }
-    private var switching: Bool { files && layout.review == 0 }
-    private var showingConversation: Bool { !switching || !store.filesSelected }
-    private var showingReview: Bool { files && (!switching || store.filesSelected) }
+    private var hasPane: Bool { store.planPane != nil || (store.showFiles && state.canReview) }
+    private var paneName: String { store.planPane == nil ? "Files" : "Plan" }
+    private var switching: Bool { hasPane && layout.review == 0 }
+    private var showingConversation: Bool { !switching || !store.reviewSelected }
+    private var showingReview: Bool { hasPane && (!switching || store.reviewSelected) }
 
     var body: some View {
         VSplitView {
             VStack(spacing: 0) {
                 if switching {
-                    Picker("Work surface", selection: Binding(get: { store.filesSelected },
-                                                               set: { store.switchPane(toFiles: $0) })) {
+                    Picker("Work surface", selection: Binding(get: { store.reviewSelected },
+                                                               set: { store.switchPane(toReview: $0) })) {
                         Text("Conversation").tag(false)
-                        Text("Files").tag(true)
+                        Text(paneName).tag(true)
                     }
                     .pickerStyle(.segmented).labelsHidden().focused($switchFocused)
                     .padding(8)
@@ -45,15 +46,24 @@ struct WorkspaceWork: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Conversation")
                     .fixtureTarget(showingConversation ? "conversation" : "hiddenConversation")
-                    if files {
+                    if hasPane {
                         HStack(spacing: 0) {
                             if !switching { Divider().frame(width: 1) }
-                            ProjectBrowser(store: store, id: state.selected, folder: state.folder)
-                                .id(state.folder.pathBytes)
-                                .frame(width: switching ? layout.work : layout.review)
-                                .accessibilityElement(children: .contain)
-                                .accessibilityLabel("Files")
-                                .fixtureTarget(showingReview ? "files" : "hiddenFiles")
+                            Group {
+                                if let plan = store.planPane {
+                                    PlanView(store: store, session: state)
+                                        .id(plan.id)
+                                        .environment(\.conversationTextSize, store.conversationTextSize)
+                                        .fixtureTarget(showingReview ? "plan" : "hiddenPlan")
+                                } else {
+                                    ProjectBrowser(store: store, id: state.selected, folder: state.folder)
+                                        .id(state.folder.pathBytes)
+                                        .fixtureTarget(showingReview ? "files" : "hiddenFiles")
+                                }
+                            }
+                            .frame(width: switching ? layout.work : layout.review)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel(paneName)
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .opacity(showingReview ? 1 : 0)
@@ -80,17 +90,17 @@ struct WorkspaceWork: View {
                 AccessibilityNotification.Announcement("Needs you. Run request from " + request.name).post()
             }
         }
-        .onChange(of: store.filesSelected) { _, selected in
-            let focus = selected ? store.filesFocus : store.conversationFocus
+        .onChange(of: store.reviewSelected) { _, selected in
+            let focus = selected ? store.reviewFocus : store.conversationFocus
             if switching && selected { switchFocused = true }
             focus.restore(store.selection)
-            AccessibilityNotification.Announcement(selected ? "Files" : "Conversation").post()
+            AccessibilityNotification.Announcement(selected ? paneName : "Conversation").post()
         }
         .onChange(of: layout.review) { oldSize, newSize in
             // A resize should keep the active editor visible. Opening Files
             // explicitly at a compact width must still show the new pane.
-            if oldSize > 0, newSize == 0, files, store.window?.firstResponder is PromptText {
-                store.filesSelected = false
+            if oldSize > 0, newSize == 0, hasPane, store.window?.firstResponder is PromptText {
+                store.reviewSelected = false
             }
         }
     }

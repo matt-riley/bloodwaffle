@@ -18,7 +18,7 @@ struct WorkspaceView: View {
             if !store.unsentRequests.isEmpty { UnsentRequests(store: store) }
             if let state = store.snapshot {
                 GeometryReader { proxy in
-                    let layout = store.geometry.placement(width: proxy.size.width, files: store.showFiles)
+                    let layout = store.geometry.placement(width: proxy.size.width, files: store.showingPane)
                     HStack(spacing: 0) {
                         if layout.sidebar > 0 {
                             Sidebar(store: store, rows: state.rows, create: { WorkspaceCommand.newSession.perform(in: store) })
@@ -71,10 +71,12 @@ struct WorkspaceView: View {
             } else { Spacer() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: store.focusComposer) { store.showFiles = false }
-        .onChange(of: store.revealedEvent) { if store.revealedEvent != nil { store.showFiles = false } }
-        .onChange(of: store.showFiles) { _, showing in
-            if !showing { store.filesSelected = false }
+        .onChange(of: store.focusComposer) { store.showFiles = false; store.closePlan() }
+        .onChange(of: store.revealedEvent) {
+            if store.revealedEvent != nil { store.showFiles = false; store.closePlan() }
+        }
+        .onChange(of: store.showingPane) { _, showing in
+            if !showing { store.reviewSelected = false }
         }
         .onChange(of: store.detailsVisible) { _, showing in
             if showing && !store.compactDetails {
@@ -116,6 +118,13 @@ struct WorkspaceView: View {
             AccessPanelView(store: store, item: item).frame(width: 580, height: 610)
         }
         .sheet(isPresented: $store.showRequests) { AwaitingApproval(store: store) }
+        .sheet(item: $store.planReview, onDismiss: {
+            store.planFocus.restore(store.selection)
+            store.planFocus.reset()
+        }) { review in
+            RunApprovalSheet(store: store, review: review.approval, planReview: review)
+                .environment(\.conversationTextSize, store.conversationTextSize)
+        }
         .sheet(item: $store.newSessionParent) { parent in
             NewSessionSheet(store: store, parent: parent)
         }
