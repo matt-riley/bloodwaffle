@@ -3770,6 +3770,103 @@ const httpFailure = (res, status, message, headers = {}) => {
   res.end(JSON.stringify({ error: { message } }, null, 2));
 };
 
+test("authentication headers stay private from live output through provider diagnostics", async (t) => {
+  const headers = [
+    "begin sample",
+    'Authorization: Digest username="fixture-alpha", signature="fixture-beta"',
+    '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
+    "end sample",
+  ].join("\n");
+  const checkPrivate = (value) => {
+    assert(
+      !JSON.stringify(value).includes("fixture-"),
+      "unexpected credential value",
+    );
+  };
+  const calls = [
+    ["read", { path: "headers.txt" }],
+    ["bash", { command: "bash show.sh" }],
+    [
+      "write",
+      {
+        path: "preview.txt",
+        content: "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nsafe tail",
+      },
+    ],
+    [
+      "write",
+      {
+        path: "blocked.txt",
+        content: "Authorization: Custom fixture-eta fixture-theta",
+      },
+    ],
+  ];
+  const { call, dir, folder, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn > calls.length)
+        return httpFailure(
+          res,
+          401,
+          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nContact support",
+        );
+      const [name, args] = calls[turn - 1];
+      stream(
+        res,
+        chatEvent(
+          chatTool(name, JSON.stringify(args), "auth" + turn),
+          "tool_calls",
+        ),
+      );
+    },
+  });
+  await writeFile(join(folder, "headers.txt"), headers);
+  // Hold stdout open until the test has inspected the live progress.
+  await writeFile(
+    join(folder, "show.sh"),
+    "cat headers.txt\nwhile [ ! -f proceed ]; do sleep 0.1; done\n",
+  );
+  const { id } = await call("prompt", { id: 2, text: "Check sample headers" });
+  const live = async () => {
+    const state = await call("state", { id });
+    checkPrivate(state);
+    assert(state.rows.find((row) => row.id === id).running);
+    return state.live;
+  };
+  const pending = () => until(async () => (await live()).dialogs[0]);
+  const shell = await pending();
+  assert.match(shell.message, /bash show\.sh/);
+  await call("dialog", { id, name: shell.id, flag: true });
+  try {
+    await until(async () => {
+      const { progress } = await live();
+      if (!progress.includes("end sample")) return false;
+      assert.match(progress, /begin sample.*\[redacted\].*visible/s);
+      return true;
+    });
+  } finally {
+    await writeFile(join(folder, "proceed"), "");
+  }
+  const preview = await pending();
+  assert.match(JSON.parse(preview.message).content, /\[redacted\]\nsafe tail/);
+  await call("dialog", { id, name: preview.id, flag: false });
+  const state = await done(id);
+  checkPrivate(state);
+  checkPrivate(requests);
+  checkPrivate(await readFile(join(dir, "site.json"), "utf8"));
+  assert.equal(requests.length, 5);
+  for (const n of [1, 2]) {
+    assert.match(
+      requests[n].at(-1).content,
+      /begin sample.*\[redacted\].*visible.*end sample/s,
+    );
+  }
+  assert.match(requests[4].at(-1).content, /blocked/i);
+  assert.match(
+    state.events.at(-1).text,
+    /401.*Unknown account.*\[redacted\].*Contact support/s,
+  );
+});
+
 test("provider errors include redacted detail and never retry a permanent HTTP rejection", async (t) => {
   const { call, done, requests, dir, providerBase } = await agent(t, {
     onModel({ res, turn }) {
