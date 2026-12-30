@@ -2,7 +2,7 @@ import test from "node:test";
 import { sampleWidget } from "../web/widgets.js";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -327,18 +327,20 @@ test("native request contract matches shared fixtures and the live API", async (
   );
 });
 
-test("native suggestions stay scoped to the current source", async (t) => {
-  const { base, link, folder } = await setup(t, {
-    executable: process.env.BW_NATIVE_SERVER,
-  });
-  const proxy = await unreliableLink(t, base);
+// Keep the one-use owner credential on stdin, never in argv or test output.
+async function runNative(
+  { base, link, folder },
+  args,
+  input,
+  timeout = 180000,
+) {
   const binary = await integrationBinary();
   await new Promise((resolve, reject) => {
     const child = execFile(
       binary,
-      ["--suggestions"],
+      args,
       {
-        timeout: 30000,
+        timeout,
         env: {
           ...process.env,
           HOME: join(folder, ".."),
@@ -346,13 +348,49 @@ test("native suggestions stay scoped to the current source", async (t) => {
         },
       },
       (err, stdout, stderr) => {
-        if (err) return reject(new Error(stderr || stdout || err.message));
+        if (err) {
+          const reason = err.killed
+            ? `Native test stopped after ${timeout / 1000}s (${err.signal})`
+            : stderr || stdout || err.message;
+          return reject(new Error(reason));
+        }
         resolve();
       },
     );
-    child.stdin.end([proxy.url + "/#owner=" + link, folder, ""].join("\n"));
+    child.stdin.end([base + "/#owner=" + link, input, ""].join("\n"));
   });
+}
+
+test("native suggestions stay scoped to the current source", async (t) => {
+  const { base, link, folder } = await setup(t, {
+    executable: process.env.BW_NATIVE_SERVER,
+  });
+  const proxy = await unreliableLink(t, base);
+  await runNative(
+    { base: proxy.url, link, folder },
+    ["--suggestions"],
+    folder,
+    30000,
+  );
 });
+
+// These exercise independent repositories and many real Git processes. Give
+// each its own workspace and deadline. The agent edit and its commit still
+// run together in the streaming model test below.
+for (const operation of ["changes", "sync"]) {
+  test("native Git " + operation + " in disposable repositories", async (t) => {
+    const fixture = await setup(t, {
+      blank: true,
+      executable: process.env.BW_NATIVE_SERVER,
+    });
+    await runNative(
+      fixture,
+      ["--git-" + operation],
+      await realpath(fixture.folder),
+    );
+    assert.equal(fixture.requests.length, 0);
+  });
+}
 
 test("native connection lifetime and bounded responses", async (t) => {
   const binary = await integrationBinary();
@@ -548,28 +586,7 @@ test("native store drives an isolated Blood server and streaming model", async (
   await writeFile(join(folder, "recovery.swift"), "let original = true\r\n");
   await writeFile(join(folder, "watch.swift"), "original\r\n");
   const proxy = await unreliableLink(t, base);
-  const binary = await integrationBinary();
-  await new Promise((resolve, reject) => {
-    // Pass the one-use credential over stdin, never in argv or test output.
-    const child = execFile(
-      binary,
-      {
-        timeout: 180000,
-        env: {
-          ...process.env,
-          HOME: join(folder, ".."),
-          XDG_CONFIG_HOME: join(folder, "..", "config"),
-        },
-      },
-      (err, stdout, stderr) => {
-        if (err) return reject(new Error(stderr || stdout || err.message));
-        resolve();
-      },
-    );
-    child.stdin.end(
-      [proxy.url + "/#owner=" + link, providerBase, ""].join("\n"),
-    );
-  });
+  await runNative({ base: proxy.url, link, folder }, [], providerBase);
   proxy.verify();
   assert.equal(
     await readFile(join(folder, "terminal-proof"), "utf8"),

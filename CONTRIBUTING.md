@@ -61,6 +61,12 @@ With a local Docker Engine and Compose, `sh tests/compose.sh` checks the disposa
 
 [CI and release](.github/workflows/release.yml) tests Linux and macOS on x86-64 and ARM64. Chromium and WebKit run independently against the packaged Linux server. Each Mac architecture runs its packaged app and server on matching hardware. Build archives and signed Mac artifacts expire after seven days in Actions. The Mac window and Intel integration test binaries expire after one day. Run `node --test tests/ci-server.mjs tests/sampling.test.mjs` to exercise the server as in CI. The sampling test has its own process so other fixtures cannot interrupt its progress checks. Use `node --test --test-concurrency=1 tests/server.test.mjs tests/sampling.test.mjs` for serial debugging.
 
+### Blood scan
+
+[Blood scan](https://github.com/matt-riley/bloodwaffle/blob/main/.github/workflows/blood-scan.yml) runs the [HOL Blood Scanner](https://github.com/hashgraph-online/blood-scanner) once on each pull request and push to `main`. Its job summary shows the gate, score and findings. The job fails on a high or critical finding, a blocked gate, or a scan that is incomplete or cannot run. Medium and low findings are reported only. They include the intentional native code, process launches and use of `std.crypto`. There are no accepted exceptions. To add one, list the rule, file, reason, owner and expiry date in a [baseline file](https://github.com/hashgraph-online/blood-scanner#accepting-a-finding) and have it reviewed. The optional HOL Guard check of workflow and script commands never changes the result.
+
+The scanner is pinned to a full commit, which also fixes the digests of the files it downloads. When updating it, check that the commit is an `action-v…` release tag and review the changes to `action.yml`, `scanner-release.json` and `hol-guard-release.json`. The scanner’s own Blood version is independent of the compiler in `mise.toml`.
+
 ## Release process
 
 Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and four complete archives, with SHA-256 checksums. The Intel Mac archive runs on an Intel runner before publication. The release check reports unresolved drafts, checks all uploaded digests and waits for any exact-commit rebuild or tap update. See [release recovery](docs/mac-releases.md#verify-or-retry-a-release).
