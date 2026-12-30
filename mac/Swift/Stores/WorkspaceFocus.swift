@@ -25,10 +25,22 @@ import AppKit
 }
 
 extension WorkspaceStore {
-    var showingPane: Bool { showChanges || showFiles || planPane != nil }
+    var showingPane: Bool { showingEditor || showChanges || showFiles || planPane != nil }
+
+    func revealEditor() {
+        guard let fileEditor else { return }
+        if !reviewSelected { conversationFocus.capture(selection, window: window) }
+        editorSelected = true
+        reviewSelected = true
+        fileEditor.focusActive()
+    }
+
+    func workPlacement(_ width: CGFloat) -> WorkspacePlacement {
+        geometry.placement(width: width, files: showingPane, editor: showingEditor, split: fileEditor?.split == true)
+    }
 
     var placement: WorkspacePlacement {
-        geometry.placement(width: window?.contentLayoutRect.width ?? 1190, files: showingPane)
+        workPlacement(window?.contentLayoutRect.width ?? 1190)
     }
 
     var showingDetails: Bool { compactDetails || placement.details > 0 }
@@ -45,12 +57,13 @@ extension WorkspaceStore {
     }
 
     func toggleFiles() {
-        if showFiles && (reviewSelected || placement.review > 0) {
+        if !showingEditor && showFiles && (reviewSelected || placement.review > 0) {
             showFiles = false
             reviewSelected = false
         } else {
             if !showingPane { conversationFocus.capture(selection, window: window) }
             closePlan()
+            editorSelected = false
             showChanges = false
             showFiles = true
             reviewSelected = true
@@ -58,9 +71,10 @@ extension WorkspaceStore {
     }
 
     func openChanges() {
-        guard canNavigate, detail?.canReview == true, offline == nil else { return }
+        guard canUseWorkSurface, detail?.canReview == true, offline == nil else { return }
         if !showingPane || !reviewSelected { conversationFocus.capture(selection, window: window) }
         closePlan()
+        editorSelected = false
         showFiles = false
         showChanges = true
         reviewSelected = true

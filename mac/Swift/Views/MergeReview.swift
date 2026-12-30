@@ -83,6 +83,7 @@ struct MergeReview: View {
             Button { index -= 1 } label: { Image(systemName: "chevron.left") }
                 .accessibilityLabel("Previous change").disabled(index == 0)
             Text("Change \(index + 1) of \(plan.changes.count)").monospacedDigit()
+                .accessibilityValue(review.merging ? "\(plan.unresolved(choices).count) unresolved" : "")
             Button { index += 1 } label: { Image(systemName: "chevron.right") }
                 .accessibilityLabel("Next change").disabled(index + 1 == plan.changes.count)
         }
@@ -139,6 +140,7 @@ struct MergeReview: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(title).font(.callout.bold())
+                if selected { Image(systemName: "checkmark").accessibilityLabel("Selected") }
                 Spacer()
                 if range.length == 0 && !text.isEmpty {
                     Text("No lines here").font(.caption).foregroundStyle(.secondary)
@@ -187,7 +189,8 @@ struct MergeReview: View {
                     Button("\(remaining.count) unresolved") { index = remaining.first { $0 > index } ?? first }
                         .help("Jump to the next unresolved change")
                 } else {
-                    Text("Apply to your draft, then edit or save with ⌘S.").foregroundStyle(.secondary)
+                    Label("All changes resolved", systemImage: "checkmark.circle").foregroundStyle(Reading.pass)
+                        .help("Apply to your draft, then edit or save with ⌘S.")
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)

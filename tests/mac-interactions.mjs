@@ -3,7 +3,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
@@ -362,7 +362,8 @@ describe("mac interactions", { concurrency: 3 }, () => {
 
   test("ProjectFileEditor routes Find and Undo to the active split pane", async (t) => {
     const site = await agent(t, { executable });
-    const paths = ["left.swift", "right.swift"];
+    for (const dir of ["Sources", "Tests"]) await mkdir(join(site.folder, dir));
+    const paths = ["Sources/main.swift", "Tests/main.swift"];
     for (const path of paths)
       await writeFile(join(site.folder, path), "// " + path + "\n");
     await interact(site, "split");

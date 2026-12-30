@@ -192,7 +192,7 @@ final class WorkspaceSearch {
 // its own ⌘[ and ⌘] while it is presented.
 enum WorkspaceCommand: Int, CaseIterable {
     case back, forward, home, reload, search, sidebar
-    case details, files, changes, share, requests, quickOpen, projectSearch, terminal
+    case details, files, changes, share, requests, quickOpen, projectSearch, focusEditor, terminal
     case newSession, newDocument, checklist, widget
 
     var shortcut: (title: String, key: String) {
@@ -210,6 +210,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .requests: ("Needs you…", "")
         case .quickOpen: ("Quick Open…", "p")
         case .projectSearch: ("Search Project…", "f")
+        case .focusEditor: ("Focus Editor", "e")
         case .terminal: ("Toggle Terminal", "`")
         case .newSession: ("New Session…", "n")
         case .newDocument: ("New Document…", "d")
@@ -221,7 +222,7 @@ enum WorkspaceCommand: Int, CaseIterable {
     var modifiers: NSEvent.ModifierFlags {
         switch self {
         case .sidebar: [.control, .command]
-        case .details: [.option, .command]
+        case .details, .focusEditor: [.option, .command]
         case .files, .changes, .projectSearch, .newSession, .newDocument: [.shift, .command]
         case .terminal: .control
         default: .command
@@ -240,7 +241,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         switch self {
         case .details: store.showingDetails ? "Hide Details" : "Show Details"
         case .files:
-            store.showFiles && (store.reviewSelected || store.placement.review > 0)
+            !store.showingEditor && store.showFiles && (store.reviewSelected || store.placement.review > 0)
                 ? "Return to Conversation" : "Show Files"
         case .terminal: store.terminal == nil ? "Open Terminal" : "Close Terminal"
         case .sidebar: store.sidebarVisible ? "Hide Sidebar" : "Show Sidebar"
@@ -249,9 +250,19 @@ enum WorkspaceCommand: Int, CaseIterable {
     }
 
     @MainActor func enabled(in store: WorkspaceStore, fromSearch: Bool = false) -> Bool {
-        guard store.canNavigate, !store.showSearch || fromSearch, !store.showRequests,
+        guard store.canUseWorkSurface, !store.showSearch || fromSearch, !store.showRequests,
               store.projectSearch == nil, store.newSessionParent == nil, store.error == nil else { return false }
+        if let editor = store.fileEditor {
+            switch self {
+            case .back: return store.editorFocused && editor.canGoBack
+            case .forward: return store.editorFocused && editor.canGoForward
+            case .focusEditor: return true
+            case .files, .changes, .requests, .quickOpen, .projectSearch, .sidebar, .details, .terminal, .reload: break
+            default: return false
+            }
+        }
         switch self {
+        case .focusEditor: return false
         case .back: return store.canGoBack
         case .forward: return store.canGoForward
         case .home: return store.snapshot?.home != nil
@@ -272,7 +283,15 @@ enum WorkspaceCommand: Int, CaseIterable {
 
     @MainActor func perform(in store: WorkspaceStore) {
         guard enabled(in: store) else { return }
+        if let editor = store.fileEditor, store.editorFocused {
+            switch self {
+            case .back, .forward: editor.travel(backwards: self == .back); return
+            case .reload: Task { await editor.checkFiles(store) }; return
+            default: break
+            }
+        }
         switch self {
+        case .focusEditor: store.revealEditor()
         case .back: store.goBack()
         case .forward: store.goForward()
         case .home: store.goHome()

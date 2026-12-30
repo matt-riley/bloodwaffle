@@ -18,7 +18,7 @@ struct WorkspaceView: View {
             if !store.unsentRequests.isEmpty { UnsentRequests(store: store) }
             if let state = store.snapshot {
                 GeometryReader { proxy in
-                    let layout = store.geometry.placement(width: proxy.size.width, files: store.showingPane)
+                    let layout = store.workPlacement(proxy.size.width)
                     HStack(spacing: 0) {
                         if layout.sidebar > 0 {
                             Sidebar(store: store, rows: state.rows, create: { WorkspaceCommand.newSession.perform(in: store) })
@@ -74,7 +74,7 @@ struct WorkspaceView: View {
         .onChange(of: store.focusComposer) {
             store.showFiles = false
             store.closePlan()
-            if store.showChanges && store.placement.review == 0 { store.switchPane(toReview: false) }
+            if store.showingPane && store.placement.review == 0 { store.switchPane(toReview: false) }
         }
         .onChange(of: store.revealedEvent) {
             if store.revealedEvent != nil {
@@ -112,9 +112,6 @@ struct WorkspaceView: View {
                 }.padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }
         }
-        .sheet(item: $store.fileEditor) { editor in
-            ProjectFileEditor(store: store, editor: editor)
-        }
         .sheet(item: $store.editor) { draft in
             DocumentEditor(store: store, initial: draft)
         }
@@ -137,7 +134,8 @@ struct WorkspaceView: View {
             NewSessionSheet(store: store, parent: parent)
         }
         .modifier(ProjectNavigationSheet(store: store, id: store.selection, folder: store.detail?.folder ?? "",
-                                         open: { store.fileEditor = EditorTabs($0) }, mode: $store.projectSearch))
+                                         draftText: { store.fileEditor?.draftText(for: $0) },
+                                         open: { store.openFile($0) }, mode: $store.projectSearch))
         .alert("Bloodwaffle", isPresented: Binding(get: { store.error != nil },
                 set: { if !$0 { store.error = nil } })) {
             Button("OK", role: .cancel) {}

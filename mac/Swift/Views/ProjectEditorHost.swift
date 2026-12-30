@@ -7,12 +7,18 @@ final class ProjectEditorSurface {
     let scroll: NSScrollView
     let view: WorkspaceTextView
     private let coordinator = EditorTextView.Coordinator()
+    private weak var tab: EditorTab?
 
     init(tab: EditorTab) {
+        self.tab = tab
         coordinator.report = { [weak tab] in tab?.position = $0 }
         (scroll, view) = EditorTextView.makeBuffer(text: tab.text, path: tab.path,
                                                  editable: !tab.base.readOnly, delegate: coordinator)
-        view.changed = { [weak tab] in tab?.text = $0 }
+        tab.lineCount = view.lineCount
+        view.changed = { [weak tab, weak view] in
+            tab?.text = $0
+            tab?.lineCount = view?.lineCount
+        }
         view.status = { [weak tab] in tab?.mode = $0 }
     }
 
@@ -22,6 +28,7 @@ final class ProjectEditorSurface {
         view.finishVimEdit()
         view.breakUndoCoalescing()
         view.string = text
+        tab?.lineCount = view.lineCount
         view.tabUndo.removeAllActions()
         view.applyJump(SourceJump(range: selection), focus: false)
         view.highlight()
@@ -39,6 +46,7 @@ final class ProjectEditorSurface {
         manager.disableUndoRegistration()
         view.textStorage?.replaceCharacters(in: NSRange(location: 0, length: (view.string as NSString).length), with: text)
         manager.enableUndoRegistration()
+        tab?.lineCount = view.lineCount
         manager.registerUndo(withTarget: view) { _ in MainActor.assumeIsolated { undo() } }
         manager.setActionName("Apply Merge")
         view.applyJump(SourceJump(range: selection), focus: false)
@@ -51,6 +59,7 @@ struct ProjectEditorHost: NSViewRepresentable {
     let editor: EditorTabs
     let vim: Bool
     let isRight: Bool
+    var visible = true
     @Environment(\.isEnabled) private var enabled
 
     final class Host: NSView {
@@ -75,10 +84,18 @@ struct ProjectEditorHost: NSViewRepresentable {
             host.addSubview(scroll)
             host.focusID = nil
         }
+        host.isHidden = !visible
+        if !visible {
+            if let responder = host.window?.firstResponder as? NSView, responder.isDescendant(of: host) {
+                host.window?.makeFirstResponder(nil)
+            }
+            host.focusID = nil
+            return
+        }
         view.isEditable = enabled && !tab.base.readOnly
         view.focused = { [weak editor, weak tab] in
-            // AppKit initially proposes the first text view in the sheet.
-            // This isn't a user navigation and must not clear forward history.
+            // AppKit may initially propose the first text view. A pending
+            // jump takes precedence and must not clear the forward history.
             guard let editor, let tab, editor.active !== tab, editor.active.pendingJump == nil,
                   editor.left === tab || editor.right === tab else { return }
             editor.select(tab)
@@ -89,9 +106,9 @@ struct ProjectEditorHost: NSViewRepresentable {
         host.focusID = request
         DispatchQueue.main.async { [weak host, weak tab, weak editor] in
             guard let host, let tab, let editor, editor.focusID == request,
-                  scroll.superview === host, let window = host.window else { return }
+                  host.focusID == request, !host.isHiddenOrHasHiddenAncestor,
+                  scroll.superview === host, let window = host.window, window.attachedSheet == nil else { return }
             let active = editor.active === tab
-            if active { window.initialFirstResponder = view }
             if let jump = tab.pendingJump {
                 tab.pendingJump = nil
                 // Rehydrate both visible selections, but only focus one pane.

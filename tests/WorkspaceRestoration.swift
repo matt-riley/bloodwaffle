@@ -5,6 +5,7 @@ extension NativeIntegration {
                                            notes: ProjectDraft, blank: ProjectDraft, match: SourceJump,
                                            line: SourceJump) async throws {
         try PrivateRecordChecks.run()
+        verifyTabLabels()
         try verifyGeometry(api: api)
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true,
@@ -76,6 +77,10 @@ extension NativeIntegration {
         reopened.remove(reopened.active)
         precondition(!reopened.layout.back.contains { $0.path == other.path })
         precondition(!reopened.layout.forward.contains { $0.path == other.path })
+        precondition(restored.showingEditor)
+        restored.editorSelected = false
+        restored.openFile(reopened.left.base)
+        precondition(restored.showingEditor && restored.fileEditor === reopened && reopened.active === reopened.left)
         restored.fileEditor = nil
         precondition(restored.windowLayout.editor == nil)
 
@@ -138,6 +143,30 @@ extension NativeIntegration {
         precondition(archive.load() == [otherWindow])
     }
 
+    private static func verifyTabLabels() {
+        let paths = ["main.swift", "src/main.swift", "Tests/src/main.swift", "lib/main.swift"] +
+            (1...11).map { "src/file-\($0).swift" }
+        let files = paths.map {
+            ProjectDraft(id: 1, folder: "/project", path: $0,
+                         file: ProjectFiles(directory: false, files: [], text: "", preview: "", root: nil,
+                                            editToken: "fixture"))!
+        }
+        let tabs = EditorTabs(files[0])
+        for file in files.dropFirst() { tabs.open(file) }
+        precondition(tabs.tabs.count == 15)
+        let labels = tabs.labels
+        precondition(tabs.tabs.prefix(4).map { labels[$0.id] } ==
+                     ["main.swift — /", "main.swift — /src", "main.swift — Tests/src", "main.swift — lib"])
+        precondition(labels[tabs.active.id] == "file-11.swift")
+        let source = tabs.tabs[1]
+        tabs.select(source)
+        tabs.openBeside(tabs.tabs[2])
+        precondition(tabs.left === source && tabs.right?.path == "Tests/src/main.swift")
+        tabs.remove(tabs.active)
+        precondition(tabs.labels[source.id] == "main.swift — src")
+        precondition(tabs.tabs.count == 14)
+    }
+
     private static func verifyGeometry(api: WorkspaceAPI) throws {
         let fresh = WorkspaceStore(api: api)
         defer { fresh.close() }
@@ -158,6 +187,15 @@ extension NativeIntegration {
         precondition(geometry.placement(width: 1022, files: true).review == 360)
         precondition(geometry.placement(width: 1262, files: true).details == 0)
         precondition(geometry.placement(width: 1263, files: true).details == 240)
+
+        let single = geometry.placement(width: 1190, files: true, editor: true)
+        precondition(single.review >= 420 && single.conversation >= 420 && single.details == 0)
+        let split = geometry.placement(width: 1190, files: true, editor: true, split: true)
+        precondition(split.review == 0 && split.work >= 841)
+        let wide = geometry.placement(width: 1600, files: true, editor: true, split: true)
+        precondition(wide.review >= 841 && wide.conversation >= 420)
+        let narrow = geometry.placement(width: 810, files: true, editor: true, split: true)
+        precondition(narrow.review == 0 && narrow.work >= 420 && narrow.work < 841)
 
         let custom = WorkspaceGeometry(sidebarVisible: false, detailsVisible: true,
                                        sidebarWidth: 276, detailsWidth: 312)

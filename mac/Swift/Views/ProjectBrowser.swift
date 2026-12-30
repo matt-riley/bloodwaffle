@@ -383,7 +383,7 @@ struct FilePreview: View {
                     Button("Edit", systemImage: "pencil") {
                         var draft = editable
                         draft.jump = jump
-                        store.fileEditor = EditorTabs(draft)
+                        store.openFile(draft)
                     }
                         .help("Edit file (⌘E)").keyboardShortcut("e").accessibilityLabel("Edit " + path)
                         .disabled(!store.canSave(editable))

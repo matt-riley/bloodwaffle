@@ -54,6 +54,7 @@ final class EditorTab: Identifiable {
     var saved = false
     var mode = "NORMAL"
     var position = "Ln 1, Col 1"
+    var lineCount: Int?
     @ObservationIgnored var pendingJump: SourceJump?
     @ObservationIgnored var pendingScrollY: Double?
 

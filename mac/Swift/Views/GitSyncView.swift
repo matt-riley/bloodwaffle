@@ -166,19 +166,22 @@ struct GitSyncView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Label(state.snapshot.destination, systemImage: "arrow.triangle.branch")
-                    .font(.headline).lineLimit(1).truncationMode(.middle).help(folder)
-                if let target = state.upstream {
-                    Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                    Text(verbatim: target.display).lineLimit(1).truncationMode(.middle)
-                    Text(state.distance?.summary ?? "Unknown relationship")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .help("Compared with the local tracking ref. Fetch to check the remote.")
-                } else {
-                    Text(state.current == nil ? "Detached HEAD" : "No upstream").foregroundStyle(.secondary)
-                }
-                Spacer()
+                    .font(.headline).lineLimit(1).truncationMode(.middle).help(state.snapshot.destination)
+                Spacer(minLength: 0)
                 Button("Add Remote…") { begin(.addRemote) }.disabled(blocked(.addRemote, state))
+                    .fixedSize()
                     .help(reason(.addRemote, state) ?? "Add a remote to this repository")
+            }
+            if let target = state.upstream {
+                HStack {
+                    Label(target.display, systemImage: "arrow.turn.down.right")
+                        .lineLimit(1).truncationMode(.middle).help(target.display)
+                    Text(state.distance?.summary ?? "Unknown relationship")
+                        .foregroundStyle(.secondary)
+                        .help("Compared with the local tracking ref. Fetch to check the remote.")
+                }.font(.callout)
+            } else {
+                Text(state.current == nil ? "Detached HEAD" : "No upstream").foregroundStyle(.secondary)
             }
             if let remote {
                 HStack(spacing: 10) {
