@@ -2371,6 +2371,86 @@ test("an ambiguous queue response replays the original body after a replacement 
   );
 });
 
+test("an idle draft needs explicit review before joining a run on a different model", async (t) => {
+  const { page, base, api, providerBase, requests } = await ownerPage(t, {
+    respond: () => ({ text: "Holding the second model", hold: true }),
+  });
+  const token = await browserToken(page);
+  await api(token, {
+    op: "add-provider",
+    name: "second",
+    kind: "openai-completions",
+    model: "alternative",
+    folder: providerBase,
+  });
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Queue target",
+  });
+  const url = base + "/#" + id;
+  await page.goto(url);
+  await click(page, "Default model");
+  await click(page, "localtest/test-model");
+  const prompt = page.locator("#prompt");
+  await prompt.fill("For my first model");
+  const login = await api("", {
+    op: "join",
+    kind: "login",
+    token: (await api(token, { op: "pair", subject: 1 })).token,
+  });
+  const peer = await anotherDevice(t, page, url, login.token);
+  await click(peer, "Default model");
+  await click(peer, "second/alternative");
+  await peer.locator("#prompt").fill("Start a different run");
+  await click(peer, "Send");
+  await peer.getByText("Holding the second model", { exact: true }).waitFor();
+  // Saved settings can change again while the running job retains its model.
+  const reset = page.waitForResponse(
+    async (r) =>
+      r.url().endsWith("/api") &&
+      r.status() === 200 &&
+      r.request().postDataJSON().op === "state" &&
+      (await r.json()).model === "localtest/test-model",
+  );
+  await api(token, { op: "defaults", id, model: "localtest/test-model" });
+  await page.bringToFront();
+  await reset;
+  await page.getByText("Holding the second model", { exact: true }).waitFor();
+  const sent = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "follow_up")
+      sent.push(r.postDataJSON());
+  });
+  await prompt.press("Enter");
+  await page
+    .locator("#modal[open] #dialogForm, .entry.follow_up")
+    .first()
+    .waitFor();
+  assert.equal(sent.length, 0);
+  assert.equal(await prompt.inputValue(), "For my first model");
+  assert.equal(requests.length, 1);
+  const snapshot = () => api(token, { op: "state", id });
+  const waiting = await snapshot();
+  assert.equal(waiting.live.model, "second/alternative");
+  assert(!waiting.events.some((e) => e.kind === "follow_up"));
+  const review = page.getByRole("dialog");
+  await review.getByText(/second\/alternative/).waitFor();
+  await click(review, "Queue follow-up");
+  const response = apiResponse(page, "follow_up");
+  await click(page, "Send");
+  assert.equal((await response).status(), 200);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].token, waiting.live.turn);
+  assert.equal(sent[0].text, "For my first model");
+  assert.equal(
+    (await snapshot()).events.filter((e) => e.kind === "follow_up").length,
+    1,
+  );
+  await click(page, "Stop agent");
+});
+
 test("a second client starting a run cannot turn attachments into a silent text-only submission", async (t) => {
   const { page, api, token, id } = await runningSession(t, true);
   const sent = [];

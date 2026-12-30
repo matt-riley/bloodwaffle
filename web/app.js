@@ -1801,6 +1801,15 @@ function trackPrompt() {
   )
     promptReview = destination(state, overrides);
 }
+// A draft composed while idle may have its own model override. A follow-up
+// goes to the running job instead, even if saved defaults have changed again.
+function changedQueueDestination() {
+  if (!promptReview || !prompt.value.trim() || !item()?.running) return null;
+  const active = destination(state, { model: state.live.model });
+  return JSON.stringify(active) === JSON.stringify(promptReview)
+    ? null
+    : active;
+}
 function destinationText(target) {
   return [
     "Model · " + (target.name || "Unavailable"),
@@ -1974,6 +1983,10 @@ async function sendOnce(p, text) {
       throw new Error(
         "This turn has finished. Choose a message mode for your draft.",
       );
+    if (mode === "prompt" && queuedMode(op) && changedQueueDestination()) {
+      choices();
+      return null;
+    }
     const target = op === "prompt" ? reviewPrompt() : null;
     if (op === "prompt" && !target) return null;
     pendingSend = {
@@ -2909,7 +2922,14 @@ function choices() {
           )
           .join("");
   }
-  dialog("Compose", '<div class="menu">' + list + "</div>");
+  const active = changedQueueDestination();
+  const review = active
+    ? "<p>The running agent uses different settings. Review this destination before queuing your draft.</p>" +
+      '<pre class="review" tabindex="0">' +
+      esc(destinationText(active)) +
+      "</pre>"
+    : "";
+  dialog("Compose", review + '<div class="menu">' + list + "</div>");
 }
 function usageNote() {
   const u = state.usage;

@@ -1373,11 +1373,13 @@ test("tool approval rows are actionable only for current machine reviewers", asy
     assert.deepEqual(s.live.dialogs, []);
     assert.equal(s.live.approvalMs, 0);
     assert.equal(s.live.tool, "");
+    assert.equal(s.live.model, "");
   };
   hidden(await state(guest.token, id));
   await call("work", { subject: guest.id, flag: true });
   const allowed = await state(guest.token, id);
   assert.equal(row(allowed).awaitingTool, true);
+  assert.equal(allowed.live.model, "localtest/test-model");
   assert.deepEqual(allowed.live.dialogs, [dialog]);
   assert(allowed.live.approvalMs > 0 && allowed.live.approvalMs <= 1800000);
   await call("grant", { id, subject: guest.id, role: 1 });
