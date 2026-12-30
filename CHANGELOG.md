@@ -1,5 +1,71 @@
 # Changelog
 
+## [0.1.8](https://github.com/matt-riley/bloodwaffle/compare/v0.1.7...v0.1.8) (2026-12-30)
+
+
+### Features
+
+* reach project changes and waiting tool reviews from both clients ([946a653](https://github.com/matt-riley/bloodwaffle/commit/946a653b086db3b0b2a9fb86b814b0c186a077d0))
+
+
+### Bug Fixes
+
+* bound native response buffers and exercise failure paths under sanitizers ([6efb707](https://github.com/matt-riley/bloodwaffle/commit/6efb7076aa94f548810a46fe6462e9c78e2aa334))
+* **build:** compare canonical shim paths portably on Ubuntu ([d5fefc5](https://github.com/matt-riley/bloodwaffle/commit/d5fefc5bf0237274c1c70d1b4a182a7f3d5176ad))
+* cancel obsolete project workers at bounded filesystem and scan boundaries ([13b3a1d](https://github.com/matt-riley/bloodwaffle/commit/13b3a1dfe35a5c2ed44ea1632b15d47dc1478d20))
+* follow the live container listener in health checks and verify port overrides ([938baa7](https://github.com/matt-riley/bloodwaffle/commit/938baa753e8ddf74b84423aac196df291492dc7e))
+* guard project replacements, uploads and new files through pinned directories ([3558c2c](https://github.com/matt-riley/bloodwaffle/commit/3558c2ce25f659992523e364ef4eb3133ba04606))
+* keep browser actions stable and run archived builds with the selected toolchain ([b2ef5ec](https://github.com/matt-riley/bloodwaffle/commit/b2ef5ec46ddbba6302b7ca63d7300b9725d18ca0))
+* keep browser actions stable and run archived fixtures with the selected toolchain ([8e200f5](https://github.com/matt-riley/bloodwaffle/commit/8e200f5375b6d6c61fffeceb99b4f410304e96da))
+* keep folded values private and preserve Mac file and Git identities ([b6f1589](https://github.com/matt-riley/bloodwaffle/commit/b6f158991eb2b8bfbbca3e653d96bd376a326f07))
+* **mac:** bind highlights and Find to the active editor buffer ([125d044](https://github.com/matt-riley/bloodwaffle/commit/125d044ae8664570469f7af69e40a8b8e4b0af76))
+* **mac:** bind server ownership to the launcher and serialize quit during sign-in ([1c3993e](https://github.com/matt-riley/bloodwaffle/commit/1c3993e28a92c671b21e809b75f77ee79a2b8b74)), closes [#113](https://github.com/matt-riley/bloodwaffle/issues/113)
+* **mac:** bound native replies and review lifetimes and release sessions ([07953d4](https://github.com/matt-riley/bloodwaffle/commit/07953d49be042f68b9452369137ed161c7c4f5b2)), closes [#117](https://github.com/matt-riley/bloodwaffle/issues/117)
+* **mac:** collect early Git exits and isolate native integration scenarios ([62e8d21](https://github.com/matt-riley/bloodwaffle/commit/62e8d215804b2cf4746428f23858c818439a617e))
+* **mac:** invalidate live Git review when watched roots move ([103e249](https://github.com/matt-riley/bloodwaffle/commit/103e249023b1240dff1a59aac49294a619339a9d)), closes [#122](https://github.com/matt-riley/bloodwaffle/issues/122)
+* **mac:** isolate editor undo and exercise packaged window controls ([d6891b3](https://github.com/matt-riley/bloodwaffle/commit/d6891b3e17d972ac76bbf71640ce2fb8985f237a))
+* **mac:** keep account requests and link errors scoped to the current identity ([4ffc7fc](https://github.com/matt-riley/bloodwaffle/commit/4ffc7fcbdf8fd00a0b3ef3a1e3ef7ed52f75b1b5)), closes [#118](https://github.com/matt-riley/bloodwaffle/issues/118)
+* **mac:** keep line endings and scroll position during merge review ([157dba2](https://github.com/matt-riley/bloodwaffle/commit/157dba2a0a162d6982bc6995649998ca7c442efc))
+* **mac:** keep separate recovery groups and byte-exact editor paths ([ef7a453](https://github.com/matt-riley/bloodwaffle/commit/ef7a4536983d2e58d2e77a49deade2df901d226b)), closes [#116](https://github.com/matt-riley/bloodwaffle/issues/116)
+* **mac:** keep suggestions stable and recheck command sources before insertion ([37782f8](https://github.com/matt-riley/bloodwaffle/commit/37782f8532f4b89bf3c3ae97c6dbd0c78701193d))
+* **mac:** offer a new name after download collisions ([045251b](https://github.com/matt-riley/bloodwaffle/commit/045251b81c544e2a843e00410e533de18de924ca)), closes [#128](https://github.com/matt-riley/bloodwaffle/issues/128)
+* **mac:** own cancellable Git processes and reconcile interrupted commits ([38d9939](https://github.com/matt-riley/bloodwaffle/commit/38d9939fd85e22f420f81b5ba0060fa062fadfe2))
+* **mac:** protect recovery records and preserve distinct project files ([2a1bf16](https://github.com/matt-riley/bloodwaffle/commit/2a1bf16bebc6de4d4928a8f721a5b7fdb3d63f0c))
+* **mac:** separate cancelled staging and review local Git access and transfers ([a0af5dd](https://github.com/matt-riley/bloodwaffle/commit/a0af5ddd9933fa5ae7b3f1805403a5319e76cd72))
+* **mac:** track launch failures privately and stop the owning server exactly once ([c9f3387](https://github.com/matt-riley/bloodwaffle/commit/c9f338758642b2c80747a0bd5ad9156e959918f8))
+* mask multiline credential values and review changed queue destinations ([adf2a25](https://github.com/matt-riley/bloodwaffle/commit/adf2a254f6055d5959e3118393e4ec06dee898b6))
+* preserve provider defaults and overrides and offer an explicit connection check ([b518d1b](https://github.com/matt-riley/bloodwaffle/commit/b518d1b9fe820ef0587539bbe62c0ad9c7b846de))
+* preserve published workspace changes and revoke outstanding owner links ([7179350](https://github.com/matt-riley/bloodwaffle/commit/7179350c75ed331f184a3992ee0c151503267246))
+* preserve queued input and safely recover later model rounds ([7b36bf3](https://github.com/matt-riley/bloodwaffle/commit/7b36bf356cda885cdf2ca17b4bc70127e4db6e23))
+* preserve reviewed sends when the model catalogue is unchanged ([7f92019](https://github.com/matt-riley/bloodwaffle/commit/7f92019fc9f003d0c7e7b47b5962c030751bfb84))
+* protect multiline credential headers across preview boundaries ([5c61658](https://github.com/matt-riley/bloodwaffle/commit/5c61658cc76c7283b25e840e71cee73dca4c78a2))
+* reconcile model stream items and reject ambiguous tool calls ([fa3e110](https://github.com/matt-riley/bloodwaffle/commit/fa3e110c01cc60f8016ae82795ca6ab7e5fc989d))
+* reject conflicting chat snapshots and report partial project scans ([e8eb5c2](https://github.com/matt-riley/bloodwaffle/commit/e8eb5c22c17a4239c927450a09643494d5f86c0c))
+* **release:** verify both supported SwiftPM bundle layouts ([4b42a52](https://github.com/matt-riley/bloodwaffle/commit/4b42a520a0a43a04f8b7679c414f86d77a2f5d4d))
+* **release:** verify both supported SwiftPM bundle layouts ([7daaa39](https://github.com/matt-riley/bloodwaffle/commit/7daaa39ebb3eb4d0f45275be3ebc1db3d372a654))
+* **release:** verify native resources and notices before staging and publication ([82ee2d9](https://github.com/matt-riley/bloodwaffle/commit/82ee2d9ab7cf609a7d086a914935148e70c9d15b)), closes [#130](https://github.com/matt-riley/bloodwaffle/issues/130)
+* report incomplete project scans and keep binary exclusions out of drift gaps ([e03a59d](https://github.com/matt-riley/bloodwaffle/commit/e03a59d2471c3fc9f0e758c8b57f41da54560644))
+* report truncated directories and preflight text attachments ([dc3a800](https://github.com/matt-riley/bloodwaffle/commit/dc3a800b5d8ed6ef819fa6fd486fc64dde669d27))
+* require deliberate widget actions and bound repeated work ([500ece6](https://github.com/matt-riley/bloodwaffle/commit/500ece63923f35e22a662ec463fe76dfbb95d2f0))
+* reserve the listener before opening a workspace and rehearse upgrades ([e0274b0](https://github.com/matt-riley/bloodwaffle/commit/e0274b02de463fd1d4a470e9ed10751172956e6c))
+* retire failed terminal input and verify session ownership through exit ([41bd4a0](https://github.com/matt-riley/bloodwaffle/commit/41bd4a08585ac35fc61b511ea3c52a81618cfda5))
+* validate release markers and check exact tap revisions before publication ([954fda4](https://github.com/matt-riley/bloodwaffle/commit/954fda45e47d1906c34f226c5fe7e1dd9688bfd5))
+* **web:** bind project panels and widget changes to their reviewed targets ([587ddf7](https://github.com/matt-riley/bloodwaffle/commit/587ddf7458d4308d9edbce98b6698260b5435944))
+* **web:** bind sharing changes and agent controls to the review on screen ([b5f1010](https://github.com/matt-riley/bloodwaffle/commit/b5f1010b9b7ef84a3d7bd4d305fbe5720127a833))
+* **web:** finish the outstanding terminal exchange before closing its shell ([6d5c110](https://github.com/matt-riley/bloodwaffle/commit/6d5c1101057474907a408e8e67918e4b67aa6084))
+* **web:** keep reviewed decisions and terminal shutdown exclusive until settled ([b27a6cc](https://github.com/matt-riley/bloodwaffle/commit/b27a6cc28a9cb897d127853be864156585321979))
+* **web:** preserve menu targets and announce control state ([98e30a7](https://github.com/matt-riley/bloodwaffle/commit/98e30a760991aebfd7b80412506bebd9c5aa7419))
+* **web:** restore routes and require review of recovered draft intent ([796185a](https://github.com/matt-riley/bloodwaffle/commit/796185a13d58649a17e0f7d89f5d222df1265ce0))
+* **web:** review a changed running model before queuing an idle draft ([12b1c08](https://github.com/matt-riley/bloodwaffle/commit/12b1c08710592952f63fb801a754650af5b56022)), closes [#77](https://github.com/matt-riley/bloodwaffle/issues/77)
+* withhold complete authentication header values in previews and diagnostics ([f9e12b8](https://github.com/matt-riley/bloodwaffle/commit/f9e12b87da399849fa534a2223a2e2a0ee6c4098))
+
+
+### Performance Improvements
+
+* measure workspace saves and unrelated client latency ([1f87d78](https://github.com/matt-riley/bloodwaffle/commit/1f87d788aa2b801cf1d976a9354e47090c83d56f))
+* reduce background polling while draining terminal output ([a97230f](https://github.com/matt-riley/bloodwaffle/commit/a97230fef40352e3a681ce4ba24a134b4a26bb77))
+* reuse unchanged document bodies and native workspace rows ([c0b578c](https://github.com/matt-riley/bloodwaffle/commit/c0b578cf1ad291e83418221d3d858711ba626e8e))
+
 ## [0.1.7](https://github.com/matt-riley/bloodwaffle/compare/v0.1.6...v0.1.7) (2026-12-29)
 
 
