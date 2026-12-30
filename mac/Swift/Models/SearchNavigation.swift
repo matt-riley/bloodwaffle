@@ -3,6 +3,26 @@ import Foundation
 enum SearchInput: Equatable {
     case recent, commands(String), places(String)
 
+    var match: String {
+        switch self {
+        case .recent: ""
+        case .commands(let text), .places(let text): text
+        }
+    }
+
+    func summary(_ visible: Int, returned: Int) -> String {
+        let noun: String
+        switch self {
+        case .recent: noun = "recent place"
+        case .commands: noun = "command"
+        case .places: noun = "result"
+        }
+        let count = "\(visible) " + noun + (visible == 1 ? "" : "s")
+        // The server caps hits before the client filters out stale grants.
+        if case .places = self, returned == 100 { return count + " · First 100 matches only" }
+        return count
+    }
+
     init(_ input: String) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
