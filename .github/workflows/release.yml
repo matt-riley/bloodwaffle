@@ -152,9 +152,8 @@ jobs:
           blood test --release
       - name: Build the standalone CLI
         run: npm run build
-      - &integration
-        name: Test the release binary with local model streams
-        run: |
+      - name: Test the release binary with local model streams
+        run: &integration |
           test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
           # A tagged rebuild may predate the concurrent runner or SwiftUI.
           set -- tests/server.test.mjs
@@ -255,9 +254,9 @@ jobs:
       (!github.event.pull_request.draft &&
        (needs.changes.result != 'success' || needs.changes.outputs.mac != 'none')))
     name: Build and test darwin_${{ matrix.arch }}
-    runs-on: macos-latest
-    timeout-minutes: 30
-    strategy: &mac-targets
+    runs-on: macos-26
+    timeout-minutes: 42
+    strategy:
       fail-fast: false
       matrix:
         arch: [arm64]
@@ -267,8 +266,7 @@ jobs:
     steps:
       - *checkout-target
       - *node
-      - &xcode
-        name: Select a compatible Xcode
+      - name: Select a compatible Xcode
         if: hashFiles('scripts/select-xcode.sh') != ''
         run: |
           developer="$(sh scripts/select-xcode.sh)"
@@ -297,39 +295,14 @@ jobs:
         run: sh scripts/package.sh
       - name: Verify the notices in a disposable Homebrew keg and app
         run: sh tests/homebrew.sh
-      - name: Build the Mac quit-dialog test
-        if: hashFiles('tests/mac-window.swift') != ''
+      # Keep build products and installed dependencies out of archive tests.
+      - name: Prepare a clean checkout for archive verification
         run: |
-          xcrun swiftc -swift-version 6 -parse-as-library -target "arm64-apple-macosx26.0" \
-            mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o build/mac-window
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: hashFiles('tests/mac-window.swift') != ''
-        with:
-          name: mac-window-darwin_${{ matrix.arch }}
-          path: build/mac-window
-          retention-days: 1
-          if-no-files-found: error
-      - *upload
-
-  mac-test:
-    name: Verify the Apple silicon Mac archive
-    needs: mac
-    if: "!cancelled() && needs.mac.result == 'success'"
-    runs-on: macos-26
-    timeout-minutes: 12
-    strategy: *mac-targets
-    env:
-      TARGET: darwin_${{ matrix.arch }}
-    steps:
-      - *checkout-target
-      - *node
-      - *xcode
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: bloodwaffle-darwin_*
-          merge-multiple: true
-          path: dist
+          git worktree add --detach "$RUNNER_TEMP/archive-check" HEAD
+          mkdir "$RUNNER_TEMP/archive-check/dist"
+          cp "dist/bloodwaffle_$TARGET.tar.gz" "$RUNNER_TEMP/archive-check/dist/"
       - name: Check the Mac archive with the release staging tools
+        working-directory: &archive-check ${{ runner.temp }}/archive-check
         run: |
           RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs stage
           mv "staged/${{ matrix.arch }}" build
@@ -337,6 +310,7 @@ jobs:
       - name: Identify the Swift integration harness
         if: github.event_name != 'workflow_dispatch'
         id: harness
+        working-directory: *archive-check
         run: |
           key=$(node tests/native-build.mjs --cache-key)
           echo "key=$key" >> "$GITHUB_OUTPUT"
@@ -345,36 +319,43 @@ jobs:
         if: steps.harness.outputs.key != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: build/native-integration
+          path: ${{ runner.temp }}/archive-check/build/native-integration
           key: native-integration-${{ runner.arch }}-${{ steps.harness.outputs.key }}
       - name: Reuse the restored harness when available
         if: steps.native-cache.outputs.cache-hit == 'true'
+        working-directory: *archive-check
         run: |
           if [ -x build/native-integration ]; then
             echo "BW_NATIVE_EXECUTABLE=build/native-integration" >> "$GITHUB_ENV"
           fi
-      - *integration
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - name: Test the release binary with local model streams
+        working-directory: *archive-check
+        run: *integration
+      - name: Build the Mac quit-dialog test
         if: hashFiles('tests/mac-window.swift') != ''
-        with:
-          name: mac-window-darwin_${{ matrix.arch }}
-          path: build
+        working-directory: *archive-check
+        run: |
+          xcrun swiftc -swift-version 6 -parse-as-library -target "arm64-apple-macosx26.0" \
+            mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o build/mac-window
       - name: Test Mac sign-in and shutdown
+        working-directory: *archive-check
         run: |
           if [ -f tests/mac-window.swift ]; then
             lipo build/mac-window -verify_arch "$(uname -m)"
-            chmod +x build/mac-window
             export BW_WINDOW_TEST=build/mac-window
           fi
           sh tests/mac.sh
       - name: Exercise the packaged CLI, terminal and local Git review
         if: hashFiles('tests/mac-release-smoke.mjs') != ''
+        working-directory: *archive-check
         run: node tests/mac-release-smoke.mjs build "v$(cat version.txt)"
       - name: Test noisy startup and request macOS termination of the owner and client
+        working-directory: *archive-check
         run: |
           sh tests/mac-noise.sh
           clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$RUNNER_TEMP/mac-quit"
           BW_SYSTEM_QUIT="$RUNNER_TEMP/mac-quit" node --test tests/mac-lifecycle.mjs
+      - *upload
 
   container:
     needs: request
@@ -397,9 +378,9 @@ jobs:
           BLOODWAFFLE_PORT=18799 sh tests/compose.sh 18799
 
   release-please:
-    needs: [mac-test, web, container]
+    needs: [mac, web, container]
     if: >-
-      !cancelled() && needs.mac-test.result == 'success' && needs.web.result == 'success' && needs.container.result == 'success' &&
+      !cancelled() && needs.mac.result == 'success' && needs.web.result == 'success' && needs.container.result == 'success' &&
       github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.release_sha
     permissions:
       contents: write
@@ -412,10 +393,10 @@ jobs:
 
   prepare:
     name: Verify the draft and resolve the signing policy
-    needs: [mac-test, web, container, release-please]
+    needs: [mac, web, container, release-please]
     if: >-
       !cancelled() && github.repository == 'matt-riley/bloodwaffle' && github.ref == 'refs/heads/main' &&
-      needs.mac-test.result == 'success' && needs.web.result == 'success' && needs.container.result == 'success' &&
+      needs.mac.result == 'success' && needs.web.result == 'success' && needs.container.result == 'success' &&
       ((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
        (github.event_name == 'workflow_dispatch' && inputs.release_sha != ''))
     runs-on: ubuntu-24.04

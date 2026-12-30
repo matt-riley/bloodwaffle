@@ -194,7 +194,6 @@ function release(retry, signed) {
       linux: success,
       web: success,
       mac: success,
-      "mac-test": success,
       container: success,
       "release-please": retry
         ? skipped
@@ -239,7 +238,7 @@ for (const retry of [true, false])
       }
       context.needs.publish = { result: "skipped" };
       assert(allows("release-status", context, false, false));
-      for (const job of ["web", "mac-test", "container"]) {
+      for (const job of ["web", "mac", "container"]) {
         for (const result of ["skipped", "failure", "cancelled"]) {
           const failed = release(retry, signed);
           failed.needs[job] = { result };
@@ -344,19 +343,14 @@ test("verify an explicit tag before checkout and do not rebuild a published tag"
   for (const retry of [true, false]) {
     const context = release(retry, true);
     assert.equal(allows("request", context), retry);
-    for (const job of ["linux", "mac", "container", "mac-test", "web"])
+    for (const job of ["linux", "mac", "container", "web"])
       assert(allows(job, context, false, retry), job);
     assert.equal(allows("release-please", context, false, false), !retry);
-    for (const [platform, check] of [
-      ["linux", "web"],
-      ["mac", "mac-test"],
-    ]) {
-      const failed = release(retry, false);
-      failed.needs[platform] = { result: "failure" };
-      failed.needs[check] = { result: "skipped" };
-      assert(!allows(check, failed, false, false));
-      assert(!allows("release-please", failed, false, false));
-    }
+    const failed = release(retry, false);
+    failed.needs.linux = { result: "failure" };
+    failed.needs.web = { result: "skipped" };
+    assert(!allows("web", failed, false, false));
+    assert(!allows("release-please", failed, false, false));
   }
   const published = release(true, true);
   published.needs.request.outputs.mode = "published";
@@ -373,7 +367,7 @@ test("verify an explicit tag before checkout and do not rebuild a published tag"
 
 test("the browser and Mac checks use their own builds and matching runners", () => {
   assert.equal(jobs.web.needs, "linux");
-  assert.equal(jobs["mac-test"].needs, "mac");
+  assert.equal(jobs["mac-test"], undefined);
   assert.deepEqual(jobs.web.strategy.matrix.browser.slice().sort(), [
     "chromium",
     "webkit",
@@ -382,19 +376,20 @@ test("the browser and Mac checks use their own builds and matching runners", () 
   assert.deepEqual(runners.map(({ arch, runner }) => [arch, runner]).sort(), [
     ["arm64", "macos-26"],
   ]);
-  for (const { arch, runner } of runners) {
+  for (const { runner } of runners) {
     assert.equal(
-      jobs["mac-test"]["runs-on"],
+      jobs.mac["runs-on"],
       runner,
       "test published downloads on the same hardware and OS as the Mac archives",
     );
   }
   assert.equal(jobs.linux.needs, "request");
   assert.deepEqual(jobs.mac.needs, ["request", "changes"]);
-  for (const job of [jobs.mac, jobs["mac-test"]]) {
-    assert.equal(job.env.TARGET, "darwin_${{ matrix.arch }}");
-    assert.doesNotMatch(JSON.stringify(job), /matrix\.(platform|runner|cpu)\b/);
-  }
+  assert.equal(jobs.mac.env.TARGET, "darwin_${{ matrix.arch }}");
+  assert.doesNotMatch(
+    JSON.stringify(jobs.mac),
+    /matrix\.(platform|runner|cpu)\b/,
+  );
   assert.equal(jobs.linux.env.TARGET, "${{ matrix.platform }}");
   for (const job of [jobs.mac, jobs.linux]) {
     const upload = job.steps.find((step) =>
@@ -403,7 +398,7 @@ test("the browser and Mac checks use their own builds and matching runners", () 
     assert.match(upload.uses, /^actions\/upload-artifact@/);
     assert.equal(upload.with.name, "bloodwaffle-${{ env.TARGET }}");
   }
-  for (const job of ["mac", "linux", "web", "mac-test"]) {
+  for (const job of ["mac", "linux", "web"]) {
     const { steps, strategy } = jobs[job];
     assert.equal(strategy["fail-fast"], false);
     const checkout = steps.filter((step) =>
@@ -465,7 +460,7 @@ test("Linux amd64 seeds upgrade binaries on main and rehearses recovery even on 
   ])
     assert(cache.with.key.includes(file));
   assert.equal(checkout.with["persist-credentials"], false);
-  for (const name of ["web", "mac", "mac-test", "container"]) {
+  for (const name of ["web", "mac", "container"]) {
     const target = jobs[name].steps.find((s) =>
       s.uses?.startsWith("actions/checkout@"),
     );
@@ -483,26 +478,49 @@ test("Linux amd64 seeds upgrade binaries on main and rehearses recovery even on 
     }
 });
 
-test("Mac archive jobs run the matching prebuilt quit test without publishing it", () => {
-  const upload = jobs.mac.steps.find((step) =>
-    step.with?.name?.startsWith("mac-window-"),
+test("Mac verification stages the packaged archive in a clean worktree before upload", () => {
+  const { steps } = jobs.mac;
+  const prepare = steps.findIndex((step) =>
+    step.run?.includes("git worktree add"),
   );
-  const download = jobs["mac-test"].steps.find((step) =>
-    step.with?.name?.startsWith("mac-window-"),
+  const packageIndex = steps.findIndex(
+    (step) => step.run === "sh scripts/package.sh",
   );
-  assert(upload && download);
-  assert.equal(upload.with.name, "mac-window-darwin_${{ matrix.arch }}");
-  assert.equal(download.with.name, upload.with.name);
-  assert.equal(upload.with.path, "build/mac-window");
+  assert(packageIndex >= 0 && prepare > packageIndex);
+  assert.match(
+    steps[prepare].run,
+    /git worktree add --detach "\$RUNNER_TEMP\/archive-check" HEAD/,
+  );
   assert(
-    jobs["mac-test"].steps.some((step) =>
-      step.run?.includes("BW_WINDOW_TEST="),
+    steps[prepare].run.includes(
+      'cp "dist/bloodwaffle_$TARGET.tar.gz" "$RUNNER_TEMP/archive-check/dist/"',
     ),
   );
+  const checks = steps.slice(prepare + 1, -1).filter((step) => step.run);
+  for (const step of checks)
+    assert.equal(step["working-directory"], "${{ runner.temp }}/archive-check");
+  assert.match(checks[0].run, /node scripts\/sign-macos.mjs stage/);
+  assert(checks[0].run.includes('mv "staged/${{ matrix.arch }}" build'));
+  assert(checks[0].run.includes("cp build/bloodwaffle ."));
+  for (const command of [
+    "-o build/mac-window",
+    "BW_WINDOW_TEST=",
+    "sh tests/mac.sh",
+    "tests/mac-release-smoke.mjs",
+    "sh tests/mac-noise.sh",
+    "tests/mac-lifecycle.mjs",
+  ])
+    assert(
+      checks.some((step) => step.run.includes(command)),
+      command,
+    );
+  const transfers = steps.filter((step) => step.uses?.includes("-artifact@"));
+  assert.deepEqual(transfers, [steps.at(-1)]);
+  assert.match(transfers[0].uses, /^actions\/upload-artifact@/);
 });
 
 test("Mac archive tests reuse only the exact Swift harness and still run integration", () => {
-  const { steps } = jobs["mac-test"];
+  const { steps } = jobs.mac;
   const key = steps.find((step) => step.id === "harness");
   const cache = steps.find((step) => step.id === "native-cache");
   const reuse = steps.find((step) =>
@@ -513,7 +531,10 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
   );
   assert.equal(key.if, "github.event_name != 'workflow_dispatch'");
   assert.match(key.run, /node tests\/native-build\.mjs --cache-key/);
-  assert.equal(cache.with.path, "build/native-integration");
+  assert.equal(
+    cache.with.path,
+    "${{ runner.temp }}/archive-check/build/native-integration",
+  );
   assert.equal(
     cache.with.key,
     "native-integration-${{ runner.arch }}-${{ steps.harness.outputs.key }}",
@@ -527,14 +548,14 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
 });
 
 test("the archive job exercises the bundled server and signed download", () => {
-  const integration = jobs["mac-test"].steps.find((step) =>
+  const integration = jobs.mac.steps.find((step) =>
     step.run?.includes("BW_NATIVE_SERVER"),
   );
   assert.match(
     integration.run,
     /Bloodwaffle.app\/Contents\/MacOS\/bloodwaffle-server/,
   );
-  const steps = jobs["mac-test"].steps;
+  const steps = jobs.mac.steps;
   assert(
     steps.some((step) =>
       step.run?.includes("lipo build/mac-window -verify_arch"),
@@ -680,12 +701,7 @@ test("classify the paginated PR files without giving the classifier the API toke
 });
 
 function checkMacMatrix(arches) {
-  const build = jobs.mac;
-  const archive = jobs["mac-test"];
-  for (const job of [build, archive]) {
-    assert.deepEqual(Object.keys(job.strategy.matrix), ["arch"]);
-    assert.deepEqual(job.strategy.matrix.arch, arches);
-  }
+  assert.deepEqual(jobs.mac.strategy.matrix, { arch: arches });
 }
 
 test("push, manual CI and tagged retries always build and stage the Mac archive", () => {
@@ -701,11 +717,10 @@ test("push, manual CI and tagged retries always build and stage the Mac archive"
       context.needs.changes = changes;
       assert(!allows("changes", context));
       assert(allows("mac", context, false, false));
-      assert(allows("mac-test", context, false, false));
       checkMacMatrix(["arm64"]);
     }
   }
-  const stage = jobs["mac-test"].steps.find((step) =>
+  const stage = jobs.mac.steps.find((step) =>
     step.run?.includes("node scripts/sign-macos.mjs"),
   );
   assert.match(stage.run, /node scripts\/sign-macos\.mjs stage/);
@@ -733,8 +748,6 @@ test("Mac checks skip only drafts and confirmed documentation changes", () => {
     const run = arches.length > 0;
     assert.equal(allows("changes", context), label !== "draft", label);
     assert.equal(allows("mac", context, false, false), run, label);
-    context.needs.mac = { result: run ? "success" : "skipped" };
-    assert.equal(allows("mac-test", context, false, false), run, label);
     if (run) checkMacMatrix(arches);
     for (const job of ["linux", "container"])
       assert(allows(job, context, false, false), label + " " + job);
