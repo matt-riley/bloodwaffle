@@ -25,9 +25,20 @@ struct Composer: View {
         let problem = draft.deliveryProblem(in: state)
         let plan = agent ? draft.plan : nil
         let sendTitle = store.retryingSend ? "Retry original send" : plan?.label ?? draft.audience.rawValue
+        let blocked = draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            !store.retryingSend && (problem != nil || agent && reading)
+        let send = {
+            guard !blocked, !suggestions.choosing, focus.view?.hasMarkedText() != true else { return }
+            Task {
+                guard store.selection == place.id, let current = store.draft, current == draft,
+                      current.text.utf8.elementsEqual(draft.text.utf8) else { return }
+                await store.send(displayed: state)
+                focus.request()
+            }
+        }
         VStack(alignment: .leading, spacing: 12) {
-            PlanControls(store: store, state: state) { focus.request() }
-            if store.canSuggest && !draft.hasContent {
+            PlanControls(store: store, state: state)
+            if store.canStartPrompt {
                 ViewThatFits(in: .horizontal) {
                     HStack {
                         ForEach(PromptStarter.allCases, id: \.self) { starter in
@@ -50,24 +61,23 @@ struct Composer: View {
                 }
             }
             if !draft.attachments.isEmpty { attachments(draft) }
-            if !suggestions.items.isEmpty && suggestions.query == query { choices }
+            if let query, suggestions.query == query {
+                if suggestions.items.isEmpty {
+                    Text("No matching suggestions").font(textSize.metadata).foregroundStyle(Reading.secondary)
+                } else { choices }
+            }
             if store.messages?.enabled == true && !draft.text.isEmpty && ConversationCopy(draft) == nil {
                 Label("This draft stays in memory because it contains a sign-in link or exceeds 64 KiB.",
                       systemImage: "lock").font(.body).foregroundStyle(Reading.secondary)
-            }
-            if draft.needsPlanReview && agent {
-                HStack {
-                    Text("Choose a planning action again to send this restored draft.").font(.body)
-                    Button("Use Normal Prompt") { store.draft?.needsPlanReview = false }
-                }
             }
             if store.retryingSend && !store.busy {
                 Label("Delivery unconfirmed. Retry the original send or edit to start a new message.",
                       systemImage: "exclamationmark.triangle").font(.body).foregroundStyle(Reading.attention)
             }
-            if !available && state.work {
+            if !available && state.work && !agent {
                 HStack {
-                    Text(state.loading ? "Loading models…" : state.modelError.isEmpty ? "Connect a model to ask the agent." : state.modelError)
+                    Text(state.loading ? "Loading models…" : state.modelError.isEmpty ?
+                         "No model connected. You can still message your team." : state.modelError)
                         .font(.body).foregroundStyle(Reading.secondary)
                     Spacer()
                     if state.who == 1 {
@@ -83,31 +93,19 @@ struct Composer: View {
                     Label(problem, systemImage: "exclamationmark.triangle").fixedSize(horizontal: false, vertical: true)
                     if agent && draft.needsAttachmentReview && !place.running {
                         Button("Reviewed") { store.draft?.needsAttachmentReview = false }
-                    } else if draft.audience.duringTurn && !place.running && available {
-                        Button("Use as new prompt") { store.chooseMode(.agent) }
+                    } else if agent && !available && state.work && state.who == 1 {
+                        Button("Set up provider…") { store.settingsPage = .add }.fixedSize()
                     }
                 }.font(.body)
             }
-            if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
-                Label(ModelMenu.warning, systemImage: "person.2").font(textSize.metadata).foregroundStyle(Reading.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            VStack(spacing: 12) {
-                if let plan {
-                    HStack {
-                        Label(plan.label + " · Read-only tools", systemImage: "list.bullet.clipboard")
-                            .font(textSize.label).foregroundStyle(Reading.running)
-                        Spacer()
-                        Button("Cancel request") { store.draft?.plan = nil }.controlSize(.small)
-                    }
-                }
+            VStack(spacing: 8) {
                 ZStack(alignment: .topLeading) {
                     if draft.text.isEmpty {
                         Text(plan != nil ? "What should the agent plan?" : draft.audience.placeholder)
                             .foregroundStyle(Reading.muted).readingProse().padding(.top, 5).allowsHitTesting(false)
                     }
-                    PromptEditor(text: binding(\.text), focus: focus, files: importFiles, command: key)
-                        .frame(height: 60)
+                    PromptEditor(text: binding(\.text), focus: focus, files: importFiles, command: key,
+                                 send: send, label: sendTitle + " message", drop: highlightDrop)
                 }
                 HStack(spacing: 8) {
                     if state.canReview && !place.running {
@@ -116,6 +114,11 @@ struct Composer: View {
                             Menu("Attach Document") {
                                 ForEach(state.rows.filter { $0.active && $0.kind == "document" }) { page in
                                     Button(state.path(to: page)) {
+                                        guard store.selection == place.id, store.detail?.folder.pathBytes == state.folder.pathBytes,
+                                              store.detail?.place(page.id)?.version == page.version else {
+                                            attachmentError = "The document changed. Choose it again."
+                                            return
+                                        }
                                         do { try store.attachDocument(page.id); focus.request() }
                                         catch { attachmentError = error.localizedDescription }
                                     }
@@ -125,11 +128,14 @@ struct Composer: View {
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         .accessibilityLabel("Attach to prompt").help("Attach to prompt").disabled(reading)
                     }
-                    deliveryMenu(draft)
+                    deliveryMenu(draft).layoutPriority(1)
                     if agent && !place.running {
                         ModelMenu(state: state, model: binding(\.model), thinking: binding(\.thinking))
                     }
                     Spacer(minLength: 0)
+                    if !place.running {
+                        Text("⌘Return").font(textSize.metadata).foregroundStyle(Reading.secondary)
+                    }
                     if draft.hasContent {
                         Button { discard = true } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless).help("Discard draft").accessibilityLabel("Discard draft")
@@ -145,30 +151,32 @@ struct Composer: View {
                             Task { await store.stop(displayed: state) }
                         }.help("Stop agent")
                     }
-                    Button {
-                        Task {
-                            guard store.selection == place.id else { return }
-                            await store.send(displayed: state)
-                            focus.request()
-                        }
-                    } label: { Image(systemName: "arrow.up").fontWeight(.bold).foregroundStyle(Reading.onBrand) }
+                    Button(action: send) {
+                        Image(systemName: "arrow.up").fontWeight(.bold).foregroundStyle(Reading.onBrand)
+                    }
                         .buttonStyle(.borderedProminent).buttonBorderShape(.circle).tint(Reading.brand)
-                        .keyboardShortcut(.return, modifiers: .command)
                         .accessibilityLabel(sendTitle).help("\(sendTitle) (⌘Return)")
-                        .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                            !store.retryingSend && (problem != nil || agent && (draft.needsPlanReview ||
-                                reading || draft.attachments.contains(where: \.pending))))
+                        .disabled(blocked || suggestions.choosing)
                 }
             }
             .padding(12)
             .background(Reading.surface, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(focus.focused ? Color.accentColor : Reading.control))
-            HStack {
-                Text(plan != nil ? "Plan request" : draft.audience.hint)
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(
+                focus.focused || focus.droppingFiles ? Color.accentColor : Reading.control,
+                lineWidth: focus.droppingFiles ? 2 : 1))
+            .overlay(alignment: .top) {
+                if focus.droppingFiles {
+                    Label("Drop to attach to the agent prompt", systemImage: "paperclip")
+                        .padding(8).background(Reading.subtle, in: RoundedRectangle(cornerRadius: 6))
+                        .allowsHitTesting(false)
+                }
+            }
+            if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
+                Label(ModelMenu.warning, systemImage: "person.2").font(textSize.metadata).foregroundStyle(Reading.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Text("⌘ Return to send")
-            }.font(textSize.metadata).foregroundStyle(Reading.secondary)
+            } else if !agent {
+                Text(draft.audience.hint).font(textSize.metadata).foregroundStyle(Reading.secondary)
+            }
         }
         .task(id: query) { await suggestions.update(query, store: store) }
         .onChange(of: store.focusComposer) { focus.request(after: store.draft?.text) }
@@ -184,16 +192,28 @@ struct Composer: View {
                 mode(.followUp, draft)
                 Divider()
             }
-            if state.canReview { mode(.agent, draft) }
+            if state.canReview {
+                mode(.agent, draft)
+                if let plan = state.actions.first(where: { $0.op == "compose" }) {
+                    Button {
+                        guard store.selection == place.id else { return }
+                        store.composePlan(plan)
+                        focus.request()
+                    } label: {
+                        Label(plan.label + " · Read-only tools", systemImage: draft.plan == plan ? "checkmark" : "list.bullet.clipboard")
+                    }.disabled(state.models.isEmpty)
+                }
+            }
             if state.canRequest {
                 mode(.request, draft)
                 mode(.requestPlan, draft)
             }
             mode(.team, draft)
         } label: {
-            Text(draft.audience.rawValue)
+            Text(draft.plan.map { $0.label + " · Read-only" } ?? (draft.needsPlanReview ? "Review plan" : draft.audience.rawValue))
         }
-        .fixedSize().accessibilityLabel("Send to").accessibilityValue(draft.audience.rawValue)
+        .fixedSize().accessibilityLabel("Send to")
+        .accessibilityValue(draft.plan.map { $0.label + " · Read-only" } ?? draft.audience.rawValue)
     }
 
     private func mode(_ audience: Audience, _ draft: Draft) -> some View {
@@ -201,7 +221,8 @@ struct Composer: View {
             guard store.selection == place.id, store.detail?.live.turn == state.live.turn else { return }
             store.chooseMode(audience)
         } label: {
-            if draft.audience == audience && (!audience.duringTurn || draft.targetTurn == state.live.turn) {
+            if draft.audience == audience && draft.plan == nil && !draft.needsPlanReview &&
+                (!audience.duringTurn || draft.targetTurn == state.live.turn) {
                 Label(audience.rawValue, systemImage: "checkmark")
             } else { Text(audience.rawValue) }
         }.help(audience.hint)
@@ -225,8 +246,17 @@ struct Composer: View {
         if picker.runModal() == .OK { add(picker.urls, to: target) }
     }
 
+    private func highlightDrop(_ active: Bool) {
+        focus.droppingFiles = active
+        focus.dropTarget = active && store.selection == place.id ? try? store.attachmentTarget() : nil
+    }
+
     private func importFiles(_ files: [URL]) {
-        add(files, to: nil)
+        if focus.droppingFiles && focus.dropTarget == nil {
+            attachmentError = "Choose an idle, writable conversation to attach files."
+            return
+        }
+        add(files, to: focus.dropTarget)
     }
 
     private func add(_ files: [URL], to reviewed: AttachmentTarget?) {
@@ -320,7 +350,7 @@ struct Composer: View {
     }
 
     private func key(_ key: UInt16) -> Bool {
-        guard query == suggestions.query, !suggestions.items.isEmpty else { return false }
+        guard query == suggestions.query else { return false }
         return suggestions.key(key, selected: pick)
     }
 }
@@ -339,7 +369,7 @@ private extension Audience {
 
     var hint: String {
         switch self {
-        case .agent: "Agent prompt"
+        case .agent: "Conversation history may reach the model provider."
         case .team: "Everyone in the session sees this. No model request."
         case .request: "Everyone in this session sees your request. Someone with machine access must approve it."
         case .requestPlan: "Visible to everyone in this session. A teammate must approve read-only planning."
@@ -353,28 +383,47 @@ private struct ModelMenu: View {
     let state: Snapshot
     @Binding var model: String
     @Binding var thinking: String
+    @State private var searching = false
+    @State private var filter = ""
 
     static let warning = "Changing providers can send earlier conversation, attachments and tool results to the new provider."
+
+    private var inherited: String { "Inherit · " + (state.effectiveModel("") ?? "Unavailable") }
+
+    private func provider(_ model: String) -> String {
+        model.firstIndex(of: "/").map { String(model[..<$0]) } ?? "Models"
+    }
+
+    private func groups(_ models: [String]) -> [(key: String, value: [String])] {
+        Dictionary(grouping: models, by: provider).sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+    }
 
     var body: some View {
         let effective = state.effectiveModel(model) ?? "Unavailable model"
         let levels = state.levels(model: model)
-        let level = AgentSettings.label(state.effectiveThinking(thinking))
+        let current = state.effectiveThinking(thinking)
+        let level = AgentSettings.label(current.isEmpty ? "default" : current)
         Menu {
-            Picker("Model", selection: $model) {
-                Text("Inherit · " + (state.effectiveModel("") ?? "Unavailable")).tag("")
-                if !model.isEmpty && !state.models.contains(model) {
-                    Text("Unavailable · " + model).tag(model).disabled(true)
+            if !model.isEmpty && !state.models.contains(model) {
+                Text(verbatim: "Unavailable · " + model)
+            }
+            choice("", title: inherited)
+            if state.models.count > 12 {
+                Button("Find a model…") { filter = ""; searching = true }
+            }
+            ForEach(groups(state.models), id: \.key) { group in
+                Menu(group.key) {
+                    ForEach(group.value, id: \.self) { choice($0, title: $0) }
                 }
-                ForEach(state.models, id: \.self) { Text(verbatim: $0).tag($0) }
-            }.pickerStyle(.inline)
+            }
+            Divider()
             Menu("Thinking · " + level) {
                 ThinkingPicker(level: $thinking, levels: levels, inherited: state.inheritedThinking)
                     .pickerStyle(.inline)
             }
             if let limits = state.options(model: model)?.limits { Text(limits) }
             if let usage = state.usage, usage.contextWindow > 0 {
-                Menu("Token usage") {
+                Menu("Last request and usage") {
                     ForEach(usage.details, id: \.title) { group in
                         Section(group.title) {
                             ForEach(group.items, id: \.self) { Text(verbatim: $0) }
@@ -383,11 +432,43 @@ private struct ModelMenu: View {
                 }
             }
             Divider()
-            Text("Switching providers shares prior context.")
+            Text(Self.warning)
         } label: {
-            Text(verbatim: effective + " · " + level).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 4) {
+                Text(verbatim: effective).lineLimit(1).truncationMode(.middle)
+                Text("· " + level).lineLimit(1).layoutPriority(1)
+            }
         }
         .menuStyle(.borderlessButton).frame(maxWidth: 240)
+        .accessibilityLabel("Model and thinking").accessibilityValue(effective + " · " + level)
         .help(effective + " · " + level + "\n" + Self.warning)
+        .popover(isPresented: $searching) {
+            let matches = state.models.filter { filter.isEmpty || $0.localizedCaseInsensitiveContains(filter) }
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("Filter models", text: $filter)
+                if matches.isEmpty { Text("No matching models").foregroundStyle(Reading.secondary) }
+                else {
+                    List {
+                        ForEach(groups(matches), id: \.key) { group in
+                            Section(group.key) {
+                                ForEach(group.value, id: \.self) { choice($0, title: $0) }
+                            }
+                        }
+                    }.listStyle(.plain)
+                }
+                Text(Self.warning).foregroundStyle(Reading.secondary)
+            }
+            .padding(12).frame(width: 360, height: 330)
+        }
+    }
+
+    private func choice(_ name: String, title: String) -> some View {
+        Button {
+            model = name
+            searching = false
+        } label: {
+            if model == name { Label(title, systemImage: "checkmark") }
+            else { Text(verbatim: title) }
+        }.accessibilityAddTraits(model == name ? .isSelected : [])
     }
 }

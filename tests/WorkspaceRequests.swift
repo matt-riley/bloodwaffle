@@ -13,6 +13,20 @@ extension NativeIntegration {
         defer { writer.close(); first.close(); other.close() }
         writer.select(a.id)
         try await eventually("request audience") { writer.detail?.canRequest == true }
+        writer.chooseMode(.agent)
+        precondition(writer.draft?.audience == .team)
+        var revoked = Draft(writer.detail!)
+        revoked.audience = .steer
+        revoked.text = "Retain the destination"
+        revoked.targetTurn = "lost-turn"
+        precondition(revoked.deliveryProblem(in: writer.detail!) != nil)
+        precondition(revoked.audience == .steer && revoked.text == "Retain the destination")
+        revoked.attachments = [PromptAttachment(name: "private.txt", size: 2, source: .local(Data([65, 66])))]
+        revoked.model = "private/model"
+        let retained = revoked.withoutMachineAccess(writer.detail!)
+        precondition(retained.text == revoked.text && retained.audience == .steer && retained.targetTurn == nil)
+        precondition(retained.attachments.isEmpty && retained.selectedModel == nil && retained.needsAttachmentReview)
+        precondition(retained.deliveryProblem(in: writer.detail!) != nil)
         let who = writer.detail!.who
         writer.chooseMode(.request)
         writer.draft?.text = "Team suggestion"

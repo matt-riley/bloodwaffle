@@ -138,6 +138,7 @@ struct BundleInteraction {
                       let clip = row.enclosingScrollView?.contentView else { return false }
                 return row.convert(row.bounds, to: clip).intersects(clip.bounds)
             }
+        case "composer": try await verifyComposer()
         case "readingAnchor":
             guard state.events.count >= 32 else { throw ClientError.malformed }
             let hit = state.events[state.events.count / 2].id
@@ -223,6 +224,68 @@ struct BundleInteraction {
 }
 
 private extension BundleInteraction {
+    func verifyComposer() async throws {
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+        store.chooseMode(.team)
+        try await wait("No prompt in the small window.") { control(PromptText.self, in: window.contentView) != nil }
+        guard let prompt = control(PromptText.self, in: window.contentView), window.makeFirstResponder(prompt),
+              let scroll = prompt.enclosingScrollView else { throw ClientError.malformed }
+        func key(_ flags: NSEvent.ModifierFlags = [], repeated: Bool = false) throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeated,
+                keyCode: 36) else { throw ClientError.malformed }
+            window.sendEvent(event)
+        }
+        prompt.insertText("First line", replacementRange: prompt.selectedRange())
+        try await wait("The initial text did not reach the draft.") { store.draft?.text == "First line" }
+        let initialHeight = scroll.frame.height
+        try key()
+        prompt.insertText("Second line", replacementRange: prompt.selectedRange())
+        try await wait("Return did not insert a newline.") { store.draft?.text == "First line\nSecond line" }
+        let original = prompt.string
+        prompt.insertText(String(repeating: "\nMore", count: 40), replacementRange: prompt.selectedRange())
+        try await wait("The composer did not grow within the available height.") {
+            scroll.frame.height > initialHeight && scroll.frame.height < 175 && prompt.frame.height > scroll.frame.height
+        }
+        let selection = prompt.selectedRange()
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+        try await wait("The resized prompt lost its insertion point.") {
+            window.firstResponder === prompt && prompt.selectedRange() == selection &&
+                scroll.frame.height > 175 && scroll.frame.height < 270
+        }
+        prompt.setSelectedRange(NSRange(location: original.utf16.count, length: prompt.string.utf16.count - original.utf16.count))
+        prompt.deleteBackward(nil)
+        try await wait("The draft did not shrink. Text \(store.draft?.text.count ?? 0), editor \(prompt.string.count), height \(scroll.frame.height).") {
+            store.draft?.text == original && scroll.frame.height < 90
+        }
+        prompt.setMarkedText("候", selectedRange: NSRange(location: 1, length: 0), replacementRange: prompt.selectedRange())
+        guard prompt.hasMarkedText() else { throw ClientError.malformed }
+        try key(.command)
+        try await Task.sleep(for: .milliseconds(200))
+        guard !store.busy, store.detail?.events.isEmpty == true else {
+            throw ClientError.rejected("A marked input submitted the draft.")
+        }
+        prompt.unmarkText()
+        guard prompt.string.hasPrefix(original), prompt.string.utf16.count >= original.utf16.count else {
+            throw ClientError.rejected("Marked text replaced the existing draft.")
+        }
+        let suffix = prompt.string.utf16.count - original.utf16.count
+        if suffix > 0 {
+            prompt.setSelectedRange(NSRange(location: original.utf16.count, length: suffix))
+            prompt.deleteBackward(nil)
+        }
+        try await wait("The draft did not recover from marked text.") { store.draft?.text == original }
+        try key(.command, repeated: true)
+        try key(.command)
+        try await wait("Command-Return did not send the draft.") {
+            store.detail?.events.last?.text == original && store.draft?.text == ""
+        }
+    }
+
     func verifySearchSelection() async throws {
         guard let prompt = control(PromptText.self, in: window.contentView),
               window.makeFirstResponder(prompt) else { throw ClientError.malformed }

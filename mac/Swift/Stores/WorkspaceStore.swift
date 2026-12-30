@@ -525,7 +525,14 @@ final class WorkspaceStore {
                     // A request contains only the sender’s own text. Keep it
                     // available to copy until the account itself signs out.
                     if draft.audience.isRequest { return draft.hasContent || writable.contains(id) }
-                    return writable.contains(id) && (next.work || draft.audience == .team)
+                    return writable.contains(id) && (next.work || draft.audience == .team || !draft.text.isEmpty)
+                }
+                if !next.work {
+                    for id in drafts.keys {
+                        guard let draft = drafts[id], draft.audience == .agent || draft.audience.duringTurn else { continue }
+                        drafts[id] = draft.withoutMachineAccess(next)
+                        pendingSends[id] = nil
+                    }
                 }
                 for id in drafts.keys where drafts[id]?.attachments.isEmpty == false { drafts[id]?.checkDocuments(next) }
                 pendingSends = pendingSends.filter { drafts[$0.key] != nil }
@@ -982,7 +989,8 @@ final class WorkspaceStore {
               !mode.duringTurn || (state.current?.running == true && state.live.turn?.isEmpty == false) else { return }
         value.audience = mode
         value.targetTurn = mode.duringTurn ? state.live.turn : nil
-        if mode != .agent { value.plan = nil; value.needsPlanReview = false }
+        value.plan = nil
+        value.needsPlanReview = false
         draft = value
         focusComposer += 1
     }

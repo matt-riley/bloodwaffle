@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var conversationHeight: CGFloat = 520
+}
+
 // NSTextView supplies the insertion point, IME handling, Finder file drops
 // and ordinary text paste. A selection change never mutates the prompt.
 @MainActor @Observable
@@ -7,6 +11,8 @@ final class PromptFocus {
     var cursor = NSRange(location: 0, length: 0)
     var focused = false
     var composing = false
+    var droppingFiles = false
+    @ObservationIgnored var dropTarget: AttachmentTarget?
     @ObservationIgnored weak var view: NSTextView?
 
     func request(_ offset: Int? = nil, after text: String? = nil) {
@@ -32,6 +38,8 @@ final class PromptFocus {
 final class PromptText: NSTextView {
     var importFiles: (([URL]) -> Void)?
     var command: ((UInt16) -> Bool)?
+    var send: (() -> Void)?
+    var highlightDrop: ((Bool) -> Void)?
     let localUndo = UndoManager()
     override var undoManager: UndoManager? { localUndo }
 
@@ -59,7 +67,10 @@ final class PromptText: NSTextView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if sender.draggingPasteboard.types?.contains(.fileURL) == true { return isEditable ? .copy : [] }
+        if sender.draggingPasteboard.types?.contains(.fileURL) == true {
+            highlightDrop?(isEditable)
+            return isEditable ? .copy : []
+        }
         return super.draggingEntered(sender)
     }
 
@@ -68,13 +79,35 @@ final class PromptText: NSTextView {
         return super.draggingUpdated(sender)
     }
 
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        highlightDrop?(false)
+        super.draggingExited(sender)
+    }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer { highlightDrop?(false) }
         guard isEditable else { return false }
         if receiveFiles(from: sender.draggingPasteboard) { return true }
         return super.performDragOperation(sender)
     }
 
+    // Keep ⌘Return in the text responder. A window-wide SwiftUI shortcut
+    // can fire before the input method has finished composing a character.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self && handleSend(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private func handleSend(_ event: NSEvent) -> Bool {
+        guard event.keyCode == 36 || event.keyCode == 76,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command else { return false }
+        if hasMarkedText() { super.keyDown(with: event) }
+        else if isEditable && !event.isARepeat { send?() }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
+        if handleSend(event) { return }
         if !hasMarkedText(), event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
            command?(event.keyCode) == true { return }
         super.keyDown(with: event)
@@ -86,12 +119,26 @@ struct PromptEditor: NSViewRepresentable {
     let focus: PromptFocus
     let files: ([URL]) -> Void
     let command: (UInt16) -> Bool
+    let send: () -> Void
+    let label: String
+    let drop: (Bool) -> Void
+    @Environment(\.conversationHeight) private var height
     @Environment(\.isEnabled) private var enabled
     @Environment(\.conversationTextSize) private var textSize
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 14
     private var size: CGFloat { bodySize * textSize.scale }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        let font = NSFont.systemFont(ofSize: size)
+        let content = ((text + " ") as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+        let viewport = min(max(32, ceil(content.height) + 10), max(32, floor(height / 3)))
+        return CGSize(width: width, height: viewport)
+    }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: PromptEditor
@@ -133,7 +180,7 @@ struct PromptEditor: NSViewRepresentable {
         view.textContainer?.lineFragmentPadding = 0
         view.font = .systemFont(ofSize: size)
         view.textColor = NSColor(Reading.text)
-        view.setAccessibilityLabel("Message")
+        view.setAccessibilityLabel(label)
         view.string = text
         view.delegate = context.coordinator
         view.registerForDraggedTypes([.fileURL])
@@ -149,6 +196,9 @@ struct PromptEditor: NSViewRepresentable {
         context.coordinator.parent = self
         view.importFiles = files
         view.command = command
+        view.send = send
+        view.highlightDrop = drop
+        view.setAccessibilityLabel(label)
         view.isEditable = enabled
         if view.font?.pointSize != size { view.font = .systemFont(ofSize: size) }
         if !view.hasMarkedText(), !view.string.utf8.elementsEqual(text.utf8) {
@@ -163,5 +213,7 @@ struct PromptEditor: NSViewRepresentable {
         view.delegate = nil
         view.importFiles = nil
         view.command = nil
+        view.send = nil
+        view.highlightDrop = nil
     }
 }

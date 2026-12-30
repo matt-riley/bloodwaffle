@@ -57,6 +57,23 @@ test("Workspace shows a mixed reply and keeps the selected draft through convers
   await interact(site, "reading", id);
 });
 
+test("Composer preserves the insertion point across resizing and sends only on explicit Command-Return", async (t) => {
+  const site = await agent(t, { executable });
+  const { id } = await site.call("create", {
+    id: 2,
+    kind: "session",
+    name: "Compose",
+  });
+  await interact(site, "composer", id);
+  const state = await site.done(id);
+  assert.deepEqual(
+    state.events
+      .filter(({ kind }) => kind === "message")
+      .map(({ text }) => text),
+    ["First line\nSecond line"],
+  );
+});
+
 test("a revealed message stays in view through compact and wide layouts", async (t) => {
   const site = await agent(t, { executable });
   const { id } = await site.call("create", {
