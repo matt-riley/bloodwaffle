@@ -1011,14 +1011,15 @@ test("reviewing a shared plan request flags a changed draft and binds the fresh 
   assert.match(requests[1].at(-1).content, /Collaborative instructions/);
   await api(token, { op: "defaults", id: doc, thinking: "high" });
   await click(page, "Review plan");
-  await click(page, "Approve v3 and implement");
+  await click(page, "Review v3");
   assert.match(await review.innerText(), /Thinking · Provider default/);
   assert.ok((await review.innerText()).includes(state.folder));
   await api(token, { op: "defaults", id: 2, thinking: "low" });
   await review.getByText(/changed.*review again/i).waitFor();
   assert.ok(await btn(review, "Approve v3 and implement").isDisabled());
-  await click(review, "Cancel");
-  await click(page, "Approve v3 and implement");
+  await click(review, "Review later");
+  await click(page.locator("#panel"), "Refresh");
+  await click(page, "Review v3");
   assert.match(await review.innerText(), /Thinking · low/);
   assert.equal(requests.length, 2);
   const approved = apiResponse(page, "approve-plan");
@@ -1075,11 +1076,13 @@ test("a person can plan, review, revise and approve from the workspace", async (
     await click(page, "Send");
     await btn(page, "Review plan").waitFor();
     await snap(page, "planning");
+    await click(page, "Review plan");
     await click(page, "Revise plan");
     assert.equal(await prompt.inputValue(), "/plan ");
     await prompt.fill("");
     await click(page, "Review plan");
     await page.setViewportSize({ width: 320, height: 640 });
+    await click(page, "Open plan document");
     await click(page, "Edit");
     await snap(page, "mobile-editor");
     assert(
@@ -1097,17 +1100,17 @@ test("a person can plan, review, revise and approve from the workspace", async (
       await page.locator("#editor").evaluate((el) => el.scrollTop),
       0,
     );
-    assert.equal(await btn(page, "Approve v1 and implement").count(), 0);
+    assert.equal(await btn(page, "Review v1").count(), 0);
     await page
       .getByLabel("Edit document")
       .fill(
         "# Team conventions\n\nCheck before committing.\n\n## Verification\n\nRead the file.",
       );
     await click(page, "Save");
-    await btn(page, "Approve v2 and implement").waitFor();
+    await btn(page, "Review v2").waitFor();
     await page.setViewportSize({ width: 360, height: 690 });
     await snap(page, "review-plan");
-    await click(page, "Approve v2 and implement");
+    await click(page, "Review v2");
     const d = page.getByRole("dialog");
     await d.getByText(/Check before committing/).waitFor();
     await click(d, "Approve v2 and implement");
@@ -2484,6 +2487,164 @@ test("the prompt reflows without losing text or selection as review changes its 
   });
 });
 
+test("the plan pane compares literal versions and denies stale implementation without touching the discussion", async (t) => {
+  const first =
+    "# Résumé\n\nRead résumé.md.\n\n## Verification\nTry the sample.";
+  const second = first.replace(
+    "Read résumé.md.",
+    "Review <img src=x onerror=alert(1)> 一緒に.\n" + "Étape 👩‍💻 ".repeat(130),
+  );
+  const { page, api, requests } = await ownerPage(t, {
+    respond: () => ({ text: first }),
+  });
+  const owner = await browserToken(page);
+  const { id } = await api(owner, { op: "plan", id: 2, text: "Joint review" });
+  await click(page, "Joint review");
+  await btn(page, "Review plan").waitFor();
+  const field = page.locator("#prompt");
+  await field.fill("Keep this discussion.");
+  const pane = page.locator("#panel");
+  await click(page, "Review plan");
+  await btn(pane, "Review v1").waitFor();
+  assert.equal(await pane.getByText("Compare revisions").count(), 0);
+  await page.goBack();
+  await pane.waitFor({ state: "hidden" });
+  assert.equal(await field.inputValue(), "Keep this discussion.");
+  await page.goForward();
+  await btn(pane, "Review v1").waitFor();
+  const { actions } = await api(owner, { op: "state", id });
+  const doc = actions.find((a) => a.op === "open").id;
+  const invite = await api(owner, { op: "invite", id, role: 2 });
+  const editor = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Jamie",
+  });
+  let sends = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "approve-plan")
+      sends++;
+  });
+  await click(pane, "Review v1");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/Read résumé/).waitFor();
+  assert.equal(
+    await btn(dialog, "Approve v1 and implement").evaluate(
+      (el) => document.activeElement === el,
+    ),
+    false,
+  );
+  await page.keyboard.press("Escape");
+  assert.equal(sends, 0);
+  await click(pane, "Review v1");
+  await dialog.getByText(/Read résumé/).waitFor();
+  await api(editor.token, { op: "edit", id: doc, version: 1, text: second });
+  await dialog.getByText(/changed.*review again/i).waitFor();
+  assert.ok(await btn(dialog, "Approve v1 and implement").isDisabled());
+  await page.keyboard.press("Escape");
+  await pane
+    .getByText(/changed.*refresh/i)
+    .first()
+    .waitFor();
+  await click(pane, "Refresh");
+  await btn(pane, "Review v2").waitFor();
+  await pane.getByText("Compare revisions").press("Enter");
+  await pane.getByText(/− Read résumé/).waitFor();
+  await pane.getByText(/\+ Review <img/).waitFor();
+  assert.equal(await pane.locator("img[src=x]").count(), 0);
+  assert.equal(await pane.getByLabel("Earlier revision").inputValue(), "1");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await pane.getByText("Plan source").press("Enter");
+  const source = pane.getByRole("region", { name: "Source for v2" });
+  assert.equal(await source.textContent(), second);
+  assert.ok(
+    await pane
+      .locator("#panelbody")
+      .evaluate((el) => el.scrollWidth === el.clientWidth),
+  );
+  await click(pane, "Revise plan");
+  await pane.waitFor({ state: "hidden" });
+  assert.equal(await field.inputValue(), "/plan Keep this discussion.");
+  assert.ok(await field.evaluate((el) => document.activeElement === el));
+  assert.equal(requests.length, 1);
+  assert.equal(sends, 0);
+});
+
+test("plan approval rechecks the exact document before the next poll and ignores a dismissed read", async (t) => {
+  const first = "# Plan\n\nFirst.\n\n## Verification\nRun the tests.";
+  const { page, api, requests } = await ownerPage(t, {
+    reasoning: true,
+    respond: () => ({ text: first }),
+  });
+  const owner = await browserToken(page);
+  const { id } = await api(owner, { op: "plan", id: 2, text: "Preflight" });
+  await click(page, "Preflight");
+  await btn(page, "Review plan").waitFor();
+  const doc = (await api(owner, { op: "state", id })).actions.find(
+    (a) => a.op === "open",
+  ).id;
+  await api(owner, {
+    op: "edit",
+    id: doc,
+    version: 1,
+    text: first.replace("First.", "Second."),
+  });
+  // Force the new revision into the session before pausing normal polling.
+  await page.reload();
+  await btn(page, "Review plan").waitFor();
+  let hold = false,
+    posts = 0;
+  let resolve;
+  const barrier = new Promise((done) => {
+    resolve = done;
+  });
+  t.after(() => resolve());
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "state" && body.kind === "delta")
+      return route.fulfill({ status: 204 });
+    if (body.op === "history")
+      return route.fulfill({
+        json: { versions: [{ version: 2, time: 1 }], text: "" },
+      });
+    if (body.op === "approve-plan") posts++;
+    if (hold && body.op === "state" && body.kind === "review") await barrier;
+    return route.continue();
+  });
+  const history = apiResponse(page, "history");
+  await click(page, "Review plan");
+  await history;
+  const pane = page.locator("#panel");
+  await btn(pane, "Review v2").waitFor();
+  assert.equal(await pane.getByText("Compare revisions").count(), 0);
+  assert.doesNotMatch(await pane.innerText(), /First\./);
+  await click(pane, "Review v2");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/Second\./).waitFor();
+  const preflight = page.waitForRequest(
+    (r) => r.url().endsWith("/api") && r.postDataJSON().kind === "review",
+  );
+  const checked = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api") && r.request().postDataJSON().kind === "review",
+  );
+  hold = true;
+  await click(dialog, "Approve v2 and implement");
+  await preflight;
+  await page.keyboard.press("Escape");
+  hold = false;
+  resolve();
+  await checked;
+  await click(pane, "Review v2");
+  await dialog.getByText(/Second\./).waitFor();
+  await api(owner, { op: "defaults", id: 2, thinking: "low" });
+  await click(dialog, "Approve v2 and implement");
+  await dialog.getByText(/changed.*review again/i).waitFor();
+  assert.ok(await btn(dialog, "Approve v2 and implement").isDisabled());
+  assert.equal(posts, 0);
+  assert.equal(requests.length, 1);
+});
+
 test("two pending decisions and delivery stay usable beside a draft on short touch screens", async (t) => {
   const events = ["prompt", "prompt", "request", "follow_up"].map(
     (kind, i) => ({
@@ -3587,8 +3748,9 @@ test("restored plan and attachment intent require separate review before sending
   const token = await browserToken(page);
   const { id } = await api(token, { op: "plan", id: 2, text: "Existing plan" });
   await click(page, "Existing plan");
-  await btn(page, "Revise plan").waitFor();
+  await btn(page, "Review plan").waitFor();
   await restoreText(page);
+  await click(page, "Review plan");
   await click(page, "Revise plan");
   await page.locator("#prompt").fill("/plan Add a check");
   await click(page, "Attach files");
@@ -3607,15 +3769,14 @@ test("restored plan and attachment intent require separate review before sending
     text: "# Revised\nCheck twice.",
   });
   await page.reload();
-  await btn(page, "Revise plan").waitFor();
+  await btn(page, "Review plan").waitFor();
   await click(page, "Send");
   await page.getByText(/review the current plan/i).waitFor();
   assert.equal(requests.length, 1);
-  await click(page, "Revise plan");
-  await page.getByText(/open the plan/i).waitFor();
+  assert.equal(await btn(page, "Revise plan").count(), 0);
   await click(page, "Review plan");
-  await page.locator("#document article").getByText("Check twice.").waitFor();
-  await click(page, "Back to session");
+  await page.locator("#panel article").getByText("Check twice.").waitFor();
+  assert.equal(await btn(page, "Review v2").count(), 0);
   await click(page, "Revise plan");
   await click(page, "Send");
   const review = page.getByRole("dialog");
@@ -5838,7 +5999,10 @@ test("review destinations keep the session draft while reading the current plan"
   await page.locator("#prompt").fill("My feedback");
   await click(page, "Files");
   await click(page.locator("#panel"), "Plan");
-  await page.locator("#panel").getByText("Read the new guide.").waitFor();
+  await page
+    .locator("#panel article")
+    .getByText("Read the new guide.")
+    .waitFor();
   assert.equal(
     await page.locator(".destinations [aria-current]").textContent(),
     "Plan",
@@ -5848,7 +6012,10 @@ test("review destinations keep the session draft while reading the current plan"
   assert.equal(await page.locator("#prompt").inputValue(), "My feedback");
   assert.equal(new URL(page.url()).hash, "#" + id);
   await page.goForward();
-  await page.locator("#panel").getByText("Read the new guide.").waitFor();
+  await page
+    .locator("#panel article")
+    .getByText("Read the new guide.")
+    .waitFor();
   assert.equal(requests.length, 1);
 });
 

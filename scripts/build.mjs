@@ -41,6 +41,7 @@ const files = [
   "transcript.js",
   "prose.js",
   "reading.js",
+  "plan.js",
 ];
 const source = [
   "namespace bloodwaffle",

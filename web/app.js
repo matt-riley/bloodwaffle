@@ -4,6 +4,7 @@ import { workspaceSearch } from "./search.js";
 import { toolRecord, reconcileTranscript, turnReview } from "./transcript.js";
 import { markdown } from "./prose.js";
 import { setupReader, liveClock } from "./reading.js";
+import { planSources } from "./plan.js";
 import {
   downloadName,
   saveDownload,
@@ -1806,15 +1807,16 @@ function renderBar(p) {
 const actionButton = (a) =>
   button(
     "agent-action",
-    a.label,
+    a.op === "approve-plan" ? "Review v" + a.version : a.label,
     a.op === "compose" ? "list" : "",
     JSON.stringify(a),
-    a.version ? "primary small" : "outline small",
+    "outline small",
   );
 function render(unchangedRows = false, unchangedDocument = false) {
   // Composer controls and approval banners can change the available height
   // temporarily. Restore the reading position only after they have settled.
   const saved = reader.capture();
+  if (planView && !planView.current()) planView.invalidate();
   if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
     approvalIsCurrent = null;
     if (modal.classList.contains("toolDecision")) {
@@ -1847,6 +1849,7 @@ function render(unchangedRows = false, unchangedDocument = false) {
   }
   renderBar(p);
   const strip = $("#contextActions");
+  const plan = p?.kind === "session" && worker(p) && planDocument();
   strip.hidden = !state.status || !!edit;
   setHTML(
     strip,
@@ -1856,7 +1859,9 @@ function render(unchangedRows = false, unchangedDocument = false) {
           icon("list") +
           esc(state.status) +
           "</strong>" +
-          state.actions.map(actionButton).join(""),
+          (plan
+            ? button("show-plan", "Review plan", "list", "", "outline small")
+            : state.actions.map(actionButton).join("")),
   );
   const canWrite = p && p.role >= 2 && p.active;
   $("#room").classList.toggle("start", Boolean(start));
@@ -2750,8 +2755,9 @@ function destinationText(target) {
     "Project · " + target.folder,
   ].join("\n");
 }
-function reviewApproval(action, request) {
-  const target = state.approval;
+function reviewApproval(action, request, view) {
+  const source = view?.snapshot ?? state;
+  const target = source.approval;
   const valid =
     target &&
     target.id === action.id &&
@@ -2766,25 +2772,34 @@ function reviewApproval(action, request) {
     );
   const id = selected;
   const credential = auth;
+  const sessionName = row(action.id)?.name;
+  const sameTarget = (snapshot) =>
+    JSON.stringify(target) === JSON.stringify(snapshot.approval) &&
+    snapshot.text === source.text &&
+    snapshot.actions.some(
+      (a) =>
+        a.op === action.op &&
+        a.id === action.id &&
+        a.subject === action.subject &&
+        a.version === action.version,
+    );
   const current = () =>
     id === selected &&
     credential === auth &&
     !navigation &&
-    worker(item()) &&
-    JSON.stringify(target) === JSON.stringify(state.approval) &&
+    row(action.id)?.name === sessionName &&
+    worker(row(action.id)) &&
     (request
-      ? state.events.some(
+      ? JSON.stringify(target) === JSON.stringify(state.approval) &&
+        state.events.some(
           (e) =>
             e.id === request.id &&
             e.kind === "request" &&
             e.text === request.text,
         )
-      : state.actions.some(
-          (a) =>
-            a.op === action.op &&
-            a.subject === action.subject &&
-            a.version === action.version,
-        ));
+      : view
+        ? view.current()
+        : sameTarget(state));
   const planning = request && /^\/plan(?:\s|$)/.test(request.text.trim());
   const access = planning
     ? "Read-only planning. Implementation needs separate approval."
@@ -2807,11 +2822,8 @@ function reviewApproval(action, request) {
     (request
       ? preview("Shared input from " + request.name, request.text)
       : "") +
-    (valid && target.document
-      ? preview(
-          "Shared draft v" + target.version,
-          request ? target.draft : state.text,
-        )
+    (valid && request && target.document
+      ? preview("Shared draft v" + target.version, target.draft)
       : "");
   const answer = async (approve = true) => {
     if (!current())
@@ -2858,16 +2870,46 @@ function reviewApproval(action, request) {
       };
     }
   } else {
-    dialog(
-      action.label + "?",
+    const form = decisionDialog(
+      "Review v" + action.version + " for implementation",
       evidence +
-        '<div class="line">' +
-        button("close", "Cancel", "", "", "outline") +
-        submit(action.label) +
-        "</div>",
-      () => answer(),
-      true,
+        "<strong>Exact plan source · v" +
+        action.version +
+        '</strong><pre class="review planSource" tabindex="0"></pre>',
+      button("implement", action.label, "", "", "allow"),
     );
+    form.querySelector(".planSource").textContent = source.text;
+    const implement = form.querySelector("[data-act=implement]");
+    implement.onclick = (event) => {
+      event.stopPropagation();
+      if (implement.disabled || !current()) return;
+      implement.disabled = true;
+      run(async () => {
+        // A peer may have edited the source or destination since our last
+        // poll. Check again before dispatch. The server still enforces the
+        // reviewed version, model, thinking, catalog and project folder.
+        const fresh = await api("state", {
+          id: action.subject,
+          kind: "review",
+        });
+        if (!form.isConnected || !modal.open || approvalIsCurrent !== current)
+          return;
+        if (
+          !current() ||
+          fresh.instance !== instance ||
+          fresh.selected !== action.subject ||
+          fresh.rows.find((r) => r.id === action.id)?.name !== sessionName ||
+          !sameTarget(fresh)
+        ) {
+          if (view) view.invalidate();
+          toast(
+            "The plan or its destination changed. Close this dialog and review again.",
+          );
+          return;
+        }
+        await answer();
+      });
+    };
   }
   approvalIsCurrent = current;
 }
@@ -4582,7 +4624,7 @@ function decisionDialog(title, evidence, actions) {
 async function reviewInPlace(id) {
   const source = selected,
     form = modal.open && $("#dialogForm");
-  const review = await api("state", { id });
+  const review = await api("state", { id, kind: "review" });
   if (
     source !== selected ||
     navigation ||
@@ -4690,7 +4732,8 @@ function agentDialog(turn, review = null) {
     form.inert = true;
     pendingApprovals.add(key);
     try {
-      const checked = review && (await api("state", { id: turn.id }));
+      const checked =
+        review && (await api("state", { id: turn.id, kind: "review" }));
       if (!form.isConnected || !modal.open || credential !== auth) return;
       if (
         !current() ||
@@ -4735,7 +4778,8 @@ const syncPanel = setupPanes(app, readLocal, writeLocal);
 // Keep the room in the URL. The opaque history handle resolves only during
 // this login in this tab, and only to a freshly authorised review root.
 const reviews = new Map();
-let activeReview,
+let planView,
+  activeReview,
   restoringReview,
   traversal = 0;
 function planDocument() {
@@ -4854,8 +4898,14 @@ async function endTerminal() {
 }
 function closePanel(transition = false) {
   if (!panel) return;
+  planView = null;
   const anchor = readingAnchor();
-  const restore = panel === "terminal" ? "terminal" : "files";
+  const restore =
+    panel === "terminal"
+      ? "terminal"
+      : panel === "plan"
+        ? "show-plan"
+        : "files";
   const returnFocus = $("#panel").contains(document.activeElement);
   if (shell) {
     const s = shell;
@@ -4875,7 +4925,10 @@ function closePanel(transition = false) {
   $("#panel").replaceChildren();
   if (state) renderBar(item());
   if (returnFocus) {
-    const trigger = $('#bar [data-act="' + restore + '"]');
+    const trigger =
+      restore === "show-plan"
+        ? $('#contextActions [data-act="show-plan"]')
+        : $('#bar [data-act="' + restore + '"]');
     (trigger?.getClientRects().length
       ? trigger
       : $("#bar .item-options") || $("#currentPlace")
@@ -4946,30 +4999,116 @@ function panelBase(kind, title, back = false) {
   $("#panel [data-act=panel-close]").focus();
   return $("#panelbody");
 }
+// Plan documents can have their own settings. The implementation always
+// runs in the parent session, independent of any unsent composer override.
+function planContext() {
+  const session = item();
+  const plan = planDocument();
+  if (!worker(session) || !plan) return;
+  return JSON.stringify([
+    instance,
+    session.id,
+    session.name,
+    session.running,
+    plan.id,
+    plan.version,
+    plan.role,
+    destination(state),
+  ]);
+}
 async function showPlan() {
   const plan = planDocument();
   if (!plan || !worker(item())) return;
+  if (!activeReview) reviewFolder = state.folder;
+  const context = planContext();
   closePanel(true);
   const el = panelBase("plan", "Plan · v" + plan.version);
   el.textContent = "Reading plan…";
   try {
-    const snapshot = await api("state", { id: plan.id });
+    const snapshot = await api("state", { id: plan.id, kind: "review" });
     if (!el.isConnected) return;
+    const doc = snapshot.rows.find((r) => r.id === plan.id);
     if (
       snapshot.selected !== plan.id ||
       snapshot.instance !== instance ||
-      planDocument()?.version !== plan.version ||
-      snapshot.rows.find((r) => r.id === plan.id)?.version !== plan.version
+      doc?.parent !== selected ||
+      doc.version !== plan.version ||
+      context !== planContext()
     ) {
       el.textContent =
         "This plan changed. Refresh to see the current revision.";
       return;
     }
+    const approve = snapshot.actions.find(
+      (a) =>
+        a.op === "approve-plan" &&
+        a.id === selected &&
+        a.subject === plan.id &&
+        a.version === plan.version,
+    );
+    const revise = state.actions.find(
+      (a) =>
+        a.op === "compose" &&
+        a.subject === plan.id &&
+        a.version === plan.version,
+    );
+    const exit = state.actions.find((a) => a.op === "cancel-plan");
+    let stale = false;
+    const view = (planView = {
+      snapshot,
+      current: () =>
+        !stale &&
+        view === planView &&
+        el.isConnected &&
+        context === planContext(),
+      invalidate() {
+        if (stale || !el.isConnected) return;
+        stale = true;
+        const status = el.querySelector(".planStatus");
+        status.textContent =
+          "The plan or its destination changed. Refresh to review the current revision.";
+        status.classList.add("stale");
+        for (const control of el.querySelectorAll(
+          ".planActions button,.planSources select",
+        ))
+          control.disabled = true;
+      },
+    });
+    if (restored?.plan)
+      restored.viewed = { id: plan.id, version: plan.version };
     el.innerHTML =
-      button("open", "Open plan document", "file", plan.id, "outline") +
+      '<div class="planStatus" role="status">' +
+      esc(snapshot.status || state.status) +
+      "</div>" +
+      '<div class="line planActions">' +
+      (approve
+        ? button("review-plan", "Review v" + plan.version, "", "", "outline")
+        : "") +
+      (revise ? actionButton(revise) : "") +
+      '</div><div class="planSources"></div>' +
       '<article class="prose">' +
       markdown(snapshot.html, snapshot.text) +
-      "</article>";
+      "</article>" +
+      '<div class="line planLinks">' +
+      button("open", "Open plan document", "file", plan.id, "outline small") +
+      (exit ? actionButton(exit) : "") +
+      "</div>";
+    const review = el.querySelector('[data-act="review-plan"]');
+    if (review)
+      review.onclick = (event) => {
+        event.stopPropagation();
+        if (view.current() && !navigation) {
+          review.focus({ preventScroll: true });
+          reviewApproval(approve, null, view);
+        }
+      };
+    planSources(
+      el.querySelector(".planSources"),
+      plan,
+      snapshot.text,
+      (version) => api("history", { id: plan.id, version }),
+      view.current,
+    );
   } catch (error) {
     await panelError(el, error);
   }
@@ -5474,6 +5613,7 @@ async function act(key, value, size, trigger) {
         if (a.version)
           revisions.set(a.id, { subject: a.subject, version: a.version });
         else revisions.delete(a.id);
+        if (a.version && panel === "plan") closePanel();
         mode = "prompt";
         if (restored) restored.plan = false;
         if (!prompt.value.startsWith(a.text))
