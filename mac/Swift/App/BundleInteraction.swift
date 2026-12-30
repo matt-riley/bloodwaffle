@@ -118,6 +118,14 @@ struct BundleInteraction {
                 }
                 guard store.draft?.text == "Review the examples." else { throw ClientError.malformed }
             }
+            guard let first = state.events.first else { throw ClientError.malformed }
+            store.go(to: WorkspaceHit(id: id, event: first.id, name: "", kind: "session", snippet: ""))
+            try await wait("The first search hit was outside the transcript.") {
+                guard store.revealedEvent == first.id,
+                      let row = find("revealedEntry", in: window.contentView),
+                      let clip = row.enclosingScrollView?.contentView else { return false }
+                return row.convert(row.bounds, to: clip).intersects(clip.bounds)
+            }
         case "document": try await verifyDocument(id: id)
         case "split": try await verifySplit(id: id, folder: folder)
         case "approval":

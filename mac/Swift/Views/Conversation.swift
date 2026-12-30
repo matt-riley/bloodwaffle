@@ -12,20 +12,18 @@ struct Conversation: View {
         let folder: String
     }
 
-    // One tall Markdown reply between short rows can leave the bottom of
-    // a lazy stack a full viewport beyond its last row. Measure a small
-    // group together, keeping old history lazy and IDs stable on append.
-    private struct ReadingGroup: Identifiable {
-        let entries: ArraySlice<Entry>
-        var id: UInt64 { entries[entries.startIndex].id }
-        var anchor: String { "reading-\(id)" }
-    }
+    // A tall Markdown reply between short entries skews the lazy stack’s
+    // initial height estimate on narrow screens. Measure a bounded opening
+    // sequence together. Each subsequent row stays a direct scroll target.
+    private let openingCount = 4
 
-    private var groups: [ReadingGroup] {
-        let events = state.events
-        let size = 6
-        return stride(from: 0, to: events.count, by: size).map { start in
-            ReadingGroup(entries: events[start..<min(start + size, events.count)])
+    private func entries(_ slice: ArraySlice<Entry>) -> some View {
+        ForEach(slice) { entry in
+            EntryView(store: store, state: state, entry: entry)
+                .fixtureTarget(store.revealedEvent == entry.id ? "revealedEntry" : "transcriptEntry")
+                .background(store.revealedEvent == entry.id ? Reading.subtle : .clear,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .id(entry.id)
         }
     }
 
@@ -45,37 +43,30 @@ struct Conversation: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 24) {
-                            ForEach(groups) { group in
-                                VStack(alignment: .leading, spacing: 24) {
-                                    ForEach(group.entries) { entry in
-                                        EntryView(store: store, state: state, entry: entry)
-                                            .fixtureTarget("transcriptEntry")
-                                            .background(store.revealedEvent == entry.id ? Reading.subtle : .clear,
-                                                        in: RoundedRectangle(cornerRadius: 8))
-                                            .id(entry.id)
-                                    }
-                                }.id(group.anchor)
-                            }
-                            if place.running {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    if !state.live.tool.isEmpty {
-                                        Text(state.live.tool).font(Reading.label).foregroundStyle(Reading.running)
-                                    }
-                                    if !state.live.partial.isEmpty {
-                                        Text(verbatim: state.live.partial).readingProse().textSelection(.enabled)
-                                    }
-                                    if !state.live.progress.isEmpty {
-                                        CodeSection(title: "Live output", text: state.live.progress)
+                        VStack(alignment: .leading, spacing: 24) {
+                            entries(state.events.prefix(openingCount))
+                            LazyVStack(alignment: .leading, spacing: 24) {
+                                entries(state.events.dropFirst(openingCount))
+                                if place.running {
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        if !state.live.tool.isEmpty {
+                                            Text(state.live.tool).font(Reading.label).foregroundStyle(Reading.running)
+                                        }
+                                        if !state.live.partial.isEmpty {
+                                            Text(verbatim: state.live.partial).readingProse().textSelection(.enabled)
+                                        }
+                                        if !state.live.progress.isEmpty {
+                                            CodeSection(title: "Live output", text: state.live.progress)
+                                        }
                                     }
                                 }
+                                if !place.running, state.canReview, state.lastRun != nil {
+                                    Button("Review project changes", systemImage: "arrow.triangle.branch") {
+                                        review = ProjectReview(id: place.id, folder: state.folder)
+                                    }.disabled(store.offline != nil || store.gitBusy)
+                                }
+                                Color.clear.frame(height: 1).id("latest")
                             }
-                            if !place.running, state.canReview, state.lastRun != nil {
-                                Button("Review project changes", systemImage: "arrow.triangle.branch") {
-                                    review = ProjectReview(id: place.id, folder: state.folder)
-                                }.disabled(store.offline != nil || store.gitBusy)
-                            }
-                            Color.clear.frame(height: 1).id("latest")
                         }.readingColumn().padding(.top, 24).padding(.bottom, 8)
                     }
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -92,12 +83,14 @@ struct Conversation: View {
                             follow = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 90
                         }
                     }
+                    .task {
+                        await Task.yield()
+                        guard !Task.isCancelled, store.revealedEvent == nil, !scrolling, follow else { return }
+                        proxy.scrollTo("latest", anchor: .bottom)
+                    }
                     .task(id: store.revealedEvent) {
-                        guard let event = store.revealedEvent,
-                              let group = groups.first(where: { $0.entries.contains { $0.id == event } }) else { return }
+                        guard let event = store.revealedEvent, state.events.contains(where: { $0.id == event }) else { return }
                         follow = false
-                        // Materialise the target group before resolving an individual row.
-                        proxy.scrollTo(group.anchor, anchor: .center)
                         await Task.yield()
                         guard !Task.isCancelled, store.revealedEvent == event else { return }
                         proxy.scrollTo(event, anchor: .center)
