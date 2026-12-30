@@ -1079,11 +1079,17 @@ final class WorkspaceStore {
 
     // A second window can resolve a dialog while this window is reviewing it.
     // Only send the exact decision still on screen, once per server acknowledgment.
+    func canAnswer(_ review: ToolDecisionReview) -> Bool {
+        review.matches(detail) && submitted[review.session] != review.id && !closed && !expired &&
+            !reviewingClose && !busy && offline == nil
+    }
+
     func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil) async {
-        guard selection == id, detail?.pendingDecision == decision,
-              turn == nil || turn == detail?.live.turn, submitted[id] != decision.id else { return }
+        guard let detail, let review = ToolDecisionReview(detail), review.session == id, review.decision == decision,
+              review.decision.message.utf8.elementsEqual(decision.message.utf8),
+              turn == nil || turn == review.turn, canAnswer(review) else { return }
         await write {
-            _ = try await api.perform(Command.turn("dialog", id: id, turn: detail?.live.turn,
+            _ = try await api.perform(Command.turn("dialog", id: id, turn: review.turn,
                                                    name: decision.id, flag: allow, text: text))
             submitted[id] = decision.id
         }

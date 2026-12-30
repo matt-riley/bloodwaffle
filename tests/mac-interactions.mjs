@@ -196,6 +196,84 @@ test("reading a previous prompt survives a streamed fence, another message and i
   assert.equal(state.events.at(-1).text, "Stopped.");
 });
 
+for (const scenario of ["decision", "decisionInline"])
+  test(
+    "A pending tool leaves the prompt active and requires a separate review " +
+      scenario,
+    async (t) => {
+      const site = await agent(t, {
+        executable,
+        respond: (_body, n) =>
+          n === 1
+            ? {
+                calls: [
+                  {
+                    name: "write",
+                    args: {
+                      path: "long.txt",
+                      content: "One line of a long write.\n".repeat(90),
+                    },
+                  },
+                ],
+              }
+            : { text: "Finished" },
+      });
+      await site.call("coding", {
+        id: 2,
+        coding: { own: true, confirm: true },
+      });
+      const { id } = await site.call("create", {
+        id: 2,
+        kind: "session",
+        name: "Review a write",
+      });
+      await interact(site, scenario, id);
+      const state = await site.done(id);
+      assert.equal(
+        state.events.filter(({ kind }) => kind === "tool-error").length,
+        1,
+      );
+      assert.equal(
+        state.events.filter(({ kind }) => kind === "tool").length,
+        0,
+      );
+      assert.equal(
+        state.events.filter(({ kind }) => kind === "prompt").length,
+        1,
+      );
+      assert.equal(
+        state.events.filter(({ kind }) => kind === "message").length,
+        0,
+      );
+    },
+  );
+
+test("A collaborator review loses stale evidence when another reviewer resolves it", async (t) => {
+  const site = await agent(t, { executable });
+  const { id } = await site.call("create", {
+    id: 2,
+    kind: "session",
+    name: "Request review",
+  });
+  const invite = await site.call("invite", { id, role: 2 });
+  const guest = await site.api("", {
+    op: "join",
+    token: invite.token,
+    name: "Reviewer",
+  });
+  await site.api(guest.token, {
+    op: "request",
+    id,
+    text: "Check the examples",
+  });
+  await interact(site, "requestReview", id);
+  const state = await site.done(id);
+  assert.deepEqual(
+    state.events.map(({ kind }) => kind),
+    ["dismissed"],
+  );
+});
+
 test("ApprovalView approves exactly one harmless fixture command", async (t) => {
   const site = await agent(t, {
     executable,

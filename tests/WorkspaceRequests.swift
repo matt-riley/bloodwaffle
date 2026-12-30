@@ -59,6 +59,15 @@ extension NativeIntegration {
         try await eventually("second request") { first.detail?.selected == b.id && first.revealedEvent != nil }
         let event = first.revealedEvent!
         let previous = first.detail!.approving(event)!
+        let request = first.detail!.events.first { $0.id == event }!
+        precondition(request.name == "Requester" && previous.session == "Plan")
+        precondition(previous.matches(first.detail))
+        precondition(first.detail?.pendingRequest?.id == event && writer.detail?.pendingRequest == nil)
+        precondition(first.detail!.matchesRequest(request, in: b.id))
+        precondition(!writer.detail!.matchesRequest(request, in: b.id))
+        let changedName = Entry(id: request.id, author: request.author, time: request.time, name: "Other",
+                                kind: "request", text: request.text, detail: request.detail)
+        precondition(!first.detail!.matchesRequest(changedName, in: b.id))
         _ = try await api.perform(Command(op: "defaults", id: project.id, model: "localtest/test-model"))
         first.refresh()
         other.refresh()
@@ -66,6 +75,7 @@ extension NativeIntegration {
             [first, other].allSatisfy { $0.detail?.approval?.model == "localtest/test-model" }
         }
         precondition(!previous.matches(first.detail))
+        precondition(first.detail?.pendingRequest?.id == event)
         await first.approve(previous)
         precondition(first.error != nil && first.detail?.current?.pending == 1)
         first.error = nil
@@ -79,7 +89,9 @@ extension NativeIntegration {
                 first.detail?.events.contains { $0.kind == "assistant" } == true
         }
         precondition(first.needsYouCount == 0)
+        precondition(first.detail?.pendingRequest == nil)
         precondition(first.detail?.events.filter { $0.kind == "approved" }.count == 1)
+        precondition(!previous.matches(first.detail))
         precondition(first.detail?.status.contains("Read-only") == true)
         writer.draft?.text = "Keep my typed request"
         _ = try await api.perform(Command(op: "grant", id: b.id, subject: who, role: 1))

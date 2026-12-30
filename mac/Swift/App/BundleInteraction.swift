@@ -204,6 +204,9 @@ struct BundleInteraction {
         case "stream": try await verifyStream(state)
         case "document": try await verifyDocument(id: id)
         case "split": try await verifySplit(id: id, folder: folder)
+        case "decision": try await verifyDecision(compact: true)
+        case "decisionInline": try await verifyDecision(compact: false)
+        case "requestReview": try await verifyRequestReview()
         case "approval":
             // Never approve an arbitrary tool, even inside a fixture.
             guard let decision = state.pendingDecision, decision.method == "confirm", state.live.tool == "bash",
@@ -218,8 +221,7 @@ struct BundleInteraction {
             panel.isReleasedWhenClosed = false
             defer { panel.orderOut(nil) }
             let sheet = BundleInteraction(window: panel, store: store)
-            sheet.host(ApprovalView(store: store, session: id, folder: folder,
-                                    tool: state.live.tool, decision: decision, turn: state.live.turn),
+            sheet.host(ApprovalView(store: store, review: ToolDecisionReview(state)!),
                        width: 660, height: 490)
             try await sheet.press("approve")
             try await wait("The approval did not resolve the decision.") {
@@ -257,6 +259,104 @@ struct BundleInteraction {
 }
 
 private extension BundleInteraction {
+    func verifyRequestReview() async throws {
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+        store.draft?.text = "Keep this draft"
+        try await wait("Collaborator request missing.") {
+            store.detail?.pendingRequest?.name == "Reviewer" && find("reviewRequest", in: window.contentView) != nil
+        }
+        guard let request = store.detail?.pendingRequest, let prompt = control(PromptText.self, in: window.contentView),
+              window.makeFirstResponder(prompt) else { throw ClientError.malformed }
+        try await press("reviewRequest")
+        try await wait("The run request did not open with its evidence and action.") {
+            find("requestEvidence", in: window.attachedSheet?.contentView) != nil &&
+                find("approveRequest", in: window.attachedSheet?.contentView) != nil
+        }
+        // A second reviewer may resolve the request while this sheet is open.
+        _ = try await store.api.perform(Command(op: "dismiss", id: store.selection, subject: request.id))
+        store.refresh()
+        try await wait("A resolved request still displayed a run action or the old evidence.") {
+            store.detail?.pendingRequest == nil && find("requestEvidence", in: window.attachedSheet?.contentView) == nil &&
+                find("approveRequest", in: window.attachedSheet?.contentView) == nil && store.draft?.text == "Keep this draft"
+        }
+    }
+
+    func pressReturn(_ flags: NSEvent.ModifierFlags = [], repeated: Bool = false) throws {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeated,
+            keyCode: 36) else { throw ClientError.malformed }
+        window.sendEvent(event)
+    }
+
+    func verifyDecision(compact: Bool) async throws {
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        func resize(_ width: CGFloat, _ height: CGFloat) {
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: width, height: height)), display: true)
+        }
+        if compact { resize(810, 520) } else { resize(1190, 780) }
+        store.draft?.text = "Review this write"
+        await store.send()
+        try await wait("The initial prompt was not sent.") { store.draft?.text == "" && !store.busy }
+        guard let prompt = control(PromptText.self, in: window.contentView), window.makeFirstResponder(prompt)
+        else { throw ClientError.malformed }
+        prompt.insertText("Draft", replacementRange: prompt.selectedRange())
+        try await wait("The write decision did not arrive.") { store.detail?.pendingDecision != nil }
+        try pressReturn()
+        prompt.insertText("text", replacementRange: prompt.selectedRange())
+        try await wait("Return failed in an active decision.") { store.draft?.text == "Draft\ntext" }
+        try pressReturn(.command)
+        let selection = NSRange(location: 1, length: 3)
+        prompt.setSelectedRange(selection)
+        guard let decision = store.detail?.pendingDecision, store.detail?.live.tool == "write",
+              ToolInput.parse(decision.message)?.path == "long.txt",
+              window.firstResponder === prompt, prompt.selectedRange() == selection, window.attachedSheet == nil
+        else { throw ClientError.rejected("The pending review disturbed the active prompt.") }
+        try await press("reviewDecision")
+        if compact {
+            try await wait("The small window did not present a review sheet.") { window.attachedSheet != nil }
+            guard let sheet = window.attachedSheet else { throw ClientError.malformed }
+            try await wait("The long review did not have reachable actions and scrollable evidence.") {
+                guard let evidence = find("evidence", in: sheet.contentView)?.enclosingScrollView,
+                      let document = evidence.documentView else { return false }
+                return document.frame.height > evidence.contentView.bounds.height &&
+                    find("approve", in: sheet.contentView) != nil && find("decline", in: sheet.contentView) != nil
+            }
+            guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
+                  context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false,
+                  keyCode: 53) else { throw ClientError.malformed }
+            sheet.sendEvent(escape)
+            try await wait("Escape lost the pending review or the draft selection.") {
+                window.attachedSheet == nil && window.firstResponder === prompt && prompt.selectedRange() == selection &&
+                    store.detail?.pendingDecision == decision && store.draft?.text == "Draft\ntext"
+            }
+            try await press("reviewDecision")
+            try await wait("Review later dismissed the decision instead of the sheet.") {
+                find("decline", in: window.attachedSheet?.contentView) != nil
+            }
+        } else {
+            try await wait("The wider window did not expand the review in place.") {
+                window.attachedSheet == nil && find("decline", in: window.contentView) != nil
+            }
+        }
+        let host = window.attachedSheet ?? window
+        let button = control(NSButton.self, in: host.contentView) { $0.title == "Decline" }
+        guard let button, button.isEnabled, !button.visibleRect.isEmpty, button.keyEquivalent.isEmpty else {
+            throw ClientError.rejected("The native decline button was not reachable.")
+        }
+        button.performClick(nil)
+        try await wait("Declining the decision lost the draft or focus.") {
+            store.detail?.pendingDecision == nil && store.draft?.text == "Draft\ntext" &&
+                window.firstResponder === prompt && prompt.selectedRange() == selection
+        }
+    }
+
     func verifyComposer() async throws {
         window.alphaValue = 0
         window.ignoresMouseEvents = true
@@ -266,17 +366,10 @@ private extension BundleInteraction {
         try await wait("No prompt in the small window.") { control(PromptText.self, in: window.contentView) != nil }
         guard let prompt = control(PromptText.self, in: window.contentView), window.makeFirstResponder(prompt),
               let scroll = prompt.enclosingScrollView else { throw ClientError.malformed }
-        func key(_ flags: NSEvent.ModifierFlags = [], repeated: Bool = false) throws {
-            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeated,
-                keyCode: 36) else { throw ClientError.malformed }
-            window.sendEvent(event)
-        }
         prompt.insertText("First line", replacementRange: prompt.selectedRange())
         try await wait("The initial text did not reach the draft.") { store.draft?.text == "First line" }
         let initialHeight = scroll.frame.height
-        try key()
+        try pressReturn()
         prompt.insertText("Second line", replacementRange: prompt.selectedRange())
         try await wait("Return did not insert a newline.") { store.draft?.text == "First line\nSecond line" }
         let original = prompt.string
@@ -297,7 +390,7 @@ private extension BundleInteraction {
         }
         prompt.setMarkedText("候", selectedRange: NSRange(location: 1, length: 0), replacementRange: prompt.selectedRange())
         guard prompt.hasMarkedText() else { throw ClientError.malformed }
-        try key(.command)
+        try pressReturn(.command)
         try await Task.sleep(for: .milliseconds(200))
         guard !store.busy, store.detail?.events.isEmpty == true else {
             throw ClientError.rejected("A marked input submitted the draft.")
@@ -312,8 +405,8 @@ private extension BundleInteraction {
             prompt.deleteBackward(nil)
         }
         try await wait("The draft did not recover from marked text.") { store.draft?.text == original }
-        try key(.command, repeated: true)
-        try key(.command)
+        try pressReturn(.command, repeated: true)
+        try pressReturn(.command)
         try await wait("Command-Return did not send the draft.") {
             store.detail?.events.last?.text == original && store.draft?.text == ""
         }
@@ -546,11 +639,11 @@ private extension BundleInteraction {
         }
     }
 
-    func control<T: NSView>(_ type: T.Type, in root: NSView?) -> T? {
+    func control<T: NSView>(_ type: T.Type, in root: NSView?, matching: (T) -> Bool = { _ in true }) -> T? {
         guard let root, !root.isHidden else { return nil }
-        if let match = root as? T, (match as? NSTextField)?.isEditable != false { return match }
+        if let match = root as? T, (match as? NSTextField)?.isEditable != false, matching(match) { return match }
         for child in root.subviews {
-            if let match = control(type, in: child) { return match }
+            if let match = control(type, in: child, matching: matching) { return match }
         }
         return nil
     }

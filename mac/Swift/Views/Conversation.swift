@@ -294,7 +294,19 @@ struct Conversation: View {
                 }
             }
             if let decision = state.pendingDecision {
-                ApprovalPrompt(store: store, state: state, decision: decision).id(decision.id)
+                ApprovalPrompt(store: store, state: state).id(decision.id)
+            } else if let request = state.pendingRequest {
+                HStack(spacing: 8) {
+                    let action = request.text.split(whereSeparator: \.isWhitespace).first == "/plan" ? "a plan" : "a run"
+                    Label(request.name + " requested " + action, systemImage: "bubble.left")
+                        .font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    RequestReviewButton(store: store, state: state, request: request)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .foregroundStyle(Reading.attention)
+                .background(Reading.attentionBg, in: RoundedRectangle(cornerRadius: 10))
+                .readingColumn(inset: 12)
             }
             if place.canWrite {
                 Composer(store: store, state: state, place: place)
@@ -314,7 +326,6 @@ private struct EntryView: View {
     let folded: Bool
     let toggleFold: () -> Void
     @State private var confirmResend = false
-    @State private var review: RunApproval?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -348,14 +359,7 @@ private struct EntryView: View {
                     .controlSize(.small).fixtureTarget("foldPrompt")
             }
             if entry.kind == "request" && state.canReview {
-                HStack {
-                    Button("Decline", role: .destructive) {
-                        Task { await store.declineRequest(in: state.selected, event: entry.id) }
-                    }
-                    Button("Run request") { review = state.approving(entry.id) }
-                        .disabled(state.approval == nil || state.models.isEmpty)
-                }
-                .disabled(store.busy || store.offline != nil)
+                RequestReviewButton(store: store, state: state, request: entry)
             }
             if entry.delivery != nil && store.canResend(entry) {
                 Button("Edit and resend") {
@@ -374,7 +378,6 @@ private struct EntryView: View {
                 Text(entry.detail).font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
         }
-        .sheet(item: $review) { item in RunApprovalSheet(store: store, review: item) }
         .contextMenu {
             Button("Copy message") {
                 NSPasteboard.general.clearContents()

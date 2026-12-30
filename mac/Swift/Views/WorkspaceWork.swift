@@ -63,7 +63,7 @@ struct WorkspaceWork: View {
                     }
                 }
                 if !showingConversation, let decision = state.pendingDecision {
-                    ApprovalPrompt(store: store, state: state, decision: decision).id(decision.id)
+                    ApprovalPrompt(store: store, state: state).id(decision.id)
                 }
             }
             .frame(minHeight: 240, maxHeight: .infinity)
@@ -73,6 +73,13 @@ struct WorkspaceWork: View {
             }
         }
         .frame(width: layout.work)
+        .onChange(of: state.pendingDecision?.id ?? state.pendingRequest.map { "request-\($0.id)" }, initial: true) {
+            if let review = ToolDecisionReview(state), review.matches(state) {
+                AccessibilityNotification.Announcement("Needs you. " + review.question).post()
+            } else if let request = state.pendingRequest {
+                AccessibilityNotification.Announcement("Needs you. Run request from " + request.name).post()
+            }
+        }
         .onChange(of: store.filesSelected) { _, selected in
             let focus = selected ? store.filesFocus : store.conversationFocus
             if switching && selected { switchFocused = true }

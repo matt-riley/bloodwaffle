@@ -13,6 +13,10 @@ extension NativeIntegration {
         let review = store.detail!, turn = review.live.turn!
         let approval = review.pendingDecision!
         precondition(!turn.isEmpty)
+        let inspection = ToolDecisionReview(review)!
+        precondition(inspection.matches(store.detail))
+        await store.respond(in: session.id, to: approval, allow: true, turn: "another")
+        precondition(inspection.matches(store.detail) && store.error == nil)
         store.draft?.text = "Deliver later"
         await store.send(displayed: review)
         precondition(store.error != nil && store.draft?.text == "Deliver later")
@@ -42,6 +46,7 @@ extension NativeIntegration {
         let active = store.detail!
         precondition(active.live.turn != turn)
         precondition(active.events.last?.isPrompt == true)
+        precondition(!inspection.matches(active))
         await store.stop(displayed: review)
         precondition(store.detail?.current?.running == true)
         store.chooseMode(.followUp)

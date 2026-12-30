@@ -1,5 +1,58 @@
 import Foundation
 
+// Keep the evidence shown when the person opened the review. An updated
+// snapshot may retire that evidence but cannot replace it under the buttons.
+struct ToolDecisionReview: Identifiable {
+    let session, who: UInt64
+    let folder, tool: String
+    let turn: String?
+    let decision: Decision
+    let input: ToolInput?
+    var id: String { decision.id }
+
+    init?(_ state: Snapshot) {
+        guard let decision = state.pendingDecision else { return nil }
+        session = state.selected
+        who = state.who
+        folder = state.folder
+        tool = state.live.tool
+        turn = state.live.turn
+        self.decision = decision
+        input = ToolInput.parse(decision.message)
+    }
+
+    func matches(_ state: Snapshot?) -> Bool {
+        guard let state, let pending = state.pendingDecision else { return false }
+        return state.selected == session && state.who == who && state.live.turn == turn &&
+            state.live.tool == tool && state.folder.utf8.elementsEqual(folder.utf8) &&
+            pending == decision && pending.message.utf8.elementsEqual(decision.message.utf8) &&
+            state.live.approvalSeconds != 0
+    }
+
+    var canExpandInline: Bool {
+        guard decision.method == "confirm", let input, !decision.message.contains("[redacted]") else { return false }
+        switch tool {
+        case "bash": return input.command != nil
+        case "write": return input.path != nil && input.content != nil
+        case "edit": return input.path != nil && !input.replacements.isEmpty
+        default: return false
+        }
+    }
+
+    var question: String {
+        switch tool {
+        case "bash": return "Run this command?"
+        case "write": return "Write this file?"
+        case "edit": return "Edit this file?"
+        default: return decision.title.isEmpty ? "Approval required" : decision.title
+        }
+    }
+
+    var summary: String {
+        input?.path ?? input?.command ?? tool
+    }
+}
+
 // Parse only the server's review text. Never read local files or reconstruct
 // redacted values from conversation history to generate an edit preview.
 struct ToolInput: Decodable {
