@@ -35,9 +35,23 @@ final class WorkspaceStore {
     var shareItem: Place?
     var showRequests = false
     var focusComposer = 0
-    var sidebarVisible = true
-    var detailsVisible = true
+    var geometry = WorkspaceGeometry() {
+        didSet { if geometry != oldValue { workspaceChanged?() } }
+    }
+    var sidebarVisible: Bool {
+        get { geometry.sidebarVisible }
+        set { geometry.sidebarVisible = newValue }
+    }
+    var detailsVisible: Bool {
+        get { geometry.detailsVisible }
+        set { geometry.detailsVisible = newValue }
+    }
+    var compactDetails = false
     var showFiles = false
+    var filesSelected = false
+    @ObservationIgnored let conversationFocus = WorkspaceFocus()
+    @ObservationIgnored let filesFocus = WorkspaceFocus()
+    @ObservationIgnored let detailsFocus = WorkspaceFocus()
     var projectSearch: ProjectSearchMode?
     var showChanges = false
     var newSessionParent: Place?
@@ -250,17 +264,20 @@ final class WorkspaceStore {
         self.recovery = api.localOwner ? recovery : nil
         pendingDrafts = api.localOwner && layout?.who == 1 ? drafts : []
         pendingLayout = layout
+        if let layout, layout.who == 1 { geometry = layout.geometry?.clamped ?? WorkspaceGeometry() }
         selection = layout?.selection ?? 2
     }
 
     var windowLayout: WindowLayout {
+        let preferences = geometry == WorkspaceGeometry() ? nil : geometry.clamped
         if var pendingLayout {
             if messages != nil { pendingLayout.windowID = windowID }
+            pendingLayout.geometry = preferences
             return pendingLayout
         }
         let editor = fileEditor?.active.base.id == selection ? fileEditor?.layout : nil
         return WindowLayout(who: snapshot?.who ?? 1, selection: history.current?.id ?? selection,
-                            editor: editor, windowID: messages == nil ? nil : windowID)
+                            editor: editor, windowID: messages == nil ? nil : windowID, geometry: preferences)
     }
 
     func skipRestore() {
@@ -348,6 +365,8 @@ final class WorkspaceStore {
         guard !expired, !closed, !gitBusy else { return }
         error = nil
         showFiles = false
+        filesSelected = false
+        compactDetails = false
         projectSearch = nil
         closeTerminal()
         pendingLayout = nil
@@ -480,6 +499,7 @@ final class WorkspaceStore {
                     fileEditor = nil
                     showSearch = false
                 }
+                if snapshot == nil && next.who != 1 { geometry = WorkspaceGeometry() }
                 instance = server
                 if !next.canReview || snapshot?.folder.pathBytes != next.folder.pathBytes {
                     showFiles = false
@@ -699,12 +719,18 @@ final class WorkspaceStore {
         pendingDrafts.removeAll()
         pendingLayout = nil
         submitted.removeAll()
+        conversationFocus.reset()
+        filesFocus.reset()
+        detailsFocus.reset()
         showRequests = false
         shareItem = nil
         newSessionParent = nil
         projectSearch = nil
         showChanges = false
         showFiles = false
+        filesSelected = false
+        compactDetails = false
+        geometry = WorkspaceGeometry()
         error = nil
         restoreNotice = nil
     }

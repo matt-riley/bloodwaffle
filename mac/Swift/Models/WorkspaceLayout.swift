@@ -112,6 +112,7 @@ struct WindowLayout: Codable, Equatable {
     let selection: UInt64
     var editor: EditorLayout?
     var windowID: UUID?
+    var geometry: WorkspaceGeometry?
 }
 
 // The launcher signs into the server associated with this private directory.

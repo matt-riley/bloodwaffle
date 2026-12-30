@@ -87,6 +87,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             location.rootView = ToolbarLocation(store: store, width: width)
             location.invalidateIntrinsicContentSize()
             location.frame.size.width = width
+            update()
         }
     }
 

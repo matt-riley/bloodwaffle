@@ -234,8 +234,10 @@ enum WorkspaceCommand: Int, CaseIterable {
 
     @MainActor func label(in store: WorkspaceStore) -> String {
         switch self {
-        case .details: store.detailsVisible ? "Hide Details" : "Show Details"
-        case .files: store.showFiles ? "Return to Conversation" : "Show Files"
+        case .details: store.showingDetails ? "Hide Details" : "Show Details"
+        case .files:
+            store.showFiles && (store.filesSelected || store.placement.review > 0)
+                ? "Return to Conversation" : "Show Files"
         case .terminal: store.terminal == nil ? "Open Terminal" : "Close Terminal"
         case .sidebar: store.sidebarVisible ? "Hide Sidebar" : "Show Sidebar"
         default: shortcut.title
@@ -273,8 +275,8 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .reload: store.refresh()
         case .search: store.showSearch = true
         case .sidebar: store.sidebarVisible.toggle()
-        case .details: store.detailsVisible.toggle()
-        case .files: store.showFiles.toggle()
+        case .details: store.toggleDetails()
+        case .files: store.toggleFiles()
         case .changes: store.showChanges = true
         case .share: store.shareItem = store.detail?.current
         case .requests: store.showRequests = true
