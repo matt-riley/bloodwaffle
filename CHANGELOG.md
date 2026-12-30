@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.9](https://github.com/matt-riley/bloodwaffle/compare/v0.1.8...v0.1.9) (2026-12-30)
+
+
+### Bug Fixes
+
+* announce widget confirmations and restore focus after replacement ([b35563f](https://github.com/matt-riley/bloodwaffle/commit/b35563ff8b23f98a5c2abbc2e941314234767bb2))
+
 ## [0.1.8](https://github.com/matt-riley/bloodwaffle/compare/v0.1.7...v0.1.8) (2026-12-30)
 
 
