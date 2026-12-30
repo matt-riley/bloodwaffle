@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -31,7 +32,7 @@ function checkout(t) {
     '#!/bin/sh\nfor output in "$@"; do :; done\nprintf partial > "$output"\nexit 86\n',
     { mode: 0o700 },
   );
-  const run = (TARGET) =>
+  const run = (TARGET, env) =>
     spawnSync(process.execPath, ["scripts/build.mjs"], {
       cwd,
       encoding: "utf8",
@@ -39,7 +40,10 @@ function checkout(t) {
         ...process.env,
         TARGET,
         BW_BINARY: file,
+        BW_BUILD_STAGE: "",
+        CI: "",
         PATH: cwd + ":" + process.env.PATH,
+        ...env,
       },
     });
   return { cwd, file, run };
@@ -68,6 +72,88 @@ test("a failed standalone build and unsafe raw strings preserve a working binary
   assert.equal(readFileSync(file, "utf8"), "known-good");
   writeFileSync(join(cwd, "web/index.html"), 'unsafe"###');
   assert.match(run("").stderr, /Cannot embed index\.html/);
+  assert.equal(readFileSync(file, "utf8"), "known-good");
+});
+
+// A compiler which records where it ran and publishes successfully.
+function recordingCompiler(cwd) {
+  writeFileSync(
+    join(cwd, "blood"),
+    '#!/bin/sh\nfor output in "$@"; do :; done\npwd -P > "$output"\n',
+  );
+}
+
+test("CI and BW_BUILD_STAGE reuse a cleaned stage and keep rename safety", (t) => {
+  const { cwd, file, run } = checkout(t);
+  const failing = readFileSync(join(cwd, "blood"));
+  const stage = join(realpathSync(cwd), ".build/blood-stage");
+  recordingCompiler(cwd);
+  for (const env of [{ CI: "true" }, { BW_BUILD_STAGE: stage }]) {
+    const first = run("", env);
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(readFileSync(file, "utf8"), stage + "\n");
+    writeFileSync(join(stage, "src/stale.blood"), "stale");
+    writeFileSync(join(stage, "stale"), "stale");
+    assert.equal(run("", env).status, 0);
+    assert(!existsSync(join(stage, "src/stale.blood")));
+    assert(!existsSync(join(stage, "stale")));
+    assert(existsSync(join(stage, "src/embedded.blood")));
+    assert(!existsSync(stage + ".lock"));
+  }
+
+  writeFileSync(file, "known-good");
+  writeFileSync(join(cwd, "blood"), failing);
+  assert.match(run("", { CI: "true" }).stderr, /86/);
+  assert.equal(readFileSync(file, "utf8"), "known-good");
+  assert(!existsSync(stage + ".lock"));
+
+  // A compiler that succeeds without output makes rename() itself fail.
+  writeFileSync(join(cwd, "blood"), "#!/bin/sh\n");
+  assert.match(run("", { CI: "true" }).stderr, /ENOENT.*rename/);
+  assert.equal(readFileSync(file, "utf8"), "known-good");
+});
+
+test("a locked stage is left alone and the build falls back", (t) => {
+  const { cwd, file, run } = checkout(t);
+  recordingCompiler(cwd);
+  const stage = join(cwd, ".build/blood-stage");
+  mkdirSync(stage + ".lock", { recursive: true });
+  mkdirSync(stage);
+  writeFileSync(join(stage, "in-use"), "other build");
+  const result = run("", { CI: "true" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /stage is locked/);
+  assert.match(readFileSync(file, "utf8"), /bloodwaffle-build-/);
+  assert(existsSync(join(stage, "in-use")));
+  assert(existsSync(stage + ".lock"));
+});
+
+test("a dangerous or unrecognised BW_BUILD_STAGE is never cleaned", (t) => {
+  const { cwd, file, run } = checkout(t);
+  recordingCompiler(cwd);
+  const other = join(cwd, "other");
+  mkdirSync(other);
+  writeFileSync(join(other, "keep"), "keep");
+  symlinkSync(cwd, join(other, "checkout"));
+  for (const BW_BUILD_STAGE of [
+    ".",
+    "..",
+    "/",
+    "src/stage",
+    "web",
+    other,
+    join(other, "checkout"),
+  ]) {
+    const result = run("", { BW_BUILD_STAGE });
+    assert.notEqual(result.status, 0, BW_BUILD_STAGE);
+    assert.match(result.stderr, /Refusing/, BW_BUILD_STAGE);
+  }
+  assert.match(
+    run("", { BW_BUILD_STAGE: other, HOME: join(other, "home") }).stderr,
+    /Refusing unsafe/,
+  );
+  assert.equal(readFileSync(join(other, "keep"), "utf8"), "keep");
+  assert(existsSync(join(cwd, "src/main.blood")));
   assert.equal(readFileSync(file, "utf8"), "known-good");
 });
 

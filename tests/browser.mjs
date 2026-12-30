@@ -1,12 +1,42 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { activity, activityMarks, replyAnnouncement } from "../web/activity.js";
 import { turnReview } from "../web/transcript.js";
 import assert from "node:assert/strict";
 import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { agent, setup, repository, until } from "./fixture.mjs";
+import {
+  agent as startAgent,
+  setup as startSite,
+  repository,
+  until,
+} from "./fixture.mjs";
 const browserName = process.env.BW_BROWSER || "chromium";
+// One browser process serves the whole file. Each test isolates its storage,
+// permissions and emulation in contexts of its own.
+let launched = Promise.resolve();
+function getBrowser() {
+  launched = launched
+    .catch(() => {})
+    .then((browser) =>
+      browser?.isConnected() ? browser : pw[browserName].launch(),
+    );
+  return launched;
+}
+after(async () => (await launched.catch(() => {}))?.close());
+// Hooks run in registration order. Register before the fixture's own, so pages
+// close while their server is still listening.
+const owned = new WeakMap();
+function contexts(t) {
+  let list = owned.get(t);
+  if (!list) {
+    owned.set(t, (list = []));
+    t.after(() => Promise.all(list.map((context) => context.close())));
+  }
+  return list;
+}
+const setup = (t, options) => (contexts(t), startSite(t, options));
+const agent = (t, options) => (contexts(t), startAgent(t, options));
 const btn = (page, name) =>
   page
     .getByRole("button", { name, exact: true })
@@ -48,8 +78,10 @@ function allowApiFailure(page, op, status) {
   };
   page.on(event, record);
 }
-async function newPage(t, browser, options) {
-  const context = await browser.newContext(options);
+async function newPage(t, options) {
+  const open = contexts(t);
+  const context = await (await getBrowser()).newContext(options);
+  open.push(context);
   const errors = [],
     messages = [];
   context.on("page", (page) => allowances.set(page, []));
@@ -124,76 +156,67 @@ test("a streaming turn leaves another client's document intact without repeated 
   });
   const text = "# Poll fixture\n\n" + "fixture-101 ".repeat(12000);
   await call("edit", { id: 3, version: 1, text });
-  const browser = await pw[browserName].launch({ headless: true });
-  try {
-    const page = await newPage(t, browser, {});
-    await page.addInitScript((token) => {
-      localStorage.setItem("bloodwaffle.auth", token);
-      window.documentRenders = 0;
-      const { get, set } = Object.getOwnPropertyDescriptor(
-        Element.prototype,
-        "innerHTML",
-      );
-      Object.defineProperty(HTMLTemplateElement.prototype, "innerHTML", {
-        get,
-        set(value) {
-          if (value.includes("Poll fixture")) window.documentRenders++;
-          set.call(this, value);
-        },
-      });
-    }, guest.token);
-    const responses = [];
-    page.on("response", async (r) => {
-      if (r.status() !== 200 || !r.url().endsWith("/api")) return;
-      const request = r.request().postDataJSON();
-      if (request.op !== "state" || request.id !== 3) return;
-      const bytes = await r.body();
-      responses.push({ bytes: bytes.length, state: JSON.parse(bytes) });
+  const page = await newPage(t);
+  await page.addInitScript((token) => {
+    localStorage.setItem("bloodwaffle.auth", token);
+    window.documentRenders = 0;
+    const { get, set } = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "innerHTML",
+    );
+    Object.defineProperty(HTMLTemplateElement.prototype, "innerHTML", {
+      get,
+      set(value) {
+        if (value.includes("Poll fixture")) window.documentRenders++;
+        set.call(this, value);
+      },
     });
-    await page.goto(base + "/#3");
-    const doc = page.locator("#document article");
-    await doc.locator("h2").waitFor();
-    assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
-    const { id } = await call("prompt", { id: 2, text: "Stream here" });
-    await until(() => stream);
-    await until(() => responses.length >= 2);
-    for (const chunk of [" one", " two", " three"]) {
-      const before = responses.length;
-      stream(chunk);
-      await until(async () =>
-        (await call("state", { id })).live.partial.endsWith(chunk),
-      );
-      await until(() => responses.length > before);
-    }
-    const bytes = responses
-      .slice(1, 5)
-      .reduce((total, r) => total + r.bytes, 0);
-    const renders = await page.evaluate(() => window.documentRenders);
-    t.diagnostic(
-      "Four unrelated updates used " +
-        bytes +
-        " bytes, total document renders " +
-        renders,
+  }, guest.token);
+  const responses = [];
+  page.on("response", async (r) => {
+    if (r.status() !== 200 || !r.url().endsWith("/api")) return;
+    const request = r.request().postDataJSON();
+    if (request.op !== "state" || request.id !== 3) return;
+    const bytes = await r.body();
+    responses.push({ bytes: bytes.length, state: JSON.parse(bytes) });
+  });
+  await page.goto(base + "/#3");
+  const doc = page.locator("#document article");
+  await doc.locator("h2").waitFor();
+  assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
+  const { id } = await call("prompt", { id: 2, text: "Stream here" });
+  await until(() => stream);
+  await until(() => responses.length >= 2);
+  for (const chunk of [" one", " two", " three"]) {
+    const before = responses.length;
+    stream(chunk);
+    await until(async () =>
+      (await call("state", { id })).live.partial.endsWith(chunk),
     );
-    assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
-    assert(responses[1].state.rows.some((row) => row.id === id && row.running));
-    assert(
-      responses
-        .slice(1, 5)
-        .every(
-          (r) => r.state.unchangedContent && !r.state.html && !r.state.text,
-        ),
-    );
-    assert.equal(renders, 1);
-    await call("edit", { id: 3, version: 2, text: "# Replaced" });
-    await doc.getByText("Replaced", { exact: true }).waitFor();
-    await call("grant", { id: 2, subject: guest.id, role: 0 });
-    await page.getByText("No spaces are shared", { exact: false }).waitFor();
-    assert.equal(await page.locator("#document").textContent(), "");
-    await call("abort", { id });
-  } finally {
-    await browser.close();
+    await until(() => responses.length > before);
   }
+  const bytes = responses.slice(1, 5).reduce((total, r) => total + r.bytes, 0);
+  const renders = await page.evaluate(() => window.documentRenders);
+  t.diagnostic(
+    "Four unrelated updates used " +
+      bytes +
+      " bytes, total document renders " +
+      renders,
+  );
+  assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
+  assert(responses[1].state.rows.some((row) => row.id === id && row.running));
+  assert(
+    responses
+      .slice(1, 5)
+      .every((r) => r.state.unchangedContent && !r.state.html && !r.state.text),
+  );
+  assert.equal(renders, 1);
+  await call("edit", { id: 3, version: 2, text: "# Replaced" });
+  await doc.getByText("Replaced", { exact: true }).waitFor();
+  await call("grant", { id: 2, subject: guest.id, role: 0 });
+  await page.getByText("No spaces are shared", { exact: false }).waitFor();
+  assert.equal(await page.locator("#document").textContent(), "");
+  await call("abort", { id });
 });
 
 test("a presence update cannot swallow a mobile sidebar click", async (t) => {
@@ -204,9 +227,7 @@ test("a presence update cannot swallow a mobile sidebar click", async (t) => {
     token: (await call("invite", { id: 2, role: 2 })).token,
   });
   await call("state", { id: 2, name: "owner" });
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 390, height: 844 },
   });
   page.setDefaultTimeout(6500);
@@ -241,9 +262,7 @@ test("desktop workspace geometry stays stable across the former magnification th
   await done(id);
   const title = "Build verification and release notes ".repeat(3).trim();
   await call("rename", { id, name: title });
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, { reducedMotion: "reduce" });
+  const page = await newPage(t, { reducedMotion: "reduce" });
   page.setDefaultTimeout(6500);
   await page.addInitScript(
     (token) => localStorage.setItem("bloodwaffle.auth", token),
@@ -350,9 +369,8 @@ test("desktop workspace geometry stays stable across the former magnification th
 test("owner and mobile guest collaborate through the browser", async (t) => {
   const { base, link, folder, requests } = await setup(t);
   await repository(folder);
-  const browser = await pw[browserName].launch({ headless: true });
   const page = async (width, height) => {
-    const p = await newPage(t, browser, { viewport: { width, height } });
+    const p = await newPage(t, { viewport: { width, height } });
     p.setDefaultTimeout(6500);
     return p;
   };
@@ -553,8 +571,6 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await capture(a, "failure-desktop").catch(() => {});
     await capture(b, "failure-mobile").catch(() => {});
     throw e;
-  } finally {
-    await browser.close();
   }
 });
 
@@ -567,8 +583,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     join(folder, ".bloodwaffle/prompts/exercise.md"),
     "Run the write test for $1.",
   );
-  const browser = await pw[browserName].launch({ headless: true });
-  const p = await newPage(t, browser, {
+  const p = await newPage(t, {
     viewport: { width: 1320, height: 868 },
   });
   p.setDefaultTimeout(6200);
@@ -682,7 +697,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Sign in on another device");
     const login = await p.getByLabel("Device sign-in link").inputValue();
     await click(p, "Close");
-    const mobile = await newPage(t, browser, {
+    const mobile = await newPage(t, {
       viewport: { width: 375, height: 812 },
     });
     await mobile.goto(login);
@@ -696,8 +711,6 @@ test("blank server setup, project prompts, machine tool approval and device mana
   } catch (e) {
     await capture(p, "failure-setup").catch(() => {});
     throw e;
-  } finally {
-    await browser.close();
   }
 });
 
@@ -711,9 +724,7 @@ test("delivery inspection follows the visible records through a lost reply and a
     name: "Delivery",
     kind: "session",
   });
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 320, height: 568 },
     hasTouch: true,
     colorScheme: "dark",
@@ -830,79 +841,74 @@ test("resend restores unsent text for review without sending or losing a new dra
     respond: (_, turn) =>
       turn === 1 ? { text: "Waiting", hold: true } : { text: "Received." },
   });
-  const browser = await pw[browserName].launch({ headless: true });
-  try {
-    const page = await newPage(t, browser, {
-      viewport: { width: 375, height: 760 },
-    });
-    page.setDefaultTimeout(6000);
-    await page.goto(base + "/#owner=" + link);
-    const prompt = page.locator("#prompt");
-    await prompt.fill("Start");
-    await click(page, "Send");
-    await page.getByText("Waiting", { exact: true }).waitFor();
-    await click(page, "Queue follow-up");
-    await click(page.getByRole("menu"), "Queue follow-up");
-    await prompt.fill("Review the patch");
-    await click(page, "Send");
-    const entry = page.locator(".entry.follow_up");
-    await entry.waitFor();
-    assert.match(await entry.innerText(), /queued/i);
-    const delivery = page.getByRole("button", { name: /· 1 in view/ });
-    await delivery.waitFor({ timeout: 2000 });
-    const token = await browserToken(page);
-    const guest = await api("", {
-      op: "join",
-      name: "Guest",
-      token: (await api(token, { op: "invite", id: 2, role: 2 })).token,
-    });
-    const peer = await anotherDevice(t, page, page.url(), guest.token);
-    await peer.getByRole("button", { name: /· 1 in view/ }).click();
-    const peerList = peer.getByRole("dialog", { name: "Message delivery" });
-    assert.match(await peerList.innerText(), /Review the patch/);
-    await api(token, {
-      op: "privacy",
-      id: Number(new URL(page.url()).hash.slice(1)),
-      flag: true,
-    });
-    await peerList.waitFor({ state: "hidden" });
-    await peer.locator("#transcript").waitFor({ state: "hidden" });
-    assert.doesNotMatch(
-      await peer.locator("body").textContent(),
-      /Review the patch/,
-    );
-    await delivery.press("Enter");
-    const list = page.getByRole("dialog", { name: "Message delivery" });
-    await list.waitFor();
-    assert.match(await list.innerText(), /Follow-up · Queued/);
-    await page.keyboard.press("Escape");
-    await list.waitFor({ state: "hidden" });
-    assert(await delivery.evaluate((node) => node === document.activeElement));
-    await click(page, "Stop agent");
-    await btn(entry, "Edit and resend").waitFor();
-    assert.match(await entry.innerText(), /unsent/i);
-    await page.reload();
-    await prompt.fill("Keep my draft");
-    await delivery.click();
-    assert.match(await list.innerText(), /Follow-up · Unsent/);
-    await list.getByRole("button", { name: /Review the patch/ }).press("Enter");
-    assert(await entry.evaluate((node) => node === document.activeElement));
-    assert.equal(await prompt.inputValue(), "Keep my draft");
-    await click(entry, "Edit and resend");
-    assert.equal(await prompt.inputValue(), "Keep my draft");
-    await prompt.fill("");
-    await click(entry, "Edit and resend");
-    assert.equal(await prompt.inputValue(), "Review the patch");
-    assert.equal(requests.length, 1);
-    await prompt.fill("Review the patch carefully");
-    await click(page, "Send");
-    await page.getByText("Received.", { exact: true }).waitFor();
-    assert.equal(requests.length, 2);
-    assert.equal(requests[1].at(-1).content, "Review the patch carefully");
-    assert(!requests[1].some((m) => m.content === "Review the patch"));
-  } finally {
-    await browser.close();
-  }
+  const page = await newPage(t, {
+    viewport: { width: 375, height: 760 },
+  });
+  page.setDefaultTimeout(6000);
+  await page.goto(base + "/#owner=" + link);
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Start");
+  await click(page, "Send");
+  await page.getByText("Waiting", { exact: true }).waitFor();
+  await click(page, "Queue follow-up");
+  await click(page.getByRole("menu"), "Queue follow-up");
+  await prompt.fill("Review the patch");
+  await click(page, "Send");
+  const entry = page.locator(".entry.follow_up");
+  await entry.waitFor();
+  assert.match(await entry.innerText(), /queued/i);
+  const delivery = page.getByRole("button", { name: /· 1 in view/ });
+  await delivery.waitFor({ timeout: 2000 });
+  const token = await browserToken(page);
+  const guest = await api("", {
+    op: "join",
+    name: "Guest",
+    token: (await api(token, { op: "invite", id: 2, role: 2 })).token,
+  });
+  const peer = await anotherDevice(t, page, page.url(), guest.token);
+  await peer.getByRole("button", { name: /· 1 in view/ }).click();
+  const peerList = peer.getByRole("dialog", { name: "Message delivery" });
+  assert.match(await peerList.innerText(), /Review the patch/);
+  await api(token, {
+    op: "privacy",
+    id: Number(new URL(page.url()).hash.slice(1)),
+    flag: true,
+  });
+  await peerList.waitFor({ state: "hidden" });
+  await peer.locator("#transcript").waitFor({ state: "hidden" });
+  assert.doesNotMatch(
+    await peer.locator("body").textContent(),
+    /Review the patch/,
+  );
+  await delivery.press("Enter");
+  const list = page.getByRole("dialog", { name: "Message delivery" });
+  await list.waitFor();
+  assert.match(await list.innerText(), /Follow-up · Queued/);
+  await page.keyboard.press("Escape");
+  await list.waitFor({ state: "hidden" });
+  assert(await delivery.evaluate((node) => node === document.activeElement));
+  await click(page, "Stop agent");
+  await btn(entry, "Edit and resend").waitFor();
+  assert.match(await entry.innerText(), /unsent/i);
+  await page.reload();
+  await prompt.fill("Keep my draft");
+  await delivery.click();
+  assert.match(await list.innerText(), /Follow-up · Unsent/);
+  await list.getByRole("button", { name: /Review the patch/ }).press("Enter");
+  assert(await entry.evaluate((node) => node === document.activeElement));
+  assert.equal(await prompt.inputValue(), "Keep my draft");
+  await click(entry, "Edit and resend");
+  assert.equal(await prompt.inputValue(), "Keep my draft");
+  await prompt.fill("");
+  await click(entry, "Edit and resend");
+  assert.equal(await prompt.inputValue(), "Review the patch");
+  assert.equal(requests.length, 1);
+  await prompt.fill("Review the patch carefully");
+  await click(page, "Send");
+  await page.getByText("Received.", { exact: true }).waitFor();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].at(-1).content, "Review the patch carefully");
+  assert(!requests[1].some((m) => m.content === "Review the patch"));
 });
 
 test("a teammate can review their request status while only eligible reviewers see a decision", async (t) => {
@@ -1061,170 +1067,165 @@ test("a person can plan, review, revise and approve from the workspace", async (
       if (turn === 5) return { text: "The shell syntax check passed." };
     },
   });
-  const browser = await pw[browserName].launch({ headless: true });
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 1100, height: 780 },
   });
   page.setDefaultTimeout(7500);
-  try {
-    await page.goto(base + "/#owner=" + link);
-    await page.getByText("What shall we build?").waitFor();
-    await click(page, "Plan");
-    const prompt = page.locator("#prompt");
-    assert.equal(await prompt.inputValue(), "/plan ");
-    await prompt.pressSequentially("Add project conventions");
-    await click(page, "Send");
-    await btn(page, "Review plan").waitFor();
-    await snap(page, "planning");
-    await click(page, "Review plan");
-    await click(page, "Revise plan");
-    assert.equal(await prompt.inputValue(), "/plan ");
-    await prompt.fill("");
-    await click(page, "Review plan");
-    await page.setViewportSize({ width: 320, height: 640 });
-    await click(page, "Open plan document");
-    await click(page, "Edit");
-    await snap(page, "mobile-editor");
-    assert(
-      await page
-        .locator("#document")
-        .evaluate(
-          (el) =>
-            el.scrollWidth <= el.clientWidth &&
-            el.querySelector('[data-act="save-doc"]').getBoundingClientRect()
-              .right <= el.getBoundingClientRect().right,
-        ),
-      "Editor toolbar, including Save, fits the narrowest screen",
-    );
-    assert.equal(
-      await page.locator("#editor").evaluate((el) => el.scrollTop),
-      0,
-    );
-    assert.equal(await btn(page, "Review v1").count(), 0);
+  await page.goto(base + "/#owner=" + link);
+  await page.getByText("What shall we build?").waitFor();
+  await click(page, "Plan");
+  const prompt = page.locator("#prompt");
+  assert.equal(await prompt.inputValue(), "/plan ");
+  await prompt.pressSequentially("Add project conventions");
+  await click(page, "Send");
+  await btn(page, "Review plan").waitFor();
+  await snap(page, "planning");
+  await click(page, "Review plan");
+  await click(page, "Revise plan");
+  assert.equal(await prompt.inputValue(), "/plan ");
+  await prompt.fill("");
+  await click(page, "Review plan");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await click(page, "Open plan document");
+  await click(page, "Edit");
+  await snap(page, "mobile-editor");
+  assert(
     await page
-      .getByLabel("Edit document")
-      .fill(
-        "# Team conventions\n\nCheck before committing.\n\n## Verification\n\nRead the file.",
-      );
-    await click(page, "Save");
-    await btn(page, "Review v2").waitFor();
-    await page.setViewportSize({ width: 360, height: 690 });
-    await snap(page, "review-plan");
-    await click(page, "Review v2");
-    const d = page.getByRole("dialog");
-    await d.getByText(/Check before committing/).waitFor();
-    await click(d, "Approve v2 and implement");
-    await toolReview(page, "Write this file?").click();
-    await d.getByText(/control file/).waitFor();
-    await snap(page, "guardrail");
-    await click(d, "Allow once");
-    await page.locator("details.tool").waitFor();
-    assert.equal(
-      await readFile(join(folder, "AGENTS.md"), "utf8"),
-      "Check before committing.",
-    );
-    await click(page, "Ask agent");
-    await btn(page.getByRole("menu"), "Plan").waitFor();
-    await page.keyboard.press("Escape");
-    await prompt.fill("Make a check script and check its syntax");
-    await click(page, "Send");
-    const report = page.locator(".entry.verification");
-    await report.waitFor();
-    assert.match(await report.innerText(), /Passed.*bash -n check\.sh/);
-    await page.locator("#toast").waitFor({ state: "hidden" });
-    await page.setViewportSize({ width: 320, height: 640 });
-    const actions = page.locator("#actions");
-    assert(
-      await actions.evaluate(
+      .locator("#document")
+      .evaluate(
         (el) =>
           el.scrollWidth <= el.clientWidth &&
-          el.querySelector("button[type=submit]").offsetHeight === 36 &&
-          el.clientHeight <= 42,
+          el.querySelector('[data-act="save-doc"]').getBoundingClientRect()
+            .right <= el.getBoundingClientRect().right,
       ),
-      "Session controls should fit on one line",
+    "Editor toolbar, including Save, fits the narrowest screen",
+  );
+  assert.equal(await page.locator("#editor").evaluate((el) => el.scrollTop), 0);
+  assert.equal(await btn(page, "Review v1").count(), 0);
+  await page
+    .getByLabel("Edit document")
+    .fill(
+      "# Team conventions\n\nCheck before committing.\n\n## Verification\n\nRead the file.",
     );
-    await click(page, "Ask agent");
-    await page
-      .getByRole("menu")
-      .getByText(/Project folder/)
-      .waitFor();
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => {
-      const log = document.querySelector("#transcript");
-      return log.scrollHeight - log.clientHeight - log.scrollTop < 4;
-    });
-    await snap(page, "verified");
-  } finally {
-    await browser.close();
-  }
+  await click(page, "Save");
+  await btn(page, "Review v2").waitFor();
+  await page.setViewportSize({ width: 360, height: 690 });
+  await snap(page, "review-plan");
+  await click(page, "Review v2");
+  const d = page.getByRole("dialog");
+  await d.getByText(/Check before committing/).waitFor();
+  await click(d, "Approve v2 and implement");
+  await toolReview(page, "Write this file?").click();
+  await d.getByText(/control file/).waitFor();
+  await snap(page, "guardrail");
+  await click(d, "Allow once");
+  await page.locator("details.tool").waitFor();
+  assert.equal(
+    await readFile(join(folder, "AGENTS.md"), "utf8"),
+    "Check before committing.",
+  );
+  await click(page, "Ask agent");
+  await btn(page.getByRole("menu"), "Plan").waitFor();
+  await page.keyboard.press("Escape");
+  await prompt.fill("Make a check script and check its syntax");
+  await click(page, "Send");
+  const report = page.locator(".entry.verification");
+  await report.waitFor();
+  assert.match(await report.innerText(), /Passed.*bash -n check\.sh/);
+  await page.locator("#toast").waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 320, height: 640 });
+  const actions = page.locator("#actions");
+  assert(
+    await actions.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth &&
+        el.querySelector("button[type=submit]").offsetHeight === 36 &&
+        el.clientHeight <= 42,
+    ),
+    "Session controls should fit on one line",
+  );
+  // A relayout while the turn streams can leave the transcript a few pixels
+  // short of its end, where the reader stops following. Start from the end,
+  // so that the check below covers the menu and nothing earlier.
+  await page
+    .locator(".entry.assistant")
+    .getByText("The shell syntax check passed.")
+    .waitFor();
+  const latest = btn(page, "Latest");
+  if (await latest.isVisible()) await latest.click();
+  await click(page, "Ask agent");
+  await page
+    .getByRole("menu")
+    .getByText(/Project folder/)
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => {
+    const log = document.querySelector("#transcript");
+    return log.scrollHeight - log.clientHeight - log.scrollTop < 4;
+  });
+  await snap(page, "verified");
 });
 
 test("search keeps drafts safe and opens only the selected current result", async (t) => {
   const { base, link } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  const p = await newPage(t, browser, {
+  const p = await newPage(t, {
     viewport: { width: 1024, height: 768 },
   });
   p.setDefaultTimeout(6500);
+  await p.goto(base + "/#owner=" + link);
+  const prompt = p.locator("#prompt");
+  await prompt.fill("Keep this draft");
+  assert.equal(p.url(), base + "/#2");
+  assert.equal(await p.title(), "Workspace · Bloodwaffle");
+  await p.keyboard.press("Control+k");
+  const query = p.getByRole("combobox", { name: "Search", exact: true });
+  const selected = p.getByRole("option", { selected: true });
+  await selected.waitFor();
+  assert(await query.evaluate((el) => document.activeElement === el));
+  await p.keyboard.press("ArrowUp");
+  assert.match(await selected.innerText(), /Welcome/);
+  await snap(p, "search");
+  assert.equal(
+    await query.getAttribute("aria-activedescendant"),
+    await selected.getAttribute("id"),
+  );
+  await p.keyboard.press("ArrowDown");
+  assert.doesNotMatch(await selected.innerText(), /Welcome/);
+  await p.keyboard.press("Escape");
+  assert(await prompt.evaluate((el) => document.activeElement === el));
+  assert.equal(await prompt.inputValue(), "Keep this draft");
+
+  await p.getByRole("button", { name: "Settings", exact: true }).click();
+  const name = p.getByLabel("Display name");
+  await name.fill("Unsaved");
+  await p.keyboard.press("Control+k");
+  assert.equal(await name.inputValue(), "Unsaved");
+  await p.keyboard.press("Escape");
+
+  await p.setViewportSize({ width: 360, height: 690 });
+  await p.keyboard.press("Meta+k");
+  await selected.waitFor();
+  const delay = Promise.withResolvers();
+  await p.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "search" && body.text === "no-match") await delay.promise;
+    await route.continue();
+  });
   try {
-    await p.goto(base + "/#owner=" + link);
-    const prompt = p.locator("#prompt");
-    await prompt.fill("Keep this draft");
-    assert.equal(p.url(), base + "/#2");
-    assert.equal(await p.title(), "Workspace · Bloodwaffle");
-    await p.keyboard.press("Control+k");
-    const query = p.getByRole("combobox", { name: "Search", exact: true });
-    const selected = p.getByRole("option", { selected: true });
-    await selected.waitFor();
-    assert(await query.evaluate((el) => document.activeElement === el));
-    await p.keyboard.press("ArrowUp");
-    assert.match(await selected.innerText(), /Welcome/);
-    await snap(p, "search");
-    assert.equal(
-      await query.getAttribute("aria-activedescendant"),
-      await selected.getAttribute("id"),
+    const pending = p.waitForRequest(
+      (r) => r.url() === base + "/api" && r.postDataJSON()?.text === "no-match",
     );
-    await p.keyboard.press("ArrowDown");
-    assert.doesNotMatch(await selected.innerText(), /Welcome/);
-    await p.keyboard.press("Escape");
-    assert(await prompt.evaluate((el) => document.activeElement === el));
-    assert.equal(await prompt.inputValue(), "Keep this draft");
-
-    await p.getByRole("button", { name: "Settings", exact: true }).click();
-    const name = p.getByLabel("Display name");
-    await name.fill("Unsaved");
-    await p.keyboard.press("Control+k");
-    assert.equal(await name.inputValue(), "Unsaved");
-    await p.keyboard.press("Escape");
-
-    await p.setViewportSize({ width: 360, height: 690 });
-    await p.keyboard.press("Meta+k");
-    await selected.waitFor();
-    const delay = Promise.withResolvers();
-    await p.route("**/api", async (route) => {
-      const body = route.request().postDataJSON();
-      if (body.op === "search" && body.text === "no-match") await delay.promise;
-      await route.continue();
-    });
-    try {
-      const pending = p.waitForRequest(
-        (r) =>
-          r.url() === base + "/api" && r.postDataJSON()?.text === "no-match",
-      );
-      await query.fill("no-match");
-      await pending;
-      await query.press("Enter");
-      assert.equal(await selected.count(), 0);
-    } finally {
-      delay.resolve();
-    }
-    await p.getByText(/No results/).waitFor();
-    await query.fill("Welcome");
+    await query.fill("no-match");
+    await pending;
     await query.press("Enter");
-    await p.locator("#document h2").waitFor();
+    assert.equal(await selected.count(), 0);
   } finally {
-    await browser.close();
+    delay.resolve();
   }
+  await p.getByText(/No results/).waitFor();
+  await query.fill("Welcome");
+  await query.press("Enter");
+  await p.locator("#document h2").waitFor();
 });
 
 test("workspace search separates places and messages, highlights literal matches and rejects stale results", async (t) => {
@@ -1439,10 +1440,8 @@ test("workspace commands use normal review and creation routes and honour direct
 });
 
 test("a rejected link keeps the sign-in form readable and focused with large text", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base } = await setup(t);
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 320, height: 568 },
     hasTouch: true,
     reducedMotion: "reduce",
@@ -1495,9 +1494,7 @@ test("a rejected link keeps the sign-in form readable and focused with large tex
 
 test("the composer keeps an explicit audience and reachable actions in a short touch viewport", async (t) => {
   const { base, link, requests } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     hasTouch: true,
     viewport: { width: 320, height: 568 },
     reducedMotion: "reduce",
@@ -1529,101 +1526,93 @@ test("the composer keeps an explicit audience and reachable actions in a short t
 
 test("mobile navigation, prompt ideas and draft audience survive resizing", async (t) => {
   const { base, link, requests } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  const p = await newPage(t, browser, {
+  const p = await newPage(t, {
     viewport: { width: 320, height: 640 },
   });
   p.setDefaultTimeout(5000);
-  try {
-    await p.setViewportSize({ width: 320, height: 460 });
-    await p.goto(base);
-    const signIn = p.getByLabel("Sign-in or invitation link");
-    await signIn.waitFor();
-    await snap(p, "login");
-    assert(
-      await p
-        .locator("#gate")
-        .evaluate(
-          (el) =>
-            el.scrollWidth <= el.clientWidth &&
-            el.scrollHeight <= el.clientHeight,
-        ),
-      "The sign-in form and owner instructions fit a small window",
-    );
-    await signIn.fill(base + "/#owner=" + link);
-    await click(p, "Sign in");
-    await btn(p, "Explore code").waitFor();
-    for (const [width, height] of [
-      [320, 640],
-      [380, 460],
-      [768, 768],
-      [1220, 800],
-    ]) {
-      await p.setViewportSize({ width, height });
-      const clipped = await p
-        .locator("#starters .ellipsis, #actions .ellipsis, #where > .ellipsis")
-        .evaluateAll((els) =>
-          els
-            .filter(
-              (el) =>
-                el.scrollWidth > el.clientWidth + 1 ||
-                el.clientHeight >
-                  parseFloat(getComputedStyle(el).lineHeight) + 1,
-            )
-            .map((el) => el.innerText),
-        );
-      assert.deepEqual(clipped, [], "Labels fit at " + width + "px");
-    }
-    await p.setViewportSize({ width: 375, height: 812 });
-    await click(p, "Show sidebar");
-    assert(await p.locator("#work").evaluate((el) => el.inert));
-    await p.keyboard.press("Escape");
-    assert(
-      await btn(p, "Show sidebar").evaluate(
-        (el) => el === document.activeElement,
+  await p.setViewportSize({ width: 320, height: 460 });
+  await p.goto(base);
+  const signIn = p.getByLabel("Sign-in or invitation link");
+  await signIn.waitFor();
+  await snap(p, "login");
+  assert(
+    await p
+      .locator("#gate")
+      .evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.scrollHeight <= el.clientHeight,
       ),
-    );
-    await btn(p, "Files").focus();
-    await p.keyboard.press("Enter");
-    await btn(p, "Close panel").waitFor();
-    assert(await p.locator("#room").evaluate((el) => el.inert));
-    assert(
-      await p
-        .locator("#panel")
-        .evaluate((el) => el.contains(document.activeElement)),
-    );
-    await p.keyboard.press("Escape");
-    assert(
-      await btn(p, "Files").evaluate((el) => el === document.activeElement),
-    );
-    await p.setViewportSize({ width: 320, height: 320 });
-    await p.locator("#prompt").fill("@Wel");
-    const pick = p.getByRole("option", { name: /Welcome/ });
-    await pick.waitFor();
-    await p.waitForFunction(
-      () =>
-        document.querySelector("#mentions").getBoundingClientRect().top >=
-        document.querySelector("#bar").getBoundingClientRect().bottom,
-    );
-    await p.keyboard.press("Escape");
-    await p.setViewportSize({ width: 375, height: 812 });
-    await click(p, "Ask agent");
-    await click(p, "Message team");
-    const draft = p.locator("#prompt");
-    await draft.fill("A question for the team");
-    await click(p, "Show sidebar");
-    await click(p, "Welcome");
-    await p.locator("#document h2").waitFor();
-    await click(p, "Show sidebar");
-    await click(p, "Workspace");
-    await p.getByText("Start a conversation").waitFor();
-    assert.equal(await draft.inputValue(), "A question for the team");
-    await click(p, "Send");
-    await p.locator("article.entry.message").waitFor();
-    assert.equal(requests.length, 0);
-  } finally {
-    await browser.close();
+    "The sign-in form and owner instructions fit a small window",
+  );
+  await signIn.fill(base + "/#owner=" + link);
+  await click(p, "Sign in");
+  await btn(p, "Explore code").waitFor();
+  for (const [width, height] of [
+    [320, 640],
+    [380, 460],
+    [768, 768],
+    [1220, 800],
+  ]) {
+    await p.setViewportSize({ width, height });
+    const clipped = await p
+      .locator("#starters .ellipsis, #actions .ellipsis, #where > .ellipsis")
+      .evaluateAll((els) =>
+        els
+          .filter(
+            (el) =>
+              el.scrollWidth > el.clientWidth + 1 ||
+              el.clientHeight > parseFloat(getComputedStyle(el).lineHeight) + 1,
+          )
+          .map((el) => el.innerText),
+      );
+    assert.deepEqual(clipped, [], "Labels fit at " + width + "px");
   }
+  await p.setViewportSize({ width: 375, height: 812 });
+  await click(p, "Show sidebar");
+  assert(await p.locator("#work").evaluate((el) => el.inert));
+  await p.keyboard.press("Escape");
+  assert(
+    await btn(p, "Show sidebar").evaluate(
+      (el) => el === document.activeElement,
+    ),
+  );
+  await btn(p, "Files").focus();
+  await p.keyboard.press("Enter");
+  await btn(p, "Close panel").waitFor();
+  assert(await p.locator("#room").evaluate((el) => el.inert));
+  assert(
+    await p
+      .locator("#panel")
+      .evaluate((el) => el.contains(document.activeElement)),
+  );
+  await p.keyboard.press("Escape");
+  assert(await btn(p, "Files").evaluate((el) => el === document.activeElement));
+  await p.setViewportSize({ width: 320, height: 320 });
+  await p.locator("#prompt").fill("@Wel");
+  const pick = p.getByRole("option", { name: /Welcome/ });
+  await pick.waitFor();
+  await p.waitForFunction(
+    () =>
+      document.querySelector("#mentions").getBoundingClientRect().top >=
+      document.querySelector("#bar").getBoundingClientRect().bottom,
+  );
+  await p.keyboard.press("Escape");
+  await p.setViewportSize({ width: 375, height: 812 });
+  await click(p, "Ask agent");
+  await click(p, "Message team");
+  const draft = p.locator("#prompt");
+  await draft.fill("A question for the team");
+  await click(p, "Show sidebar");
+  await click(p, "Welcome");
+  await p.locator("#document h2").waitFor();
+  await click(p, "Show sidebar");
+  await click(p, "Workspace");
+  await p.getByText("Start a conversation").waitFor();
+  assert.equal(await draft.inputValue(), "A question for the team");
+  await click(p, "Send");
+  await p.locator("article.entry.message").waitFor();
+  assert.equal(requests.length, 0);
 });
 
 test("a hidden tab drains a busy PTY without keeping it active and resumes foreground input", async (t) => {
@@ -1705,122 +1694,110 @@ test("a hidden tab drains a busy PTY without keeping it active and resumes foreg
 
 test("terminal retries a lost acknowledgement in the same shell exactly once", async (t) => {
   const { base, link, folder } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  try {
-    const page = await newPage(t, browser);
-    page.setDefaultTimeout(6500);
-    let exchanges = 0;
-    let opens = 0,
-      lost,
-      seen = false;
-    await page.route("**/api", async (route) => {
-      const body = route.request().postDataJSON();
-      if (body.op === "term-open") opens++;
-      if (body.op === "term") exchanges++;
-      if (body.op === "term" && body.text.includes("\r")) {
-        if (!lost) {
-          lost = body;
-          await route.fetch();
-          allowApiFailure(page, "term");
-          return route.abort("failed");
-        }
-        if (body.serial === lost.serial) {
-          assert.deepEqual(body, lost);
-          seen = true;
-        }
+  const page = await newPage(t);
+  page.setDefaultTimeout(6500);
+  let exchanges = 0;
+  let opens = 0,
+    lost,
+    seen = false;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "term-open") opens++;
+    if (body.op === "term") exchanges++;
+    if (body.op === "term" && body.text.includes("\r")) {
+      if (!lost) {
+        lost = body;
+        await route.fetch();
+        allowApiFailure(page, "term");
+        return route.abort("failed");
       }
-      return route.continue();
-    });
-    await page.goto(base + "/#owner=" + link);
-    await click(page, "Terminal");
-    await page.locator(".xterm-screen").waitFor();
-    await page.keyboard.type("printf x >> typed.txt");
-    await page.keyboard.press("Enter");
-    const end = Date.now() + 4000;
-    while (!seen && Date.now() < end) await page.waitForTimeout(50);
-    assert(seen, "The browser must retry the unacknowledged packet");
-    await page.keyboard.type("printf y >> typed.txt");
-    await page.keyboard.press("Enter");
-    const file = () =>
-      readFile(join(folder, "typed.txt"), "utf8").catch(() => "");
-    for (let i = 0; i < 50 && !(await file()).includes("y"); i++)
-      await page.waitForTimeout(50);
-    assert.equal(await file(), "xy");
-    assert.equal(opens, 1);
-    const ended = page.waitForResponse(
-      async (response) =>
-        response.url().endsWith("/api") &&
-        response.request().postDataJSON().op === "term" &&
-        response.ok() &&
-        (await response.json()).ended,
-    );
-    await page.keyboard.type("exit");
-    await page.keyboard.press("Enter");
-    await ended;
-    await page.waitForTimeout(180);
-    const count = exchanges;
-    await page.keyboard.type("echo ignored");
-    await page.keyboard.press("Enter");
-    await page.waitForTimeout(350);
-    assert.equal(exchanges, count);
-    await click(page, "Close panel");
-  } finally {
-    await browser.close();
-  }
+      if (body.serial === lost.serial) {
+        assert.deepEqual(body, lost);
+        seen = true;
+      }
+    }
+    return route.continue();
+  });
+  await page.goto(base + "/#owner=" + link);
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await page.keyboard.type("printf x >> typed.txt");
+  await page.keyboard.press("Enter");
+  const end = Date.now() + 4000;
+  while (!seen && Date.now() < end) await page.waitForTimeout(50);
+  assert(seen, "The browser must retry the unacknowledged packet");
+  await page.keyboard.type("printf y >> typed.txt");
+  await page.keyboard.press("Enter");
+  const file = () =>
+    readFile(join(folder, "typed.txt"), "utf8").catch(() => "");
+  for (let i = 0; i < 50 && !(await file()).includes("y"); i++)
+    await page.waitForTimeout(50);
+  assert.equal(await file(), "xy");
+  assert.equal(opens, 1);
+  const ended = page.waitForResponse(
+    async (response) =>
+      response.url().endsWith("/api") &&
+      response.request().postDataJSON().op === "term" &&
+      response.ok() &&
+      (await response.json()).ended,
+  );
+  await page.keyboard.type("exit");
+  await page.keyboard.press("Enter");
+  await ended;
+  await page.waitForTimeout(180);
+  const count = exchanges;
+  await page.keyboard.type("echo ignored");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(350);
+  assert.equal(exchanges, count);
+  await click(page, "Close panel");
 });
 
 test("the composer retries a lost team message response without creating a second session", async (t) => {
   const { base, api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const invite = await api(token, { op: "invite", id: 2, role: 2 });
-  const browser = await pw[browserName].launch({ headless: true });
-  try {
-    const page = await newPage(t, browser);
-    page.setDefaultTimeout(5000);
-    let dropped,
-      posts = 0,
-      creates = 0;
-    await page.route("**/api", async (route) => {
-      const body = route.request().postDataJSON();
-      if (body.op === "create") creates++;
-      if (body.op === "message") {
-        posts++;
-        if (!dropped) {
-          dropped = body;
-          allowApiFailure(page, "message");
-          await route.fetch();
-          return route.abort("failed");
-        }
-        assert.deepEqual(body, dropped);
+  const page = await newPage(t);
+  page.setDefaultTimeout(5000);
+  let dropped,
+    posts = 0,
+    creates = 0;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "create") creates++;
+    if (body.op === "message") {
+      posts++;
+      if (!dropped) {
+        dropped = body;
+        allowApiFailure(page, "message");
+        await route.fetch();
+        return route.abort("failed");
       }
-      return route.continue();
-    });
-    await page.goto(base + "/#invite=" + invite.token);
-    await page.getByLabel("Your name").fill("Taylor");
-    await click(page, "Accept invitation");
-    await page.locator("#prompt").fill("One room only");
-    await click(page, "Send");
-    await page.locator(".entry.message").waitFor();
-    assert.equal(creates, 0);
-    assert.equal(posts, 2);
-    const sessions = (await api(token, { op: "state" })).rows.filter(
-      (p) => p.kind === "session",
-    );
-    assert.equal(sessions.length, 1);
-    assert.equal(
-      (await api(token, { op: "state", id: sessions[0].id })).events.length,
-      1,
-    );
-  } finally {
-    await browser.close();
-  }
+      assert.deepEqual(body, dropped);
+    }
+    return route.continue();
+  });
+  await page.goto(base + "/#invite=" + invite.token);
+  await page.getByLabel("Your name").fill("Taylor");
+  await click(page, "Accept invitation");
+  await page.locator("#prompt").fill("One room only");
+  await click(page, "Send");
+  await page.locator(".entry.message").waitFor();
+  assert.equal(creates, 0);
+  assert.equal(posts, 2);
+  const sessions = (await api(token, { op: "state" })).rows.filter(
+    (p) => p.kind === "session",
+  );
+  assert.equal(sessions.length, 1);
+  assert.equal(
+    (await api(token, { op: "state", id: sessions[0].id })).events.length,
+    1,
+  );
 });
 
 async function ownerPage(t, options) {
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const fixture = await setup(t, options);
-  const page = await newPage(t, browser);
+  const [, fixture] = await Promise.all([getBrowser(), setup(t, options)]);
+  const page = await newPage(t);
   page.setDefaultTimeout(6500);
   await page.goto(fixture.base + "/#owner=" + fixture.link);
   await page.getByText("What shall we build?").waitFor();
@@ -1882,9 +1859,7 @@ async function readingPage(
   });
   const { id } = await call("prompt", { id: 2, text: "Check the change." });
   const original = await done(id);
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, options);
+  const page = await newPage(t, options);
   page.setDefaultTimeout(6500);
   await page.addInitScript((token) => {
     localStorage.setItem("bloodwaffle.auth", token);
@@ -3440,10 +3415,8 @@ test(
 );
 for (const failure of ["denied reads", "quota exceeded"])
   test("a single sign-in works in memory with " + failure, async (t) => {
-    const browser = await pw[browserName].launch();
-    t.after(() => browser.close());
     const { base, link, requests } = await setup(t);
-    const page = await newPage(t, browser);
+    const page = await newPage(t);
     page.setDefaultTimeout(6500);
     await page.addInitScript((failure) => {
       if (failure === "denied reads") {
@@ -3642,10 +3615,8 @@ test("cold navigation retries the requested document, pauses and allows a manual
 });
 
 test("retry after a completed sign-in never reuses a one-use link or retries an expired one", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, link } = await setup(t);
-  const page = await newPage(t, browser);
+  const page = await newPage(t);
   page.setDefaultTimeout(6500);
   let joins = 0,
     states = 0;
@@ -3969,7 +3940,7 @@ test("widget presence continues during motion and downloads strip leading dots a
 const browserToken = (page) =>
   page.evaluate(() => localStorage.getItem("bloodwaffle.auth"));
 async function anotherDevice(t, page, url, token, prepare) {
-  const other = await newPage(t, page.context().browser());
+  const other = await newPage(t);
   other.setDefaultTimeout(6500);
   await other.addInitScript(
     (value) => localStorage.setItem("bloodwaffle.auth", value),
@@ -4217,9 +4188,7 @@ test("a tool review arrives beside a touch draft and can be reopened without ans
       calls: [{ name: "bash", args: { command: "printf x\n".repeat(90) } }],
     }),
   });
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 320, height: 568 },
     hasTouch: true,
     colorScheme: "dark",
@@ -4725,10 +4694,8 @@ test("the turn outcome and recorded evidence stay separate from the current chec
   await repository(folder);
   const { id } = await call("prompt", { id: 2, text: "Report progress" });
   await done(id);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
   const open = async (credential) => {
-    const page = await newPage(t, browser, {
+    const page = await newPage(t, {
       viewport: { width: 320, height: 568 },
       reducedMotion: "reduce",
     });
@@ -5224,12 +5191,10 @@ test("a definitive rejection releases the send identity when a turn ends", async
 });
 
 test("a stale invitation login can retry in place with a name", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const invitation = await api(token, { op: "invite", id: 2, role: 2 });
-  const page = await newPage(t, browser);
+  const page = await newPage(t);
   page.setDefaultTimeout(5000);
   await page.addInitScript(() =>
     localStorage.setItem("bloodwaffle.auth", "expired"),
@@ -5371,7 +5336,10 @@ test("owner confirmation uses the original directory while members can still pai
   await click(page, "Grant machine access");
   assert.equal((await response).status(), 409);
   await page.getByText(/Access changed/).waitFor();
-  await page.getByText("Renamed", { exact: true }).waitFor();
+  await page
+    .getByRole("dialog")
+    .getByText("Renamed", { exact: true })
+    .waitFor();
   assert.equal((await api(guest.token, { op: "state", id: 2 })).work, false);
   await api(guest.token, { op: "profile", name: "Reader" });
   allowApiFailure(page, "pair", 409);
@@ -5518,8 +5486,6 @@ test("sign out asks before losing work and forced expiry purges it", async (t) =
 });
 
 test("losing access elsewhere preserves this draft, widget and document attachment", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, link, api } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const guest = await api("", {
@@ -5534,7 +5500,7 @@ test("losing access elsewhere preserves this draft, widget and document attachme
     id: 2,
     name: "Elsewhere",
   });
-  const page = await newPage(t, browser);
+  const page = await newPage(t);
   page.setDefaultTimeout(6500);
   await page.addInitScript(
     (value) => localStorage.setItem("bloodwaffle.auth", value),
@@ -5803,9 +5769,7 @@ test("document markdown retains ordered starts, task state and image description
 });
 test("touch and keyboard menus expose actions and omit folds for archived children", async (t) => {
   const { base, link, api } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 1024, height: 768 },
     hasTouch: true,
   });
@@ -5964,9 +5928,7 @@ test("the review overlay leaves one active reading surface and preserves a dirty
 
 test("review width controls support a coarse pointer with storage blocked", async (t) => {
   const { base, link } = await setup(t);
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     hasTouch: true,
     viewport: { width: 1280, height: 800 },
   });
@@ -6131,10 +6093,8 @@ test("the keyboard skip path stays short with two or 200 messages and reaches li
   });
   const { id } = await call("prompt", { id: 2, text: "Collect the notes" });
   const snapshot = await done(id);
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   for (const count of [2, 200]) {
-    const page = await newPage(t, browser);
+    const page = await newPage(t);
     page.setDefaultTimeout(6500);
     await page.addInitScript(
       (tok) => localStorage.setItem("bloodwaffle.auth", tok),
@@ -6433,9 +6393,7 @@ test("the chooser stays anchored and preserves drafts on dismissal", async (t) =
 
 test("the chooser wraps long names and stays reachable across keyboard-sized viewports", async (t) => {
   const { base, link, dir } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 820, height: 768 },
     hasTouch: true,
   });
@@ -6612,9 +6570,7 @@ test("the navigator reveals a deep path on navigation and respects manual disclo
 
 test("short touch drawers keep same-named decisions distinct and reachable with large text", async (t) => {
   const { base, link, api } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 568, height: 320 },
     hasTouch: true,
   });
@@ -7721,10 +7677,8 @@ test("owner sees capacity, cancels removal and then frees a blocked account and 
 });
 
 test("appearance resolves before the app loads and follows only the selected source", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, link } = await setup(t);
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     colorScheme: "dark",
     reducedMotion: "reduce",
   });
@@ -7900,10 +7854,8 @@ test("appearance resolves before the app loads and follows only the selected sou
 });
 
 test("denied local storage leaves appearance usable in memory", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, link } = await setup(t);
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     colorScheme: "dark",
     hasTouch: true,
   });

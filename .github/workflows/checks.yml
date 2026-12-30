@@ -17,62 +17,66 @@ permissions:
   contents: read
 
 jobs:
-  changes:
-    name: Select Mac checks for this pull request
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+  ci-select:
+    name: Select the jobs for this change
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      mac: ${{ steps.files.outputs.mac }}
+      lint-meta: ${{ steps.select.outputs.lint-meta }}
+      build-linux-amd64: ${{ steps.select.outputs.build-linux-amd64 }}
+      test-linux-amd64: ${{ steps.select.outputs.test-linux-amd64 }}
+      web: ${{ steps.select.outputs.web }}
+      linux_arm64: ${{ steps.select.outputs.linux_arm64 }}
+      mac: ${{ steps.select.outputs.mac }}
+      container: ${{ steps.select.outputs.container }}
+      blood-scan: ${{ steps.select.outputs.blood-scan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: scripts/mac-ci.mjs
+          sparse-checkout: scripts/ci-select.mjs
       - &node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
           package-manager-cache: false
       - name: List changed files and their previous names
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+        # An API failure leaves an empty list, which selects every job.
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
-            > "$RUNNER_TEMP/mac-ci-files.json"
-      - id: files
+            > "$RUNNER_TEMP/pr-files.json" || : > "$RUNNER_TEMP/pr-files.json"
+      - id: select
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          BASE_CHANGED: ${{ github.event.changes.base != null }}
+          DRAFT: ${{ github.event.pull_request.draft }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           HEAD_BRANCH: ${{ github.head_ref }}
-        run: node scripts/mac-ci.mjs < "$RUNNER_TEMP/mac-ci-files.json" >> "$GITHUB_OUTPUT"
+        run: |
+          touch "$RUNNER_TEMP/pr-files.json"
+          node scripts/ci-select.mjs < "$RUNNER_TEMP/pr-files.json" >> "$GITHUB_OUTPUT"
 
-  linux:
-    name: Build and test ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux_amd64
-            runner: ubuntu-24.04
-          - platform: linux_arm64
-            runner: ubuntu-24.04-arm
-    env:
-      TARGET: ${{ matrix.platform }}
-      BLOOD_CPU: generic
+  lint-meta:
+    name: Check formatting, scripts and release logic
+    needs: ci-select
+    if: "!cancelled() && needs.ci-select.outputs.lint-meta != 'false'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout-target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
-          # Only the Linux upgrade rehearsal needs the earlier tagged sources.
-          fetch-depth: ${{ matrix.platform == 'linux_amd64' && '0' || '1' }}
       - *node
       - &mise
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
@@ -80,25 +84,64 @@ jobs:
           github_token: ${{ github.token }}
           cache: ${{ !inputs.no_cache }}
           cache_save: ${{ !inputs.release_sha }}
-      - name: Install Linux development headers
+      - name: Install locked Node dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check formatting, packaging and release logic
+        run: |
+          npm run format:check
+          # A tagged repair can predate the development launcher.
+          if [ -f script/build_and_run.sh ]; then
+            shellcheck script/*.sh scripts/*.sh tests/*.sh
+          else
+            shellcheck scripts/*.sh tests/*.sh
+          fi
+          node --test tests/publish.test.mjs tests/signing.test.mjs tests/workflow.test.mjs
+          for name in build toolchain terminal-dependency ci-select ghcr-cache; do
+            if [ -f "tests/$name.test.mjs" ]; then node --test "tests/$name.test.mjs"; fi
+          done
+
+  build-linux-amd64:
+    name: Build linux_amd64
+    needs: ci-select
+    if: "!cancelled() && needs.ci-select.outputs.build-linux-amd64 != 'false'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET: linux_amd64
+      BLOOD_CPU: generic
+    steps:
+      - *checkout-target
+      - *node
+      - *mise
+      - &headers
+        name: Install Linux development headers
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y clang libclang-rt-dev libcurl4-openssl-dev libssl-dev
-      - name: Test native error paths
-        run: &native-errors |
-          set -- -lcurl
-          if [ "$RUNNER_OS" = Linux ]; then set -- "$@" -lcrypto -lutil; fi
-          clang -Wall -Wextra -Werror tests/native.c "$@" -o "$RUNNER_TEMP/native"
-          "$RUNNER_TEMP/native"
-      - name: Check native memory safety and undefined behaviour
-        env:
-          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          clang -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer \
-            -fsanitize=address,undefined -fno-sanitize-recover=all \
-            tests/native.c -lcurl -lcrypto -lutil -o "$RUNNER_TEMP/native-sanitized"
-          "$RUNNER_TEMP/native-sanitized"
+      # Only the locked package store and content-addressed objects are reused.
+      - &cache-pkgs
+        name: Cache Blood packages
+        if: ${{ !inputs.release_sha }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with: &blood-pkgs
+          path: ~/.cache/blood/v1/pkgs
+          key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'package.lock') }}
+      # A release reads main's caches and never writes them back.
+      - &restore-pkgs
+        name: Restore Blood packages for a release
+        if: inputs.release_sha && !inputs.no_cache && hashFiles('package.lock') != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with: *blood-pkgs
+      - &cache-objs
+        name: Cache Blood compiler objects
+        if: ${{ !inputs.release_sha }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/blood/objs
+          key: blood-objs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'package.lock') }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            blood-objs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'package.lock') }}-${{ github.job }}-
+            blood-objs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'package.lock') }}-
       - &dependencies
         name: Fetch locked dependencies
         run: |
@@ -107,15 +150,84 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           if [ -f tests/toolchain.test.mjs ]; then node --test tests/toolchain.test.mjs; fi
           if [ -f tests/terminal-dependency.test.mjs ]; then node --test tests/terminal-dependency.test.mjs; fi
-      - name: Check and test Blood
+      - &build
+        name: Build the standalone CLI
+        run: npm run build
+      - &package
+        name: Package the build
+        run: sh scripts/package.sh
+      - &prune
+        name: Limit the Blood compiler cache before saving it
+        if: ${{ !inputs.release_sha }}
+        run: blood cache prune --max-gb 1
+      - &upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bloodwaffle-${{ env.TARGET }}
+          path: dist/bloodwaffle_*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  test-linux-amd64:
+    name: Test linux_amd64
+    needs: [ci-select, build-linux-amd64]
+    if: >-
+      !cancelled() && needs.build-linux-amd64.result == 'success' &&
+      needs.ci-select.outputs.test-linux-amd64 != 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TARGET: linux_amd64
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
+          persist-credentials: false
+          # The upgrade rehearsal needs the earlier tagged sources.
+          fetch-depth: 0
+      - *node
+      - *mise
+      - *headers
+      - &native
+        name: Test native error paths
+        run: &native-errors |
+          set -- -lcurl
+          if [ "$RUNNER_OS" = Linux ]; then set -- "$@" -lcrypto -lutil; fi
+          clang -Wall -Wextra -Werror tests/native.c "$@" -o "$RUNNER_TEMP/native"
+          "$RUNNER_TEMP/native"
+      - &sanitizers
+        name: Check native memory safety and undefined behaviour
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          clang -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            tests/native.c -lcurl -lcrypto -lutil -o "$RUNNER_TEMP/native-sanitized"
+          "$RUNNER_TEMP/native-sanitized"
+      - *cache-pkgs
+      - *restore-pkgs
+      - *cache-objs
+      - *dependencies
+      - &blood-test-step
+        name: Check and test Blood
         run: &blood-tests |
           blood check
           blood lint
           blood test
           blood test --release
-      - name: Build the standalone CLI
-        run: npm run build
-      - name: Test the release binary with local model streams
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bloodwaffle-linux_amd64
+          path: dist
+      - name: Unpack the packaged build under test
+        run: |
+          archive=dist/bloodwaffle_linux_amd64.tar.gz
+          test "$(tar -xOzf "$archive" COMMIT)" = "$(git rev-parse HEAD)"
+          tar -xzf "$archive" bloodwaffle
+      - &integration-step
+        name: Test the release binary with local model streams
         run: &integration |
           test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
           # A tagged rebuild may predate the concurrent runner or SwiftUI.
@@ -131,48 +243,38 @@ jobs:
       # Main seeds the shared cache. Only the two historical CLIs are reusable.
       # Releases rebuild them from source.
       - name: Cache previous releases for upgrade tests
-        if: matrix.platform == 'linux_amd64' && !inputs.release_sha
+        if: ${{ !inputs.release_sha }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/upgrade-binaries
-          key: upgrade-${{ matrix.runner }}-${{ matrix.platform }}-${{ hashFiles('tests/upgrade.sh', 'tests/fixture-toolchain.sh', 'mise.toml') }}
+          key: upgrade-ubuntu-24.04-linux_amd64-${{ hashFiles('tests/upgrade.sh', 'tests/fixture-toolchain.sh', 'mise.toml') }}
       - name: Rehearse upgrades and restore with earlier releases
         # A tagged repair can predate the rehearsal.
-        if: matrix.platform == 'linux_amd64' && hashFiles('tests/upgrade.sh') != ''
+        if: hashFiles('tests/upgrade.sh') != ''
         env:
           BW_UPGRADE_CACHE: ${{ runner.temp }}/upgrade-binaries
         run: sh tests/upgrade.sh
-      - name: Check formatting, packaging and release logic
-        if: matrix.platform == 'linux_amd64'
-        run: |
-          npm run format:check
-          # A tagged repair can predate the development launcher.
-          if [ -f script/build_and_run.sh ]; then
-            shellcheck script/*.sh scripts/*.sh tests/*.sh
-          else
-            shellcheck scripts/*.sh tests/*.sh
-          fi
-          node --test tests/publish.test.mjs tests/signing.test.mjs tests/workflow.test.mjs
-          if [ -f tests/build.test.mjs ]; then node --test tests/build.test.mjs; fi
-          if [ -f tests/fixture-port.test.mjs ]; then node --test tests/fixture-port.test.mjs; fi
-      - name: Package the tested build
-        run: sh scripts/package.sh
-      - name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
+      - name: Check the fixture server's port and startup handling
+        if: hashFiles('tests/fixture-port.test.mjs') != ''
+        run: node --test tests/fixture-port.test.mjs
+      - &archive-test
+        name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
         run: sh tests/linux-archive.sh
-      - &upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: bloodwaffle-${{ env.TARGET }}
-          path: dist/bloodwaffle_*.tar.gz
-          retention-days: 7
-          if-no-files-found: error
+      - *prune
 
   web:
     name: Test the web client in ${{ matrix.browser }}
-    needs: linux
-    if: "!cancelled() && needs.linux.result == 'success'"
+    needs: [ci-select, build-linux-amd64]
+    if: >-
+      !cancelled() && needs.build-linux-amd64.result == 'success' &&
+      needs.ci-select.outputs.web != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # The image carries the browsers and their libraries. Keep its tag equal to
+    # the Playwright version in package.json.
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
+      options: --ipc=host --user 1001
     strategy:
       fail-fast: false
       matrix:
@@ -180,12 +282,7 @@ jobs:
     env:
       BW_BROWSER: ${{ matrix.browser }}
     steps:
-      - &checkout-target
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.release_sha || github.sha }}
-          persist-credentials: false
-      - *node
+      - *checkout-target
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: bloodwaffle-linux_amd64
@@ -195,17 +292,13 @@ jobs:
           archive=dist/bloodwaffle_linux_amd64.tar.gz
           test "$(tar -xOzf "$archive" COMMIT)" = "$(git rev-parse HEAD)"
           tar -xzf "$archive" bloodwaffle
+          test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
           npm ci --ignore-scripts --no-audit --no-fund
-      - name: Cache Playwright browser binaries and FFmpeg
-        if: ${{ !inputs.release_sha }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ matrix.browser }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
       - name: Test the packaged Linux server in the browser
-        # Playwright reuses installed revisions, but each runner needs OS libraries.
         run: |
-          ./node_modules/.bin/playwright install --with-deps "$BW_BROWSER"
+          # Does nothing when the image matches. A tagged rebuild can pin another
+          # Playwright, whose browser revision is then downloaded.
+          ./node_modules/.bin/playwright install "$BW_BROWSER"
           # A tagged rebuild can predate the concurrent test entry point.
           if [ -f tests/ci-browser.mjs ]; then
             node --test tests/ci-browser.mjs
@@ -213,16 +306,45 @@ jobs:
             npm run test:browser
           fi
 
+  linux_arm64:
+    name: Build and test linux_arm64
+    needs: ci-select
+    if: "!cancelled() && needs.ci-select.outputs.linux_arm64 != 'false'"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      TARGET: linux_arm64
+      BLOOD_CPU: generic
+    steps:
+      - *checkout-target
+      - *node
+      - *mise
+      - *headers
+      - *native
+      - *sanitizers
+      - *cache-pkgs
+      - *restore-pkgs
+      - *cache-objs
+      - *dependencies
+      - *blood-test-step
+      - *build
+      - *integration-step
+      - *package
+      - *archive-test
+      - *prune
+      - *upload
+
   mac:
-    needs: changes
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-      (!github.event.pull_request.draft &&
-       (needs.changes.result != 'success' || needs.changes.outputs.mac != 'none')))
+    needs: ci-select
+    if: "!cancelled() && needs.ci-select.outputs.mac != 'false'"
     name: Build and test darwin_${{ matrix.arch }}
     runs-on: macos-26
     timeout-minutes: 42
+    # Only the GHCR cache steps below use packages: write, and only for pull
+    # requests from this repository.
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -241,18 +363,9 @@ jobs:
       - *mise
       - name: Test native error paths
         run: *native-errors
-      # Only the locked package store is reusable across workspaces.
-      - name: Cache Blood packages
-        if: ${{ !inputs.release_sha }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with: &blood-pkgs
-          path: ~/.cache/blood/v1/pkgs
-          key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'package.lock') }}
-      # A release reads main's caches and never writes them back.
-      - name: Restore Blood packages for a release
-        if: inputs.release_sha && !inputs.no_cache && hashFiles('package.lock') != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with: *blood-pkgs
+      - *cache-pkgs
+      - *restore-pkgs
+      - *cache-objs
       - *dependencies
       - name: Identify Swift UI sources and toolchain
         id: swift-ui
@@ -268,6 +381,7 @@ jobs:
           echo "key=${digest%% *}" >> "$GITHUB_OUTPUT"
           echo "BW_SWIFT_CACHE=$RUNNER_TEMP/waffle-ui" >> "$GITHUB_ENV"
       - name: Cache compiled Swift UI and runtime resources
+        id: waffle-cache
         if: ${{ !inputs.release_sha && steps.swift-ui.outputs.key != '' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with: &waffle-ui
@@ -277,6 +391,33 @@ jobs:
         if: inputs.release_sha && steps.swift-ui.outputs.key != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with: *waffle-ui
+      # Stacked pull requests cannot read each other's Actions caches.
+      - name: Restore compiled Swift UI from GHCR
+        id: ghcr-waffle
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.swift-ui.outputs.key != '' &&
+          steps.waffle-cache.outputs.cache-hit != 'true' &&
+          hashFiles('scripts/ghcr-cache.mjs') != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.swift-ui.outputs.key }}
+        run: node scripts/ghcr-cache.mjs restore waffle-ui "$KEY" "$RUNNER_TEMP/waffle-ui"
+      - name: Cache SwiftPM dependencies
+        if: ${{ !inputs.release_sha && hashFiles('mac/Swift/Package.resolved') != '' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with: &swiftpm
+          path: |
+            build/ghostty/repositories
+            build/ghostty/checkouts
+            build/ghostty/artifacts
+            build/ghostty/workspace-state.json
+          key: swiftpm-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mac/Swift/Package.resolved', 'scripts/verify-terminal.mjs') }}
+      - name: Restore SwiftPM dependencies for a release
+        if: inputs.release_sha && !inputs.no_cache && hashFiles('mac/Swift/Package.resolved') != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with: *swiftpm
       - name: Check Blood while building the CLI and Mac app
         env:
           BLOOD_CHECKS: *blood-tests
@@ -291,6 +432,18 @@ jobs:
           wait "$checks" || check_status=$?
           echo "Mac build exit $build_status, Blood checks exit $check_status"
           test "$build_status" -eq 0 && test "$check_status" -eq 0
+      - name: Share compiled Swift UI through GHCR
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.swift-ui.outputs.key != '' &&
+          steps.waffle-cache.outputs.cache-hit != 'true' &&
+          steps.ghcr-waffle.outputs.cache-hit != 'true' &&
+          hashFiles('scripts/ghcr-cache.mjs') != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.swift-ui.outputs.key }}
+        run: node scripts/ghcr-cache.mjs save waffle-ui "$KEY" "$RUNNER_TEMP/waffle-ui"
       - name: Check the Mac launcher
         working-directory: mac
         run: |
@@ -307,6 +460,7 @@ jobs:
         run: sh scripts/package.sh
       - name: Verify the notices in a disposable Homebrew keg and app
         run: sh tests/homebrew.sh
+      - *prune
       # Keep build products and installed dependencies out of archive tests.
       - name: Prepare a clean checkout for archive verification
         run: |
@@ -338,10 +492,24 @@ jobs:
         if: inputs.release_sha && steps.harness.outputs.key != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with: *native-integration
+      - name: Restore the Swift integration harness from GHCR
+        id: ghcr-native
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.harness.outputs.key != '' &&
+          steps.native-cache.outputs.cache-hit != 'true' &&
+          hashFiles('scripts/ghcr-cache.mjs') != ''
+        working-directory: *archive-check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.harness.outputs.key }}
+        run: node scripts/ghcr-cache.mjs restore native-integration "$KEY" "$RUNNER_TEMP/archive-check/build/native-integration"
       - name: Reuse the restored harness when available
         if: >-
           steps.native-cache.outputs.cache-hit == 'true' ||
-          steps.native-restore.outputs.cache-hit == 'true'
+          steps.native-restore.outputs.cache-hit == 'true' ||
+          steps.ghcr-native.outputs.cache-hit == 'true'
         working-directory: *archive-check
         run: |
           if [ -x build/native-integration ]; then
@@ -350,6 +518,19 @@ jobs:
       - name: Test the release binary with local model streams
         working-directory: *archive-check
         run: *integration
+      - name: Share the Swift integration harness through GHCR
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.harness.outputs.key != '' &&
+          steps.native-cache.outputs.cache-hit != 'true' &&
+          steps.ghcr-native.outputs.cache-hit != 'true' &&
+          hashFiles('scripts/ghcr-cache.mjs') != ''
+        working-directory: *archive-check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.harness.outputs.key }}
+        run: node scripts/ghcr-cache.mjs save native-integration "$KEY" "$RUNNER_TEMP/archive-check/build/native-integration"
       - name: Build the Mac quit-dialog test
         if: hashFiles('tests/mac-window.swift') != ''
         working-directory: *archive-check
@@ -378,6 +559,8 @@ jobs:
 
   container:
     name: Verify Docker Compose
+    needs: ci-select
+    if: "!cancelled() && needs.ci-select.outputs.container != 'false'"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -393,3 +576,29 @@ jobs:
           echo BLOODWAFFLE_PORT=18798 > .env
           sh tests/compose.sh 18798
           BLOODWAFFLE_PORT=18799 sh tests/compose.sh 18799
+
+  ci-gate:
+    name: CI gate
+    needs:
+      - ci-select
+      - lint-meta
+      - build-linux-amd64
+      - test-linux-amd64
+      - web
+      - linux_arm64
+      - mac
+      - container
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: scripts/ci-select.mjs
+      - *node
+      - name: Require every selected job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci-select.mjs gate

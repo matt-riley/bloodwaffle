@@ -5,12 +5,18 @@ on:
     branches: [main]
   pull_request:
     branches: [main, "griddle/**"]
-    # Leaving draft must start the Mac jobs that the draft skipped.
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Leaving draft must start the Mac jobs that the draft skipped. An edit can
+    # retarget the base branch.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   merge_group:
 
+# A title or description edit runs nothing. It takes a group of its own so
+# that it can't cancel the checks that are running.
 concurrency:
-  group: bloodwaffle-ci-${{ github.ref }}
+  group: >-
+    ${{ github.event.action == 'edited' && github.event.changes.base == null &&
+    format('bloodwaffle-title-edit-{0}', github.run_id) ||
+    format('bloodwaffle-pr-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: true
 
 permissions:
@@ -20,10 +26,15 @@ jobs:
   checks:
     name: Checks
     # release.yml runs the same checks on the commit that Release Please tags.
+    # Skipping a title edit here also keeps its CI gate from reporting success
+    # over a failed or running one on the same commit.
     if: >-
-      github.event_name != 'push' ||
-      !startsWith(github.event.head_commit.message, 'chore(main): release ')
+      (github.event_name != 'push' ||
+      !startsWith(github.event.head_commit.message, 'chore(main): release ')) &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
     permissions:
       contents: read
+      # A called workflow can't exceed this. Only its Mac job gets the write.
+      packages: write
       pull-requests: read
     uses: ./.github/workflows/checks.yml

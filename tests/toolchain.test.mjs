@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   readFileSync,
-  readdirSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -13,7 +12,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
-import { macChecks } from "../scripts/mac-ci.mjs";
 
 const read = (file) => readFileSync(file, "utf8");
 const workflow = (name) => parse(read(".github/workflows/" + name + ".yml"));
@@ -91,7 +89,16 @@ test("Node has an explicit local floor and a tested major in CI", () => {
   );
   assert.match(read("Dockerfile"), /^FROM node:24-.*@sha256:/m);
   for (const [name, jobs] of Object.entries({
-    checks: ["changes", "linux", "web", "mac"],
+    // The web job runs in the Playwright image, which brings its own Node.
+    checks: [
+      "ci-select",
+      "lint-meta",
+      "build-linux-amd64",
+      "test-linux-amd64",
+      "linux_arm64",
+      "mac",
+      "ci-gate",
+    ],
     "release-please": ["dispatch"],
     release: [
       "request",
@@ -118,168 +125,6 @@ test("Node has an explicit local floor and a tested major in CI", () => {
       );
     }
   }
-});
-
-const change = (filename, status = "modified") => ({ filename, status });
-const renamed = (previous_filename, filename) => ({
-  filename,
-  previous_filename,
-  status: "renamed",
-});
-
-test("Mac CI reads all API pages including both sides of renames", () => {
-  const run = (input, count, branch = "fix/typing") => {
-    const result = spawnSync(process.execPath, ["scripts/mac-ci.mjs"], {
-      input: typeof input === "string" ? input : JSON.stringify(input),
-      encoding: "utf8",
-      env: { CHANGED_FILES: count, HEAD_BRANCH: branch },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stderr, "");
-    return result.stdout;
-  };
-  const docs = [change("README.md"), renamed("docs/old.md", "docs/new.md")];
-  const first = Array.from({ length: 100 }, (_, i) =>
-    change("docs/" + i + ".md", "added"),
-  );
-  const full = "mac=arm64\n";
-  assert.equal(run([docs], "2"), "mac=none\n");
-  assert.equal(
-    run([first, [renamed("web/app.js", "docs/page.md")]], "101"),
-    "mac=arm64\n",
-  );
-  assert.equal(
-    run([first, [renamed("src/host.c", "web/app.js")]], "101"),
-    full,
-  );
-  assert.equal(
-    run([[change("web/app.js", "removed")], docs], "3"),
-    "mac=arm64\n",
-  );
-  assert.equal(run([first], "101"), full);
-  assert.equal(run([docs], "2", "release-please--branches--main"), full);
-  assert.equal(run([docs], "3"), full);
-  assert.equal(run([docs]), full);
-  assert.equal(run([docs], "2", ""), full);
-  assert.equal(run("bad JSON", "1"), full);
-});
-
-test("Mac CI runs on Apple silicon for all non-documentation changes", () => {
-  const route = (file) => macChecks([[change(file)]], "1", "feat/typing");
-  for (const path of [
-    "README.md",
-    "CHANGELOG.md",
-    "CONTRIBUTING.md",
-    "SECURITY.md",
-    "docs/hosting.md",
-    "docs/planning.png",
-  ])
-    assert.equal(route(path), "none", path);
-  for (const path of [
-    "web/app.js",
-    "web/index.html",
-    "web/style.css",
-    "web/manifest.webmanifest",
-    "src/commands.blood",
-    "src/workers.blood",
-    "src/server_tests.blood",
-    "mac/Swift/Views/Sidebar.swift",
-    "mac/Swift/Models/AgentSettings.swift",
-    "mac/Swift/Stores/WorkspaceStore.swift",
-    "mac/Swift/Services/GitChild.swift",
-    "mac/Swift/App/BundleInteraction.swift",
-    "tests/GitProcessLifecycle.swift",
-    "tests/browser.mjs",
-    "tests/ci-server.mjs",
-    "tests/ci-native.mjs",
-    "tests/server.test.mjs",
-    "tests/sampling.test.mjs",
-    "tests/request-contract.json",
-  ])
-    assert.equal(route(path), "arm64", path);
-  for (const path of [
-    ...JSON.parse(read("release-please-config.json")).packages["."][
-      "extra-files"
-    ],
-    ...[".github/workflows", "scripts", "script", "notices"].flatMap((dir) =>
-      readdirSync(dir).map((file) => dir + "/" + file),
-    ),
-    ".release-please-manifest.json",
-    "release-please-config.json",
-    "version.txt",
-    "Dockerfile",
-    "LICENSE",
-    "package.json",
-    "package-lock.json",
-    "package.lock",
-    "mise.toml",
-    "src/transport.c",
-    "src/host.c",
-    "src/embedded.blood",
-    "src/package.blood",
-    "mac/main.blood",
-    "mac/Window.m",
-    "mac/Bloodwaffle.icns",
-    "mac/Swift/Package.resolved",
-    "mac/Swift/Package.swift",
-    "tests/mac-rebuild.sh",
-    "tests/mac-release-smoke.mjs",
-    "tests/native-build.mjs",
-    "tests/native.c",
-    "tests/terminal.h",
-    "tests/fixture-toolchain.sh",
-    "tests/homebrew.sh",
-    "tests/toolchain.test.mjs",
-    "tests/terminal-dependency.test.mjs",
-    "tests/workflow.test.mjs",
-    "tests/signing.test.mjs",
-    "tests/publish.test.mjs",
-    "tests/build.test.mjs",
-    "some/new/target",
-    "mac/docs/a.md",
-  ])
-    assert.equal(route(path), "arm64", path);
-});
-
-test("Mac CI runs on ambiguous or incomplete input", () => {
-  const check = (pages, count = "1") =>
-    assert.equal(
-      macChecks(pages, count, "fix/check"),
-      "arm64",
-      JSON.stringify(pages).slice(0, 100),
-    );
-  const doc = change("README.md");
-  for (const pages of [null, [], [[]], [doc], [[doc], []]]) check(pages);
-  for (const count of ["", "01", "1x", "0", "1.0"]) check([[doc]], count);
-  check([[doc], [doc]], "2");
-  const capped = Array.from({ length: 30 }, (_, page) =>
-    Array.from({ length: 100 }, (_, i) =>
-      change("docs/" + page + "/" + i + ".md"),
-    ),
-  );
-  check(capped, "3000");
-  for (const file of [
-    null,
-    { status: "modified" },
-    change(12),
-    change("README.md", "renamed"),
-    renamed(null, "README.md"),
-    renamed("", "README.md"),
-    renamed("README.md", "README.md"),
-    { ...doc, previous_filename: "src/host.c" },
-    change("README.md", "unknown"),
-  ])
-    check([[file]]);
-  for (const name of [
-    "docs/../README.md",
-    "docs//file.md",
-    "docs/file.md\n",
-    "web/a\\b.js",
-    "docs/\u0000.md",
-    "src/strange\tname.blood",
-    "docs/note.md\nmac=none",
-  ])
-    check([[change(name)]]);
 });
 
 test("archived builds keep the checkout's selected Blood compiler", (t) => {

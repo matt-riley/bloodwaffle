@@ -11,6 +11,7 @@ import { spawnSync, execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
+import { jobs as selectable } from "../scripts/ci-select.mjs";
 import { Lexer, Parser, Evaluator, data } from "@actions/expressions";
 
 const load = (name) =>
@@ -52,7 +53,7 @@ test("the tap publishes only the verified formula and cask", () => {
       }
   }
   assert(
-    jobs.linux.steps.some((step) =>
+    jobs["lint-meta"].steps.some((step) =>
       step.run?.includes("shellcheck script/*.sh scripts/*.sh tests/*.sh"),
     ),
   );
@@ -155,14 +156,27 @@ test("the tap compares the exact cask blob and cannot overwrite a concurrent edi
 // Evaluate the checked-in conditions with GitHub's expression library. Model
 // the runner's additional implicit success() for skipped ancestor jobs.
 function evaluate(expression, context, cancelled = false, succeeded = true) {
-  const functions = ["cancelled", "success"].map((name) => ({
+  const functions = ["cancelled", "success", "always"].map((name) => ({
     name,
     minArgs: 0,
     maxArgs: 0,
     call: () =>
-      new data.BooleanData(name === "cancelled" ? cancelled : succeeded),
+      new data.BooleanData(
+        name === "always" || (name === "cancelled" ? cancelled : succeeded),
+      ),
   }));
   functions.push(
+    {
+      name: "format",
+      minArgs: 1,
+      maxArgs: 255,
+      call: (text, ...values) =>
+        new data.StringData(
+          text
+            .coerceString()
+            .replace(/\{(\d)\}/g, (_, i) => values[i].coerceString()),
+        ),
+    },
     {
       name: "startsWith",
       minArgs: 2,
@@ -204,6 +218,9 @@ function allows(name, ...args) {
   return jobAllows(jobs[name], ...args);
 }
 
+// What the selector reports when every job is needed.
+const everything = Object.fromEntries(selectable.map((name) => [name, "true"]));
+
 function release(signed) {
   const success = { result: "success" };
   const skipped = { result: "skipped" };
@@ -217,7 +234,8 @@ function release(signed) {
     needs: {
       request: { ...success, outputs: { mode: "publish" } },
       checks: success,
-      linux: success,
+      "ci-select": { ...success, outputs: everything },
+      "build-linux-amd64": success,
       prepare: {
         ...success,
         outputs: {
@@ -249,8 +267,8 @@ function push(message = "fix: something") {
     },
     inputs: {},
     needs: {
-      changes: { result: "skipped", outputs: {} },
-      linux: { result: "success" },
+      "ci-select": { result: "success", outputs: { ...everything } },
+      "build-linux-amd64": { result: "success" },
     },
   };
 }
@@ -349,7 +367,7 @@ test("each release commit has its own slot and publication is serialized", () =>
   );
 });
 
-test("CI is read-only, cancels stale runs and leaves release commits to release.yml", () => {
+test("only the Mac job can write packages, and CI leaves release commits alone", () => {
   assert.deepEqual(Object.keys(ci.on), ["push", "pull_request", "merge_group"]);
   assert.deepEqual(ci.permissions, { contents: "read" });
   assert.deepEqual(checks.permissions, { contents: "read" });
@@ -357,13 +375,49 @@ test("CI is read-only, cancels stale runs and leaves release commits to release.
   assert.deepEqual(Object.keys(ci.jobs), ["checks"]);
   assert.equal(ci.jobs.checks.uses, "./.github/workflows/checks.yml");
   assert.equal(ci.jobs.checks.with, undefined);
-  for (const wf of [ci, checks])
-    for (const job of Object.values(wf.jobs))
-      for (const [scope, access] of Object.entries(job.permissions ?? {}))
-        assert.equal(access, "read", scope);
+  // A caller has to grant what the called Mac job declares.
+  for (const caller of [ci.jobs.checks, workflow.jobs.checks])
+    assert.deepEqual(caller.permissions, {
+      contents: "read",
+      packages: "write",
+      "pull-requests": "read",
+    });
+  const writes = Object.entries(checks.jobs).flatMap(([name, job]) =>
+    Object.entries(job.permissions ?? {})
+      .filter(([, access]) => access !== "read")
+      .map(([scope, access]) => name + " " + scope + " " + access),
+  );
+  assert.deepEqual(writes, ["mac packages write"]);
+  for (const wf of [checks, workflow, releasePlease, homebrew])
+    for (const [name, job] of Object.entries(wf.jobs))
+      if (!["mac", "checks"].includes(name))
+        assert.equal(job.permissions?.packages, undefined, name);
   assert.doesNotMatch(JSON.stringify([ci, checks]), /secrets\.|environment"/);
   assert(jobAllows(ci.jobs.checks, push()));
   assert(!jobAllows(ci.jobs.checks, push("chore(main): release 1.2.3 (#4)")));
+});
+
+test("a title edit neither reports checks nor cancels them; a new base runs", () => {
+  assert(ci.on.pull_request.types.includes("ready_for_review"));
+  assert(ci.on.pull_request.types.includes("edited"));
+  const edit = (action, changes) => {
+    const context = pullRequest();
+    context.github.event.action = action;
+    context.github.event.changes = changes;
+    context.github.run_id = "99";
+    return context;
+  };
+  const group = (context) => evaluate(ci.concurrency.group, context);
+  const title = edit("edited", { title: { from: "a" } });
+  const base = edit("edited", { base: { ref: { from: "griddle/1" } } });
+  const commit = edit("synchronize");
+  assert(!jobAllows(ci.jobs.checks, title));
+  assert(jobAllows(ci.jobs.checks, base));
+  assert(jobAllows(ci.jobs.checks, commit));
+  assert.equal(group(title), "bloodwaffle-title-edit-99");
+  for (const context of [base, commit])
+    assert.equal(group(context), "bloodwaffle-pr-42");
+  assert.equal(group(push()), "bloodwaffle-pr-" + branch);
 });
 
 test("Release Please runs at once and hands the tag over without waiting", () => {
@@ -411,10 +465,11 @@ test("releases only read main's caches, and none with no_cache", () => {
     s.uses.startsWith("actions/cache/restore@"),
   );
   assert.equal(writers.length + readers.length, cached.length);
-  // Only these have a restore step. Upgrade binaries and browsers are rebuilt.
+  // Only these have a restore step. Compiler objects, upgrade binaries and
+  // browsers are rebuilt.
   assert.deepEqual(
-    readers.map((step) => step.with.key.split("-${{")[0]),
-    ["blood-pkgs", "waffle-ui", "native-integration"],
+    [...new Set(readers.map((step) => step.with.key.split("-${{")[0]))],
+    ["blood-pkgs", "waffle-ui", "swiftpm-deps", "native-integration"],
   );
   const context = (release_sha, no_cache) => ({
     inputs: { release_sha, no_cache },
@@ -427,7 +482,13 @@ test("releases only read main's caches, and none with no_cache", () => {
   const active = (step, ctx) =>
     evaluate(step.if, ctx) !== "false" && evaluate(step.if, ctx) !== "";
   const sha = "a".repeat(40);
-  for (const step of cached) assert.equal(step.with["restore-keys"], undefined);
+  // Only content-addressed compiler objects may come from another key.
+  for (const step of cached)
+    assert.equal(
+      step.with["restore-keys"] === undefined,
+      step.with.path !== "~/.cache/blood/objs",
+      step.name,
+    );
   for (const step of writers) {
     assert(!active(step, context(sha, false)), step.name);
     assert(!active(step, context(sha, true)), step.name);
@@ -437,7 +498,7 @@ test("releases only read main's caches, and none with no_cache", () => {
     assert(!active(step, context(sha, true)), step.name);
     assert(!active(step, context("", false)), step.name);
   }
-  const mise = checks.jobs.linux.steps.find((step) =>
+  const mise = checks.jobs["lint-meta"].steps.find((step) =>
     step.uses?.startsWith("jdx/mise-action@"),
   );
   for (const [release_sha, no_cache, read, write] of [
@@ -453,7 +514,11 @@ test("releases only read main's caches, and none with no_cache", () => {
 });
 
 test("the browser and Mac checks use their own builds and matching runners", () => {
-  assert.equal(jobs.web.needs, "linux");
+  assert.deepEqual(jobs.web.needs, ["ci-select", "build-linux-amd64"]);
+  assert.deepEqual(jobs["test-linux-amd64"].needs, [
+    "ci-select",
+    "build-linux-amd64",
+  ]);
   assert.equal(jobs["mac-test"], undefined);
   assert.deepEqual(jobs.web.strategy.matrix.browser.slice().sort(), [
     "chromium",
@@ -470,25 +535,34 @@ test("the browser and Mac checks use their own builds and matching runners", () 
       "test published downloads on the same hardware and OS as the Mac archives",
     );
   }
-  assert.equal(jobs.linux.needs, undefined);
-  assert.equal(jobs.mac.needs, "changes");
+  for (const name of ["lint-meta", "linux_arm64", "mac", "container"])
+    assert.equal(jobs[name].needs, "ci-select", name);
   assert.equal(jobs.mac.env.TARGET, "darwin_${{ matrix.arch }}");
   assert.doesNotMatch(
     JSON.stringify(jobs.mac),
     /matrix\.(platform|runner|cpu)\b/,
   );
-  assert.equal(jobs.linux.env.TARGET, "${{ matrix.platform }}");
-  for (const job of [jobs.mac, jobs.linux]) {
-    const upload = job.steps.find((step) =>
+  assert.equal(jobs["build-linux-amd64"].env.TARGET, "linux_amd64");
+  assert.equal(jobs["test-linux-amd64"].env.TARGET, "linux_amd64");
+  assert.equal(jobs.linux_arm64.env.TARGET, "linux_arm64");
+  assert.equal(jobs.linux_arm64["runs-on"], "ubuntu-24.04-arm");
+  for (const name of ["mac", "build-linux-amd64", "linux_arm64"]) {
+    const upload = jobs[name].steps.find((step) =>
       step.with?.name?.startsWith("bloodwaffle-"),
     );
     assert.match(upload.uses, /^actions\/upload-artifact@/);
     assert.equal(upload.with.name, "bloodwaffle-${{ env.TARGET }}");
   }
-  for (const job of ["mac", "linux", "web"]) {
-    const { steps, strategy } = jobs[job];
-    assert.equal(strategy["fail-fast"], false);
-    const checkout = steps.filter((step) =>
+  for (const name of [
+    "lint-meta",
+    "build-linux-amd64",
+    "test-linux-amd64",
+    "web",
+    "linux_arm64",
+    "mac",
+    "container",
+  ]) {
+    const checkout = jobs[name].steps.filter((step) =>
       step.uses?.startsWith("actions/checkout@"),
     );
     assert.equal(checkout.length, 1);
@@ -504,78 +578,135 @@ test("the browser and Mac checks use their own builds and matching runners", () 
         tag || current,
       );
     }
-    if (!jobs[job].if) continue;
-    const pr = pullRequest("arm64");
-    assert(allows(job, pr, false, false));
-    assert(!allows(job, pr, true, false));
+    assert.equal(
+      checkout[0].with["fetch-depth"],
+      name === "test-linux-amd64" ? 0 : undefined,
+      name,
+    );
+    assert(allows(name, pullRequest(), false, false), name);
+    assert(!allows(name, pullRequest(), true, false), name);
   }
+});
+
+test("the web job runs in the pinned image of the locked Playwright", () => {
+  const { container, steps } = jobs.web;
+  const [, tag] = container.image.match(
+    /^mcr\.microsoft\.com\/playwright:v([\d.]+)-noble@sha256:[a-f0-9]{64}$/,
+  );
+  const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+  const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+  assert.equal(tag, manifest.devDependencies.playwright);
+  assert.equal(tag, lock.packages["node_modules/playwright"].version);
+  assert.equal(container.options, "--ipc=host --user 1001");
+  const run = steps.map((step) => step.run ?? "").join("\n");
+  // The image has the system libraries. Only a tagged rebuild that pins
+  // another version downloads a browser.
+  assert.doesNotMatch(run, /--with-deps|apt-get/);
+  assert.match(run, /\.\/bloodwaffle --version/);
+  assert(!steps.some((step) => /setup-node|actions\/cache/.test(step.uses)));
+  assert.equal(jobs.web.env.HOME, undefined);
 });
 
 test("both Linux architectures run ordinary and instrumented native checks", () => {
-  const { strategy, steps } = jobs.linux;
-  assert.deepEqual(
-    strategy.matrix.include.map(({ platform }) => platform).sort(),
-    ["linux_amd64", "linux_arm64"],
-  );
-  const native = steps.filter((step) => step.run?.includes("tests/native.c"));
-  assert.equal(native.length, 2);
-  for (const step of native) {
-    assert(!step.if && !step["continue-on-error"]);
-    assert.match(step.run, /\n"\$RUNNER_TEMP\/native.*"/);
+  assert.equal(jobs["test-linux-amd64"]["runs-on"], "ubuntu-24.04");
+  for (const name of ["test-linux-amd64", "linux_arm64"]) {
+    const { steps } = jobs[name];
+    const native = steps.filter((step) => step.run?.includes("tests/native.c"));
+    assert.equal(native.length, 2);
+    for (const step of native) {
+      assert(!step.if && !step["continue-on-error"]);
+      assert.match(step.run, /\n"\$RUNNER_TEMP\/native.*"/);
+    }
+    assert.doesNotMatch(native[0].run, /-fsanitize/);
+    assert.match(native[1].run, /-fsanitize=address,undefined/);
+    assert.match(native[1].run, /-fno-sanitize-recover=all/);
+    assert.match(native[1].env.ASAN_OPTIONS, /detect_leaks=1/);
+    for (const run of [
+      "sh tests/linux-archive.sh",
+      "blood test --release",
+      "tests/ci-server.mjs",
+    ])
+      assert(
+        steps.some((step) => step.run?.includes(run)),
+        name + " " + run,
+      );
   }
-  assert.doesNotMatch(native[0].run, /-fsanitize/);
-  assert.match(native[1].run, /-fsanitize=address,undefined/);
-  assert.match(native[1].run, /-fno-sanitize-recover=all/);
-  assert.match(native[1].env.ASAN_OPTIONS, /detect_leaks=1/);
+});
+
+test("lint-meta keeps every release logic check", () => {
+  const run = jobs["lint-meta"].steps.at(-1).run;
+  assert.match(run, /npm run format:check/);
+  for (const name of [
+    "publish",
+    "signing",
+    "workflow",
+    "build",
+    "toolchain",
+    "terminal-dependency",
+    "ci-select",
+    "ghcr-cache",
+  ])
+    assert.match(run, new RegExp("\\b" + name + "\\b"), name);
 });
 
 test("Linux amd64 rehearses upgrades everywhere but only reuses binaries in CI", () => {
-  const steps = jobs.linux.steps;
-  const checkout = steps.find((step) =>
-    step.uses?.startsWith("actions/checkout@"),
-  );
+  const { steps } = jobs["test-linux-amd64"];
   const upgrade = steps.find((step) => step.run === "sh tests/upgrade.sh");
-  const cache = steps.find((step) => step.uses?.startsWith("actions/cache@"));
+  const cache = steps.find(
+    (step) => step.with?.path === "${{ runner.temp }}/upgrade-binaries",
+  );
   assert(steps.indexOf(cache) < steps.indexOf(upgrade));
   assert.equal(cache.with.path, upgrade.env.BW_UPGRADE_CACHE);
-  assert.match(cache.with.key, /matrix\.runner.*matrix\.platform/);
+  assert.match(cache.with.key, /^upgrade-ubuntu-24\.04-linux_amd64-/);
   for (const file of [
     "tests/upgrade.sh",
     "tests/fixture-toolchain.sh",
     "mise.toml",
   ])
     assert(cache.with.key.includes(file));
-  assert.equal(checkout.with["persist-credentials"], false);
-  for (const name of ["web", "mac", "container"]) {
-    const target = jobs[name].steps.find((s) =>
-      s.uses?.startsWith("actions/checkout@"),
-    );
-    assert.equal(target.with["fetch-depth"], undefined);
+  for (const release_sha of ["", "a".repeat(40)]) {
+    const context = { inputs: { release_sha } };
+    assert.equal(evaluate(cache.if, context), String(!release_sha));
+    assert.equal(evaluate(upgrade.if, context), "true");
   }
-  const depth = checkout.with["fetch-depth"].match(/^\$\{\{(.*)\}\}$/)[1];
-  for (const release_sha of ["", "a".repeat(40)])
-    for (const platform of ["linux_amd64", "linux_arm64", "darwin_arm64"]) {
-      const context = { inputs: { release_sha }, matrix: { platform } };
-      const runs = platform === "linux_amd64";
-      assert.equal(evaluate(cache.if, context), String(runs && !release_sha));
-      assert.equal(evaluate(depth, context), runs ? "0" : "1");
-      assert.equal(evaluate(upgrade.if, context), String(runs));
-    }
+  // The server and port tests need the packaged binary, not a new build.
+  const unpack = steps.findIndex((step) => step.run?.includes("tar -xzf"));
+  assert(unpack > 0 && !steps.some((step) => step.run === "npm run build"));
+  for (const run of ["tests/ci-server.mjs", "tests/fixture-port.test.mjs"])
+    assert(unpack < steps.findIndex((step) => step.run?.includes(run)), run);
 });
 
-test("Mac builds verify locked Blood packages even after restoring the package store", () => {
-  const { steps } = jobs.mac;
-  const caches = steps.filter(
-    (step) => step.with?.path === "~/.cache/blood/v1/pkgs",
-  );
-  const fetch = steps.find((step) => step.run?.includes("blood pkg fetch"));
-  assert.equal(caches.length, 2);
-  assert.deepEqual(caches[0].with, caches[1].with);
-  for (const cache of caches) {
-    assert.match(cache.with.key, /hashFiles\('mise.toml', 'package.lock'\)/);
-    assert(steps.indexOf(cache) < steps.indexOf(fetch));
+test("Blood builds verify locked packages even after restoring the caches", () => {
+  for (const name of [
+    "build-linux-amd64",
+    "test-linux-amd64",
+    "linux_arm64",
+    "mac",
+  ]) {
+    const { steps } = jobs[name];
+    const caches = steps.filter(
+      (step) => step.with?.path === "~/.cache/blood/v1/pkgs",
+    );
+    const objects = steps.find(
+      (step) => step.with?.path === "~/.cache/blood/objs",
+    );
+    const fetch = steps.find((step) => step.run?.includes("blood pkg fetch"));
+    assert.equal(caches.length, 2, name);
+    assert.deepEqual(caches[0].with, caches[1].with);
+    for (const cache of [...caches, objects]) {
+      assert.match(cache.with.key, /hashFiles\('mise.toml', 'package.lock'\)/);
+      assert(steps.indexOf(cache) < steps.indexOf(fetch), name);
+    }
+    assert.match(objects.with.key, /-\$\{\{ github\.sha \}\}$/);
+    assert.equal(fetch.if, undefined);
+    const prune = steps.findIndex(
+      (step) => step.run === "blood cache prune --max-gb 1",
+    );
+    const lastUse = steps.findLastIndex((step) =>
+      /\bblood (check|test|build)|npm run build|upgrade\.sh/.test(step.run),
+    );
+    assert(prune > lastUse, name);
   }
-  assert.equal(fetch.if, undefined);
 });
 
 test("Mac UI reuse pins Swift sources and tools unless caches are refused", () => {
@@ -613,7 +744,7 @@ test("Mac UI reuse pins Swift sources and tools unless caches are refused", () =
 test("Mac packaging waits for both the build and every Blood check", (t) => {
   const { steps } = jobs.mac;
   const parallel = steps.find((step) => step.env?.BLOOD_CHECKS);
-  const checks = jobs.linux.steps.find(
+  const checks = jobs.linux_arm64.steps.find(
     (step) => step.name === "Check and test Blood",
   );
   assert.equal(parallel.env.BLOOD_CHECKS, checks.run);
@@ -719,13 +850,15 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
     "native-integration-${{ runner.arch }}-${{ steps.harness.outputs.key }}",
   );
   assert.equal(cache.with["restore-keys"], undefined);
-  for (const id of ["native-cache", "native-restore"]) {
-    const other = id === "native-cache" ? "native-restore" : "native-cache";
+  const sources = ["native-cache", "native-restore", "ghcr-native"];
+  for (const id of sources) {
     const context = {
-      steps: {
-        [id]: { outputs: { "cache-hit": "true" } },
-        [other]: { outputs: {} },
-      },
+      steps: Object.fromEntries(
+        sources.map((source) => [
+          source,
+          { outputs: source === id ? { "cache-hit": "true" } : {} },
+        ]),
+      ),
     };
     assert.equal(evaluate(reuse.if, context), "true", id);
   }
@@ -833,114 +966,190 @@ test("the third-party Blood scan is pinned, read-only and separate from releases
   );
 });
 
-function pullRequest(mac, result = "success", head = "topic") {
+function pullRequest(outputs = everything, result = "success") {
   const context = push();
   context.github = {
     ...context.github,
     event_name: "pull_request",
     ref: "refs/pull/42/merge",
-    head_ref: head,
+    head_ref: "topic",
     event: {
+      action: "synchronize",
       pull_request: {
-        draft: result === "skipped",
+        draft: false,
         number: 42,
-        head: { ref: head },
+        head: { ref: "topic", repo: { full_name: repo } },
         changed_files: 37,
       },
     },
   };
-  context.needs.changes = { result, outputs: mac === undefined ? {} : { mac } };
+  context.needs["ci-select"] = { result, outputs };
   return context;
 }
 
 test("classify the paginated PR files without giving the classifier the API token", () => {
-  const { changes } = jobs;
-  assert.deepEqual(changes.permissions, {
+  const select = jobs["ci-select"];
+  assert.equal(select.if, undefined);
+  assert.equal(select.needs, undefined);
+  assert.deepEqual(select.permissions, {
     contents: "read",
     "pull-requests": "read",
   });
-  assert.deepEqual(changes.outputs, {
-    mac: "${{ steps.files.outputs.mac }}",
-  });
-  const { steps } = changes;
-  const checkout = steps.find((step) =>
-    step.uses?.startsWith("actions/checkout@"),
+  assert.deepEqual(
+    select.outputs,
+    Object.fromEntries(
+      selectable.map((name) => [
+        name,
+        "${{ steps.select.outputs." + name + " }}",
+      ]),
+    ),
   );
+  const { steps } = select;
+  const checkout = steps[0];
   const list = steps.find((step) => step.run?.includes("gh api"));
-  const files = steps.find((step) => step.id === "files");
-  assert.equal(checkout.with["sparse-checkout"], "scripts/mac-ci.mjs");
-  assert.equal(checkout.with["persist-credentials"], false);
-  assert(steps.indexOf(checkout) < steps.indexOf(files));
+  const files = steps.find((step) => step.id === "select");
+  assert.equal(checkout.with["sparse-checkout"], "scripts/ci-select.mjs");
   assert(steps.indexOf(list) < steps.indexOf(files));
   assert.equal(list.env.GH_TOKEN, "${{ github.token }}");
   assert.match(list.run, /gh api --paginate --slurp .*\/pulls\/\$PR\/files/);
-  assert.match(list.run, /> "\$RUNNER_TEMP\/mac-ci-files\.json"/);
-  assert.equal(changes.env?.GH_TOKEN, undefined);
+  assert.equal(select.env?.GH_TOKEN, undefined);
+  assert.equal(files.env.GH_TOKEN, undefined);
+  assert.equal(files.if, undefined);
   assert.deepEqual(Object.keys(files.env).sort(), [
+    "BASE_CHANGED",
     "CHANGED_FILES",
+    "DRAFT",
+    "EVENT_ACTION",
+    "EVENT_NAME",
     "HEAD_BRANCH",
   ]);
-  assert.match(
-    files.run,
-    /node scripts\/mac-ci\.mjs < "\$RUNNER_TEMP\/mac-ci-files\.json" >> "\$GITHUB_OUTPUT"/,
-  );
   const context = pullRequest();
   assert.equal(evaluate(list.env.PR, context), "42");
   assert.equal(evaluate(files.env.CHANGED_FILES, context), "37");
   assert.equal(evaluate(files.env.HEAD_BRANCH, context), "topic");
+  assert.equal(evaluate(files.env.BASE_CHANGED, context), "false");
+  assert(evaluate(list.if, context) === "true");
+  assert(evaluate(list.if, push()) === "false");
 });
 
-function checkMacMatrix(arches) {
-  assert.deepEqual(jobs.mac.strategy.matrix, { arch: arches });
-}
+test("each job follows its own selection and pushes and releases run all", () => {
+  for (const name of selectable.filter((name) => name !== "blood-scan")) {
+    assert(allows(name, pullRequest(), false, false), name);
+    const skipped = pullRequest({ ...everything, [name]: "false" });
+    assert(!allows(name, skipped, false, false), name);
+    // A failed selector runs the job; the gate still fails.
+    assert(allows(name, pullRequest({}, "failure"), false, false), name);
+    for (const context of [push(), release(true)])
+      assert(allows(name, context, false, false), name);
+  }
+  const failed = pullRequest();
+  failed.needs["build-linux-amd64"] = { result: "failure" };
+  for (const name of ["web", "test-linux-amd64"])
+    assert(!allows(name, failed, false, false), name);
+  for (const name of ["lint-meta", "linux_arm64", "mac", "container"])
+    assert(allows(name, failed, false, false), name);
+});
 
-test("push and release builds always build and stage the Mac archive", () => {
-  const retry = release(true);
-  retry.needs.changes = { result: "skipped", outputs: {} };
-  for (const context of [push(), retry]) {
-    // Even a stray PR output must never narrow release coverage.
-    for (const changes of [
-      { result: "skipped", outputs: {} },
-      { result: "success", outputs: { mac: "arm64" } },
-      { result: "success", outputs: { mac: "none" } },
-    ]) {
-      context.needs.changes = changes;
-      assert(!allows("changes", context));
-      assert(allows("mac", context, false, false));
-      checkMacMatrix(["arm64"]);
+test("the gate waits for every job, whatever happened to it", () => {
+  const gate = checks.jobs["ci-gate"];
+  assert.deepEqual(
+    gate.needs.slice().sort(),
+    Object.keys(checks.jobs)
+      .filter((name) => name !== "ci-gate")
+      .sort(),
+  );
+  assert.equal(gate.if, "always()");
+  const step = gate.steps.at(-1);
+  assert.equal(step.run, "node scripts/ci-select.mjs gate");
+  assert.equal(step.env.NEEDS, "${{ toJSON(needs) }}");
+});
+
+test("only same-repository pull requests use the GHCR cache", () => {
+  const { steps } = jobs.mac;
+  const shared = steps.filter((step) => step.run?.includes("ghcr-cache.mjs "));
+  assert.deepEqual(
+    shared.map((step) => step.run.split(" ").slice(2, 4).join(" ")),
+    [
+      "restore waffle-ui",
+      "save waffle-ui",
+      "restore native-integration",
+      "save native-integration",
+    ],
+  );
+  // No other step or job is given the token for it.
+  for (const job of Object.values(checks.jobs))
+    for (const step of job.steps)
+      if (step.env?.GITHUB_TOKEN) assert(shared.includes(step), step.name);
+  const context = (changes = {}) => {
+    const value = pullRequest();
+    value.steps = {
+      "swift-ui": { outputs: { key: "k" } },
+      harness: { outputs: { key: "k" } },
+      "waffle-cache": { outputs: {} },
+      "native-cache": { outputs: {} },
+      "ghcr-waffle": { outputs: {} },
+      "ghcr-native": { outputs: {} },
+    };
+    for (const [id, outputs] of Object.entries(changes))
+      value.steps[id] = { outputs };
+    return value;
+  };
+  for (const step of shared) {
+    const [, , action, name] = step.run.split(" ");
+    const waffle = name === "waffle-ui";
+    const key = waffle ? "swift-ui" : "harness";
+    const actions = waffle ? "waffle-cache" : "native-cache";
+    const ghcr = waffle ? "ghcr-waffle" : "ghcr-native";
+    const runs = (value) => evaluate(step.if, value) === "true";
+    assert.equal(step.env.GITHUB_TOKEN, "${{ github.token }}");
+    assert.equal(step.env.KEY, "${{ steps." + key + ".outputs.key }}");
+    assert(step.if.includes("hashFiles('scripts/ghcr-cache.mjs') != ''"));
+    assert(runs(context()), step.name);
+    assert(!runs(context({ [key]: {} })), "no key");
+    assert(!runs(context({ [actions]: { "cache-hit": "true" } })));
+    assert.equal(
+      runs(context({ [ghcr]: { "cache-hit": "true" } })),
+      action === "restore",
+    );
+    const fork = context();
+    fork.github.event.pull_request.head.repo.full_name = "fork/bloodwaffle";
+    assert(!runs(fork), "fork");
+    for (const event_name of ["push", "merge_group", "workflow_dispatch"]) {
+      const other = context();
+      other.github.event_name = event_name;
+      assert(!runs(other), event_name);
     }
   }
-  const stage = jobs.mac.steps.find((step) =>
-    step.run?.includes("node scripts/sign-macos.mjs"),
+  const position = (test) => steps.findIndex(test);
+  const index = (action) =>
+    position((step) => step.run?.includes("ghcr-cache.mjs " + action + " "));
+  assert(index("restore waffle-ui") < position((s) => s.env?.BLOOD_CHECKS));
+  assert(index("save waffle-ui") > position((s) => s.env?.BLOOD_CHECKS));
+  assert(
+    index("save native-integration") >
+      position((s) => s.run?.includes("BW_NATIVE_SERVER=")),
   );
-  assert.match(stage.run, /node scripts\/sign-macos\.mjs stage/);
 });
 
-test("Mac checks skip only drafts and confirmed documentation changes", () => {
-  assert(ci.on.pull_request.types.includes("ready_for_review"));
-  const arm = ["arm64"];
-  for (const [label, context, arches] of [
-    ["ordinary", pullRequest("arm64"), ["arm64"]],
-    ["packaging", pullRequest("arm64"), arm],
-    [
-      "release",
-      pullRequest("arm64", "success", "release-please--branches--main"),
-      arm,
-    ],
-    ["failed", pullRequest(undefined, "failure"), arm],
-    ["failed after output", pullRequest("arm64", "failure"), arm],
-    ["failed after docs output", pullRequest("none", "failure"), arm],
-    ["missing output", pullRequest(), arm],
-    ["unknown output", pullRequest("false"), arm],
-    ["documentation", pullRequest("none"), []],
-    ["draft", pullRequest(undefined, "skipped"), []],
-  ]) {
-    const run = arches.length > 0;
-    assert.equal(allows("changes", context), label !== "draft", label);
-    assert.equal(allows("mac", context, false, false), run, label);
-    if (run) checkMacMatrix(arches);
-    // These always run.
-    for (const job of ["linux", "container"])
-      assert.equal(jobs[job].if, undefined, label + " " + job);
-  }
+test("Mac builds reuse only the exact SwiftPM dependencies", () => {
+  const { steps } = jobs.mac;
+  const caches = steps.filter((step) => step.with?.key?.startsWith("swiftpm-"));
+  assert.equal(caches.length, 2);
+  assert.deepEqual(caches[0].with, caches[1].with);
+  assert.deepEqual(caches[0].with.path.trim().split("\n"), [
+    "build/ghostty/repositories",
+    "build/ghostty/checkouts",
+    "build/ghostty/artifacts",
+    "build/ghostty/workspace-state.json",
+  ]);
+  assert.match(
+    caches[0].with.key,
+    /hashFiles\('mac\/Swift\/Package\.resolved', 'scripts\/verify-terminal\.mjs'\)/,
+  );
+  assert.equal(caches[0].with["restore-keys"], undefined);
+  for (const cache of caches)
+    assert(
+      steps.indexOf(cache) <
+        steps.findIndex((step) => step.run?.includes("npm run build:mac")),
+    );
 });
