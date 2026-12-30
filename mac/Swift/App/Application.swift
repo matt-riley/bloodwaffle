@@ -326,7 +326,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             if choice == .discard { button.hasDestructiveAction = true }
             answers.append(choice)
         }
-        if item.kind == .messages {
+        if item.kind == .commit {
+            alert.messageText = "Discard commit messages?"
+            detail += "Closing this window removes its unsaved commit messages for all projects. Cancel to continue editing."
+        } else if item.kind == .messages {
             if item.canKeep { button("Keep Drafts", .keep) }
             detail += item.canKeep ? "Your private drafts can reopen on this Mac." :
                 "Some drafts are only in memory. Cancel to continue editing or copy them before closing."

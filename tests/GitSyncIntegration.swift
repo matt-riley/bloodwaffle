@@ -167,7 +167,15 @@ extension NativeIntegration {
         store.otherGitDrafts = { _ in true }
         try await reject("unsaved", GitSyncRequest(state: renamed, action: .switchTo(main)))
         store.otherGitDrafts = nil
-        try await apply(GitSyncRequest(state: renamed, action: .switchTo(main)))
+        let switchReview = GitSyncRequest(state: renamed, action: .switchTo(main))
+        store.commitMessage = "Draft while browsing branches"
+        try await git(repo, "branch", "-m", "main", "renamed-by-peer")
+        try await reject("selected branch changed", switchReview)
+        check(try await git(repo, "branch", "--show-current") == "prices")
+        check(try read() == "three\n" && store.commitMessage == "Draft while browsing branches")
+        try await git(repo, "branch", "-m", "renamed-by-peer", "main")
+        try await apply(switchReview)
+        check(store.commitMessage == "Draft while browsing branches")
         check(try read() == "one\n")
         let back = try await load()
         try await reject("selected branch changed", GitSyncRequest(state: back, action: .delete(renamed.current!)))

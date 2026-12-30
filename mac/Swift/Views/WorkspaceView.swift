@@ -71,9 +71,17 @@ struct WorkspaceView: View {
             } else { Spacer() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: store.focusComposer) { store.showFiles = false; store.closePlan() }
+        .onChange(of: store.focusComposer) {
+            store.showFiles = false
+            store.closePlan()
+            if store.showChanges && store.placement.review == 0 { store.switchPane(toReview: false) }
+        }
         .onChange(of: store.revealedEvent) {
-            if store.revealedEvent != nil { store.showFiles = false; store.closePlan() }
+            if store.revealedEvent != nil {
+                store.showFiles = false
+                store.closePlan()
+                if store.showChanges { store.switchPane(toReview: false) }
+            }
         }
         .onChange(of: store.showingPane) { _, showing in
             if !showing { store.reviewSelected = false }
@@ -127,11 +135,6 @@ struct WorkspaceView: View {
         }
         .sheet(item: $store.newSessionParent) { parent in
             NewSessionSheet(store: store, parent: parent)
-        }
-        .sheet(isPresented: $store.showChanges) {
-            if let detail = store.detail, detail.canReview {
-                ChangesView(store: store, id: detail.selected, folder: detail.folder).id(detail.folder.pathBytes)
-            }
         }
         .modifier(ProjectNavigationSheet(store: store, id: store.selection, folder: store.detail?.folder ?? "",
                                          open: { store.fileEditor = EditorTabs($0) }, mode: $store.projectSearch))

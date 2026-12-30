@@ -2,7 +2,7 @@ import Foundation
 import AppKit
 
 extension NativeIntegration {
-    static func verifyAgentCommit(store: WorkspaceStore, project: String) async throws {
+    static func verifyAgentCommit(store: WorkspaceStore, project: String, otherSession: UInt64) async throws {
         let id = store.selection
         let git = GitProcess(root: project)
         try await git.run(["config", "user.name", "Test"])
@@ -11,6 +11,33 @@ extension NativeIntegration {
         let changes = try await store.api.changes(id: id, path: "note.txt", folder: project, kind: "unstaged")
         precondition(changes.patch.contains("+Approved\n+Second"))
         let row = changes.changes(split: true).first { $0.path == "note.txt" && $0.scope == .unstaged }!
+        let patch = GitPatch(changes.patch)!
+        let added = patch.hunks[0].rows.first { $0.source == "Second" }!
+        let removed = patch.hunks[0].rows.first { $0.source == "New line" }!
+        let visit = store.navigation
+        let reference = GitReference(file: row, comparison: .local, line: added, visit: visit)!
+        precondition(reference.text == "note.txt:2 (On disk)")
+        precondition(GitReference(file: row, comparison: .local, line: removed, visit: visit)?.text == "note.txt:1 (Staged)")
+        store.draft?.text = "Discuss this"
+        store.draft?.audience = .agent
+        store.commitMessage = "Prepare a commit"
+        store.openChanges()
+        precondition(store.insertReference(reference))
+        precondition(store.draft?.text == "Discuss this\nnote.txt:2 (On disk)" && store.draft?.audience == .agent)
+        precondition(store.commitMessage == "Prepare a commit" && store.showChanges)
+        store.draft?.audience = .team
+        precondition(!store.insertReference(reference))
+        store.discardComposer()
+        store.closeChanges()
+        store.select(otherSession)
+        try await eventually("switch away from patch") { store.detail?.selected == otherSession }
+        store.draft?.audience = .agent
+        store.openChanges()
+        let otherDraft = store.draft?.text
+        precondition(store.canInsertReference && !store.insertReference(reference) && store.draft?.text == otherDraft)
+        store.select(id)
+        try await eventually("return to patch") { store.detail?.selected == id }
+        precondition(store.commitMessage == "Prepare a commit")
         let stage = try GitRequest(project: id, folder: project, review: changes, action: .toggle(row))
         let prior = store.stagingPrompt
         defer { store.stagingPrompt = prior }
@@ -20,6 +47,8 @@ extension NativeIntegration {
         precondition(index.patch.contains("-Old line\n+Approved\n+Second"))
         let commit = try GitRequest(project: id, folder: project, review: index, action: .commit("Apply approved agent edit"))
         guard case .committed(let oid) = try await store.applyGit(commit) else { preconditionFailure("Expected commit") }
+        precondition(store.commitMessage == "Prepare a commit")
+        store.commitMessage = ""
         let history = try await store.api.changes(id: id, path: "note.txt")
         precondition(history.history.first?.oid == oid && history.history.first?.subject == "Apply approved agent edit")
         precondition(!history.files.contains { $0.path == "note.txt" })
@@ -59,6 +88,35 @@ extension NativeIntegration {
             throw ClientError.rejected("Git project never loaded")
         }
         try await useRepository()
+        let peer = WorkspaceStore(api: api)
+        defer { peer.close() }
+        peer.select(id)
+        peer.refresh()
+        try await eventually("second changes window") { peer.detail?.folder == repo.path }
+        store.openChanges()
+        precondition(store.showingPane && store.showChanges && store.reviewSelected)
+        store.commitMessage = "First window\n\nReview the index"
+        peer.openChanges()
+        precondition(peer.commitMessage.isEmpty)
+        peer.commitMessage = "Second window"
+        store.toggleFiles()
+        precondition(!store.showChanges && store.showFiles)
+        store.openChanges()
+        precondition(!store.showFiles && store.commitMessage == "First window\n\nReview the index")
+        let close = CloseReview([peer]) { prompt in
+            precondition(prompt.kind == .commit && !prompt.canKeep)
+            return .cancel
+        }
+        precondition(close == nil && peer.commitMessage == "Second window")
+        let staleClose = CloseReview([peer]) { _ in .discard }!
+        peer.commitMessage = "Second window, updated"
+        do {
+            try staleClose.finish()
+            preconditionFailure("Discarded a newer commit message")
+        } catch ClientError.rejected {}
+        let discard = CloseReview([peer]) { _ in .discard }!
+        try discard.finish()
+        precondition(peer.commitMessage.isEmpty && !store.commitMessage.isEmpty)
         func review(_ path: String = "", _ kind: String = "local") async throws -> RepositoryReview {
             try await api.changes(id: id, path: path, folder: repo.path, kind: kind)
         }
@@ -85,6 +143,7 @@ extension NativeIntegration {
 
         // A worker returns a ticket, then pages the diff by UTF-8 byte offset.
         // Reviewing a file must include its tail before it can be staged.
+        verifyPatch()
         let long = String(repeating: "line 🧇\n", count: 16000) + "last line\n"
         try write("long.txt", long)
         let paged = try await review("long.txt", "unstaged")
@@ -161,7 +220,12 @@ extension NativeIntegration {
         check(disk.changes(split: true).filter { $0.path == literal }.count == 2)
         // Even if the file list, statuses, HEAD and branch are identical,
         // another client can have staged a different version of this file.
-        let sameNames = try await commit("Same names")
+        store.commitMessage = "Same names"
+        let sameNames = try await commit(store.commitMessage)
+        store.otherGitDrafts = { $0 == repo.path }
+        try await reject("draft") { _ = try await store.applyGit(sameNames) }
+        store.otherGitDrafts = nil
+        check(store.commitMessage == "Same names")
         try write(literal, "also staged\n")
         try await git("--literal-pathspecs", "add", "--", literal)
         try write(literal, "disk only\n")
@@ -201,7 +265,10 @@ extension NativeIntegration {
         try fs.removeItem(at: url("hook-policy"))
         check(try read(".git/index") == beforeHook && !exists(".git/index.lock"))
         try fs.removeItem(at: hook)
-        _ = try await store.applyGit(commit("Commit only staged contents"))
+        check(store.commitMessage == "Same names")
+        store.commitMessage = "Commit only staged contents"
+        _ = try await store.applyGit(commit(store.commitMessage))
+        check(store.commitMessage.isEmpty)
         check(try await git("show", "HEAD:" + literal) == "stage me\n")
         check(try read(literal) == Data("disk only\n".utf8))
         check(try await git("diff", "--cached", "--name-only").isEmpty)
@@ -225,8 +292,10 @@ extension NativeIntegration {
         let old = try await toggle(other, .unstaged)
         let linked = parent.appendingPathComponent("Linked worktree")
         try await git("worktree", "add", "-q", "-b", "feature/linked", linked.path)
+        store.commitMessage = "Original checkout"
         repo = linked
         try await useRepository()
+        check(store.commitMessage.isEmpty)
         try await reject("no longer available") { _ = try await store.applyGit(old) }
         try write("new.txt", "linked\n")
         _ = try await store.applyGit(toggle("new.txt", .unstaged))
@@ -261,7 +330,8 @@ extension NativeIntegration {
             // the group is interrupted. No candidate files should escape.
             try Data("#!/bin/sh\ntrap '' TERM\ntouch \"$GIT_INDEX_FILE.lock\"\necho $$ > hook-running\nexec /bin/sleep 15\n".utf8).write(to: script)
             try fs.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-            let request = try await commit("Interrupted \(stage)")
+            store.commitMessage = "Interrupted \(stage)"
+            let request = try await commit(store.commitMessage)
             let index = URL(fileURLWithPath: request.snapshot.gitDir).appendingPathComponent("index")
             let lock = index.path + ".lock"
             let initial = try Data(contentsOf: index)
@@ -280,6 +350,7 @@ extension NativeIntegration {
                 let expected = stage == "pre-commit" ? "cancelled" : "HEAD changed"
                 precondition(error.localizedDescription.contains(expected), "Wrong recovery for \(stage): \(error.localizedDescription)")
             }
+            check(store.commitMessage == "Interrupted \(stage)")
             check(!store.gitBusy && !store.busy && !fs.fileExists(atPath: lock) && !fs.fileExists(atPath: lock + ".lock"))
             check(try !fs.contentsOfDirectory(atPath: request.snapshot.gitDir).contains(where: { $0.hasPrefix("bw-index-") }))
             check(try Data(contentsOf: index) == initial)
@@ -287,5 +358,43 @@ extension NativeIntegration {
             try fs.removeItem(at: script)
             try fs.removeItem(at: url("hook-running"))
         }
+    }
+}
+
+
+extension NativeIntegration {
+    static func verifyPatch() {
+        let raw = """
+        diff --git a/src/file b/src/file
+        --- a/src/file
+        +++ b/src/file
+        @@ -9,3 +10,4 @@ heading
+         context
+        ---literal
+        +++literal
+        +added
+         tail
+        @@ -20 +22,0 @@
+        -gone
+        \\ No newline at end of file
+        """
+        guard let patch = GitPatch(raw) else { preconditionFailure("Expected a complete patch") }
+        precondition(patch.hunks.count == 2 && patch.hunks[0].rows.count == 5)
+        let rows = patch.hunks[0].rows
+        precondition(rows.map(\.old) == [9, 10, nil, nil, 11])
+        precondition(rows.map(\.new) == [10, nil, 11, 12, 13])
+        precondition(rows.map(\.source) == ["context", "--literal", "++literal", "added", "tail"])
+        precondition(patch.hunks[1].rows.count == 1 && patch.hunks[1].rows[0].old == 20)
+        precondition(patch.hunks[1].rows[0].new == nil && patch.hunks[1].rows[0].missingNewline)
+        let changed = GitPatch("@@ -1 +1 @@\n-title: hello\n+title: world")!.hunks[0].rows
+        precondition(changed.count == 2 && changed[1].source[changed[1].emphasis!] == "world")
+        precondition(GitPatch("old mode 100644\nnew mode 100755") == nil)
+        precondition(GitPatch("Binary files a/src/file and b/src/file differ") == nil)
+        precondition(GitPatch("@@ -1 +1 @@\n-removed") == nil)
+        precondition(GitPatch("@@ -1 +1 @@\n-removed\n+added\n+extra") == nil)
+        precondition(GitPatch("@@ -0,0 +1 @@\n+added", incomplete: true) == nil)
+        let long = String(repeating: "a", count: 65536)
+        let addition = GitPatch("@@ -0,0 +1 @@\n+" + long)
+        precondition(addition?.hunks.first?.rows.first?.source == long)
     }
 }

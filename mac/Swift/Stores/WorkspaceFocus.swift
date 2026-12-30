@@ -25,7 +25,7 @@ import AppKit
 }
 
 extension WorkspaceStore {
-    var showingPane: Bool { showFiles || planPane != nil }
+    var showingPane: Bool { showChanges || showFiles || planPane != nil }
 
     var placement: WorkspacePlacement {
         geometry.placement(width: window?.contentLayoutRect.width ?? 1190, files: showingPane)
@@ -49,11 +49,28 @@ extension WorkspaceStore {
             showFiles = false
             reviewSelected = false
         } else {
-            if planPane == nil { conversationFocus.capture(selection, window: window) }
+            if !showingPane { conversationFocus.capture(selection, window: window) }
             closePlan()
+            showChanges = false
             showFiles = true
             reviewSelected = true
         }
+    }
+
+    func openChanges() {
+        guard canNavigate, detail?.canReview == true, offline == nil else { return }
+        if !showingPane || !reviewSelected { conversationFocus.capture(selection, window: window) }
+        closePlan()
+        showFiles = false
+        showChanges = true
+        reviewSelected = true
+    }
+
+    func closeChanges() {
+        guard showChanges, !gitBusy else { return }
+        showChanges = false
+        reviewSelected = false
+        conversationFocus.restore(selection)
     }
 
     func switchPane(toReview: Bool) {

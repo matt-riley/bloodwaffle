@@ -25,12 +25,6 @@ struct Conversation: View {
     @State private var frames: [UInt64: CGRect] = [:]
     @State private var viewport = CGRect.zero
     @State private var anchor: ReadingAnchor?
-    @State private var review: ProjectReview?
-    private struct ProjectReview: Identifiable {
-        let id: UInt64
-        let folder: String
-    }
-
     private struct ReadingAnchor {
         let id: UInt64
         let offset: CGFloat
@@ -227,7 +221,8 @@ struct Conversation: View {
                                             .accessibilityElement(children: .contain).accessibilityLabel("Turn evidence")
                                     }
                                     Button("Review project changes", systemImage: "arrow.triangle.branch") {
-                                        review = ProjectReview(id: place.id, folder: state.folder)
+                                        guard store.selection == place.id, store.detail?.folder.pathBytes == state.folder.pathBytes else { return }
+                                        store.openChanges()
                                     }.disabled(store.offline != nil || store.gitBusy)
                                 }
                                 Color.clear.frame(height: 1).id("latest")
@@ -321,11 +316,6 @@ struct Conversation: View {
                         if follow && !scrolling { proxy.scrollTo("latest", anchor: .bottom) }
                     }
                     readingControls(proxy)
-                }
-                // Starting another turn removes the button, but an open
-                // review and its commit draft must survive that change.
-                .sheet(item: $review) { target in
-                    ChangesView(store: store, id: target.id, folder: target.folder)
                 }
             }
             if let decision = state.pendingDecision {

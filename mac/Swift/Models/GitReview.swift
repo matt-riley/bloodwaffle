@@ -93,10 +93,13 @@ struct GitChange: Identifiable, Sendable {
         path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) ? path.debugDescription : path
     }
 
-    var canToggle: Bool {
-        guard scope == .staged || (scope == .unstaged && !version.isEmpty),
-              EditorLocation(path: path, range: NSRange()).isProjectPath, !path.contains("\u{fffd}") else { return false }
+    var isProjectPath: Bool {
+        guard EditorLocation(path: path, range: NSRange()).isProjectPath, !path.contains("\u{fffd}") else { return false }
         return !path.split(separator: "/").contains { $0.lowercased() == ".git" }
+    }
+
+    var canToggle: Bool {
+        isProjectPath && (scope == .staged || (scope == .unstaged && !version.isEmpty))
     }
 }
 
@@ -168,5 +171,34 @@ struct GitRequest: Identifiable, Sendable {
 
     static var stale: ClientError {
         .rejected("The file or Git state changed during review. Check the latest changes and try again.")
+    }
+}
+
+enum GitComparison: Hashable {
+    case local, combined, commit(String)
+
+    var historical: Bool { if case .commit = self { true } else { false } }
+
+    func sides(for scope: GitChange.Scope) -> (old: String, new: String)? {
+        switch (self, scope) {
+        case (.local, .staged): ("HEAD", "Staged")
+        case (.local, .unstaged): ("Staged", "On disk")
+        case (.combined, .combined): ("HEAD", "On disk")
+        case (.commit(let oid), .combined): ("Before " + oid, "At " + oid)
+        default: nil
+        }
+    }
+}
+
+struct GitReference {
+    let text: String
+    let visit: UUID
+
+    init?(file: GitChange, comparison: GitComparison, line: GitPatch.Row, visit: UUID) {
+        guard file.isProjectPath, !file.path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              let sides = comparison.sides(for: file.scope), let number = line.new ?? line.old else { return nil }
+        let side = line.new == nil ? sides.old : sides.new
+        self.visit = visit
+        text = "\(file.path):\(number) (\(side))"
     }
 }
