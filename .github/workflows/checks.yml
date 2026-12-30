@@ -178,6 +178,7 @@ jobs:
           node --test tests/publish.test.mjs tests/signing.test.mjs tests/workflow.test.mjs
           if [ -f tests/build.test.mjs ]; then node --test tests/build.test.mjs; fi
           if [ -f tests/fixture-port.test.mjs ]; then node --test tests/fixture-port.test.mjs; fi
+          if [ -f tests/web-activity.test.mjs ]; then node --test tests/web-activity.test.mjs; fi
       - name: Package the tested build
         run: sh scripts/package.sh
       - name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
@@ -192,7 +193,7 @@ jobs:
           if-no-files-found: error
 
   web:
-    name: Test the web client in ${{ matrix.browser }}
+    name: Test the web client in ${{ matrix.browser }}${{ matrix.shard != '1/1' && format(' (shard {0})', matrix.shard) || '' }}
     needs: linux
     if: "!cancelled() && needs.linux.result == 'success'"
     runs-on: ubuntu-24.04
@@ -200,7 +201,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, webkit]
+        include:
+          - browser: chromium
+            shard: 1/1
+          - browser: webkit
+            shard: 1/2
+          - browser: webkit
+            shard: 2/2
     env:
       BW_BROWSER: ${{ matrix.browser }}
     steps:
@@ -230,8 +237,12 @@ jobs:
         # Playwright reuses installed revisions, but each runner needs OS libraries.
         run: |
           ./node_modules/.bin/playwright install --with-deps "$BW_BROWSER"
-          # A tagged rebuild can predate the concurrent test entry point.
-          if [ -f tests/ci-browser.mjs ]; then
+          # A tagged rebuild can predate the split browser test directory.
+          if [ -d tests/browser ]; then
+            node --test --test-concurrency=2 --test-shard="${{ matrix.shard }}" tests/browser/*.test.mjs
+          elif [ "${{ matrix.shard }}" != "1/1" ] && [ "${{ matrix.shard }}" != "1/2" ]; then
+            echo "Tagged rebuild predates sharded browser tests; covered by shard 1/2."
+          elif [ -f tests/ci-browser.mjs ]; then
             node --test tests/ci-browser.mjs
           else
             npm run test:browser

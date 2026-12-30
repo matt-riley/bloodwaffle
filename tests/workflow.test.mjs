@@ -482,10 +482,17 @@ test("releases only read main's caches, and none with no_cache", () => {
 test("the browser and Mac checks use their own builds and matching runners", () => {
   assert.equal(jobs.web.needs, "linux");
   assert.equal(jobs["mac-test"], undefined);
-  assert.deepEqual(jobs.web.strategy.matrix.browser.slice().sort(), [
-    "chromium",
-    "webkit",
-  ]);
+  assert.deepEqual(
+    jobs.web.strategy.matrix.include.map(({ browser, shard }) => [
+      browser,
+      shard,
+    ]),
+    [
+      ["chromium", "1/1"],
+      ["webkit", "1/2"],
+      ["webkit", "2/2"],
+    ],
+  );
   const runners = jobs["signed-smoke"].strategy.matrix.include;
   assert.deepEqual(runners.map(({ arch, runner }) => [arch, runner]).sort(), [
     ["arm64", "macos-26"],
