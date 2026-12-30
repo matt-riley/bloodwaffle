@@ -3,6 +3,7 @@ import { setupPanes } from "./panes.js";
 import { workspaceSearch } from "./search.js";
 import { toolRecord, reconcileTranscript } from "./transcript.js";
 import { markdown } from "./prose.js";
+import { setupReader, liveClock } from "./reading.js";
 import {
   downloadName,
   saveDownload,
@@ -642,6 +643,8 @@ function signOut(message = "", remove = true) {
   cancelStartupRetry();
   const credential = auth;
   const clearedDrafts = clearTabDrafts();
+  clock.stop();
+  reader.reset();
   $("#updates").textContent = "";
   pendingSend = null;
   overrides = {};
@@ -1127,6 +1130,7 @@ async function refresh(force = false, route = null) {
   } catch (e) {
     if (seq !== sequence || !auth) return;
     connected = false;
+    clock.stop();
     app.classList.add("offline");
     if (!app.hidden) renderWarning();
     if (force) throw e;
@@ -1213,7 +1217,7 @@ async function poll(force = false) {
   pollTimer = setTimeout(poll, offlineDelay || interval);
 }
 function resumePolling() {
-  if (document.hidden) return;
+  if (document.hidden) return clock.stop();
   shell?.wake();
   run(() => poll(true));
 }
@@ -1738,6 +1742,9 @@ const actionButton = (a) =>
     a.version ? "primary small" : "outline small",
   );
 function render(unchangedRows = false, unchangedDocument = false) {
+  // Composer controls and approval banners can change the available height
+  // temporarily. Restore the reading position only after they have settled.
+  const saved = reader.capture();
   if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
     modal.querySelector('[type="submit"]').disabled = true;
     toast(
@@ -1780,7 +1787,11 @@ function render(unchangedRows = false, unchangedDocument = false) {
   $("#widget").hidden = !applet;
   if (!applet) stopWidget();
   if (!doc) setHTML($("#document"), "");
-  if (p?.kind !== "session") setHTML($("#transcript"), "");
+  if (p?.kind !== "session") {
+    clock.stop();
+    reader.reset();
+    setHTML($("#transcript"), "");
+  }
   $("#composer").hidden = doc || applet || !canWrite;
   $("#readOnly").hidden = !!(canWrite || doc || applet);
   renderWarning();
@@ -1807,8 +1818,8 @@ function render(unchangedRows = false, unchangedDocument = false) {
     );
   if (doc && !unchangedDocument) renderDocument(p);
   if (applet) renderWidget(p);
-  if (p.kind === "session") renderChat(p);
   if (!doc && !applet && canWrite) renderComposer(p);
+  if (p.kind === "session") renderChat(p, saved);
 }
 const starters = [
   {
@@ -2002,6 +2013,9 @@ function canResend(e, p) {
   );
 }
 function eventHTML(e, p) {
+  const canFold =
+    e.kind === "prompt" &&
+    (e.text.length > 800 || e.text.split("\n", 10).length >= 10);
   const tag = {
     message: "Message to team",
     prompt: "Prompt to agent",
@@ -2034,9 +2048,18 @@ function eventHTML(e, p) {
     "</small>" +
     ib("copy-event", "Copy message", "copy", e.id, "end") +
     "</div>" +
+    (canFold
+      ? '<button type="button" class="promptToggle small" data-act="fold-prompt" aria-expanded="true" aria-controls="prompt-' +
+        e.id +
+        '">Collapse prompt</button>'
+      : "") +
     (e.kind === "assistant"
       ? '<div class="prose">' + markdown(e.detail, e.text) + "</div>"
-      : '<div class="body">' + esc(e.text) + "</div>") +
+      : '<div class="body"' +
+        (canFold ? ' id="prompt-' + e.id + '"' : "") +
+        ">" +
+        esc(e.text) +
+        "</div>") +
     (canResend(e, p)
       ? '<div class="resend">' +
         button("resend", "Edit and resend", "", e.id, "outline small") +
@@ -2116,30 +2139,9 @@ transcript.addEventListener("keydown", (e) => {
   e.preventDefault();
   if (next) messageStop(next.querySelector("button"), true);
 });
-let followTail = true;
-let transcriptWidth = 0;
-let transcriptHeight = 0;
-function scrollToLatest() {
-  followTail = true;
-  transcript.scrollTop = transcript.scrollHeight;
-}
-transcript.addEventListener("scroll", () => {
-  // WebKit can adjust scrollTop when text reflows and fire scroll before
-  // ResizeObserver. Preserve the reader's position from the previous size.
-  if (
-    transcript.clientWidth !== transcriptWidth ||
-    transcript.clientHeight !== transcriptHeight
-  )
-    return;
-  followTail =
-    transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <
-    90;
-});
-new ResizeObserver(() => {
-  transcriptWidth = transcript.clientWidth;
-  transcriptHeight = transcript.clientHeight;
-  if (followTail) scrollToLatest();
-}).observe(transcript);
+const reader = setupReader(transcript, $("#readingNav"));
+const clock = liveClock((text) => ($("#updates").textContent = text));
+const scrollToLatest = reader.toLatest;
 function renderEvents(el, p) {
   const actions = worker(p) + ":" + p.running;
   if (el._events === state.events && el._actions === actions) return;
@@ -2162,6 +2164,7 @@ function renderEvents(el, p) {
     messageStop(el.querySelector(".entry button"));
   el._events = state.events;
   el._actions = actions;
+  return true;
 }
 function streamText(el, text) {
   const old = el.textContent;
@@ -2170,19 +2173,20 @@ function streamText(el, text) {
     el.firstChild.appendData(text.slice(old.length));
   else el.textContent = text;
 }
-function renderChat(p) {
+function renderChat(p, saved) {
   const el = transcript,
     live = state.live;
-  const follow = el.scrollHeight - el.clientHeight - el.scrollTop < 90;
+  const same = el.firstElementChild?.dataset.room === String(p.id);
+  if (!same) reader.reset();
   const layout =
     '<div class="committed" data-room="' +
     p.id +
     '"></div><div class="blank">Start the conversation.</div>' +
     '<div class="runReview"></div>' +
-    '<article class="entry live"><div class="author"><img width="20" height="20" alt="" src="/waffle-20.svg"><strong>Bloodwaffle</strong><small></small></div>' +
+    '<article class="entry live"><div class="author"><img width="20" height="20" alt="" src="/waffle-20.svg"><h2>Bloodwaffle</h2><small><span class="liveStep"></span><span role="timer" aria-live="off"></span></small></div>' +
     '<div class="body"></div><details><summary>Progress</summary><pre></pre></details><div class="dialogs"></div></article>';
   setHTML(el, layout);
-  renderEvents(el.firstElementChild, p);
+  const changed = renderEvents(el.firstElementChild, p);
   setHTML(
     el.querySelector(".runReview"),
     worker(p) && !p.running && state.lastRun
@@ -2198,7 +2202,11 @@ function renderChat(p) {
   el.querySelector(".blank").hidden = p.running || !!state.events.length;
   const tail = el.lastElementChild;
   tail.hidden = !p.running;
-  streamText(tail.querySelector("small"), live.tool || activity(p, state)[0]);
+  if (p.running && !document.hidden && connected)
+    clock.show(tail, live, activity(p, state)[0]);
+  else clock.stop();
+  // Only committed snapshots contain server-rendered Markdown. A growing
+  // fence or link stays literal until that trusted fragment is available.
   streamText(tail.querySelector(".body"), live.partial);
   const progress = tail.querySelector("details");
   progress.hidden = !live.progress;
@@ -2218,7 +2226,7 @@ function renderChat(p) {
       )
       .join(""),
   );
-  if (follow) scrollToLatest();
+  reader.rendered(same ? saved : undefined, changed);
 }
 function renderDocument(p) {
   const el = $("#document");
@@ -4182,28 +4190,7 @@ async function revisit() {
   else if (target.kind === "changes") await changes();
   else if (target.kind === "plan") await showPlan();
 }
-function readingAnchor() {
-  if (
-    transcript.hidden ||
-    transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <
-      90
-  )
-    return;
-  // A scroll can be applied before WebKit delivers its scroll event.
-  followTail = false;
-  const top = transcript.getBoundingClientRect().top;
-  for (const entry of transcript.querySelectorAll("[data-event]")) {
-    const box = entry.getBoundingClientRect();
-    if (box.bottom > top + 1) return { entry, offset: box.top - top };
-  }
-}
-function restoreReading(anchor) {
-  if (anchor?.entry.isConnected)
-    transcript.scrollTop +=
-      anchor.entry.getBoundingClientRect().top -
-      transcript.getBoundingClientRect().top -
-      anchor.offset;
-}
+const { capture: readingAnchor, restore: restoreReading } = reader;
 function disposeTerminal(session) {
   if (terminals.get(session.id) !== session) return;
   terminals.delete(session.id);
@@ -4891,6 +4878,7 @@ async function act(key, value, size, trigger) {
           ? $('#transcript [data-event="' + event + '"]')
           : null;
       if (message) {
+        message.querySelector('.promptToggle[aria-expanded="false"]')?.click();
         message.scrollIntoView({ block: "center" });
         focusHeading(message);
       } else {
@@ -5247,6 +5235,15 @@ async function act(key, value, size, trigger) {
       sizePrompt();
       renderComposer(p);
       prompt.focus();
+      break;
+    }
+    case "fold-prompt": {
+      const body = trigger.closest(".entry").querySelector(".body");
+      body.hidden = !body.hidden;
+      trigger.textContent = body.hidden
+        ? "Show full prompt"
+        : "Collapse prompt";
+      trigger.setAttribute("aria-expanded", String(!body.hidden));
       break;
     }
     case "wrap-code": {

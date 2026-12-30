@@ -1973,6 +1973,219 @@ test("unparsed code stays literal and a CRLF source copies without its fences", 
   await page.waitForFunction((text) => window.copied === text, source);
 });
 
+test("twenty live updates keep the selected result and reading position until Latest", async (t) => {
+  const prompt = (id, text) => ({
+    id,
+    time: 1000,
+    kind: "prompt",
+    name: "Alex",
+    author: 1,
+    text,
+  });
+  const read = (id) => ({
+    id,
+    time: 1010,
+    kind: "tool",
+    author: 0,
+    name: "read",
+    detail: '{"path":"sample.txt"}',
+    text: "Selected evidence\nMore lines\nKeep the original.",
+  });
+  const long =
+    "Original request\n" +
+    "Check this example and the example above.\n".repeat(34);
+  const events = [
+    prompt(1, long),
+    read(2),
+    read(3),
+    prompt(4, "What remains?"),
+    read(5),
+    read(6),
+  ];
+  const { page, original, update } = await readingPage(t, events);
+  const logs = page.locator("#transcript");
+  const sessionRows = original.rows.map((row) =>
+    row.id === original.selected ? { ...row, running: true } : row,
+  );
+  const partial =
+    "```html\n<img src=x onerror=alert(1)>\n[unfinished](javascript:unfinished\n";
+  const live = (tail) => ({
+    ...original.live,
+    partial: partial + tail,
+    turn: "synthetic:1",
+  });
+  const bottom = () =>
+    logs.evaluate(
+      (el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 2,
+    );
+  await update({ rows: sessionRows, live: live("Line\n".repeat(60)) });
+  assert.ok(await bottom());
+  const output = logs.locator(".live .body");
+  assert.match(await output.innerText(), /unfinished/);
+  assert.equal(await output.locator("a,img,iframe").count(), 0);
+  assert.equal(await logs.locator(".live [role=timer]").count(), 1);
+  const previous = btn(page, "Previous prompt"),
+    next = btn(page, "Next prompt");
+  await previous.press("Enter");
+  const location = () =>
+    page.evaluate(() => document.activeElement.dataset.event);
+  assert.equal(await location(), "4");
+  await previous.press("Enter");
+  assert.equal(await location(), "1");
+  const first = logs.locator('[data-event="1"]');
+  assert.ok(await first.locator(".body").isVisible());
+  assert.equal(await first.locator(".body").textContent(), long);
+  await btn(first, "Collapse prompt").press("Enter");
+  assert.equal(await first.locator(".body").isVisible(), false);
+  await btn(first, "Copy message").press("Enter");
+  await page.waitForFunction((text) => window.copied === text, long);
+  await btn(first, "Show full prompt").press("Enter");
+  assert.equal(await first.locator(".body").textContent(), long);
+  await next.press("Enter");
+  assert.equal(await location(), "4");
+  const step = logs.locator('[data-event="2"]');
+  await logs.locator(".toolGroup > summary").first().press("Enter");
+  await step.locator("summary").press("Enter");
+  const target = step.getByRole("region", { name: "Result" });
+  const offset = () =>
+    target.evaluate(
+      (el) =>
+        el.getBoundingClientRect().top -
+        document.querySelector("#transcript").getBoundingClientRect().top,
+    );
+  await target.evaluate((el) => {
+    el.focus({ preventScroll: true });
+    const range = document.createRange();
+    range.setStart(el.firstChild, 0);
+    range.setEnd(el.firstChild, 17);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    el.scrollIntoView({ block: "center" });
+  });
+  const start = await offset();
+  for (let i = 1; i <= 20; i++) {
+    if (i === 10)
+      events.push({
+        id: 7,
+        kind: "message",
+        author: 2,
+        name: "Jamie",
+        time: 2000,
+        text: "Checked locally.",
+      });
+    await update({ events, live: live("Line\n".repeat(60 + i)) });
+    assert.ok(Math.abs((await offset()) - start) <= 1);
+    assert.ok(await step.evaluate((el) => el.open && el.parentElement.open));
+    assert.equal(
+      await page.evaluate(() => getSelection().toString()),
+      "Selected evidence",
+    );
+  }
+  await logs.getByText("Checked locally.").waitFor();
+  await btn(page, "Latest").press("Enter");
+  assert.ok(await bottom());
+  assert.ok(await logs.evaluate((el) => document.activeElement === el));
+  await update({ live: live("Line\n".repeat(180)) });
+  assert.ok(await bottom());
+  await logs.evaluate((el) => (el.scrollTop -= 32));
+  await update({ live: live("Line\n".repeat(184)) });
+  assert.ok(
+    !(await bottom()),
+    "even a short deliberate scroll pauses following",
+  );
+  await btn(page, "Latest").press("Enter");
+  await update({
+    rows: original.rows,
+    live: original.live,
+    events: [
+      ...events,
+      {
+        id: 8,
+        time: 3000,
+        kind: "assistant",
+        name: "Bloodwaffle",
+        author: 0,
+        text: "[Interrupted response]\n\n" + partial,
+        detail:
+          "<p>[Interrupted response]</p><pre><code>&lt;img src=x onerror=alert(1)&gt;\n[unfinished](javascript:unfinished</code></pre>",
+      },
+      {
+        id: 9,
+        time: 3001,
+        kind: "notice",
+        name: "Bloodwaffle",
+        author: 0,
+        text: "Stopped.",
+      },
+    ],
+  });
+  assert.ok(await bottom());
+  assert.equal(await logs.getByRole("timer").count(), 0);
+  assert.equal((await logs.innerText()).match(/<img src=x/g)?.length, 1);
+  assert.equal(await logs.locator("a,img[src=x]").count(), 0);
+});
+
+test("a quiet turn explains only the observed delay once and stops timing on completion", async (t) => {
+  const { page, original, update } = await readingPage(t);
+  await page.clock.install();
+  const running = original.rows.map((row) =>
+    row.id === original.selected ? { ...row, running: true } : row,
+  );
+  await update({ rows: running, live: { ...original.live, turn: "quiet" } });
+  const timer = page.getByRole("timer");
+  assert.equal(await timer.getAttribute("aria-live"), "off");
+  await page.evaluate(() => {
+    window.changes = [];
+    const updates = document.getElementById("updates");
+    new MutationObserver(() =>
+      window.changes.push(updates.textContent),
+    ).observe(updates, { subtree: true, childList: true });
+  });
+  await page.clock.fastForward(11000);
+  await page.locator(".liveStep").filter({ hasText: "No reply yet" }).waitFor();
+  assert.match(await timer.innerText(), /0:1\d in view/);
+  await page.clock.fastForward(4000);
+  assert.deepEqual(await page.evaluate(() => window.changes), ["No reply yet"]);
+  await update({ live: { ...original.live, turn: "quiet", tool: "read" } });
+  assert.equal(await page.locator(".liveStep").textContent(), "Reading a file");
+  assert.equal(await btn(page, "Stop agent").count(), 1);
+  await update({ rows: original.rows, live: original.live });
+  const last = await page.locator(".live [role=timer]").textContent();
+  await page.clock.fastForward(4000);
+  assert.equal(await timer.count(), 0);
+  assert.equal(await page.locator(".live [role=timer]").textContent(), last);
+});
+
+test("prompt navigation reaches adjacent questions even when the last ones fit together", async (t) => {
+  const events = [1, 2, 3].map((id) => ({
+    id,
+    time: 1000,
+    kind: "prompt",
+    name: "Alex",
+    author: 1,
+    text: "Question " + id,
+  }));
+  const { page } = await readingPage(t, events);
+  const previous = btn(page, "Previous prompt"),
+    next = btn(page, "Next prompt");
+  const current = () =>
+    page.evaluate(() => document.activeElement.dataset.event);
+  assert.ok(await previous.isEnabled());
+  assert.ok(await next.isDisabled());
+  await previous.press("Enter");
+  assert.equal(await current(), "3");
+  await previous.press("Enter");
+  assert.equal(await current(), "2");
+  await previous.press("Enter");
+  assert.equal(await current(), "1");
+  assert.ok(await previous.isDisabled());
+  await next.press("Enter");
+  assert.equal(await current(), "2");
+  await next.press("Enter");
+  assert.equal(await current(), "3");
+  assert.ok(await next.isDisabled());
+});
+
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
     respond: () => ({
