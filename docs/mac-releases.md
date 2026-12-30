@@ -88,6 +88,24 @@ The packaging script resolves the selected `blood` compiler, following symbolic 
 
 With signing enabled, separate Intel and Apple Silicon jobs verify the signed archive checksums, code signature and Gatekeeper assessment, then launch the packaged app without signing credentials. Publication waits for both jobs. The ad-hoc release path still carries the Gatekeeper warning. The signing helper sends keychain passwords via standard input and limits notarization diagnostics to validated fields. Use the credential setup helper’s generated password. Distribution archives carry the compiler license as `notices/Blood-LICENSE`. The builder combines the project license and third-party notices into `NOTICE.txt`, which Homebrew copies into the CLI keg. An identical copy lives in `Bloodwaffle.app/Contents/Resources` before signing. CI stages a disposable keg and app to check these files.
 
+On each CPU the download check compares the extracted standalone CLI and bundled server versions to the release tag. It launches the app with its own home, exercises navigation under the AppKit watchdog and checks that the owner stops the server. It then uses the CLI to sign in to a local bundled server, sends input to a terminal, reads its output, reviews a patch in a disposable Git repository and stops the server. Ordinary archive CI rehearses these steps before signing.
+
+To repeat the exercise on a verified, extracted archive on the matching Mac, run `node tests/mac-release-smoke.mjs /path/to/extracted vX.Y.Z` from the checkout. Use the actual tag. Only a signed job on each architecture can confirm the post-signing path. Neither type of smoke test checks system logout.
+
+### Distribution qualification record
+
+Before expanding the pilot, verify the signing environment, allowed branch, approval rules and Apple enrolment with the maintainer. Record the candidate tag, commit, signing workflow run and the tap revision. Use fresh machines or disposable clean accounts on each architecture. Record these observations separately for each CPU.
+
+| Evidence | Apple silicon | Intel |
+| --- | --- | --- |
+| Published SHA-256 matches the signed launch receipt | Pending | Pending |
+| Apple accepted the submission and the stapled ticket validates | Pending | Pending |
+| Gatekeeper accepts a fresh browser download with quarantine intact | Pending | Pending |
+| Signed CLI, app navigation, terminal, Git review and shutdown pass | Pending | Pending |
+| Clean cask install opens normally and the warning matches the signature | Pending | Pending |
+
+Keep the qualification pending when the policy is disabled or credentials are unavailable. A missing policy must leave the candidate in draft. Exercise the policy and receipt failure paths offline with `node --test tests/{publish,signing,workflow}.test.mjs`.
+
 ### Mac verification by architecture
 
 | Check | Apple silicon | Intel |
@@ -97,7 +115,7 @@ With signing enabled, separate Intel and Apple Silicon jobs verify the signed ar
 | Native C fault and PTY checks | Native build job | Native archive job |
 | Extracted archive | CLI integration, native store, AppKit quit dialog, sign-in and attached-server shutdown | Same checks on macOS 15 with the Intel integration and dialog binaries from the matching build |
 | Additional lifecycle checks | Noisy startup, occupied port, process-directed termination | Deterministic owner and attached client quit choices |
-| Signed download, when enabled | Digest, signature, Gatekeeper and app launch | Same checks on the Intel runner |
+| Signed download, when enabled | Digest, signature, Gatekeeper, versions, navigation, terminal, Git review and shutdown | Same checks on the Intel runner |
 
 Both archive jobs check the architecture of prebuilt test executables before use. Launches use disposable sites and kernel-selected loopback ports. A new process retries a documented bind failure without probing the service that already owns the port.
 

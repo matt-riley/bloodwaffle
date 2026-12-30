@@ -332,3 +332,64 @@ The composer keeps drafts in memory by default. **Settings → Restore draft tex
 Set `BLOODWAFFLE_PORT=18798` in the Compose project’s `.env` file and run `docker compose up -d --build`. Open `http://127.0.0.1:18798` using a fresh login link. Compose keeps the loopback mapping, listener and health check on the same port (default 8798). Changing only the published port can cause Host or Origin validation to reject requests. A shell value takes precedence over `.env`. The Compose smoke test reads its own server’s port and checks its loopback mapping before making any HTTP request.
 
 Back up the site and workspace before upgrading. Recreate the service with the same Compose project name to reuse both volumes. Avoid `down -v` on a live deployment. The service restarts unless explicitly stopped. The disposable Compose test checks login, health and data preservation across container recreation.
+
+### Standalone image
+
+The image health check reads the listener from `bloodwaffle status` in the default data directory and requests only its loopback health endpoint. Use the same port for both sides of the mapping. The default is 8798. For a different port, pass the complete server command since arguments after the image replace its default command.
+
+```sh
+docker build -t bloodwaffle-local .
+port=18798
+docker run --name bloodwaffle-local --detach --init \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --publish "127.0.0.1:$port:$port" \
+  --volume bloodwaffle-home:/home/waffle --volume bloodwaffle-project:/workspace \
+  bloodwaffle-local server --host 0.0.0.0 --no-login-link --folder /workspace --port "$port"
+docker exec bloodwaffle-local bloodwaffle status
+```
+
+`BLOODWAFFLE_PORT` is a Compose input. For a standalone container, use `--port` as shown. If you also move the site with `--dir /workspace-data`, provide a private writable data volume there and add `--health-cmd '/opt/bloodwaffle/image-health --dir /workspace-data'` before the image name. Pass the same directory to `status` and `login`.
+
+### Mount a development project
+
+The service account has UID 1000. Start with a dedicated checkout owned by that UID in the container. Group write access can allow new files, but the editor also checks ownership of existing files. On Linux, a separate checkout created as the matching user avoids changing permissions across a shared repository. Docker Desktop may translate ownership. Check from inside the container after configuring your mount.
+
+```sh
+docker compose run --rm --no-deps --entrypoint sh bloodwaffle -ec '
+  id
+  stat -c "%u:%g %a %n" /workspace
+  file=$(mktemp /workspace/.write-check.XXXXXX)
+  rm "$file"
+  if [ -f README.md ]; then
+    stat -c "%u:%g %a %n" README.md
+    test "$(stat -c %u README.md)" = "$(id -u)" && test -w README.md
+  fi
+'
+```
+
+The runtime contains Git, Bash and search tools. Add the test tools your project needs in a derived image. For example, after building `bloodwaffle-local` above, save this as `Dockerfile.project`.
+
+```dockerfile
+FROM bloodwaffle-local
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pytest \
+    && rm -rf /var/lib/apt/lists/*
+USER waffle
+```
+
+Use a local `compose.override.yaml` to select this build and replace the workspace volume. The example CPU, memory and process limits are optional. Size them for your largest build and test run, including worker processes and the server.
+
+```yaml
+services:
+  bloodwaffle:
+    build:
+      context: .
+      dockerfile: Dockerfile.project
+    volumes:
+      - /absolute/path/to/checkout:/workspace
+    cpus: "2.0"
+    mem_limit: 2g
+    pids_limit: 256
+```
+
+Run `docker compose config` to confirm the loopback mapping, user restrictions and intended mount. Then run `docker compose build`, check ownership as above and try `docker compose run --rm --no-deps --entrypoint python3 bloodwaffle -m pytest` before starting the service.

@@ -335,6 +335,9 @@ jobs:
             export BW_WINDOW_TEST=build/mac-window
           fi
           sh tests/mac.sh
+      - name: Exercise the packaged CLI, terminal and local Git review
+        if: hashFiles('tests/mac-release-smoke.mjs') != ''
+        run: node tests/mac-release-smoke.mjs build "v$(cat version.txt)"
       - name: Test noisy startup and request macOS termination of the owner and client
         if: matrix.arch == 'arm64'
         run: |
@@ -350,12 +353,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - *checkout-target
-      - name: Check .env port selection and a conflicting shell override
+      - name: Check the image and the default, .env and shell-selected Compose ports
         run: |
           test ! -e .env
+          unset BLOODWAFFLE_PORT
+          if [ -f tests/direct-image.sh ]; then
+            sh tests/direct-image.sh
+            sh tests/compose.sh 8798
+          fi
           echo BLOODWAFFLE_PORT=18798 > .env
-          sh tests/compose.sh
-          BLOODWAFFLE_PORT=18799 sh tests/compose.sh
+          sh tests/compose.sh 18798
+          BLOODWAFFLE_PORT=18799 sh tests/compose.sh 18799
 
   release-please:
     needs: [mac-test, web, container]
@@ -487,8 +495,10 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            tests/fixture.mjs
             tests/fixture-port.mjs
             tests/mac-smoke.mjs
+            tests/mac-release-smoke.mjs
       - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -499,6 +509,7 @@ jobs:
         env:
           EXPECTED: ${{ needs.sign-macos.outputs[matrix.arch] }}
           ARCH: ${{ matrix.arch }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -eu
           archive="dist/bloodwaffle_darwin_${ARCH}.tar.gz"
@@ -512,10 +523,7 @@ jobs:
           spctl --assess --type execute "$app"
           node_bin="$(node -p process.execPath)"
           env -i HOME="$root" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$TMPDIR" \
-            BLOODWAFFLE_DIR="$root/site" BLOODWAFFLE_FOLDER="$root/project" \
-            "$node_bin" tests/mac-smoke.mjs "$app/Contents/MacOS/Bloodwaffle"
-          test -s "$root/site/site.json"
-          test ! -e "$root/site/server.json"
+            "$node_bin" tests/mac-release-smoke.mjs "$root" "$TAG"
           echo "$ARCH=$EXPECTED" >> "$GITHUB_OUTPUT"
 
   publish:
