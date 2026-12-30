@@ -132,9 +132,28 @@ test("Node has an explicit local floor and a tested major in CI", () => {
   }
 });
 
+test("both Mac host jobs select Xcode before compiling", () => {
+  const { cache, compiler, intel } = workflow("mac-host").jobs;
+  const selector = (step) => step.run?.includes("sh scripts/select-xcode.sh");
+  assert(!cache.steps.some(selector));
+  for (const { steps } of [compiler, intel]) {
+    const select = steps.findIndex(selector);
+    const build = steps.findIndex((step) => step.run?.includes("blood build"));
+    assert(select >= 0 && !steps[select].if && select < build);
+    assert.match(steps[select].run, /DEVELOPER_DIR=.*GITHUB_ENV/);
+  }
+});
+
 test("the Intel developer path tracks its direct inputs", () => {
-  const paths = workflow("mac-host").on.pull_request.paths;
+  const { on } = workflow("mac-host");
+  const paths = on.pull_request.paths;
+  assert.deepEqual(on.push.paths, paths);
   for (const path of [
+    ".github/workflows/mac-host.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/homebrew.yml",
+    ".github/workflows/storage-benchmark.yml",
+    "Dockerfile",
     "mac/**",
     "src/**",
     "web/**",

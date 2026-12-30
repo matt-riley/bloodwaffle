@@ -228,6 +228,7 @@ let model = "",
   connected = true;
 const drafts = new Map(),
   revisions = new Map(),
+  pendingApprovals = new Set(),
   folded = new Set();
 let pendingSend = null,
   startupRetry = null,
@@ -3259,6 +3260,9 @@ function agentDialog(turn, review = null) {
         : '<textarea name="text" rows="4" aria-label="Response"></textarea>';
   const confirm = d.method === "confirm";
   const preview = confirm ? toolPreview(d) : [["Message", d.message]];
+  const key = JSON.stringify([turn.id, turn.token, turn.name]);
+  // Escape can dismiss the review while its response is still in flight.
+  if (pendingApprovals.has(key)) return toast("Updating approvals…");
   dialog(
     d.title || "Approval required",
     '<p class="approvalTime" role="timer"></p>' +
@@ -3309,6 +3313,7 @@ function agentDialog(turn, review = null) {
     if (form.inert || !form.isConnected || !modal.open || credential !== auth)
       return;
     form.inert = true;
+    pendingApprovals.add(key);
     try {
       const checked = review && (await api("state", { id: turn.id }));
       if (!form.isConnected || !modal.open || credential !== auth) return;
@@ -3335,10 +3340,13 @@ function agentDialog(turn, review = null) {
           text,
         }),
       );
+      // Keep the form inert and the old approval behind the modal until
+      // the session exposes the next decision, even if its title is identical.
+      await refresh(true);
     } finally {
+      pendingApprovals.delete(key);
       if (form.isConnected) modal.close();
     }
-    await refresh(true);
   }
 }
 
@@ -3364,12 +3372,24 @@ function disposeTerminal(session) {
 }
 async function endTerminal() {
   const session = shell;
-  if (!session) return;
+  if (!session || session.closing) return;
+  session.closing = true;
+  $("#panel [data-act=term-end]").disabled = true;
+  session.cancel();
+  // The server removes the handle on close. Let the current packet finish
+  // first, including its normal error handling, and don't start a new one.
+  await session.pending?.catch(() => {});
+  if (terminals.get(session.id) !== session) return;
   if (!session.ended) {
     try {
       await api("term-close", { id: session.id, token: session.token });
     } catch (e) {
-      if (e.status !== 404) throw e;
+      if (e.status !== 404) {
+        session.closing = false;
+        if (shell === session) $("#panel [data-act=term-end]").disabled = false;
+        session.wake();
+        throw e;
+      }
     }
   }
   if (shell === session) closePanel();
@@ -3686,6 +3706,7 @@ async function terminal() {
     shell = previous;
     el.replaceWith(previous.el);
     previous.heading = $("#panel .panelbar strong");
+    $("#panel [data-act=term-end]").disabled = previous.closing;
     previous.resize.observe(previous.el);
     previous.fit.fit();
     previous.term.focus();
@@ -3727,6 +3748,8 @@ async function terminal() {
     el,
     fit,
     ended: false,
+    closing: false,
+    pending: null,
     heading: $("#panel .panelbar strong"),
     cancel: () => clearTimeout(timer),
     wake: () => {
@@ -3736,13 +3759,12 @@ async function terminal() {
   });
   terminals.set(id, s);
   let input = "",
-    active = false,
     packet = null,
     serial = 0,
     delay = 0,
     timer;
   term.onData((d) => {
-    if (s.ended || s !== shell) return;
+    if (s.ended || s.closing || s !== shell) return;
     if (input.length + d.length > 65536) {
       toast("Terminal input is full. Wait for the connection to catch up.");
       return;
@@ -3753,8 +3775,7 @@ async function terminal() {
     run(exchange);
   });
   async function exchange() {
-    if (terminals.get(id) !== s || active || s.ended) return;
-    active = true;
+    if (terminals.get(id) !== s || s.pending || s.ended || s.closing) return;
     try {
       if (!packet) {
         packet = {
@@ -3768,7 +3789,8 @@ async function terminal() {
         };
         input = "";
       }
-      const r = await api("term", packet);
+      s.pending = api("term", packet);
+      const r = await s.pending;
       if (terminals.get(id) !== s) return;
       delay = 0;
       s.heading.textContent = "Terminal";
@@ -3814,7 +3836,7 @@ async function terminal() {
       disposeTerminal(s);
       if (visible) throw e;
     } finally {
-      active = false;
+      s.pending = null;
     }
   }
   await exchange();
