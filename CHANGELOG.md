@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.0](https://github.com/matt-riley/bloodwaffle/compare/v0.1.9...v0.2.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **mac:** The Mac app and CLI require Apple silicon and macOS 26 or later.
+
+### Bug Fixes
+
+* **homebrew:** enforce Apple silicon and Tahoe for CLI upgrades ([dae73b2](https://github.com/matt-riley/bloodwaffle/commit/dae73b2fa188d500d342ac60d41b7d870c06aecd))
+
+
+### Build System
+
+* **mac:** require Apple silicon and macOS 26 ([716d3fa](https://github.com/matt-riley/bloodwaffle/commit/716d3fa78226c4365d3094a4b7cf12f99cb39c76))
+
 ## [0.1.9](https://github.com/matt-riley/bloodwaffle/compare/v0.1.8...v0.1.9) (2026-12-30)
 
 
