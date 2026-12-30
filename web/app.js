@@ -1,3 +1,4 @@
+import { activity, activityMarks } from "./activity.js";
 import {
   downloadName,
   saveDownload,
@@ -91,7 +92,15 @@ function icon(key) {
 }
 const esc = escapeText;
 const ell = (value) => '<span class="ellipsis">' + esc(value) + "</span>";
-const button = (act, text, glyph = "", id = "", cls = "row", pressed) =>
+const button = (
+  act,
+  text,
+  glyph = "",
+  id = "",
+  cls = "row",
+  pressed,
+  labels = [],
+) =>
   '<button type="button" data-act="' +
   act +
   '" data-id="' +
@@ -107,9 +116,21 @@ const button = (act, text, glyph = "", id = "", cls = "row", pressed) =>
       '"' +
       (id === selected ? ' aria-current="page"' : "")
     : "") +
+  (labels.length
+    ? ' aria-label="' +
+      esc(text) +
+      '" aria-description="' +
+      labels.join(", ") +
+      '"'
+    : "") +
   ">" +
   icon(glyph) +
   ell(text) +
+  (labels.length
+    ? '<span class="activity-list" aria-hidden="true">' +
+      activityMarks(labels) +
+      "</span>"
+    : "") +
   "</button>";
 const ib = (act, text, glyph, id = "", cls = "") =>
   '<button type="button" data-act="' +
@@ -943,6 +964,8 @@ async function refresh(force = false, route = null) {
     state = next;
     if (!previous) loadTabDrafts();
     if (previous?.selected === state.selected) {
+      const earlier = activity(old, previous).join(", ");
+      const current = activity(item(), state).join(", ");
       const dialog = state.live?.dialogs?.find(
         (d) => !previous.live?.dialogs?.some((old) => old.id === d.id),
       );
@@ -950,13 +973,16 @@ async function refresh(force = false, route = null) {
       const reply = state.events?.findLast(
         (e) => e.id > last && ["assistant", "error"].includes(e.kind),
       );
-      if (dialog || reply)
+      if (dialog || reply || (current && earlier !== current))
         $("#updates").replaceChildren(
           document.createTextNode(
             dialog
               ? "Approval required. " + dialog.title
-              : (reply.kind === "error" ? "Error. " : "Reply complete. ") +
-                  reply.text.slice(0, 240),
+              : reply
+                ? current === "Stopped" || current === "Failed"
+                  ? current + ". " + reply.text.slice(0, 240)
+                  : "Reply complete. " + reply.text.slice(0, 240)
+                : current,
           ),
         );
     } else $("#updates").textContent = "";
@@ -1131,6 +1157,7 @@ function setDrawer(open) {
 small.addEventListener("change", () => setDrawer(false));
 
 function branch(p, depth = 0) {
+  const labels = activity(p, state);
   return (
     '<div class="branch ' +
     (depth ? "nested " : "") +
@@ -1138,8 +1165,8 @@ function branch(p, depth = 0) {
     '" style="--level:' +
     depth +
     '">' +
-    button("open", p.name, itemIcon(p), p.id, "item") +
-    (p.awaitingTool && worker(p)
+    button("open", p.name, itemIcon(p), p.id, "item", undefined, labels) +
+    (p.awaitingTool && worker(p) && labels[0] === "Needs you"
       ? ib(
           "review-tool",
           "Review tool in " + p.name,
@@ -1147,11 +1174,7 @@ function branch(p, depth = 0) {
           p.id,
           "reviewTool",
         )
-      : p.running
-        ? '<span class="status busy" title="Running"></span>'
-        : p.pending
-          ? "<small>" + p.pending + "</small>"
-          : "") +
+      : "") +
     ib("menu", p.name + " options", "more", p.id, "more") +
     "</div>"
   );
@@ -1319,9 +1342,9 @@ function renderBar(p) {
     $("#bar"),
     ib("rail", "Show sidebar", "expand", "", "collapse") +
       place +
-      "<h2>" +
+      '<div class="bar-title"><h2>' +
       esc(p?.name || "Bloodwaffle") +
-      "</h2>" +
+      '</h2><div class="activity-list"></div></div>' +
       (p ? ib("menu", "Item options", "more", p.id, "narrow-only") : "") +
       '<span class="end"></span>' +
       '<small class="presence ellipsis" hidden></small>' +
@@ -1330,6 +1353,7 @@ function renderBar(p) {
   );
   // A peer can leave between pointer-down and pointer-up. Keep the
   // pressed controls mounted when only the presence label changes.
+  setHTML($("#bar .activity-list"), activityMarks(activity(p, state)));
   const presence = $("#bar .presence");
   if (presence.textContent !== online) {
     presence.textContent = online;
@@ -1368,6 +1392,15 @@ function render(unchangedRows = false, unchangedDocument = false) {
     applet = p?.kind === "widget";
   document.title = (p ? p.name + " · " : "") + "Bloodwaffle";
   if (!unchangedRows) renderRail();
+  else if (p?.kind === "session") {
+    const labels = activity(p, state);
+    for (const marks of $("#tree").querySelectorAll(
+      ".branch.selected .activity-list",
+    )) {
+      setHTML(marks, activityMarks(labels));
+      marks.parentElement.setAttribute("aria-description", labels.join(", "));
+    }
+  }
   renderBar(p);
   const strip = $("#contextActions");
   strip.hidden = !state.status || !!edit;
@@ -1454,18 +1487,12 @@ function renderWelcome(canRun, setup) {
   hint.hidden = !hint.textContent;
 }
 function composerStatus(p) {
-  if (p.awaitingTool && worker(p)) return "Tool approval needed";
-  if (p.running) return '<span class="status busy"></span>Working…';
+  if (p.running) return "";
   if (!worker(p)) return names[p.role];
   if (mode === "message") return "Team chat";
-  if (!state.models.length)
-    return (
-      '<span class="status off"></span>' +
-      button("model", "No model", "", "", "small")
-    );
-  if (model && !state.models.includes(model))
-    return '<span class="status off"></span>Choose a model';
-  return '<span class="status"></span>Agent ready';
+  if (!state.models.length) return button("model", "No model", "", "", "small");
+  if (model && !state.models.includes(model)) return "Choose a model";
+  return p.kind === "session" ? "" : "Agent ready";
 }
 // A session can start another turn (or the server can restart) while this
 // control is on screen. Capture the displayed turn, including its instance.
@@ -1760,7 +1787,7 @@ function renderChat(p) {
     p.id +
     '"></div><div class="blank">Start the conversation.</div>' +
     '<div class="runReview"></div>' +
-    '<article class="entry live"><div class="author"><span class="status busy"></span><strong>Bloodwaffle</strong><small></small></div>' +
+    '<article class="entry live"><div class="author"><img width="20" height="20" alt="" src="/waffle-20.svg"><strong>Bloodwaffle</strong><small></small></div>' +
     '<div class="body"></div><details><summary>Progress</summary><pre></pre></details><div class="dialogs"></div></article>';
   setHTML(el, layout);
   renderEvents(el.firstElementChild, p);
@@ -1779,7 +1806,7 @@ function renderChat(p) {
   el.querySelector(".blank").hidden = p.running || !!state.events.length;
   const tail = el.lastElementChild;
   tail.hidden = !p.running;
-  streamText(tail.querySelector("small"), live.tool || "Working…");
+  streamText(tail.querySelector("small"), live.tool || activity(p, state)[0]);
   streamText(tail.querySelector(".body"), live.partial);
   const progress = tail.querySelector("details");
   progress.hidden = !live.progress;

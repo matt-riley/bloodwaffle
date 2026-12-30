@@ -37,14 +37,8 @@ struct Conversation: View {
                             }
                             if place.running {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    HStack {
-                                        if state.pendingDecision != nil {
-                                            Label("Waiting for review", systemImage: "pause.circle").foregroundStyle(Reading.attention)
-                                        } else {
-                                            ProgressView().controlSize(.small)
-                                            Text(state.live.tool.isEmpty ? "Working…" : state.live.tool)
-                                                .font(Reading.label).foregroundStyle(Reading.running)
-                                        }
+                                    if !state.live.tool.isEmpty {
+                                        Text(state.live.tool).font(Reading.label).foregroundStyle(Reading.running)
                                     }
                                     if !state.live.partial.isEmpty {
                                         Text(verbatim: state.live.partial).readingProse().textSelection(.enabled)

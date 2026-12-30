@@ -83,6 +83,7 @@ struct NativeIntegration {
         _ = NSApplication.shared
         await verifyVimOperators()
         try await verifyEditorNavigation()
+        try verifyActivity()
         verifyRichMarkdown()
         verifyReadingStyle()
         let sourcePath = "Samples/edit.swift"

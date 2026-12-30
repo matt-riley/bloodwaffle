@@ -129,17 +129,14 @@ struct Sidebar: View {
                             }.buttonStyle(.plain).accessibilityLabel("Toggle \(place.name)")
                         }
                         Image(systemName: place.icon).foregroundStyle(.secondary)
-                        Text(place.name).lineLimit(1).fontWeight(place.isSpace ? .semibold : .regular)
-                        Spacer(minLength: 0)
-                        if place.pending > 0 && place.canWrite && store.snapshot?.work == true {
-                            Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                                .help("\(place.pending) pending requests")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(place.name).lineLimit(1).fontWeight(place.isSpace ? .semibold : .regular)
+                            if place.kind == "session", let state = store.snapshot {
+                                ActivityMarks(labels: state.activity(for: place), sidebar: true)
+                            }
                         }
-                        if place.needsToolReview && store.snapshot?.work == true {
-                            Image(systemName: "hammer.fill").foregroundStyle(.orange)
-                                .help("Tool approval needed").accessibilityLabel("Tool approval needed")
-                        } else if place.running { ProgressView().controlSize(.mini) }
-                        else if place.pinned { Image(systemName: "pin.fill").font(.caption2) }
+                        Spacer(minLength: 0)
+                        if place.pinned { Image(systemName: "pin.fill").font(.caption2) }
                     }
                     .padding(.leading, CGFloat(min(node.depth, 5)) * 11 + (node.branch ? 0 : 18))
                     .frame(minHeight: 27).contentShape(Rectangle()).help(place.name).tag(place.id)
