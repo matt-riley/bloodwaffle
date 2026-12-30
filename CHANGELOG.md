@@ -5,7 +5,6 @@
 
 ### Bug Fixes
 
-* announce widget confirmations and restore focus after replacement ([5fcfcc8](https://github.com/matt-riley/bloodwaffle/commit/5fcfcc80e1ace613a1b1f300d680ae1206f972a8))
 * announce widget confirmations and restore focus after replacement ([b35563f](https://github.com/matt-riley/bloodwaffle/commit/b35563ff8b23f98a5c2abbc2e941314234767bb2))
 
 ## [0.1.8](https://github.com/matt-riley/bloodwaffle/compare/v0.1.7...v0.1.8) (2026-12-30)
