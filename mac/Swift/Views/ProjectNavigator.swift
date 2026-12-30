@@ -304,7 +304,9 @@ struct SearchResultRow: View {
 
     private var background: Color {
         guard selected else { return .clear }
-        return Color(nsColor: appearsActive ? .selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor)
+        guard appearsActive else { return Color(nsColor: .unemphasizedSelectedTextBackgroundColor) }
+        // A custom pale highlight can resolve to mid-grey behind white text in Dark Mode.
+        return Color(nsColor: .selectedTextBackgroundColor).mix(with: Color(nsColor: .textBackgroundColor), by: 0.35)
     }
 
     private func highlighted(_ content: String) -> Text {
@@ -330,6 +332,14 @@ struct SearchResultRow: View {
         .padding(.horizontal, 10).padding(.vertical, 6)
         .foregroundStyle(foreground)
         .background(background, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(alignment: .leading) {
+            if selected {
+                Capsule().fill(foreground).frame(width: 2)
+                    .fixtureTarget(shortcut.isEmpty ? "searchSelection" : "commandSelection")
+                    .padding(.vertical, 6).padding(.leading, 3)
+                    .accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
         .contentShape(Rectangle())
         .help([title, subtitle, snippet ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
     }

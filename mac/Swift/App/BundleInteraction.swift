@@ -129,6 +129,7 @@ struct BundleInteraction {
                 try await verifyReadingSize()
             }
             try await verifyWorkspacePanes()
+            try await verifySearchSelection()
             guard let first = state.events.first else { throw ClientError.malformed }
             store.go(to: WorkspaceHit(id: id, event: first.id, name: "", kind: "session", snippet: ""))
             try await wait("The first search hit was outside the transcript.") {
@@ -192,6 +193,37 @@ struct BundleInteraction {
 }
 
 private extension BundleInteraction {
+    func verifySearchSelection() async throws {
+        guard let prompt = control(PromptText.self, in: window.contentView),
+              window.makeFirstResponder(prompt) else { throw ClientError.malformed }
+        let selection = prompt.selectedRange()
+        WorkspaceCommand.search.perform(in: store)
+        try await wait("Workspace search did not focus the field.") {
+            control(NSSearchField.self, in: window.attachedSheet?.contentView)?.currentEditor() != nil
+        }
+        guard let sheet = window.attachedSheet,
+              let field = control(NSSearchField.self, in: sheet.contentView),
+              let editor = field.currentEditor() as? NSTextView else { throw ClientError.malformed }
+        editor.insertText(">", replacementRange: NSRange(location: 0, length: 0))
+        func marker() -> NSRect? {
+            guard let mark = find("commandSelection", in: sheet.contentView) else { return nil }
+            let visible = mark.bounds.intersection(mark.visibleRect)
+            return visible.isEmpty ? nil : mark.convert(visible, to: nil)
+        }
+        try await wait("The selected command had no visible marker.") { marker()?.width == 2 }
+        guard let first = marker() else { throw ClientError.malformed }
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await wait("Down did not move the selection while keeping the search field active.") {
+            guard let next = marker() else { return false }
+            return next.midY < first.midY && field.stringValue == ">" && sheet.firstResponder === editor
+        }
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await wait("Escape did not return to the original insertion point.") {
+            !store.showSearch && window.attachedSheet == nil && window.firstResponder === prompt &&
+                prompt.selectedRange() == selection && prompt.string == "Review the examples."
+        }
+    }
+
     func verifyWorkspacePanes() async throws {
         guard let prompt = control(PromptText.self, in: window.contentView),
               !store.detailsVisible, !store.showFiles, window.makeFirstResponder(prompt)
