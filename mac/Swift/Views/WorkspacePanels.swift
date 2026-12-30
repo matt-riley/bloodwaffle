@@ -264,34 +264,28 @@ struct AwaitingApproval: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Awaiting approval").font(.title2.bold())
+                Text("Needs you").font(.title2.bold())
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text("Select a session to review a waiting tool or the oldest pending request.")
-                .foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
-            let pending = store.snapshot?.awaitingReview ?? []
-            List(pending) { item in
+            let pending = store.snapshot?.reviewRoutes ?? []
+            let tree = SidebarTree(store.snapshot?.rows ?? [])
+            List(pending) { route in
                 Button {
-                    dismiss()
-                    store.openRequest(item)
+                    store.openReview(route)
                 } label: {
                     HStack {
-                        Label(store.snapshot?.path(to: item) ?? item.name, systemImage: "bubble.left")
+                        Label(tree.label(for: route.place),
+                              systemImage: route.event == nil ? "hand.raised" : "bubble.left")
                         Spacer()
-                        if item.needsToolReview {
-                            Label("Tool approval", systemImage: "hammer.fill").foregroundStyle(Reading.attention)
-                        }
-                        if item.pending > 0 {
-                            Text(item.pending.formatted() + (item.pending == 1 ? " request" : " requests"))
-                                .foregroundStyle(Reading.secondary)
-                        }
+                        Text(route.event == nil ? "Tool approval" : route.count == 1
+                             ? "Run request" : "\(route.count) requests · Oldest first")
                         Image(systemName: "chevron.right")
                     }.contentShape(Rectangle()).padding(.vertical, 6)
                 }.buttonStyle(.plain)
             }
             .overlay {
-                if pending.isEmpty { ContentUnavailableView("No outstanding requests", systemImage: "checkmark.circle") }
+                if pending.isEmpty { ContentUnavailableView("No outstanding decisions", systemImage: "checkmark.circle") }
             }
         }.padding(16).frame(width: 550, height: 420)
     }
