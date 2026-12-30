@@ -1,6 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -24,12 +31,12 @@ function checkLinux(file, header) {
 
 // The SwiftUI client first shipped in 0.1.6. Retried older downloads use
 // their original manifest, independently of the workflow's checkout.
-function checkNativeBundle(file, version, contents, member, tar) {
+function checkNativeBundle(file, version, contents, member, modes) {
   const [major, minor, patch] = version.split(".").map(BigInt);
   if (major === 0n && (minor === 0n || (minor === 1n && patch < 6n))) return;
   const app = "Bloodwaffle.app/Contents/";
   for (const name of ["Bloodwaffle", "bloodwaffle-server"]) {
-    if (!/^-[r-][w-]x/.test(tar("-tvzf", file, app + "MacOS/" + name))) {
+    if (!/^-[r-][w-]x/.test(modes.get(app + "MacOS/" + name) || "")) {
       throw new Error(file + " must contain executable " + name);
     }
   }
@@ -89,81 +96,108 @@ function checkNativeBundle(file, version, contents, member, tar) {
   }
 }
 
+function parseTarVerboseLine(line) {
+  // Support GNU tar (YYYY-MM-DD HH:MM[:SS]) and bsdtar (Mon DD / DD Mon HH:MM|YYYY).
+  const match =
+    /^([-dlbcps][-rwxstST]{9})\S*\s+.*?(?:\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?|(?:[A-Z][a-z]{2}\s+\d{1,2}|\d{1,2}\s+[A-Z][a-z]{2})\s+(?:\d{2}:\d{2}|\d{4}))\s+(.+)$/.exec(
+      line,
+    );
+  if (!match) return null;
+  return { mode: match[1], name: match[2] };
+}
+
 function validate(dir, file, sha, version, mac) {
   const data = readFileSync(join(dir, file));
-  const tar = (...args) =>
-    execFileSync("tar", args, { cwd: dir, encoding: "utf8" }).trim();
-  const member = (name) =>
-    execFileSync("tar", ["-xOzf", file, name], {
-      cwd: dir,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  const paths = tar("-tzf", file).split("\n");
-  const contents = new Set(paths);
-  if (
-    contents.size !== paths.length ||
-    paths.some(
-      (name) =>
-        name.startsWith("/") ||
-        name.split("/").some((part) => part === "." || part === "..") ||
-        name.includes("//"),
-    ) ||
-    tar("-tvzf", file)
-      .split("\n")
-      .some((line) => !/^[-d]/.test(line))
-  )
-    throw new Error(file + " has unsafe or duplicate archive entries");
-  if (!/^-[r-][w-]x/.test(tar("-tvzf", file, "bloodwaffle")))
-    throw new Error(file + " must contain an executable CLI");
-  if (!mac) checkLinux(file, member("bloodwaffle"));
-  const entries = [
-    "bloodwaffle",
-    "version.txt",
-    "COMMIT",
-    "README.md",
-    "NOTICE.txt",
-    "LICENSE",
-    "notices/Earendil-LICENSE",
-    "notices/Blood-LICENSE",
-    "notices/LICENSE-xterm",
-    "notices/LICENSE-fit",
-    "notices/UNICODE-LICENSE.txt",
-    "notices/THIRD-PARTY-NOTICES.md",
-  ];
-  if (mac)
-    entries.push(
-      "Bloodwaffle.app/Contents/Info.plist",
-      "Bloodwaffle.app/Contents/Resources/Bloodwaffle.icns",
-      "Bloodwaffle.app/Contents/Resources/NOTICE.txt",
-      "Bloodwaffle.app/Contents/MacOS/Bloodwaffle",
-      "Bloodwaffle.app/Contents/MacOS/bloodwaffle-server",
-    );
-  for (const entry of entries) {
-    if (!contents.has(entry)) throw new Error(file + " is missing " + entry);
+  const listing = execFileSync("tar", ["-tvzf", file], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+    maxBuffer: 16 * 1024 * 1024,
+  })
+    .trimEnd()
+    .split("\n")
+    .filter(Boolean);
+  const paths = [];
+  const contents = new Set();
+  const modes = new Map();
+  for (const line of listing) {
+    const entry = parseTarVerboseLine(line);
+    if (!entry || !/^[-d]/.test(entry.mode))
+      throw new Error(file + " has unsafe or duplicate archive entries");
+    const { mode, name } = entry;
+    const normalized = name.endsWith("/") ? name.slice(0, -1) : name;
+    if (
+      !normalized ||
+      name.startsWith("/") ||
+      name.includes("//") ||
+      normalized.split("/").some((part) => part === "." || part === "..") ||
+      contents.has(normalized)
+    )
+      throw new Error(file + " has unsafe or duplicate archive entries");
+    paths.push(name);
+    contents.add(normalized);
+    modes.set(normalized, mode);
   }
-  if (tar("-xOzf", file, "COMMIT") !== sha)
-    throw new Error(file + " has the wrong commit");
-  if (tar("-xOzf", file, "version.txt") !== version)
-    throw new Error(file + " has the wrong version");
-  if (mac) checkNativeBundle(file, version, contents, member, tar);
-  const notice = member("NOTICE.txt");
-  if (
-    mac &&
-    !notice.equals(member("Bloodwaffle.app/Contents/Resources/NOTICE.txt"))
-  )
-    throw new Error(file + " has mismatched app NOTICE.txt");
-  for (const name of [
-    "LICENSE",
-    ...paths.filter((p) => p.startsWith("notices/") && !p.endsWith("/")),
-  ]) {
-    const source = member(name);
-    const section = Buffer.concat([
-      Buffer.from("----- " + name.split("/").at(-1) + " -----\n"),
-      source,
-      Buffer.from("\n"),
-    ]);
-    if (!source.length || !notice.includes(section))
-      throw new Error(file + " has incomplete NOTICE.txt for " + name);
+  if (!/^-[r-][w-]x/.test(modes.get("bloodwaffle") || ""))
+    throw new Error(file + " must contain an executable CLI");
+  const root = mkdtempSync(join(tmpdir(), "bloodwaffle-verify-"));
+  try {
+    execFileSync("tar", ["-xzf", join(dir, file), "-C", root], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const member = (name) => readFileSync(join(root, name));
+    if (!mac) checkLinux(file, member("bloodwaffle"));
+    const entries = [
+      "bloodwaffle",
+      "version.txt",
+      "COMMIT",
+      "README.md",
+      "NOTICE.txt",
+      "LICENSE",
+      "notices/Earendil-LICENSE",
+      "notices/Blood-LICENSE",
+      "notices/LICENSE-xterm",
+      "notices/LICENSE-fit",
+      "notices/UNICODE-LICENSE.txt",
+      "notices/THIRD-PARTY-NOTICES.md",
+    ];
+    if (mac)
+      entries.push(
+        "Bloodwaffle.app/Contents/Info.plist",
+        "Bloodwaffle.app/Contents/Resources/Bloodwaffle.icns",
+        "Bloodwaffle.app/Contents/Resources/NOTICE.txt",
+        "Bloodwaffle.app/Contents/MacOS/Bloodwaffle",
+        "Bloodwaffle.app/Contents/MacOS/bloodwaffle-server",
+      );
+    for (const entry of entries) {
+      if (!contents.has(entry)) throw new Error(file + " is missing " + entry);
+    }
+    if (member("COMMIT").toString("utf8").trim() !== sha)
+      throw new Error(file + " has the wrong commit");
+    if (member("version.txt").toString("utf8").trim() !== version)
+      throw new Error(file + " has the wrong version");
+    if (mac) checkNativeBundle(file, version, contents, member, modes);
+    const notice = member("NOTICE.txt");
+    if (
+      mac &&
+      !notice.equals(member("Bloodwaffle.app/Contents/Resources/NOTICE.txt"))
+    )
+      throw new Error(file + " has mismatched app NOTICE.txt");
+    for (const name of [
+      "LICENSE",
+      ...paths.filter((p) => p.startsWith("notices/") && !p.endsWith("/")),
+    ]) {
+      const source = member(name);
+      const section = Buffer.concat([
+        Buffer.from("----- " + name.split("/").at(-1) + " -----\n"),
+        source,
+        Buffer.from("\n"),
+      ]);
+      if (!source.length || !notice.includes(section))
+        throw new Error(file + " has incomplete NOTICE.txt for " + name);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
   return createHash("sha256").update(data).digest("hex");
 }
@@ -456,8 +490,8 @@ export function verifyOutcome(env, gh) {
   if (mode === "publish" && env.PUBLISH_RESULT !== "success")
     throw new Error(`The publish job did not succeed for ${tag}`);
   const needsRun = mode === "publish" && canBeLatest(tag, history);
-  if ((run || needsRun) && (!runID.test(run) || env.TRACK_RESULT !== "success"))
-    throw new Error(`The dispatched run for ${tag} did not succeed`);
+  if ((run || needsRun) && !runID.test(run))
+    throw new Error(`Missing dispatched Homebrew run ID for ${tag}`);
   verifyAssets(history, tag, sha, false, undefined, mode === "published");
   return tag;
 }

@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as releases from "../scripts/publish.mjs";
 import { publish, releaseTarget, verifyArchives } from "../scripts/publish.mjs";
-import { renderTap } from "../scripts/homebrew.mjs";
+import { renderTap, renderTapFromApi } from "../scripts/homebrew.mjs";
 import * as mac from "../scripts/sign-macos.mjs";
 
 const commit = "a".repeat(40);
@@ -462,7 +462,6 @@ test("a stranded draft fails later green runs and a retry is idempotent", (t) =>
     PREPARED_TAG: tag,
     PREPARED_SHA: commit,
     PUBLISH_RESULT: "success",
-    TRACK_RESULT: "success",
     RUN_ID: receipt.run,
   };
   releases.verifyOutcome(verified, gh);
@@ -472,8 +471,12 @@ test("a stranded draft fails later green runs and a retry is idempotent", (t) =>
     /publish/i,
   );
   assert.throws(
-    () => releases.verifyOutcome({ ...verified, TRACK_RESULT: "failure" }, gh),
-    /run|dispatch/i,
+    () => releases.verifyOutcome({ ...verified, RUN_ID: "" }, gh),
+    /run ID|dispatch/i,
+  );
+  assert.throws(
+    () => releases.verifyOutcome({ ...verified, RUN_ID: "bad" }, gh),
+    /run ID|dispatch/i,
   );
   assert.throws(
     () => releases.verifyOutcome({ ...verified, PREPARED_SHA: other }, gh),
@@ -487,7 +490,6 @@ test("a stranded draft fails later green runs and a retry is idempotent", (t) =>
       MODE: "published",
       RUN_ID: "",
       PUBLISH_RESULT: "skipped",
-      TRACK_RESULT: "skipped",
     },
     gh,
   );
@@ -573,7 +575,6 @@ test("historical repair preserves Latest and skips both Homebrew updates", (t) =
         PREPARED_TAG: remote.tag_name,
         PREPARED_SHA: commit,
         PUBLISH_RESULT: "success",
-        TRACK_RESULT: "skipped",
       },
       gh,
     );
@@ -877,5 +878,115 @@ test("Release Please tracks every version marker in the server and app", () => {
           : read(file),
       ),
     /Version in/,
+  );
+});
+
+test("single-extract validation rejects symlinks, hardlinks, traversal, absolute paths and duplicates", (t) => {
+  const { dir, bundle } = fixture(t, { version: "0.1.7" });
+  bundle();
+  const basePaths = [
+    "COMMIT",
+    "version.txt",
+    "LICENSE",
+    "README.md",
+    "bloodwaffle",
+    "notices",
+    "NOTICE.txt",
+  ];
+  const makeTar = (file, extraArgs) =>
+    execFileSync("tar", ["-czf", file, ...extraArgs], { cwd: dir });
+  const archive = "bloodwaffle_linux_amd64.tar.gz";
+
+  // 1. Symlink inside archive
+  const linkPath = join(dir, "evil-link");
+  execFileSync("ln", ["-s", "/etc/passwd", linkPath]);
+  makeTar(archive, [...basePaths, "evil-link"]);
+  assert.throws(
+    () => verifyArchives(dir, commit, "0.1.7", ["linux"]),
+    /unsafe or duplicate/i,
+  );
+  rmSync(linkPath);
+
+  // 2. Hardlink inside archive
+  const hardPath = join(dir, "evil-hard");
+  execFileSync("ln", [join(dir, "README.md"), hardPath]);
+  makeTar(archive, [...basePaths, "evil-hard"]);
+  assert.throws(
+    () => verifyArchives(dir, commit, "0.1.7", ["linux"]),
+    /unsafe or duplicate/i,
+  );
+  rmSync(hardPath);
+
+  // 3. Duplicate entry inside archive
+  makeTar(archive, [...basePaths, "README.md"]);
+  assert.throws(
+    () => verifyArchives(dir, commit, "0.1.7", ["linux"]),
+    /unsafe or duplicate/i,
+  );
+
+  // 4. Path traversal (`..`) inside archive (built with Python tarfile for portability)
+  const pyTar = (memberName) => {
+    const script = `
+import io, tarfile
+with tarfile.open(${JSON.stringify(join(dir, archive))}, "w:gz") as tf:
+    data = b"evil"
+    info = tarfile.TarInfo(name=${JSON.stringify(memberName)})
+    info.size = len(data)
+    info.mode = 0o644
+    tf.addfile(info, io.BytesIO(data))
+`;
+    execFileSync("python3", ["-c", script]);
+  };
+  pyTar("../escape");
+  assert.throws(
+    () => verifyArchives(dir, commit, "0.1.7", ["linux"]),
+    /unsafe or duplicate/i,
+  );
+
+  // 5. Absolute path inside archive
+  pyTar("/etc/evil");
+  assert.throws(
+    () => verifyArchives(dir, commit, "0.1.7", ["linux"]),
+    /unsafe or duplicate/i,
+  );
+
+  // 6. Clean archive succeeds and leaves no temp directories behind
+  bundle();
+  const before = new Set(
+    readdirSync(tmpdir()).filter((n) => n.startsWith("bloodwaffle-verify-")),
+  );
+  assert.equal(verifyArchives(dir, commit, "0.1.7", ["linux"]).digests.size, 2);
+  const after = readdirSync(tmpdir()).filter((n) =>
+    n.startsWith("bloodwaffle-verify-"),
+  );
+  assert.deepEqual(
+    after.filter((n) => !before.has(n)),
+    [],
+  );
+});
+
+test("renderTapFromApi verifies GitHub Release API asset digests and defaults to ad-hoc caveat", (t) => {
+  const { dir, gh, bundle, signed, remote } = fixture(t);
+  bundle();
+  publish(signed(env), gh, dir);
+  const { formula, cask } = renderTapFromApi(tagged, remote, [remote]);
+  assert.match(formula, /version "0\.1\.0"/);
+  assert.match(cask, /ad-hoc signed/);
+  assert.match(cask, /Gatekeeper may block it/);
+
+  const badDigest = {
+    ...remote,
+    assets: remote.assets.map((a, i) =>
+      i === 0 ? { ...a, digest: "sha256:" + "0".repeat(64) } : a,
+    ),
+  };
+  assert.throws(
+    () => renderTapFromApi(tagged, badDigest, [badDigest]),
+    /checksum/i,
+  );
+  const incomplete = { ...remote, assets: remote.assets.slice(0, 3) };
+  assert.throws(
+    () => renderTapFromApi(tagged, incomplete, [incomplete]),
+    /incomplete/i,
   );
 });

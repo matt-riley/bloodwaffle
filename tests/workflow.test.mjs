@@ -25,21 +25,53 @@ const branch = "refs/heads/main";
 const repo = "matt-riley/bloodwaffle";
 const homebrew = parse(readFileSync(".github/workflows/homebrew.yml", "utf8"));
 test("the tap publishes only the verified formula and cask", () => {
-  const { verify, publish } = homebrew.jobs;
-  assert.equal(publish.needs, "verify");
+  const { verify, "verify-macos": verifyMac, publish } = homebrew.jobs;
+  assert.equal(verify["runs-on"], "ubuntu-24.04");
+  assert.equal(verifyMac["runs-on"], "macos-26");
+  assert.doesNotMatch(JSON.stringify(homebrew), /macos-latest/);
+  assert.equal(verifyMac.needs, "verify");
+  assert.deepEqual(publish.needs, ["verify", "verify-macos"]);
   assert.deepEqual(
     publish.steps.slice(1).map(({ env }) => [env.TAP_PATH, env.CONTENT]),
     [
       ["Formula/bloodwaffle.rb", "${{ needs.verify.outputs.formula }}"],
-      ["Casks/bloodwaffle-app.rb", "${{ needs.verify.outputs.cask }}"],
+      [
+        "Casks/bloodwaffle-app.rb",
+        "${{ needs.verify-macos.outputs.cask || needs.verify.outputs.cask }}",
+      ],
     ],
   );
   assert.equal(publish.steps[1].run, publish.steps[2].run);
-  for (const name of ["formula", "cask"])
+  for (const name of ["formula", "cask", "darwin_digest"])
     assert.equal(
       verify.outputs[name],
       "${{ steps.prepare.outputs." + name + " }}",
     );
+  assert.equal(verifyMac.outputs.cask, "${{ steps.prepare.outputs.cask }}");
+  assert.equal(
+    jobAllows(verifyMac, {
+      needs: { verify: { result: "success" } },
+      vars: { MACOS_SIGNING: "disabled" },
+      github: { actor: "github-actions[bot]" },
+    }),
+    false,
+  );
+  assert.equal(
+    jobAllows(verifyMac, {
+      needs: { verify: { result: "success" } },
+      vars: { MACOS_SIGNING: "enabled" },
+      github: { actor: "github-actions[bot]" },
+    }),
+    true,
+  );
+  assert.equal(
+    jobAllows(verifyMac, {
+      needs: { verify: { result: "success" } },
+      vars: { MACOS_SIGNING: "disabled" },
+      github: { actor: "matt-riley" },
+    }),
+    true,
+  );
   assert.deepEqual(Object.keys(homebrew.on), ["workflow_dispatch"]);
   assert.deepEqual(homebrew.permissions, { contents: "read" });
   for (const wf of [homebrew, ci, checks, workflow, releasePlease]) {
@@ -339,14 +371,9 @@ test("each release commit has its own slot and publication is serialized", () =>
     release_sha: "${{ inputs.release_sha }}",
     no_cache: "${{ inputs.no_cache }}",
   });
-  const context = release(false);
-  assert(allows("track", context, false, false));
-  context.needs.publish.outputs.run = "";
-  assert(!allows("track", context, false, false));
-  assert.match(
-    jobs.track.steps.at(-1).run,
-    /gh run watch "\$RUN_ID".*--exit-status/,
-  );
+  assert.equal(jobs.track, undefined);
+  assert(!jobs["release-status"].needs.includes("track"));
+  assert.doesNotMatch(JSON.stringify(workflow), /TRACK_RESULT|gh run watch/);
 });
 
 test("CI is read-only, cancels stale runs and leaves release commits to release.yml", () => {
@@ -861,6 +888,7 @@ test("classify the paginated PR files without giving the classifier the API toke
   });
   assert.deepEqual(changes.outputs, {
     mac: "${{ steps.files.outputs.mac }}",
+    packaging: "${{ steps.packaging.outputs.packaging }}",
   });
   const { steps } = changes;
   const checkout = steps.find((step) =>
@@ -914,6 +942,146 @@ test("push and release builds always build and stage the Mac archive", () => {
     step.run?.includes("node scripts/sign-macos.mjs"),
   );
   assert.match(stage.run, /node scripts\/sign-macos\.mjs stage/);
+});
+
+test("release-only packaging steps and arm64 uploads are gated to releases and packaging PRs", () => {
+  const macSteps = jobs.mac.steps;
+  const linuxUpload = jobs.linux.steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  const macUpload = macSteps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  const rebuildStep = macSteps.find((step) =>
+    step.run?.includes("tests/mac-rebuild.sh"),
+  );
+  const homebrewStep = macSteps.find((step) =>
+    step.run?.includes("tests/homebrew.sh"),
+  );
+  const smokeStep = macSteps.find((step) =>
+    step.run?.includes("tests/mac-release-smoke.mjs"),
+  );
+
+  // linux_amd64 always uploads (consumed by web job); linux_arm64 only on releases.
+  assert.equal(
+    evaluate(linuxUpload.if, {
+      matrix: { platform: "linux_amd64" },
+      inputs: { release_sha: "" },
+    }),
+    "true",
+  );
+  assert.equal(
+    evaluate(linuxUpload.if, {
+      matrix: { platform: "linux_arm64" },
+      inputs: { release_sha: "" },
+    }),
+    "false",
+  );
+  assert.equal(
+    evaluate(linuxUpload.if, {
+      matrix: { platform: "linux_arm64" },
+      inputs: { release_sha: "a".repeat(40) },
+    }),
+    "true",
+  );
+
+  for (const step of [rebuildStep, homebrewStep, smokeStep, macUpload]) {
+    assert(step.if, step.name);
+    // Runs on release.yml
+    assert.equal(
+      evaluate(step.if, {
+        inputs: { release_sha: "a".repeat(40) },
+        github: { event_name: "workflow_dispatch" },
+        needs: { changes: { outputs: { packaging: "false" } } },
+      }),
+      "true",
+      step.name + " release",
+    );
+    // Runs on packaging PR
+    assert.equal(
+      evaluate(step.if, {
+        inputs: { release_sha: "" },
+        github: { event_name: "pull_request" },
+        needs: { changes: { outputs: { packaging: "true" } } },
+      }),
+      "true",
+      step.name + " packaging PR",
+    );
+    // Skipped on non-packaging PR
+    assert.equal(
+      evaluate(step.if, {
+        inputs: { release_sha: "" },
+        github: { event_name: "pull_request" },
+        needs: { changes: { outputs: { packaging: "false" } } },
+      }),
+      "false",
+      step.name + " non-packaging PR",
+    );
+    // Skipped on ordinary push
+    assert.equal(
+      evaluate(step.if, {
+        inputs: { release_sha: "" },
+        github: { event_name: "push" },
+        needs: { changes: { outputs: { packaging: "" } } },
+      }),
+      "false",
+      step.name + " push",
+    );
+  }
+
+  // Test the packaging classifier step in changes job.
+  const pkgStep = jobs.changes.steps.find((s) => s.id === "packaging");
+  const classify = (files, count = String(files.length)) => {
+    const out = mkdtempSync(join(tmpdir(), "bw-pkg-"));
+    try {
+      const tempDir = join(out, "tmp");
+      mkdirSync(tempDir);
+      const output = join(out, "output");
+      writeFileSync(output, "");
+      writeFileSync(
+        join(tempDir, "mac-ci-files.json"),
+        JSON.stringify([files]),
+      );
+      const res = spawnSync("bash", ["-ec", pkgStep.run], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          RUNNER_TEMP: tempDir,
+          GITHUB_OUTPUT: output,
+          CHANGED_FILES: count,
+        },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return readFileSync(output, "utf8").trim();
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  };
+  for (const filename of [
+    "scripts/mac.sh",
+    "scripts/mac-ci.mjs",
+    "scripts/package.sh",
+    "scripts/notices.sh",
+    "scripts/sign-macos.mjs",
+    "mac/Info.plist",
+    "LICENSE",
+    "notices/THIRD-PARTY-NOTICES.md",
+  ]) {
+    assert.equal(classify([{ filename }]), "packaging=true", filename);
+  }
+  assert.equal(
+    classify([{ filename: "web/app.js" }, { filename: "src/main.blood" }]),
+    "packaging=false",
+  );
+  assert.equal(
+    classify([{ filename: "docs/note.md", previous_filename: "LICENSE" }]),
+    "packaging=true",
+  );
+  // Truncated / mismatched count fails safe to true.
+  assert.equal(
+    classify([{ filename: "web/app.js" }], "3000"),
+    "packaging=true",
+  );
 });
 
 test("Mac checks skip only drafts and confirmed documentation changes", () => {

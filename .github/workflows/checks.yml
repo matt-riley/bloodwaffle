@@ -27,6 +27,7 @@ jobs:
       pull-requests: read
     outputs:
       mac: ${{ steps.files.outputs.mac }}
+      packaging: ${{ steps.packaging.outputs.packaging }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +51,28 @@ jobs:
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           HEAD_BRANCH: ${{ github.head_ref }}
         run: node scripts/mac-ci.mjs < "$RUNNER_TEMP/mac-ci-files.json" >> "$GITHUB_OUTPUT"
+      - id: packaging
+        env:
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const re = /^(scripts\/(mac.*|package\.sh|notices\.sh|sign-macos\.mjs)|mac\/Info\.plist|LICENSE|notices\/.*)$/;
+            let packaging = true;
+            try {
+              const pages = JSON.parse(fs.readFileSync(0, "utf8"));
+              const count = Number(process.env.CHANGED_FILES);
+              if (Array.isArray(pages) && count > 0 && count < 3000) {
+                const files = pages.flat();
+                if (files.length === count) {
+                  packaging = files.some((f) =>
+                    !f || re.test(f.filename) || (f.previous_filename && re.test(f.previous_filename))
+                  );
+                }
+              }
+            } catch {}
+            console.log("packaging=" + packaging);
+          ' < "$RUNNER_TEMP/mac-ci-files.json" >> "$GITHUB_OUTPUT"
 
   linux:
     name: Build and test ${{ matrix.platform }}
@@ -161,6 +184,7 @@ jobs:
         run: sh tests/linux-archive.sh
       - &upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.platform == 'linux_amd64' || inputs.release_sha != ''
         with:
           name: bloodwaffle-${{ env.TARGET }}
           path: dist/bloodwaffle_*.tar.gz
@@ -298,6 +322,7 @@ jobs:
           blood lint
           blood test
       - name: Verify the Mac bundle is rebuilt cleanly
+        if: inputs.release_sha != '' || (github.event_name == 'pull_request' && needs.changes.outputs.packaging != 'false')
         run: |
           touch build/Bloodwaffle.app/Contents/Resources/stale-test-file
           env -u TARGET sh scripts/mac.sh
@@ -306,6 +331,7 @@ jobs:
       - name: Package the Mac build
         run: sh scripts/package.sh
       - name: Verify the notices in a disposable Homebrew keg and app
+        if: inputs.release_sha != '' || (github.event_name == 'pull_request' && needs.changes.outputs.packaging != 'false')
         run: sh tests/homebrew.sh
       # Keep build products and installed dependencies out of archive tests.
       - name: Prepare a clean checkout for archive verification
@@ -365,7 +391,7 @@ jobs:
           fi
           sh tests/mac.sh
       - name: Exercise the packaged CLI, terminal and local Git review
-        if: hashFiles('tests/mac-release-smoke.mjs') != ''
+        if: hashFiles('tests/mac-release-smoke.mjs') != '' && (inputs.release_sha != '' || (github.event_name == 'pull_request' && needs.changes.outputs.packaging != 'false'))
         working-directory: *archive-check
         run: node tests/mac-release-smoke.mjs build "v$(cat version.txt)"
       - name: Test noisy startup and request macOS termination of the owner and client
@@ -374,7 +400,13 @@ jobs:
           sh tests/mac-noise.sh
           clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$RUNNER_TEMP/mac-quit"
           BW_SYSTEM_QUIT="$RUNNER_TEMP/mac-quit" node --test tests/mac-lifecycle.mjs
-      - *upload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.release_sha != '' || (github.event_name == 'pull_request' && needs.changes.outputs.packaging != 'false')
+        with:
+          name: bloodwaffle-${{ env.TARGET }}
+          path: dist/bloodwaffle_*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
 
   container:
     name: Verify Docker Compose

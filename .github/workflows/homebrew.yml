@@ -12,12 +12,13 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify published archives and prepare the formula and cask
-    runs-on: macos-latest
-    timeout-minutes: 10
+    name: Verify published release digests and prepare the formula and cask
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       formula: ${{ steps.prepare.outputs.formula }}
       cask: ${{ steps.prepare.outputs.cask }}
+      darwin_digest: ${{ steps.prepare.outputs.darwin_digest }}
     steps:
       - name: Require a stable release tag in the source repository
         shell: bash
@@ -40,24 +41,65 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Check latest tag, commit, Mac signatures and release checksums
+      - name: Check latest tag, commit and release asset digests
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --dir dist --pattern 'bloodwaffle_*.tar.gz' --pattern checksums.txt
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > history.json
-          node scripts/homebrew.mjs history.json < latest.json
+          node scripts/homebrew.mjs --from-api history.json < latest.json
           ruby -c bloodwaffle.rb
           ruby -c bloodwaffle-app.rb
           echo "formula=$(base64 < bloodwaffle.rb | tr -d '\n')" >> "$GITHUB_OUTPUT"
           echo "cask=$(base64 < bloodwaffle-app.rb | tr -d '\n')" >> "$GITHUB_OUTPUT"
+          echo "darwin_digest=$(jq -er '.assets[] | select(.name == "bloodwaffle_darwin_arm64.tar.gz") | .digest | sub("^sha256:"; "")' latest.json)" >> "$GITHUB_OUTPUT"
+
+  verify-macos:
+    name: Verify Mac signatures and Gatekeeper status
+    needs: verify
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      (vars.MACOS_SIGNING == 'enabled' || github.actor != 'github-actions[bot]')
+    runs-on: macos-26
+    timeout-minutes: 10
+    outputs:
+      cask: ${{ steps.prepare.outputs.cask }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/publish.mjs
+            scripts/homebrew.mjs
+            scripts/sign-macos.mjs
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify Mac archive digest, codesign and spctl
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_DIGEST: ${{ needs.verify.outputs.darwin_digest }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --dir dist --pattern 'bloodwaffle_darwin_arm64.tar.gz'
+          actual=$(shasum -a 256 dist/bloodwaffle_darwin_arm64.tar.gz | cut -d ' ' -f 1)
+          test -n "$EXPECTED_DIGEST" && test "$actual" = "$EXPECTED_DIGEST"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > history.json
+          node scripts/homebrew.mjs --verify-macos history.json < latest.json
+          ruby -c bloodwaffle-app.rb
+          echo "cask=$(base64 < bloodwaffle-app.rb | tr -d '\n')" >> "$GITHUB_OUTPUT"
 
   publish:
     name: Publish CLI formula and Mac app cask
-    needs: verify
+    needs: [verify, verify-macos]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      (needs.verify-macos.result == 'success' || needs.verify-macos.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -107,6 +149,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.tap.outputs.token }}
           TAP_PATH: Casks/bloodwaffle-app.rb
-          CONTENT: ${{ needs.verify.outputs.cask }}
+          CONTENT: ${{ needs.verify-macos.outputs.cask || needs.verify.outputs.cask }}
         shell: bash
         run: *update
