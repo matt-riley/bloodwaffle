@@ -18,10 +18,13 @@ final class GitChild: @unchecked Sendable {
     private enum Phase { case running, terminating, forced }
     private var phase: Phase = .running
     private let timeout, grace: DispatchTimeInterval
+    typealias WaitID = @Sendable (idtype_t, id_t, UnsafeMutablePointer<siginfo_t>?, Int32) -> Int32
+    private let queryStatus: WaitID
 
-    init(timeout: DispatchTimeInterval, grace: DispatchTimeInterval) {
+    init(timeout: DispatchTimeInterval, grace: DispatchTimeInterval, queryStatus: @escaping WaitID = waitid) {
         self.timeout = timeout
         self.grace = grace
+        self.queryStatus = queryStatus
     }
 
     func run(root: String, arguments: [String], environment: [String: String], input: FileHandle?,
@@ -100,7 +103,7 @@ final class GitChild: @unchecked Sendable {
         timer = deadline
         // A very short command may have exited before source registration.
         exits.setRegistrationHandler { [self] in reap() }
-        exits.setEventHandler { [self] in reap() }
+        exits.setEventHandler { [self] in reapAfterExit() }
         deadline.setEventHandler { [self] in interrupt(.timeout) }
         deadline.schedule(deadline: .now() + timeout)
         exits.activate()
@@ -120,9 +123,18 @@ final class GitChild: @unchecked Sendable {
             guard pid > 1, completion != nil else { return }
             kill(ownsGroup ? -pid : pid, SIGKILL)
             phase = .forced
-            reap()
+            reapAfterExit()
         }
         timer?.schedule(deadline: .now() + grace)
+    }
+
+    // Darwin can send its only exit notification before waitid or waitpid
+    // can report the child. Keep the queue available for cancellation and
+    // the original deadline. The grace timer owns reaping during termination.
+    private func reapAfterExit() {
+        reap()
+        guard completion != nil, phase != .terminating else { return }
+        queue.asyncAfter(deadline: .now() + .milliseconds(10)) { [self] in reapAfterExit() }
     }
 
     private func reap() {
@@ -133,7 +145,7 @@ final class GitChild: @unchecked Sendable {
             // A normal exit still returns Git's original status after cleanup.
             var info = siginfo_t()
             var observed: Int32
-            repeat { observed = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) }
+            repeat { observed = queryStatus(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) }
             while observed == -1 && errno == EINTR
             if observed == 0 {
                 guard info.si_pid == pid else { return }

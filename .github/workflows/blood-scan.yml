@@ -1,0 +1,39 @@
+name: Blood scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-scan-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Separate from release.yml so a third-party scanner never shares a workflow
+# with signing or publishing credentials.
+jobs:
+  scan:
+    name: Scan Blood sources, dependencies and workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: scan
+        uses: hashgraph-online/blood-scanner@33e018ea644b1697ad1a28cfb1020764f9c7f8fb # action-v0.16.0
+        with:
+          plugin_dir: .
+          # Also fails on a blocked gate or a partial scan. See README.md.
+          fail_on_severity: high
+          listing_link: false
+      # A failed download or scanner error leaves no gate and writes no report.
+      - name: Report a scan that did not run
+        if: failure() && steps.scan.outputs.gate == ''
+        run: |
+          echo '::error::The Blood scan did not produce a report. Check the scanner step.'
+          echo '**Blood scan did not run.** There is no gate or score for this commit.' >> "$GITHUB_STEP_SUMMARY"

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 extension NativeIntegration {
     static func verifyGitProcess(in parent: URL) async throws {
@@ -8,6 +9,7 @@ extension NativeIntegration {
         try files.createDirectory(at: folder, withIntermediateDirectories: false)
         let git = GitProcess(root: folder.path)
         try await git.run(["init", "-q"])
+        try await verifyEarlyGitExit(in: folder)
         try await verifyGitHookExit(in: folder)
         let prelaunch = Task {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -69,6 +71,31 @@ extension NativeIntegration {
             raced.cancel()
             _ = await raced.result
         }
+    }
+
+    static func verifyEarlyGitExit(in folder: URL) async throws {
+        // Darwin can deliver NOTE_EXIT before the wait status is available.
+        // Keep the real child unreaped through launch, registration and exit,
+        // then let the kernel publish its actual nonzero exit status.
+        // The alias waits for EOF so Git is alive for process-group verification.
+        let input = Pipe()
+        let writer = input.fileHandleForWriting
+        let pending = Mutex(4)
+        let child = GitChild(timeout: .seconds(3), grace: .milliseconds(100)) { type, id, info, flags in
+            if pending.withLock({ remaining in
+                if remaining == 4 { try? writer.close() }
+                guard remaining > 0 else { return false }
+                remaining -= 1
+                return true
+            }) { return 0 }
+            return waitid(type, id, info, flags)
+        }
+        let sink = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
+        let status = try await child.run(root: folder.path, arguments: ["-c", "alias.probe=!read line; exit 7", "probe"],
+                                         environment: ["HOME": folder.path, "PATH": "/usr/bin:/bin", "GIT_ALLOW_PROTOCOL": ""],
+                                         input: input.fileHandleForReading, output: sink, errors: sink)
+        precondition(status == 7)
+        precondition(pending.withLock { $0 == 0 })
     }
 
     static func verifyGitHookExit(in folder: URL) async throws {
