@@ -40,14 +40,21 @@ function checkNativeBundle(file, version, contents, member, tar) {
     if (!value.length) throw new Error(file + " has empty " + name);
     return value;
   };
-  const terminal = "GhosttyKit_GhosttyTerminal.bundle/Contents/";
+  // SwiftPM produces a flat bundle with the hosted toolchain and a
+  // Contents/Resources bundle on newer Xcode. Require one complete layout.
+  const terminal = "GhosttyKit_GhosttyTerminal.bundle/";
+  const has = (path) => contents.has(app + "Resources/" + terminal + path);
+  const flat = has("Info.plist");
+  if (flat && has("Contents/Info.plist"))
+    throw new Error(file + " has ambiguous terminal bundle metadata");
+  resource(terminal + (flat ? "Info.plist" : "Contents/Info.plist"));
+  const data = terminal + (flat ? "" : "Contents/Resources/");
   for (const name of [
-    "Info.plist",
-    "Resources/en.lproj/Localizable.strings",
-    "Resources/terminfo/78/xterm-ghostty",
-    "Resources/Ghostty/shell-integration/bash/ghostty.bash",
+    "en.lproj/Localizable.strings",
+    "terminfo/78/xterm-ghostty",
+    "Ghostty/shell-integration/bash/ghostty.bash",
   ]) {
-    resource(terminal + name);
+    resource(data + name);
   }
   resource("Licenses/DisplayLink.txt");
   const manifest = JSON.parse(resource("Licenses/manifest.json"));
