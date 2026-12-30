@@ -9,7 +9,7 @@ struct ProjectBrowser: View {
     @State private var items: [ProjectFiles.Item] = []
     @State private var truncated = false
     @State private var query = ""
-    @State private var selected: String?
+    @State private var selected: ProjectFiles.Item.ID?
     @State private var loading = true
     @State private var failure: String?
     @State private var reload = 0
@@ -19,6 +19,7 @@ struct ProjectBrowser: View {
     @State private var report: String?
 
     private var directory: String { components.joined(separator: "/") }
+    private var selectedName: String? { selected.map { String(decoding: $0, as: UTF8.self) } }
     private var visible: [ProjectFiles.Item] {
         query.isEmpty ? items : items.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
@@ -59,11 +60,11 @@ struct ProjectBrowser: View {
             HSplitView {
                 VStack(spacing: 0) {
                     TextField("Filter files", text: $query).textFieldStyle(.roundedBorder).padding(8)
-                    List(visible, selection: Binding(get: { selected }, set: { name in
-                        guard let name else { return }
-                        if items.first(where: { $0.name == name })?.directory == true {
-                            navigate(components + [name])
-                        } else { selected = name }
+                    List(visible, selection: Binding(get: { selected }, set: { key in
+                        guard let key, let item = items.first(where: { $0.id == key }) else { return }
+                        if item.directory {
+                            navigate(components + [item.name])
+                        } else { selected = key }
                     })) { item in
                         HStack(spacing: 6) {
                             Image(systemName: item.directory ? "folder.fill" : "doc.text")
@@ -72,7 +73,7 @@ struct ProjectBrowser: View {
                             Spacer(minLength: 0)
                             if item.directory { Image(systemName: "chevron.right").font(.caption2) }
                         }
-                        .frame(minHeight: 23).contentShape(Rectangle()).help(item.name).tag(item.name)
+                        .frame(minHeight: 23).contentShape(Rectangle()).help(item.name).tag(item.id)
                     }
                     .listStyle(.inset)
                     .overlay {
@@ -87,10 +88,10 @@ struct ProjectBrowser: View {
                     if let failure {
                         ContentUnavailableView("Cannot open folder", systemImage: "folder.badge.questionmark",
                                                description: Text(failure))
-                    } else if let selected, !loading {
-                        let path = (components + [selected]).joined(separator: "/")
-                        FilePreview(store: store, id: id, folder: folder, path: path, listed: location?.child(selected))
-                            .id(Listing(path: path, reload: store.fileRevision + previewRevision))
+                    } else if let name = selectedName, !loading {
+                        let path = (components + [name]).joined(separator: "/")
+                        FilePreview(store: store, id: id, folder: folder, path: path, listed: location?.child(name))
+                            .id(Listing(path: path.pathBytes, reload: store.fileRevision + previewRevision))
                     } else {
                         ContentUnavailableView("Select a file", systemImage: "doc.text.magnifyingglass",
                                                description: Text("Preview a file or edit its source."))
@@ -99,20 +100,20 @@ struct ProjectBrowser: View {
             }
         }
         .onChange(of: store.instance) { navigate([]) }
-        .task(id: directory) {
+        .task(id: directory.pathBytes) {
             guard store.canUseLocalFiles else { return }
             await ProjectFileWatcher.observe(folder: folder, path: directory, initial: false) {
                 reload += 1
             }
         }
         .task(id: selected) {
-            guard store.canUseLocalFiles, let selected else { return }
-            let path = (components + [selected]).joined(separator: "/")
+            guard store.canUseLocalFiles, let name = selectedName else { return }
+            let path = (components + [name]).joined(separator: "/")
             await ProjectFileWatcher.observe(folder: folder, path: path, initial: false) {
                 previewRevision += 1
             }
         }
-        .task(id: Listing(path: directory, reload: reload)) {
+        .task(id: Listing(path: directory.pathBytes, reload: reload)) {
             // A change to a sibling should not reset the preview's selection
             // and scroll position while refreshing the listing.
             loading = items.isEmpty
@@ -124,7 +125,7 @@ struct ProjectBrowser: View {
                 location = ProjectSelection(store, directory: directory, root: listing.root)
                 items = listing.ordered
                 truncated = listing.truncated == true
-                if !items.contains(where: { !$0.directory && $0.name == selected }) { selected = nil }
+                if let selected, !items.contains(where: { !$0.directory && $0.id == selected }) { self.selected = nil }
             } catch {
                 guard !Task.isCancelled else { return }
                 items = []
@@ -183,7 +184,7 @@ struct ProjectBrowser: View {
     }
 
     private struct Listing: Hashable {
-        let path: String
+        let path: Data
         let reload: Int
     }
 }

@@ -94,7 +94,7 @@ struct WorkspaceView: View {
                                 VStack(spacing: 0) {
                                     if showingFiles && detail.canReview {
                                         ProjectBrowser(store: store, id: detail.selected, folder: detail.folder)
-                                            .id(detail.folder)
+                                            .id(detail.folder.pathBytes)
                                         if let decision = detail.pendingDecision {
                                             ApprovalPrompt(store: store, state: detail, decision: decision).id(decision.id)
                                         }

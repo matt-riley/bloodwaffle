@@ -1,7 +1,22 @@
 import AppKit
 
 extension NativeIntegration {
+    // A linked Linux workspace can list both names even on a Mac that cannot
+    // create them side by side. The directory sorts first and must not win.
+    static func verifyProjectFileIdentity() throws {
+        let directory = ProjectFiles.Item(name: "caf\u{e9}", directory: true)
+        let file = ProjectFiles.Item(name: "cafe\u{301}", directory: false)
+        let listing = ProjectFiles(directory: true, files: [file, directory], text: "", preview: "", root: nil)
+        let rows = listing.ordered
+        precondition(directory.name == file.name && rows.first?.directory == true)
+        guard let selected = rows.first(where: { $0.id == file.id }), !selected.directory,
+              selected.name.utf8.elementsEqual(file.name.utf8) else {
+            throw ClientError.rejected("Files selected the equivalent directory instead of the byte-distinct file.")
+        }
+    }
+
     static func verifyTransfers(api: WorkspaceAPI, project: String) async throws {
+        try verifyProjectFileIdentity()
         let fm = FileManager.default
         let scratch = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: scratch, withIntermediateDirectories: false)

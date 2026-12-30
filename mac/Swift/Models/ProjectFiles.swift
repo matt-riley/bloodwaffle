@@ -4,7 +4,7 @@ struct ProjectFiles: Decodable {
     struct Item: Decodable, Identifiable {
         let name: String
         let directory: Bool
-        var id: String { name }
+        var id: Data { name.pathBytes }
     }
     let directory: Bool
     let files: [Item]

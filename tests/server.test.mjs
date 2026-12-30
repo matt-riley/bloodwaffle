@@ -3235,6 +3235,10 @@ test("auth source stays readable, paging withholds multiline values and only vis
     "    first-line",
     "  " + withheld,
     "Cookie: session=" + withheld + "; other=one",
+    "Authorization: Bearer",
+    "  " + withheld,
+    "token: first",
+    "  " + withheld,
     "visible-title",
   ].join("\n");
   const edit = (oldText, newText) => ({
@@ -3248,6 +3252,8 @@ test("auth source stays readable, paging withholds multiline values and only vis
             calls: [
               { name: "read", args: { path } },
               { name: "read", args: { path, offset: 4, limit: 1 } },
+              { name: "read", args: { path, offset: 7, limit: 1 } },
+              { name: "read", args: { path, offset: 9, limit: 1 } },
               edit("[redacted]", "guess"),
               edit("visible-title", "[redacted]"),
               edit("visible-title", "new-title"),
@@ -3267,12 +3273,14 @@ test("auth source stays readable, paging withholds multiline values and only vis
   await call("dialog", { id, name: review.id, flag: false });
   const state = await done(id);
   const tools = state.events.filter((e) => e.kind.startsWith("tool"));
-  assert.equal(tools.length, 6);
+  assert.equal(tools.length, 8);
   assert(tools[0].text.includes(source));
   assert.equal(tools[1].text, "[redacted]");
-  assert.match(tools[2].text, /placeholder/);
-  assert.equal(tools[2].text, tools[3].text);
-  assert.equal(tools[4].kind, "tool");
+  assert.equal(tools[2].text, "[redacted]");
+  assert.equal(tools[3].text, "[redacted]");
+  assert.match(tools[4].text, /placeholder/);
+  assert.equal(tools[4].text, tools[5].text);
+  assert.equal(tools[6].kind, "tool");
   assert.equal(
     await readFile(join(folder, path), "utf8"),
     original.replace("visible-title", "new-title"),
@@ -5054,12 +5062,22 @@ test("authentication headers stay private from live output through provider diag
   const headers = [
     "begin sample",
     'Authorization: Digest username="fixture-alpha", signature="fixture-beta"',
+    '  {"example":"fixture-in-scalar"}',
+    "  fixture-last",
+    "additional headers:",
     '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
     "Authorization: |2-",
     "    fixture-indented",
     "  fixture-continuation",
     "Cookie: >",
     "  fixture-cookie",
+    "headers:",
+    "  Authorization: Bearer",
+    "    fixture-folded",
+    "requests:",
+    '  - Proxy-Authorization: "Bearer',
+    '      fixture-quoted"',
+    "    next: visible sibling",
     "end sample",
   ].join("\n");
   const checkPrivate = (value) => {
@@ -5076,7 +5094,7 @@ test("authentication headers stay private from live output through provider diag
       {
         path: "preview.txt",
         content:
-          "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nX-Api-Key: >-\n  fixture-preview\nsafe tail",
+          "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nX-Api-Key: >-\n  fixture-preview\nCookie: id=sample;\n  fixture-folded-preview\nsafe tail",
       },
     ],
     [
@@ -5093,7 +5111,7 @@ test("authentication headers stay private from live output through provider diag
         return httpFailure(
           res,
           401,
-          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nAuthorization: |+\n  fixture-error\nContact support",
+          "  Proxy-Authorization: Custom fixture-iota fixture-kappa\n  Unknown account\n  Authorization: |+\n    fixture-error\n  Authorization: Bearer\n    fixture-folded-error\n  Contact support",
         );
       const [name, args] = calls[turn - 1];
       stream(
@@ -5143,7 +5161,7 @@ test("authentication headers stay private from live output through provider diag
   for (const n of [1, 2]) {
     assert.match(
       requests[n].at(-1).content,
-      /begin sample.*\[redacted\].*visible.*end sample/s,
+      /begin sample.*\[redacted\].*visible.*next: visible sibling.*end sample/s,
     );
   }
   assert.match(requests[4].at(-1).content, /blocked/i);
