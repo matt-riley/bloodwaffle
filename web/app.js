@@ -3551,11 +3551,18 @@ async function revisit() {
   else if (target.kind === "plan") await showPlan();
 }
 function readingAnchor() {
-  if (transcript.hidden || followTail) return;
+  if (
+    transcript.hidden ||
+    transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <
+      90
+  )
+    return;
+  // A scroll can be applied before WebKit delivers its scroll event.
+  followTail = false;
   const top = transcript.getBoundingClientRect().top;
   for (const entry of transcript.querySelectorAll("[data-event]")) {
     const box = entry.getBoundingClientRect();
-    if (box.bottom > top) return { entry, offset: box.top - top };
+    if (box.bottom > top + 1) return { entry, offset: box.top - top };
   }
 }
 function restoreReading(anchor) {

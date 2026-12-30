@@ -4108,7 +4108,11 @@ test("review leaves the same message in view and ignores late file reads after s
   try {
     await click(page, "Changes");
     await page.locator("#panelbody .checkoutNote").waitFor();
-    assert.ok(Math.abs((await y()) - start) <= 1);
+    const split = await y();
+    assert.ok(
+      Math.abs(split - start) <= 1,
+      "Split moved message from " + start + " to " + split,
+    );
   } finally {
     resolve();
   }
@@ -4116,7 +4120,11 @@ test("review leaves the same message in view and ignores late file reads after s
   assert.equal(await btn(page, "Upload here").count(), 0);
   await page.goBack();
   await page.locator("#panel").waitFor({ state: "hidden" });
-  assert.ok(Math.abs((await y()) - start) <= 1);
+  const restored = await y();
+  assert.ok(
+    Math.abs(restored - start) <= 1,
+    "Back moved message from " + start + " to " + restored,
+  );
 });
 
 test("panel toggles and prompt combobox follow keyboard selection and dismissal", async (t) => {
