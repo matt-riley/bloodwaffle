@@ -2710,12 +2710,19 @@ test("two pending decisions and delivery stay usable beside a draft on short tou
   });
   const field = page.locator("#prompt");
   await field.fill("Keep the full message.\n".repeat(14));
-  for (const [width, height] of [
+  for (const [width, height, scale = 100] of [
     [568, 320],
     [320, 568],
     [320, 300],
+    [320, 260],
+    [568, 260],
     [820, 1024],
+    [320, 568, 200],
+    [390, 844, 200],
   ]) {
+    await page.evaluate((percent) => {
+      document.documentElement.style.fontSize = percent + "%";
+    }, scale);
     await page.setViewportSize({ width, height });
     await page.evaluate(
       () =>
@@ -3695,6 +3702,22 @@ test("lost machine access requires a fresh audience and discards private attachm
   const field = peer.locator("#prompt");
   await restoreText(peer);
   await field.fill("Keep my draft");
+  // A file can finish while WebKit is delivering the resize caused by
+  // the Reading notice. Deliver the bytes at that point deterministically.
+  await peer.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      const bytes = await read.call(this);
+      await new Promise((resolve) => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(document.querySelector("#transcript"));
+      });
+      return bytes;
+    };
+  });
   await dropAttachment(peer, "private.txt", 12);
   await peer.locator("#attachment button").waitFor();
   await access(false);
