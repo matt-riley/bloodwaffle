@@ -66,7 +66,6 @@ export async function withDesktopPort(env, launch, firstPort) {
 export async function launchFixtureServer(executable, env, firstPort) {
   const dir = site(env);
   return withFixturePort(async (port) => {
-    const base = "http://127.0.0.1:" + port;
     const proc = spawn(
       executable,
       [
@@ -84,63 +83,98 @@ export async function launchFixtureServer(executable, env, firstPort) {
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    let stdout = "",
-      stderr = "";
-    proc.stdout.on("data", (chunk) => {
-      stdout = (stdout + chunk).slice(-4096);
-    });
-    proc.stderr.on("data", (chunk) => {
-      stderr = (stderr + chunk).slice(-4096);
-    });
-    const exited = once(proc, "close");
-    let timer;
-    try {
-      await new Promise((resolve, reject) => {
-        timer = setTimeout(
-          () =>
-            reject(
-              new Error(
-                "Fixture server did not report readiness in 10 seconds",
-              ),
-            ),
-          10000,
-        );
-        proc.stdout.on("data", () => {
-          if (stdout.includes("Bloodwaffle at " + base + "\n")) resolve();
-        });
-        exited.then(([code, signal]) => {
-          const error = new Error(
-            "Fixture server exited before readiness (" + (signal || code) + ")",
-          );
-          if (
-            code !== 0 &&
-            stderr.trim() ===
-              "bloodwaffle: Cannot listen on " + base + ". Check the port."
-          )
-            error.code = "EADDRINUSE";
-          reject(error);
-        }, reject);
-      });
-      const metadata = JSON.parse(
-        await readFile(join(dir, "server.json"), "utf8"),
+    return waitForFixtureServer(proc, dir, port, true);
+  }, firstPort);
+}
+
+// The banner and status file must agree before contacting the listener.
+// Drain both pipes, keep only bounded startup diagnostics, and never put
+// captured output (which may contain an owner link) in a test failure.
+export async function waitForFixtureServer(proc, dir, port, quiet) {
+  const base = "http://127.0.0.1:" + port;
+  let stdout = "",
+    stderr = "",
+    timer;
+  const exited = once(proc, "close");
+  const failed = exited.then(
+    ([code, signal]) => {
+      const error = new Error(
+        "Fixture server exited before readiness (" + (signal || code) + ")",
       );
       if (
-        metadata.pid !== proc.pid ||
-        metadata.base !== base ||
-        proc.exitCode !== null ||
-        proc.signalCode
-      )
-        throw new Error("Fixture listener ownership changed");
-      return { port, proc, exited };
-    } catch (error) {
-      if (proc.pid && proc.exitCode === null && !proc.signalCode)
-        proc.kill("SIGKILL");
-      await exited.catch(() => {});
+        code !== null &&
+        code !== 0 &&
+        stderr.trim() ===
+          "bloodwaffle: Cannot listen on " + base + ". Check the port."
+      ) {
+        error.code = "EADDRINUSE";
+        error.message += ": port already in use";
+      } else if (/^bloodwaffle: .*\b(site|snapshot)\b/i.test(stderr)) {
+        error.message += ": site snapshot rejected";
+      }
       throw error;
-    } finally {
-      clearTimeout(timer);
+    },
+    (error) => {
+      throw new Error("Fixture server could not start (" + error.code + ")");
+    },
+  );
+  const announced = new Promise((resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error("Fixture server did not announce readiness in 15 seconds"),
+        ),
+      15000,
+    );
+    proc.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk).slice(0, 4096);
+    });
+    proc.stdout.on("data", (chunk) => {
+      stdout = (stdout + chunk).slice(-4096);
+      if (!stdout.includes("Bloodwaffle at " + base + "\n")) return;
+      if (quiet && stdout.includes("#owner="))
+        return reject(new Error("Unexpected sign-in link in quiet mode"));
+      const link = stdout.match(/#owner=([a-f0-9]{64})\n/);
+      if (quiet || link) resolve(link?.[1]);
+    });
+  });
+  try {
+    const link = await Promise.race([announced, failed]);
+    clearTimeout(timer);
+    const metadata = await readFile(join(dir, "server.json"), "utf8")
+      .then(JSON.parse)
+      .catch(() => null);
+    if (
+      metadata?.pid !== proc.pid ||
+      metadata?.base !== base ||
+      proc.exitCode !== null ||
+      proc.signalCode
+    )
+      throw new Error("Fixture listener ownership changed");
+    const healthy = fetch(base + "/health", {
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    })
+      .then(
+        async (reply) => reply.ok && (await reply.text()) === "bloodwaffle\n",
+      )
+      .catch(() => false);
+    if (!(await Promise.race([healthy, failed])))
+      throw new Error("Fixture server failed its readiness check");
+    return { port, proc, exited, link };
+  } catch (error) {
+    if (proc.pid && proc.exitCode === null && !proc.signalCode)
+      proc.kill("SIGKILL");
+    await exited.catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    stdout = stderr = "";
+    for (const pipe of [proc.stdout, proc.stderr]) {
+      pipe.removeAllListeners("data");
+      pipe.resume();
     }
-  }, firstPort);
+  }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)
