@@ -696,8 +696,29 @@ function login(message = "", link = null) {
           throw new Error();
         run(() => boot(url.hash));
       } catch {
-        login(
-          "Paste the full link for this server, including everything after #.",
+        const field = e.target.elements.namedItem("link");
+        field.value = "";
+        gate.querySelector(".error")?.remove();
+        const error = document.createElement("p");
+        error.id = "linkError";
+        error.className = "error";
+        error.setAttribute("role", "alert");
+        error.textContent =
+          "Paste the full link for this server, including everything after #.";
+        field.closest("label").after(error);
+        field.setAttribute("aria-invalid", "true");
+        field.setAttribute("aria-describedby", error.id);
+        field.focus();
+        e.target.scrollIntoView({ block: "nearest" });
+        field.scrollIntoView({ block: "nearest" });
+        field.addEventListener(
+          "input",
+          () => {
+            field.removeAttribute("aria-invalid");
+            field.removeAttribute("aria-describedby");
+            error.remove();
+          },
+          { once: true },
         );
       }
     }
