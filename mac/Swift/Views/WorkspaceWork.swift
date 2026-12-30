@@ -114,7 +114,7 @@ struct PaneDivider: View {
             // A custom adjustable Divider is exported as AXUnknown on Mac.
             // Use the system slider role and the same bounds as drag and keys.
             .accessibilityRepresentation {
-                Slider(value: Binding(get: { width }, set: resize), in: range) {
+                Slider(value: $preference, in: range) {
                     Text("Resize " + title)
                 }
                 .accessibilityValue("\(Int(width)) points")
