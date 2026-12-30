@@ -284,6 +284,7 @@ test("desktop workspace geometry stays stable across the former magnification th
     return result;
   };
   const empty = await measure(1419, 819);
+  assert(empty.sizes.composer <= 96);
   assert.equal(empty.sizes.bar, 48);
   assert.equal(empty.sizes.control, 32);
   assert.equal(empty.sizes.row, 30);
@@ -394,7 +395,7 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await b.locator("#prompt").fill("Please check this project");
     await click(b, "Send");
     await b.locator("article.entry.message").waitFor();
-    await click(b, "Message");
+    await click(b, "Message team");
     await click(b, "Request a run");
     await b.locator("#prompt").fill("Create a short note in proof.txt.");
     await click(b, "Send");
@@ -472,8 +473,8 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await b.getByText("Team ready.").waitFor();
     assert.equal(await btn(b, "Edit").count(), 1);
     await click(a, "Workspace");
-    await click(a, "Default model");
-    await click(a, "localtest/test-model");
+    await a.locator('#actions [data-act="model"]').click();
+    await click(a.getByRole("menu"), "localtest/test-model");
     await a.locator("#prompt").fill("Another session");
     await click(a, "Send");
     await a.getByText("from Bloodwaffle", { exact: true }).waitFor();
@@ -594,14 +595,17 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await p.getByLabel("Context window").fill("16384");
     await click(p, "Save provider");
     await p.getByText("Provider added").waitFor();
-    await p.getByText("Agent ready").waitFor();
+    await btn(p, "localtest/test-model").waitFor();
     assert.equal(
       await p.locator("#prompt").inputValue(),
       "Keep this while connecting",
     );
     await click(p, "Settings");
     await click(p, "Model providers");
-    await p.getByText("localtest/test-model", { exact: true }).waitFor();
+    await p
+      .getByRole("dialog")
+      .getByText("localtest/test-model", { exact: true })
+      .waitFor();
     await click(p, "Limits");
     assert.equal(
       await p.getByLabel("Maximum output tokens").inputValue(),
@@ -633,7 +637,10 @@ test("blank server setup, project prompts, machine tool approval and device mana
     assert.equal(await p.locator("#prompt").inputValue(), "/exercise ");
     await p.keyboard.type("team @Wel");
     await p.getByRole("option", { name: /Welcome/ }).click();
-    await btn(p, "Welcome").last().waitFor();
+    await p
+      .locator("#attachment button")
+      .filter({ hasText: "Welcome" })
+      .waitFor();
     await click(p, "Send");
     // Saving provider limits changed the catalogue while the draft was open.
     await click(p, "Use current settings");
@@ -701,8 +708,8 @@ test("resend restores unsent text for review without sending or losing a new dra
     await prompt.fill("Start");
     await click(page, "Send");
     await page.getByText("Waiting", { exact: true }).waitFor();
-    await click(page, "Running…");
     await click(page, "Queue follow-up");
+    await click(page.getByRole("menu"), "Queue follow-up");
     await prompt.fill("Review the patch");
     await click(page, "Send");
     const entry = page.locator(".entry.follow_up");
@@ -905,7 +912,9 @@ test("a person can plan, review, revise and approve from the workspace", async (
       await readFile(join(folder, "AGENTS.md"), "utf8"),
       "Check before committing.",
     );
-    await btn(page, "Plan").waitFor();
+    await click(page, "Ask agent");
+    await btn(page.getByRole("menu"), "Plan").waitFor();
+    await page.keyboard.press("Escape");
     await prompt.fill("Make a check script and check its syntax");
     await click(page, "Send");
     const report = page.locator(".entry.verification");
@@ -913,19 +922,22 @@ test("a person can plan, review, revise and approve from the workspace", async (
     assert.match(await report.innerText(), /Passed.*bash -n check\.sh/);
     await page.locator("#toast").waitFor({ state: "hidden" });
     await page.setViewportSize({ width: 320, height: 640 });
-    const footer = page.locator("#where");
+    const actions = page.locator("#actions");
     assert(
-      await footer.evaluate(
-        (el) => el.scrollWidth <= el.clientWidth && el.clientHeight <= 36,
+      await actions.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.querySelector("button[type=submit]").offsetHeight === 36 &&
+          el.clientHeight <= 42,
       ),
       "Session controls should fit on one line",
     );
-    assert(
-      await footer
-        .locator(":scope > .ellipsis")
-        .evaluate((el) => el.scrollWidth <= el.clientWidth),
-      "Workspace name should fit beside the session controls",
-    );
+    await click(page, "Ask agent");
+    await page
+      .getByRole("menu")
+      .getByText(/Project folder/)
+      .waitFor();
+    await page.keyboard.press("Escape");
     await page.waitForFunction(() => {
       const log = document.querySelector("#transcript");
       return log.scrollHeight - log.clientHeight - log.scrollTop < 4;
@@ -1270,6 +1282,40 @@ test("a rejected link keeps the sign-in form readable and focused with large tex
   }
 });
 
+test("the composer keeps an explicit audience and reachable actions in a short touch viewport", async (t) => {
+  const { base, link, requests } = await setup(t);
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, {
+    hasTouch: true,
+    viewport: { width: 320, height: 568 },
+    reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(5000);
+  await page.goto(base + "/#owner=" + link);
+  const field = page.locator("#prompt");
+  await field.fill("A long draft\n".repeat(20));
+  await page.setViewportSize({ width: 320, height: 260 });
+  for (const name of ["Ask agent", "Attach files", "Send"]) {
+    const control = btn(page, name);
+    await control.waitFor();
+    const box = await control.boundingBox();
+    assert(box.width >= 44 && box.height >= 44, name);
+    assert(box.x >= 0 && box.x + box.width <= 320, name);
+    assert(box.y >= 0 && box.y + box.height <= 260, name);
+  }
+  assert(await field.evaluate((el) => el.scrollHeight > el.clientHeight));
+  await field.press("Enter");
+  assert.equal(requests.length, 0);
+  await btn(page, "Ask agent").tap();
+  await btn(page.getByRole("menu"), "Message team").tap();
+  await btn(page, "Message team").waitFor();
+  assert.equal(await field.inputValue(), "A long draft\n".repeat(20) + "\n");
+  await btn(page, "Send").tap();
+  await page.locator("article.entry.message").waitFor();
+  assert.equal(requests.length, 0);
+});
+
 test("mobile navigation, prompt ideas and draft audience survive resizing", async (t) => {
   const { base, link, requests } = await setup(t);
   const browser = await pw[browserName].launch({ headless: true });
@@ -1350,8 +1396,8 @@ test("mobile navigation, prompt ideas and draft audience survive resizing", asyn
     );
     await p.keyboard.press("Escape");
     await p.setViewportSize({ width: 375, height: 812 });
-    await click(p, "Attach or change message mode");
-    await click(p, "Message people");
+    await click(p, "Ask agent");
+    await click(p, "Message team");
     const draft = p.locator("#prompt");
     await draft.fill("A question for the team");
     await click(p, "Show sidebar");
@@ -2186,6 +2232,45 @@ test("prompt navigation reaches adjacent questions even when the last ones fit t
   assert.ok(await next.isDisabled());
 });
 
+test("the prompt reflows without losing text or selection as review changes its width", async (t) => {
+  const { page } = await ownerPage(t);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const field = page.locator("#prompt");
+  const text = "Compare these notes. ".repeat(18);
+  await field.fill(text);
+  await field.evaluate((el) => el.setSelectionRange(8, 19));
+  const read = () =>
+    field.evaluate(async (el) => {
+      await new Promise((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+      );
+      return {
+        text: el.value,
+        start: el.selectionStart,
+        end: el.selectionEnd,
+        height: el.clientHeight,
+      };
+    });
+  const wide = await read();
+  await click(page, "Files");
+  await btn(page, "Upload here").waitFor();
+  const narrow = await read();
+  assert.ok(
+    narrow.height > wide.height,
+    "the draft grows when the review pane opens",
+  );
+  await click(page, "Close panel");
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.deepEqual(await read(), {
+    text,
+    start: 8,
+    end: 19,
+    height: wide.height,
+  });
+});
+
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
     respond: () => ({
@@ -2404,6 +2489,55 @@ async function dropAttachment(page, name, size, image = false) {
   );
 }
 
+test("paste and drop expose attachment intent without changing a team draft", async (t) => {
+  const { page, requests } = await ownerPage(t);
+  const prompt = page.locator("#prompt");
+  const status = page.locator("#attachmentStatus");
+  const chips = page.locator("#attachment button");
+  await prompt.fill("My draft");
+  await prompt.evaluate((el) => {
+    const data = new DataTransfer();
+    data.items.add(new File(["notes"], "notes.txt"));
+    el.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: data,
+      }),
+    );
+  });
+  await chips.first().waitFor();
+  await status.getByText(/Attached notes.txt/).waitFor();
+  await page.locator("#composer").evaluate((el) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([new Uint8Array([0, 255])], "binary.dat"));
+    el.dispatchEvent(
+      new DragEvent("dragover", {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer,
+      }),
+    );
+  });
+  await status.getByText(/Drop to attach/).waitFor();
+  await page.locator("#composer").evaluate((el) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([new Uint8Array([0, 255])], "binary.dat"));
+    el.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+  });
+  await status.getByText(/binary.dat.*UTF-8/).waitFor();
+  assert.equal(await chips.count(), 1);
+  await click(page, "Ask agent");
+  await click(page, "Message team");
+  await dropAttachment(page, "another.txt", 1);
+  await status.getByText(/Choose Ask agent/).waitFor();
+  await btn(page, "Message team").waitFor();
+  assert.equal(await prompt.inputValue(), "My draft");
+  assert.equal(requests.length, 0);
+});
+
 test("text size preflight preserves a draft, an attached document and permitted images", async (t) => {
   const { page, api, folder } = await ownerPage(t);
   const limit = 256 * 1024;
@@ -2417,7 +2551,7 @@ test("text size preflight preserves a draft, an attached document and permitted 
   await page.reload();
   const prompt = page.locator("#prompt");
   await prompt.fill("Review this");
-  await click(page, "Attach or change message mode");
+  await click(page, "Attach files");
   const dialog = page.getByRole("menu");
   assert.match(await dialog.innerText(), /256 KiB/);
   assert.match(await dialog.innerText(), /4 MiB/);
@@ -2431,9 +2565,12 @@ test("text size preflight preserves a draft, an attached document and permitted 
   await dropAttachment(page, "image.txt", limit + 1, true);
   await chips.nth(3).waitFor();
   await dropAttachment(page, "text.png", limit + 1);
-  await page.locator("#toast").filter({ hasText: "256 KiB" }).waitFor();
+  await page
+    .locator("#attachmentStatus")
+    .filter({ hasText: "256 KiB" })
+    .waitFor();
   assert.equal(await prompt.inputValue(), "Review this");
-  const expected = ["Welcome", "below.txt", "exact.txt", "image.txt"];
+  const expected = ["Welcome · v2", "below.txt", "exact.txt", "image.txt"];
   assert.deepEqual(await chips.allTextContents(), expected);
   await writeFile(join(folder, "oversize.png"), "a".repeat(limit + 1));
   await click(page, "Files");
@@ -2501,16 +2638,20 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   await drop(["first.png", 2560]);
   const chips = page.locator("#attachment button");
   await chips.first().waitFor();
-  const error = page.getByText("Attachments exceed 4 MiB in total.", {
-    exact: true,
-  });
+  const error = page
+    .locator("#attachmentStatus")
+    .getByText("Attachments exceed 4 MiB in total.", {
+      exact: true,
+    });
   await click(page, "Files");
   await click(page, "project.png");
   await click(page, "Attach to prompt");
-  await error.waitFor();
+  await page
+    .locator("#toast")
+    .filter({ hasText: "Attachments exceed 4 MiB in total." })
+    .waitFor();
   assert.equal(await chips.count(), 1);
   await click(page, "Close panel");
-  await error.evaluate((el) => (el.hidden = true));
   await drop(["second.png", 2560]);
   await error.waitFor();
   assert.deepEqual(await chips.allTextContents(), ["first.png"]);
@@ -2518,11 +2659,21 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   await chips.nth(1).waitFor();
   await chips.first().click();
   await chips.first().click();
-  await error.evaluate((el) => (el.hidden = true));
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      if (this.name === "third.png")
+        await new Promise((resolve) => (window.finishRead = resolve));
+      return read.call(this);
+    };
+  });
   await drop(["third.png", 2560], ["fourth.png", 2560]);
   await error.waitFor();
+  await page.evaluate(() => window.finishRead());
   await chips.first().waitFor();
   assert.equal(await chips.count(), 1);
+  assert.ok(await error.isVisible());
+  assert.deepEqual(await chips.allTextContents(), ["third.png"]);
   await chips.first().click();
   for (let i = 0; i < 8; i++) {
     await drop(["small" + i + ".png", 1]);
@@ -2614,6 +2765,42 @@ test("provider form keeps a custom URL and checks the chosen model only after co
   });
 });
 
+test("the model picker searches providers and blocks unsupported inherited thinking", async (t) => {
+  const { page, dir, api, requests } = await ownerPage(t, { reasoning: true });
+  const token = await browserToken(page);
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  config.providers.alternate = {
+    ...config.providers.localtest,
+    models: Array.from({ length: 32 }, (_, i) => ({ id: "plain-" + i })),
+  };
+  await writeFile(path, JSON.stringify(config));
+  await api(token, { op: "defaults", id: 2, thinking: "high" });
+  await btn(page, "high").waitFor();
+  await page.locator("#prompt").fill("Check this");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await click(page, "Ask agent");
+  await click(page.getByRole("menu"), "Model · localtest/test-model");
+  const menu = page.getByRole("menu", { name: "Choose a model" });
+  const search = menu.getByRole("searchbox", { name: "Search models" });
+  await search.fill("unknown");
+  await menu.getByText("No matching models").waitFor();
+  await search.fill("plain-31");
+  assert.equal(await menu.getByRole("menuitemradio").count(), 1);
+  await menu.getByText("alternate", { exact: true }).waitFor();
+  await search.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.getByText(/does not support high/i).waitFor();
+  assert.equal(await btn(page, "Send").isDisabled(), true);
+  await page.locator("#prompt").press("Enter");
+  assert.equal(requests.length, 0);
+  await click(page, "Ask agent");
+  await click(page.getByRole("menu"), "Thinking · high");
+  await click(page.getByRole("menu"), "Provider default");
+  assert.equal(await btn(page, "Send").isDisabled(), false);
+  assert.equal(await page.locator("#prompt").inputValue(), "Check this");
+});
+
 test("the model picker explains an unavailable default and still offers working providers", async (t) => {
   const { page, dir } = await ownerPage(t);
   const path = join(dir, "models.json");
@@ -2624,7 +2811,7 @@ test("the model picker explains an unavailable default and still offers working 
     apiKey: "$MISSING",
   };
   await writeFile(path, JSON.stringify(config));
-  await click(page, "Default model");
+  await page.locator('#actions [data-act="model"]').click();
   const dialog = page.getByRole("menu");
   await btn(dialog, "localtest/test-model").waitFor();
   assert.match(await dialog.innerText(), /unavailable.*environment/i);
@@ -2651,7 +2838,7 @@ test("model picker distinguishes reported usage from the request budget", async 
   await page.locator("#prompt").fill("Count the tokens");
   await click(page, "Send");
   await page.locator(".entry.assistant").waitFor();
-  await click(page, "Default model");
+  await page.locator('#actions [data-act="model"]').click();
   const dialog = page.getByRole("menu");
   await btn(dialog, "localtest/test-model").waitFor();
   assert.match(await dialog.innerText(), /220 input.*11 output/i);
@@ -2664,7 +2851,7 @@ test("model picker distinguishes reported usage from the request budget", async 
   await page.locator("#prompt").fill("No counts");
   await click(page, "Send");
   await page.getByText("Uncounted.", { exact: true }).waitFor();
-  await click(page, "Default model");
+  await page.locator('#actions [data-act="model"]').click();
   await btn(dialog, "localtest/test-model").waitFor();
   const usage = await dialog.innerText();
   assert.match(usage, /Last request · unknown input · unknown output/);
@@ -2992,6 +3179,51 @@ async function restoreText(page) {
   await click(page, "Close");
 }
 
+test("lost machine access requires a fresh audience and discards private attachments", async (t) => {
+  const { page, api, base, requests } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const { id } = await api(owner, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Review",
+  });
+  const guest = await api("", {
+    op: "join",
+    name: "Riley",
+    token: (await api(owner, { op: "invite", id, role: 2 })).token,
+  });
+  const access = (flag) => api(owner, { op: "work", subject: guest.id, flag });
+  await access(true);
+  const peer = await anotherDevice(t, page, base + "/#" + id, guest.token);
+  const field = peer.locator("#prompt");
+  await restoreText(peer);
+  await field.fill("Keep my draft");
+  await dropAttachment(peer, "private.txt", 12);
+  await peer.locator("#attachment button").waitFor();
+  await access(false);
+  await btn(peer, "Choose audience").waitFor();
+  assert.equal(await field.inputValue(), "Keep my draft");
+  assert.equal(await peer.locator("#attachment button").count(), 0);
+  assert.equal(await btn(peer, "Send").isDisabled(), true);
+  await field.press("Enter");
+  await access(true);
+  await peer.reload();
+  await btn(peer, "Choose audience").waitFor();
+  assert.equal(await field.inputValue(), "Keep my draft");
+  await click(peer, "Choose audience");
+  await click(peer, "Request a plan");
+  assert.equal(await field.inputValue(), "/plan Keep my draft");
+  await btn(peer, "Request a plan").waitFor();
+  const sent = apiResponse(peer, "request");
+  await click(peer, "Send");
+  assert.equal(
+    (await sent).request().postDataJSON().text,
+    "/plan Keep my draft",
+  );
+  assert.equal(requests.length, 0);
+});
+
 test("an opted-in request retains its audience when machine access changes before reload", async (t) => {
   const { page, api, base, requests } = await ownerPage(t);
   const owner = await browserToken(page);
@@ -3010,7 +3242,7 @@ test("an opted-in request retains its audience when machine access changes befor
   const peer = await anotherDevice(t, page, base + "/#" + id, guest.token);
   await restoreText(peer);
   await peer.locator("#prompt").fill("Ask for help");
-  await click(peer, "Message");
+  await click(peer, "Message team");
   await click(peer, "Request a run");
   assert.match(
     await peer.evaluate(() => sessionStorage.getItem("bloodwaffle.tabDrafts")),
@@ -3039,7 +3271,7 @@ test("restored plan and attachment intent require separate review before sending
   await restoreText(page);
   await click(page, "Revise plan");
   await page.locator("#prompt").fill("/plan Add a check");
-  await click(page, "Attach or change message mode");
+  await click(page, "Attach files");
   await click(page.getByRole("menu"), "Welcome");
   const saved = await page.evaluate(() =>
     sessionStorage.getItem("bloodwaffle.tabDrafts"),
@@ -3345,7 +3577,7 @@ async function runningSession(t, attach = false) {
   await click(page, "Live chat");
   await page.waitForURL(f.base + "/#" + id);
   if (attach) {
-    await click(page, "Attach or change message mode");
+    await click(page, "Attach files");
     await click(page.getByRole("menu"), "Welcome");
     await page.locator("#attachment button").waitFor();
   }
@@ -3814,8 +4046,8 @@ for (const [label, op] of [
       );
       if (op === "dialog") await click(page, "Allow write?");
       if (op === "steer") {
-        await click(page, "Running…");
-        await click(page, label);
+        await click(page, "Queue follow-up");
+        await click(page.getByRole("menu"), label);
       }
       if (op === "steer" || op === "follow_up")
         await page.locator("#prompt").fill("Old instruction");
@@ -3901,8 +4133,8 @@ test("a draft typed during a turn requires a new choice after replacement", asyn
   assert.ok(
     !(await snapshot()).events.some((e) => e.text === "For the first run"),
   );
-  await click(page, "Running…");
   await click(page, "Queue follow-up");
+  await click(page.getByRole("menu"), "Queue follow-up");
   const response = apiResponse(page, "follow_up");
   await click(page, "Send");
   const result = await response;
@@ -3910,7 +4142,7 @@ test("a draft typed during a turn requires a new choice after replacement", asyn
   assert.equal(result.request().postDataJSON().token, live.turn);
   await page.waitForFunction(() => !document.querySelector("#prompt").value);
   await click(page, "Stop agent");
-  await btn(page, "Attach or change message mode").waitFor();
+  await btn(page, "Attach files").waitFor();
   await prompt.fill("My next task");
   const sent = apiResponse(page, "prompt");
   await click(page, "Send");
@@ -3937,8 +4169,8 @@ test("an ambiguous queue response replays the original body after a replacement 
       json: { error: "Lost acknowledgement" },
     });
   });
-  await click(page, "Running…");
   await click(page, "Queue follow-up");
+  await click(page.getByRole("menu"), "Queue follow-up");
   await page.locator("#prompt").fill("Original queue");
   let replacement;
   try {
@@ -3983,8 +4215,8 @@ test("an idle draft needs explicit review before joining a run on a different mo
   });
   const url = base + "/#" + id;
   await page.goto(url);
-  await click(page, "Default model");
-  await click(page, "localtest/test-model");
+  await page.locator('#actions [data-act="model"]').click();
+  await click(page.getByRole("menu"), "localtest/test-model");
   const prompt = page.locator("#prompt");
   await prompt.fill("For my first model");
   const login = await api("", {
@@ -3993,7 +4225,7 @@ test("an idle draft needs explicit review before joining a run on a different mo
     token: (await api(token, { op: "pair", subject: 1 })).token,
   });
   const peer = await anotherDevice(t, page, url, login.token);
-  await click(peer, "Default model");
+  await peer.locator('#actions [data-act="model"]').click();
   await click(peer, "second/alternative");
   await peer.locator("#prompt").fill("Start a different run");
   await click(peer, "Send");
@@ -4061,7 +4293,10 @@ test("a second client starting a run cannot turn attachments into a silent text-
   assert(await page.locator("#attachment button").isVisible());
   await api(token, { op: "abort", id });
   await btn(page, "Send").waitFor();
-  assert.equal(await page.locator("#attachment button").innerText(), "Welcome");
+  assert.equal(
+    await page.locator("#attachment button").textContent(),
+    "Welcome · v1",
+  );
 });
 test("a definitive rejection releases the send identity when a turn ends", async (t) => {
   const { page, api, token, id } = await runningSession(t);
@@ -4414,7 +4649,7 @@ test("losing access elsewhere preserves this draft, widget and document attachme
   await click(page, "Workspace");
   await page.getByText("What shall we build?").waitFor();
   await page.locator("#prompt").fill("Keep this");
-  await click(page, "Attach or change message mode");
+  await click(page, "Attach files");
   await click(page.getByRole("menu"), "Welcome");
   await click(page, "Workspace options");
   await click(page, "New widget");
@@ -4434,7 +4669,10 @@ test("losing access elsewhere preserves this draft, widget and document attachme
     "Discard",
   );
   assert.equal(await page.locator("#prompt").inputValue(), "Keep this");
-  assert.equal(await page.locator("#attachment button").innerText(), "Welcome");
+  assert.equal(
+    await page.locator("#attachment button").textContent(),
+    "Welcome · v1",
+  );
 });
 
 for (const source of ["attachment menu", "mention"])
@@ -4445,7 +4683,7 @@ for (const source of ["attachment menu", "mention"])
       const token = await browserToken(page);
       const prompt = page.locator("#prompt");
       const menu = async () => {
-        await click(page, "Attach or change message mode");
+        await click(page, "Attach files");
         await click(page.getByRole("menu"), "Welcome");
       };
       if (source === "mention") {
@@ -4595,9 +4833,9 @@ test("an inherited model change requires fresh review and empty overrides remain
   await review.getByText(/second\/alternative/).waitFor();
   assert.equal(requests.length, 0);
   await click(review, "Use current settings");
-  await click(page, "Default model");
+  await page.locator('#actions [data-act="model"]').click();
   await click(page.getByRole("menu"), "Default model");
-  await click(page, "Thinking");
+  await page.locator('#actions [data-act="thinking"]').click();
   await click(page, "Inherit");
   const response = apiResponse(page, "prompt");
   await click(page, "Send");
@@ -4621,7 +4859,7 @@ test("saved options refresh the composer without overwriting explicit changes", 
     name: "Settings test",
   });
   await click(page, "Settings test");
-  await btn(page, "Thinking").waitFor();
+  await btn(page, "Provider default").waitFor();
   await api(token, {
     op: "defaults",
     id,
@@ -4629,11 +4867,11 @@ test("saved options refresh the composer without overwriting explicit changes", 
     thinking: "low",
   });
   await btn(page, "low").waitFor();
-  await btn(page, "test-model").waitFor();
+  await btn(page, "localtest/test-model").waitFor();
   await click(page, "low");
   await click(page, "high");
   await api(token, { op: "defaults", id, model: "", thinking: "medium" });
-  await btn(page, "Default model").waitFor();
+  await btn(page, "localtest/test-model").waitFor();
   await btn(page, "high").waitFor();
   await page.locator("#prompt").fill("Use my explicit thinking level");
   const response = apiResponse(page, "prompt");
@@ -5064,6 +5302,29 @@ test("the keyboard skip path stays short with two or 200 messages and reaches li
   }
 });
 
+test("the prompt distinguishes composing, accepting suggestions and sending", async (t) => {
+  const { page, requests } = await ownerPage(t);
+  const input = page.locator("#prompt");
+  await input.fill("@unmatched-mention");
+  await page.getByText("No matching mentions").waitFor();
+  await input.press("Escape");
+  await input.fill("/missing-template");
+  await page.getByText("No matching commands").waitFor();
+  await input.press("Escape");
+  await input.fill("One");
+  await input.press("Shift+Enter");
+  await input.pressSequentially("Two");
+  await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await input.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  await input.dispatchEvent("keydown", { key: "Enter", repeat: true });
+  assert.equal(await input.inputValue(), "One\nTwo");
+  assert.equal(requests.length, 0);
+  await input.press("Enter");
+  await page.locator(".entry.assistant").waitFor();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].at(-1).content, "One\nTwo");
+});
+
 test("panel toggles and prompt combobox follow keyboard selection and dismissal", async (t) => {
   const { page, api } = await ownerPage(t);
   await api(await browserToken(page), {
@@ -5261,7 +5522,7 @@ test("the chooser stays anchored and preserves drafts on dismissal", async (t) =
   await menu.getByRole("menuitemradio").first().waitFor();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await btn(page, "test-model").waitFor();
+  await btn(page, "localtest/test-model").waitFor();
   assert.equal(requests.length, 0);
 });
 
@@ -5319,7 +5580,7 @@ test("the chooser returns to the composer if the provider list becomes empty", a
   await writeFile(path, JSON.stringify(config));
   const prompt = page.locator("#prompt");
   await prompt.fill("Still drafting");
-  await click(page, "Default model");
+  await page.locator('#actions [data-act="model"]').click();
   await btn(page, "Add provider").waitFor();
   await page
     .getByText("No models available. You can still message your team.")
@@ -5901,8 +6162,8 @@ test("pending routes suppress both send audiences and stop actions", async (t) =
   const sent = [];
   for (const audience of ["agent", "people"]) {
     if (audience === "people") {
-      await click(page, "Running…");
-      await click(page, "Message people");
+      await click(page, "Queue follow-up");
+      await click(page, "Message team");
     }
     let release;
     const hold = new Promise((r) => (release = r));
@@ -6034,14 +6295,14 @@ test("thinking menu follows the selected model and distinguishes inheritance fro
     folder: providerBase,
     flag: true,
   });
-  await click(page, "Default model");
-  await click(page, "lab/claude-sonnet-5-5");
-  await click(page, "Thinking");
+  await page.locator('#actions [data-act="model"]').click();
+  await click(page.getByRole("menu"), "lab/claude-sonnet-5-5");
+  await page.locator('#actions [data-act="thinking"]').click();
   assert.equal(await btn(page, "off").count(), 0);
   assert.equal(await btn(page, "minimal").count(), 0);
   await btn(page, "Inherit").waitFor();
-  await click(page, "Provider default");
-  await click(page, "claude-sonnet-5-5");
+  await click(page.getByRole("menu"), "Provider default");
+  await click(page, "lab/claude-sonnet-5-5");
   await click(page, "lab/claude-sonnet-4-6");
   await click(page, "Provider default");
   await btn(page, "off").waitFor();
@@ -6067,10 +6328,29 @@ async function prepareProjectChange(t, { page, api }) {
     await click(peer, "Save settings");
     assert.equal((await saved).status(), 200);
     await page.bringToFront();
-    await page.locator('#where [title$="/replacement"]').waitFor();
+    // Wait for this client's next projected state without opening a chooser
+    // over the panel whose project binding the test is exercising.
+    await page
+      .locator("#audienceHint")
+      .filter({ hasText: other })
+      .waitFor({ state: "attached" });
   };
   return { folder, other, change };
 }
+
+test("the audience menu discards an out-of-date destination when a peer switches projects", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page } = fixture;
+  const { folder, other, change } = await prepareProjectChange(t, fixture);
+  const trigger = btn(page, "Ask agent");
+  await trigger.click();
+  const menu = page.getByRole("menu", { name: "Audience" });
+  await menu.getByText("Project folder · " + folder, { exact: true }).waitFor();
+  await change();
+  await menu.waitFor({ state: "hidden" });
+  await trigger.click();
+  await menu.getByText("Project folder · " + other, { exact: true }).waitFor();
+});
 
 test("terminal opening keeps the original folder while loading scripts across a project change", async (t) => {
   const fixture = await ownerPage(t);
@@ -6338,7 +6618,7 @@ test("hiding a terminal keeps its shell through Escape, a file attachment and na
   await page.locator("#panel").waitFor({ state: "hidden" });
   await click(page, "Terminal");
   await page.locator(".xterm-screen").waitFor();
-  await click(page, "Attach or change message mode");
+  await click(page, "Attach files");
   await click(page, "Browse project files");
   await click(page, "note.txt");
   await click(page, "Attach to prompt");
