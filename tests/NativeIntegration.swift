@@ -86,6 +86,7 @@ struct NativeIntegration {
         try verifyActivity()
         verifyRichMarkdown()
         verifyReadingStyle()
+        verifyWaffleMark()
         let sourcePath = "Samples/edit.swift"
         let source = try await api.files(id: space.id, path: sourcePath)
         guard let project = store.detail?.folder,

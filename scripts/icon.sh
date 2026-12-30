@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerate the flat marks and macOS 15 fallback using ImageMagick and iconutil.
+# Regenerate the flat marks and legacy icon using ImageMagick and iconutil.
 set -eu
 node scripts/icons.mjs
 mkdir -p build

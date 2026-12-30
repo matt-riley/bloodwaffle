@@ -10,6 +10,7 @@ struct ActivityMarks: View {
             marks(showText: false)
         }
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel(labels.map(\.rawValue).joined(separator: ", "))
         .help(labels.map(\.rawValue).joined(separator: ", "))
     }

@@ -38,6 +38,14 @@ struct NativeMarkdown {
             return column < cells.count ? cells[column] : AttributedString()
         }
 
+        func cellLabel(row: Int, column: Int) -> String {
+            let heading = String(cell(row: 0, column: column).characters)
+            let name = heading.isEmpty ? "Column \(column + 1)" : heading
+            guard row != 0 else { return name }
+            let value = String(cell(row: row, column: column).characters)
+            return name + ", " + (value.isEmpty ? "Empty" : value)
+        }
+
         mutating func add(_ text: AttributedString, row: Int, column: Int) {
             guard column >= 0, column < alignments.count, row >= 0 else { return }
             while rows.count <= row { rows.append([]) }

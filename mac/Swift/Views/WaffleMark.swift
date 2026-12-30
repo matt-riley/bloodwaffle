@@ -11,6 +11,8 @@ struct WaffleMark: View {
         let side: CGFloat = size == .author ? 20 : 24
         let margin: CGFloat = size == .author ? 0 : 1
         let gap: CGFloat = size == .author ? 2 : 3
+        let pocket: CGFloat = 4
+        let inset = (side - 3 * pocket - 2 * gap) / 2
         let ink = Color(.sRGB, red: 39 / 255, green: 26 / 255, blue: 33 / 255)
         let gold = Color(.sRGB, red: 246 / 255, green: 185 / 255, blue: 70 / 255)
         let bounds = CGRect(x: 0, y: 0, width: side, height: side)
@@ -21,14 +23,16 @@ struct WaffleMark: View {
             Path { path in
                 for row in 0..<3 {
                     for column in 0..<3 {
-                        let x = 3 + CGFloat(column) * (4 + gap)
-                        let y = 3 + CGFloat(row) * (4 + gap)
-                        path.addRect(CGRect(x: x, y: y, width: 4, height: 4))
+                        let x = inset + CGFloat(column) * (pocket + gap)
+                        let y = inset + CGFloat(row) * (pocket + gap)
+                        path.addRect(CGRect(x: x, y: y, width: pocket, height: pocket))
                     }
                 }
             }.fill(ink)
         }
         .frame(width: side, height: side)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isImage)
         .accessibilityLabel("Bloodwaffle")
     }
 }
