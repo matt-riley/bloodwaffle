@@ -10,6 +10,7 @@ docker compose up --build --detach --wait --wait-timeout 75
 port=$(docker compose exec -T bloodwaffle bloodwaffle status |
   sed -nE '1s|^http://127[.]0[.]0[.]1:([0-9]+) .*|\1|p')
 test -n "$port"
+if [ "$#" -gt 0 ]; then test "$port" = "$1"; fi
 test "$(docker compose port bloodwaffle "$port")" = "127.0.0.1:$port"
 echo "Checking disposable Compose listener 127.0.0.1:$port"
 curl --noproxy '*' -fsS "http://127.0.0.1:$port/health" | grep -qx bloodwaffle
@@ -19,7 +20,9 @@ if docker compose logs | grep -q '#owner='; then
 fi
 docker compose exec -T bloodwaffle bloodwaffle login | grep -Eq "^http://127[.]0[.]0[.]1:$port/#owner=[a-f0-9]{64}$"
 docker compose exec -T bloodwaffle sh -ec '
-  test "$(id -u)" != 0
+  test "$(id -u)" = 1000
+  test -w /workspace
+  test "$(stat -c %u /workspace)" = "$(id -u)"
   test -s "$HOME/.bloodwaffle/site.json"
   test ! -x /usr/bin/node
   for source in /opt/bloodwaffle/LICENSE /opt/bloodwaffle/notices/*; do
