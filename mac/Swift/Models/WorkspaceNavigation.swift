@@ -162,7 +162,6 @@ final class WorkspaceSearch {
     var hits: [WorkspaceHit] = []
     var pending = false
     var error: String?
-    var index = 0
     private var generation = UUID()
 
     func cancel() {
@@ -170,7 +169,6 @@ final class WorkspaceSearch {
         hits = []
         error = nil
         pending = false
-        index = 0
     }
 
     func update(_ text: String, api: WorkspaceAPI) async {

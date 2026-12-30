@@ -73,7 +73,7 @@ private struct ProjectNavigator: View {
     @Environment(\.dismiss) private var dismiss
     @State private var catalog: ProjectResults?
     @State private var rows: [Row] = []
-    @State private var selection = 0
+    @State private var selection = SearchSelection<ProjectSearchID>()
     @State private var loaded: ProjectQuery?
     @State private var partial = false
     @State private var skipped = ""
@@ -84,9 +84,11 @@ private struct ProjectNavigator: View {
 
     private struct SearchKey: Equatable { let query: ProjectQuery; let revision: Int }
 
-    private struct Row {
+    private struct Row: Identifiable {
         let path: String
         var hit: ProjectResults.Hit?
+
+        var id: ProjectSearchID { ProjectSearchID(path: path, line: hit?.line) }
 
         var label: String {
             guard let hit else { return path }
@@ -114,11 +116,11 @@ private struct ProjectNavigator: View {
             HStack {
                 NavigationField(text: $query.text,
                                 placeholder: query.mode == .files ? "File name or path, optionally :line:column" : "Search project text",
-                                move: move, submit: choose)
+                                move: move, submit: choose, cancel: { dismiss() })
                     .frame(height: 26).id(query.mode)
                 if query.mode == .text {
                     Toggle("Aa", isOn: $query.caseSensitive).help("Match case").accessibilityLabel("Match case")
-                    Toggle("Word", isOn: $query.wholeWord).help("Whole word").accessibilityLabel("Whole word")
+                    Toggle("Whole word", isOn: $query.wholeWord).help("Whole word").accessibilityLabel("Whole word")
                     Toggle(".*", isOn: $query.useRegex).help("Regular expression").accessibilityLabel("Regular expression")
                 }
             }.toggleStyle(.button)
@@ -155,7 +157,7 @@ private struct ProjectNavigator: View {
                 Text("↑ ↓ Select    ↩ Open    Esc Close")
             }.font(.caption).foregroundStyle(.secondary)
         }
-        .padding(18).frame(width: 660, height: 470)
+        .padding(18).frame(width: 600, height: 420)
         .disabled(opening)
         .onChange(of: active) { if !active { dismiss() } }
         .task(id: SearchKey(query: query, revision: refresh)) { await load(query) }
@@ -163,50 +165,38 @@ private struct ProjectNavigator: View {
     }
 
     private var results: some View {
-        ScrollViewReader { proxy in
+        let ids = rows.map(\.id)
+        let current = selection.current(in: ids)
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    ForEach(rows.indices, id: \.self) { index in
-                        let row = rows[index]
-                        Button {
-                            selection = index
-                            choose()
-                        } label: {
-                            HStack {
-                                Image(systemName: row.hit == nil ? "doc.text" : "text.magnifyingglass")
-                                VStack(alignment: .leading, spacing: 3) {
-                                    if let hit = row.hit {
-                                        Text(verbatim: hit.snippet).font(.system(.body, design: .monospaced))
-                                        Text(verbatim: "\(row.path):\(hit.line)").font(.caption).opacity(0.8)
-                                    } else {
-                                        Text(verbatim: (row.path as NSString).lastPathComponent).fontWeight(.medium)
-                                        Text(verbatim: row.path).font(.caption).opacity(0.8)
-                                    }
-                                }.lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .foregroundStyle(selection == index ? Color.white : .primary)
-                            .background(selection == index ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                            .contentShape(Rectangle())
-                        }.buttonStyle(.plain).id(index).help(row.path)
-                            .accessibilityLabel(Text(verbatim: row.label))
-                            .accessibilityValue("\(index + 1) of \(rows.count)")
-                            .accessibilityAddTraits(selection == index ? .isSelected : [])
+                    ForEach(rows) { row in
+                        Button { choose(row.id) } label: {
+                            SearchResultRow(icon: row.hit == nil ? "doc.text" : "text.magnifyingglass",
+                                            title: (row.path as NSString).lastPathComponent,
+                                            subtitle: row.id.subtitle, snippet: row.hit?.snippet,
+                                            selected: current == row.id)
+                        }
+                        .buttonStyle(.plain).id(row.id).help(row.label)
+                        .accessibilityLabel(Text(verbatim: row.label))
+                        .accessibilityAddTraits(current == row.id ? .isSelected : [])
                     }
                 }
             }
-            .onChange(of: selection) { proxy.scrollTo(selection) }
-            .onChange(of: loaded) { if !rows.isEmpty { proxy.scrollTo(0, anchor: .top) } }
+            .onChange(of: current) { if let current { proxy.scrollTo(current) } }
+            .onChange(of: ids, initial: true) {
+                selection.markInitial(in: ids)
+                if let current { proxy.scrollTo(current) }
+            }
         }
     }
 
     private func load(_ input: ProjectQuery) async {
         guard active else { return }
+        if loaded != input { selection = SearchSelection() }
         loaded = nil
         failure = nil
         preview = nil
-        selection = 0
         rows = []
         partial = false
         skipped = ""
@@ -242,14 +232,19 @@ private struct ProjectNavigator: View {
 
     private func move(_ delta: Int) {
         guard active, loaded == query, !rows.isEmpty else { return }
-        selection = min(rows.count - 1, max(0, selection + delta))
+        let ids = rows.map(\.id)
+        selection.move(delta, in: ids)
+        guard let current = selection.current(in: ids), let index = ids.firstIndex(of: current) else { return }
         // The text field keeps keyboard focus during arrow-key navigation.
-        AccessibilityNotification.Announcement("\(selection + 1) of \(rows.count), \(rows[selection].label)").post()
+        AccessibilityNotification.Announcement("\(index + 1) of \(rows.count), \(rows[index].label)").post()
     }
 
     private func choose() {
-        guard !opening, active, query == loaded, rows.indices.contains(selection) else { return }
-        let row = rows[selection]
+        choose(selection.current(in: rows.map(\.id)))
+    }
+
+    private func choose(_ target: ProjectSearchID?) {
+        guard !opening, active, query == loaded, let row = rows.first(where: { $0.id == target }) else { return }
         let quick = QuickFile(query.text)
         failure = nil
         opening = true
@@ -257,7 +252,7 @@ private struct ProjectNavigator: View {
             defer { opening = false }
             do {
                 let file = try await store.api.files(id: id, path: row.path, folder: folder, token: row.hit?.token)
-                guard active else { return }
+                guard active, loaded == query else { return }
                 guard var draft = ProjectDraft(id: id, folder: folder, path: row.path, file: file, allowReadOnly: true) else {
                     preview = row.path
                     return
@@ -275,6 +270,7 @@ private struct ProjectNavigator: View {
                 }
                 open(draft)
             } catch {
+                guard active, loaded == query else { return }
                 failure = error.localizedDescription
                 if case ClientError.expired = error { store.refresh() }
             }
@@ -282,13 +278,52 @@ private struct ProjectNavigator: View {
     }
 }
 
+struct SearchResultRow: View {
+    let icon: String
+    let title: String
+    let subtitle: String
+    var snippet: String?
+    var shortcut = ""
+    let selected: Bool
+    @Environment(\.appearsActive) private var appearsActive
+
+    private var foreground: Color {
+        guard selected else { return .primary }
+        return Color(nsColor: appearsActive ? .selectedTextColor : .unemphasizedSelectedTextColor)
+    }
+
+    private var background: Color {
+        guard selected else { return .clear }
+        return Color(nsColor: appearsActive ? .selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).frame(width: 18)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: title).fontWeight(.medium)
+                if !subtitle.isEmpty { Text(verbatim: subtitle).font(.caption) }
+                if let snippet { Text(verbatim: snippet).font(.system(.body, design: .monospaced)) }
+            }.lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            if !shortcut.isEmpty { Text(verbatim: shortcut).font(.callout) }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .foregroundStyle(foreground)
+        .background(background, in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+        .help([title, subtitle, snippet ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
+    }
+}
+
 // Route navigation keys through the field editor so arrows move the result
 // highlight while text input and composition keep their normal AppKit behavior.
-private struct NavigationField: NSViewRepresentable {
+struct NavigationField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let move: (Int) -> Void
     let submit: () -> Void
+    let cancel: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -303,7 +338,9 @@ private struct NavigationField: NSViewRepresentable {
 
     func updateNSView(_ field: NSSearchField, context: Context) {
         context.coordinator.parent = self
-        if field.stringValue != text { field.stringValue = text }
+        if (field.currentEditor() as? NSTextView)?.hasMarkedText() != true && field.stringValue != text {
+            field.stringValue = text
+        }
     }
 
     final class Coordinator: NSObject, NSSearchFieldDelegate {
@@ -311,7 +348,9 @@ private struct NavigationField: NSViewRepresentable {
         init(_ parent: NavigationField) { self.parent = parent }
 
         func controlTextDidChange(_ note: Notification) {
-            if let field = note.object as? NSSearchField { parent.text = field.stringValue }
+            guard let field = note.object as? NSSearchField,
+                  (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+            parent.text = field.stringValue
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -320,6 +359,7 @@ private struct NavigationField: NSViewRepresentable {
             case #selector(NSResponder.moveDown(_:)): parent.move(1)
             case #selector(NSResponder.moveUp(_:)): parent.move(-1)
             case #selector(NSResponder.insertNewline(_:)): parent.submit()
+            case #selector(NSResponder.cancelOperation(_:)): parent.cancel()
             default: return false
             }
             return true

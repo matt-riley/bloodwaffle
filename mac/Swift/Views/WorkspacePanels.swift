@@ -137,83 +137,168 @@ struct WorkspaceSearchPanel: View {
     let store: WorkspaceStore
     @State private var results = WorkspaceSearch()
     @State private var text = ""
-    @FocusState private var focused: Bool
+    @State private var selection = SearchSelection<Result.ID>()
+    @State private var command: WorkspaceCommand?
+    @State private var grants: [UInt64: UInt64] = [:]
+    @State private var origin: Origin?
     @Environment(\.dismiss) private var dismiss
 
-    private var visible: [WorkspaceHit] {
-        let active = Set(store.snapshot?.rows.filter(\.active).map(\.id) ?? [])
-        guard results.query == text else { return [] }
-        return results.hits.filter { active.contains($0.id) }
+    private struct Origin: Equatable {
+        let instance: String
+        let account: UInt64?
+        let navigation: UUID
     }
 
-    private func open(_ index: Int) {
-        let hits = visible
-        guard hits.indices.contains(index) else { return }
-        store.go(to: hits[index])
+    private var owner: Origin {
+        Origin(instance: store.instance, account: store.snapshot?.who, navigation: store.navigation)
     }
 
-    private func move(_ step: Int) -> KeyPress.Result {
-        results.index = max(0, min(visible.count - 1, results.index + step))
-        return .handled
+    private var active: Bool {
+        origin == owner && store.canNavigate && store.offline == nil
+    }
+
+    private enum Result: Identifiable {
+        enum ID: Hashable {
+            case hit(UInt64, UInt64), command(WorkspaceCommand)
+        }
+        case hit(WorkspaceHit, Place), command(WorkspaceCommand)
+
+        var id: ID {
+            switch self {
+            case .hit(let hit, _): .hit(hit.id, hit.event)
+            case .command(let action): .command(action)
+            }
+        }
+    }
+
+    private var visible: [Result] {
+        guard active, let state = store.snapshot else { return [] }
+        let places = Dictionary(uniqueKeysWithValues: state.rows.filter(\.active).map { ($0.id, $0) })
+        switch SearchInput(text) {
+        case .recent:
+            return store.recentPlaces.compactMap { id in
+                guard let place = places[id] else { return nil }
+                let hit = WorkspaceHit(id: id, event: 0, name: place.name, kind: place.kind, snippet: "")
+                return .hit(hit, place)
+            }
+        case .commands(let query):
+            return WorkspaceCommand.allCases.compactMap { action in
+                guard action.enabled(in: store, fromSearch: true),
+                      query.isEmpty || action.shortcut.title.localizedCaseInsensitiveContains(query) else { return nil }
+                return .command(action)
+            }
+        case .places(let query):
+            guard query == results.query else { return [] }
+            return results.hits.compactMap { hit in
+                guard let place = places[hit.id], grants[hit.id] == place.role else { return nil }
+                return .hit(hit, place)
+            }
+        }
+    }
+
+    private func open(_ id: Result.ID?) {
+        guard active, store.showSearch, let item = visible.first(where: { $0.id == id }) else { return }
+        switch item {
+        case .hit(let hit, _): store.go(to: hit)
+        case .command(let action):
+            command = action
+            store.showSearch = false
+        }
+    }
+
+    private func move(_ step: Int) {
+        let items = visible
+        let ids = items.map(\.id)
+        selection.move(step, in: ids)
+        guard let id = selection.current(in: ids), let index = ids.firstIndex(of: id) else { return }
+        let title: String
+        switch items[index] {
+        case .command(let action): title = action.shortcut.title
+        case .hit(let hit, let place): title = "\(place.name), \(hit.snippet)"
+        }
+        AccessibilityNotification.Announcement("\(index + 1) of \(items.count), \(title)").post()
+    }
+
+    private func row(_ item: Result, tree: SidebarTree, selected: Bool) -> some View {
+        let content: SearchResultRow
+        switch item {
+        case .command(let action):
+            let key = action.shortcut.key
+            let shortcut = key.isEmpty ? "" : action.modifierSymbols + key.uppercased()
+            content = SearchResultRow(icon: "command", title: action.shortcut.title, subtitle: "",
+                                      shortcut: shortcut, selected: selected)
+        case .hit(let hit, let place):
+            let subtitle = tree.subtitle(for: place, flat: true) ?? ""
+            let detail = [subtitle, hit.snippet].filter { !$0.isEmpty }.joined(separator: " · ")
+            content = SearchResultRow(icon: hit.event == 0 ? place.icon : "text.bubble",
+                                      title: place.name, subtitle: detail, selected: selected)
+        }
+        return Button { open(item.id) } label: { content }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     var body: some View {
+        let items = visible
+        let ids = items.map(\.id)
+        let current = selection.current(in: ids)
+        let tree = SidebarTree(store.snapshot?.rows ?? [])
+        let input = SearchInput(text)
         VStack(spacing: 10) {
             HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search spaces, sessions, shared items and messages", text: $text)
-                    .textFieldStyle(.plain).font(.title3).focused($focused)
-                    .onSubmit { open(results.index) }
-                    .onKeyPress(.upArrow) { move(-1) }
-                    .onKeyPress(.downArrow) { move(1) }
+                NavigationField(text: $text, placeholder: "Search places and messages or type > for commands",
+                                move: move, submit: { open(selection.current(in: visible.map(\.id))) },
+                                cancel: { dismiss() })
+                    .frame(height: 26)
                 if results.pending { ProgressView().controlSize(.small) }
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Divider()
-            let hits = visible
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(hits.indices, id: \.self) { i in
-                            let hit = hits[i]
-                            Button { open(i) } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack {
-                                        Text(verbatim: hit.name).fontWeight(.medium).lineLimit(1)
-                                        Spacer()
-                                        Text(hit.kind == "project" ? "Space" : hit.kind.capitalized)
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    if !hit.snippet.isEmpty {
-                                        Text(verbatim: hit.snippet).lineLimit(2).foregroundStyle(.secondary)
-                                    }
-                                }
-                                .padding(9).contentShape(Rectangle())
-                                .background(i == results.index ? Color.accentColor.opacity(0.18) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 6))
-                            }
-                            .buttonStyle(.plain).id(i)
-                            .accessibilityAddTraits(i == results.index ? .isSelected : [])
+                    LazyVStack(spacing: 2) {
+                        ForEach(items) { item in
+                            row(item, tree: tree, selected: item.id == current).id(item.id)
                         }
                     }
                 }
-                .onChange(of: results.index) { reader.scrollTo(results.index) }
+                .onChange(of: current) { if let current { reader.scrollTo(current) } }
+                .onChange(of: ids, initial: true) {
+                    selection.markInitial(in: ids)
+                    if let current { reader.scrollTo(current) }
+                }
                 .overlay {
-                    if let error = results.error { Text(error).foregroundStyle(.red) }
-                    else if hits.isEmpty && !results.pending {
-                        ContentUnavailableView("No accessible matches", systemImage: "magnifyingglass")
+                    if let error = results.error { Text(error).foregroundStyle(Reading.danger) }
+                    else if items.isEmpty && !results.pending {
+                        ContentUnavailableView(input == .recent ? "No recent items" : "No accessible matches",
+                                               systemImage: "magnifyingglass")
                     }
                 }
             }
-            Text("↑ ↓ Choose     Return Open     Esc Cancel").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text(input == .recent ? "Recent" : "\(items.count) results")
+                Spacer()
+                Text("↑ ↓ Choose    Return Open    Esc Cancel")
+            }.font(.caption).foregroundStyle(.secondary)
         }
         .padding(18).frame(width: 580, height: 420)
-        .onAppear { focused = true }
-        .task(id: text) {
-            await results.update(text, api: store.api)
-            if let last = visible.indices.last, results.index > last { results.index = last }
+        .onAppear { origin = owner }
+        .onChange(of: active) { if !active { dismiss() } }
+        .task(id: input) {
+            selection = SearchSelection()
+            if case .places(let query) = input {
+                let rows = store.snapshot?.rows ?? []
+                grants = Dictionary(uniqueKeysWithValues: rows.filter(\.active).map { ($0.id, $0.role) })
+                await results.update(query, api: store.api)
+            } else {
+                results.cancel()
+            }
         }
-        .onDisappear { results.cancel() }
+        .onDisappear {
+            results.cancel()
+            if active, let command { command.perform(in: store) }
+            command = nil
+        }
     }
 }
 

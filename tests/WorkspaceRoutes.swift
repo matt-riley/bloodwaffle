@@ -74,9 +74,34 @@ extension NativeIntegration {
         precondition(!tool.matches(viewer) && !tool.matches(guest))
     }
 
+    static func verifySearchRoutes() {
+        precondition(SearchInput("  ") == .recent)
+        precondition(SearchInput(">  home") == .commands("home"))
+        precondition(SearchInput("\\>") == .places(">"))
+        precondition(SearchInput("a > b") == .places("a > b"))
+        var selection = SearchSelection<UInt64>()
+        let ids: [UInt64] = [4, 9, 3]
+        precondition(selection.current(in: ids) == 4)
+        selection.markInitial(in: ids)
+        precondition(selection.current(in: [9, 3]) == nil)
+        selection.move(1, in: ids)
+        precondition(selection.current(in: [9, 3, 4]) == 9)
+        precondition(selection.current(in: [4, 3]) == nil)
+        selection.move(1, in: [4, 3])
+        precondition(selection.current(in: [4, 3]) == 4)
+        var other = SearchSelection<UInt64>()
+        other.move(2, in: ids)
+        precondition(other.current(in: ids) == 3 && selection.current(in: ids) == 4)
+        let a = ProjectSearchID(path: "src/Notes.swift", line: nil)
+        let b = ProjectSearchID(path: "tests/Notes.swift", line: nil)
+        precondition(a != b && a.subtitle == "src" && b.subtitle == "tests")
+        precondition(ProjectSearchID(path: "Notes.swift", line: 42).subtitle == "Line 42")
+    }
+
     static func verifyWorkspaceRoutes(api: WorkspaceAPI, project: String) async throws {
         try verifySidebarRoutes()
         try verifyDecisionRoutes()
+        verifySearchRoutes()
         let owner = WorkspaceStore(api: api)
         defer { owner.close() }
         owner.refresh()
@@ -292,6 +317,10 @@ extension NativeIntegration {
         _ = try await api.perform(Command(op: "grant", id: nested.id, subject: viewer.snapshot!.who, role: 0))
         viewer.refresh()
         try await eventually("viewer revoked") { viewer.snapshot?.rows.isEmpty == true && viewer.detail == nil }
+        viewer.showSearch = true
+        viewer.go(to: hit)
+        precondition(viewer.showSearch && !viewer.navigating)
+        viewer.showSearch = false
         viewer.go(to: hit)
         try await eventually("inaccessible search hit") { !viewer.navigating && viewer.detail == nil }
         precondition(!viewer.canGoBack && viewer.draft == nil)
