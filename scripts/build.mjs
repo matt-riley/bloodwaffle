@@ -37,6 +37,7 @@ const files = [
   "waffle-24.svg",
   "activity.js",
   "panes.js",
+  "search.js",
 ];
 const source = [
   "namespace bloodwaffle",

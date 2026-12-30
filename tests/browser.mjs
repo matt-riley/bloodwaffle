@@ -1004,6 +1004,196 @@ test("search keeps drafts safe and opens only the selected current result", asyn
   }
 });
 
+test("workspace search separates places and messages, highlights literal matches and rejects stale results", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const post = async (op, options) => api(token, { op, ...options });
+  const label = "Guide <b> & notes";
+  for (const name of ["Design reviews", "Distribution"]) {
+    const { id } = await post("create", { id: 1, kind: "project", name });
+    await post("message", {
+      id,
+      kind: "session",
+      requestId: crypto.randomUUID(),
+      text: label,
+    });
+  }
+  await page.getByText("Design reviews", { exact: true }).first().waitFor();
+  await page.getByText("Distribution", { exact: true }).first().waitFor();
+  await click(page, "Search");
+  const query = page.locator("#query");
+  const results = page.locator("#results");
+  const delay = Promise.withResolvers();
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "search" && body.text === "Welcome") await delay.promise;
+    await route.continue();
+  });
+  const first = page.waitForRequest(
+    (r) => r.url().endsWith("/api") && r.postDataJSON().text === "Welcome",
+  );
+  try {
+    await query.fill("Welcome");
+    await first;
+    await query.fill("<b>");
+    await results.locator('[role="option"]').nth(3).waitFor();
+    assert.equal(await results.locator("b").count(), 0);
+    assert.ok((await results.locator("mark").count()) >= 4);
+    const places = results.getByRole("group", { name: "Places" });
+    assert.equal(await places.getByRole("option").count(), 2);
+    assert.match(await places.innerText(), /Design reviews/);
+    assert.match(await places.innerText(), /Distribution/);
+  } finally {
+    delay.resolve();
+  }
+  await click(page, "Messages");
+  await results
+    .getByRole("group", { name: "Messages" })
+    .getByRole("option")
+    .nth(1)
+    .waitFor();
+  assert.equal(await results.getByRole("option").count(), 2);
+  assert.doesNotMatch(await results.innerText(), /Welcome/);
+  await query.press("ArrowDown");
+  await query.press("Enter");
+  await page
+    .locator("#transcript .body")
+    .getByText(label, { exact: true })
+    .waitFor();
+});
+
+test("workspace search distinguishes recent, partial and empty sets, keeps selection visible and respects composition", async (t) => {
+  const { page } = await ownerPage(t);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.keyboard.press("Control+k");
+  const results = page.locator("#results"),
+    query = page.locator("#query");
+  await results.getByRole("group", { name: "Recent places" }).waitFor();
+  const hint = page.locator("#searchHint");
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op !== "search") return route.continue();
+    await route.fulfill({
+      json: Array.from({ length: 100 }, (_, i) => ({
+        id: 3,
+        kind: "message",
+        name: "Welcome",
+        event: i + 1,
+        snippet: "Review " + i,
+      })),
+    });
+  });
+  await query.fill("Review");
+  await hint.filter({ hasText: /first 100/i }).waitFor();
+  await query.press("ArrowUp");
+  const selected = results.getByRole("option", { selected: true });
+  assert.match(await selected.innerText(), /Review 99/);
+  const box = await results.boundingBox(),
+    option = await selected.boundingBox();
+  assert.ok(
+    option.y >= box.y - 1 && option.y + option.height <= box.y + box.height + 1,
+  );
+  await query.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert.ok(await query.isVisible());
+  await click(page, "Places");
+  await hint.filter({ hasText: /No places.*first 100/i }).waitFor();
+  assert.equal(await results.getByRole("option").count(), 0);
+  await page.keyboard.press("Escape");
+  assert.equal(await query.isVisible(), false);
+});
+
+test("search keeps the input and current result in view at double text size", async (t) => {
+  const { page } = await ownerPage(t);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.addStyleTag({ content: ":root { font-size: 200% }" });
+  await page.keyboard.press("Control+k");
+  const query = page.locator("#query");
+  await query.fill(">");
+  await query.press("ArrowUp");
+  const selected = page.getByRole("option", { selected: true });
+  await selected.waitFor();
+  for (const element of [query, selected]) {
+    const box = await element.boundingBox();
+    assert.ok(box.y >= -1 && box.y + box.height <= 569, JSON.stringify(box));
+  }
+  await query.fill("");
+  await query.press("ArrowUp");
+  assert.ok(await query.evaluate((el) => el.getBoundingClientRect().top >= 0));
+  assert.ok(
+    await selected.evaluate(
+      (el) => el.getBoundingClientRect().bottom <= innerHeight + 1,
+    ),
+  );
+  assert.equal(
+    await page
+      .locator("#modal")
+      .evaluate((el) => el.scrollWidth - el.clientWidth),
+    0,
+  );
+  await page.setViewportSize({ width: 568, height: 320 });
+  await query.fill("Welcome");
+  await selected.waitFor();
+  await query.press("ArrowUp");
+  const bounds = await selected.boundingBox();
+  const list = await page.locator("#results").boundingBox();
+  assert.ok(
+    bounds.y >= list.y - 1 &&
+      bounds.y + bounds.height <= Math.min(320, list.y + list.height) + 1,
+    JSON.stringify({ bounds, list }),
+  );
+  assert.ok(await query.evaluate((el) => el.getBoundingClientRect().top >= 0));
+});
+
+test("workspace commands use normal review and creation routes and honour direct grants and revocation", async (t) => {
+  const { page, api, base, folder } = await ownerPage(t);
+  await repository(folder);
+  const token = await browserToken(page);
+  await page.locator("#prompt").fill("Keep my draft");
+  await click(page, "Search");
+  const query = page.locator("#query");
+  await query.fill("> new session");
+  await query.press("Enter");
+  await page.getByRole("dialog", { name: "New session" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+k");
+  await query.fill(">changes");
+  await query.press("Enter");
+  await page.locator("#panel .checkoutNote").waitFor();
+  await click(page, "Close panel");
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#prompt").inputValue(), "Keep my draft");
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Direct notebook",
+  });
+  const invite = await api(token, { op: "invite", id, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Visitor",
+  });
+  const peer = await anotherDevice(t, page, base + "/#" + id, guest.token);
+  await click(peer, "Search");
+  const hits = peer.locator("#results"),
+    q = peer.locator("#query");
+  await q.fill(">");
+  await hits.getByRole("option", { name: /Settings/ }).waitFor();
+  assert.doesNotMatch(await hits.innerText(), /Files|Changes|New session/);
+  await q.fill("notebook");
+  await hits
+    .getByText(/Direct notebook/)
+    .first()
+    .waitFor();
+  assert.doesNotMatch(await hits.innerText(), /Workspace/);
+  await api(token, { op: "grant", id, subject: guest.id, role: 0 });
+  await q.waitFor({ state: "detached" });
+  assert.doesNotMatch(
+    await peer.locator("body").innerText(),
+    /Direct notebook/,
+  );
+});
+
 test("a rejected link keeps the sign-in form readable and focused with large text", async (t) => {
   const browser = await pw[browserName].launch();
   t.after(() => browser.close());
