@@ -176,8 +176,9 @@ final class EditorTab: Identifiable {
         }
         guard watcher == nil else { return }
         let folder = base.folder, path = path
+        let retryDelay = store.watcherRetryDelay ?? ProjectFileWatcher.defaultRetryDelay
         watcher = Task { [weak self, weak store] in
-            await ProjectFileWatcher.observe(folder: folder, path: path) {
+            await ProjectFileWatcher.observe(folder: folder, path: path, retryDelay: retryDelay) {
                 guard let self, let store else { return }
                 await self.checkDisk(store)
             }

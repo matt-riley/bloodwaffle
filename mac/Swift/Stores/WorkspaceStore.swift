@@ -67,6 +67,11 @@ final class WorkspaceStore {
     var sidebarFolded: Set<UInt64> = []
     var conversationTextSize = ConversationTextSize.standard
     var retryingSend: Bool { pendingSends[selection] != nil }
+    static let defaultOfflineRetrySeconds = 3
+    static let defaultOfflineHiddenFloorSeconds = 6
+    static let defaultOfflineMaxRetrySeconds = 15
+    @ObservationIgnored var offlineBackoffOverride: ((_ visible: Bool, _ attempt: Int) -> Duration)?
+    @ObservationIgnored var watcherRetryDelay: Duration?
     @ObservationIgnored private var poll: Task<Void, Never>?
     var error: String?
     var editor: DocumentDraft?
@@ -579,8 +584,11 @@ final class WorkspaceStore {
             }
             offline = error.localizedDescription
             fileEditor?.watchFiles(nil)
-            retrySeconds = min(15, max(3, retrySeconds * 2))
-            return .seconds(activity.visible ? retrySeconds : max(6, retrySeconds))
+            retrySeconds = min(Self.defaultOfflineMaxRetrySeconds, max(Self.defaultOfflineRetrySeconds, retrySeconds * 2))
+            if let offlineBackoffOverride {
+                return offlineBackoffOverride(activity.visible, retrySeconds)
+            }
+            return .seconds(activity.visible ? retrySeconds : max(Self.defaultOfflineHiddenFloorSeconds, retrySeconds))
         }
     }
 

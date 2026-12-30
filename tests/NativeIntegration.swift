@@ -18,7 +18,7 @@ struct NativeIntegration {
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
-        if let scenario {
+        if let scenario, ["--suggestions", "--git-changes", "--git-sync"].contains(scenario) {
             guard let folder = readLine() else { exit(1) }
             switch scenario {
             case "--suggestions":
@@ -37,18 +37,35 @@ struct NativeIntegration {
         let store = WorkspaceStore(api: api)
         defer { store.close() }
         func wait(_ label: String, until condition: () -> Bool) async throws {
-            for _ in 0..<150 {
+            for _ in 0..<800 {
                 if condition() { return }
                 if store.error != nil || store.offline != nil { break }
-                try await Task.sleep(for: .milliseconds(80))
+                try await Task.sleep(for: .milliseconds(15))
             }
             throw ClientError.rejected("Failed: \(label). \(store.error ?? store.offline ?? "Timeout")")
         }
 
         store.refresh()
         try await wait("blank workspace") { store.detail?.models.isEmpty == true }
-        guard let server = readLine(), let space = store.detail?.current else { exit(1) }
+        guard let server = readLine(), let space = store.detail?.current,
+              let project = store.detail?.folder else { exit(1) }
         precondition(store.canSearchProject)
+
+        let runUnit = scenario == nil || scenario == "--unit-and-editor"
+        let runFiles = scenario == nil || scenario == "--files-and-watching"
+        let runAgent = scenario == nil || scenario == "--agent-and-turns"
+        let runRoutes = scenario == nil || scenario == "--routes-and-projection"
+        precondition(runUnit || runFiles || runAgent || runRoutes, "Unknown scenario: \(scenario ?? "")")
+
+        if runUnit {
+        // Production backoff and poll defaults must remain unchanged.
+        precondition(WorkspaceStore.defaultOfflineRetrySeconds == 3)
+        precondition(WorkspaceStore.defaultOfflineHiddenFloorSeconds == 6)
+        precondition(WorkspaceStore.defaultOfflineMaxRetrySeconds == 15)
+        precondition(store.offlineBackoffOverride == nil)
+        precondition(store.watcherRetryDelay == nil)
+        precondition(ProjectFileWatcher.defaultRetryDelay == .seconds(3))
+        precondition(ProjectFileWatcher.defaultDebounceDelay == .milliseconds(150))
         let largeSnapshot = try await api.read(id: space.id, frame: "large-response", revision: 0, instance: "")
         precondition(largeSnapshot?.0.text.utf8.count == 9 * 1024 * 1024)
         let prior = try await api.read(id: space.id, frame: "old-server", revision: 0, instance: "")
@@ -90,8 +107,7 @@ struct NativeIntegration {
         verifyWaffleMark()
         let sourcePath = "Samples/edit.swift"
         let source = try await api.files(id: space.id, path: sourcePath)
-        guard let project = store.detail?.folder,
-              let code = ProjectDraft(id: space.id, folder: project, path: sourcePath, file: source),
+        guard let code = ProjectDraft(id: space.id, folder: project, path: sourcePath, file: source),
               let syntax = SourceSyntax(path: sourcePath) else { exit(1) }
         precondition(code.crlf && !code.text.contains("\r\n"))
         precondition(ProjectDraft(id: space.id, folder: project, path: "Samples/binary", file: binary) == nil)
@@ -220,7 +236,20 @@ struct NativeIntegration {
                 precondition(tabs.active === second)
             }
         }
+        }
 
+        if runFiles {
+        let sourcePath = "Samples/edit.swift"
+        let source = try await api.files(id: space.id, path: sourcePath)
+        guard let code = ProjectDraft(id: space.id, folder: project, path: sourcePath, file: source) else { exit(1) }
+        let nextToken: String
+        if runUnit {
+            guard let token = (try await api.files(id: space.id, path: sourcePath)).editToken else { exit(1) }
+            nextToken = token
+        } else {
+            nextToken = try await store.saveFile(code, text: code.text.replacingOccurrences(of: "42", with: "43"))
+        }
+        _ = NSApplication.shared
         verifyMergeRules()
         try await verifyTreeWatching()
         try await verifyWatching(api: api, code: code)
@@ -269,6 +298,9 @@ struct NativeIntegration {
         precondition(replacement.ended && store.terminal == nil)
         store.select(space.id)
         try await wait("workspace restored") { store.detail?.selected == space.id }
+        }
+
+        if runAgent {
         precondition(store.draft?.audience == .team)
         var provider = NewProvider(name: "localtest", baseURL: server, models: "test-model, alternate", reasoning: true)
         for invalid in ["http://remote.invalid/v1", "https://user@remote.invalid", "http://127.0.0.1:80@other.invalid"] {
@@ -686,6 +718,9 @@ struct NativeIntegration {
         try await wait("provider removal") { store.snapshot?.models.isEmpty == true }
         let remaining = try await api.providers()
         precondition(remaining.isEmpty)
+        }
+
+        if runRoutes {
         try await verifyTransfers(api: api, project: project)
         try await verifyWorkspaceRoutes(api: api, project: project)
         try await verifyAccounts(api: api, project: project)
@@ -709,5 +744,6 @@ struct NativeIntegration {
         store.refresh()
         try await wait("revocation") { store.expired }
         precondition(store.snapshot == nil && store.draft == nil)
+        }
     }
 }

@@ -36,10 +36,10 @@ struct BundleInteraction {
     let store: WorkspaceStore
 
     private func wait(_ message: @autoclosure () -> String, until condition: () -> Bool) async throws {
-        for _ in 0..<200 {
+        for _ in 0..<667 {
             window.contentView?.layoutSubtreeIfNeeded()
             if condition() { return }
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(15))
         }
         throw ClientError.rejected(message())
     }

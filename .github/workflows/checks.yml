@@ -324,10 +324,15 @@ jobs:
       - name: Check Blood while building the CLI and Mac app
         env:
           BLOOD_CHECKS: *blood-tests
+          BLOOD_CHECKS_MODE: ${{ (github.event_name == 'pull_request' && !inputs.release_sha) && 'pr' || 'full' }}
         run: |
           # The CLI compiler uses a temporary source tree. SwiftPM and the
           # launcher build separately under build/ghostty and mac/.
-          bash -e -c "$BLOOD_CHECKS" &
+          if [ "${BLOOD_CHECKS_MODE:-full}" = pr ]; then
+            blood test --release &
+          else
+            bash -e -c "$BLOOD_CHECKS" &
+          fi
           checks=$!
           build_status=0
           npm run build:mac || build_status=$?
@@ -395,7 +400,19 @@ jobs:
           fi
       - name: Test the release binary with local model streams
         working-directory: *archive-check
+        if: github.event_name != 'pull_request' || inputs.release_sha != ''
         run: *integration
+      - name: Test the release binary native integration on pull requests
+        working-directory: *archive-check
+        if: github.event_name == 'pull_request' && !inputs.release_sha
+        run: |
+          test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
+          if [ -f mac/Swift/Package.swift ] && [ "$TARGET" = darwin_arm64 ]; then
+            export BW_NATIVE_SERVER="$PWD/build/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server"
+            native=tests/native.mjs
+            if [ -f tests/ci-native.mjs ]; then native=tests/ci-native.mjs; fi
+            node --test --test-concurrency=3 "$native"
+          fi
       - name: Build the Mac quit-dialog test
         if: hashFiles('tests/mac-window.swift') != ''
         working-directory: *archive-check

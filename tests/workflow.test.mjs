@@ -871,10 +871,30 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
     };
     assert.equal(evaluate(reuse.if, context), "true", id);
   }
-  assert(steps.indexOf(key) < steps.indexOf(cache));
-  assert(steps.indexOf(cache) < steps.indexOf(reuse));
-  assert(steps.indexOf(reuse) < steps.indexOf(integration));
-  assert.equal(integration.if, undefined);
+  assert(
+    steps.indexOf(key) < steps.indexOf(cache) &&
+      steps.indexOf(cache) < steps.indexOf(reuse) &&
+      steps.indexOf(reuse) < steps.indexOf(integration),
+  );
+  const prIntegration = steps.find((step) =>
+    step.name?.includes("native integration on pull requests"),
+  );
+  assert(prIntegration);
+  assert.match(prIntegration.run, /BW_NATIVE_SERVER=/);
+  assert.match(prIntegration.run, /tests\/ci-native\.mjs/);
+  assert.doesNotMatch(prIntegration.run, /ci-server\.mjs|server\.test\.mjs/);
+  const pr = pullRequest("arm64");
+  assert.equal(evaluate(integration.if, pr), "false");
+  assert.equal(evaluate(prIntegration.if, pr), "true");
+  for (const ctx of [push(), release(true)]) {
+    assert.equal(evaluate(integration.if, ctx), "true");
+    assert.equal(evaluate(prIntegration.if, ctx), "false");
+  }
+  const parallel = steps.find((step) => step.env?.BLOOD_CHECKS);
+  assert.equal(evaluate(parallel.env.BLOOD_CHECKS_MODE, pr), "pr");
+  for (const ctx of [push(), release(true)]) {
+    assert.equal(evaluate(parallel.env.BLOOD_CHECKS_MODE, ctx), "full");
+  }
 });
 
 test("the archive job exercises the bundled server and signed download", () => {
