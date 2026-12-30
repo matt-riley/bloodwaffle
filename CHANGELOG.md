@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.2.3](https://github.com/matt-riley/bloodwaffle/compare/v0.2.2...v0.2.3) (2026-12-30)
+
+
+### Features
+
+* distinguish a finished turn from verification and current changes ([b30ef9b](https://github.com/matt-riley/bloodwaffle/commit/b30ef9b9b810765dd64e77540a077c0e7d4ee21a))
+* distinguish a finished turn from verification and current changes ([551314b](https://github.com/matt-riley/bloodwaffle/commit/551314b9da9e17242043797eef773ca192c78547))
+* **mac:** consolidate prompt choices and grow the native composer ([1b61842](https://github.com/matt-riley/bloodwaffle/commit/1b61842e1a8235e9ec10e371515446bf45e72eba))
+* **mac:** group routine tools in the native transcript ([814398e](https://github.com/matt-riley/bloodwaffle/commit/814398e090e3c9207c6a561293bb4f6adcb33e4a))
+* **mac:** preserve reading position through streaming and interruption ([d588367](https://github.com/matt-riley/bloodwaffle/commit/d588367518e376021bcdaa2320f5ca79ab52ba5c))
+* **mac:** review an exact plan revision beside the discussion ([14d1adf](https://github.com/matt-riley/bloodwaffle/commit/14d1adfe4b68f1506266406c3792a413580c260b))
+* **mac:** review an exact plan revision beside the discussion ([d9ddbbe](https://github.com/matt-riley/bloodwaffle/commit/d9ddbbe02a5d06838c733a967017d652f5e072e8))
+* **mac:** review pending decisions alongside the draft ([a271010](https://github.com/matt-riley/bloodwaffle/commit/a271010c15628f2aea7ba3e679ac6ef14b7a3986)), closes [#163](https://github.com/matt-riley/bloodwaffle/issues/163)
+* **mac:** review pending decisions in context and return to the draft ([f6807d2](https://github.com/matt-riley/bloodwaffle/commit/f6807d2aa7c1cb04654c56d830a1f14646706700))
+* **mac:** wrap individual code blocks and copy the original source ([0ce8b6e](https://github.com/matt-riley/bloodwaffle/commit/0ce8b6ec8ce146667b3e34ad8ea17a14dc5f7981))
+* trace queued steering and follow-ups to their original messages ([f4684dd](https://github.com/matt-riley/bloodwaffle/commit/f4684dd403b7322c69cf2859dd5ce38bac1174ca))
+* trace queued steering and follow-ups to their original messages ([818ad1e](https://github.com/matt-riley/bloodwaffle/commit/818ad1e12bf4c0e960c4397e283309ab3dae3536))
+* **web:** compare plan revisions beside the discussion ([0830c91](https://github.com/matt-riley/bloodwaffle/commit/0830c914bb69500e4115fcf50743f07ff0d76b50))
+* **web:** compare plan revisions beside the discussion and verify the agreed source ([7b0c77d](https://github.com/matt-riley/bloodwaffle/commit/7b0c77d99f158e0f0b2d92704f0500a1948f4654))
+* **web:** give code blocks local wrapping and exact source copy ([90067b0](https://github.com/matt-riley/bloodwaffle/commit/90067b0ed766de16e139f6ac7ce98d301bbc7082))
+* **web:** group routine reads and keep individual evidence inspectable ([7f51c20](https://github.com/matt-riley/bloodwaffle/commit/7f51c2062cf47b06885ed50f20b8101aa6534d4e))
+* **web:** keep pending decisions alongside the draft with explicit review actions ([1f9390e](https://github.com/matt-riley/bloodwaffle/commit/1f9390e146a6efe86842486f4bb875c66ed95e34))
+* **web:** keep readers anchored while a reply streams ([ccf65e5](https://github.com/matt-riley/bloodwaffle/commit/ccf65e51abb2f85c248e936e4a4a4ff611cda419))
+* **web:** keep the audience, draft and send action together ([6d5f31b](https://github.com/matt-riley/bloodwaffle/commit/6d5f31b280f9584c93728e9798d918715107611a))
+* **web:** review pending decisions alongside the draft ([4226bb3](https://github.com/matt-riley/bloodwaffle/commit/4226bb337385b3bc5046a6eadc48eba8d91e71a8))
+
+
+### Bug Fixes
+
+* keep hidden tool previews out of review and respect turn boundaries ([36e99e4](https://github.com/matt-riley/bloodwaffle/commit/36e99e4f5069a5692c0138fcc4ec2438ce379603))
+* keep hidden tool previews out of review and respect turn boundaries ([0d5469a](https://github.com/matt-riley/bloodwaffle/commit/0d5469a812d8ba5e9ed6c081b13d0772db12875e))
+* **mac:** remove duplicate transcript labels and review actions ([fe5379d](https://github.com/matt-riley/bloodwaffle/commit/fe5379d3fdc04f82238a435ee3a44edb597cb785))
+* **mac:** remove duplicate transcript labels and review actions ([a48f494](https://github.com/matt-riley/bloodwaffle/commit/a48f4941e435ac84f5982777c35a10453a30a062))
+* **web:** keep reviews and send reachable as content changes ([169ef2c](https://github.com/matt-riley/bloodwaffle/commit/169ef2caeb0469f6d3a45efde6e596185089addc))
+* **web:** keep reviews and send reachable as content changes ([72b7420](https://github.com/matt-riley/bloodwaffle/commit/72b7420883ff916011dc09037a4ca9eec9261764))
+* **web:** retain later attachment errors while a file finishes loading ([26d4591](https://github.com/matt-riley/bloodwaffle/commit/26d45919df232c77aa887b5bd21e685638ded9a8))
+
 ## [0.2.2](https://github.com/matt-riley/bloodwaffle/compare/v0.2.1...v0.2.2) (2026-12-30)
 
 
