@@ -54,9 +54,9 @@ struct AccountView: View {
                 }
                 Section {
                     HStack {
-                        Button("Sign Out…") { signOut = .device }
+                        Button("Sign Out…") { reviewSignOut(.device) }.fixtureTarget("signOut")
                         Spacer()
-                        Button("Sign Out Everywhere…", role: .destructive) { signOut = .all }
+                        Button("Sign Out Everywhere…", role: .destructive) { reviewSignOut(.all) }
                     }
                 } footer: {
                     Text("Finish edits and send or discard drafts in the affected windows first. Signing out clears saved conversation drafts for this identity.")
@@ -64,6 +64,7 @@ struct AccountView: View {
             }.formStyle(.grouped)
             if let failure {
                 Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).padding(.horizontal)
+                    .fixtureTarget("accountError")
             }
         }
         .onAppear { name = store.snapshot?.name ?? ""; perform(.reload) }
@@ -90,6 +91,15 @@ struct AccountView: View {
                  "End all sessions, terminals and active agent turns for this account and revoke unused sign-in links. Work on other devices may be lost." :
                  "End this device session and its terminals. Agent turns already running continue. Other devices stay signed in.")
         }
+    }
+
+    // Explain the block before offering a destructive confirmation. The
+    // store checks every affected window again when the user confirms.
+    private func reviewSignOut(_ action: SignOut) {
+        do {
+            try store.checkSignOut(everywhere: action == .all)
+            signOut = action
+        } catch { failure = error.localizedDescription }
     }
 
     private func date(_ milliseconds: UInt64) -> String {

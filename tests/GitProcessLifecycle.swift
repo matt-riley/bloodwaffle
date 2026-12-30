@@ -8,6 +8,7 @@ extension NativeIntegration {
         try files.createDirectory(at: folder, withIntermediateDirectories: false)
         let git = GitProcess(root: folder.path)
         try await git.run(["init", "-q"])
+        try await verifyGitHookExit(in: folder)
         let prelaunch = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             do {
@@ -68,5 +69,65 @@ extension NativeIntegration {
             raced.cancel()
             _ = await raced.result
         }
+    }
+
+    static func verifyGitHookExit(in folder: URL) async throws {
+        let hook = folder.appendingPathComponent(".git/hooks/post-commit")
+        try FileManager.default.createDirectory(at: hook.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // The hook exits successfully only after both children have reported
+        // their groups. The attached one ignores TERM to exercise escalation.
+        try Data("""
+        #!/usr/bin/python3
+        import os, signal, time
+        for kind in ("owned", "detached"):
+            if os.fork() == 0:
+                for fd in (0, 1, 2):
+                    os.dup2(os.open(os.devnull, os.O_RDWR), fd)
+                if kind == "detached":
+                    os.setsid()
+                else:
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                with open(kind, "w") as f:
+                    print(os.getpid(), os.getpgrp(), file=f)
+                for _ in range(500):
+                    if os.path.exists("finished"):
+                        break
+                    time.sleep(.02)
+                os._exit(0)
+        for _ in range(300):
+            if all(os.path.exists(p) and os.path.getsize(p) for p in ("owned", "detached")):
+                break
+            time.sleep(.01)
+
+        """.utf8).write(to: hook)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+        let done = folder.appendingPathComponent("finished")
+        defer { try? Data().write(to: done) }
+        let git = GitProcess(root: folder.path, grace: .milliseconds(100))
+        try await git.run(["commit", "--allow-empty", "-q", "-F", "-"], message: "Probe successful hook",
+                          identity: GitIdentity(name: "Fixture", email: "fixture@example.org"))
+        func read(_ name: String) throws -> [pid_t] {
+            let contents = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
+            let ids = contents.split(whereSeparator: \.isWhitespace).compactMap { pid_t($0) }
+            guard ids.count == 2, ids.allSatisfy({ $0 > 1 }) else { throw ClientError.malformed }
+            return ids
+        }
+        let owned = try read("owned"), detached = try read("detached")
+        precondition(owned[0] != owned[1] && owned[1] != getpgrp())
+        precondition(detached[0] == detached[1] && detached[0] != owned[1])
+        let deadline = ContinuousClock.now + .seconds(2)
+        while kill(owned[0], 0) == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard kill(owned[0], 0) == -1 && errno == ESRCH else {
+            throw ClientError.rejected("A successful Git hook left an owned helper running.")
+        }
+        precondition(getsid(detached[0]) == detached[0], "Git stopped a detached session")
+        try Data().write(to: done)
+        let cleanup = ContinuousClock.now + .seconds(2)
+        while kill(detached[0], 0) == 0 && ContinuousClock.now < cleanup {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(kill(detached[0], 0) == -1 && errno == ESRCH, "Detached test fixture did not finish")
     }
 }

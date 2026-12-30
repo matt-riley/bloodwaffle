@@ -348,6 +348,7 @@ struct ChangesView: View {
                                 if current.scope == .staged { Label("Unstage File", systemImage: "minus") }
                                 else { Label("Stage File", systemImage: "plus") }
                             }
+                            .fixtureTarget(current.scope == .staged ? "unstage" : "stage")
                             .disabled(!canWrite || !current.canToggle)
                             .help(current.scope == .staged ? "Remove this path from the next commit. Keep the file on disk." :
                                     "Stage the saved file, including all its changes. Git filters may run.")

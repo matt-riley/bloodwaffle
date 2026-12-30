@@ -618,7 +618,11 @@ final class WorkspaceStore {
         affected.forEach { $0.expire() }
     }
 
-    private func signOut(everywhere: Bool, windows: [WorkspaceStore]) async throws {
+    func checkSignOut(everywhere: Bool) throws {
+        _ = try signOutTargets(everywhere: everywhere, windows: accountWindows?() ?? [self])
+    }
+
+    private func signOutTargets(everywhere: Bool, windows: [WorkspaceStore]) throws -> [WorkspaceStore] {
         let targets = ([self] + windows.filter { $0 !== self && !$0.closed }).filter { other in
             other.api === api || (everywhere && sameAccount(other))
         }
@@ -629,6 +633,11 @@ final class WorkspaceStore {
         }) else {
             throw ClientError.rejected("Finish open edits and settings, then send or discard unsent drafts in all affected windows before signing out.")
         }
+        return targets
+    }
+
+    private func signOut(everywhere: Bool, windows: [WorkspaceStore]) async throws {
+        let targets = try signOutTargets(everywhere: everywhere, windows: windows)
         targets.forEach { $0.reviewingClose = true }
         defer { targets.forEach { $0.reviewingClose = false } }
         do {

@@ -120,7 +120,20 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 }
                 if status != 0 { Self.report(store.offline ?? "The native workspace did not load.") }
                 else { Self.report("Desktop workspace loaded") }
-                if status == 0, mode == 1, ProcessInfo.processInfo.environment["BLOODWAFFLE_SMOKE_NAVIGATION"] == "1" {
+                if status == 0, mode == 1,
+                   let scenario = ProcessInfo.processInfo.environment["BLOODWAFFLE_SMOKE_INTERACTION"] {
+                    status = 1
+                    do {
+                        try await BundleInteraction(window: window, store: store).run(scenario) {
+                            smokeAnswers = [.discard, .cancel]
+                            return !windowShouldClose(window) && smokeAnswers.isEmpty && windows[window] === store
+                        }
+                        status = 0
+                        Self.report("Desktop interaction passed " + scenario)
+                    } catch ClientError.rejected(let message) {
+                        Self.report("Desktop interaction failed. " + message)
+                    }
+                } else if status == 0, mode == 1, ProcessInfo.processInfo.environment["BLOODWAFFLE_SMOKE_NAVIGATION"] == "1" {
                     status = 1
                     try await verifyCommands(store)
                     status = 0

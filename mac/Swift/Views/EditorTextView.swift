@@ -167,6 +167,52 @@ private struct Buffer {
         guard let c = character(i).first, !c.isWhitespace else { return 0 }
         return big || c.isLetter || c.isNumber || c == "_" ? 1 : 2
     }
+
+    // Inner objects count runs of punctuation, words and spaces separately.
+    // Around objects pair a word with adjacent space, keeping indentation.
+    func wordObject(at start: Int, big: Bool, around: Bool, count: Int) -> NSRange? {
+        let origin = line(start)
+        guard start < origin.end else { return nil }
+        func kind(_ i: Int) -> Int { category(i, big: big) }
+        var first = start
+        while first > origin.start && kind(previous(first)) == kind(start) { first = previous(first) }
+        var end = first
+        func advance(_ category: Int, to limit: Int) {
+            while end < limit && kind(end) == category { end = next(end) }
+        }
+        var row = origin
+        for step in 1...count {
+            if end == row.end {
+                guard row.after < length else { return nil }
+                end = row.after
+                row = line(end)
+                if end == row.end { continue }
+            }
+            let initial = kind(end)
+            advance(initial, to: row.end)
+            guard around else { continue }
+            if initial == 0 {
+                // Starting on whitespace includes the following word.
+                while end == row.end {
+                    guard row.after < length else { return nil }
+                    end = row.after
+                    row = line(end)
+                    advance(0, to: row.end)
+                }
+                advance(kind(end), to: row.end)
+            } else {
+                let wordEnd = end
+                advance(0, to: row.end)
+                if step == count && end == wordEnd && kind(first) != 0 {
+                    var leading = first
+                    while leading > origin.start && kind(previous(leading)) == 0 { leading = previous(leading) }
+                    if leading > origin.start { first = leading }
+                }
+            }
+        }
+        return NSRange(location: first, length: end - first)
+    }
+
     func word(_ i: Int, _ key: String) -> Int {
         let big = key == key.uppercased()
         func kind(_ j: Int) -> Int { category(j, big: big) }
@@ -239,6 +285,7 @@ final class WorkspaceTextView: NSTextView {
 
     func applyJump(_ jump: SourceJump, focus: Bool = true) {
         guard NSMaxRange(jump.range) <= (string as NSString).length else { return }
+        finishVimEdit()
         reset()
         column = nil
         mode = .normal
@@ -248,16 +295,55 @@ final class WorkspaceTextView: NSTextView {
         if focus && jump.range.length > 0 { showFindIndicator(for: jump.range) }
     }
 
-    var tabUndo: UndoManager?
-    override var undoManager: UndoManager? { tabUndo ?? super.undoManager }
+    // Every buffer owns its history, including a new document sharing a
+    // window with an editable title. Never consume a window-level undo.
+    let tabUndo = UndoManager()
+    override var undoManager: UndoManager? { tabUndo }
+
+    // A command can span several key events (ciw, typing, Escape), while
+    // two commands in the same event still need independent undo steps.
+    private var groupingEdit = false
+
+    private func beginVimEdit() {
+        guard !groupingEdit, !tabUndo.isUndoing, !tabUndo.isRedoing, tabUndo.groupsByEvent else { return }
+        breakUndoCoalescing()
+        if tabUndo.groupingLevel == 1 { tabUndo.endUndoGrouping() }
+        guard tabUndo.groupingLevel == 0 else { return }
+        tabUndo.groupsByEvent = false
+        tabUndo.beginUndoGrouping()
+        groupingEdit = true
+    }
+
+    func finishVimEdit() {
+        guard groupingEdit else { return }
+        breakUndoCoalescing()
+        groupingEdit = false
+        if tabUndo.groupingLevel > 0 { tabUndo.endUndoGrouping() }
+        tabUndo.groupsByEvent = true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        finishVimEdit()
+        return true
+    }
+
+    override func insertText(_ value: Any, replacementRange: NSRange) {
+        if vim && mode == .insert && isEditable { beginVimEdit() }
+        super.insertText(value, replacementRange: replacementRange)
+    }
 
     @objc func undo(_ sender: Any?) { replay(redoing: false) }
     @objc func redo(_ sender: Any?) { replay(redoing: true) }
 
-    private func replay(redoing: Bool) {
+    private func replay(redoing: Bool, count: Int = 1) {
         guard isEditable, let undoManager else { return }
+        finishVimEdit()
         breakUndoCoalescing()
-        if redoing { undoManager.redo() } else { undoManager.undo() }
+        for _ in 0..<count {
+            guard redoing ? undoManager.canRedo : undoManager.canUndo else { break }
+            if redoing { undoManager.redo() } else { undoManager.undo() }
+        }
         // NSTextView can replay a storage edit without calling didChangeText,
         // particularly when switching first responders between two panes.
         changed?(string)
@@ -343,13 +429,14 @@ final class WorkspaceTextView: NSTextView {
     private var mode = Mode.normal
     private var visual: Bool { mode == .visual || mode == .lines }
     private var anchor = 0, head = 0
-    private var count = 0, multiplier = 1
+    private var count = 0, multiplier = 0
     private var op = "", prefix = ""
     private var register = ""
     private var linewise = false
     private var column: Int?
 
     func setVim(_ enabled: Bool, focus: Bool) {
+        finishVimEdit()
         vim = enabled
         mode = .normal
         reset()
@@ -369,6 +456,7 @@ final class WorkspaceTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         if vim {
+            finishVimEdit()
             column = nil
             if visual { mode = .normal }
             reset()
@@ -403,7 +491,7 @@ final class WorkspaceTextView: NSTextView {
 
     private func reset() {
         count = 0
-        multiplier = 1
+        multiplier = 0
         prefix = ""
         op = ""
     }
@@ -416,6 +504,8 @@ final class WorkspaceTextView: NSTextView {
     private func move(_ i: Int) { select(NSRange(location: i, length: 0)) }
 
     private func replace(_ range: NSRange, with text: String, cursor: Int) {
+        beginVimEdit()
+        defer { if mode != .insert { finishVimEdit() } }
         breakUndoCoalescing()
         insertText(text, replacementRange: range)
         breakUndoCoalescing()
@@ -457,6 +547,7 @@ final class WorkspaceTextView: NSTextView {
             status?(mode.rawValue + (suffix.isEmpty ? "" : " " + suffix))
         }
         if key == "esc" {
+            finishVimEdit()
             breakUndoCoalescing()
             let i = selectedRange().location
             move(mode == .insert && i > b.line(i).start ? b.previous(i) : start)
@@ -469,28 +560,42 @@ final class WorkspaceTextView: NSTextView {
             pending = true
             return
         }
-        let n = min(9999, max(1, count) * multiplier)
+        let n = min(9999, max(1, count) * max(1, multiplier))
         var end = start, inclusive = false, lines = false
         if key != "j" && key != "k" { column = nil }
         if !prefix.isEmpty && prefix != "g" {
             if prefix == "r" {
+                let newline = key == "\r" || key == "\n"
+                guard newline || key == "\t" || (key.count == 1 && key.unicodeScalars.allSatisfy({
+                    switch $0.properties.generalCategory {
+                    case .control, .privateUse, .lineSeparator, .paragraphSeparator, .unassigned: false
+                    case .format: key.unicodeScalars.count > 1
+                    default: true
+                    }
+                })) else { return }
+                if visual {
+                    let range = selectedRange()
+                    guard range.length > 0 else { return }
+                    let replacement = newline ? b.lineEnding : key
+                    var value = ""
+                    for character in b.text.substring(with: range) {
+                        if character.isNewline { value.append(character) }
+                        else { value += replacement }
+                    }
+                    mode = .normal
+                    replace(range, with: value, cursor: range.location)
+                    return
+                }
                 for _ in 0..<n {
                     guard end < row.end else { return }
                     end = b.next(end)
                 }
                 let value: String
                 let cursor: Int
-                if key == "\r" || key == "\n" {
+                if newline {
                     value = b.lineEnding
                     cursor = start + value.utf16.count
                 } else {
-                    guard key == "\t" || (key.count == 1 && key.unicodeScalars.allSatisfy({
-                        switch $0.properties.generalCategory {
-                        case .control, .privateUse, .lineSeparator, .paragraphSeparator, .unassigned: false
-                        case .format: key.unicodeScalars.count > 1
-                        default: true
-                        }
-                    })) else { return }
                     value = String(repeating: key, count: n)
                     cursor = start + (n - 1) * key.utf16.count
                 }
@@ -499,17 +604,16 @@ final class WorkspaceTextView: NSTextView {
             }
             if prefix == "i" || prefix == "a" {
                 guard key == "w" || key == "W" else { return }
-                let big = key == "W"
-                func kind(_ i: Int) -> Int { b.category(i, big: big) }
-                var first = start
-                while first > row.start && kind(b.previous(first)) == kind(start) { first = b.previous(first) }
-                while end < row.end && kind(end) == kind(start) { end = b.next(end) }
-                if prefix == "a" {
-                    while end < row.end && kind(end) == 0 { end = b.next(end) }
-                }
-                let range = NSRange(location: first, length: end - first)
-                if visual { anchor = first; head = max(first, b.previous(end)); select(range) }
-                else { operate(op, range, lines: false, in: b) }
+                guard let range = b.wordObject(at: start, big: key == "W", around: prefix == "a", count: n) else { return }
+                if visual {
+                    let backwards = head < anchor
+                    let selection = NSUnionRange(selectedRange(), range)
+                    let last = b.previous(NSMaxRange(selection))
+                    anchor = backwards ? last : selection.location
+                    head = backwards ? selection.location : last
+                    mode = .visual
+                    select(selection)
+                } else { operate(op, range, lines: false, in: b) }
                 return
             }
             let forward = prefix == "f" || prefix == "t"
@@ -534,7 +638,7 @@ final class WorkspaceTextView: NSTextView {
                 if visual { operate(key, selectedRange(), lines: mode == .lines, in: b); return }
                 guard op.isEmpty else { return }
                 op = key
-                multiplier = n
+                multiplier = count
                 count = 0
                 pending = true
                 return
@@ -565,18 +669,21 @@ final class WorkspaceTextView: NSTextView {
                 let action = key == "s" || key == "C" ? "c" : key == "Y" ? "y" : "d"
                 if visual { operate(action, selectedRange(), lines: mode == .lines, in: b); return }
                 op = action
-                if key == "Y" { lines = true }
-                else if key == "D" || key == "C" { end = row.end }
+                if key == "Y" { lines = true; end = b.down(start, n - 1) }
+                else if key == "D" || key == "C" { end = b.line(b.down(start, n - 1)).end }
                 else { for _ in 0..<n where end < row.end { end = b.next(end) } }
             case "p", "P":
                 guard !register.isEmpty, op.isEmpty else { return }
                 var value = register
+                if linewise && value.last?.isNewline != true { value += b.lineEnding }
+                // Bound counted expansion by the largest editable file.
+                guard n == 1 || value.utf8.count <= 512 * 1024 / n else { return }
+                value = String(repeating: value, count: n)
                 var i = key == "p" ? min(row.end, b.next(start)) : start
                 var offset = 0
                 if linewise {
                     i = key == "p" ? row.after : row.start
                     let ending = b.lineEnding
-                    if value.last?.isNewline != true { value += ending }
                     if key == "p", row.end == row.after {
                         value = ending + value.dropLast()
                         offset = ending.utf16.count
@@ -590,14 +697,14 @@ final class WorkspaceTextView: NSTextView {
             case "u", "redo":
                 guard op.isEmpty else { return }
                 mode = .normal
-                replay(redoing: key != "u")
+                replay(redoing: key != "u", count: n)
                 return
             case "f", "F", "t", "T", "r":
                 guard key != "r" || op.isEmpty else { return }
                 prefix = key; pending = true; return
             case "g", "G":
                 if key == "g" && prefix.isEmpty { prefix = "g"; pending = true; return }
-                end = key == "G" && count == 0 ? b.previous(b.length) : b.down(0, n - 1)
+                end = key == "G" && count == 0 && multiplier == 0 ? b.previous(b.length) : b.down(0, n - 1)
                 end = b.first(end)
                 lines = true
             case "h":
