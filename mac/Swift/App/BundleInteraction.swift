@@ -169,6 +169,32 @@ struct BundleInteraction {
                     return true
                 }
             }
+        case "grouping":
+            let reads = state.events.filter { $0.kind == "tool" && $0.name == "read" }
+            guard reads.count == 20, let first = reads.first else { throw ClientError.malformed }
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            let tool = "tool-\(first.id)", result = "result-\(first.id)"
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+            try await wait("Expected a single read disclosure.") {
+                find("toolGroup", in: window.contentView) != nil && find(tool, in: window.contentView) == nil
+            }
+            try await press("toolGroup")
+            try await wait("The first read was not reachable.") {
+                guard let marker = find(tool, in: window.contentView) else { return false }
+                return marker.visibleRect.contains(marker.bounds)
+            }
+            try await press(tool)
+            try await wait("A read did not disclose its own result.") {
+                find(result, in: window.contentView) != nil
+            }
+            _ = try await store.api.perform(Command(op: "message", id: id, text: "One more comment"))
+            store.refresh()
+            try await wait("The refreshed transcript lost the disclosed result.") {
+                store.detail?.events.last?.text == "One more comment" &&
+                    find(result, in: window.contentView) != nil
+            }
         case "document": try await verifyDocument(id: id)
         case "split": try await verifySplit(id: id, folder: folder)
         case "approval":

@@ -6,7 +6,7 @@ struct ToolInput: Decodable {
     struct Edit: Decodable {
         let oldText, newText: String
     }
-    let path, command, content, query, symbol: String?
+    let path, command, content, query, symbol, file: String?
     let timeout: Int?
     let edits: [Edit]?
     private let oldText, newText: String?

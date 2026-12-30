@@ -8,6 +8,8 @@ struct Conversation: View {
     @State private var follow = true
     @State private var scrolling = false
     @State private var pinnedHit: UInt64?
+    @State private var expandedTools = Set<UInt64>()
+    @State private var expandedGroups: [UInt64: Bool] = [:]
     @State private var review: ProjectReview?
     private struct ProjectReview: Identifiable {
         let id: UInt64
@@ -19,13 +21,50 @@ struct Conversation: View {
     // sequence together. Each subsequent row stays a direct scroll target.
     private let openingCount = 4
 
-    private func entries(_ slice: ArraySlice<Entry>) -> some View {
-        ForEach(slice) { entry in
-            EntryView(store: store, state: state, entry: entry)
-                .fixtureTarget(store.revealedEvent == entry.id ? "revealedEntry" : "transcriptEntry")
-                .background(store.revealedEvent == entry.id ? Reading.subtle : .clear,
-                            in: RoundedRectangle(cornerRadius: 8))
-                .id(entry.id)
+    private func entries(_ slice: ArraySlice<TranscriptRow>) -> some View {
+        ForEach(slice) { row in
+            VStack(alignment: .leading, spacing: 8) {
+                if let summary = row.summary {
+                    ToolDisclosure(title: summary, expanded: groupExpansion(row))
+                        .fixtureTarget("toolGroup")
+                }
+                if row.entries.count == 1 || groupExpansion(row).wrappedValue {
+                    ForEach(row.entries) { entry in
+                        let hit = store.revealedEvent == entry.id
+                        Group {
+                            if entry.isTool {
+                                ToolCallView(entry: entry, expanded: toolExpansion(entry.id))
+                            } else {
+                                EntryView(store: store, state: state, entry: entry)
+                            }
+                        }
+                        .accessibilityElement(children: .contain)
+                        .fixtureTarget(hit ? "revealedEntry" : "transcriptEntry")
+                        .background(hit ? Reading.subtle : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+            .id(row.id)
+        }
+    }
+
+    private func groupExpansion(_ row: TranscriptRow) -> Binding<Bool> {
+        Binding {
+            // A second success can arrive while the first is being inspected.
+            return expandedGroups[row.id] ?? expandedTools.contains(row.id)
+        } set: { open in
+            follow = false
+            pinnedHit = nil
+            expandedGroups[row.id] = open
+        }
+    }
+
+    private func toolExpansion(_ id: UInt64) -> Binding<Bool> {
+        Binding { expandedTools.contains(id) } set: { open in
+            follow = false
+            pinnedHit = nil
+            if open { expandedTools.insert(id) }
+            else { expandedTools.remove(id) }
         }
     }
 
@@ -43,12 +82,13 @@ struct Conversation: View {
                 }
                 .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let rows = TranscriptRow.rows(state.events)
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 24) {
-                            entries(state.events.prefix(openingCount))
+                            entries(rows.prefix(openingCount))
                             LazyVStack(alignment: .leading, spacing: 24) {
-                                entries(state.events.dropFirst(openingCount))
+                                entries(rows.dropFirst(openingCount))
                                 if place.running {
                                     VStack(alignment: .leading, spacing: 12) {
                                         if !state.live.tool.isEmpty {
@@ -103,9 +143,18 @@ struct Conversation: View {
                         guard let event = store.revealedEvent, state.events.contains(where: { $0.id == event }) else { return }
                         follow = false
                         pinnedHit = event
+                        if let row = rows.first(where: { $0.entries.contains(where: { $0.id == event }) }),
+                           row.entries.count > 1 {
+                            expandedGroups[row.id] = true
+                        }
                         await Task.yield()
                         guard !Task.isCancelled, store.revealedEvent == event, pinnedHit == event else { return }
                         proxy.scrollTo(event, anchor: .center)
+                    }
+                    .onChange(of: state.events.first?.id) {
+                        let ids = Set(state.events.map(\.id))
+                        expandedTools.formIntersection(ids)
+                        expandedGroups = expandedGroups.filter { ids.contains($0.key) }
                     }
                     .onChange(of: state.revision) {
                         if follow && !scrolling && store.revealedEvent == nil { proxy.scrollTo("latest", anchor: .bottom) }
@@ -146,72 +195,76 @@ private struct EntryView: View {
     @State private var review: RunApproval?
 
     var body: some View {
-        if entry.kind == "tool" || entry.kind == "tool-error" {
-            ToolCallView(entry: entry)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .center, spacing: 8) {
-                    if entry.author == 0 {
-                        WaffleMark(size: .author).accessibilityHidden(true)
-                    } else {
-                        Text(String(entry.name.prefix(1)).uppercased()).font(textSize.label)
-                            .frame(width: 20, height: 20).background(Reading.subtle, in: Circle())
-                    }
-                    Text(entry.name).font(textSize.label)
-                    if entry.kind != "assistant" && entry.kind != "message" {
-                        Text(entry.kind == "follow_up" ? "Follow-up" :
-                            entry.kind.replacingOccurrences(of: "_", with: " ").capitalized)
-                            .font(textSize.metadata).foregroundStyle(Reading.secondary)
-                    }
-                    if let delivery = entry.deliveryTitle {
-                        Text(delivery).font(textSize.metadata.bold())
-                            .foregroundStyle(entry.delivery == "unsent" || entry.delivery == "unconfirmed"
-                                             ? Reading.attention : Reading.secondary)
-                    }
-                    Spacer()
-                    Text(entry.date, style: .time).font(textSize.metadata).foregroundStyle(Reading.muted)
-                        .help(entry.date.formatted())
-                }
-                if entry.kind == "assistant" {
-                    MarkdownText(source: entry.text)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 8) {
+                if entry.author == 0 {
+                    WaffleMark(size: .author).accessibilityHidden(true)
                 } else {
-                    Text(verbatim: entry.text).readingProse().textSelection(.enabled)
-                        .foregroundStyle(entry.kind == "error" ? Reading.danger : Reading.text)
+                    Text(String(entry.name.prefix(1)).uppercased()).font(textSize.label)
+                        .frame(width: 20, height: 20).background(Reading.subtle, in: Circle())
                 }
-                if entry.kind == "request" && state.canReview {
-                    HStack {
-                        Button("Decline", role: .destructive) {
-                            Task { await store.declineRequest(in: state.selected, event: entry.id) }
-                        }
-                        Button("Run request") { review = state.approving(entry.id) }
-                            .disabled(state.approval == nil || state.models.isEmpty)
-                    }
-                    .disabled(store.busy || store.offline != nil)
+                Text(verbatim: entry.name).font(textSize.label).lineLimit(1).help(entry.name)
+                Text(audience).font(textSize.metadata).foregroundStyle(Reading.secondary)
+                if let delivery = entry.deliveryTitle {
+                    Text(delivery).font(textSize.metadata.bold())
+                        .foregroundStyle(entry.delivery == "unsent" || entry.delivery == "unconfirmed"
+                                         ? Reading.attention : Reading.secondary)
                 }
-                if entry.delivery != nil && store.canResend(entry) {
-                    Button("Edit and resend") {
-                        if entry.delivery == "unconfirmed" { confirmResend = true }
-                        else { store.editForResend(entry) }
+                Spacer()
+                Text(entry.date, style: .time).font(textSize.metadata).foregroundStyle(Reading.muted)
+                    .help(entry.date.formatted())
+            }.accessibilityElement(children: .combine)
+            if entry.kind == "assistant" {
+                MarkdownText(source: entry.text)
+            } else {
+                Text(verbatim: entry.text).readingProse().textSelection(.enabled)
+                    .foregroundStyle(entry.kind == "error" ? Reading.danger : Reading.text)
+            }
+            if entry.kind == "request" && state.canReview {
+                HStack {
+                    Button("Decline", role: .destructive) {
+                        Task { await store.declineRequest(in: state.selected, event: entry.id) }
                     }
-                    .controlSize(.small)
-                    .alert("Delivery unconfirmed", isPresented: $confirmResend) {
-                        Button("Cancel", role: .cancel) {}
-                        Button("Edit as new prompt") { store.editForResend(entry) }
-                    } message: {
-                        Text("The model may have received this message. Sending it again could duplicate work. Review the text before sending.")
-                    }
+                    Button("Run request") { review = state.approving(entry.id) }
+                        .disabled(state.approval == nil || state.models.isEmpty)
                 }
-                if ["prompt", "steer", "follow_up"].contains(entry.kind) && !entry.detail.isEmpty {
-                    Text(entry.detail).font(textSize.metadata).foregroundStyle(Reading.secondary)
+                .disabled(store.busy || store.offline != nil)
+            }
+            if entry.delivery != nil && store.canResend(entry) {
+                Button("Edit and resend") {
+                    if entry.delivery == "unconfirmed" { confirmResend = true }
+                    else { store.editForResend(entry) }
+                }
+                .controlSize(.small)
+                .alert("Delivery unconfirmed", isPresented: $confirmResend) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Edit as new prompt") { store.editForResend(entry) }
+                } message: {
+                    Text("The model may have received this message. Sending it again could duplicate work. Review the text before sending.")
                 }
             }
-            .sheet(item: $review) { item in RunApprovalSheet(store: store, review: item) }
-            .contextMenu {
-                Button("Copy message") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(entry.text, forType: .string)
-                }
+            if ["prompt", "steer", "follow_up"].contains(entry.kind) && !entry.detail.isEmpty {
+                Text(entry.detail).font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
+        }
+        .sheet(item: $review) { item in RunApprovalSheet(store: store, review: item) }
+        .contextMenu {
+            Button("Copy message") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(entry.text, forType: .string)
+            }
+        }
+    }
+
+    private var audience: String {
+        switch entry.kind {
+        case "assistant": return "Agent"
+        case "message": return "Team message"
+        case "follow_up": return "Follow-up"
+        case "request": return "Run request"
+        case "notice" where entry.author != 0 && entry.text.hasPrefix("Approved "): return "Approval"
+        case "notice" where entry.author != 0 && entry.text.hasPrefix("Declined "): return "Declined"
+        default: return entry.kind.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
 }

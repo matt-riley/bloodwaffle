@@ -1,7 +1,50 @@
 import Foundation
 
 extension NativeIntegration {
+    static func verifyTranscriptRows() {
+        func read(_ id: UInt64, detail: String = #"{"path":"file.swift"}"#) -> Entry {
+            Entry(id: id, author: 0, time: id, name: "read", kind: "tool", text: "Result \(id)", detail: detail)
+        }
+        func message(_ id: UInt64, _ kind: String) -> Entry {
+            Entry(id: id, author: 1, time: id, name: "Taylor", kind: kind, text: "Check this", detail: "")
+        }
+        let prompt = message(1, "prompt")
+        let reads = (1...20).map { read(UInt64($0 * 2)) }
+        let rows = TranscriptRow.rows([prompt] + reads)
+        precondition(rows.count == 2 && rows[1].summary == "20 reads")
+        precondition(rows[1].entries.map(\.id) == reads.map(\.id))
+        precondition(rows[1].entries.map(\.text) == reads.map(\.text))
+        precondition(TranscriptRow.rows([prompt, reads[0]]).last?.id == rows[1].id)
+        precondition(TranscriptRow.rows(reads).count == 20, "A trimmed head has no proven turn")
+        let approval = Entry(id: 1, author: 3, time: 1, name: "Drew", kind: "notice",
+                             text: "Approved the request to run the agent.", detail: "")
+        let distinct = [read(2), read(3, detail: #"{"path":"other.swift"}"#)]
+        precondition(TranscriptRow.rows([approval] + distinct).compactMap(\.summary) == ["Read 2 files"])
+        let stopped = Entry(id: 4, author: 0, time: 4, name: "Bloodwaffle", kind: "notice",
+                            text: "Stopped.", detail: "")
+        precondition(TranscriptRow.rows([approval] + distinct + [stopped, read(5), read(6)]).count == 5)
+        let untrusted = Entry(id: 3, author: 2, time: 3, name: "read", kind: "tool",
+                              text: "Result", detail: #"{"path":"other.swift"}"#)
+        precondition(TranscriptRow.rows([prompt, read(2), untrusted, read(4)]).count == 4)
+
+        let edit = Entry(id: 44, author: 0, time: 44, name: "edit", kind: "tool", text: "Updated", detail: "{}")
+        let failure = Entry(id: 47, author: 0, time: 47, name: "read", kind: "tool-error",
+                            text: "Blocked. File unavailable", detail: #"{"path":"file.swift"}"#)
+        let log = [prompt] + reads + [message(41, "message"), read(42), read(43), edit, read(45), read(46),
+                                      failure, read(48), message(49, "prompt"), read(50), read(51)]
+        let mixed = TranscriptRow.rows(log)
+        precondition(mixed.map(\.id) == [1, 2, 41, 42, 44, 45, 47, 48, 49, 50])
+        precondition(mixed.flatMap(\.entries).map(\.id) == log.map(\.id))
+        precondition(mixed.compactMap(\.summary) == ["20 reads", "2 reads", "2 reads", "2 reads"])
+        for boundary in [read(0), read(2), read(3, detail: ""), read(3, detail: "{"),
+                         read(3, detail: #"{"path":"[redacted]"}"#), message(3, "unknown")] {
+            let entries = [prompt, read(2), boundary, read(4)]
+            precondition(TranscriptRow.rows(entries).allSatisfy { $0.summary == nil })
+        }
+    }
+
     static func verifyConversationRecovery(api: WorkspaceAPI, session: UInt64) async throws {
+        verifyTranscriptRows()
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
