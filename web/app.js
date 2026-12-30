@@ -21,6 +21,8 @@ const gate = $("#gate"),
   prompt = $("#prompt");
 const small = matchMedia("(max-width: 760px)");
 const drawer = matchMedia("(width < 1024px)");
+// WebKit can paint the new toggle before it updates a cached media query.
+const drawerMode = () => getComputedStyle($("#rail")).position === "fixed";
 const names = ["None", "Viewer", "Participant", "Editor", "Admin"];
 const thinkingLabel = (t) =>
   t === "default" ? "Provider default" : t || "Inherit";
@@ -1162,7 +1164,7 @@ function sizePrompt() {
 }
 prompt.addEventListener("input", sizePrompt);
 function syncRail() {
-  const visible = drawer.matches
+  const visible = drawerMode()
     ? app.classList.contains("open")
     : !app.classList.contains("collapsed");
   for (const toggle of [
@@ -1180,7 +1182,7 @@ function setDrawer(open) {
   syncRail();
   $("#work").inert = open;
   if (open) $("#rail [data-act=rail]").focus();
-  else if (drawer.matches && $("#rail").contains(document.activeElement))
+  else if (drawerMode() && $("#rail").contains(document.activeElement))
     $("#bar .collapse")?.focus();
 }
 drawer.addEventListener("change", () => {
@@ -4172,7 +4174,7 @@ async function act(key, value, size) {
       if (canLeaveWidget()) modal.close();
       break;
     case "rail":
-      if (drawer.matches) setDrawer(!app.classList.contains("open"));
+      if (drawerMode()) setDrawer(!app.classList.contains("open"));
       else {
         app.classList.toggle("collapsed");
         syncRail();
