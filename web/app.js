@@ -1262,9 +1262,12 @@ function resumePolling() {
 }
 document.addEventListener("visibilitychange", resumePolling);
 window.addEventListener("online", resumePolling);
-function sizePrompt() {
+function fitDraft() {
   prompt.style.height = "auto";
   if (prompt.value) prompt.style.height = prompt.scrollHeight + "px";
+}
+function sizePrompt() {
+  fitDraft();
   if (item() && !$("#composer").hidden) renderComposer(item());
 }
 prompt.addEventListener("input", sizePrompt);
@@ -1272,7 +1275,9 @@ let promptWidth = 0;
 new ResizeObserver(([entry]) => {
   if (entry.contentRect.width === promptWidth) return;
   promptWidth = entry.contentRect.width;
-  if (promptWidth && prompt.value) sizePrompt();
+  // Changing the observed textarea's height during delivery creates a
+  // ResizeObserver loop, even when WebKit reflows a single line by 1 px.
+  if (promptWidth && prompt.value) requestAnimationFrame(fitDraft);
 }).observe(prompt);
 const viewport = window.visualViewport;
 function fitViewport() {

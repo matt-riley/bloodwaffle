@@ -2229,6 +2229,45 @@ test("prompt navigation reaches adjacent questions even when the last ones fit t
   assert.ok(await next.isDisabled());
 });
 
+test("the prompt reflows without losing text or selection as review changes its width", async (t) => {
+  const { page } = await ownerPage(t);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const field = page.locator("#prompt");
+  const text = "Compare these notes. ".repeat(18);
+  await field.fill(text);
+  await field.evaluate((el) => el.setSelectionRange(8, 19));
+  const read = () =>
+    field.evaluate(async (el) => {
+      await new Promise((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+      );
+      return {
+        text: el.value,
+        start: el.selectionStart,
+        end: el.selectionEnd,
+        height: el.clientHeight,
+      };
+    });
+  const wide = await read();
+  await click(page, "Files");
+  await btn(page, "Upload here").waitFor();
+  const narrow = await read();
+  assert.ok(
+    narrow.height > wide.height,
+    "the draft grows when the review pane opens",
+  );
+  await click(page, "Close panel");
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.deepEqual(await read(), {
+    text,
+    start: 8,
+    end: 19,
+    height: wide.height,
+  });
+});
+
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
     respond: () => ({
