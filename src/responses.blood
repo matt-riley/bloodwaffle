@@ -47,72 +47,243 @@ fn responses_body(model: Model, opts: Settings, history: Vec<Message>) -> str {
     body
 }
 
-fn responses_item(mut flow: Flow, item: std.json.DocNode) {
-    match field(item, "type") {
+struct OutputPart {
+    index: u64
+    text: str = ""
+    done: bool = false
+}
+
+struct OutputItem {
+    kind: str
+    id: str = ""
+    index: Option<u64> = .None
+    order: u64
+    text: str = ""
+    parts: Vec<OutputPart> = []
+    partSlots: std.Map<u64, u64> = std.Map.new<u64, u64>()
+    call: Call = Call {}
+    argsDone: bool = false
+    done: bool = false
+    confirmed: bool = false
+}
+
+struct Outputs {
+    items: Vec<OutputItem> = []
+    ids: std.Map<str, u64> = std.Map.new<str, u64>()
+    positions: std.Map<u64, u64> = std.Map.new<u64, u64>()
+    calls: std.Map<str, u64> = std.Map.new<str, u64>()
+}
+
+// Output indexes include reasoning and messages. A gateway may omit some
+// of those from the final array, so match stable IDs before array positions.
+fn output_slot(mut out: Outputs, kind: str, id: str, call: str, index: Option<u64>, final: Option<u64>) -> u64 fails { Problem } {
+    let count = out.items.len()
+    let slot = out.ids.get(id) ?? count
+    if (try out.calls.get(call)) is .Ok(byCall) {
+        if slot != count && slot != byCall { fail invalid("Conflicting output call identity.") }
+        slot = byCall
+    }
+    if index is .Some(at) && (try out.positions.get(at)) is .Ok(byIndex) {
+        if slot != count && slot != byIndex { fail invalid("Conflicting output index.") }
+        slot = byIndex
+    }
+    if slot == count {
+        if final is .Some(i) {
+            let at = out.positions.get(i) ?? i
+            if at < count && (out.items[at].index ?? i) == i && !out.items[at].confirmed && out.items[at].kind == kind &&
+                (out.items[at].id.is_empty() || id.is_empty()) &&
+                (out.items[at].call.id.is_empty() || call.is_empty()) {
+                slot = at
+            }
+        } else if count > 0 && !out.items[count-1].done && kind == out.items[count-1].kind &&
+            ((index.is_none() && id.is_empty() && call.is_empty()) ||
+                (out.items[count-1].index.is_none() && out.items[count-1].id.is_empty() && out.items[count-1].call.id.is_empty())) {
+            slot = count - 1
+        }
+    }
+    if slot == count {
+        out.items.push(OutputItem { kind: kind.clone(), order: index ?? count })
+    }
+    if out.items[slot].kind != kind || out.items[slot].confirmed { fail invalid("Conflicting response item.") }
+    if final is .Some(i) {
+        out.items[slot].confirmed = true
+        out.items[slot].order = i
+    } else if out.items[slot].done { fail invalid("Unexpected data after a completed output item.") }
+    if !id.is_empty() {
+        if !out.items[slot].id.is_empty() && out.items[slot].id != id { fail invalid("Conflicting output identity.") }
+        out.items[slot].id = id.clone()
+        out.ids.insert(id.clone(), slot)
+    }
+    if index is .Some(at) {
+        if (out.items[slot].index ?? at) != at { fail invalid("Conflicting output index.") }
+        out.items[slot].index = index
+        out.items[slot].order = at
+        out.positions.insert(at, slot)
+    }
+    if !call.is_empty() {
+        if !out.items[slot].call.id.is_empty() && out.items[slot].call.id != call { fail invalid("Conflicting tool call identity.") }
+        out.items[slot].call.id = call.clone()
+        out.calls.insert(call.clone(), slot)
+    }
+    slot
+}
+
+fn output_arguments(mut item: OutputItem, n: std.json.DocNode, done: bool) fails { Problem } {
+    if n.get("arguments") is .Some(args) && args.as_str().is_none() { fail invalid("Invalid tool arguments.") }
+    let args = field(n, "arguments")
+    let name = field(n, "name")
+    if !name.is_empty() {
+        if !item.call.name.is_empty() && name != item.call.name { fail invalid("Conflicting tool name.") }
+        item.call.name = name
+    }
+    if (item.argsDone || !item.call.args.is_empty()) && args != item.call.args {
+        fail invalid("Conflicting tool arguments.")
+    }
+    item.call.args = args
+    item.argsDone = done
+}
+
+fn output_text(mut item: OutputItem, mut preview: str, n: std.json.DocNode, kind: str) fails { Problem } {
+    let index = number(n, "content_index")
+    let at = item.partSlots.get(index) ?? item.parts.len()
+    if at == item.parts.len() {
+        item.partSlots.insert(index, at)
+        item.parts.push(OutputPart { index })
+    }
+    if item.parts[at].done { fail invalid("Unexpected data after a completed output part.") }
+    if kind.ends_with(".delta") {
+        let delta = field(n, "delta")
+        item.parts[at].text.push(delta)
+        preview.push(delta)
+    } else {
+        let text = if kind == "response.refusal.done" { field(n, "refusal") } else { field(n, "text") }
+        if text.starts_with(item.parts[at].text) { preview.push(text[item.parts[at].text.len()..text.len()]) }
+        item.parts[at].text = text
+        item.parts[at].done = true
+    }
+}
+
+fn collect_parts(mut item: OutputItem) {
+    let parts = std.mem.take(mut item.parts)
+    parts.sort_by_key { part => part.index }
+    for part in parts { item.text.push(part.text) }
+}
+
+fn responses_item(mut f: Flow, n: std.json.DocNode, index: Option<u64>, final: Option<u64>, done: bool) fails { Problem } {
+    let kind = field(n, "type")
+    let call = field(n, "call_id")
+    let at = output_slot(mut f.outputs, kind, field(n, "id"), call, index, final)?
+    match kind {
         "function_call" => {
-            if item.get("arguments") is .Some(args) && args.as_str().is_none() { flow.error = "Invalid tool arguments."; return }
-            let id = field(item, "call_id")
-            for c in flow.calls { if c.id == id { return } }
-            call_delta(mut flow, flow.calls.len(), id, field(item, "name"), field(item, "arguments"))
+            if done && (call.is_empty() || field(n, "name").is_empty()) { fail invalid("Incomplete tool call identity.") }
+            output_arguments(mut f.outputs.items[at], n, done)?
+            f.tool = field(n, "name")
         }
         "reasoning" => {
-            let encrypted = field(item, "encrypted_content")
-            if !encrypted.is_empty() && !flow.reasoning.contains(encrypted) { flow.reasoning.push(encrypted) }
+            let encrypted = field(n, "encrypted_content")
+            if done && !encrypted.is_empty() && !f.reasoning.contains(encrypted) { f.reasoning.push(encrypted) }
         }
         "message" => {
-            if !flow.partial.is_empty() { return }
-            if item.get("content") is .Some(parts) {
+            if done { collect_parts(mut f.outputs.items[at]) }
+            if n.get("content") is .Some(parts) && parts.len() > 0 {
+                let text = ""
                 for i in 0..parts.len() {
                     if parts.at(i) is .Some(p) {
-                        if field(p, "type") == "refusal" { flow.partial.push(field(p, "refusal")) }
-                        else { flow.partial.push(field(p, "text")) }
+                        if field(p, "type") == "refusal" { text.push(field(p, "refusal")) }
+                        else { text.push(field(p, "text")) }
                     }
                 }
+                if final.is_none() && text.starts_with(f.outputs.items[at].text) {
+                    f.partial.push(text[f.outputs.items[at].text.len()..text.len()])
+                }
+                f.outputs.items[at].text = text
             }
         }
         _ => {}
     }
+    let status = field(n, "status")
+    f.outputs.items[at].done = done && (kind != "function_call" || status.is_empty() || status == "completed")
 }
 
-fn responses_chunk(mut flow: Flow, n: std.json.DocNode) {
-    match field(n, "type") {
-        "response.output_text.delta" | "response.refusal.delta" => flow.partial.push(field(n, "delta"))
-        "response.output_item.added" => {
-            if n.get("item") is .Some(item) { flow.tool = field(item, "name") }
+fn finish_responses(mut f: Flow, r: std.json.DocNode, completed: bool) fails { Problem } {
+    if r.get("error") is .Some(error) && !error.is_null() {
+        let detail = field(error, "message")
+        if !detail.is_empty() { fail invalid(detail) }
+        fail invalid("The Responses request did not complete.")
+    }
+    let listed = false
+    if r.get("output") is .Some(out) {
+        if !out.is_array() { fail invalid("Invalid response output.") }
+        listed = out.len() > 0
+        for i in 0..out.len() {
+            if out.at(i) is .Some(item) { responses_item(mut f, item, .None, .Some(i), true)? }
         }
-        // Only a complete item can authorize dispatch. The later response
-        // repeats the same calls, so de-duplicate by call_id.
-        "response.output_item.done" => {
-            if n.get("item") is .Some(item) { responses_item(mut flow, item) }
+    }
+    // The live preview appends deltas as they arrive. Reassemble once in
+    // output order using each item's final content, including delta-only items.
+    let items = std.mem.take(mut f.outputs.items)
+    items.sort_by_key { item => item.order }
+    f.partial.clear()
+    for item in mut items {
+        collect_parts(mut item)
+        f.partial.push(item.text)
+    }
+    if !completed || field(r, "status") != "completed" {
+        if r.get("incomplete_details") is .Some(details) {
+            let reason = field(details, "reason")
+            if reason == "max_output_tokens" { f.finish = "length"; return }
+            if !reason.is_empty() { fail invalid("Incomplete response. $reason") }
+        }
+        fail invalid("The Responses request did not complete.")
+    }
+    for item in items {
+        if item.kind != "function_call" { continue }
+        if !item.done || (listed && !item.confirmed) { fail invalid("Unfinished or missing tool call.") }
+        call_delta(mut f, f.calls.len(), item.call.id, item.call.name, item.call.args)
+        if !f.error.is_empty() { return }
+    }
+    f.finish = if f.calls.is_empty() { "stop" } else { "tool_calls" }
+}
+
+fn responses_chunk(mut f: Flow, n: std.json.DocNode) fails { Problem } {
+    let kind = field(n, "type")
+    let index: Option<u64> = .None
+    if n.get("output_index") is .Some(value) {
+        index = value.as_u64()
+        if index.is_none() { fail invalid("Invalid output index.") }
+    }
+    match kind {
+        "response.output_text.delta" | "response.refusal.delta" | "response.output_text.done" | "response.refusal.done" => {
+            let at = output_slot(mut f.outputs, "message", field(n, "item_id"), "", index, .None)?
+            output_text(mut f.outputs.items[at], mut f.partial, n, kind)?
+        }
+        "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
+            if index.is_none() && field(n, "item_id").is_empty() && f.outputs.calls.len() > 1 {
+                fail invalid("Ambiguous tool arguments.")
+            }
+            let at = output_slot(mut f.outputs, "function_call", field(n, "item_id"), "", index, .None)?
+            if f.outputs.items[at].argsDone { fail invalid("Tool arguments already completed.") }
+            if kind == "response.function_call_arguments.delta" {
+                let .Some(delta) = n.get("delta") else { fail invalid("Missing tool arguments.") }
+                let .Some(text) = delta.as_str() else { fail invalid("Invalid tool arguments.") }
+                f.outputs.items[at].call.args.push(text)
+            } else { output_arguments(mut f.outputs.items[at], n, true)? }
+        }
+        "response.output_item.added" | "response.output_item.done" => {
+            let .Some(item) = n.get("item") else { fail invalid("Missing output item.") }
+            responses_item(mut f, item, index, .None, kind == "response.output_item.done")?
         }
         "response.completed" | "response.incomplete" | "response.failed" => {
-            if n.get("response") is .Some(r) {
-                if r.get("error") is .Some(error) && !error.is_null() {
-                    flow.error = field(error, "message")
-                    if flow.error.is_empty() { flow.error = "The Responses request did not complete." }
-                    return
-                }
-                if r.get("output") is .Some(out) {
-                    for i in 0..out.len() {
-                        if out.at(i) is .Some(item) { responses_item(mut flow, item) }
-                    }
-                }
-                if field(n, "type") != "response.completed" || field(r, "status") != "completed" {
-                    if r.get("incomplete_details") is .Some(details) {
-                        let reason = field(details, "reason")
-                        if reason == "max_output_tokens" { flow.finish = "length"; return }
-                        if !reason.is_empty() { flow.error = "Incomplete response. $reason"; return }
-                    }
-                    flow.error = "The Responses request did not complete."
-                    return
-                }
-                flow.finish = if flow.calls.is_empty() { "stop" } else { "tool_calls" }
-            } else { flow.error = "Missing response." }
+            let .Some(r) = n.get("response") else { fail invalid("Missing response.") }
+            finish_responses(mut f, r, kind == "response.completed")?
         }
         "error" => {
-            flow.error = field(n, "message")
-            if flow.error.is_empty() { flow.error = "The Responses request did not complete." }
+            let detail = field(n, "message")
+            if !detail.is_empty() { fail invalid(detail) }
+            fail invalid("The Responses request did not complete.")
         }
-        _ => {}
+        _ => {
+            if f.framing is .Json && field(n, "object") == "response" { finish_responses(mut f, n, true)? }
+        }
     }
 }

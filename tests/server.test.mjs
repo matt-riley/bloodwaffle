@@ -5593,6 +5593,146 @@ test("chat rejects contradictory and late choices before dispatch and accepts us
   assert.equal((await done(id)).events.at(-1).text, "Accepted");
 });
 
+for (const kind of [
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+]) {
+  test(
+    kind + " validates the entire stream before dispatching a write",
+    async (t) => {
+      const input = { path: "stream.txt", content: "once" };
+      const args = JSON.stringify(input);
+      const item = {
+        type: "function_call",
+        id: "fc",
+        call_id: "call",
+        name: "write",
+        arguments: args,
+      };
+      const complete = {
+        type: "response.completed",
+        response: { status: "completed", output: [item] },
+      };
+      const batch = {
+        "openai-completions": [
+          chatEvent(chatTool("write", args.slice(0, 7), "call")),
+          chatEvent(chatTool("write", args.slice(7), "call"), "tool_calls"),
+        ],
+        "openai-responses": [
+          { type: "response.output_item.done", output_index: 0, item },
+          complete,
+        ],
+        "anthropic-messages": [
+          blockStart(0, { type: "tool_use", id: "call", name: "write", input }),
+          blockStop(0),
+          ...endMessage("tool_use"),
+        ],
+      }[kind];
+      const text = {
+        "openai-completions": [chatEvent({ content: "Done" }, "stop")],
+        "openai-responses": [
+          { type: "response.output_text.delta", item_id: "one", delta: "D" },
+          {
+            type: "response.completed",
+            response: {
+              status: "completed",
+              output: [
+                {
+                  type: "message",
+                  id: "one",
+                  content: [{ type: "output_text", text: "Do" }],
+                },
+                {
+                  type: "message",
+                  id: "two",
+                  content: [{ type: "refusal", refusal: "ne" }],
+                },
+              ],
+            },
+          },
+        ],
+        "anthropic-messages": [
+          blockStart(0, { type: "text", text: "Done" }),
+          blockStop(0),
+          ...endMessage(),
+        ],
+      }[kind];
+      let reply;
+      const { call, done, folder, requests, providerBase } = await agent(t, {
+        blank: true,
+        onModel({ res }) {
+          const events = reply;
+          reply = text;
+          const wire = Buffer.from(
+            events
+              .map((e) => "data: " + JSON.stringify(e) + "\r\n\r\n")
+              .join(""),
+          );
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          for (let i = 0; i < wire.length; i += 7)
+            res.write(wire.subarray(i, i + 7));
+          res.end();
+        },
+      });
+      await call("add-provider", {
+        name: "lab",
+        kind,
+        model: "test",
+        folder: providerBase,
+      });
+      const conflict = {
+        "openai-completions": [
+          batch[0],
+          chatEvent(chatTool("write", args.slice(7), "other"), "tool_calls"),
+        ],
+        "openai-responses": [
+          batch[0],
+          {
+            type: "response.completed",
+            response: {
+              status: "completed",
+              output: [{ ...item, arguments: "{}" }],
+            },
+          },
+        ],
+        "anthropic-messages": [
+          batch[0],
+          batch[1],
+          { type: "message_delta", delta: { stop_reason: "end_turn" } },
+          ...endMessage("tool_use"),
+        ],
+      }[kind];
+      for (reply of [
+        conflict,
+        [...batch, batch.at(-1)],
+        [...batch, { error: { message: "Failed" } }],
+      ]) {
+        const before = requests.length;
+        const { id } = await call("prompt", {
+          id: 2,
+          text: "Validate the batch",
+        });
+        const state = await done(id);
+        assert.equal(state.events.at(-1).kind, "error");
+        assert(!state.events.some((e) => e.kind === "tool"));
+        assert.equal(requests.length, before + 1);
+        await assert.rejects(readFile(join(folder, input.path)), {
+          code: "ENOENT",
+        });
+      }
+      const before = requests.length;
+      reply = batch;
+      const { id } = await call("prompt", { id: 2, text: "Write once" });
+      const state = await done(id);
+      assert.equal(state.events.at(-1).text, "Done");
+      assert.equal(state.events.filter((e) => e.kind === "tool").length, 1);
+      assert.equal(requests.length, before + 2);
+      assert.equal(await readFile(join(folder, input.path), "utf8"), "once");
+    },
+  );
+}
+
 test("context retry keeps every fitting active tool batch while dropping older turns", async (t) => {
   const { call, done, requests } = await agent(t, {
     onModel({ res, turn }) {

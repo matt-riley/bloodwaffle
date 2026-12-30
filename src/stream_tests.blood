@@ -1,0 +1,177 @@
+namespace bloodwaffle
+
+fn fragmented(api: str, data: str, width: u64) -> Flow {
+    let bytes = std.bytes.of_str(data)
+    let f = Flow {}
+    let start: u64 = 0
+    while start < bytes.len() {
+        let end = std.num.min(start + width, bytes.len())
+        feed(mut f, api, bytes.view_of()[start..end])
+        start = end
+    }
+    end_stream(mut f, api)
+    f
+}
+
+fn frames(events: Vec<str>) -> str {
+    let result = ""
+    for event in events { result.push("data: $event\r\n\r\n") }
+    result
+}
+
+test "Responses reconciles text and refusals once per output item" {
+    let data = frames([
+        r#"{"type":"response.output_text.delta","item_id":"a","output_index":0,"delta":"Hi"}"#,
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"a","type":"message","content":[{"type":"output_text","text":"Hi!"}]}}"#,
+        r#"{"type":"response.refusal.delta","item_id":"b","output_index":2,"delta":"No"}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","output":[{"id":"a","type":"message","content":[{"type":"output_text","text":"Hi!"}]},{"type":"message","id":"middle","content":[{"type":"output_text","text":" 👋 "}]},{"id":"b","type":"message","content":[{"type":"refusal","refusal":"No."}]},{"type":"message","content":[{"type":"output_text","text":"Hi!"}]}]}}"#,
+    ])
+    for width in [1u64, 13u64, data.len()] {
+        let f = fragmented("openai-responses", data, width)
+        assert f.error.is_empty() && f.finish == "stop" && f.calls.is_empty()
+        assert f.partial == "Hi! 👋 No.Hi!"
+    }
+}
+
+test "Responses refuses conflicting or incomplete call items" {
+    let added = r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"a","type":"function_call","call_id":"c","name":"read","arguments":""}}"#
+    let done = r#"{"type":"response.output_item.done","output_index":1,"item":{"id":"a","type":"function_call","call_id":"c","name":"read","arguments":"{\"path\":\"x\"}"}}"#
+    let end = r#"{"type":"response.completed","response":{"status":"completed","output":[{"id":"a","type":"function_call","call_id":"c","name":"read","arguments":"{\"path\":\"x\"}"}]}}"#
+    let delta = r#"{"type":"response.function_call_arguments.delta","output_index":1,"item_id":"a","delta":"{\"path\":\"x\"}"}"#
+    for width in [1u64, 17u64, 4096u64] {
+        let f = fragmented("openai-responses", frames([added.clone(), delta.clone(), done.clone(), end.clone()]), width)
+        assert f.error.is_empty() && f.finish == "tool_calls" && f.calls.len() == 1
+        assert f.calls[0].id == "c" && f.calls[0].name == "read" && f.calls[0].args == r#"{"path":"x"}"#
+        for data in [
+            frames([added.clone(), delta.clone(), done.clone(), delta.clone(), end.clone()]),
+            frames([added.clone(), done.clone(), end.clone(), end.clone()]),
+            frames([added.clone(), done.clone(), end.clone(), r#"{"type":"response.output_text.delta","delta":"late"}"#]),
+            frames([added.clone(), "[DONE]", done.clone(), end.clone()]),
+            frames([added.clone(), r#"{"type":"response.function_call_arguments.delta","output_index":1,"delta":"{"}"#, done.clone(), end.clone()]),
+            frames([added.clone(), r#"{"type":"response.output_item.done","output_index":1,"item":{"id":"a","type":"function_call","call_id":"d","name":"read","arguments":"{}"}}"#, end.clone()]),
+            frames([added.clone(), r#"{"type":"response.completed","response":{"status":"completed","output":[]}}"#]),
+            frames([done.clone(), r#"{"type":"response.completed","response":{"status":"completed","output":[{"id":"b","type":"function_call","call_id":"c","name":"write","arguments":"{}"}]}}"#]),
+            frames([done.clone(), r#"{"type":"response.completed","response":{"status":"completed","output":[{"id":"b","type":"function_call","call_id":"not-c","name":"repo_map","arguments":"{}"}]}}"#]),
+            frames([r#"{"type":"response.completed","response":{"status":"completed","output":[{"id":"b","type":"function_call","call_id":"c","name":"repo_map","arguments":"{}","status":"incomplete"}]}}"#]),
+        ] {
+            let bad = fragmented("openai-responses", data, width)
+            assert !bad.error.is_empty()
+        }
+    }
+}
+
+test "chat rejects ambiguous fragments and mixed framing" {
+    let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"repo_map","arguments":"{"}}]}}]}"#
+    let calls = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"repo_map","arguments":"{"}},{"index":1,"id":"b","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#
+    let close = r#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}"#
+    for width in [1u64, 13u64, 4096u64] {
+        let f = fragmented("openai-completions", frames([call.clone(), close.clone(), "[DONE]"]), width)
+        assert f.error.is_empty() && f.finish == "tool_calls" && f.calls.len() == 1 && f.calls[0].args == "{}"
+        for data in [
+            frames([calls.clone(), close.clone()]),
+            frames([call.clone(), r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"other","function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}"#]),
+            frames([call.clone(), r#"{"choices":[{"delta":{"tool_calls":[{"index":"0","function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}"#]),
+            frames([call.clone(), r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write","arguments":"}"}}]},"finish_reason":"tool_calls"}]}"#]),
+            frames([call.clone(), r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":1,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}"#]),
+            "${frames([call.clone()])}$close",
+        ] {
+            let bad = fragmented("openai-completions", data, width)
+            assert !bad.error.is_empty()
+        }
+    }
+}
+
+test "Messages closes content and the stop reason before its terminal frame" {
+    let text = r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Hi"}}"#
+    let stop = r#"{"type":"content_block_stop","index":0}"#
+    let reason = r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#
+    let end = r#"{"type":"message_stop"}"#
+    for width in [1u64, 7u64, 4096u64] {
+        let f = fragmented("anthropic-messages", frames([text.clone(), stop.clone(), reason.clone(), end.clone(), r#"{"type":"ping"}"#]), width)
+        assert f.partial == "Hi" && f.finish == "stop" && f.error.is_empty()
+        for data in [
+            frames([text.clone(), stop.clone(), text.clone(), stop.clone(), reason.clone(), end.clone()]),
+            frames([text.clone(), stop.clone(), reason.clone(), r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#, end.clone()]),
+            frames([text.clone(), stop.clone(), reason.clone(), "[DONE]", end.clone()]),
+            frames([text.clone(), stop.clone(), reason.clone(), end.clone(), end.clone()]),
+            frames([text.clone(), stop.clone(), r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"late"}}"#, reason.clone(), end.clone()]),
+        ] {
+            let bad = fragmented("anthropic-messages", data, width)
+            assert !bad.error.is_empty()
+        }
+    }
+}
+
+test "ordinary JSON retains text and tools on all model adapters" {
+    for width in [1u64, 13u64, 4096u64] {
+        let chat = fragmented("openai-completions",
+            r#"{"choices":[{"message":{"content":"🦋","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#, width)
+        let responses = fragmented("openai-responses",
+            r#"{"object":"response","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"🦋"}]},{"type":"function_call","call_id":"a","name":"repo_map","arguments":"{}"}]}"#, width)
+        let messages = fragmented("anthropic-messages",
+            r#"{"type":"message","stop_reason":"tool_use","content":[{"type":"text","text":"🦋"},{"type":"tool_use","id":"a","name":"repo_map","input":{}}]}"#, width)
+        for f in [chat, responses, messages] {
+            assert f.error.is_empty() && f.finish == "tool_calls" && f.partial == "🦋" && f.calls.len() == 1
+            assert f.calls[0].name == "repo_map" && f.calls[0].id == "a" && f.calls[0].args == "{}"
+        }
+    }
+}
+
+test "Responses preserves distinct delta-only and done-only parts when the output list is empty" {
+    let data = frames([
+        r#"{"type":"response.output_text.delta","item_id":"a","output_index":1,"content_index":0,"delta":"Hi"}"#,
+        r#"{"type":"response.output_text.done","item_id":"a","output_index":1,"content_index":0,"text":"Hi!"}"#,
+        r#"{"type":"response.refusal.done","item_id":"a","output_index":1,"content_index":1,"refusal":"No"}"#,
+        r#"{"type":"response.output_text.delta","item_id":"b","output_index":2,"content_index":0,"delta":"😄"}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","output":[]}}"#,
+    ])
+    for width in [1u64, 11u64, data.len()] {
+        let f = fragmented("openai-responses", data, width)
+        assert f.error.is_empty() && f.finish == "stop" && f.partial == "Hi!No😄"
+    }
+}
+
+test "length stops and errors keep the same text across chunk boundaries" {
+    for width in [1u64, 13u64, 4096u64] {
+        let chat = fragmented("openai-completions", frames([
+            r#"{"choices":[{"delta":{"content":"Half"},"finish_reason":"length"}]}"#,
+            "[DONE]",
+        ]), width)
+        let responses = fragmented("openai-responses", frames([
+            r#"{"type":"response.output_text.delta","delta":"Half"}"#,
+            r#"{"type":"response.incomplete","response":{"status":"incomplete","output":[],"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        ]), width)
+        let messages = fragmented("anthropic-messages", frames([
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"Half"}}"#,
+            r#"{"type":"content_block_stop","index":1}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+            r#"{"type":"message_stop"}"#,
+        ]), width)
+        for f in [chat, responses, messages] {
+            assert f.finish == "length" && f.error.is_empty() && f.partial == "Half" && f.calls.is_empty()
+        }
+        for api in ["openai-completions", "openai-responses", "anthropic-messages"] {
+            let failed = fragmented(api, frames([
+                r#"{"error":{"message":"first"}}"#,
+                r#"{"error":{"message":"second"}}"#,
+            ]), width)
+            assert failed.finish.is_empty() && failed.error == "first" && failed.calls.is_empty()
+        }
+    }
+}
+
+test "Responses binds an anonymous prefix to its identified item without stealing another position" {
+    let anonymous = frames([
+        r#"{"type":"response.output_text.delta","delta":"Hi"}"#,
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"a","type":"message","content":[{"type":"output_text","text":"Hi!"}]}}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","output":[]}}"#,
+    ])
+    let delayed = frames([
+        r#"{"type":"response.output_text.delta","output_index":1,"delta":"later"}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"first"}]},{"type":"message","content":[{"type":"output_text","text":"later"}]}]}}"#,
+    ])
+    for width in [1u64, 4096u64] {
+        assert fragmented("openai-responses", anonymous, width).partial == "Hi!"
+        assert fragmented("openai-responses", delayed, width).partial == "firstlater"
+    }
+}
