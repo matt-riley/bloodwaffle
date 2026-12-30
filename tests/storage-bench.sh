@@ -1,6 +1,8 @@
 #!/bin/sh
 # Run from a full checkout with the pinned Blood toolchain and Node.
 set -eu
+PATH=$(sh tests/fixture-toolchain.sh)
+export PATH
 root=$PWD
 BW_BASELINE=5d204d73e00189eae75249f25e06cd8226cccf36
 BW_CANDIDATE=$(git rev-parse HEAD)

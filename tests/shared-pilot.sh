@@ -2,6 +2,8 @@
 # Manual exercise only. Run at the checkout root with dependencies installed.
 set -eu
 unset TARGET BW_BINARY BW_WEB
+PATH=$(sh tests/fixture-toolchain.sh)
+export PATH
 root=$PWD
 revision=$(git rev-parse HEAD)
 stage=$(mktemp -d "${TMPDIR:-/tmp}/bloodwaffle-pilot.XXXXXX")

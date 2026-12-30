@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -170,6 +171,51 @@ test("the Intel developer path tracks its direct inputs", () => {
     "tests/toolchain.test.mjs",
   ])
     assert(paths.includes(path), "Missing Intel host input " + path);
+});
+
+test("archived builds keep the checkout's selected Blood compiler", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "bw-compiler-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ["plain", "pinned version", "explicit", "shims", "archive"])
+    mkdirSync(join(root, dir));
+  const executable = (name, body) =>
+    writeFileSync(join(root, name), "#!/bin/sh\n" + body + "\n", {
+      mode: 0o700,
+    });
+  executable("plain/compiler", "echo plain");
+  symlinkSync("compiler", join(root, "plain/blood"));
+  executable("pinned version/blood", "echo pinned");
+  executable("explicit/blood", "echo explicit");
+  for (const dir of ["plain", "pinned version"]) {
+    executable(join(dir, "npm"), "exec node");
+    executable(join(dir, "node"), "exec blood");
+  }
+  executable(
+    "shims/mise",
+    '[ "$1" = which ] && [ -f mise.toml ] || exit 1\necho "$PWD/pinned version/$2"',
+  );
+  for (const tool of ["blood", "node", "npm"])
+    symlinkSync("mise", join(root, "shims", tool));
+  writeFileSync(join(root, "mise.toml"), "");
+  const run = (path, vars = {}) =>
+    execFileSync(
+      "sh",
+      [
+        "-ec",
+        'PATH=$(sh "$1"); export PATH; cd archive; npm',
+        "fixture",
+        join(process.cwd(), "tests/fixture-toolchain.sh"),
+      ],
+      {
+        cwd: root,
+        env: { PATH: path + ":/usr/bin:/bin", ...vars },
+        encoding: "utf8",
+      },
+    ).trim();
+  assert.equal(run("shims"), "pinned");
+  assert.equal(run("plain"), "plain");
+  assert.equal(run("plain:shims"), "plain");
+  assert.equal(run("shims", { BLOOD_TOOLCHAIN_DIR: "explicit" }), "explicit");
 });
 
 test("Xcode selection reports an incompatible compiler and accepts an alternate path", (t) => {
