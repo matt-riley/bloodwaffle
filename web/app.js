@@ -149,7 +149,47 @@ const input = (label, name = "name", value = "", required = true) =>
 const roleSelect = (current, extra = false) =>
   names.map((name, i) => (i || extra ? opt(i, name, current) : "")).join("");
 const storageKey = "bloodwaffle.auth";
-let auth = localStorage.getItem(storageKey) || "";
+// An inaccessible storage area is different from an empty one.
+function readLocal(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return undefined;
+  }
+}
+function writeLocal(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function removeLogin(credential) {
+  if (!credential) return true;
+  const saved = readLocal(storageKey);
+  if (saved === undefined) return false;
+  if (saved !== credential) return true;
+  try {
+    localStorage.removeItem(storageKey);
+    return true;
+  } catch {
+    if (readLocal(storageKey) === credential) writeLocal(storageKey, "");
+    return false;
+  }
+}
+let auth = readLocal(storageKey) || "",
+  memoryOnly = false,
+  joining = null;
+function currentCredential(credential) {
+  if (credential !== auth) return false;
+  if (!auth || memoryOnly) return true;
+  const saved = readLocal(storageKey);
+  if (saved !== undefined) return saved === credential;
+  memoryOnly = true;
+  renderWarning();
+  return true;
+}
 const frame = crypto.randomUUID();
 let widget,
   reads = 0;
@@ -165,6 +205,7 @@ let model = "",
   level = "",
   overrides = {},
   promptReview = null,
+  restored = null,
   mode = "prompt",
   modeTurn = "",
   modalSubmit,
@@ -176,6 +217,7 @@ const drafts = new Map(),
   revisions = new Map(),
   folded = new Set();
 let pendingSend = null,
+  startupRetry = null,
   navigation = null;
 const row = (id) => state?.byId.get(Number(id));
 
@@ -327,28 +369,29 @@ modal.addEventListener("click", (e) => {
   }
 });
 
-async function api(op, body = {}) {
-  const credential = auth;
-  const r = await fetch("/api", {
+function post(op, body, credential) {
+  return fetch("/api", {
     method: "POST",
+    keepalive: op === "logout" || op === "logoutAll",
     headers: {
       "Content-Type": "application/json",
-      ...(auth ? { Authorization: "Bearer " + auth } : {}),
+      ...(credential ? { Authorization: "Bearer " + credential } : {}),
     },
     body: JSON.stringify({ ...body, op }),
     signal: AbortSignal.timeout(
       op === "upload" || body.files?.length ? 60000 : 12000,
     ),
   });
+}
+async function api(op, body = {}) {
+  const credential = auth;
+  const r = await post(op, body, credential);
   if (r.status === 204) return null;
   const data = await r.json().catch((error) => {
     if (r.ok) throw error;
     return { error: "Server returned " + r.status };
   });
-  if (
-    credential !== auth ||
-    (credential && credential !== localStorage.getItem(storageKey))
-  ) {
+  if (!currentCredential(credential)) {
     throw new DOMException("Account changed.", "AbortError");
   }
   if (!r.ok) {
@@ -365,23 +408,52 @@ async function api(op, body = {}) {
 }
 const draftKey = "bloodwaffle.tabDrafts";
 let restoreDrafts = false,
+  recoverDrafts = !!auth,
   draftOwner = 0;
 function clearTabDrafts() {
   restoreDrafts = false;
+  recoverDrafts = false;
   draftOwner = 0;
   try {
     sessionStorage.removeItem(draftKey);
-  } catch {}
+    return true;
+  } catch {
+    try {
+      sessionStorage.setItem(draftKey, "");
+    } catch {}
+    return false;
+  }
 }
 function saveTabDrafts() {
   if (!restoreDrafts || !state || state.who !== draftOwner) return;
   const texts = new Map();
-  for (const [id, d] of drafts)
-    if (d.text && row(id)?.role >= 2) texts.set(id, [d.text, d.mode]);
+  // Persist only text, audience and review flags. Files, document IDs,
+  // project paths and turn tokens stay in memory.
+  function remember(id, { text, mode, modeTurn, restored, attachments }) {
+    if (!text || !(row(id)?.role >= 2)) return;
+    texts.set(id, [
+      text,
+      mode,
+      {
+        files: !!(
+          restored?.files ||
+          attachments?.length ||
+          pendingFiles.get(attachments)?.size
+        ),
+        turn: !!(restored?.turn || modeTurn || queuedMode(mode)),
+      },
+    ]);
+  }
+  for (const [id, draft] of drafts) remember(id, draft);
   if (selected) {
     texts.delete(selected);
-    if (prompt.value && item()?.role >= 2)
-      texts.set(selected, [prompt.value, mode]);
+    remember(selected, {
+      text: prompt.value,
+      mode,
+      modeTurn,
+      restored,
+      attachments,
+    });
   }
   try {
     sessionStorage.setItem(
@@ -394,46 +466,75 @@ function saveTabDrafts() {
   }
 }
 function loadTabDrafts() {
-  if (draftOwner) return;
+  if (!recoverDrafts || draftOwner) return;
   try {
     const value = JSON.parse(sessionStorage.getItem(draftKey));
     if (!value) return;
     if (value.who !== state.who) return clearTabDrafts();
     draftOwner = state.who;
     restoreDrafts = true;
-    for (const [id, [text, mode]] of value.texts)
-      if (row(id)?.role >= 2 && typeof text === "string")
-        drafts.set(id, { text, mode });
+    for (const [id, [text, mode, flags]] of value.texts)
+      if (
+        row(id)?.role >= 2 &&
+        typeof text === "string" &&
+        ["prompt", "message", "request", "steer", "follow_up"].includes(mode)
+      )
+        drafts.set(id, {
+          text,
+          mode,
+          restored: {
+            plan: /^\s*\/plan(?:\s|$)/.test(text),
+            files: !!flags?.files,
+            turn: !!flags?.turn || queuedMode(mode),
+          },
+        });
     if (!prompt.value) prompt.value = drafts.get(selected)?.text || "";
   } catch {
     clearTabDrafts();
   }
 }
 prompt.addEventListener("input", () => {
+  if (!prompt.value) restored = null;
   if (mode === "prompt") {
     if (!prompt.value) modeTurn = "";
     else if (item()?.running) modeTurn ||= state.live.turn;
   }
-  if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) revisions.delete(selected);
+  if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) {
+    revisions.delete(selected);
+    if (restored) restored.plan = false;
+  }
   saveTabDrafts();
 });
 window.addEventListener("pagehide", saveTabDrafts);
 window.addEventListener("storage", (e) => {
-  if (
-    (e.key === storageKey || e.key === null) &&
-    (localStorage.getItem(storageKey) || "") !== auth
-  ) {
+  if (e.key === storageKey || e.key === null) {
+    const saved = readLocal(storageKey);
+    if ((saved ?? e.newValue ?? "") === auth) return;
     signOut("This browser signed out. Local drafts have been cleared.", false);
-    if (localStorage.getItem(storageKey)) location.replace("/");
+    if (saved) location.replace("/");
   }
 });
+function unsavedWork() {
+  return (
+    edit?.dirty ||
+    widgetDraft?.dirty ||
+    prompt.value ||
+    attachments.length ||
+    drafts.size ||
+    pendingSend
+  );
+}
+const lossWarning =
+  "You will lose unsaved edits, messages and attachments in this browser.";
 function signOut(message = "", remove = true) {
+  cancelStartupRetry();
   const credential = auth;
-  clearTabDrafts();
+  const clearedDrafts = clearTabDrafts();
   $("#updates").textContent = "";
   pendingSend = null;
   overrides = {};
   promptReview = null;
+  restored = null;
   modeTurn = "";
   widgetDraft = null;
   clearSuggestions();
@@ -443,6 +544,7 @@ function signOut(message = "", remove = true) {
   for (const session of terminals.values()) disposeTerminal(session);
   stopWidget();
   auth = "";
+  memoryOnly = false;
   state = null;
   selected = 0;
   edit = null;
@@ -459,6 +561,9 @@ function signOut(message = "", remove = true) {
     "#document",
     "#tree",
     "#account",
+    "#contextActions",
+    "#warning",
+    "#toast",
     "#actions",
     "#where",
     "#attachment",
@@ -469,11 +574,32 @@ function signOut(message = "", remove = true) {
   modal.replaceChildren();
   modalSubmit = null;
   approvalIsCurrent = null;
-  if (remove && credential && credential === localStorage.getItem(storageKey))
-    localStorage.removeItem(storageKey);
+  const cleanup =
+    (remove && !removeLogin(credential)) || !clearedDrafts
+      ? " Could not verify browser storage cleanup. Clear site data before sharing this device."
+      : "";
   history.replaceState(null, "", "/");
   modal.close();
-  login(message);
+  login(message + cleanup);
+  return cleanup;
+}
+async function logout(op, credential) {
+  // Start revocation with the old token but clear local access immediately.
+  // A delayed response may update only this sign-out notice.
+  const pending = post(op, {}, credential);
+  const cleanup = signOut("Signed out locally. Checking server sign-out…");
+  const notice = $("#gate .error");
+  const confirmed = await pending
+    .then(async (r) => r.ok && typeof (await r.json()).id === "number")
+    .catch(() => false);
+  if (!auth && notice?.isConnected)
+    notice.textContent =
+      (confirmed
+        ? op === "logoutAll"
+          ? "Signed out on all devices."
+          : "Signed out on this device."
+        : "Signed out locally. Could not confirm sign-out on the server. Review your devices from another session.") +
+      cleanup;
 }
 function login(message = "", link = null) {
   app.hidden = true;
@@ -522,7 +648,17 @@ function parseLink(hash) {
   return m && { kind: m[1], token: m[2] };
 }
 async function join(link, name = "") {
+  if (joining === link) return;
+  const prior = auth;
+  joining = link;
   try {
+    if (
+      auth &&
+      unsavedWork() &&
+      !(await ask("Discard unsaved work?", lossWarning, "Discard and continue"))
+    )
+      return;
+    if (!currentCredential(prior) || joining !== link) return;
     const browser = /Firefox/.test(navigator.userAgent)
       ? "Firefox"
       : /Edg/.test(navigator.userAgent)
@@ -537,18 +673,24 @@ async function join(link, name = "") {
       name,
       text: browser + " · " + navigator.platform,
     });
-    if (auth) signOut();
+    if (joining !== link) return;
+    if (auth) signOut("", false);
     else clearTabDrafts();
     auth = r.token;
-    localStorage.setItem(storageKey, auth);
+    // Replace the token in one write so other tabs never see a spurious logout.
+    memoryOnly =
+      readLocal(storageKey) === undefined || !writeLocal(storageKey, auth);
+    if (memoryOnly && prior) removeLogin(prior);
     history.replaceState(null, "", "/");
     await navigate(r.destination || 2, true);
   } catch (e) {
-    if (e.name === "AbortError") return;
+    if (e.name === "AbortError" || joining !== link || prior !== auth) return;
     if (e.status === 401 && link.kind === "invite") {
       signOut();
       login(e.message, link);
     } else login(e.message);
+  } finally {
+    if (joining === link) joining = null;
   }
 }
 function routeUrl() {
@@ -567,6 +709,7 @@ function leaveEditor() {
   return true;
 }
 async function boot(hash = location.hash) {
+  cancelStartupRetry();
   const link = parseLink(hash);
   if (link) {
     history.replaceState(null, "", "/");
@@ -653,6 +796,7 @@ function purgeRevoked(next) {
   }
   if (revoked || (machine && mode !== "message" && mode !== "request")) {
     prompt.value = "";
+    restored = null;
     attachments = [];
     setHTML($("#attachment"), "");
   } else if (machine) attachments = [];
@@ -661,6 +805,10 @@ function purgeRevoked(next) {
 function renderWarning() {
   const warning = $("#warning");
   const messages = [];
+  if (memoryOnly)
+    messages.push(
+      "Browser storage unavailable. This sign-in is in memory only. Reloading will require a new link.",
+    );
   if (!connected) messages.push("Connection interrupted. Retrying…");
   if (state?.syncPending)
     messages.push(
@@ -713,6 +861,7 @@ async function refresh(force = false, route = null) {
             modeTurn,
             overrides,
             promptReview,
+            restored,
           });
         else drafts.delete(selected);
       }
@@ -762,9 +911,15 @@ async function refresh(force = false, route = null) {
     }
     if (!state.selected) selected = 0;
     const p = item();
+    // A background poll cannot count as opening a changed draft for review.
+    if (p?.kind === "document" && route) {
+      const recovery = drafts.get(p.parent)?.restored;
+      if (recovery?.plan) recovery.viewed = { id: p.id, version: p.version };
+    }
     if (route || !old || old.id !== p?.id) {
       overrides = drafts.get(selected)?.overrides || {};
       promptReview = drafts.get(selected)?.promptReview || null;
+      restored = drafts.get(selected)?.restored || null;
       mode = drafts.get(selected)?.mode || (worker(p) ? "prompt" : "message");
       modeTurn = drafts.get(selected)?.modeTurn || "";
     }
@@ -789,8 +944,7 @@ async function refresh(force = false, route = null) {
     if (seq !== sequence || !auth) return;
     connected = false;
     app.classList.add("offline");
-    if (app.hidden) login(e.message);
-    else renderWarning();
+    if (!app.hidden) renderWarning();
     if (force) throw e;
   } finally {
     reads--;
@@ -801,11 +955,36 @@ function endNavigation() {
   app.inert = false;
   app.removeAttribute("aria-busy");
 }
-async function navigate(id, replace = false) {
+function cancelStartupRetry() {
+  clearTimeout(startupRetry?.timer);
+  startupRetry = null;
+}
+// Only retry the numeric workspace route, never the one-use link exchange.
+function retryStartup(route, error) {
+  const delay = [500, 1500][route.attempt];
+  startupRetry = route;
+  gate.hidden = false;
+  gate.innerHTML =
+    '<section class="login"><h1>Workspace unavailable</h1><p role="alert">' +
+    esc(error.message) +
+    "</p><p>" +
+    (delay ? "Retrying…" : "Automatic retries paused.") +
+    "</p>" +
+    button("retry-route", "Retry now", "refresh") +
+    button("logout", "Sign out", "logout") +
+    "</section>";
+  if (delay)
+    route.timer = setTimeout(() => {
+      if (startupRetry === route && auth)
+        run(() => navigate(route.id, true, route.attempt + 1));
+    }, delay);
+}
+async function navigate(id, replace = false, attempt = 0) {
   if (!leaveEditor()) return;
+  cancelStartupRetry();
   modal.close();
   setDrawer(false);
-  const route = { id: Number(id), replace };
+  const route = { id: Number(id), replace, attempt };
   navigation = route;
   app.inert = true;
   app.setAttribute("aria-busy", "true");
@@ -815,10 +994,17 @@ async function navigate(id, replace = false) {
       sizePrompt();
       scrollToLatest();
     }
+  } catch (error) {
+    if (navigation !== route || !auth || !app.hidden) throw error;
+    retryStartup(route, error);
   } finally {
     if (navigation === route) {
       endNavigation();
-      history.replaceState(null, "", routeUrl());
+      history.replaceState(
+        null,
+        "",
+        startupRetry === route ? "/#" + route.id : routeUrl(),
+      );
     }
   }
 }
@@ -1160,6 +1346,8 @@ const currentTurn = ({ id, token }) =>
   worker(item()) &&
   token === state.live.turn;
 const queuedMode = (mode) => mode === "steer" || mode === "follow_up";
+const attachmentLabel = (file) =>
+  file.path || file.name || row(file.document)?.name || "Unavailable document";
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
@@ -1249,15 +1437,7 @@ function renderComposer(p) {
   setHTML(
     $("#attachment"),
     attachments
-      .map((f, i) =>
-        button(
-          "detach",
-          f.path || f.name || row(f.document)?.name || "Unavailable document",
-          "close",
-          i,
-          "",
-        ),
-      )
+      .map((f, i) => button("detach", attachmentLabel(f), "close", i, ""))
       .join(""),
   );
   const folder = space()?.name || p.name;
@@ -1481,6 +1661,7 @@ function renderDocument(p) {
   if (edit && edit.id === p.id && el.querySelector("#editor")) {
     $("#editor").readOnly = !p.active;
     $('[data-act="save-doc"]').disabled = !p.active || !!edit.saving;
+    $('[data-act="cancel-edit"]').disabled = !!edit.saving;
     $("#docState").textContent = !p.active
       ? "Archived · Copy your draft or restore to save"
       : edit.version !== p.version
@@ -1537,9 +1718,7 @@ async function saveDoc() {
     return;
   const current = edit;
   current.saving = true;
-  const save = $('[data-act="save-doc"]');
-  save.disabled = true;
-  $("#docState").textContent = "Saving…";
+  renderDocument(item());
   const draft = { ...edit };
   try {
     const r = await api("edit", {
@@ -1556,6 +1735,7 @@ async function saveDoc() {
       toast("Document saved");
     }
   } catch (e) {
+    if (edit !== current) return;
     if (e.status !== 409) throw e;
     await refresh(true);
     if (edit !== current) return;
@@ -1834,6 +2014,47 @@ async function sendOnce(p, text) {
     throw error;
   }
 }
+function needsDraftReview() {
+  if (!restored || mode === "message" || mode === "request") return false;
+  if (restored.turn) {
+    toast("Choose a message mode for your restored draft before sending.");
+    return true;
+  }
+  if (restored.plan) {
+    const action = state.actions.find((a) => a.op === "compose");
+    toast(
+      "Review the current plan and choose " +
+        (action?.label || "a planning action") +
+        " again before sending.",
+    );
+    return true;
+  }
+  if (!restored.files) return false;
+  const review = restored;
+  dialog(
+    "Review restored draft",
+    "<p>Attachments were not restored. Add the files again or explicitly choose what to send with this draft.</p>" +
+      (attachments.length
+        ? "<strong>Current attachments</strong><ul>" +
+          attachments
+            .map((file) => "<li>" + esc(attachmentLabel(file)) + "</li>")
+            .join("") +
+          "</ul>"
+        : "") +
+      '<div class="line">' +
+      button("close", "Back to draft", "", "", "outline") +
+      submit(attachments.length ? "Use these attachments" : "Use text only") +
+      "</div>",
+    () => {
+      if (restored !== review) return;
+      restored.files = false;
+      saveTabDrafts();
+      modal.close();
+      prompt.focus();
+    },
+  );
+  return true;
+}
 async function send() {
   const p = item(),
     text = prompt.value.trim();
@@ -1844,6 +2065,7 @@ async function send() {
     );
   if (mode === "prompt" && pendingFiles.get(attachments)?.size)
     return toast("Wait for your files to finish loading.");
+  if (needsDraftReview()) return;
   if (mode === "prompt" && !p.running && !state.models.length) {
     if (owner()) addProvider();
     else toast("Ask the owner to configure a model provider.");
@@ -1870,7 +2092,10 @@ async function send() {
       return;
     }
     drafts.delete(selected);
-    if (prompt.value.trim() === text) prompt.value = "";
+    if (prompt.value.trim() === text) {
+      prompt.value = "";
+      restored = null;
+    }
     saveTabDrafts();
     sizePrompt();
     if (sentMode === "prompt" && !p.running) attachments = [];
@@ -1956,6 +2181,7 @@ function newPlace(parent, kind) {
   );
 }
 function beginEditing() {
+  if (edit?.saving) return;
   const p = item();
   edit = { id: p.id, text: state.text, version: p.version, dirty: false };
   render();
@@ -2974,10 +3200,28 @@ function panelBase(kind, title, back = false) {
   $("#panel [data-act=panel-close]").focus();
   return $("#panelbody");
 }
-let reviewCommit = "",
+async function panelError(el, error) {
+  if (!el.isConnected) return;
+  if (error.status !== 409) {
+    el.textContent = error.message;
+    return;
+  }
+  const id = selected,
+    credential = auth;
+  closePanel();
+  try {
+    await refresh(true);
+  } catch (e) {
+    return showError(e);
+  }
+  if (id === selected && credential === auth) toast(error.message);
+}
+let reviewFolder = "",
+  reviewCommit = "",
   reviewPath = "";
 async function changes(commit = "", path = "") {
-  const id = selected;
+  const id = selected,
+    folder = reviewFolder;
   closePanel();
   reviewCommit = commit;
   reviewPath = path;
@@ -2992,6 +3236,7 @@ async function changes(commit = "", path = "") {
     async function read(after = 0, cursor = "") {
       let r = await api("changes", {
         id,
+        folder,
         name: commit,
         text: path,
         after,
@@ -3060,7 +3305,7 @@ async function changes(commit = "", path = "") {
               pages.push(page);
               display(index + 1);
             } catch (e) {
-              el.textContent = e.message;
+              await panelError(el, e);
             }
           };
       }
@@ -3106,11 +3351,14 @@ async function changes(commit = "", path = "") {
             )
             .join(""));
   } catch (e) {
-    el.textContent = e.message;
+    await panelError(el, e);
   }
 }
 async function files(path = "") {
   const id = selected;
+  // Carry the folder shown in Files through all subsequent Changes views.
+  // Use the separate folderRoot token for file transfers.
+  reviewFolder = state.folder;
   closePanel();
   const el = panelBase("files", path || "Files", !!path);
   folderPath = path;
@@ -3169,6 +3417,8 @@ function loadScript(src) {
 async function terminal() {
   closePanel();
   const id = selected,
+    folder = state.folder,
+    root = instance,
     el = panelBase("terminal", "Terminal");
   const previous = terminals.get(id);
   if (previous) {
@@ -3183,7 +3433,12 @@ async function terminal() {
   if (!window.Terminal) await loadScript("/xterm.js");
   if (!window.FitAddon) await loadScript("/fit.js");
   if (!el.isConnected) return;
-  const { token } = await api("term-open", { id });
+  let token;
+  try {
+    ({ token } = await api("term-open", { id, folder, root }));
+  } catch (e) {
+    return panelError(el, e);
+  }
   if (!el.isConnected) {
     await api("term-close", { id, token });
     return;
@@ -3309,6 +3564,9 @@ async function act(key, value, size) {
   const id = Number(value),
     p = row(id) || item();
   switch (key) {
+    case "retry-route":
+      if (startupRetry && auth) await navigate(startupRetry.id, true);
+      break;
     case "close":
       if (canLeaveWidget()) modal.close();
       break;
@@ -3321,7 +3579,7 @@ async function act(key, value, size) {
             ? "#bar .collapse"
             : "#rail [data-act=rail]",
         ).focus();
-        localStorage.setItem(
+        writeLocal(
           "collapsed",
           app.classList.contains("collapsed") ? "1" : "0",
         );
@@ -3334,12 +3592,23 @@ async function act(key, value, size) {
       const a = state.actions.find((x) => JSON.stringify(x) === value);
       if (!a || edit) return;
       if (a.op === "compose") {
+        if (
+          a.version &&
+          restored?.plan &&
+          (restored.viewed?.id !== a.subject ||
+            restored.viewed.version !== a.version)
+        )
+          return toast(
+            "Open the plan and review its latest version before revising.",
+          );
         if (a.version)
           revisions.set(a.id, { subject: a.subject, version: a.version });
         else revisions.delete(a.id);
         mode = "prompt";
+        if (restored) restored.plan = false;
         if (!prompt.value.startsWith(a.text))
           prompt.value = a.text + prompt.value;
+        saveTabDrafts();
         sizePrompt();
         renderComposer(item());
         prompt.focus();
@@ -3537,21 +3806,14 @@ async function act(key, value, size) {
       break;
     case "logout":
     case "logoutAll": {
-      const unsaved =
-        edit?.dirty ||
-        widgetDraft?.dirty ||
-        prompt.value ||
-        attachments.length ||
-        drafts.size ||
-        pendingSend;
-      const warning =
-        " You will lose unsaved edits, messages and attachments in this browser.";
+      const credential = auth;
+      const unsaved = unsavedWork();
       if (
         key === "logout" &&
         unsaved &&
         !(await ask(
           "Discard unsaved work?",
-          warning.trim(),
+          lossWarning,
           "Discard and sign out",
         ))
       )
@@ -3561,13 +3823,12 @@ async function act(key, value, size) {
         !(await ask(
           "Sign out on all devices?",
           "This includes this device. All your agent runs and terminals will stop, and unused device links will stop working." +
-            (unsaved ? warning : ""),
+            (unsaved ? " " + lossWarning : ""),
           "Sign out everywhere",
         ))
       )
         return;
-      await api(key);
-      signOut();
+      if (currentCredential(credential)) await logout(key, credential);
       break;
     }
     case "compose-menu":
@@ -3590,6 +3851,8 @@ async function act(key, value, size) {
         return toast("This turn has finished. Review the current turn.");
       mode = target?.name || value;
       modeTurn = target?.token || "";
+      if (restored) restored.turn = false;
+      saveTabDrafts();
       renderComposer(item());
       prompt.focus();
       break;
@@ -3612,6 +3875,7 @@ async function act(key, value, size) {
       break;
     case "detach":
       attachments.splice(id, 1);
+      saveTabDrafts();
       renderComposer(item());
       break;
     case "upload":
@@ -3683,6 +3947,7 @@ async function act(key, value, size) {
       }
       mode = "prompt";
       prompt.value = entry.text;
+      saveTabDrafts();
       clearSuggestions();
       sizePrompt();
       renderComposer(p);
@@ -3700,12 +3965,14 @@ async function act(key, value, size) {
       break;
     case "cancel-edit":
     case "reload-doc":
+      if (!edit || edit.saving) return;
       if (edit?.dirty && !confirm("Discard your unsaved changes?")) return;
       edit = null;
       modal.close();
       render();
       break;
     case "merge-doc":
+      if (!edit || edit.saving) return;
       edit.version = edit.compared;
       modal.close();
       $("#docState").textContent = "Unsaved";
@@ -3789,7 +4056,7 @@ document.addEventListener("keydown", (e) => {
 });
 for (const elem of document.querySelectorAll("[data-icon]"))
   elem.innerHTML = icon(elem.dataset.icon);
-app.classList.toggle("collapsed", localStorage.getItem("collapsed") === "1");
+app.classList.toggle("collapsed", readLocal("collapsed") === "1");
 run(boot);
 poll();
 
@@ -3894,8 +4161,10 @@ async function widgetSend(p, text, alive) {
   return true;
 }
 function renderWidget(p) {
+  const restarted = widget?.id === p.id && widget.instance !== state.instance;
   if (
     widget?.id === p.id &&
+    !restarted &&
     widget.version === p.version &&
     widget.active === p.active &&
     widget.role === p.role
@@ -3928,6 +4197,8 @@ function renderWidget(p) {
   });
   widget.active = p.active;
   widget.role = p.role;
+  if (restarted && !modal.open)
+    toast("Server restarted. The widget has been reloaded.");
 }
 function widgetEditor(p, source) {
   const creating = p.kind !== "widget",
@@ -4085,6 +4356,7 @@ function attach(files) {
   checkAttachments(files);
   attachments.push(...files);
   mode = "prompt";
+  saveTabDrafts();
   modal.close();
   closePanel();
   renderComposer(p);
