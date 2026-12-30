@@ -107,7 +107,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 Self.report("Desktop signed in, opening workspace")
                 newWindow()
                 guard let (window, store) = windows.first else { stop(); return }
-                for _ in 0..<160 {
+                for _ in 0..<640 {
                     guard !stopping, !Task.isCancelled else { return }
                     if let state = store.detail, !state.rows.isEmpty, state.current != nil {
                         window.contentView?.layoutSubtreeIfNeeded()
@@ -117,7 +117,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                         }
                     }
                     if store.offline != nil { break }
-                    try await Task.sleep(for: .milliseconds(100))
+                    try await Task.sleep(for: .milliseconds(25))
                 }
                 if status != 0 { Self.report(store.offline ?? "The native workspace did not load.") }
                 else { Self.report("Desktop workspace loaded") }

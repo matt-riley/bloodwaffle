@@ -186,6 +186,7 @@ extension NativeIntegration {
         precondition(restored?.text == escaped.text && restored?.baseText == escaped.baseText)
         try archive.remove(escaped.id)
         let store = WorkspaceStore(api: api, recovery: archive)
+        store.watcherRetryDelay = .milliseconds(250)
         defer { store.close() }
         func wait(_ name: String, _ predicate: () -> Bool) async throws {
             for _ in 0..<150 {

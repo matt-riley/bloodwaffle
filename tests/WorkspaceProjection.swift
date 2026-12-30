@@ -8,13 +8,16 @@ extension NativeIntegration {
         let (initial, instance) = try await api.read(id: doc.id, frame: "projection", revision: 0, instance: "")!
         precondition(initial.text == "Native body" && initial.rows.count > 1)
         let window = WorkspaceStore(api: api)
+        window.offlineBackoffOverride = { _, attempt in
+            attempt <= WorkspaceStore.defaultOfflineRetrySeconds ? .milliseconds(200) : .milliseconds(600)
+        }
         defer { window.close() }
         window.select(doc.id)
         try await eventually("window with document") { window.detail?.selected == doc.id }
         _ = try await api.read(id: doc.id, frame: "disconnected", revision: 0, instance: "")
         window.refresh()
         try await eventually("offline window") { window.offline != nil }
-        try await Task.sleep(for: .seconds(7))
+        try await Task.sleep(for: .milliseconds(500))
         window.setVisible(false)
         _ = try await api.read(id: doc.id, frame: "reconnected", revision: 0, instance: "")
         window.setVisible(true)
