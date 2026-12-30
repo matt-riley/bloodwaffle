@@ -138,6 +138,29 @@ struct BundleInteraction {
                       let clip = row.enclosingScrollView?.contentView else { return false }
                 return row.convert(row.bounds, to: clip).intersects(clip.bounds)
             }
+        case "readingAnchor":
+            guard state.events.count >= 32 else { throw ClientError.malformed }
+            let hit = state.events[state.events.count / 2].id
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            for width in [1440, 810, 1190] {
+                let size = NSSize(width: width, height: width == 810 ? 520 : 900)
+                window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+                if width == 1440 {
+                    store.go(to: WorkspaceHit(id: id, event: hit, name: "", kind: "session", snippet: ""))
+                }
+                try await wait("The selected search result left the reading area at \(width) pt.") {
+                    guard store.revealedEvent == hit,
+                          let row = find("revealedEntry", in: window.contentView),
+                          let clip = row.enclosingScrollView?.contentView,
+                          (clip.bounds.height < 500) == (width == 810) else { return false }
+                    let frame = row.convert(row.bounds, to: clip)
+                    // A row just touching the old viewport can disappear on
+                    // the next layout pass. Wait for the new anchor to settle.
+                    return clip.bounds.contains(frame) && abs(frame.midY - clip.bounds.midY) < clip.bounds.height / 3
+                }
+            }
         case "document": try await verifyDocument(id: id)
         case "split": try await verifySplit(id: id, folder: folder)
         case "approval":

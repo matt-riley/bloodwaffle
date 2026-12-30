@@ -57,6 +57,24 @@ test("Workspace shows a mixed reply and keeps the selected draft through convers
   await interact(site, "reading", id);
 });
 
+test("a revealed message stays in view through compact and wide layouts", async (t) => {
+  const site = await agent(t, { executable });
+  const { id } = await site.call("create", {
+    id: 2,
+    kind: "session",
+    name: "Release checklist",
+  });
+  for (let i = 0; i < 32; ++i) {
+    await site.call("message", {
+      id,
+      requestId: "review-" + i,
+      text:
+        `Change ${i}. ` + "Review the remaining changes. ".repeat(1 + (i % 7)),
+    });
+  }
+  await interact(site, "readingAnchor", id);
+});
+
 test("ApprovalView approves exactly one harmless fixture command", async (t) => {
   const site = await agent(t, {
     executable,
