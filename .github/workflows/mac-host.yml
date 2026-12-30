@@ -1,7 +1,7 @@
 name: Mac host build
 on:
   pull_request:
-    paths:
+    paths: &paths
       - '.github/workflows/mac-host.yml'
       - '.github/workflows/release.yml'
       - '.github/workflows/homebrew.yml'
@@ -21,28 +21,54 @@ on:
       - 'Dockerfile'
       - 'tests/toolchain.test.mjs'
       - 'tests/mac-rebuild.sh'
+  # Pull requests can only share a cache that was saved on main.
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: mac-host-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Archive builds use an explicit cross-target. Exercise the local default
 # on a real Intel host when the build scripts change.
 jobs:
   # Blood 0.0.23 only publishes a macOS compiler for Apple silicon. Cross-build
   # the compiler, then create its sealed standard library on the Intel runner.
-  compiler:
-    name: Bootstrap the Intel Blood compiler
-    runs-on: macos-latest
-    timeout-minutes: 20
+  # Look for a cached compiler on Linux so a hit never waits for a Mac runner.
+  cache:
+    name: Look up the Intel Blood compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.lookup.outputs.cache-primary-key }}
+      hit: ${{ steps.lookup.outputs.cache-hit }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          # The path is part of the cache's identity. Keep it the same in
+          # every job. This file pins the upstream commit and build flags.
+          path: toolchain
+          key: intel-blood-${{ hashFiles('mise.toml', '.github/workflows/mac-host.yml') }}
+          lookup-only: true
+
+  compiler:
+    name: Bootstrap the Intel Blood compiler
+    needs: cache
+    if: needs.cache.outputs.hit != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - *checkout
       - &xcode
         name: Select a compatible Xcode
         run: |
@@ -80,17 +106,18 @@ jobs:
             --release --target x86_64-apple-darwin --strip-blame --lto off --opt 1 -o "$bin")
           lipo "$bin" -verify_arch x86_64
           codesign --force --sign - --timestamp=none "$bin"
-          tar -czf toolchain.tar.gz toolchain
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          name: intel-compiler
-          path: toolchain.tar.gz
-          retention-days: 1
-          if-no-files-found: error
+          path: toolchain
+          key: ${{ needs.cache.outputs.key }}
 
   intel:
     name: Verify the Intel developer build
-    needs: compiler
+    needs: [cache, compiler]
+    # Runs on main only save the compiler for later pull requests.
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && needs.cache.result == 'success' &&
+      (needs.compiler.result == 'success' || needs.compiler.result == 'skipped')
     runs-on: macos-15-intel
     timeout-minutes: 25
     env:
@@ -102,16 +129,16 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          name: intel-compiler
-          path: ${{ runner.temp }}
+          path: toolchain
+          key: ${{ needs.cache.outputs.key }}
+          fail-on-cache-miss: true
       - name: Prepare the Intel toolchain
-        working-directory: ${{ runner.temp }}
         run: |
           test "$(uname -m)" = x86_64
-          tar -xzf toolchain.tar.gz
-          cd toolchain
+          mv toolchain "$RUNNER_TEMP/toolchain"
+          cd "$RUNNER_TEMP/toolchain"
           test "$(./blood --json --version | jq -er .version)" = "$(cat version)"
           BLOOD_STD_STORE=0 ./blood build --std-store "$PWD/std-store"
           echo "$PWD" >> "$GITHUB_PATH"
