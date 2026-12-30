@@ -4834,6 +4834,74 @@ test("the navigator reveals a deep path on navigation and respects manual disclo
   assert.equal(await row(deep).getAttribute("aria-current"), "page");
 });
 
+test("short touch drawers keep same-named decisions distinct and reachable with large text", async (t) => {
+  const { base, link, api } = await setup(t);
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, {
+    viewport: { width: 568, height: 320 },
+    hasTouch: true,
+  });
+  page.setDefaultTimeout(5000);
+  await page.goto(base + "/#owner=" + link);
+  await btn(page, "Show sidebar").waitFor();
+  const token = await browserToken(page);
+  const invite = await api(token, { op: "invite", id: 2, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    name: "Guest",
+    token: invite.token,
+  });
+  const sessions = [];
+  for (const name of ["Design", "Distribution $&"]) {
+    const parent = await api(token, {
+      op: "create",
+      id: 2,
+      kind: "project",
+      name,
+    });
+    const { id } = await api(token, {
+      op: "create",
+      id: parent.id,
+      kind: "session",
+      name: "Publishing review",
+    });
+    sessions.push(id);
+    await api(guest.token, { op: "request", id, text: "Check " + name });
+  }
+  await btn(page, "Show sidebar").tap();
+  await page.locator("#shortcuts [data-id=needs]").getByText("2").waitFor();
+  await btn(page, "Needs you").tap();
+  const tree = page.locator("#tree");
+  const hits = tree.locator('[data-act="hit"]');
+  await hits.nth(1).waitFor();
+  assert.ok((await tree.boundingBox()).height >= 88);
+  assert.match(await hits.first().innerText(), /Design/);
+  assert.match(await hits.last().innerText(), /Distribution \$&/);
+  assert.match(
+    await hits.last().getAttribute("aria-description"),
+    /Distribution \$&/,
+  );
+  assert.match(
+    await hits.last().getAttribute("title"),
+    /Distribution \$& \/ Publishing review/,
+  );
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.addStyleTag({ content: ":root {font-size:200%}" });
+  assert.ok(
+    await page
+      .locator("#rail")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  assert.ok(await tree.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await hits.last().tap();
+  await page.waitForURL(base + "/#" + sessions[1]);
+  await page
+    .locator(".entry.request")
+    .filter({ hasText: "Check Distribution" })
+    .waitFor();
+});
+
 test("Needs you exposes only eligible requests and restores focus when one resolves", async (t) => {
   const { page, api, base } = await ownerPage(t);
   const token = await browserToken(page);
