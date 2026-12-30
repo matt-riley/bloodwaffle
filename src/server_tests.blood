@@ -1,0 +1,215 @@
+namespace bloodwaffle
+
+test "missing and settled requests cannot be dismissed again" {
+    provide { Native, HostControl, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let db = fixture()
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Team" }, 1)?
+            let i = locate(db, id)?
+            let request = append_event(mut db, i, "request", OWNER, "Owner", "Question", 1)
+            let other = append_event(mut db, i, "request", OWNER, "Owner", "Another", 1)
+            let approved = append_event(mut db, i, "approved", OWNER, "Owner", "Earlier", 1)
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            let dismiss = Action { op: "dismiss", id, subject: request }
+            let _ = transact(mut rt, OWNER, "", dismiss, 2)?
+            assert rt.db.places[i].events[0].kind == "dismissed"
+            assert rt.db.places[i].events[1].id == other && rt.db.places[i].events[1].kind == "request"
+            assert rt.db.places[i].pending == 1 && rt.db.places[i].eventVersion == 1
+            let snapshot = std.sys.Fs.read_text("/site/site.json")?
+            assert snapshot == std.json.encode(rt.db)
+            let revision = rt.revision
+            for subject in [request, approved, 999u64] {
+                dismiss.subject = subject
+                let .Err(err) = try transact(mut rt, OWNER, "", dismiss, 3) else { assert false; return }
+                assert err.status == 404 && err.error == missing().error
+                assert rt.revision == revision && std.json.encode(rt.db) == snapshot
+            }
+            let .Err(err) = try transact(mut rt, 4, "", dismiss, 3) else { assert false; return }
+            assert err.status == 403
+            assert std.sys.Fs.read_text("/site/site.json")? == snapshot
+        }
+    }
+}
+
+// The counter is per-thread and cumulative. Every populated item below
+// holds at least 128 KiB of history, so a single clone exceeds this bound.
+priv fn rejected(mut rt: Runtime, who: u64, a: Action, status: u16) needs { Native, HostControl, std.sys.Random, std.sys.Fs } {
+    let revision = rt.revision
+    let before = std.perf.heap_bytes()
+    let result = if a.op == "prompt" || a.op == "plan" || a.op == "approve" || a.op == "approve-plan" {
+        try start_turn(mut rt, who, a, 3, 0)
+    } else { try transact(mut rt, who, "", a, 3) }
+    let bytes = std.perf.heap_bytes() - before
+    let .Err(e) = result else { assert false; return }
+    assert e.status == status
+    assert rt.revision == revision
+    assert bytes < 65536
+}
+
+test "rejected content changes never copy a document or widget history" {
+    provide { Native, HostControl, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            for size in [0u64, 131072u64] {
+                let db = fixture()
+                let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "widget", name: "Checklist" }, 1)?
+                let i = locate(db, id)?
+                for j in [2u64, i] { db.places[j].editions.push(Edition { version: 1, time: 1, text: std.text.repeat("A", size) }) }
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let snapshot = std.json.encode(rt.db)
+                std.sys.write_text("/site/site.json", "untouched")?
+                rejected(mut rt, OWNER, Action { op: "edit", id: 3, version: 99 }, 409)
+                rejected(mut rt, 4, Action { op: "edit", id: 3, version: 1 }, 404)
+                rejected(mut rt, OWNER, Action { op: "edit", id: 2, version: 1 }, 400)
+                rejected(mut rt, OWNER, Action { op: "widget-state", id, subject: 2, version: 1 }, 409)
+                rejected(mut rt, OWNER, Action { op: "widget-state", id, subject: 1, version: 1, text: "[]" }, 400)
+                rejected(mut rt, 4, Action { op: "widget-state", id, subject: 1, version: 1, text: "{}" }, 404)
+                assert snapshot == std.json.encode(rt.db)
+                assert std.sys.Fs.read_text("/site/site.json")? == "untouched"
+                let edit = Action { op: "edit", id: 3, version: 1, text: "Edited" }
+                let result = transact(mut rt, OWNER, "", edit, 4)?
+                assert result.version == 2 && rt.db.places[2].text == "Edited" && rt.db.places[2].editions.len() == 2
+                let state = Action { op: "widget-state", id, subject: 1, version: 1, text: r#"{"ok":true}"# }
+                let saved = transact(mut rt, OWNER, "", state, 5)?
+                assert saved.version == 2 && rt.db.places[i].data == state.text
+                assert rt.revision == 3 && std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+            }
+        }
+    }
+}
+
+test "invalid turns are rejected before copying history and approved requests remain replayable" {
+    provide { Native, HostControl, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            for size in [0u64, 131072u64] {
+                let db = fixture()
+                let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Team" }, 1)?
+                let i = locate(db, id)?
+                let message = append_event(mut db, i, "message", OWNER, "Owner", std.text.repeat("A", size), 1)
+                let subject = append_event(mut db, i, "request", OWNER, "Owner", "Question", 1)
+                let model = Model { name: "fixture/test", id: "test", api: "openai-completions", url: "" }
+                let rt = Runtime { db, providers: [model], jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let snapshot = std.json.encode(rt.db)
+                std.sys.write_text("/site/site.json", "untouched")?
+                rejected(mut rt, 4, Action { op: "prompt", id, text: "Hello" }, 403)
+                rejected(mut rt, OWNER, Action { op: "prompt", id, text: " " }, 400)
+                rejected(mut rt, OWNER, Action { op: "prompt", id: 2, text: "Hello", model: .Some("unknown") }, 400)
+                rejected(mut rt, OWNER, Action { op: "prompt", id, text: "Hello", attachment: 999 }, 404)
+                rejected(mut rt, OWNER, Action { op: "prompt", id, text: "Hello", kind: "reviewed-model" }, 409)
+                rejected(mut rt, OWNER, Action { op: "plan", id, text: "Hello", subject: 999 }, 409)
+                rejected(mut rt, OWNER, Action { op: "approve-plan", id, subject: 999 }, 409)
+                rejected(mut rt, OWNER, Action { op: "approve", id: 2, subject }, 400)
+                rejected(mut rt, OWNER, Action { op: "approve", id, subject: message }, 404)
+                rejected(mut rt, OWNER, Action { op: "approve", id, subject, attachment: 3 }, 403)
+                rejected(mut rt, OWNER, Action { op: "dismiss", id, subject: message }, 404)
+                assert snapshot == std.json.encode(rt.db)
+                assert std.sys.Fs.read_text("/site/site.json")? == "untouched"
+                let approve = Action { op: "approve", id, subject, requestId: "approve-once" }
+                assert start_turn(mut rt, OWNER, approve, 4, 0)?.id == id
+                assert rt.db.places[i].events[1].kind == "approved" && rt.db.places[i].pending == 0
+                assert rt.db.places[i].conversation[0].text == "Question"
+                assert rt.revision == 2 && std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                rejected(mut rt, OWNER, Action { op: "prompt", id, text: "Again" }, 409)
+                assert start_turn(mut rt, OWNER, approve, 5, 0)?.id == id
+                assert rt.revision == 2 && rt.jobs.len() == 1
+            }
+        }
+    }
+}
+
+test "invalid workspace operations avoid a site copy and replayed sends preserve the first result" {
+    provide { Native, HostControl, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            for size in [0u64, 131072u64] {
+                let db = fixture()
+                let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Team" }, 1)?
+                let i = locate(db, id)?
+                let _ = append_event(mut db, i, "message", OWNER, "Owner", std.text.repeat("A", size), 1)
+                set_grant(mut db, id, 4, PARTICIPATE, false)?
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let snapshot = std.json.encode(rt.db)
+                std.sys.write_text("/site/site.json", "untouched")?
+                rejected(mut rt, 4, Action { op: "unknown" }, 400)
+                rejected(mut rt, 4, Action { op: "create", id, kind: "widget", name: "Widget" }, 403)
+                rejected(mut rt, 4, Action { op: "rename", id, name: "Denied" }, 403)
+                rejected(mut rt, 4, Action { op: "rename", id: 2, name: "Hidden" }, 404)
+                rejected(mut rt, 4, Action { op: "grant", id, subject: OWNER }, 403)
+                rejected(mut rt, OWNER, Action { op: "grant", id, subject: 999 }, 404)
+                rejected(mut rt, OWNER, Action { op: "grant", id, subject: 4, role: 5 }, 400)
+                rejected(mut rt, OWNER, Action { op: "block", subject: OWNER }, 403)
+                rejected(mut rt, OWNER, Action { op: "retire", subject: 4, kind: "person", name: "Guest" }, 409)
+                rejected(mut rt, OWNER, Action { op: "member", id: 999, subject: 4 }, 404)
+                rejected(mut rt, OWNER, Action { op: "group", name: "" }, 400)
+                rejected(mut rt, 4, Action { op: "work", subject: 4 }, 403)
+                rejected(mut rt, 4, Action { op: "coding", id }, 403)
+                rejected(mut rt, 4, Action { op: "defaults", id, folder: "relative" }, 400)
+                rejected(mut rt, OWNER, Action { op: "defaults", id, thinking: .Some("invalid") }, 400)
+                rejected(mut rt, OWNER, Action { op: "cancel-plan", id }, 409)
+                rejected(mut rt, OWNER, Action { op: "pin", id: 999 }, 404)
+                rejected(mut rt, OWNER, Action { op: "message", id: 3, text: "Wrong target" }, 400)
+                rejected(mut rt, 4, Action { op: "request", id, text: " " }, 400)
+                assert snapshot == std.json.encode(rt.db)
+                assert std.sys.Fs.read_text("/site/site.json")? == "untouched"
+                let send = Action { op: "request", id, text: "Review", requestId: "once" }
+                let first = transact(mut rt, 4, "", send, 4)?
+                assert first.destination == id && first.id == rt.db.places[i].events[1].id
+                assert rt.db.places[i].pending == 1
+                assert transact(mut rt, 4, "", send, 5)?.id == first.id
+                send.text = "Changed"
+                rejected(mut rt, 4, send, 409)
+                assert rt.revision == 2 && std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+            }
+        }
+    }
+}
+
+test "link validation avoids a site copy and never consumes a credential" {
+    provide { Native, HostControl, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            for size in [0u64, 131072u64] {
+                let db = fixture()
+                db.places[2].text = std.text.repeat("A", size)
+                let key = std.text.repeat("a", 64)
+                let device = std.text.repeat("b", 64)
+                let owner = std.text.repeat("c", 64)
+                let link = LocalLink { digest: fingerprint(owner), expires: 10 }
+                std.sys.write_text("/site/login.json", std.json.encode(link))?
+                let _ = issue(mut db, OWNER, Action { op: "invite", id: 2, role: VIEW }, fingerprint(key), 1)?
+                let _ = issue(mut db, OWNER, Action { op: "pair", subject: 4 }, fingerprint(device), 1)?
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let before = std.json.encode(rt.db)
+                std.sys.write_text("/site/site.json", "untouched")?
+                rejected(mut rt, 0, Action { op: "join", token: "short" }, 400)
+                rejected(mut rt, 0, Action { op: "join", token: key.clone(), kind: "owner" }, 410)
+                rejected(mut rt, 0, Action { op: "join", token: owner.clone(), kind: "login" }, 410)
+                rejected(mut rt, 0, Action { op: "join", token: key.clone(), kind: "login" }, 400)
+                rejected(mut rt, 0, Action { op: "join", token: key.clone(), kind: "invite", name: "" }, 400)
+                rejected(mut rt, 4, Action { op: "accept-invitation", token: device.clone() }, 400)
+                rejected(mut rt, 4, Action { op: "invite", id: 2, role: VIEW }, 404)
+                rejected(mut rt, 4, Action { op: "pair", subject: OWNER }, 403)
+                rejected(mut rt, OWNER, Action { op: "withdraw", id: 2, subject: 999 }, 404)
+                rejected(mut rt, 4, Action { op: "revoke" }, 404)
+                assert std.json.encode(rt.db) == before && std.sys.Fs.read_text("/site/site.json")? == "untouched"
+                let login = Action { op: "join", token: device, kind: "login" }
+                assert transact(mut rt, 0, "", login, 4)?.id == 4
+                rejected(mut rt, 0, login, 410)
+                let accept = Action { op: "accept-invitation", token: key }
+                assert transact(mut rt, 4, "", accept, 5)?.destination == 2 && access(rt.db, 4, 2) == VIEW
+                rejected(mut rt, 4, accept, 410)
+                let bootstrap = Action { op: "join", token: owner, kind: "owner" }
+                assert transact(mut rt, 0, "", bootstrap, 6)?.id == OWNER
+                rejected(mut rt, 0, bootstrap, 410)
+                assert rt.revision == 4 && std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+            }
+        }
+    }
+}

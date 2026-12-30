@@ -647,7 +647,11 @@ function renderWarning() {
   const warning = $("#warning");
   const messages = [];
   if (!connected) messages.push("Connection interrupted. Retrying…");
-  if (state?.failed)
+  if (state?.syncPending)
+    messages.push(
+      "Waiting for disk sync. Changes are visible. Do not repeat them.",
+    );
+  else if (state?.failed)
     messages.push("Changes are in memory. Could not write to disk. Retrying…");
   warning.textContent = messages.join(" ");
   warning.hidden = messages.length === 0;

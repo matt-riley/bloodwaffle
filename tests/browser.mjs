@@ -1849,7 +1849,11 @@ test("reconnecting with no state changes keeps the last known disk warning", asy
     });
     return route.fulfill({
       response,
-      json: { ...(await response.json()), failed: phase === 0 },
+      json: {
+        ...(await response.json()),
+        failed: phase === 0 || phase === 3,
+        syncPending: phase === 3,
+      },
     });
   });
   const warning = page.locator("#warning");
@@ -1862,6 +1866,9 @@ test("reconnecting with no state changes keeps the last known disk warning", asy
   );
   await warning.filter({ hasText: "Could not write to disk" }).waitFor();
   phase = 3;
+  await warning.filter({ hasText: "Waiting for disk sync" }).waitFor();
+  assert.doesNotMatch(await warning.innerText(), /Could not write/);
+  phase = 4;
   await warning.waitFor({ state: "hidden" });
 });
 

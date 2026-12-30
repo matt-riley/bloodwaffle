@@ -7,6 +7,22 @@ fn fixture() -> Site {
     db
 }
 
+// Fixture setup uses the same validation and mutation steps as HTTP requests.
+fn set_grant(mut db: Site, id: u64, subject: u64, role: u64, remove: bool) fails { Problem } {
+    check_grant(db, id, subject, role, remove)?
+    apply_grant(mut db, id, subject, role, remove)
+}
+
+fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fails { Problem } {
+    let ticket = prepare_ticket(db, who, a, now)?
+    insert_ticket(mut db, move ticket, digest, now)
+}
+
+fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 fails { Problem } {
+    let plan = prepare_redemption(db, ticket, current, name, now)?
+    apply_redemption(mut db, move plan)?.id
+}
+
 test "a sparse command round trips" {
     let a = std.json.decode<Action>(r#"{"op":"read"}"#)?
     assert a.id == 0 && a.op == "read"

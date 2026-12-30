@@ -1,0 +1,400 @@
+namespace bloodwaffle
+
+// Keep the real AtomicFile lifecycle, including temp cleanup and rename.
+// Only the selected filesystem operation fails in this disposable volume.
+priv layer SnapshotFault(stage: str): std.sys.Fs needs { std.sys.Fs } {
+    let syncs: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if stage == "write" { fail std.sys.IoError { kind: .Denied, path: "test" } }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if stage == "sync" { fail std.sys.IoError { kind: .Denied, path: "test" } }
+        std.sys.Fs.sync(fd, how)?
+    }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if stage == "rename" { fail std.sys.IoError { kind: .Denied, path: "test" } }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        let n = syncs.fetch_add(1, .Relaxed)
+        if stage == "directory" || (stage == "first-directory" && n == 0) || (stage == "second-directory" && n == 1) {
+            fail std.sys.IoError { kind: .Denied, path: "test" }
+        }
+        std.sys.Fs.sync_dir_os(dir)?
+    }
+    ..
+}
+
+test "a pending turn receipt cannot acknowledge, start or replay the turn" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let db = load_site("/site", "Owner", "/work", 1)?
+            let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), providers: [model], cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            let prompt = Action { op: "prompt", id: 2, text: "Start", requestId: "once" }
+            provide { SnapshotFault("directory") } {
+                assert (try start_turn(mut rt, OWNER, prompt, 2, 0)).is_err()
+                assert read_snapshot("/site/site.json")?.sends.len() == 1
+                assert rt.failed && rt.db.sends.len() == 1
+                assert (try start_turn(mut rt, OWNER, prompt, 3, 0)).is_err()
+            }
+            rt.uptime += 1000
+            tick(mut rt, 4)
+            assert !rt.failed && rt.jobs.is_empty()
+            let id = start_turn(mut rt, OWNER, prompt, 5, 0)?.id
+            assert rt.jobs.is_empty() && rt.db.sends.len() == 1
+            let p = rt.db.places[locate(rt.db, id)?]
+            assert !p.running && p.events.len() == 2 && p.events[1].kind == "error"
+            assert p.events[1].text.contains("not started")
+        }
+    }
+}
+
+test "snapshot faults keep an idle edit consistent with disk and restart" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        for stage in ["write", "sync", "rename", "directory"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let db = load_site("/site", "Owner", "/work", 1)?
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let prior = rt.db.places[2].text.clone()
+                let edit = Action { op: "edit", id: 3, version: 1, text: "First" }
+                provide { SnapshotFault(stage) } {
+                    let result = try save_content(mut rt, OWNER, edit, 2)
+                    assert result.is_err()
+                }
+                let expected = if stage == "directory" { "First" } else { prior }
+                assert read_snapshot("/site/site.json")?.places[2].text == expected
+                assert rt.db.places[2].text == expected
+                assert rt.failed == (stage == "directory")
+                assert std.sys.Fs.list("/site")?.len() == 1
+                assert load_site("/site", "Owner", "/work", 3)?.places[2].text == expected
+            }
+        }
+    }
+}
+
+test "queued input with uncertain storage is not delivered or silently acknowledged" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        for op in ["steer", "follow_up"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let db = load_site("/site", "Owner", "/work", 1)?
+                begin_login(mut db, OWNER, "test", 2)
+                let login = db.logins[0].id
+                let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), providers: [model], cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let id = start_turn(mut rt, OWNER, Action { op: "prompt", id: 2, text: "Start" }, 3, login)?.id
+                let i = locate(rt.db, id)?
+                let queued = Action { op: op.clone(), id, text: "Wait", requestId: "once" }
+                provide { SnapshotFault("directory") } {
+                    assert (try control(mut rt, OWNER, queued, 4, login)).is_err()
+                    assert read_snapshot("/site/site.json")?.sends.len() == 1
+                    assert rt.failed && rt.db.sends.len() == 1
+                    assert (try control(mut rt, OWNER, queued, 4, login)).is_err()
+                }
+                rt.uptime += 1000
+                tick(mut rt, 5)
+                assert !rt.failed && rt.jobs.is_empty()
+                assert rt.db.places[i].events[1].delivery == "unsent"
+                let restored = load_site("/site", "Owner", "/work", 6)?
+                assert restored.places[i].events[1].delivery == "unsent"
+                assert restored.places[i].conversation.len() == 1
+            }
+        }
+    }
+}
+
+test "tool intent must be durable and a published result never replays" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        for stage in ["write", "sync", "rename", "first-directory", "second-directory"] {
+            let temp = std.r#test.TempDir.with_prefix("bw-journal-")?
+            defer std.r#test.TempDir.close(move temp)?
+            let folder = canonical(temp.path())?
+            let dir = "$folder/private"
+            std.sys.Fs.make_dir_all(dir)?
+            let db = fresh("Owner", folder, 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Run" }, 2)?
+            let i = locate(db, id)?
+            let call = Call { id: "first", name: "write", args: r#"{"path":"note.txt","content":"new"}"# }
+            let next = Call { id: "second", name: "write", args: r#"{"path":"never.txt","content":"wrong"}"# }
+            db.places[i].running = true
+            db.places[i].journal.active = true
+            db.places[i].conversation.push(Message { role: "assistant", calls: [call.clone(), next.clone()] })
+            save(db, dir)?
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: dir.clone(), folder: folder.clone() } }
+            defer close_runtime(move rt)
+            let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+            rt.jobs.push_linear(Job { id, who: OWNER, model, tools: [call, next], started: 2, children: Vec.new_linear<std.sys.IoChild>() })
+            provide { SnapshotFault(stage) } { tick(mut rt, 3) }
+            let ran = stage == "second-directory"
+            assert std.sys.Fs.exists("$folder/note.txt")? == ran
+            assert !std.sys.Fs.exists("$folder/never.txt")?
+            let on_disk = read_snapshot("$dir/site.json")?
+            if stage.ends_with("directory") {
+                assert rt.failed && rt.syncPending
+                assert std.json.encode(rt.db) == std.json.encode(on_disk)
+                if ran {
+                    assert on_disk.places[i].journal.completed.len() == 1
+                    assert std.sys.Fs.read_text("$folder/note.txt")? == "new"
+                    std.sys.write_text("$folder/note.txt", "other writer")?
+                } else { assert on_disk.places[i].journal.pending.len() == 1 }
+            } else {
+                assert on_disk.places[i].journal.pending.is_empty()
+                assert on_disk.places[i].journal.completed.is_empty()
+            }
+            rt.uptime += 1000
+            tick(mut rt, 4)
+            assert rt.jobs.is_empty() && !rt.failed
+            let restored = load_site(dir, "Owner", folder, 5)?
+            let p = restored.places[i]
+            assert !p.running && !p.journal.active
+            assert p.conversation.len() == 3 && p.conversation[2].error
+            assert p.conversation[1].error != ran
+            assert !std.sys.Fs.exists("$folder/never.txt")?
+            if ran {
+                assert std.sys.Fs.read_text("$folder/note.txt")? == "other writer"
+                assert p.recovery.contains("Finished: write")
+            } else {
+                assert !std.sys.Fs.exists("$folder/note.txt")?
+                assert p.conversation[1].text.contains("not started")
+            }
+        }
+    }
+}
+
+test "cached edits block stale writes and retry only directory sync after publication" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let db = fresh("Owner", "/work", 1)
+            let _ = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "document",
+                name: "Other", text: std.text.repeat("A", 150000) }, 2)?
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            let _ = save_content(mut rt, OWNER, Action { op: "edit", id: 3, version: 1, text: "First" }, 3)?
+            assert rt.contentCache.id == 3
+            let edit = Action { op: "edit", id: 3, version: 2, text: "Second" }
+            for stage in ["write", "sync", "rename"] {
+                provide { SnapshotFault(stage) } {
+                    assert (try save_content(mut rt, OWNER, edit, 4)).is_err()
+                    assert rt.db.places[2].text == "First" && rt.revision == 2
+                    assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                }
+            }
+            provide { SnapshotFault("directory") } {
+                let .Err(e) = try save_content(mut rt, OWNER, edit, 4) else { fail missing() }
+                assert e.status == 503 && e.error.contains("visible")
+                assert rt.contentCache.id == 0 && rt.revision == 3 && snapshot(rt, OWNER, 3)?.failed
+                assert snapshot(rt, OWNER, 3)?.syncPending
+                assert rt.db.places[2].text == "Second"
+                assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                rt.uptime += 1000
+                tick(mut rt, 5)
+                assert rt.revision == 3 && rt.failed
+            }
+            let rename = Action { op: "rename", id: 2, name: "Updated" }
+            assert (try transact(mut rt, OWNER, "", rename, 6)).is_err()
+            let committed = std.sys.Fs.read_text("/site/site.json")?
+            std.sys.write_text("/site/site.json", "diverged")?
+            rt.uptime += 1000
+            tick(mut rt, 7)
+            assert rt.failed && (try flush(mut rt)).is_err()
+            assert std.sys.Fs.read_text("/site/site.json")? == "diverged"
+            std.sys.write_text("/site/site.json", committed)?
+            provide { SnapshotFault("write") } {
+                rt.uptime += 1000
+                tick(mut rt, 8)
+                assert !snapshot(rt, OWNER, 3)?.failed && rt.revision == 4
+            }
+            let _ = transact(mut rt, OWNER, "", rename, 9)?
+            let restored = load_site("/site", "Owner", "/work", 10)?
+            assert restored.places[1].name == "Updated" && restored.places[2].text == "Second"
+            assert restored.places[2].editions.len() == 2
+        }
+    }
+}
+
+test "retention requires a durable backup and keeps a published trimmed site" {
+    provide { Native, HostControl, std.sys.Host } {
+        for stage in ["write", "sync", "rename", "first-directory", "second-directory"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let db = fresh("Owner", "/work", 1)
+                for n in 1..51 {
+                    let _ = change(mut db, OWNER, Action { op: "edit", id: 3, version: n, text: "Round $n" }, n)?
+                }
+                save(db, "/site")?
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let edit = Action { op: "edit", id: 3, version: 51, text: "Now" }
+                provide { SnapshotFault(stage) } {
+                    assert (try save_content(mut rt, OWNER, edit, 52)).is_err()
+                }
+                assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                if stage.ends_with("directory") {
+                    let backup = read_snapshot("/site/history-0.json")?
+                    assert backup.places[2].editions.len() == 51 && backup.places[2].text == "Now"
+                } else { assert !std.sys.Fs.exists("/site/history-0.json")? }
+                let restored = load_site("/site", "Owner", "/work", 53)?
+                if stage == "second-directory" {
+                    assert rt.failed && restored.historySlot == 1
+                    assert restored.places[2].editions.len() == 40 && restored.places[2].text == "Now"
+                } else {
+                    assert restored.historySlot == 0
+                    assert restored.places[2].editions.len() == 50 && restored.places[2].text == "Round 50"
+                }
+            }
+        }
+    }
+}
+
+test "published redemptions stay consumed and revocations close access even before sync" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        for stage in ["write", "sync", "rename", "directory"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let db = fresh("Owner", "/work", 1)
+                begin_login(mut db, OWNER, "desktop", 1)
+                let login = db.logins[0].id
+                let token = std.text.repeat("A", 64)
+                let _ = issue(mut db, OWNER, Action { op: "pair", subject: OWNER }, fingerprint(token), 2)?
+                save(db, "/site")?
+                let cfg = Config { dir: "/site", folder: "/work" }
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg }
+                defer close_runtime(move rt)
+                let join = Action { op: "join", kind: "login", token }
+                let visible = stage == "directory"
+                provide { SnapshotFault(stage) } {
+                    assert (try transact(mut rt, 0, "", join, 3)).is_err()
+                }
+                assert rt.failed == visible
+                assert rt.db.tickets.is_empty() == visible
+                assert rt.db.logins.len() == (if visible { 2u64 } else { 1u64 })
+                assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                assert confirm_site(mut rt)
+                if visible { assert (try transact(mut rt, 0, "", join, 4)).is_err() }
+                let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+                rt.jobs.push_linear(Job { id: 2, who: OWNER, login, model, started: 1, children: Vec.new_linear<std.sys.IoChild>() })
+                rt.shells.push(Shell { key: "test", who: OWNER, login, id: 2, pid: -1, fd: -1, last: 1 })
+                let revoke = Action { op: "revoke", id: login }
+                provide { SnapshotFault(stage) } {
+                    assert (try transact(mut rt, OWNER, "desktop", revoke, 5)).is_err()
+                }
+                assert rt.failed == visible
+                assert rt.jobs.view_linear()[0].stopping == visible
+                assert rt.shells.is_empty() == visible
+                assert has_login(rt.db, OWNER, login, 6) != visible
+                assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                let restored = load_site("/site", "Owner", "/work", 7)?
+                assert has_login(restored, OWNER, login, 7) != visible
+                assert restored.tickets.is_empty() == visible
+            }
+        }
+    }
+}
+
+test "a pending revocation closes a running child before sync recovers" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        let temp = std.r#test.TempDir.with_prefix("bw-stop-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let folder = canonical(temp.path())?
+        let dir = "$folder/private"
+        std.sys.Fs.make_dir_all(dir)?
+        let db = fresh("Owner", folder, 1)
+        let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Run" }, 2)?
+        begin_login(mut db, OWNER, "test", 2)
+        let login = db.logins[0].id
+        let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir, folder } }
+        defer close_runtime(move rt)
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        rt.jobs.push_linear(Job { id, who: OWNER, login, model, started: 1, children: Vec.new_linear<std.sys.IoChild>() })
+        let call = Call { name: "bash", args: r#"{"command":"exec /bin/sleep 15"}"# }
+        for job in mut rt.jobs {
+            launch_bash(mut job, call, settings(rt.db, id, rt.cfg.folder), rt.cfg, 2)?
+        }
+        assert rt.jobs.view_linear()[0].children.len() == 1
+        provide { SnapshotFault("directory") } {
+            assert (try transact(mut rt, OWNER, "test", Action { op: "revoke", id: login }, 3)).is_err()
+            tick(mut rt, 4)
+            assert rt.failed && rt.jobs.view_linear()[0].children.is_empty()
+        }
+    }
+}
+
+// Simulate bloodwaffle login replacing the CLI link after the server read
+// the previous generation but before it publishes the account update.
+priv layer IssueOwnerLink(link: LocalLink): std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if (to.to_str() ?? "") == "/site/site.json" {
+            std.sys.Fs.write_atomic("/site/login.json", std.json.encode(link))?
+        }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}
+
+test "owner-wide sign-out claims the previous generation, preserving a concurrent CLI link" {
+    provide { Native, HostControl, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let db = fresh("Owner", "/work", 1)
+            begin_login(mut db, OWNER, "desktop", 1)
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            let old = LocalLink { digest: fingerprint(std.text.repeat("A", 64)), expires: 100 }
+            std.sys.Fs.write_atomic("/site/login.json", std.json.encode(old))?
+            let token = std.text.repeat("B", 64)
+            let newLink = LocalLink { digest: fingerprint(token), expires: 100 }
+            provide { IssueOwnerLink(newLink) } {
+                let _ = transact(mut rt, OWNER, "desktop", Action { op: "logoutAll" }, 2)?
+            }
+            assert rt.db.ownerClaim == old.digest && rt.db.logins.is_empty()
+            let restored = load_site("/site", "Owner", "/work", 3)?
+            assert restored.ownerClaim == old.digest
+            let join = Action { op: "join", kind: "owner", token }
+            let _ = transact(mut rt, 0, "", join, 4)?
+            assert rt.db.ownerClaim == newLink.digest && rt.db.logins.len() == 1
+            assert (try transact(mut rt, 0, "", join, 5)).is_err()
+        }
+    }
+}
+
+test "owner-wide sign-out cancels access and claims the link precisely on publication" {
+    provide { Native, HostControl, std.sys.Host } {
+        for stage in ["rename", "directory"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let db = fresh("Owner", "/work", 1)
+                begin_login(mut db, OWNER, "desktop", 1)
+                let login = db.logins[0].id
+                save(db, "/site")?
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let token = std.text.repeat("A", 64)
+                let link = LocalLink { digest: fingerprint(token), expires: 100 }
+                std.sys.Fs.write_atomic("/site/login.json", std.json.encode(link))?
+                let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+                rt.jobs.push_linear(Job { id: 2, who: OWNER, login, model, started: 1, children: Vec.new_linear<std.sys.IoChild>() })
+                rt.shells.push(Shell { key: "test", who: OWNER, login, id: 2, pid: -1, fd: -1, last: 1 })
+                provide { SnapshotFault(stage) } {
+                    assert (try transact(mut rt, OWNER, "desktop", Action { op: "logoutAll" }, 2)).is_err()
+                }
+                let visible = stage == "directory"
+                assert rt.syncPending == visible
+                assert (rt.db.ownerClaim == link.digest) == visible
+                assert rt.jobs.view_linear()[0].stopping == visible
+                assert rt.shells.is_empty() == visible
+                assert rt.db.logins.is_empty() == visible
+                assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                let restored = load_site("/site", "Owner", "/work", 3)?
+                assert (try check_owner_link(restored, "/site", link.digest, 4)).is_err() == visible
+            }
+        }
+    }
+}

@@ -41,6 +41,7 @@ struct Runtime {
     rowChanges: Vec<RowChange> = []
     dirty: bool = false
     failed: bool = false
+    syncPending: bool = false
     saved: u64 = 0
     uptime: u64 = 0
     lastCheck: u64 = 0
@@ -85,6 +86,7 @@ struct Job {
     stopping: bool = false
     ended: bool = false
     unsaved: bool = false
+    pendingSave: Option<JobSave> = .None
     error: str = ""
     children: Vec<std.sys.IoChild>
     scan: u64 = 0
@@ -123,7 +125,7 @@ struct Settings {
     instructions: str = ""
 }
 
-fn inherited_settings(db: Site, id: u64, fallback: str) -> Settings {
+fn inherited_settings(db: Site, id: u64, fallback: str, project: u64 = 0, folder: str = "") -> Settings {
     let out = Settings {}
     let current = id
     for _ in 0..db.places.len() {
@@ -131,7 +133,9 @@ fn inherited_settings(db: Site, id: u64, fallback: str) -> Settings {
         let p = db.places[i]
         if p.plan.active { out.planning = true }
         if !out.coding.own && p.coding.own { out.coding = p.coding }
-        if out.folder.is_empty() && !p.folder.is_empty() {
+        if out.folder.is_empty() && project == current && p.kind == "project" {
+            out.folder = folder.clone()
+        } else if out.folder.is_empty() && !p.folder.is_empty() {
             out.folder = p.folder.clone()
             out.trusted = p.trusted
         }
@@ -162,37 +166,29 @@ fn can_run(db: Site, who: u64, id: u64) -> bool {
 }
 
 fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Answer needs { Native, std.sys.Fs } fails { Problem } {
+    require_storage(rt)?
     if !can_run(rt.db, who, a.id) { fail denied() }
     let previous = replay_send(rt.db, who, a, now)?
     if previous is .Some(result) { return result }
-    let db = rt.db.clone()
-    let id = a.id
-    let i = locate(db, id)?
-    if db.places[i].kind != "session" {
+    let i = locate(rt.db, a.id)?
+    let draft: Option<NewPlace> = .None
+    if rt.db.places[i].kind != "session" {
         if a.op != "prompt" && a.op != "plan" { fail invalid("Choose a session.") }
         let label = clip(a.text.trim().replace("\n", " ").replace("\r", " ").replace("\t", " "), 72)
-        id = new_place(mut db, who, Action { op: "create", id, kind: "session", name: label }, now)?
-        i = locate(db, id)?
+        draft = .Some(prepare_place(rt.db, who, Action { op: "create", id: a.id, kind: "session", name: label }, now)?)
     }
-    if db.places[i].running { fail conflict("This session is running.") }
+    if draft.is_none() && rt.db.places[i].running { fail conflict("This session is running.") }
     let prompt = a.text.clone()
-    let folder = settings(db, id, rt.cfg.folder).folder
+    let opts = settings(rt.db, a.id, rt.cfg.folder)
     let planning = a.op == "plan"
-    if db.places[i].plan.active && db.places[i].plan.folder != folder {
+    if draft.is_none() && rt.db.places[i].plan.active && rt.db.places[i].plan.folder != opts.folder {
         fail conflict("The project folder changed. Exit this plan and start a new one.")
     }
-    if a.op == "approve-plan" { prompt = approve_plan(mut db, who, i, a, folder)? }
+    let request: u64 = 0
+    if a.op == "approve-plan" { prompt = approved_plan_prompt(rt.db, who, i, a, opts.folder)? }
     if a.op == "approve" {
-        let found = for e in mut db.places[i].events {
-            if e.id == a.subject && e.kind == "request" {
-                e.kind = "approved"
-                prompt = e.text.clone()
-                break true
-            }
-        } else { false }
-        if !found { fail missing() }
-        db.places[i].pending -= 1
-        db.places[i].eventVersion += 1
+        request = pending_request(rt.db.places[i], a.subject)?
+        prompt = rt.db.places[i].events[request].text.clone()
         // A collaborator can ask to plan a task. Approving that request
         // never delegates permission to approve a plan or exit the mode.
         let text = prompt.trim()
@@ -202,44 +198,40 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
             planning = true
         }
     }
-    if planning && !db.places[i].plan.active { db.places[i].plan = Plan { active: true, folder: folder.clone() } }
     if prompt.trim().is_empty() || (a.op != "approve-plan" && prompt.len() > 65536) { fail invalid("Enter a prompt of up to 64 KiB.") }
     validate_model(a.model ?? "", a.thinking ?? "")?
     if a.op != "approve" && a.op != "approve-plan" {
         // Omitted fields keep the current setting. An explicit empty string
         // selects inheritance again.
-        if a.model is .Some(model) { db.places[i].model = model.clone() }
-        if a.thinking is .Some(level) { db.places[i].thinking = level.clone() }
+        let parent = if draft.is_some() { a.id } else { rt.db.places[i].parent }
+        if a.model is .Some(model) {
+            opts.model = if model.is_empty() { settings(rt.db, parent, rt.cfg.folder).model } else { model.clone() }
+        }
+        if a.thinking is .Some(level) {
+            opts.thinking = if level.is_empty() { settings(rt.db, parent, rt.cfg.folder).thinking } else { level.clone() }
+        }
     }
-    let u = person(db, who)?
-    let name = db.people[u].name.clone()
-    let opts = settings(db, id, rt.cfg.folder)
+    let u = person(rt.db, who)?
+    let name = rt.db.people[u].name.clone()
     if opts.trusted && a.op != "approve-plan" { prompt = expand_prompt(opts, rt.cfg.dir, prompt) }
     let planVersion: u64 = 0
-    let doc = db.places[i].plan.document
+    let doc = if draft.is_some() || a.op == "approve-plan" { 0u64 } else { rt.db.places[i].plan.document }
     let versioned = a.op == "plan" && (a.subject != 0 || a.version != 0)
     if versioned && (doc == 0 || doc != a.subject) {
         fail conflict("The plan changed. Review the current draft first.")
     }
     if opts.planning && doc != 0 {
-        let j = check(db, who, doc, PARTICIPATE)?
-        if !active(db, doc) { fail conflict("Restore the plan or exit planning first.") }
-        planVersion = db.places[j].version
+        let j = check(rt.db, who, doc, PARTICIPATE)?
+        if !active(rt.db, doc) { fail conflict("Restore the plan or exit planning first.") }
+        planVersion = rt.db.places[j].version
         if versioned && a.version != planVersion {
             fail conflict("The plan changed. Review the current draft before revising.")
         }
         let intent = if planning { "Revision request. Return the full updated plan" }
             else { "Discussion only. Answer in chat without replacing the draft" }
-        prompt = "Current plan draft (version $planVersion):\n${db.places[j].text}\n\n$intent.\n$prompt"
+        prompt = "Current plan draft (version $planVersion):\n${rt.db.places[j].text}\n\n$intent.\n$prompt"
     }
     let input = prepare_prompt(rt, who, a, prompt)?
-    if a.op == "approve" {
-        let _ = append_event(mut db, i, "notice", who, name, "Approved the request to run the agent.", now)
-    } else if a.op == "approve-plan" {
-        let _ = append_event(mut db, i, "notice", who, name, "Approved plan version ${a.version} for implementation.", now)
-    } else {
-        let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label)
-    }
     if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
     let model = choose_model(rt, opts.model)?
     // Native clients display the effective provider before sending. A
@@ -249,6 +241,24 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         fail conflict("The provider, thinking level or project changed. Review the current settings before sending.")
     }
     check_thinking(model, opts.thinking)?
+    let db = rt.db.clone()
+    let id = a.id
+    if draft is .Some(new) {
+        i = db.places.len()
+        id = insert_place(mut db, who, move new)
+    }
+    if planning && !db.places[i].plan.active { db.places[i].plan = Plan { active: true, folder: opts.folder.clone() } }
+    if a.op == "approve" {
+        settle_request(mut db.places[i], request, "approved")
+        let _ = append_event(mut db, i, "notice", who, name, "Approved the request to run the agent.", now)
+    } else if a.op == "approve-plan" {
+        db.places[i].plan = Plan {}
+        let _ = append_event(mut db, i, "notice", who, name, "Approved plan version ${a.version} for implementation.", now)
+    } else {
+        if a.model is .Some(selected) { db.places[i].model = selected.clone() }
+        if a.thinking is .Some(level) { db.places[i].thinking = level.clone() }
+        let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label)
+    }
     let recovery = db.places[i].recovery.clone()
     let baseline = db.places[i].baseline.clone()
     db.places[i].baseline = Sample {}
@@ -260,26 +270,31 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
     remember_send(mut db, who, a, Answer { id }, now)
-    save(db, rt.cfg.dir)?
+    let saved = published(checkpoint(db, rt.cfg.dir))?
     rt.db = move db
     rt.contentCache = ContentCache {}
     // Every turn above appends a newly minted event. Include the instance
     // so controls from a previous server cannot target a replacement job.
     let turn = "${rt.instance}:${rt.db.next}"
-    rt.jobs.push_linear(Job { id, turn, who, login, model, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
+    let error = if saved == .Pending { "Could not confirm the prompt on disk. The agent was not started." } else { "" }
+    rt.jobs.push_linear(Job { id, turn, who, login, model, error, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
         started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     row_changed(mut rt, id)
+    saved_site(mut rt, saved)
+    if saved == .Pending { fail sync_warning() }
     Answer { id }
 }
 
 fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs { Native, std.sys.Fs } fails { Problem } {
+    if a.op != "abort" { require_storage(rt)? }
     if !can_run(rt.db, who, a.id) { fail denied() }
     if (a.op == "steer" || a.op == "follow_up") && replay_send(rt.db, who, a, now)?.is_some() { return }
     let i = locate(rt.db, a.id)?
     let u = person(rt.db, who)?
     for j in mut rt.jobs {
         if j.id != a.id || j.ended || j.stopping { continue }
+        let saved: Option<Publication> = .None
         if !a.token.is_empty() && j.turn != a.token { fail conflict("This turn has finished. Review the current turn.") }
         match a.op {
             "abort" => j.stopping = true
@@ -313,9 +328,13 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 let _ = append_event(mut db, i, a.op, who, name, a.text, now)
                 db.places[i].events[at].delivery = "queued"
                 remember_send(mut db, who, a, Answer {}, now)
-                save(db, rt.cfg.dir)?
+                let result = published(checkpoint(db, rt.cfg.dir))?
                 rt.db = move db
-                if a.op == "steer" {
+                saved = .Some(result)
+                rt.contentCache = ContentCache {}
+                if result == .Pending {
+                    j.error = "Could not confirm the queued input on disk. It was not sent."
+                } else if a.op == "steer" {
                     if j.connection == 0 { j.reminder = "" }
                     j.steer.push(QueuedInput { at, login })
                 } else { j.follow.push(QueuedInput { at, login }) }
@@ -324,6 +343,10 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
         }
         rt.revision += 1
         row_changed(mut rt, a.id)
+        if saved is .Some(result) {
+            saved_site(mut rt, result)
+            if result == .Pending { fail sync_warning() }
+        }
         return
     }
     fail conflict("This turn has finished.")
@@ -416,8 +439,9 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             job.flow.progress = "Sampling project before command…"
             return true
         }
-        if !record_start(mut db, i, call, cfg.dir) {
-            job.error = "Cannot save the tool journal. The tool was not started."
+        db.places[i].journal.pending.push(ToolMark { name: call.name.clone(), id: call.id.clone() })
+        if !job_checkpoint(db, mut job, cfg.dir, .Intent) {
+            if job.pendingSave.is_none() { db.places[i].journal.pending.clear() }
             return true
         }
         if search_tool(call.name) {
@@ -584,7 +608,7 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
             job.flow = Flow {}
             job.tools.clear()
             job.next = 0
-            if !checkpoint(db, cfg.dir) { job.error = "Cannot save the answer before verification." }
+            let _ = job_checkpoint(db, mut job, cfg.dir, .Answer)
             return true
         }
         if !verdict.report.is_empty() {
@@ -644,9 +668,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     if job.next < job.tools.len() {
         let before = job.next
         let changed = handle_tool(mut db, i, mut job, mut scans, opts, cfg, now)
-        if before != job.next && !checkpoint(db, cfg.dir) {
-            job.error = "Could not persist the tool result. Inspect the project before retrying."
-        }
+        if before != job.next { let _ = job_checkpoint(db, mut job, cfg.dir, .Result) }
         return changed
     }
     if job.round >= 80 { job.error = "The agent reached its 80-request limit."; return true }
@@ -664,9 +686,10 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
             job.revisePlan = false
         }
         for item in job.sending { set_delivery(mut db.places[i], item.at, "sending") }
-        if !checkpoint(db, cfg.dir) {
-            for item in job.sending { set_delivery(mut db.places[i], item.at, "unsent") }
-            job.error = "Cannot save the message queue. The queued input was not sent."
+        if !job_checkpoint(db, mut job, cfg.dir, .Queue) {
+            if job.pendingSave.is_none() {
+                for item in job.sending { set_delivery(mut db.places[i], item.at, "unsent") }
+            }
             return true
         }
     }
@@ -702,14 +725,39 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
 }
 
 fn close_job(move job: Job) needs { HostControl, std.sys.Process } {
-    if job.connection != 0 { HostControl.disconnect(job.connection) }
-    let Job { children, .. } = move job
+    let Job { connection, children, .. } = move job
+    close_job_io(connection, move children)
+}
+
+fn close_job_io(connection: i32, move children: Vec<std.sys.IoChild>) needs { HostControl, std.sys.Process } {
+    if connection != 0 { HostControl.disconnect(connection) }
     for child in move children { std.sys.IoChild.abort(move child) }
+}
+
+// Keep the published Site frozen until reconciliation. Cancellation and
+// command timeouts still need to reach real processes in the meantime.
+fn stop_pending_work(mut rt: Runtime) needs { HostControl, std.sys.Process } {
+    for job in mut rt.jobs {
+        if !can_run(rt.db, job.who, job.id) { job.stopping = true }
+        if !job.children.is_empty() && rt.uptime >= job.deadline && job.error.is_empty() {
+            job.error = "Command timed out while waiting for disk sync."
+        }
+        if !job.stopping && job.error.is_empty() { continue }
+        let children = std.mem.replace(mut job.children, Vec.new_linear<std.sys.IoChild>())
+        close_job_io(job.connection, move children)
+        job.connection = 0
+    }
 }
 
 fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl, std.sys.Process, std.sys.Fs } {
     if (try locate(rt.db, job.id)) is .Ok(i) {
         rt.db.places[i].running = false
+        // The live job knows these calls never left the server. A crash
+        // before this point conservatively leaves recovery to the journal.
+        if job.pendingSave is .Some(.Intent) { rt.db.places[i].journal.pending.clear() }
+        if job.pendingSave is .Some(.Queue) {
+            for item in job.sending { set_delivery(mut rt.db.places[i], item.at, "unsent") }
+        }
         repair_history(mut rt.db.places[i])
         let awaiting_verification = rt.db.places[i].journal.provisional != 0
         if job.stopping || !job.error.is_empty() {
@@ -733,12 +781,14 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl,
         }
         // A completed turn cannot be rolled back. On a backup failure
         // preserve the complete untrimmed history and alert the operator.
-        rt.failed = false
-        if (try save_history(mut rt.db, rt.cfg.dir, i)) is .Err(e) {
-            let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
-            rt.failed = !checkpoint(rt.db, rt.cfg.dir)
+        let saved = match try save_history(mut rt.db, rt.cfg.dir, i) {
+            .Ok(result) => result
+            .Err(e) => {
+                let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
+                checkpoint(rt.db, rt.cfg.dir)
+            }
         }
-        rt.dirty = rt.failed
+        saved_site(mut rt, saved)
     }
     rt.revision += 1
     row_changed(mut rt, job.id)
@@ -767,6 +817,10 @@ fn repair_history(mut p: Place) {
 fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     collect_scans(mut rt)
     collect_inspections(mut rt)
+    if rt.syncPending {
+        stop_pending_work(mut rt)
+        if rt.uptime < rt.saved + 1000 || !confirm_site(mut rt) { return }
+    }
     let count = rt.online.len()
     let uptime = rt.uptime
     rt.online.retain { p => p.seen + 15000 >= uptime }
@@ -777,7 +831,7 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
         let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
         job.uptime = uptime
         let prior = row_stamp(rt.db, job.id)
-        if !job.stopping && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
+        if !job.stopping && job.error.is_empty() && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
             rt.revision += 1
             let current = row_stamp(rt.db, job.id)
             if prior != current {
@@ -787,17 +841,23 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
             // Stream bytes, dialogs and shell progress live in Job, outside Site.
             // Tool launches and results already have synchronous checkpoints.
             if job.unsaved { rt.dirty = true; job.unsaved = false }
+            if job.pendingSave.is_some() {
+                rt.jobs.push_linear(move job)
+                saved_site(mut rt, .Pending)
+                return
+            }
         }
         if job.ended || job.stopping || !job.error.is_empty() {
             finish(mut rt, move job, now)
+            if rt.syncPending { return }
         } else { rt.jobs.push_linear(move job) }
     }
     if rt.dirty && uptime >= rt.saved + 1000 {
-        let failed = (try save(rt.db, rt.cfg.dir)).is_err()
-        if rt.failed != failed { rt.revision += 1 }
-        rt.failed = failed
+        let before = rt.failed
+        let saved = checkpoint(rt.db, rt.cfg.dir)
+        saved_site(mut rt, saved)
+        if rt.failed != before || rt.syncPending { rt.revision += 1 }
         rt.saved = uptime
-        rt.dirty = rt.failed
     }
 }
 

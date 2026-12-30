@@ -66,17 +66,19 @@ fn old_events(p: Place) -> u64 {
 
 // Only the changed item and its plan are candidates. A restored site can
 // be inspected before editing, and active jobs keep stable queue positions.
-fn save_history(mut db: Site, dir: str, i: u64) needs { std.sys.Fs } fails { Problem } {
-    if db.places[i].running || db.places[i].journal.active { save(db, dir)?; return }
+fn save_history(mut db: Site, dir: str, i: u64) -> Publication needs { std.sys.Fs } fails { Problem } {
+    if db.places[i].running || db.places[i].journal.active { return published(checkpoint(db, dir))? }
     let doc = db.places[i].plan.document
     let j = if doc == 0 { i } else { locate(db, doc) ?? i }
     let editions = old_editions(db.places[j])
     let messages = old_messages(db.places[i])
     let through = old_events(db.places[i])
-    if editions == 0 && messages == 0 && through == 0 { save(db, dir)?; return }
+    if editions == 0 && messages == 0 && through == 0 { return published(checkpoint(db, dir))? }
     let slot = db.historySlot % 3
-    if !write_snapshot(db, "$dir/history-$slot.json") {
-        fail unavailable("Could not back up the site before trimming history. Check disk space and permissions.")
+    match write_snapshot(db, "$dir/history-$slot.json") {
+        .Unpublished => fail unavailable("Could not back up the site before trimming history. Check disk space and permissions.")
+        .Pending => fail unavailable("The backup could not be synced. The site was not trimmed. Check storage.")
+        .Durable => ()
     }
     let staged = db.clone()
     staged.historySlot = (slot + 1) % 3
@@ -86,8 +88,9 @@ fn save_history(mut db: Site, dir: str, i: u64) needs { std.sys.Fs } fails { Pro
         staged.places[i].events.retain { e => e.id > through || keep_event(e) }
         staged.places[i].eventVersion += 1
     }
-    save(staged, dir)?
+    let result = published(checkpoint(staged, dir))?
     db = move staged
+    result
 }
 
 test "history byte budgets include large revisions, attachments, tool arguments and thoughts" {
@@ -113,7 +116,7 @@ test "retention defers active work and keeps memory and disk on a failed site co
         let _ = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Busy" }, 2)?
         for n in 0..1001 { let _ = append_event(mut db, 3, "message", OWNER, "Owner", "Entry $n", n) }
         db.places[3].running = true
-        save_history(mut db, "/data", 3)?
+        assert save_history(mut db, "/data", 3)? == .Durable
         assert !std.sys.Fs.exists("/data/history-0.json")?
         assert db.places[3].events.len() == 1001
         db.places[3].running = false

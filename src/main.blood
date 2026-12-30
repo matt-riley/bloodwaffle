@@ -105,15 +105,17 @@ fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sy
     if !rt.reviews.queue.is_empty() || !rt.reviews.workers.is_empty() {
         provide { std.sys.SystemFs } { poll_reviews(mut rt.reviews, rt.uptime) }
     }
-    if !rt.jobs.is_empty() || !rt.scans.threads.is_empty() || !rt.scans.inspections.is_empty() || rt.dirty || !rt.online.is_empty() { tick(mut rt, now) }
+    if !rt.jobs.is_empty() || !rt.scans.threads.is_empty() || !rt.scans.inspections.is_empty() || rt.dirty || rt.syncPending || !rt.online.is_empty() { tick(mut rt, now) }
     .Continue
 }
 
 fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
+    if !confirm_site(mut rt) { fail sync_warning() }
     for _ in 0..rt.jobs.len() {
         let .Ok(job) = try rt.jobs.pop_linear() else { break }
         job.stopping = true
         finish(mut rt, move job, timestamp())
+        if !confirm_site(mut rt) { fail sync_warning() }
     }
     save(rt.db, rt.cfg.dir)?
 }

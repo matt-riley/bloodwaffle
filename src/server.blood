@@ -8,6 +8,7 @@ fn admitted(cfg: Config, host: str, origin: str) -> bool {
 }
 
 fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, HostControl, std.sys.Random, std.sys.Fs } fails { Problem } {
+    require_storage(rt)?
     if a.op == "widget-state" && !a.root.is_empty() && a.root != rt.instance {
         fail conflict("The server restarted. Open the checklist again.")
     }
@@ -29,69 +30,36 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             fail conflict("Access changed. Review the current list and try again.")
         }
     }
-    let db = rt.db.clone()
-    let result = Answer {}
-    if a.op == "join" {
-        if a.token.len() != 64 { fail invalid("Invalid link.") }
-        let hash = fingerprint(a.token)
-        let user: u64 = 0
-        if a.kind == "owner" {
-            claim_owner(mut db, rt.cfg.dir, hash, now)?
-            user = OWNER
-        } else {
-            for t in db.tickets {
-                if t.digest != hash { continue }
-                if (t.person != 0) != (a.kind == "login") { fail invalid("Use the link exactly as issued.") }
-                result.destination = if t.person != 0 { t.widget } else { t.place }
-            }
-            user = redeem(mut db, hash, who, a.name, now)?
+    let cmd = a.clone()
+    if (cmd.op == "create" || cmd.op == "defaults") && !cmd.folder.is_empty() {
+        if who != OWNER || !cmd.folder.starts_with("/") { fail invalid("Only the owner can set an absolute folder path.") }
+        cmd.folder = folder_path(cmd.folder)?
+        if cmd.folder == rt.cfg.dir || cmd.folder.starts_with("${rt.cfg.dir}/") { fail invalid("Choose a project outside the private data directory.") }
+    }
+    let prepared = prepare_transaction(rt.db, who, cmd, now, rt.cfg.dir)?
+    if cmd.op == "defaults" {
+        // Include sessions that inherit their folder from a distant ancestor.
+        for shell in rt.shells {
+            if changes_folder(rt, shell.id, cmd) { fail conflict("End the open terminal before changing its project folder.") }
         }
-        let token = secret()?
-        // Replace the presenting device only after successful redemption.
-        if who != 0 { db.logins.retain { l => l.digest != digest } }
-        begin_login(mut db, user, fingerprint(token), now, a.text)
-        result.id = user
-        result.token = token
-    } else if a.op == "dismiss" {
-        if !can_run(db, who, a.id) { fail denied() }
-        let i = locate(db, a.id)?
-        for j in 0..db.places[i].events.len() {
-            if db.places[i].events[j].kind == "request" && db.places[i].events[j].id == a.subject {
-                db.places[i].events[j].kind = "dismissed"
-                db.places[i].pending -= 1
-                db.places[i].eventVersion += 1
-                break
-            }
-        }
-    } else {
-        let cmd = a.clone()
-        if (cmd.op == "create" || cmd.op == "defaults") && !cmd.folder.is_empty() {
-            if who != OWNER || !cmd.folder.starts_with("/") { fail invalid("Only the owner can set an absolute folder path.") }
-            cmd.folder = folder_path(cmd.folder)?
-            if cmd.folder == rt.cfg.dir || cmd.folder.starts_with("${rt.cfg.dir}/") { fail invalid("Choose a project outside the private data directory.") }
-        }
-        result = account(mut db, who, cmd, digest, now)?
-        if cmd.op == "defaults" {
-            // A session may inherit its folder from a distant ancestor. Compare
-            // the effective paths before committing a change to the tree.
-            for shell in rt.shells {
-                if settings(db, shell.id, rt.cfg.folder).folder != settings(rt.db, shell.id, rt.cfg.folder).folder {
-                    fail conflict("End the open terminal before changing its project folder.")
-                }
-            }
-            for job in rt.jobs.view_linear() {
-                let before = settings(rt.db, job.id, rt.cfg.folder).folder
-                if settings(db, job.id, rt.cfg.folder).folder != before {
-                    fail conflict("Finish or stop the affected agent runs before changing the project folder.")
-                }
-            }
+        for job in rt.jobs.view_linear() {
+            if changes_folder(rt, job.id, cmd) { fail conflict("Finish or stop the affected agent runs before changing the project folder.") }
         }
     }
+    let db = rt.db.clone()
+    let result = match move prepared {
+        .Workspace(plan) => apply_change(mut db, who, cmd, now, move plan)?
+        .Dismiss(session, request) => {
+            settle_request(mut db.places[session], request, "dismissed")
+            Answer {}
+        }
+        .Account(plan) => account(mut db, who, cmd, digest, now, move plan)?
+    }
     if sending { remember_send(mut db, who, a, result, now) }
-    if sending {
+    let saved = if sending {
         let i = locate(db, result.destination)?
         save_history(mut db, rt.cfg.dir, i)?
-    } else { save(db, rt.cfg.dir)? }
+    } else { published(checkpoint(db, rt.cfg.dir))? }
     rt.db = move db
     rt.contentCache = ContentCache {}
     match a.op {
@@ -113,9 +81,30 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
     else if a.op == "rename" || a.op == "dismiss" || a.op == "cancel-plan" {
         row_changed(mut rt, a.id)
     } else { invalidate_rows(mut rt) }
-    rt.dirty = false
-    rt.failed = false
+    saved_site(mut rt, saved)
+    if saved == .Pending { fail sync_warning() }
     result
+}
+
+fn changes_folder(rt: Runtime, id: u64, a: Action) -> bool {
+    let before = inherited_settings(rt.db, id, rt.cfg.folder).folder
+    before != inherited_settings(rt.db, id, rt.cfg.folder, a.id, a.folder).folder
+}
+
+enum Transaction { Workspace(WorkspaceChange), Dismiss(u64, u64), Account(AccountChange) }
+
+fn prepare_transaction(db: Site, who: u64, a: Action, now: u64, dir: str) -> Transaction
+    needs { Native, std.sys.Fs } fails { Problem } {
+    match a.op {
+        "dismiss" => {
+            if !can_run(db, who, a.id) { fail denied() }
+            let i = locate(db, a.id)?
+            .Dismiss(i, pending_request(db.places[i], a.subject)?)
+        }
+        "join" | "logout" | "logoutAll" | "revoke" | "accept-invitation" | "pair" | "invite" | "withdraw" =>
+            .Account(prepare_account(db, who, a, now, dir)?)
+        _ => .Workspace(prepare_change(db, who, a, now)?)
+    }
 }
 
 fn json_media_type(header: str) -> bool {
@@ -141,6 +130,12 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
         return http.Response.json(200, transact(mut rt, current, digest, a, now)?)
     }
     let who = authenticated(rt.db, digest, now)?
+    // These operations have effects outside site.json. Do not start them
+    // against unconfirmed settings or grants. Stop and close remain usable.
+    match a.op {
+        "add-provider" | "remove-provider" | "provider-limits" | "term-open" | "term" | "upload" | "save-file" => require_storage(rt)?
+        _ => ()
+    }
     match a.op {
         "state" => {
             presence(mut rt, who, a.id, a.name, now)
@@ -281,7 +276,7 @@ test "a shared child cannot reveal its parent, machine details, credentials or u
     let db = fresh("Ada", "/hidden", 1)
     let guest = mint(mut db)
     db.people.push(Person { id: guest, name: "Lin" })
-    set_grant(mut db, 3, guest, VIEW, false)?
+    let _ = change(mut db, OWNER, Action { op: "grant", id: 3, subject: guest, role: VIEW }, 1)?
     begin_login(mut db, guest, "private-digest", 1)
     provide { Native, HostControl, std.sys.Host } {
     let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/private", folder: "/hidden" } }
