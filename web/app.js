@@ -2869,6 +2869,17 @@ function settings() {
     "Settings",
     input("Display name", "name", state.name) +
       submit("Save name") +
+      '<label>Appearance<select id="appearance">' +
+      ["System", "Light", "Dark"]
+        .map((label) =>
+          opt(
+            label.toLowerCase(),
+            label,
+            document.documentElement.dataset.appearance,
+          ),
+        )
+        .join("") +
+      "</select></label>" +
       '<label><input type="checkbox" id="tabDrafts" ' +
       (restoreDrafts ? "checked" : "") +
       '>Restore draft text in this tab</label><p class="dim">Stores unsent text in this tab’s session storage. Files stay in memory. Signing out clears saved drafts.</p>' +

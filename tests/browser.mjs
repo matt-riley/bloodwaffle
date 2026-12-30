@@ -4914,3 +4914,212 @@ test("owner sees capacity, cancels removal and then frees a blocked account and 
   await click(page, "Remove group");
   await page.getByText(/0 of 128 groups/).waitFor();
 });
+
+test("appearance resolves before the app loads and follows only the selected source", async (t) => {
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
+  const { base, link } = await setup(t);
+  const page = await newPage(t, browser, {
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(7500);
+  const ready = () => page.locator("#prompt").waitFor();
+  const theme = async (dark) => {
+    const expected = dark ? "dark" : "light";
+    await page.waitForFunction(
+      (value) => document.documentElement.dataset.theme === value,
+      expected,
+    );
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const css = getComputedStyle(document.documentElement);
+        return [
+          css.colorScheme,
+          css.backgroundColor,
+          css.color,
+          document.querySelector('meta[name="theme-color"]').content,
+        ];
+      }),
+      dark
+        ? ["dark", "rgb(27, 22, 27)", "rgb(248, 240, 236)", "#1b161b"]
+        : ["light", "rgb(252, 249, 245)", "rgb(39, 26, 33)", "#fcf9f5"],
+    );
+  };
+  const checkPalette = async () => {
+    const colors = await page.evaluate(() => {
+      const probe = document.createElement("span");
+      document.body.append(probe);
+      const palette = {};
+      for (const role of [
+        "canvas",
+        "surface",
+        "subtle",
+        "rail",
+        "railSelected",
+        "railText",
+        "railMuted",
+        "gold",
+        "text",
+        "secondary",
+        "muted",
+        "link",
+        "running",
+        "attention",
+        "pass",
+        "danger",
+        "syntaxName",
+        "brand",
+        "brandHover",
+        "brandPressed",
+        "onBrand",
+        "control",
+        "focus",
+        "selection",
+        "addBg",
+        "removeBg",
+        "attentionBg",
+      ]) {
+        probe.style.color = "var(--" + role + ", transparent)";
+        palette[role] = getComputedStyle(probe).color;
+      }
+      probe.remove();
+      return palette;
+    });
+    const luminance = (role) => {
+      assert.match(colors[role], /^rgb\(/, role);
+      const [r, g, b] = colors[role].match(/\d+/g).map((channel) => {
+        const x = Number(channel) / 255;
+        return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const pair = (front, back, min = 4.5) => {
+      const a = luminance(front) + 0.05,
+        b = luminance(back) + 0.05;
+      assert(Math.max(a, b) / Math.min(a, b) >= min, front + " on " + back);
+    };
+    for (const bg of ["canvas", "surface", "subtle"]) {
+      for (const fg of [
+        "text",
+        "secondary",
+        "muted",
+        "link",
+        "running",
+        "attention",
+        "pass",
+        "danger",
+        "syntaxName",
+      ])
+        pair(fg, bg);
+      for (const fg of ["brand", "control", "focus"]) pair(fg, bg, 3);
+    }
+    for (const bg of ["brand", "brandHover", "brandPressed"])
+      pair("onBrand", bg);
+    for (const bg of ["rail", "railSelected"]) {
+      pair("railText", bg);
+      pair("railMuted", bg);
+      pair("gold", bg, 3);
+    }
+    for (const bg of ["attentionBg", "addBg", "removeBg", "selection"])
+      pair("text", bg);
+    pair("attention", "attentionBg");
+    pair("pass", "addBg");
+    pair("danger", "removeBg");
+  };
+  // Hold the module so that this checks the connecting screen as well as the app.
+  let resume;
+  const gate = new Promise((resolve) => {
+    resume = resolve;
+  });
+  await page.route(
+    "**/app.js",
+    async (route) => {
+      await gate;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.goto(base + "/#owner=" + link, { waitUntil: "commit" });
+  try {
+    await page.locator("#gate").waitFor();
+    await theme(true);
+    await checkPalette();
+  } finally {
+    resume();
+  }
+  await ready();
+  await click(page, "Settings");
+  const field = page.getByRole("combobox", { name: "Appearance", exact: true });
+  assert.equal(await field.inputValue(), "system");
+  await page.emulateMedia({ colorScheme: "light" });
+  await theme(false);
+  await checkPalette();
+  await field.focus();
+  await field.selectOption("dark");
+  await theme(true);
+  assert(await field.evaluate((e) => document.activeElement === e));
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.emulateMedia({ colorScheme: "light" });
+  await theme(true);
+  await page.reload();
+  await ready();
+  await theme(true);
+  await click(page, "Settings");
+  assert.equal(await field.inputValue(), "dark");
+  await field.selectOption("light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await theme(false);
+  await field.selectOption("system");
+  await theme(true);
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem("bloodwaffle.appearance")),
+    null,
+  );
+  await click(page, "Close");
+  await click(page, "Workspace options");
+  await click(page, "New widget");
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("Reading list");
+  await click(page, "Create");
+  const body = page.frameLocator("#widget iframe").locator("body");
+  await body.getByPlaceholder("Add a task").waitFor();
+  const color = () =>
+    body.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await until(async () => (await color()) === "rgb(27, 22, 27)");
+  await click(page, "Settings");
+  await field.selectOption("light");
+  await until(async () => (await color()) === "rgb(252, 249, 245)");
+});
+
+test("denied local storage leaves appearance usable in memory", async (t) => {
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
+  const { base, link } = await setup(t);
+  const page = await newPage(t, browser, { colorScheme: "dark" });
+  page.setDefaultTimeout(7500);
+  await page.addInitScript(() =>
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new DOMException("Denied", "SecurityError");
+      },
+    }),
+  );
+  await page.goto(base + "/#owner=" + link);
+  await page.locator("#prompt").waitFor();
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+  await click(page, "Settings");
+  await page
+    .getByRole("combobox", { name: "Appearance", exact: true })
+    .selectOption("light");
+  await click(page, "Close");
+  await click(page, "Settings");
+  assert.equal(
+    await page
+      .getByRole("combobox", { name: "Appearance", exact: true })
+      .inputValue(),
+    "light",
+  );
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+});

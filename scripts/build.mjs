@@ -32,6 +32,7 @@ const files = [
   "frame.html",
   "widgets.js",
   "requests.js",
+  "appearance.js",
 ];
 const source = [
   "namespace bloodwaffle",

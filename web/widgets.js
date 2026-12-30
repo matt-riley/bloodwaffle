@@ -159,12 +159,31 @@ export function sandbox(
       port.postMessage({ id: r.id, error: e.message || "Request failed." });
     }
   };
+  const checklist = initial.text === sampleWidget;
+  const appearance = () =>
+    document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  const observer = new MutationObserver(() => {
+    if (opened && alive()) port.postMessage({ appearance: appearance() });
+  });
+  if (checklist)
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
   iframe.addEventListener(
     "load",
     () => {
       if (!alive()) return;
       iframe.contentWindow.postMessage(
-        { ...snapshot(), html: initial.text },
+        {
+          ...snapshot(),
+          html: checklist
+            ? themedChecklist.replace(
+                "<html ",
+                `<html data-theme="${appearance()}" `,
+              )
+            : initial.text,
+        },
         "*",
         [port2],
       );
@@ -187,6 +206,7 @@ export function sandbox(
       if (opened && changed) port.postMessage({ ...snapshot(), update: true });
     },
     close() {
+      observer.disconnect();
       port.close();
       if (!opened) port2.close();
       iframe.remove();
@@ -227,3 +247,19 @@ export const sampleWidget = [
   "};",
   "</script></html>",
 ].join("\n");
+
+// Keep the exact, persisted sampleWidget identifier compatible with the Mac
+// client. Only the built-in template gets this presentation at render time.
+// Only a resolved light or dark choice travels on its existing private port.
+const themedChecklist = sampleWidget.replace(
+  "</style>",
+  `
+  :root { color-scheme: light; --paper:#fcf9f5; --text:#271a21; --muted:#725e65; --line:#e4d9d3; --control:#89747a; --brand:#b9331b; --onBrand:white }
+  :root[data-theme="dark"] { color-scheme: dark; --paper:#1b161b; --text:#f8f0ec; --muted:#b9a7b0; --line:#453841; --control:#97838d; --brand:#ff8265; --onBrand:#30150f }
+  body { background:var(--paper); color:var(--text) }
+  small,label:has(:checked) { color:var(--muted) }
+  div,label { border-color:var(--line) }
+  input,button { border-color:var(--control); accent-color:var(--brand) }
+  button { color:var(--onBrand); background:var(--brand) }
+</style>`,
+);
