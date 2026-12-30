@@ -36,10 +36,10 @@ struct BundleInteraction {
     let store: WorkspaceStore
 
     private func wait(_ message: @autoclosure () -> String, until condition: () -> Bool) async throws {
-        for _ in 0..<200 {
+        for _ in 0..<667 {
             window.contentView?.layoutSubtreeIfNeeded()
             if condition() { return }
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(15))
         }
         throw ClientError.rejected(message())
     }
@@ -100,6 +100,42 @@ struct BundleInteraction {
         guard let state = store.detail else { throw ClientError.malformed }
         defer { window.orderOut(nil) }
         switch scenario {
+        case "terminal":
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+            WorkspaceCommand.terminal.perform(in: store)
+            guard let shell = store.terminal else { throw ClientError.malformed }
+            try await wait("Terminal did not connect.") { shell.connected && find("terminalSurface", in: window.contentView) != nil }
+            shell.send("export BW_PROOF=kept\r")
+            try await press("terminalLarger")
+            try await wait("Terminal zoom did not reach Ghostty.") { find("terminalSize-14", in: window.contentView) != nil }
+            try await press("terminalMaximise")
+            try await wait("Terminal did not maximise.") {
+                shell.maximised && (find("terminalSurface", in: window.contentView)?.bounds.height ?? 0) > 400
+            }
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+            try await wait("The maximised terminal did not fit the smaller window.") {
+                guard shell === store.terminal, shell.maximised, window.frame.width == 810,
+                      let surface = find("terminalSurface", in: window.contentView) else { return false }
+                let area = surface.convert(surface.bounds, to: nil)
+                return area.height > 300 && window.contentLayoutRect.contains(area)
+            }
+            try await press("terminalSize-14")
+            try await wait("Terminal zoom did not reset.") { find("terminalSize-13", in: window.contentView) != nil }
+            try await press("terminalMaximise")
+            try await wait("Terminal did not restore.") {
+                !shell.maximised && (find("terminalSurface", in: window.contentView)?.bounds.height ?? 500) < 220
+            }
+            try await press("terminalEnd")
+            try await wait("End shell omitted review.") { shell.confirmEnd }
+            shell.confirmEnd = false
+            try await wait("Terminal did not cancel End shell.") { window.attachedSheet == nil && !shell.confirmEnd }
+            guard shell === store.terminal, !shell.ended else { throw ClientError.malformed }
+            shell.send("echo $BW_PROOF >> terminal-session; exit\r")
+            try await wait("Terminal did not exit.") { shell.ended && shell.failure == nil }
+            store.closeTerminal()
         case "reading":
             guard state.current?.kind == "session", state.events.contains(where: { $0.kind == "assistant" }) else {
                 throw ClientError.rejected("The mixed reply was missing.")
@@ -146,7 +182,7 @@ struct BundleInteraction {
             window.ignoresMouseEvents = true
             window.orderBack(nil)
             var previousViewport: NSSize?
-            for (width, height) in [(1440, 900), (810, 520), (1190, 700)] {
+            for (width, height) in [(1440, 900), (810, 520), (1190, 700), (810, 520), (1190, 780)] {
                 let size = NSSize(width: width, height: height)
                 window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
                 if width == 1440 {
@@ -244,10 +280,40 @@ struct BundleInteraction {
                    alert.buttons.first?.title == "Cancel" { cancellations += 1 }
                 return .alertFirstButtonReturn
             }
-            host(ChangesView(store: store, id: id, folder: folder))
-            for expected in 1...2 {
-                try await press("stage")
-                try await wait("Stage cancellation lost the reviewed path.") { cancellations == expected }
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            window.contentView = NSHostingView(rootView: WorkspaceView(store: store).environment(\.codePasteboard, board.name))
+            store.draft?.text = "Discuss this change"
+            store.commitMessage = "Keep this message"
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            window.setContentSize(NSSize(width: 810, height: 520))
+            WorkspaceCommand.changes.perform(in: store)
+            try await wait("Changes did not open in the compact workspace.") {
+                find("changes", in: window.contentView) != nil && window.attachedSheet == nil
+            }
+            try await press("viewPatch")
+            try await press("copyPatchLine")
+            guard board.string(forType: .string) == "Old line" else {
+                throw ClientError.rejected("The copied line included a gutter, sign or unrelated source.")
+            }
+            try await press("stage")
+            try await wait("Stage cancellation lost the reviewed path.") { cancellations == 1 }
+            try await press("branches")
+            try await wait("Local inspection was not requested in Changes.") {
+                find("inspectLocal", in: window.contentView) != nil && window.attachedSheet == nil
+            }
+            try await press("backToChanges")
+            try await press("stage")
+            try await wait("Returning from Branches lost the reviewed path.") { cancellations == 2 }
+            try await press("prepareCommit")
+            try await press("backToFiles")
+            store.closeChanges()
+            WorkspaceCommand.changes.perform(in: store)
+            try await wait("Reopening Changes lost work.") {
+                find("viewPatch", in: window.contentView) != nil && store.commitMessage == "Keep this message" &&
+                    store.draft?.text == "Discuss this change"
             }
         case "close":
             store.draft?.text = "Unsent"
@@ -802,17 +868,21 @@ private extension BundleInteraction {
             }
             return draft
         }
-        let editor = EditorTabs(try await draft("left.swift"))
+        let editor = EditorTabs(try await draft("Sources/main.swift"))
         editor.toggleSplit()
-        editor.open(try await draft("right.swift"))
+        editor.open(try await draft("Tests/main.swift"))
         guard let right = editor.right else { throw ClientError.rejected("No second editor pane.") }
         let left = editor.left
         store.fileEditor = editor
-        host(ProjectFileEditor(store: store, editor: editor))
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = NSHostingView(rootView: WorkspaceView(store: store))
+        window.setContentSize(NSSize(width: 1190, height: 780))
+        window.orderBack(nil)
         try await wait("Split panes did not attach with distinct labels.") {
             left.surface.view.window === window && right.surface.view.window === window &&
-                left.surface.view.accessibilityLabel() == "Left pane, File contents, left.swift" &&
-                right.surface.view.accessibilityLabel() == "Right pane, File contents, right.swift"
+                left.surface.view.accessibilityLabel() == "Left pane, File contents, Sources/main.swift" &&
+                right.surface.view.accessibilityLabel() == "Right pane, File contents, Tests/main.swift"
         }
         for tab in [left, right] {
             let view = tab.surface.view
@@ -822,6 +892,41 @@ private extension BundleInteraction {
             view.breakUndoCoalescing()
             try await wait("The file draft did not change.") { tab.dirty }
         }
+        let selection = NSRange(location: 3, length: 4)
+        left.surface.view.setSelectedRange(selection)
+        right.surface.view.resizeSource(by: 2)
+        WorkspaceCommand.changes.perform(in: store)
+        try await wait("Opening Changes did not hide both buffers.") {
+            store.showChanges && left.surface.view.isHiddenOrHasHiddenAncestor && right.surface.view.isHiddenOrHasHiddenAncestor
+        }
+        store.commitMessage = "Review both files"
+        WorkspaceCommand.files.perform(in: store)
+        try await wait("Files unavailable while the editor is open.") { store.showFiles && !store.showChanges }
+        guard store.fileEditor === editor, !store.canNavigate, store.commitMessage == "Review both files" else {
+            throw ClientError.rejected("Changing work surfaces lost the editor or the commit draft.")
+        }
+        store.commitMessage = ""
+        WorkspaceCommand.focusEditor.perform(in: store)
+        try await wait("Editor visible \(store.showingEditor), review \(store.reviewSelected), right active \(editor.active === right), hidden \(right.surface.view.isHiddenOrHasHiddenAncestor), responder \(String(describing: window.firstResponder.map { type(of: $0) }))") {
+            store.showingEditor && editor.active === right && window.firstResponder === right.surface.view
+        }
+        window.setContentSize(NSSize(width: 810, height: 520))
+        try await wait("Compact editor lost its split or exposed the inactive pane.") {
+            editor.split && editor.active === right && left.surface.view.isHiddenOrHasHiddenAncestor &&
+                !right.surface.view.isHiddenOrHasHiddenAncestor && right.surface.view.visibleRect.width >= 300
+        }
+        editor.focusOther()
+        try await wait("The hidden file could not be activated.") {
+            editor.active === left && !left.surface.view.isHiddenOrHasHiddenAncestor &&
+                right.surface.view.isHiddenOrHasHiddenAncestor && window.firstResponder === left.surface.view
+        }
+        window.setContentSize(NSSize(width: 1190, height: 780))
+        try await wait("Split presentation did not resume.") {
+            !left.surface.view.isHiddenOrHasHiddenAncestor && !right.surface.view.isHiddenOrHasHiddenAncestor &&
+                left.surface.view.visibleRect.width >= 300 && right.surface.view.visibleRect.width >= 300
+        }
+        guard left.selection == selection, left.surface.view.sourceSize == 13, right.surface.view.sourceSize == 15,
+              left.dirty, right.dirty else { throw ClientError.rejected("The split changed a draft or selection.") }
         for (tab, other) in [(left, right), (right, left)] {
             let view = tab.surface.view
             let untouched = other.text

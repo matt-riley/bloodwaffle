@@ -32,6 +32,17 @@ test("the server ships the reviewed request builders as an explicit script", asy
   assert.equal((await fetch(base + "/request-contract.json")).status, 404);
 });
 
+test("the server ships the browser review module", async (t) => {
+  const { base } = await setup(t);
+  const response = await fetch(base + "/review.js");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /^text\/javascript/);
+  assert.equal(
+    await response.text(),
+    await readFile(new URL("../web/review.js", import.meta.url), "utf8"),
+  );
+});
+
 test("the web app serves each hinted icon at its intended size", async (t) => {
   const { base } = await setup(t);
   const manifest = await (await fetch(base + "/manifest.webmanifest")).json();
@@ -1401,7 +1412,7 @@ test("project transfers never overwrite, and the agent gets authorized documents
 });
 
 test("CLI finds trusted assets from another working directory, serializes starts, issues proxy links and stops", async (t) => {
-  const { base, cli, link, start, api } = await setup(t, {
+  const { base, cli, link, start, api, waitForExit } = await setup(t, {
     quiet: true,
     host: "workspace.example.org",
   });
@@ -1427,14 +1438,10 @@ test("CLI finds trusted assets from another working directory, serializes starts
   assert.equal((await api(token, { op: "state" })).publicHost, external.host);
   const stale = cli("login").split("#owner=")[1];
   cli("stop");
-  await until(() => {
-    try {
-      cli("status");
-      return false;
-    } catch {
-      return true;
-    }
-  });
+  // server.json disappears before the process releases its directory lock.
+  // Wait for this exact server to exit before reusing its directory and URL.
+  await waitForExit();
+  assert.throws(() => cli("status"), /No server is running/);
   await start();
   await api("", { op: "join", kind: "owner", token: stale }, 410);
 });

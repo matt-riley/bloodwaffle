@@ -5,23 +5,51 @@ struct WorkspaceWork: View {
     let state: Snapshot
     let place: Place
     let layout: WorkspacePlacement
+    // Measure the parent. A maximised terminal with an explicit height can
+    // otherwise keep the entire stack at its previous size as a window shrinks.
+    let workHeight: CGFloat
     @FocusState private var switchFocused: Bool
     @State private var conversationHeight: CGFloat = 520
 
-    private var hasPane: Bool { store.planPane != nil || (store.showFiles && state.canReview) }
-    private var paneName: String { store.planPane == nil ? "Files" : "Plan" }
+    private var hasReview: Bool { store.planPane != nil || ((store.showFiles || store.showChanges) && state.canReview) }
+    private var hasPane: Bool { store.showingEditor || hasReview }
+    private var paneName: String { store.showChanges ? "Changes" : store.planPane == nil ? "Files" : "Plan" }
     private var switching: Bool { hasPane && layout.review == 0 }
     private var showingConversation: Bool { !switching || !store.reviewSelected }
-    private var showingReview: Bool { hasPane && (!switching || store.reviewSelected) }
+    private var showingReview: Bool { hasReview && !store.showingEditor && (!switching || store.reviewSelected) }
+    private var showingEditor: Bool { store.showingEditor && (!switching || store.reviewSelected) }
+
+    private enum Surface { case conversation, review, editor }
+
+    private var surface: Binding<Surface> {
+        Binding(get: {
+            if switching && !store.reviewSelected { return .conversation }
+            if showingEditor { return .editor }
+            return showingReview ? .review : .conversation
+        }, set: { choice in
+            switch choice {
+            case .conversation:
+                store.switchPane(toReview: false)
+                if !switching { store.focusComposer += 1 }
+            case .review:
+                store.editorSelected = false
+                store.switchPane(toReview: true)
+            case .editor: store.revealEditor()
+            }
+        })
+    }
 
     var body: some View {
-        VSplitView {
+        let full = store.terminal?.maximised == true
+        VStack(spacing: 0) {
             VStack(spacing: 0) {
-                if switching {
-                    Picker("Work surface", selection: Binding(get: { store.reviewSelected },
-                                                               set: { store.switchPane(toReview: $0) })) {
-                        Text("Conversation").tag(false)
-                        Text(paneName).tag(true)
+                if switching || (store.fileEditor != nil && (hasReview || !store.showingEditor)) {
+                    Picker("Work surface", selection: surface) {
+                        if switching || !hasReview { Text("Conversation").tag(Surface.conversation) }
+                        if hasReview { Text(paneName).tag(Surface.review) }
+                        if let editor = store.fileEditor {
+                            Text(editor.hasChanges ? "Editor · Unsaved" : "Editor").tag(Surface.editor)
+                        }
                     }
                     .pickerStyle(.segmented).labelsHidden().focused($switchFocused)
                     .padding(8)
@@ -37,7 +65,7 @@ struct WorkspaceWork: View {
                             .background(Reading.canvas)
                     }
                     .frame(width: layout.conversation)
-                    .frame(maxHeight: .infinity)
+                    .frame(minHeight: 0, maxHeight: .infinity)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { conversationHeight = $0 }
                     .opacity(showingConversation ? 1 : 0)
                     .allowsHitTesting(showingConversation)
@@ -46,7 +74,7 @@ struct WorkspaceWork: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Conversation")
                     .fixtureTarget(showingConversation ? "conversation" : "hiddenConversation")
-                    if hasPane {
+                    if hasReview {
                         HStack(spacing: 0) {
                             if !switching { Divider().frame(width: 1) }
                             Group {
@@ -55,6 +83,11 @@ struct WorkspaceWork: View {
                                         .id(plan.id)
                                         .environment(\.conversationTextSize, store.conversationTextSize)
                                         .fixtureTarget(showingReview ? "plan" : "hiddenPlan")
+                                } else if store.showChanges {
+                                    ChangesView(store: store, id: state.selected, folder: state.folder)
+                                        .id(state.folder.pathBytes)
+                                        .environment(\.conversationTextSize, store.conversationTextSize)
+                                        .fixtureTarget(showingReview ? "changes" : "hiddenChanges")
                                 } else {
                                     ProjectBrowser(store: store, id: state.selected, folder: state.folder)
                                         .id(state.folder.pathBytes)
@@ -71,18 +104,42 @@ struct WorkspaceWork: View {
                         .disabled(!showingReview)
                         .accessibilityHidden(!showingReview)
                     }
+                    // This is the only editor host. Resizing or showing a review
+                    // must not replace an NSTextView, its undo stack or marked text.
+                    if let editor = store.fileEditor {
+                        HStack(spacing: 0) {
+                            if !switching { Divider().frame(width: 1) }
+                            ProjectFileEditor(store: store, editor: editor, visible: showingEditor)
+                                .frame(width: layout.review > 0 ? layout.review : layout.work)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityLabel("Editor")
+                                .fixtureTarget(showingEditor ? "editor" : "hiddenEditor")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .opacity(showingEditor ? 1 : 0)
+                        .allowsHitTesting(showingEditor)
+                        .accessibilityHidden(!showingEditor)
+                    }
                 }
                 if !showingConversation, let decision = state.pendingDecision {
                     ApprovalPrompt(store: store, state: state).id(decision.id)
                 }
             }
-            .frame(minHeight: 240, maxHeight: .infinity)
+            .frame(minHeight: full ? 0 : 240, maxHeight: full ? 0 : .infinity)
+            .clipped().allowsHitTesting(!full).disabled(full).accessibilityHidden(full)
             if let terminal = store.terminal {
+                if !full {
+                    if terminal.maximumDockHeight(in: workHeight) > 140 {
+                        TerminalDivider(session: terminal, height: workHeight)
+                    } else { Divider().frame(height: 1) }
+                }
                 TerminalPane(store: store, session: terminal)
+                    .frame(height: terminal.dockHeight(in: workHeight))
                     .id(ObjectIdentifier(terminal))
             }
         }
         .frame(width: layout.work)
+        .frame(maxHeight: .infinity)
         .onChange(of: state.pendingDecision?.id ?? state.pendingRequest.map { "request-\($0.id)" }, initial: true) {
             if let review = ToolDecisionReview(state), review.matches(state) {
                 AccessibilityNotification.Announcement("Needs you. " + review.question).post()
@@ -92,14 +149,16 @@ struct WorkspaceWork: View {
         }
         .onChange(of: store.reviewSelected) { _, selected in
             let focus = selected ? store.reviewFocus : store.conversationFocus
-            if switching && selected { switchFocused = true }
-            focus.restore(store.selection)
-            AccessibilityNotification.Announcement(selected ? paneName : "Conversation").post()
+            if !showingEditor {
+                if switching && selected { switchFocused = true }
+                focus.restore(store.selection)
+            }
+            AccessibilityNotification.Announcement(selected ? (showingEditor ? "Editor" : paneName) : "Conversation").post()
         }
         .onChange(of: layout.review) { oldSize, newSize in
             // A resize should keep the active editor visible. Opening Files
             // explicitly at a compact width must still show the new pane.
-            if oldSize > 0, newSize == 0, hasPane, store.window?.firstResponder is PromptText {
+            if oldSize > 0, newSize == 0, hasPane, !store.showingEditor, store.window?.firstResponder is PromptText {
                 store.reviewSelected = false
             }
         }

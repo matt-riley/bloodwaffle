@@ -33,6 +33,7 @@ jobs:
       mac: ${{ steps.select.outputs.mac }}
       container: ${{ steps.select.outputs.container }}
       blood-scan: ${{ steps.select.outputs.blood-scan }}
+      packaging: ${{ steps.select.outputs.packaging }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,7 +97,7 @@ jobs:
             shellcheck scripts/*.sh tests/*.sh
           fi
           node --test tests/publish.test.mjs tests/signing.test.mjs tests/workflow.test.mjs
-          for name in build toolchain terminal-dependency ci-select ghcr-cache; do
+          for name in build toolchain terminal-dependency ci-select ghcr-cache web-activity; do
             if [ -f "tests/$name.test.mjs" ]; then node --test "tests/$name.test.mjs"; fi
           done
 
@@ -116,8 +117,11 @@ jobs:
       - &headers
         name: Install Linux development headers
         run: |
+          set -- clang libclang-rt-dev libcurl4-openssl-dev
+          if ! dpkg -s libssl-dev >/dev/null 2>&1; then set -- "$@" libssl-dev; fi
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y clang libclang-rt-dev libcurl4-openssl-dev libssl-dev
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+            apt-get install --no-install-recommends --no-upgrade -y "$@"
       # Only the locked package store and content-addressed objects are reused.
       - &cache-pkgs
         name: Cache Blood packages
@@ -160,8 +164,7 @@ jobs:
         name: Limit the Blood compiler cache before saving it
         if: ${{ !inputs.release_sha }}
         run: blood cache prune --max-gb 1
-      - &upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bloodwaffle-${{ env.TARGET }}
           path: dist/bloodwaffle_*.tar.gz
@@ -184,8 +187,8 @@ jobs:
         with:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
-          # The upgrade rehearsal needs the earlier tagged sources.
-          fetch-depth: 0
+          # Upgrade rehearsal fetches historical revisions on demand on cache miss.
+          fetch-depth: 1
       - *node
       - *mise
       - *headers
@@ -257,13 +260,20 @@ jobs:
       - name: Check the fixture server's port and startup handling
         if: hashFiles('tests/fixture-port.test.mjs') != ''
         run: node --test tests/fixture-port.test.mjs
+      - &buildx
+        name: Set up Docker Buildx for Linux archive checks
+        if: ${{ !inputs.no_cache }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - &archive-test
         name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
+        env:
+          BW_ARCHIVE_CACHE_SCOPE: ${{ !inputs.no_cache && format('linux-archive-{0}', runner.arch) || '' }}
+          BW_ARCHIVE_CACHE_SAVE: ${{ !inputs.release_sha && 'true' || 'false' }}
         run: sh tests/linux-archive.sh
       - *prune
 
   web:
-    name: Test the web client in ${{ matrix.browser }}
+    name: Test the web client in ${{ matrix.browser }}${{ matrix.shard != '1/1' && format(' (shard {0})', matrix.shard) || '' }}
     needs: [ci-select, build-linux-amd64]
     if: >-
       !cancelled() && needs.build-linux-amd64.result == 'success' &&
@@ -278,7 +288,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, webkit]
+        include:
+          - browser: chromium
+            shard: 1/1
+          - browser: webkit
+            shard: 1/2
+          - browser: webkit
+            shard: 2/2
     env:
       BW_BROWSER: ${{ matrix.browser }}
     steps:
@@ -299,8 +315,13 @@ jobs:
           # Does nothing when the image matches. A tagged rebuild can pin another
           # Playwright, whose browser revision is then downloaded.
           ./node_modules/.bin/playwright install "$BW_BROWSER"
-          # A tagged rebuild can predate the concurrent test entry point.
-          if [ -f tests/ci-browser.mjs ]; then
+          # Each test file is a process with one browser of its own. A tagged
+          # rebuild can predate the split browser test directory.
+          if [ -d tests/browser ]; then
+            node --test --test-concurrency=4 --test-shard="${{ matrix.shard }}" tests/browser/*.test.mjs
+          elif [ "${{ matrix.shard }}" = "2/2" ]; then
+            echo "Tagged rebuild predates sharded browser tests; covered by shard 1/2."
+          elif [ -f tests/ci-browser.mjs ]; then
             node --test tests/ci-browser.mjs
           else
             npm run test:browser
@@ -330,9 +351,17 @@ jobs:
       - *build
       - *integration-step
       - *package
+      - *buildx
       - *archive-test
       - *prune
-      - *upload
+      # Only a release publishes this archive.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.release_sha != ''
+        with:
+          name: bloodwaffle-${{ env.TARGET }}
+          path: dist/bloodwaffle_*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
 
   mac:
     needs: ci-select
@@ -421,10 +450,15 @@ jobs:
       - name: Check Blood while building the CLI and Mac app
         env:
           BLOOD_CHECKS: *blood-tests
+          BLOOD_CHECKS_MODE: ${{ (github.event_name == 'pull_request' && !inputs.release_sha) && 'pr' || 'full' }}
         run: |
           # The CLI compiler uses a temporary source tree. SwiftPM and the
           # launcher build separately under build/ghostty and mac/.
-          bash -e -c "$BLOOD_CHECKS" &
+          if [ "${BLOOD_CHECKS_MODE:-full}" = pr ]; then
+            blood test --release &
+          else
+            bash -e -c "$BLOOD_CHECKS" &
+          fi
           checks=$!
           build_status=0
           npm run build:mac || build_status=$?
@@ -451,6 +485,7 @@ jobs:
           blood lint
           blood test
       - name: Verify the Mac bundle is rebuilt cleanly
+        if: inputs.release_sha != '' || (github.event_name == 'pull_request' && needs.ci-select.outputs.packaging != 'false')
         run: |
           touch build/Bloodwaffle.app/Contents/Resources/stale-test-file
           env -u TARGET sh scripts/mac.sh
@@ -459,6 +494,7 @@ jobs:
       - name: Package the Mac build
         run: sh scripts/package.sh
       - name: Verify the notices in a disposable Homebrew keg and app
+        if: inputs.release_sha != '' || (github.event_name == 'pull_request' && needs.ci-select.outputs.packaging != 'false')
         run: sh tests/homebrew.sh
       - *prune
       # Keep build products and installed dependencies out of archive tests.
@@ -517,7 +553,19 @@ jobs:
           fi
       - name: Test the release binary with local model streams
         working-directory: *archive-check
+        if: github.event_name != 'pull_request' || inputs.release_sha != ''
         run: *integration
+      - name: Test the release binary native integration on pull requests
+        working-directory: *archive-check
+        if: github.event_name == 'pull_request' && !inputs.release_sha
+        run: |
+          test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
+          if [ -f mac/Swift/Package.swift ] && [ "$TARGET" = darwin_arm64 ]; then
+            export BW_NATIVE_SERVER="$PWD/build/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server"
+            native=tests/native.mjs
+            if [ -f tests/ci-native.mjs ]; then native=tests/ci-native.mjs; fi
+            node --test --test-concurrency=3 "$native"
+          fi
       - name: Share the Swift integration harness through GHCR
         if: >-
           github.event_name == 'pull_request' &&
@@ -546,7 +594,7 @@ jobs:
           fi
           sh tests/mac.sh
       - name: Exercise the packaged CLI, terminal and local Git review
-        if: hashFiles('tests/mac-release-smoke.mjs') != ''
+        if: hashFiles('tests/mac-release-smoke.mjs') != '' && (inputs.release_sha != '' || (github.event_name == 'pull_request' && needs.ci-select.outputs.packaging != 'false'))
         working-directory: *archive-check
         run: node tests/mac-release-smoke.mjs build "v$(cat version.txt)"
       - name: Test noisy startup and request macOS termination of the owner and client
@@ -555,7 +603,13 @@ jobs:
           sh tests/mac-noise.sh
           clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$RUNNER_TEMP/mac-quit"
           BW_SYSTEM_QUIT="$RUNNER_TEMP/mac-quit" node --test tests/mac-lifecycle.mjs
-      - *upload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.release_sha != '' || (github.event_name == 'pull_request' && needs.ci-select.outputs.packaging != 'false')
+        with:
+          name: bloodwaffle-${{ env.TARGET }}
+          path: dist/bloodwaffle_*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
 
   container:
     name: Verify Docker Compose
@@ -563,19 +617,83 @@ jobs:
     if: "!cancelled() && needs.ci-select.outputs.container != 'false'"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - *checkout-target
-      - name: Check the image and the default, .env and shell-selected Compose ports
+      - name: Select build test and cache policy
+        id: build-meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REF: ${{ github.ref }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          NO_CACHE: ${{ inputs.no_cache }}
         run: |
+          set -eu
+          run_tests=1
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR" ]; then
+            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
+              if ! printf '%s\n' "$files" | grep -qx 'Dockerfile'; then
+                run_tests=0
+              fi
+            fi
+          fi
+          cache_from="type=gha,scope=docker"
+          cache_to=""
+          if [ -n "$RELEASE_SHA" ]; then
+            if [ "$NO_CACHE" = "true" ]; then
+              cache_from=""
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            cache_to="type=gha,scope=docker,mode=min"
+          elif [ "$REF" = "refs/heads/main" ]; then
+            cache_to="type=gha,scope=docker,mode=max"
+          fi
+          {
+            echo "run_tests=$run_tests"
+            echo "cache_from=$cache_from"
+            echo "cache_to=$cache_to"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the container image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: bloodwaffle:ci
+          build-args: RUN_TESTS=${{ steps.build-meta.outputs.run_tests }}
+          cache-from: ${{ steps.build-meta.outputs.cache_from }}
+          cache-to: ${{ steps.build-meta.outputs.cache_to }}
+      - name: Check the image and the default, .env and shell-selected Compose ports
+        env:
+          BW_IMAGE: bloodwaffle:ci
+        run: |
+          set -eu
           test ! -e .env
           unset BLOODWAFFLE_PORT
-          if [ -f tests/direct-image.sh ]; then
-            sh tests/direct-image.sh
-            sh tests/compose.sh 8798
-          fi
-          echo BLOODWAFFLE_PORT=18798 > .env
-          sh tests/compose.sh 18798
-          BLOODWAFFLE_PORT=18799 sh tests/compose.sh 18799
+          repo_dir=$(pwd)
+          sh tests/direct-image.sh "$BW_IMAGE" &
+          pid_direct=$!
+          (
+            env_dir=$(mktemp -d)
+            trap 'rm -rf "$env_dir"' EXIT
+            cp compose.yaml "$env_dir/compose.yaml"
+            echo "BLOODWAFFLE_PORT=18798" > "$env_dir/.env"
+            cd "$env_dir"
+            sh "$repo_dir/tests/compose.sh" 18798
+          ) &
+          pid_env=$!
+          BLOODWAFFLE_PORT=18799 sh tests/compose.sh 18799 &
+          pid_shell=$!
+          status=0
+          wait "$pid_direct" || status=1
+          sh tests/compose.sh 8798 || status=1
+          wait "$pid_env" || status=1
+          wait "$pid_shell" || status=1
+          exit "$status"
 
   ci-gate:
     name: CI gate

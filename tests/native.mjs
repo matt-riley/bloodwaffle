@@ -257,50 +257,51 @@ async function unreliableLink(t, base) {
   });
   return {
     url: "http://127.0.0.1:" + proxy.address().port,
-    verify() {
-      console.log("Native offline state requests over 7s", offlineReads);
-      assert.equal(offlineReads, 2);
-      console.log(
-        "Native idle exchanges in 1.7s foreground/hidden",
-        idle.foreground.length,
-        idle.hidden.length,
-        "echo ms",
-        echo.map((n) => n.toFixed(2)),
-      );
-      assert.equal(echo.length, 3);
-      assert(
-        idle.hidden.length > 0 && idle.hidden.length < idle.foreground.length,
-      );
-      assert(idle.hidden.some((kind) => kind === "drain"));
-      assert.equal(drainRetry, null);
-      assert(
-        documentDelta && recoveredDocument,
-        "Native document deltas recover with a full read",
-      );
-      assert.ok(
-        conflict,
-        "The native client must retry a conflicting checklist change",
-      );
-      assert.equal(
-        checklist,
-        sampleWidget,
-        "Native and browser checklist HTML must match byte for byte",
-      );
-      for (const key of [
-        "input",
-        "resize",
-        "team",
-        "prompt",
-        "mixed",
-        "request",
-      ])
-        assert.ok(recovered.has(key), "Missing exact retry for " + key);
-      if (dropped.has("output")) assert.ok(recovered.has("output"));
-      assert.ok(dropped.get("input").serial > 0);
-      assert.ok(
-        dropped.get("team").requestId && dropped.get("prompt").requestId,
-      );
-      assert.equal(dropped.get("team").kind, "session");
+    verify(suite) {
+      if (!suite || suite === "routes-and-projection") {
+        console.log("Native offline state requests over 500ms", offlineReads);
+        assert.equal(offlineReads, 2);
+        assert(
+          documentDelta && recoveredDocument,
+          "Native document deltas recover with a full read",
+        );
+        assert.ok(
+          conflict,
+          "The native client must retry a conflicting checklist change",
+        );
+        assert.equal(
+          checklist,
+          sampleWidget,
+          "Native and browser checklist HTML must match byte for byte",
+        );
+      }
+      if (!suite || suite === "files-and-watching") {
+        console.log(
+          "Native idle exchanges in 1.7s foreground/hidden",
+          idle.foreground.length,
+          idle.hidden.length,
+          "echo ms",
+          echo.map((n) => n.toFixed(2)),
+        );
+        assert.equal(echo.length, 3);
+        assert(
+          idle.hidden.length > 0 && idle.hidden.length < idle.foreground.length,
+        );
+        assert(idle.hidden.some((kind) => kind === "drain"));
+        assert.equal(drainRetry, null);
+        for (const key of ["input", "resize"])
+          assert.ok(recovered.has(key), "Missing exact retry for " + key);
+        if (dropped.has("output")) assert.ok(recovered.has("output"));
+        assert.ok(dropped.get("input").serial > 0);
+      }
+      if (!suite || suite === "agent-and-turns") {
+        for (const key of ["team", "prompt", "mixed", "request"])
+          assert.ok(recovered.has(key), "Missing exact retry for " + key);
+        assert.ok(
+          dropped.get("team").requestId && dropped.get("prompt").requestId,
+        );
+        assert.equal(dropped.get("team").kind, "session");
+      }
       assert.ok(appended, "No incremental state responses observed");
     },
   };
@@ -311,11 +312,15 @@ async function integrationBinary() {
   return process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
 }
 
-// Start the longest case first so the shorter Git and API cases can overlap it.
-test(
-  "native store drives an isolated Blood server and streaming model",
-  streamingStore,
-);
+// Start the longest suites first so the shorter cases can overlap them.
+for (const [label, suite] of [
+  ["native agent turns, tools, plans and attachments", "agent-and-turns"],
+  ["native files, watching, recovery and terminal", "files-and-watching"],
+  ["native routes, accounts, widgets and projection", "routes-and-projection"],
+  ["native unit and editor checks", "unit-and-editor"],
+]) {
+  test(label, (t) => streamingStore(t, suite));
+}
 
 test("native request contract matches shared fixtures and the live API", async (t) => {
   const binary = await integrationBinary();
@@ -513,7 +518,7 @@ test("native connection lifetime and bounded responses", async (t) => {
   );
 });
 
-async function streamingStore(t) {
+async function streamingStore(t, suite) {
   const turns = [];
   const checks = [];
   const { link, base, providerBase, requests, folder } = await setup(t, {
@@ -603,12 +608,61 @@ async function streamingStore(t) {
   await writeFile(join(folder, "recovery.swift"), "let original = true\r\n");
   await writeFile(join(folder, "watch.swift"), "original\r\n");
   const proxy = await unreliableLink(t, base);
-  await runNative({ base: proxy.url, link, folder }, [], providerBase);
-  proxy.verify();
-  assert.equal(
-    await readFile(join(folder, "terminal-proof"), "utf8"),
-    "once\n",
+  await runNative(
+    { base: proxy.url, link, folder },
+    suite ? ["--" + suite] : [],
+    providerBase,
   );
+  proxy.verify(suite);
+  if (suite && suite === "files-and-watching") {
+    assert.equal(
+      await readFile(join(folder, "terminal-proof"), "utf8"),
+      "once\n",
+    );
+    assert.equal(
+      await readFile(join(samples, "edit.swift"), "utf8"),
+      'let title = "🧇" // café\r\nlet count = 43\r\n',
+    );
+    assert.equal(
+      await readFile(join(folder, "recovery.swift"), "utf8"),
+      "// unsaved\r\n// café 🧇\r\nlet original = true\r\n",
+    );
+    assert.equal(
+      await readFile(join(folder, "watch.swift"), "utf8"),
+      "closed\r\n",
+    );
+    await assert.rejects(stat(join(samples, "missing")), { code: "ENOENT" });
+    return;
+  }
+  if (suite && suite === "unit-and-editor") {
+    assert.equal(
+      await readFile(join(samples, "edit.swift"), "utf8"),
+      'let title = "🧇" // café\r\nlet count = 43\r\n',
+    );
+    await assert.rejects(stat(join(samples, "missing")), { code: "ENOENT" });
+    assert.deepEqual(
+      await readFile(join(samples, "binary")),
+      Buffer.from([0, 1, 2]),
+    );
+    return;
+  }
+  if (suite && suite === "routes-and-projection") {
+    return;
+  }
+  if (!suite) {
+    assert.equal(
+      await readFile(join(folder, "terminal-proof"), "utf8"),
+      "once\n",
+    );
+    assert.equal(
+      await readFile(join(folder, "recovery.swift"), "utf8"),
+      "// unsaved\r\n// café 🧇\r\nlet original = true\r\n",
+    );
+    assert.equal(
+      await readFile(join(folder, "watch.swift"), "utf8"),
+      "closed\r\n",
+    );
+  }
   const git = (...args) =>
     execFileSync("/usr/bin/git", args, {
       cwd: folder,
@@ -625,23 +679,17 @@ async function streamingStore(t) {
     await readFile(join(folder, "note.txt"), "utf8"),
     "Approved\nSecond\n",
   );
-  assert.equal(
-    await readFile(join(samples, "edit.swift"), "utf8"),
-    'let title = "🧇" // café\r\nlet count = 43\r\n',
-  );
-  assert.equal(
-    await readFile(join(folder, "recovery.swift"), "utf8"),
-    "// unsaved\r\n// café 🧇\r\nlet original = true\r\n",
-  );
-  assert.equal(
-    await readFile(join(folder, "watch.swift"), "utf8"),
-    "closed\r\n",
-  );
-  await assert.rejects(stat(join(samples, "missing")), { code: "ENOENT" });
-  assert.deepEqual(
-    await readFile(join(samples, "binary")),
-    Buffer.from([0, 1, 2]),
-  );
+  if (!suite) {
+    assert.equal(
+      await readFile(join(samples, "edit.swift"), "utf8"),
+      'let title = "🧇" // café\r\nlet count = 43\r\n',
+    );
+    await assert.rejects(stat(join(samples, "missing")), { code: "ENOENT" });
+    assert.deepEqual(
+      await readFile(join(samples, "binary")),
+      Buffer.from([0, 1, 2]),
+    );
+  }
   await assert.rejects(stat(join(folder, "declined.txt")), { code: "ENOENT" });
   await assert.rejects(stat(join(folder, "AGENTS.md")), { code: "ENOENT" });
   assert.equal(

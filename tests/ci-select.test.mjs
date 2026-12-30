@@ -38,7 +38,7 @@ test("every tracked file is classified", () => {
   const expected = (file) => {
     if (
       /^(README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$|^docs\//.test(file) ||
-      /^tests\/(publish|signing|workflow|build|ci-select)\.test\.mjs$/.test(
+      /^tests\/(publish|signing|workflow|build|ci-select|web-activity)\.test\.mjs$/.test(
         file,
       )
     )
@@ -49,7 +49,7 @@ test("every tracked file is classified", () => {
       /^web\/(activity|app|appearance|panes|plan|prose|reading|search|transcript)\.js$/.test(
         file,
       ) ||
-      /^(web\/(frame\.html|style\.css)|tests\/(ci-)?browser[^/]*\.mjs)$/.test(
+      /^(web\/(frame\.html|style\.css)|tests\/((ci-)?browser[^/]*\.mjs|browser\/[^/]+\.mjs))$/.test(
         file,
       )
     )
@@ -73,6 +73,7 @@ test("every tracked file is classified", () => {
         "scripts/image-health.sh",
         "tests/compose.sh",
         "tests/direct-image.sh",
+        "tests/compose.test-override.yaml",
       ].includes(file)
     )
       return container;
@@ -105,6 +106,7 @@ test("shared, unknown and unusual paths run everything", () => {
     "tests/fixture-port.test.mjs",
     "web/index.html",
     "web/requests.js",
+    "web/review.js",
     "web/manifest.webmanifest",
     "web/icon.svg",
     "web/new-file.js",
@@ -208,6 +210,33 @@ test("title edits skip everything but base changes do not", () => {
   );
 });
 
+test("packaging inputs and unreadable lists select the packaging steps", () => {
+  const packaging = (files, extra) =>
+    select([files], environment(files.length, extra)).packaging;
+  for (const file of [
+    "scripts/mac.sh",
+    "scripts/macos-credentials.mjs",
+    "scripts/package.sh",
+    "scripts/notices.sh",
+    "scripts/sign-macos.mjs",
+    "mac/Info.plist",
+    "LICENSE",
+    "notices/ghostty.txt",
+  ]) {
+    assert.equal(packaging([change(file)]), true, file);
+    assert.equal(packaging([renamed(file, "docs/moved.md")]), true, file);
+  }
+  assert.equal(packaging([change("mac/main.blood")]), false);
+  assert.equal(packaging([change("src/host.c")]), false);
+  assert.equal(packaging([change("docs/a.md")], { CHANGED_FILES: "2" }), true);
+  assert.equal(select(undefined, environment(1)).packaging, true);
+  assert.equal(select(undefined, { EVENT_NAME: "push" }).packaging, true);
+  assert.equal(
+    packaging([change("LICENSE")], { EVENT_ACTION: "edited" }),
+    false,
+  );
+});
+
 test("drafts never select the Mac job", () => {
   assert.deepEqual(
     route([change("src/host.c")], { DRAFT: "true" }),
@@ -231,7 +260,11 @@ test("server and native tests import no web file that skips them", () => {
       assert(classify("web/" + name).includes(job), file + " reads " + name);
       found.add(name);
     }
-  assert.deepEqual([...found].sort(), ["requests.js", "widgets.js"]);
+  assert.deepEqual([...found].sort(), [
+    "requests.js",
+    "review.js",
+    "widgets.js",
+  ]);
   // The server tests also fetch these by URL.
   for (const [, name] of read("tests/server.test.mjs").matchAll(
     /"\/?([\w-]+\.(?:js|svg|html|css|webmanifest))"/g,
@@ -293,16 +326,19 @@ test("the command line reads the API output and reports the gate", () => {
       env,
       encoding: "utf8",
     });
-  const output = (selected) =>
-    jobs.map((job) => job + "=" + selected.includes(job) + "\n").join("");
+  const output = (selected, packaging) =>
+    jobs.map((job) => job + "=" + selected.includes(job) + "\n").join("") +
+    "packaging=" +
+    packaging +
+    "\n";
   const docs = JSON.stringify([[change("README.md")]]);
-  assert.equal(run([], docs, environment(1)).stdout, output(meta));
+  assert.equal(run([], docs, environment(1)).stdout, output(meta, false));
   for (const input of ["", "not json"]) {
     const result = run([], input, environment(1));
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, output(jobs));
+    assert.equal(result.stdout, output(jobs, true));
   }
-  assert.equal(run([], "", { EVENT_NAME: "push" }).stdout, output(jobs));
+  assert.equal(run([], "", { EVENT_NAME: "push" }).stdout, output(jobs, true));
   const passed = run(["gate"], "", { NEEDS: JSON.stringify(needs(web)) });
   assert.equal(passed.status, 0, passed.stdout);
   assert.equal(run(["gate"], "", { NEEDS: "{" }).status, 1);

@@ -4,7 +4,10 @@ struct GitSyncView: View {
     let store: WorkspaceStore
     let project: UInt64
     let folder: String
-    @Environment(\.dismiss) private var dismiss
+    let back: () -> Void
+    @State private var width: CGFloat = 0
+    @State private var showingBranch = false
+    private var compact: Bool { width < 670 }
     @State private var inspectionAccepted = false
     @State private var state: GitSyncState?
     @State private var selected: Data?
@@ -18,9 +21,10 @@ struct GitSyncView: View {
     @State private var result: String?
 
     private var active: Bool {
-        store.selection == project && store.detail?.canReview == true &&
+        store.selection == project && store.offline == nil && store.detail?.canReview == true &&
         store.detail?.folder.utf8.elementsEqual(folder.utf8) == true
     }
+    private var branch: GitBranch? { visible.first { $0.id == selected } }
     private var working: Bool { progress != nil || store.gitBusy }
     private var remote: GitRemote? { state?.remotes.first { $0.id == remoteID } }
     private var drafts: Bool { store.hasGitDrafts(folder) }
@@ -33,33 +37,42 @@ struct GitSyncView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("Branches & Sync").font(.title2.bold())
-                Spacer()
-                if let progress {
-                    ProgressView().controlSize(.small)
-                    Text(progress).font(.callout).foregroundStyle(.secondary)
-                    Button("Cancel") { operation?.cancel() }.accessibilityLabel("Cancel Git operation")
+            HStack(spacing: 8) {
+                Button("Back", systemImage: "chevron.left") {
+                    if compact && showingBranch { showingBranch = false }
+                    else { back() }
                 }
-                Button { startReload() } label: { Image(systemName: "arrow.clockwise") }
-                    .keyboardShortcut("r").accessibilityLabel("Refresh branches").help("Refresh local Git state (⌘R)")
+                .keyboardShortcut(.cancelAction).disabled(working).fixtureTarget("backToChanges")
+                Text("Branches & Sync").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button("Refresh branches", systemImage: "arrow.clockwise") { startReload() }
+                    .labelStyle(.iconOnly).help("Refresh local Git state")
                     .disabled(working || !inspectionAccepted)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
-            }.padding(.horizontal, 16).frame(height: 54)
+            }.buttonStyle(.borderless).padding(8)
+            if let progress {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(progress).font(.callout).foregroundStyle(Reading.secondary)
+                    Spacer()
+                    Button("Cancel") { operation?.cancel() }.accessibilityLabel("Cancel Git operation")
+                }.padding(8)
+            }
             Divider()
             if let state {
-                remoteBar(state).padding(.horizontal, 16).padding(.vertical, 12).disabled(working)
+                remoteBar(state).padding(8).disabled(working)
                 Divider()
             }
             if let text = failure ?? result {
                 HStack(alignment: .top) {
                     Image(systemName: failure == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(failure == nil ? Color.green : Color.orange)
-                    Text(verbatim: text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    Spacer()
+                        .foregroundStyle(failure == nil ? Reading.pass : Reading.danger)
+                    ScrollView {
+                        Text(verbatim: text + (failure == nil ? "" : " Refresh branches before trying again."))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 64)
                     Button { failure = nil; result = nil } label: { Image(systemName: "xmark") }
                         .buttonStyle(.borderless).accessibilityLabel("Dismiss Git message")
-                }.padding(12)
+                }.padding(8)
                 Divider()
             }
             if !inspectionAccepted {
@@ -70,34 +83,31 @@ struct GitSyncView: View {
                     Text("This panel runs Git on your Mac to inspect local branches, remotes and tracking history. Repository settings can run commands. Continue only if you trust this repository.")
                     Text("Git transfers start when you choose Fetch or Pull, or confirm a push.")
                 } actions: {
-                    Button("Inspect Local Repository") { inspectionAccepted = true }
+                    Button("Inspect Local Repository") { inspectionAccepted = true }.fixtureTarget("inspectLocal")
                         .buttonStyle(.borderedProminent)
                 }
             } else if let state {
-                HSplitView {
-                    branchList(state).frame(minWidth: 215, idealWidth: 245, maxWidth: 290)
-                    if let branch = visible.first(where: { $0.id == selected }) {
-                        branchDetails(branch, state)
-                            .frame(minWidth: 415, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    } else {
-                        ContentUnavailableView(state.branches.isEmpty ? "No branches yet" : "Select a branch",
-                            systemImage: "arrow.triangle.branch",
-                            description: Text(state.branches.isEmpty ? "Create your first commit or fetch a remote branch." : ""))
-                            .frame(minWidth: 415, maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }.disabled(working)
+                if compact {
+                    if showingBranch { details(state) }
+                    else { branchList(state).disabled(working) }
+                } else {
+                    HSplitView {
+                        branchList(state).frame(minWidth: 215, idealWidth: 245, maxWidth: 290)
+                        details(state).frame(minWidth: 350, maxWidth: .infinity, maxHeight: .infinity)
+                    }.disabled(working)
+                }
                 Divider()
-                HStack {
+                HStack(spacing: 8) {
                     if let hint = state.restriction ?? worktreeHint(state) {
-                        Label(hint, systemImage: "info.circle")
+                        Label(hint, systemImage: "info.circle").help(hint)
                     } else {
-                        Text(verbatim: folder).lineLimit(1).truncationMode(.middle)
+                        Text(verbatim: folder).lineLimit(1).truncationMode(.middle).help(folder)
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                     Button("New Branch…") { begin(.create) }
                         .disabled(working || blocked(.create, state))
-                        .help("Create a local branch at the current commit and switch to it")
-                }.padding(12).foregroundStyle(.secondary)
+                        .help(reason(.create, state) ?? "Create a local branch at the current commit and switch to it")
+                }.padding(8).font(.callout).foregroundStyle(Reading.secondary)
             } else {
                 Spacer()
                 if progress == nil {
@@ -106,12 +116,12 @@ struct GitSyncView: View {
                 Spacer()
             }
         }
-        .frame(minWidth: 785, idealWidth: 850, minHeight: 490, idealHeight: 555)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .interactiveDismissDisabled(working)
         .onChange(of: active) {
             if !active {
                 operation?.cancel()
-                if !working { dismiss() }
+                if !working { back() }
             }
         }
         .onAppear { presented = true }
@@ -133,26 +143,45 @@ struct GitSyncView: View {
         return nil
     }
 
+    private func reason(_ action: GitSyncAction, _ state: GitSyncState) -> String? {
+        if !store.canConfigure { return "Wait for the current operation to finish and check your access." }
+        return state.restriction(for: action, drafts: drafts)
+    }
+
     private func blocked(_ action: GitSyncAction, _ state: GitSyncState) -> Bool {
-        !store.canConfigure || state.restriction(for: action, drafts: drafts) != nil
+        reason(action, state) != nil
+    }
+
+    @ViewBuilder private func details(_ state: GitSyncState) -> some View {
+        if let branch { branchDetails(branch, state).disabled(working) }
+        else {
+            ContentUnavailableView(state.branches.isEmpty ? "No branches yet" : "Select a branch",
+                systemImage: "arrow.triangle.branch",
+                description: Text(state.branches.isEmpty ? "Create your first commit or fetch a remote branch." : ""))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     private func remoteBar(_ state: GitSyncState) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Label(state.snapshot.destination, systemImage: "arrow.triangle.branch")
-                    .font(.headline).lineLimit(1).truncationMode(.middle).help(folder)
-                if let target = state.upstream {
-                    Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                    Text(verbatim: target.display).lineLimit(1).truncationMode(.middle)
-                    Text(state.distance?.summary ?? "No tracking ref")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .help("Compared with the local tracking ref. Fetch to check the remote.")
-                } else if state.current != nil {
-                    Text("No upstream").foregroundStyle(.secondary)
-                }
-                Spacer()
+                    .font(.headline).lineLimit(1).truncationMode(.middle).help(state.snapshot.destination)
+                Spacer(minLength: 0)
                 Button("Add Remote…") { begin(.addRemote) }.disabled(blocked(.addRemote, state))
+                    .fixedSize()
+                    .help(reason(.addRemote, state) ?? "Add a remote to this repository")
+            }
+            if let target = state.upstream {
+                HStack {
+                    Label(target.display, systemImage: "arrow.turn.down.right")
+                        .lineLimit(1).truncationMode(.middle).help(target.display)
+                    Text(state.distance?.summary ?? "Unknown relationship")
+                        .foregroundStyle(.secondary)
+                        .help("Compared with the local tracking ref. Fetch to check the remote.")
+                }.font(.callout)
+            } else {
+                Text(state.current == nil ? "Detached HEAD" : "No upstream").foregroundStyle(.secondary)
             }
             if let remote {
                 HStack(spacing: 10) {
@@ -162,17 +191,23 @@ struct GitSyncView: View {
                     Text(verbatim: remote.fetch?.label ?? "Unsupported address")
                         .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         .help(remote.fetch?.label ?? "This remote has no single supported fetch address")
-                    Spacer()
+                }
+                HStack(spacing: 8) {
                     Button { begin(.fetch(remote)) } label: { Label("Fetch", systemImage: "arrow.down.to.line") }
-                        .disabled(blocked(.fetch(remote), state)).help("Update remote-tracking branches without changing project files")
+                        .disabled(blocked(.fetch(remote), state))
+                        .help(reason(.fetch(remote), state) ?? "Update remote-tracking branches without changing project files")
+                        .accessibilityLabel("Fetch from " + remote.name)
                     Button { begin(.pull(remote)) } label: { Label("Pull…", systemImage: "arrow.down") }
                         .disabled(blocked(.pull(remote), state))
-                        .help(state.restriction(for: .pull(remote), drafts: drafts) ?? "Fetch the upstream and review incoming commits")
+                        .help(reason(.pull(remote), state) ?? "Fetch the upstream and review incoming commits")
+                        .accessibilityLabel("Pull from " + state.destination(on: remote).display)
                     Button { begin(.push(remote)) } label: {
                         Label(state.upstream == nil ? "Publish…" : "Push…", systemImage: "arrow.up")
                     }
                     .disabled(blocked(.push(remote), state))
-                    .help(state.restriction(for: .push(remote), drafts: drafts) ?? "Review the destination and commits before pushing")
+                    .help(reason(.push(remote), state) ?? "Review the destination and commits before pushing")
+                    .accessibilityLabel("Push to " + state.destination(on: remote).display)
+                    Spacer(minLength: 0)
                 }
             } else {
                 Text("Add a Git remote to fetch, pull or publish a branch.").foregroundStyle(.secondary)
@@ -184,6 +219,10 @@ struct GitSyncView: View {
         let current = state.current
         return VStack(spacing: 0) {
             TextField("Filter branches", text: $filter).textFieldStyle(.roundedBorder).padding(10)
+            if compact, let branch {
+                Button("View branch", systemImage: "chevron.right") { showingBranch = true }
+                    .help(branch.display)
+            }
             List(selection: $selected) {
                 Section("Local") {
                     ForEach(visible.filter { $0.remote == nil }) { branch in
@@ -206,6 +245,9 @@ struct GitSyncView: View {
                     }
                 }
             }.listStyle(.sidebar)
+            .onChange(of: selected) {
+                if compact && selected != nil { showingBranch = true }
+            }
         }
     }
 
@@ -229,10 +271,16 @@ struct GitSyncView: View {
                     HStack {
                         if branch != state.current {
                             Button("Switch…") { begin(.switchTo(branch)) }.disabled(blocked(.switchTo(branch), state))
+                            .accessibilityLabel(GitSyncAction.switchTo(branch).title + " " + branch.display)
+                            .help(reason(.switchTo(branch), state) ?? GitSyncAction.switchTo(branch).title)
                         }
                         Button("Rename…") { begin(.rename(branch)) }.disabled(blocked(.rename(branch), state))
+                            .accessibilityLabel(GitSyncAction.rename(branch).title + " " + branch.display)
+                            .help(reason(.rename(branch), state) ?? GitSyncAction.rename(branch).title)
                         if branch != state.current {
                             Button("Delete…", role: .destructive) { begin(.delete(branch)) }.disabled(blocked(.delete(branch), state))
+                            .accessibilityLabel(GitSyncAction.delete(branch).title + " " + branch.display)
+                            .help(reason(.delete(branch), state) ?? GitSyncAction.delete(branch).title)
                         }
                     }
                     if branch == state.current, let remote {
@@ -248,12 +296,19 @@ struct GitSyncView: View {
                 } else {
                     HStack {
                         Button("Check Out…") { begin(.checkout(branch)) }.disabled(blocked(.checkout(branch), state))
+                            .accessibilityLabel(GitSyncAction.checkout(branch).title + " " + branch.display)
+                            .help(reason(.checkout(branch), state) ?? GitSyncAction.checkout(branch).title)
                         Button("Set Upstream…") { begin(.track(branch)) }.disabled(blocked(.track(branch), state))
+                            .accessibilityLabel(GitSyncAction.track(branch).title + " " + branch.display)
+                            .help(reason(.track(branch), state) ?? GitSyncAction.track(branch).title)
                     }
                     Text("Check Out creates a local tracking branch. Set Upstream links the current local branch to this one.")
                         .foregroundStyle(.secondary)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                if let reason = state.restriction ?? worktreeHint(state) {
+                    Label(reason, systemImage: "info.circle").foregroundStyle(Reading.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
         }
     }
 
@@ -295,6 +350,7 @@ struct GitSyncView: View {
                     result = message
                     filter = ""
                     selected = nil
+                    showingBranch = false
                     if case .addRemote = request.action { remoteID = Data(request.name.utf8) }
                 }
             } catch {
@@ -308,14 +364,14 @@ struct GitSyncView: View {
     }
 
     private func startReload(keepMessage: Bool = false) {
-        guard inspectionAccepted, presented, active else { progress = nil; operation = nil; dismiss(); return }
+        guard inspectionAccepted, presented, active else { progress = nil; operation = nil; back(); return }
         if !keepMessage { failure = nil; result = nil }
         progress = "Reading branches…"
         operation = Task { await reload() }
     }
 
     private func reload() async {
-        defer { progress = nil; operation = nil; if !active { dismiss() } }
+        defer { progress = nil; operation = nil; if !active { back() } }
         do {
             let fresh = try await store.gitBranches(project: project, folder: folder)
             guard active, !Task.isCancelled else { return }

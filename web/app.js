@@ -1,8 +1,9 @@
 import { activity, activityMarks, replyAnnouncement } from "./activity.js";
-import { setupPanes } from "./panes.js";
+import { setupPanes, terminalDock, terminalColors } from "./panes.js";
 import { workspaceSearch } from "./search.js";
 import { toolRecord, reconcileTranscript, turnReview } from "./transcript.js";
 import { markdown } from "./prose.js";
+import { fileTree, gitStatus, patchReview } from "./review.js";
 import { setupReader, liveClock } from "./reading.js";
 import { planSources } from "./plan.js";
 import {
@@ -1066,6 +1067,8 @@ async function refresh(force = false, route = null) {
         : state.events;
     const old = row(state?.selected);
     const lost = purgeRevoked(next);
+    if (route || selected !== next.selected || state?.folder !== next.folder)
+      knownChanges.clear();
     if (route || selected !== next.selected) {
       if (selected && !lost) {
         if (
@@ -1084,6 +1087,7 @@ async function refresh(force = false, route = null) {
           });
         else drafts.delete(selected);
       }
+      hideTerminal(false);
       closePanel(true);
       stopWidget();
       clearSuggestions();
@@ -1160,6 +1164,14 @@ async function refresh(force = false, route = null) {
     }
     model = overrides.model ?? state.model;
     level = overrides.thinking ?? state.thinking;
+    for (const s of terminals.values()) {
+      if (
+        s.root !== instance ||
+        (s.id === selected &&
+          (!worker(p) || (s.token && s.folder !== state.folder)))
+      )
+        disposeTerminal(s);
+    }
     if (!worker(p) && panel) closePanel();
     if (panel === "plan" && planDocument()?.id !== activeReview?.document)
       closePanel();
@@ -1271,7 +1283,7 @@ async function poll(force = false) {
 }
 function resumePolling() {
   if (document.hidden) return clock.stop();
-  shell?.wake();
+  shell?.wake?.();
   run(() => poll(true));
 }
 document.addEventListener("visibilitychange", resumePolling);
@@ -1740,13 +1752,7 @@ function renderBar(p) {
         "",
         ["files", "changes", "plan"].includes(panel) ? "on" : "",
       ) +
-      ib(
-        "terminal",
-        "Terminal",
-        "terminal",
-        "",
-        panel === "terminal" ? "on" : "",
-      )
+      ib("terminal", "Terminal", "terminal", "", shell ? "on" : "")
     : "";
   setHTML(
     $("#bar"),
@@ -1796,7 +1802,10 @@ function renderBar(p) {
   for (const toggle of $("#bar").querySelectorAll(
     '[data-act="files"],[data-act="terminal"]',
   )) {
-    toggle.setAttribute("aria-controls", "panel");
+    toggle.setAttribute(
+      "aria-controls",
+      toggle.dataset.act === "terminal" ? "terminalDock" : "panel",
+    );
     toggle.setAttribute(
       "aria-expanded",
       String(toggle.classList.contains("on")),
@@ -2082,6 +2091,7 @@ function renderComposer(p) {
     follow_up: "Queue a follow-up…",
     choose: "Choose an audience before sending…",
   }[mode];
+  updateReference?.();
   const label = audienceLabel(p);
   const problem = modelProblem(p);
   const loading = mode === "prompt" && pendingFiles.get(attachments)?.size;
@@ -2120,14 +2130,18 @@ function renderComposer(p) {
     actions +=
       '<button class="primary" type="submit" aria-label="' +
       (p.running && mode === "prompt" ? "Queue text" : "Send") +
-      '" ' +
-      (busy || blockedQueue(p) || mode === "choose" || problem || loading
-        ? "disabled"
-        : "") +
-      ">" +
+      '">' +
       icon("up") +
       "</button>";
-  setHTML($("#sendActions"), actions);
+  const sendActions = $("#sendActions");
+  setHTML(sendActions, actions);
+  // Replacing Send just to toggle disabled can briefly collapse this row.
+  // WebKit then clamps the transcript and treats it as a scroll away.
+  const submit = sendActions.querySelector("button[type=submit]");
+  if (submit)
+    submit.disabled = Boolean(
+      busy || blockedQueue(p) || mode === "choose" || problem || loading,
+    );
   $("#attachment").hidden = !attachments.length || mode !== "prompt";
   setHTML($("#attachment"), attachments.map(attachmentChip).join(""));
   const settings = canRun && mode === "prompt" && !p.running && !setup;
@@ -4771,8 +4785,7 @@ function agentDialog(turn, review = null) {
 
 const terminals = new Map();
 let shell,
-  folderRoot = "",
-  folderPath = "";
+  folderRoot = "";
 const syncPanel = setupPanes(app, readLocal, writeLocal);
 
 // Keep the room in the URL. The opaque history handle resolves only during
@@ -4857,28 +4870,129 @@ async function revisit() {
   }
   history.replaceState({ review: key }, "", routeUrl());
   reviewFolder = state.folder;
-  folderPath = "";
   if (target.kind === "files") await files();
   else if (target.kind === "changes") await changes();
   else if (target.kind === "plan") await showPlan();
 }
 const { capture: readingAnchor, restore: restoreReading } = reader;
+const terminalUI = terminalDock(readLocal, writeLocal);
+const motion = matchMedia("(prefers-reduced-motion: reduce)");
+const control = (name) => $("#terminalDock [data-act=term-" + name + "]");
+const terminalBody = $("#terminalBody");
+function terminalStatus(s) {
+  if (s !== shell) return;
+  const status = s.closing ? "Ending…" : s.status;
+  if ($("#terminalStatus").textContent !== status)
+    $("#terminalStatus").textContent = status;
+  const notice = $("#terminalNotice");
+  notice.hidden = !s.notice;
+  if (notice.textContent !== s.notice) notice.textContent = s.notice;
+  control("end").hidden = s.ended;
+  control("end").disabled = s.closing || !s.token;
+  control("restart").hidden = !s.ended;
+  control("reader").setAttribute("aria-pressed", String(s.reader));
+  control("reset").textContent = s.size;
+  control("smaller").disabled = s.size <= 10;
+  control("larger").disabled = s.size >= 26;
+}
+function refit(s) {
+  if (!s?.term || s !== shell) return;
+  cancelAnimationFrame(s.frame);
+  s.frame = requestAnimationFrame(() => {
+    if (s === shell && s.el.clientWidth && s.el.clientHeight) s.fit.fit();
+  });
+}
+function applyTerminalTheme() {
+  if (!shell?.term) return;
+  shell.term.options.theme = terminalColors();
+  shell.term.options.cursorBlink = !motion.matches;
+  refit(shell);
+}
+new MutationObserver(applyTerminalTheme).observe(document.documentElement, {
+  attributes: true,
+  attributeFilter: ["data-theme"],
+});
+motion.addEventListener("change", applyTerminalTheme);
+function showTerminal(s) {
+  const anchor = readingAnchor();
+  shell = s;
+  $("#terminalFolder").textContent = s.folder;
+  $("#terminalFolder").title = s.folder;
+  terminalBody.replaceChildren(s.el);
+  terminalStatus(s);
+  terminalUI.show(true);
+  renderBar(item());
+  restoreReading(anchor);
+  if (!s.term) return control("hide").focus();
+  s.resize.observe(s.el);
+  applyTerminalTheme();
+  s.fit.fit();
+  if (s.ended) control("restart").focus();
+  else s.term.focus();
+  s.wake();
+}
+function hideTerminal(focus = true) {
+  if (!shell) return;
+  const anchor = readingAnchor();
+  shell.resize?.disconnect();
+  shell = null;
+  terminalUI.show(false);
+  terminalBody.replaceChildren();
+  $("#terminalFolder").textContent =
+    $("#terminalFolder").title =
+    $("#terminalNotice").textContent =
+      "";
+  if (state) renderBar(item());
+  restoreReading(anchor);
+  if (focus) {
+    const trigger = $('#bar [data-act="terminal"]');
+    (trigger?.getClientRects().length
+      ? trigger
+      : $("#bar .item-options") || $("#currentPlace")
+    )?.focus({ preventScroll: true });
+  }
+}
 function disposeTerminal(session) {
   if (terminals.get(session.id) !== session) return;
   terminals.delete(session.id);
-  if (shell === session) shell = null;
-  session.cancel();
-  session.resize.disconnect();
-  session.term.dispose();
+  if (shell === session) hideTerminal(false);
+  session.cancel?.();
+  cancelAnimationFrame(session.frame);
+  session.resize?.disconnect();
+  session.term?.dispose();
 }
 async function endTerminal() {
   const session = shell;
-  if (!session || session.closing) return;
+  if (!session?.token || session.closing || session.ended) return;
+  // WebKit can leave the body focused after a pointer click.
+  const origin = control("end");
+  origin.focus({ preventScroll: true });
+  const warning =
+    "Ending this shell stops its running jobs and discards pending input. Hide it to return later while the session is still available.";
+  if (
+    !(await ask(
+      "End shell?",
+      session.folder + "\n\n" + warning,
+      "End shell",
+      warning,
+    ))
+  ) {
+    // The dialog dispatches close asynchronously. Respect a newer focus
+    // choice, especially when the next key is meant for a dock control.
+    if (
+      shell === session &&
+      !session.ended &&
+      !modal.open &&
+      document.activeElement === origin
+    )
+      session.term.focus();
+    return;
+  }
+  if (session !== shell || session.ended || session.closing) return;
   session.closing = true;
-  $("#panel [data-act=term-end]").disabled = true;
+  terminalStatus(session);
   session.cancel();
-  // The server removes the handle on close. Let the current packet finish
-  // first, including its normal error handling, and don't start a new one.
+  // Let the current packet finish before closing the server handle.
   await session.pending?.catch(() => {});
   if (terminals.get(session.id) !== session) return;
   if (!session.ended) {
@@ -4887,38 +5001,30 @@ async function endTerminal() {
     } catch (e) {
       if (e.status !== 404) {
         session.closing = false;
-        if (shell === session) $("#panel [data-act=term-end]").disabled = false;
+        session.notice = "Could not end shell. " + e.message;
+        terminalStatus(session);
         session.wake();
         throw e;
       }
     }
   }
-  if (shell === session) closePanel();
+  if (shell === session) hideTerminal();
   disposeTerminal(session);
 }
 function closePanel(transition = false) {
   if (!panel) return;
   planView = null;
   const anchor = readingAnchor();
-  const restore =
-    panel === "terminal"
-      ? "terminal"
-      : panel === "plan"
-        ? "show-plan"
-        : "files";
+  const restore = panel === "plan" ? "show-plan" : "files";
   const returnFocus = $("#panel").contains(document.activeElement);
-  if (shell) {
-    const s = shell;
-    shell = null;
-    s.resize.disconnect();
-    if (s.ended) disposeTerminal(s);
-  }
   if (!transition && activeReview && history.state?.review)
     history.replaceState(null, "", routeUrl());
   activeReview = null;
   if (!transition) reviewFolder = "";
+  filesView = updateReference = null;
+  if (!transition || reviewFolder !== state?.folder) knownChanges.clear();
   panel = "";
-  folderPath = folderRoot = reviewPath = reviewCommit = "";
+  folderRoot = reviewPath = reviewCommit = "";
   $("#panel").hidden = true;
   syncPanel();
   restoreReading(anchor);
@@ -4937,7 +5043,7 @@ function closePanel(transition = false) {
 }
 function panelBase(kind, title, back = false) {
   const anchor = readingAnchor();
-  if (kind !== "terminal") rememberReview(kind);
+  rememberReview(kind);
   panel = kind;
   renderBar(item());
   $("#panel").hidden = false;
@@ -4957,22 +5063,20 @@ function panelBase(kind, title, back = false) {
   ];
   $("#panel").setAttribute("aria-label", pane);
   $("#panel").innerHTML =
-    (kind !== "terminal"
-      ? '<nav class="destinations" aria-label="Review">' +
-        destinations
-          .map(
-            ([name, act, label]) =>
-              '<button data-act="' +
-              act +
-              '"' +
-              (kind === name ? ' aria-current="true"' : "") +
-              ">" +
-              label +
-              "</button>",
-          )
-          .join("") +
-        "</nav>"
-      : "") +
+    '<nav class="destinations" aria-label="Review">' +
+    destinations
+      .map(
+        ([name, act, label]) =>
+          '<button data-act="' +
+          act +
+          '"' +
+          (kind === name ? ' aria-current="true"' : "") +
+          ">" +
+          label +
+          "</button>",
+      )
+      .join("") +
+    "</nav>" +
     '<div class="panelbar line">' +
     (back ? ib(filesTab ? "parent" : "review-back", "Back", "back") : "") +
     icon(
@@ -4989,9 +5093,7 @@ function panelBase(kind, title, back = false) {
     '">' +
     esc(title) +
     '</strong><span class="end"></span>' +
-    (kind === "terminal"
-      ? button("term-end", "End terminal", "stop", "", "small danger")
-      : ib("reload-panel", "Refresh", "refresh")) +
+    ib("reload-panel", "Refresh", "refresh") +
     ib("panel-close", "Close panel", "close") +
     '</div><div id="panelbody" tabindex="-1"></div>';
   syncPanel();
@@ -5129,7 +5231,10 @@ async function panelError(el, error) {
   }
   if (id === selected && credential === auth) toast(error.message);
 }
-let reviewFolder = "",
+const knownChanges = new Map();
+let filesView,
+  updateReference,
+  reviewFolder = "",
   reviewCommit = "",
   reviewPath = "";
 async function changes(commit = "", path = "") {
@@ -5146,7 +5251,7 @@ async function changes(commit = "", path = "") {
   );
   el.innerHTML = '<p class="blank">Reading repository…</p>';
   try {
-    const current = () => el.isConnected && selected === id;
+    const current = () => el.isConnected && selected === id && worker(item());
     async function read(after = 0, cursor = "") {
       let r = await api("changes", {
         id,
@@ -5175,67 +5280,64 @@ async function changes(commit = "", path = "") {
         }
         r = await api("changes", { id, token: r.pending });
       }
+      if (current() && folder !== state.folder)
+        throw Object.assign(
+          new Error("The project folder changed. Reopen review."),
+          { status: 409 },
+        );
       return current() ? r : null;
     }
     const r = await read();
     if (!r) return;
+    if (!commit) {
+      knownChanges.clear();
+      for (const f of r.files) knownChanges.set(f.path, gitStatus(f.status));
+    }
+    const comparison = commit
+      ? "Commit " + commit.slice(0, 8)
+      : "Working tree vs. HEAD";
     if (path) {
-      const pages = [r];
-      function display(index) {
-        const r = pages[index];
-        let inHunk = index > 0 && pages[index - 1].inHunk;
-        const lines = r.patch.split("\n").map((line) => {
-          if (line.startsWith("@@")) inHunk = true;
-          const style = line.startsWith("@@")
-            ? "hunk"
-            : inHunk && line.startsWith("+")
-              ? "added"
-              : inHunk && line.startsWith("-")
-                ? "removed"
-                : "";
-          return '<span class="' + style + '">' + esc(line) + "</span>";
-        });
-        r.inHunk = inHunk;
-
-        const controls =
-          r.patchTruncated || index > 0
-            ? '<div class="file-actions"><span>Page ' +
-              (index + 1) +
-              "</span>" +
-              (index > 0
-                ? '<button class="small outline" data-prev>Previous page</button>'
-                : "") +
-              (r.patchTruncated
-                ? '<button class="small outline" data-next>Next page</button>'
-                : "") +
-              "</div>" +
-              (r.patchTruncated
-                ? '<p role="status">More of this patch is available.</p>'
-                : "")
-            : "";
-        el.innerHTML = r.patch
-          ? controls + '<pre class="diff">' + lines.join("\n") + "</pre>"
-          : '<p class="blank">This file no longer has changes.</p>';
-        el.scrollTop = 0;
-        const prev = el.querySelector("[data-prev]");
-        const next = el.querySelector("[data-next]");
-        if (prev) prev.onclick = () => display(index - 1);
-        if (next)
-          next.onclick = async () => {
-            if (pages[index + 1]) return display(index + 1);
-            next.disabled = true;
-            if (prev) prev.disabled = true;
-            try {
-              const page = await read(r.nextOffset, r.patchCursor);
-              if (!page) return;
-              pages.push(page);
-              display(index + 1);
-            } catch (e) {
-              await panelError(el, e);
-            }
-          };
-      }
-      display(0);
+      const canInsert = () =>
+        current() &&
+        folder === state.folder &&
+        connected &&
+        !navigation &&
+        !busy &&
+        !pendingSend &&
+        !$("#composer").hidden &&
+        !item().running &&
+        mode === "prompt" &&
+        !modeTurn;
+      updateReference = patchReview(el, r, {
+        read,
+        path,
+        comparison,
+        canInsert,
+        copy,
+        async insert(reference) {
+          try {
+            await refresh(true);
+            if (!canInsert())
+              return toast(
+                "Check the project and audience before inserting a reference.",
+                true,
+              );
+            const suffix =
+              (prompt.value && !prompt.value.endsWith("\n") ? "\n" : "") +
+              reference;
+            prompt.setRangeText(
+              suffix,
+              prompt.value.length,
+              prompt.value.length,
+              "end",
+            );
+            prompt.dispatchEvent(new Event("input", { bubbles: true }));
+            toast("Reference added to the draft.");
+          } catch (e) {
+            showError(e);
+          }
+        },
+      });
       return;
     }
     const title = commit ? r.history.at(-1).subject : "Current project changes";
@@ -5257,7 +5359,9 @@ async function changes(commit = "", path = "") {
     el.innerHTML =
       "<h3>" +
       esc(title) +
-      "</h3>" +
+      '</h3><p class="dim comparison">' +
+      esc(comparison) +
+      "</p>" +
       (commit
         ? ""
         : '<p class="dim checkoutNote">This checkout can include earlier work and edits by others, even in files the agent touched.</p>' +
@@ -5267,10 +5371,11 @@ async function changes(commit = "", path = "") {
           (f) =>
             '<button class="row" data-act="patch" data-id="' +
             esc(f.path) +
-            '"><code>' +
-            esc(f.status) +
-            "</code>" +
+            '">' +
             ell(f.path) +
+            "<small>" +
+            esc(gitStatus(f.status)) +
+            "</small>" +
             "</button>",
         )
         .join("") || '<p class="blank">No changes</p>') +
@@ -5296,54 +5401,53 @@ async function changes(commit = "", path = "") {
             )
             .join(""));
   } catch (e) {
-    await panelError(el, e);
+    if (e.status === 409 || !el.isConnected) return panelError(el, e);
+    el.innerHTML =
+      '<p class="error">Changes unavailable. Refresh to try again.</p><details><summary>Details</summary><pre>' +
+      esc(e.message) +
+      "</pre></details>";
   }
 }
-async function files(path = "") {
+function files() {
   const id = selected;
-  // Carry the folder shown in Files through all subsequent Changes views.
-  // Use the separate folderRoot token for file transfers.
   if (!activeReview) reviewFolder = state.folder;
+  const folder = reviewFolder;
   closePanel(true);
-  const el = panelBase("files", path || "Files", !!path);
-  folderPath = path;
-  try {
-    const r = await api("files", { id, text: path, folder: reviewFolder });
-    if (!el.isConnected || id !== selected) return;
-    folderRoot = r.root;
-    if (r.directory) {
-      const upload = button("upload", "Upload here", "up", "", "outline");
-      const ordered = r.files.sort(
-        (a, b) =>
-          Number(b.directory) - Number(a.directory) ||
-          a.name.localeCompare(b.name),
-      );
-      el.innerHTML =
-        '<div class="file-actions">' +
-        upload +
-        "</div>" +
-        (r.truncated
-          ? '<p role="status">Showing only the first 5,000 entries. This folder has more items.</p>'
-          : "") +
-        (ordered
-          .map((f) =>
-            button(
-              "path",
-              f.name,
-              f.directory ? "folder" : "file",
-              (path ? path + "/" : "") + f.name,
-            ),
-          )
-          .join("") || '<p class="blank">Empty folder</p>');
-    } else {
-      el.innerHTML =
-        '<div class="file-actions">' +
+  const el = panelBase("files", "Files", true);
+  const back = $("#panel [data-act=parent]");
+  back.hidden = true;
+  filesView = fileTree(el, {
+    root: folder.split("/").at(-1) || "Project",
+    icon,
+    back,
+    upload: button("upload", "Upload here", "up", "", "outline"),
+    statuses: knownChanges,
+    async read(path) {
+      try {
+        const r = await api("files", { id, text: path, folder });
+        if (!el.isConnected || id !== selected || !worker(item())) return;
+        if (state.folder !== folder || (folderRoot && r.root !== folderRoot))
+          throw Object.assign(
+            new Error("The project folder changed. Reopen Files."),
+            { status: 409 },
+          );
+        folderRoot = r.root;
+        return r;
+      } catch (e) {
+        if (e.status === 409) return panelError(el, e);
+        throw e;
+      }
+    },
+    actions(preview, path, r) {
+      const controls = document.createElement("div");
+      controls.className = "file-actions";
+      controls.innerHTML =
         button("download", "Download", "down", path, "outline") +
         (!$("#composer").hidden && !item()?.running && mode === "prompt"
           ? button("attach-path", "Attach to prompt", "plus", path, "outline")
-          : "") +
-        "</div>";
-      const attachButton = el.querySelector('[data-act="attach-path"]');
+          : "");
+      preview.append(controls);
+      const attachButton = controls.querySelector('[data-act="attach-path"]');
       if (attachButton) {
         attachButton.dataset.size = r.size;
         if (!r.preview && r.size > textLimit) {
@@ -5351,16 +5455,11 @@ async function files(path = "") {
           const note = document.createElement("p");
           note.setAttribute("role", "status");
           note.textContent = textLimitMessage;
-          el.append(note);
+          preview.append(note);
         }
       }
-      const pre = document.createElement("pre");
-      pre.textContent = r.preview || r.text;
-      el.append(pre);
-    }
-  } catch (e) {
-    await panelError(el, e);
-  }
+    },
+  });
 }
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -5372,77 +5471,110 @@ function loadScript(src) {
   });
 }
 async function terminal() {
-  closePanel();
   const id = selected,
     folder = state.folder,
-    root = instance,
-    el = panelBase("terminal", "Terminal");
+    root = instance;
   const previous = terminals.get(id);
-  if (previous) {
-    shell = previous;
-    el.replaceWith(previous.el);
-    previous.heading = $("#panel .panelbar strong");
-    $("#panel [data-act=term-end]").disabled = previous.closing;
-    previous.resize.observe(previous.el);
-    previous.fit.fit();
-    previous.term.focus();
-    previous.wake();
+  if (previous && previous.folder === folder && previous.root === root) {
+    showTerminal(previous);
     return;
   }
-  if (!window.Terminal) await loadScript("/xterm.js");
-  if (!window.FitAddon) await loadScript("/fit.js");
-  if (!el.isConnected) return;
-  let token;
-  try {
-    ({ token } = await api("term-open", { id, folder, root }));
-  } catch (e) {
-    return panelError(el, e);
-  }
-  if (!el.isConnected) {
-    await api("term-close", { id, token });
-    return;
-  }
-  el.classList.add("shell");
-  const term = new window.Terminal({
-    fontSize: 13,
-    fontFamily: "Menlo, monospace",
-    cursorBlink: true,
-    theme: { background: "#201e1d", foreground: "#fffaf8" },
-  });
-  const fit = new window.FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(el);
-  fit.fit();
-  term.focus();
-  const resize = new ResizeObserver(() => fit.fit());
-  resize.observe(el);
-  const s = (shell = {
-    term,
+  if (previous) disposeTerminal(previous);
+  const el = document.createElement("div");
+  el.className = "shell";
+  const s = {
     id,
-    token,
-    resize,
+    folder,
+    root,
     el,
-    fit,
+    size: 13,
+    reader: readLocal("bloodwaffle.terminalReader") === "1",
+    status: "Connecting…",
+    notice: "",
     ended: false,
     closing: false,
     pending: null,
-    heading: $("#panel .panelbar strong"),
-    cancel: () => clearTimeout(timer),
-    wake: () => {
-      clearTimeout(timer);
-      run(exchange);
-    },
-  });
+  };
+  // Reserve the slot before loading the scripts. A hide and immediate return
+  // during term-open must not create two processes.
   terminals.set(id, s);
+  showTerminal(s);
+  const current = () => terminals.get(id) === s;
+  try {
+    if (!window.Terminal) await loadScript("/xterm.js");
+    if (!window.FitAddon) await loadScript("/fit.js");
+    if (!current()) return;
+    s.token = (await api("term-open", { id, folder, root })).token;
+  } catch (e) {
+    if (!current()) return;
+    if (e.status === 409) {
+      disposeTerminal(s);
+      await refresh(true);
+      if (id === selected) toast(e.message);
+    } else {
+      s.status = "Could not connect";
+      s.ended = true;
+      s.notice = e.message;
+      terminalStatus(s);
+    }
+    return;
+  }
+  const token = s.token;
+  if (!current()) {
+    if (instance === root) await api("term-close", { id, token });
+    return;
+  }
+  const term = (s.term = new window.Terminal({
+    fontSize: s.size,
+    fontFamily: "Menlo, monospace",
+    cursorBlink: !motion.matches,
+    theme: terminalColors(),
+    screenReaderMode: s.reader,
+  }));
+  const fit = (s.fit = new window.FitAddon.FitAddon());
+  term.loadAddon(fit);
+  term.open(el);
+  term.textarea.setAttribute("aria-label", "Terminal in " + folder);
+  term.textarea.setAttribute("aria-describedby", "terminalHelp");
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.key !== "F6" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
+      return true;
+    if (e.type === "keydown") {
+      e.preventDefault();
+      control("hide").focus();
+    }
+    return false;
+  });
+  s.resize = new ResizeObserver(() => refit(s));
+  if (s === shell) {
+    s.resize.observe(el);
+    fit.fit();
+    if (!modal.open && !document.hidden && !$("#terminalDock").hidden)
+      term.focus();
+  }
   let input = "",
     packet = null,
     serial = 0,
     delay = 0,
     timer;
+  s.cancel = () => clearTimeout(timer);
+  s.wake = () => {
+    clearTimeout(timer);
+    run(exchange);
+  };
+  function finish(status, notice) {
+    s.status = status;
+    s.notice = notice;
+    s.ended = true;
+    term.options.disableStdin = true;
+    terminalStatus(s);
+  }
   term.onData((d) => {
     if (s.ended || s.closing || s !== shell) return;
     if (input.length + d.length > 65536) {
-      toast("Terminal input is full. Wait for the connection to catch up.");
+      s.notice =
+        "Terminal input is full. New input was discarded. Check the command before continuing.";
+      terminalStatus(s);
       return;
     }
     input += d;
@@ -5451,7 +5583,7 @@ async function terminal() {
     run(exchange);
   });
   async function exchange() {
-    if (terminals.get(id) !== s || s.pending || s.ended || s.closing) return;
+    if (!current() || s.pending || s.ended || s.closing) return;
     try {
       if (!packet) {
         packet = {
@@ -5467,23 +5599,25 @@ async function terminal() {
       }
       s.pending = api("term", packet);
       const r = await s.pending;
-      if (terminals.get(id) !== s) return;
+      if (!current()) return;
       delay = 0;
-      s.heading.textContent = "Terminal";
       if (r.ended) {
-        s.ended = true;
-        if (s !== shell) {
-          disposeTerminal(s);
-          return;
-        }
-        term.writeln("\r\n[Process exited]");
+        finish(
+          "Exited",
+          "The process exited. Pending input may not have been delivered.",
+        );
         return;
       }
       if (r.serial !== serial) {
-        if (s === shell) closePanel();
-        disposeTerminal(s);
-        toast("Terminal response was out of order.");
+        finish(
+          "Disconnected",
+          "Terminal response was out of order. Check for pending changes before restarting.",
+        );
         return;
+      }
+      if (s.status !== "Connected") {
+        s.status = "Connected";
+        terminalStatus(s);
       }
       const busy = r.data || packet.text;
       packet = null;
@@ -5495,26 +5629,33 @@ async function terminal() {
         input ? 0 : busy ? 25 : foreground ? 140 : 1200,
       );
     } catch (e) {
-      if (terminals.get(id) !== s) return;
+      if (!current()) return;
       if (
         !e.status ||
         e.status === 408 ||
         e.status === 429 ||
         e.status >= 500
       ) {
-        s.heading.textContent = "Terminal · Reconnecting…";
+        s.status = "Reconnecting…";
+        terminalStatus(s);
         delay = Math.min(5000, delay ? delay * 2 : 250);
         timer = setTimeout(() => run(exchange), delay);
         return;
       }
-      const visible = s === shell;
-      if (visible) closePanel();
-      disposeTerminal(s);
-      if (visible) throw e;
+      if (e.status === 401 || e.status === 403) {
+        disposeTerminal(s);
+        throw e;
+      }
+      finish(
+        e.status === 404 ? "Expired" : "Disconnected",
+        (e.status === 404 ? "This shell is no longer available." : e.message) +
+          " Input delivery is uncertain. Check your work before restarting.",
+      );
     } finally {
       s.pending = null;
     }
   }
+  terminalStatus(s);
   await exchange();
 }
 function selectList(title, rows, action) {
@@ -5926,6 +6067,8 @@ async function act(key, value, size, trigger) {
       selectSuggestion(id);
       break;
     case "attach-path":
+      if (!trigger.isConnected || reviewFolder !== state.folder)
+        return toast("The project folder changed. Reopen Files.", true);
       attach([{ path: value, size, root: folderRoot }]);
       break;
     case "attach-device":
@@ -5945,6 +6088,8 @@ async function act(key, value, size, trigger) {
       chooseFiles(true);
       break;
     case "download":
+      if (!trigger.isConnected || reviewFolder !== state.folder)
+        return toast("The project folder changed. Reopen Files.", true);
       await downloadFile(value);
       break;
     case "model":
@@ -6099,13 +6244,13 @@ async function act(key, value, size, trigger) {
     case "reload-panel":
       if (panel === "changes") await changes(reviewCommit, reviewPath);
       else if (panel === "plan") await showPlan();
-      else await files(folderPath);
+      else await filesView?.refresh();
       break;
     case "show-plan":
       await showPlan();
       break;
     case "browse":
-      await files(folderPath);
+      await files();
       break;
     case "review-project":
       if (
@@ -6131,21 +6276,60 @@ async function act(key, value, size, trigger) {
     case "review-back":
       await changes(reviewPath ? reviewCommit : "");
       break;
+    case "term-size":
+      terminalUI.toggle();
+      refit(shell);
+      break;
+    case "term-hide":
+      hideTerminal();
+      break;
+    case "term-smaller":
+    case "term-reset":
+    case "term-larger":
+      if (shell) {
+        shell.size =
+          key === "term-reset"
+            ? 13
+            : Math.max(
+                10,
+                Math.min(26, shell.size + (key === "term-smaller" ? -1 : 1)),
+              );
+        if (shell.term) shell.term.options.fontSize = shell.size;
+        terminalStatus(shell);
+        refit(shell);
+      }
+      break;
+    case "term-reader":
+      if (shell) {
+        shell.reader = !shell.reader;
+        writeLocal("bloodwaffle.terminalReader", shell.reader ? "1" : "0");
+        if (shell.term) shell.term.options.screenReaderMode = shell.reader;
+        terminalStatus(shell);
+      }
+      break;
+    case "term-restart":
+      if (shell?.ended && worker(item())) {
+        disposeTerminal(shell);
+        await terminal();
+      }
+      break;
     case "term-end":
       await endTerminal();
       break;
     case "terminal":
-      if (panel === "terminal") closePanel();
+      if (shell) hideTerminal();
       else await terminal();
       break;
     case "panel-close":
       dismissPanel();
       break;
     case "parent":
-      await files(folderPath.split("/").slice(0, -1).join("/"));
+      filesView?.back();
       break;
+    case "folder":
     case "path":
-      await files(value);
+      if (trigger.isConnected)
+        await filesView?.activate(trigger.closest('[role="treeitem"]'));
       break;
   }
 }
@@ -6166,7 +6350,7 @@ document.addEventListener("keydown", (e) => {
     e.defaultPrevented ||
     e.isComposing ||
     discard.open ||
-    e.target.closest?.('[role="menu"]')
+    e.target.closest?.('[role="menu"], .xterm')
   )
     return;
   if (
@@ -6193,7 +6377,8 @@ document.addEventListener("keydown", (e) => {
     if (app.classList.contains("open")) {
       setDrawer(false);
       $("#bar .collapse").focus();
-    } else if (panel) dismissPanel();
+    } else if (shell && $("#terminalDock").contains(e.target)) hideTerminal();
+    else if (panel) dismissPanel();
   }
 });
 for (const elem of document.querySelectorAll("[data-icon]"))
@@ -6591,7 +6776,7 @@ function chooseFiles(upload) {
   const picker = document.createElement("input"),
     id = selected,
     root = folderRoot,
-    folder = folderPath;
+    folder = filesView?.folder();
   picker.type = "file";
   picker.multiple = !upload;
   picker.onchange = () =>
@@ -6599,7 +6784,11 @@ function chooseFiles(upload) {
       if (!picker.files.length || selected !== id) return;
       if (upload) {
         const file = await loadFile(picker.files[0]);
-        if (selected !== id || panel !== "files" || folderPath !== folder)
+        if (
+          selected !== id ||
+          panel !== "files" ||
+          filesView?.folder() !== folder
+        )
           return;
         if (
           !(await ask(
@@ -6618,8 +6807,12 @@ function chooseFiles(upload) {
           name: file.name,
           text: file.data,
         });
-        if (selected === id && panel === "files" && folderPath === folder)
-          await files(folder);
+        if (
+          selected === id &&
+          panel === "files" &&
+          filesView?.folder() === folder
+        )
+          await filesView.refresh();
       } else await attachLocal([...picker.files], id);
     });
   picker.click();
@@ -6665,9 +6858,16 @@ async function attachLocal(files, id) {
   }
 }
 async function downloadFile(path) {
-  const id = selected;
-  const r = await api("download", { id, root: folderRoot, folder: path });
-  if (id !== selected || !worker(item())) return;
+  const id = selected,
+    root = folderRoot;
+  const r = await api("download", { id, root, folder: path });
+  if (
+    id !== selected ||
+    !worker(item()) ||
+    root !== folderRoot ||
+    reviewFolder !== state.folder
+  )
+    return;
   const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
   saveDownload(bytes, downloadName(path.split("/").at(-1)));
 }

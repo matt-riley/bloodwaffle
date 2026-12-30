@@ -1,16 +1,17 @@
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canBeLatest, verifyArchives } from "./publish.mjs";
 import { inspectArchives } from "./sign-macos.mjs";
 
-export function renderTap(
-  env,
-  latest,
-  dir = "dist",
-  inspect = inspectArchives,
-  history = [latest],
-) {
+const archiveNames = [
+  "bloodwaffle_darwin_arm64.tar.gz",
+  "bloodwaffle_linux_amd64.tar.gz",
+  "bloodwaffle_linux_arm64.tar.gz",
+];
+
+function checkTarget(env, latest, history) {
   const { GITHUB_REF: ref, GITHUB_SHA: sha } = env;
   const version = /^refs\/tags\/v(\d+\.\d+\.\d+)$/.exec(ref)?.[1];
   if (!version) throw new Error("Homebrew requires a stable release tag");
@@ -27,12 +28,10 @@ export function renderTap(
     throw new Error(
       "A newer stable release exists. Both tap updates are blocked.",
     );
-  const { digests, checksums } = verifyArchives(dir, sha, version);
-  if (readFileSync(join(dir, "checksums.txt"), "utf8") !== checksums)
-    throw new Error("Release checksums do not match the downloads");
-  // A retry must describe the actual downloads, even if signing has since
-  // been enabled or disabled for subsequent releases.
-  const { notarised } = inspect(dir, sha, version);
+  return { version, sha };
+}
+
+function renderFiles(version, digests, notarised) {
   const warning = notarised
     ? ""
     : `
@@ -101,17 +100,82 @@ ${warning}end
   return { formula, cask };
 }
 
+export function digestsFromRelease(latest) {
+  if (!Array.isArray(latest.assets) || latest.assets.length !== 4)
+    throw new Error(`${latest.tag_name} has incomplete release assets`);
+  const digests = new Map();
+  for (const { name, state, digest } of latest.assets) {
+    if (state !== "uploaded" || !/^sha256:[a-f0-9]{64}$/.test(digest))
+      throw new Error(`${latest.tag_name} is missing an uploaded asset digest`);
+    digests.set(name, digest.slice(7));
+  }
+  const manifest = archiveNames
+    .map((name) => {
+      const hash = digests.get(name);
+      if (!hash) throw new Error("Missing asset digest for " + name);
+      return hash + "  " + name + "\n";
+    })
+    .join("");
+  if (
+    createHash("sha256").update(manifest).digest("hex") !==
+    digests.get("checksums.txt")
+  )
+    throw new Error("Release checksums do not match the asset digests");
+  return digests;
+}
+
+export function renderTapFromApi(env, latest, history = [latest]) {
+  const { version } = checkTarget(env, latest, history);
+  const digests = digestsFromRelease(latest);
+  // Default to the ad-hoc Gatekeeper warning until macOS verification
+  // confirms a Developer ID signature and notarisation ticket.
+  return renderFiles(version, digests, false);
+}
+
+export function renderTap(
+  env,
+  latest,
+  dir = "dist",
+  inspect = inspectArchives,
+  history = [latest],
+) {
+  const { version, sha } = checkTarget(env, latest, history);
+  const { digests, checksums } = verifyArchives(dir, sha, version);
+  if (readFileSync(join(dir, "checksums.txt"), "utf8") !== checksums)
+    throw new Error("Release checksums do not match the downloads");
+  // A retry must describe the actual downloads, even if signing has since
+  // been enabled or disabled for subsequent releases.
+  const { notarised } = inspect(dir, sha, version);
+  return renderFiles(version, digests, notarised);
+}
+
 if (
   process.argv[1] &&
   pathToFileURL(process.argv[1]).href === import.meta.url
 ) {
-  const { formula, cask } = renderTap(
-    process.env,
-    JSON.parse(readFileSync(0, "utf8")),
-    "dist",
-    inspectArchives,
-    JSON.parse(readFileSync(process.argv[2], "utf8")).flat(),
-  );
-  writeFileSync("bloodwaffle.rb", formula);
-  writeFileSync("bloodwaffle-app.rb", cask);
+  const mode = process.argv[2];
+  const latest = JSON.parse(readFileSync(0, "utf8"));
+  if (mode === "--from-api") {
+    const history = JSON.parse(readFileSync(process.argv[3], "utf8")).flat();
+    const { formula, cask } = renderTapFromApi(process.env, latest, history);
+    writeFileSync("bloodwaffle.rb", formula);
+    writeFileSync("bloodwaffle-app.rb", cask);
+  } else if (mode === "--verify-macos") {
+    const history = JSON.parse(readFileSync(process.argv[3], "utf8")).flat();
+    const { version, sha } = checkTarget(process.env, latest, history);
+    const digests = digestsFromRelease(latest);
+    const { notarised } = inspectArchives("dist", sha, version);
+    const { cask } = renderFiles(version, digests, notarised);
+    writeFileSync("bloodwaffle-app.rb", cask);
+  } else {
+    const { formula, cask } = renderTap(
+      process.env,
+      latest,
+      "dist",
+      inspectArchives,
+      JSON.parse(readFileSync(process.argv[2], "utf8")).flat(),
+    );
+    writeFileSync("bloodwaffle.rb", formula);
+    writeFileSync("bloodwaffle-app.rb", cask);
+  }
 }

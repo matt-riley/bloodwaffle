@@ -74,10 +74,65 @@ extension NativeIntegration {
             precondition(active.isFindBarVisible && !inactive.isFindBarVisible)
             active.isFindBarVisible = false
         }
+        await verifyGutter(window: window)
         let oldPane = view.highlight()
         scroll.removeFromSuperview()
         await oldPane?.value
         precondition(oldPane?.isCancelled == true)
         precondition(!window.isVisible && document.string == "Notes" && view.string == code)
+    }
+
+    private static func verifyGutter(window: NSWindow) async {
+        let first = String(repeating: "line\r\n", count: 999)
+        let source = first + "\t🧇" + String(repeating: "x", count: 160) + "\r\n"
+        let coordinator = EditorTextView.Coordinator()
+        let (scroll, view) = EditorTextView.makeBuffer(text: source, path: "notes.txt", editable: true, delegate: coordinator)
+        scroll.frame = NSRect(x: 0, y: 0, width: 280, height: 240)
+        window.contentView?.addSubview(scroll)
+        defer { scroll.removeFromSuperview() }
+        guard let gutter = scroll.verticalRulerView as? EditorGutter else { preconditionFailure("Missing line numbers") }
+        precondition(scroll.rulersVisible && scroll.hasVerticalRuler && gutter.ruleThickness >= 44)
+        let point = NSRange(location: first.utf16.count + 3, length: 0)
+        view.setSelectedRange(point)
+        view.scrollRangeToVisible(NSRange(location: source.utf16.count, length: 0))
+        precondition(view.positionLabel == "Ln 1000, Col 3")
+        let rows = gutter.visibleLines()
+        guard let wrapped = rows.first(where: { $0.number == 1000 }),
+              let blank = rows.first(where: { $0.number == 1001 }) else { preconditionFailure("Missing final lines") }
+        precondition(rows.filter { $0.number == 1000 }.count == 1 && rows.count < 20)
+        precondition(blank.rect.minY - wrapped.rect.minY > 19)
+        let selected = NSRange(location: first.utf16.count, length: 3)
+        view.setSelectedRange(selected)
+        view.tabUndo.removeAllActions()
+        view.insertText("Y", replacementRange: selected)
+        view.breakUndoCoalescing()
+        let range = view.selectedRange()
+        let changed = view.string
+        let originalWidth = gutter.ruleThickness
+        let zoom = NSMenuItem(title: "Larger", action: #selector(WorkspaceTextView.zoomSource(_:)), keyEquivalent: "+")
+        zoom.tag = 2
+        precondition(window.makeFirstResponder(view) && view.validateMenuItem(zoom))
+        precondition(window.firstResponder?.tryToPerform(zoom.action!, with: zoom) == true)
+        precondition(view.font?.pointSize == 15 && gutter.ruleThickness > originalWidth)
+        precondition(view.selectedRange() == range && view.string.utf16.elementsEqual(changed.utf16))
+        view.resizeSource(by: 0)
+        precondition(view.font?.pointSize == 13 && view.selectedRange() == range)
+        view.undo(nil)
+        precondition(view.string.utf16.elementsEqual(source.utf16) && view.tabUndo.canRedo)
+        view.string = "hello\n"
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        precondition(gutter.ruleThickness < originalWidth && gutter.visibleLines().map(\.number) == [1, 2])
+        view.setMarkedText("試", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 0, length: 0))
+        precondition(view.hasMarkedText() && !view.validateMenuItem(zoom))
+        view.resizeSource(by: 2)
+        precondition(view.hasMarkedText() && view.font?.pointSize == 13)
+        view.unmarkText()
+        view.string = "A\r\nB\r\nC\r\nD\r\nE"
+        view.textStorage?.replaceCharacters(in: NSRange(location: 4, length: 1), with: "\n")
+        precondition(gutter.lineCount == 6 && gutter.line(at: 10) == 5)
+        view.textStorage?.replaceCharacters(in: NSRange(location: 4, length: 1), with: "")
+        precondition(gutter.lineCount == 5 && gutter.line(at: 9) == 4)
     }
 }

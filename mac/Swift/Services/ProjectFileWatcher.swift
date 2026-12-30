@@ -24,7 +24,11 @@ enum ProjectFileWatcher {
         }
     }
 
+    static let defaultRetryDelay: Duration = .seconds(3)
+    static let defaultDebounceDelay: Duration = .milliseconds(150)
+
     static func observe(folder: String, path: String, initial: Bool = true,
+                        retryDelay: Duration = defaultRetryDelay,
                         onChange: @escaping @MainActor () async -> Void) async {
         guard !folder.isEmpty, folder.hasPrefix("/"), path.isEmpty ||
                 EditorLocation(path: path, range: NSRange()).isProjectPath else { return }
@@ -71,7 +75,7 @@ enum ProjectFileWatcher {
             // descriptors. Retry until native observation is available again.
             if !parentOK || (!fileOK && (previous != nil || path.isEmpty)) {
                 retry = Task {
-                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    do { try await Task.sleep(for: retryDelay) } catch { return }
                     sender.yield(())
                 }
             }
@@ -82,7 +86,7 @@ enum ProjectFileWatcher {
         if initial && !Task.isCancelled { await onChange() }
         for await _ in events {
             // Let editors finish their truncate/write or temporary-file rename.
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            do { try await Task.sleep(for: defaultDebounceDelay) } catch { return }
             disconnect()
             connect()
             await onChange()

@@ -291,6 +291,10 @@ export async function setup(
     );
   const { port, base, link } = await available(firstPort);
   return {
+    async waitForExit() {
+      await until(() => proc.exitCode !== null || proc.signalCode !== null);
+      assert.equal(proc.exitCode, 0, "server must shut down cleanly");
+    },
     async crash() {
       const exited = once(proc, "exit");
       proc.kill("SIGKILL");

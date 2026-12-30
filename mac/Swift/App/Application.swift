@@ -107,7 +107,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 Self.report("Desktop signed in, opening workspace")
                 newWindow()
                 guard let (window, store) = windows.first else { stop(); return }
-                for _ in 0..<160 {
+                for _ in 0..<640 {
                     guard !stopping, !Task.isCancelled else { return }
                     if let state = store.detail, !state.rows.isEmpty, state.current != nil {
                         window.contentView?.layoutSubtreeIfNeeded()
@@ -117,7 +117,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                         }
                     }
                     if store.offline != nil { break }
-                    try await Task.sleep(for: .milliseconds(100))
+                    try await Task.sleep(for: .milliseconds(25))
                 }
                 if status != 0 { Self.report(store.offline ?? "The native workspace did not load.") }
                 else { Self.report("Desktop workspace loaded") }
@@ -326,7 +326,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             if choice == .discard { button.hasDestructiveAction = true }
             answers.append(choice)
         }
-        if item.kind == .messages {
+        if item.kind == .commit {
+            alert.messageText = "Discard commit messages?"
+            detail += "Closing this window removes its unsaved commit messages for all projects. Cancel to continue editing."
+        } else if item.kind == .messages {
             if item.canKeep { button("Keep Drafts", .keep) }
             detail += item.canKeep ? "Your private drafts can reopen on this Mac." :
                 "Some drafts are only in memory. Cancel to continue editing or copy them before closing."
@@ -466,7 +469,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func closeTabOrWindow() {
         guard !savingToQuit, let key = NSApp.keyWindow else { return }
-        if let parent = key.sheetParent, let store = windows[parent], store.fileEditor != nil {
+        if let store = windows[key], store.editorFocused {
             store.closeTabRequest += 1
         } else if let parent = key.sheetParent, let store = windows[parent], store.editor != nil {
             store.closeTabRequest += 1
@@ -499,6 +502,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         guard item.action == #selector(command(_:)) else { return true }
         guard let store = commandTarget, let action = WorkspaceCommand(rawValue: item.tag) else { return false }
+        if action == .terminal { item.title = action.label(in: store) }
         return action.enabled(in: store)
     }
 
@@ -623,6 +627,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                                      keyEquivalent: "")
             item.tag = size.rawValue
             item.target = self
+        }
+        let editorSizes = NSMenu(title: "Editor Text Size")
+        view.addItem(withTitle: editorSizes.title, action: nil, keyEquivalent: "").submenu = editorSizes
+        for (title, delta, key) in [("Larger", 1, "+"), ("Smaller", -1, "-"), ("Reset", 0, "")] {
+            let item = editorSizes.addItem(withTitle: title, action: #selector(WorkspaceTextView.zoomSource(_:)),
+                                           keyEquivalent: key)
+            item.tag = delta
         }
         let window = menu("Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

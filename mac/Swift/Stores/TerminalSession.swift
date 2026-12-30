@@ -13,6 +13,27 @@ final class TerminalSession {
     private(set) var ended = false
     private(set) var connected = false
     private(set) var failure: String?
+    var preferredHeight: CGFloat = 220
+    var maximised = false
+    var confirmEnd = false
+    var focused = false
+    var focusRequest = 0
+    @ObservationIgnored let workFocus = WorkspaceFocus()
+
+    var status: String {
+        if ended { return failure == nil ? "Exited" : "Disconnected" }
+        if retry > 0 { return "Reconnecting…" }
+        return connected ? "Connected" : "Connecting…"
+    }
+
+    func maximumDockHeight(in available: CGFloat) -> CGFloat {
+        // Leave the work switcher, editor controls and save row above the seam.
+        max(140, available - 345)
+    }
+
+    func dockHeight(in available: CGFloat) -> CGFloat {
+        maximised ? available : min(maximumDockHeight(in: available), max(140, preferredHeight))
+    }
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var visible = true
     @ObservationIgnored private var pending = ""
@@ -120,7 +141,11 @@ final class TerminalSession {
                 }
             }
         } catch {
-            if !stopped { failure = error.localizedDescription }
+            if !stopped {
+                failure = error.localizedDescription + (connected
+                    ? " Some input may have reached the shell. Check your work before restarting."
+                    : " Check the workspace connection before restarting.")
+            }
         }
         ended = true
         connected = false

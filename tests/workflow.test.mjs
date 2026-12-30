@@ -26,24 +26,57 @@ const branch = "refs/heads/main";
 const repo = "matt-riley/bloodwaffle";
 const homebrew = parse(readFileSync(".github/workflows/homebrew.yml", "utf8"));
 test("the tap publishes only the verified formula and cask", () => {
-  const { verify, publish } = homebrew.jobs;
-  assert.equal(publish.needs, "verify");
+  const { verify, "verify-macos": verifyMac, publish } = homebrew.jobs;
+  assert.equal(verify["runs-on"], "ubuntu-24.04");
+  assert.equal(verifyMac["runs-on"], "macos-26");
+  assert.doesNotMatch(JSON.stringify(homebrew), /macos-latest/);
+  assert.equal(verifyMac.needs, "verify");
+  assert.deepEqual(publish.needs, ["verify", "verify-macos"]);
   assert.deepEqual(
     publish.steps.slice(1).map(({ env }) => [env.TAP_PATH, env.CONTENT]),
     [
       ["Formula/bloodwaffle.rb", "${{ needs.verify.outputs.formula }}"],
-      ["Casks/bloodwaffle-app.rb", "${{ needs.verify.outputs.cask }}"],
+      [
+        "Casks/bloodwaffle-app.rb",
+        "${{ needs.verify-macos.outputs.cask || needs.verify.outputs.cask }}",
+      ],
     ],
   );
   assert.equal(publish.steps[1].run, publish.steps[2].run);
-  for (const name of ["formula", "cask"])
+  for (const name of ["formula", "cask", "darwin_digest"])
     assert.equal(
       verify.outputs[name],
       "${{ steps.prepare.outputs." + name + " }}",
     );
+  assert.equal(verifyMac.outputs.cask, "${{ steps.prepare.outputs.cask }}");
+  assert.equal(
+    jobAllows(verifyMac, {
+      needs: { verify: { result: "success" } },
+      vars: { MACOS_SIGNING: "disabled" },
+      github: { actor: "github-actions[bot]" },
+    }),
+    false,
+  );
+  assert.equal(
+    jobAllows(verifyMac, {
+      needs: { verify: { result: "success" } },
+      vars: { MACOS_SIGNING: "enabled" },
+      github: { actor: "github-actions[bot]" },
+    }),
+    true,
+  );
+  assert.equal(
+    jobAllows(verifyMac, {
+      needs: { verify: { result: "success" } },
+      vars: { MACOS_SIGNING: "disabled" },
+      github: { actor: "matt-riley" },
+    }),
+    true,
+  );
   assert.deepEqual(Object.keys(homebrew.on), ["workflow_dispatch"]);
   assert.deepEqual(homebrew.permissions, { contents: "read" });
-  for (const wf of [homebrew, ci, checks, workflow, releasePlease]) {
+  const ciImage = load("ci-image");
+  for (const wf of [homebrew, ci, checks, workflow, releasePlease, ciImage]) {
     for (const job of Object.values(wf.jobs))
       for (const step of [job, ...(job.steps || [])]) {
         if (step.uses === "./.github/workflows/checks.yml") continue;
@@ -57,6 +90,114 @@ test("the tap publishes only the verified formula and cask", () => {
       step.run?.includes("shellcheck script/*.sh scripts/*.sh tests/*.sh"),
     ),
   );
+});
+
+test("the CI image publishes and reports the verified multi-arch index digest", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bw-ci-image-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const digestDir = join(dir, "digests");
+  mkdirSync(digestDir);
+  const inputs = ["a".repeat(64), "b".repeat(64)];
+  for (const digest of inputs) writeFileSync(join(digestDir, digest), "");
+  const index = "sha256:" + "c".repeat(64);
+  const image = "ghcr.io/matt-riley/bloodwaffle-ci";
+  const tag = "d".repeat(40);
+  const summary = join(dir, "summary");
+  const calls = join(dir, "calls");
+  const step = load("ci-image").jobs.merge.steps.find(
+    ({ name }) => name === "Create and push manifest list",
+  );
+  assert(step?.run);
+  writeFileSync(
+    join(dir, "docker"),
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CALL_LOG, JSON.stringify(args) + "\\n");
+if (args.slice(0, 3).join(" ") === "buildx imagetools create") {
+  const metadata = args[args.indexOf("--metadata-file") + 1];
+  if (!args.includes("--metadata-file")) process.exit(2);
+  fs.writeFileSync(metadata, process.env.MOCK_METADATA);
+} else if (args.slice(0, 3).join(" ") === "buildx imagetools inspect") {
+  if (!args.includes("--raw")) process.exit(3);
+  process.stdout.write(process.env.MOCK_MANIFEST);
+  process.exit(Number(process.env.MOCK_INSPECT_EXIT));
+} else process.exit(4);
+`,
+    { mode: 0o700 },
+  );
+  const meta = JSON.stringify({
+    "containerimage.descriptor": { digest: index },
+  });
+  const manifest = (...architectures) =>
+    JSON.stringify({
+      manifests: [
+        ...architectures.map((architecture) => ({
+          platform: { os: "linux", architecture },
+        })),
+        { platform: { os: "unknown", architecture: "unknown" } },
+      ],
+    });
+  const run = (overrides = {}) => {
+    writeFileSync(summary, "");
+    writeFileSync(calls, "");
+    const result = spawnSync("bash", ["-c", step.run], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: dir + ":" + process.env.PATH,
+        DIGEST_DIR: digestDir,
+        IMAGE_REPOSITORY: image,
+        IMAGE_TAG: tag,
+        GITHUB_STEP_SUMMARY: summary,
+        CALL_LOG: calls,
+        MOCK_METADATA: meta,
+        MOCK_MANIFEST: manifest("amd64", "arm64"),
+        MOCK_INSPECT_EXIT: "0",
+        ...overrides,
+      },
+    });
+    return {
+      ...result,
+      summary: readFileSync(summary, "utf8"),
+      calls: readFileSync(calls, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map(JSON.parse),
+    };
+  };
+  const passed = run();
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.summary, new RegExp(image + "@" + index));
+  assert(!inputs.some((digest) => passed.summary.includes(digest)));
+  assert.equal(passed.calls.length, 2);
+  assert(passed.calls[0].includes(image + ":latest"));
+  assert(passed.calls[0].includes(image + ":" + tag));
+  for (const digest of inputs)
+    assert(passed.calls[0].includes(image + "@sha256:" + digest));
+  assert.deepEqual(passed.calls[1], [
+    "buildx",
+    "imagetools",
+    "inspect",
+    "--raw",
+    image + "@" + index,
+  ]);
+  for (const overrides of [
+    { MOCK_METADATA: "{}" },
+    {
+      MOCK_METADATA: JSON.stringify({
+        "containerimage.descriptor": { digest: "invalid" },
+      }),
+    },
+    { MOCK_MANIFEST: manifest("amd64") },
+    { MOCK_MANIFEST: manifest("arm64") },
+    { MOCK_INSPECT_EXIT: "1" },
+  ]) {
+    const failed = run(overrides);
+    assert.notEqual(failed.status, 0);
+    assert.equal(failed.summary, "");
+  }
 });
 
 test("a bad tap dispatch fails before checkout or credentials", () => {
@@ -357,14 +498,9 @@ test("each release commit has its own slot and publication is serialized", () =>
     release_sha: "${{ inputs.release_sha }}",
     no_cache: "${{ inputs.no_cache }}",
   });
-  const context = release(false);
-  assert(allows("track", context, false, false));
-  context.needs.publish.outputs.run = "";
-  assert(!allows("track", context, false, false));
-  assert.match(
-    jobs.track.steps.at(-1).run,
-    /gh run watch "\$RUN_ID".*--exit-status/,
-  );
+  assert.equal(jobs.track, undefined);
+  assert(!jobs["release-status"].needs.includes("track"));
+  assert.doesNotMatch(JSON.stringify(workflow), /TRACK_RESULT|gh run watch/);
 });
 
 test("only the Mac job can write packages, and CI leaves release commits alone", () => {
@@ -520,10 +656,17 @@ test("the browser and Mac checks use their own builds and matching runners", () 
     "build-linux-amd64",
   ]);
   assert.equal(jobs["mac-test"], undefined);
-  assert.deepEqual(jobs.web.strategy.matrix.browser.slice().sort(), [
-    "chromium",
-    "webkit",
-  ]);
+  assert.deepEqual(
+    jobs.web.strategy.matrix.include.map(({ browser, shard }) => [
+      browser,
+      shard,
+    ]),
+    [
+      ["chromium", "1/1"],
+      ["webkit", "1/2"],
+      ["webkit", "2/2"],
+    ],
+  );
   const runners = jobs["signed-smoke"].strategy.matrix.include;
   assert.deepEqual(runners.map(({ arch, runner }) => [arch, runner]).sort(), [
     ["arm64", "macos-26"],
@@ -580,7 +723,7 @@ test("the browser and Mac checks use their own builds and matching runners", () 
     }
     assert.equal(
       checkout[0].with["fetch-depth"],
-      name === "test-linux-amd64" ? 0 : undefined,
+      name === "test-linux-amd64" ? 1 : undefined,
       name,
     );
     assert(allows(name, pullRequest(), false, false), name);
@@ -669,6 +812,10 @@ test("Linux amd64 rehearses upgrades everywhere but only reuses binaries in CI",
     assert.equal(evaluate(cache.if, context), String(!release_sha));
     assert.equal(evaluate(upgrade.if, context), "true");
   }
+  const checkout = steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(checkout.with["fetch-depth"], 1);
   // The server and port tests need the packaged binary, not a new build.
   const unpack = steps.findIndex((step) => step.run?.includes("tar -xzf"));
   assert(unpack > 0 && !steps.some((step) => step.run === "npm run build"));
@@ -862,10 +1009,30 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
     };
     assert.equal(evaluate(reuse.if, context), "true", id);
   }
-  assert(steps.indexOf(key) < steps.indexOf(cache));
-  assert(steps.indexOf(cache) < steps.indexOf(reuse));
-  assert(steps.indexOf(reuse) < steps.indexOf(integration));
-  assert.equal(integration.if, undefined);
+  assert(
+    steps.indexOf(key) < steps.indexOf(cache) &&
+      steps.indexOf(cache) < steps.indexOf(reuse) &&
+      steps.indexOf(reuse) < steps.indexOf(integration),
+  );
+  const prIntegration = steps.find((step) =>
+    step.name?.includes("native integration on pull requests"),
+  );
+  assert(prIntegration);
+  assert.match(prIntegration.run, /BW_NATIVE_SERVER=/);
+  assert.match(prIntegration.run, /tests\/ci-native\.mjs/);
+  assert.doesNotMatch(prIntegration.run, /ci-server\.mjs|server\.test\.mjs/);
+  const pr = pullRequest();
+  assert.equal(evaluate(integration.if, pr), "false");
+  assert.equal(evaluate(prIntegration.if, pr), "true");
+  for (const ctx of [push(), release(true)]) {
+    assert.equal(evaluate(integration.if, ctx), "true");
+    assert.equal(evaluate(prIntegration.if, ctx), "false");
+  }
+  const parallel = steps.find((step) => step.env?.BLOOD_CHECKS);
+  assert.equal(evaluate(parallel.env.BLOOD_CHECKS_MODE, pr), "pr");
+  for (const ctx of [push(), release(true)]) {
+    assert.equal(evaluate(parallel.env.BLOOD_CHECKS_MODE, ctx), "full");
+  }
 });
 
 test("the archive job exercises the bundled server and signed download", () => {
@@ -998,7 +1165,7 @@ test("classify the paginated PR files without giving the classifier the API toke
   assert.deepEqual(
     select.outputs,
     Object.fromEntries(
-      selectable.map((name) => [
+      [...selectable, "packaging"].map((name) => [
         name,
         "${{ steps.select.outputs." + name + " }}",
       ]),
@@ -1152,4 +1319,68 @@ test("Mac builds reuse only the exact SwiftPM dependencies", () => {
       steps.indexOf(cache) <
         steps.findIndex((step) => step.run?.includes("npm run build:mac")),
     );
+});
+
+test("release packaging steps and arm64 uploads run for releases and packaging PRs", () => {
+  const uploads = (name) =>
+    jobs[name].steps.filter((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    );
+  // The web and amd64 test jobs always need this archive.
+  const [amd64] = uploads("build-linux-amd64");
+  assert.equal(amd64.if, undefined);
+  assert.equal(amd64.with["if-no-files-found"], "error");
+  const [arm64] = uploads("linux_arm64");
+  for (const release_sha of ["", "a".repeat(40)])
+    assert.equal(
+      evaluate(arm64.if, { inputs: { release_sha } }),
+      String(!!release_sha),
+    );
+  const mac = jobs.mac.steps;
+  const gated = [
+    ...["tests/mac-rebuild.sh", "tests/homebrew.sh", "mac-release-smoke"].map(
+      (name) => mac.find((step) => step.run?.includes(name)),
+    ),
+    ...uploads("mac"),
+  ];
+  assert.equal(gated.length, 4);
+  for (const step of gated) {
+    for (const [release_sha, event_name, packaging, expected] of [
+      ["a".repeat(40), "workflow_dispatch", "false", "true"],
+      ["", "pull_request", "true", "true"],
+      // A failed selector leaves no output.
+      ["", "pull_request", "", "true"],
+      ["", "pull_request", "false", "false"],
+      ["", "push", "", "false"],
+    ])
+      assert.equal(
+        evaluate(step.if.replace(/hashFiles\([^)]*\) != ''/, "true"), {
+          inputs: { release_sha },
+          github: { event_name },
+          needs: { "ci-select": { outputs: { packaging } } },
+        }),
+        expected,
+        [step.name, event_name, packaging].join(" "),
+      );
+  }
+});
+
+test("both Linux jobs cache the archive check images", () => {
+  for (const name of ["test-linux-amd64", "linux_arm64"]) {
+    const { steps } = jobs[name];
+    const buildx = steps.findIndex((step) =>
+      step.uses?.startsWith("docker/setup-buildx-action@"),
+    );
+    const archive = steps.findIndex(
+      (step) => step.run === "sh tests/linux-archive.sh",
+    );
+    assert(buildx >= 0 && buildx < archive, name);
+    for (const release_sha of ["", "a".repeat(40)])
+      assert.equal(
+        evaluate(steps[archive].env.BW_ARCHIVE_CACHE_SAVE, {
+          inputs: { release_sha },
+        }),
+        String(!release_sha),
+      );
+  }
 });

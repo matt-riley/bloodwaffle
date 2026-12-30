@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.2.4](https://github.com/matt-riley/bloodwaffle/compare/v0.2.3...v0.2.4) (2026-12-30)
+
+
+### Features
+
+* keep one terminal session through resize and return ([c8866de](https://github.com/matt-riley/bloodwaffle/commit/c8866de04208922e1904a6974001d9c26c806383))
+* **mac:** browse loaded folders and review Finder uploads in place ([dd2ea50](https://github.com/matt-riley/bloodwaffle/commit/dd2ea50e0e6ee8c780c08d7d0d63573ed2610e7f))
+* **mac:** browse loaded folders and review uploads in place ([7d8033b](https://github.com/matt-riley/bloodwaffle/commit/7d8033b1eb39633dc8de20c8de796412c3f93b0c))
+* **mac:** keep editor buffers and focus in the owning workspace ([24abb58](https://github.com/matt-riley/bloodwaffle/commit/24abb5859d4a93ab58c6180a7539d65fbf7fe85b))
+* **mac:** keep editor buffers and focus in the owning workspace ([008128f](https://github.com/matt-riley/bloodwaffle/commit/008128f369974a6d4b301f66259dfdff3afb08f0))
+* **mac:** review changes and branch destinations beside the conversation ([ec8eeda](https://github.com/matt-riley/bloodwaffle/commit/ec8eeda4425cbd30660ea25dda7d9d08a2835d53))
+* **mac:** review changes and branch destinations beside the conversation ([66c1929](https://github.com/matt-riley/bloodwaffle/commit/66c1929ddb8941691922721168088ae9bbcfc749))
+* preserve one terminal session on resize and return ([44ce55f](https://github.com/matt-riley/bloodwaffle/commit/44ce55f0d47e3abc6215be98431d588c098542b8))
+* **web:** preserve file context and line evidence in read-only review ([c6d313e](https://github.com/matt-riley/bloodwaffle/commit/c6d313ef7f60506e8e3fae76ed6c7da3542a826d))
+* **web:** preserve file context and line evidence in read-only review ([85cdf1f](https://github.com/matt-riley/bloodwaffle/commit/85cdf1fd29c80d6436f5a2c2dfd2ccdc69076c00))
+
+
+### Bug Fixes
+
+* **web:** preserve the Send control through draft and delivery updates ([0679cf2](https://github.com/matt-riley/bloodwaffle/commit/0679cf2df259e3e295eb1f3f0172eae7ff80bcc3))
+
 ## [0.2.3](https://github.com/matt-riley/bloodwaffle/compare/v0.2.2...v0.2.3) (2026-12-30)
 
 

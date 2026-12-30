@@ -3,20 +3,22 @@ import SwiftUI
 struct ProjectFileEditor: View {
     let store: WorkspaceStore
     @Bindable var editor: EditorTabs
+    var visible = true
+    @State private var compact = false
     @AppStorage("VimMotions") private var vim = false
     @State private var discard: [EditorTab] = []
     @State private var closingAll = false
+    @State private var lastWarning: String?
 
     var body: some View {
         let tab = editor.active
         VStack(spacing: 0) {
-            toolbar(tab).padding(.horizontal, 16).frame(height: 46)
+            toolbar.padding(.horizontal, 10).frame(height: 36)
             Divider()
-            PendingToolReview(store: store)
             RestoreNotice(store: store)
             EditorTabStrip(editor: editor, close: close)
             Divider()
-            EditorSplit(editor: editor, changed: { store.workspaceChanged?() }) {
+            EditorSplit(editor: editor, compact: compact, changed: { store.workspaceChanged?() }) {
                 pane(editor.left)
             } right: {
                 if editor.split {
@@ -25,44 +27,35 @@ struct ProjectFileEditor: View {
                     } else {
                         ContentUnavailableView("Open a second file", systemImage: "rectangle.split.2x1",
                                                description: Text("Use Quick Open (⌘P) or Search project (⇧⌘F)."))
-                            .frame(minWidth: 285, maxWidth: .infinity, maxHeight: .infinity)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            if let warning = tab.recoveryError {
-                HStack {
-                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    Button("Retry") { tab.checkpoint() }
-                }.padding(.top, 8)
-            } else if tab.copyOnly {
-                HStack {
-                    Text("The original file is unavailable or read only. Your recovered text is safe here.")
-                    Button("Copy Draft") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(tab.text, forType: .string)
-                    }
-                }.padding(.top, 8)
-            } else if let warning = tab.diskIssue {
-                HStack {
-                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    Button("Check Again") { Task { await tab.checkDisk(store) } }
-                }.padding(.top, 8)
-            } else if let warning = tab.error ?? store.offline {
-                Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).padding(.top, 8)
-            } else if !tab.base.readOnly && !store.canSave(tab.base) && !editor.saving {
-                Text("This project is no longer available. Copy your draft before closing.").padding(.top, 8)
-            }
-            footer(tab).padding(.horizontal, 16).frame(height: 48)
+            footer(tab).padding(.horizontal, 10).frame(height: 36)
         }
-        .frame(minWidth: editor.split ? 940 : 760, idealWidth: 990, minHeight: 460, idealHeight: 640)
-        .disabled(editor.saving || store.reviewingClose)
-        .interactiveDismissDisabled()
+        .onGeometryChange(for: Bool.self) { $0.size.width < WorkspaceGeometry.minimumSplit } action: {
+            compact = $0
+        }
+        .disabled(editor.saving || store.reviewingClose || !visible)
+        .task(id: visible) {
+            guard visible else { return }
+            // The outgoing work surface must release its responder and the
+            // split must unhide the active host before dispatching focus.
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            editor.focusActive()
+            announceWarning(editor.active)
+        }
+        .onChange(of: tab.id) { announceWarning(editor.active) }
+        .onChange(of: warning(tab), initial: true) { announceWarning(tab) }
         .onChange(of: editor.focusID) { store.workspaceChanged?() }
         .onChange(of: editor.split) { store.workspaceChanged?() }
         .onChange(of: tab.position) { store.workspaceChanged?() }
-        .onChange(of: store.closeTabRequest) { if !editor.saving && editor.review == nil { close(tab) } }
-        .sheet(item: $editor.review) { review in
+        .onChange(of: store.closeTabRequest) {
+            if visible && !editor.saving && editor.review == nil { close(editor.active) }
+        }
+        .sheet(item: $editor.review, onDismiss: editor.focusActive) { review in
             MergeReview(store: store, review: review)
         }
         .alert(discard.count > 1 ? "Save changes to \(discard.count) files?" : "Save changes before closing?",
@@ -88,59 +81,101 @@ struct ProjectFileEditor: View {
         }
     }
 
-    private func toolbar(_ tab: EditorTab) -> some View {
-        HStack(spacing: 14) {
-            Group {
-                Button { editor.travel(backwards: true) } label: { Image(systemName: "chevron.left") }
-                    .keyboardShortcut("[").disabled(!editor.canGoBack)
-                    .accessibilityLabel("Go back").help("Go back (⌘[)")
-                Button { editor.travel(backwards: false) } label: { Image(systemName: "chevron.right") }
-                    .keyboardShortcut("]").disabled(!editor.canGoForward)
-                    .accessibilityLabel("Go forward").help("Go forward (⌘])")
-            }.buttonStyle(.borderless)
-            ProjectNavigationButtons(store: store, id: tab.base.id, folder: tab.base.folder,
-                                     draftText: { path in editor.tabs.first { $0.path.pathBytes == path.pathBytes && $0.dirty }?.text },
-                                     open: editor.open)
-            ChangesButton(store: store, id: tab.base.id, folder: tab.base.folder)
-                .labelStyle(.iconOnly)
+    private var toolbar: some View {
+        HStack(spacing: 10) {
+            Button { editor.travel(backwards: true) } label: { Image(systemName: "chevron.left") }
+                .disabled(!editor.canGoBack).accessibilityLabel("Go back").help("Go back (⌘[)")
+            Button { editor.travel(backwards: false) } label: { Image(systemName: "chevron.right") }
+                .disabled(!editor.canGoForward).accessibilityLabel("Go forward").help("Go forward (⌘])")
             Divider().frame(height: 18)
-            Button { Task { await editor.checkFiles(store) } } label: {
-                Image(systemName: "arrow.clockwise")
-            }.buttonStyle(.borderless).keyboardShortcut("r")
-                .help("Check open files for changes (⌘R)").accessibilityLabel("Check open files")
+            Button { store.projectSearch = .files } label: { Image(systemName: "doc.text.magnifyingglass") }
+                .disabled(!store.canSearchProject || store.busy)
+                .accessibilityLabel("Quick Open").help("Quick Open (⌘P)")
+            Button { store.projectSearch = .text } label: { Image(systemName: "magnifyingglass") }
+                .disabled(!store.canSearchProject || store.busy)
+                .accessibilityLabel("Search project").help("Search project (⇧⌘F)")
+            Button { store.openChanges() } label: { Image(systemName: "arrow.triangle.branch") }
+                .disabled(store.offline != nil || store.detail?.canReview != true || store.gitBusy)
+                .accessibilityLabel("Changes").help("Changes (⇧⌘G)")
+            Button { Task { await editor.checkFiles(store) } } label: { Image(systemName: "arrow.clockwise") }
+                .help("Check open files (⌘R)").accessibilityLabel("Check open files")
+            Divider().frame(height: 18)
             Button { editor.toggleSplit() } label: {
-                Label(editor.split ? "Join" : "Split", systemImage: editor.split ? "rectangle" : "rectangle.split.2x1")
-            }.buttonStyle(.borderless).keyboardShortcut("\\").help(Text(verbatim: "Toggle split editor (⌘\\)"))
+                Image(systemName: editor.split ? "rectangle" : "rectangle.split.2x1")
+            }
+            .keyboardShortcut("\\").accessibilityLabel(editor.split ? "Join panes" : "Split editor")
+            .help(Text(verbatim: editor.split ? "Join panes (⌘\\)" : "Split editor (⌘\\)"))
             if editor.right != nil {
-                Button(action: editor.focusOther) {
-                    Image(systemName: "arrow.left.arrow.right")
-                }.buttonStyle(.borderless).keyboardShortcut("\\", modifiers: [.command, .shift])
+                Button(action: editor.focusOther) { Image(systemName: "arrow.left.arrow.right") }
+                    .keyboardShortcut("\\", modifiers: [.command, .shift])
                     .help(Text(verbatim: "Focus other pane (⇧⌘\\)")).accessibilityLabel("Focus other pane")
             }
-            Spacer()
-            LineJumpButton(text: tab.text, jump: Binding(get: { nil }, set: { jump in
-                if let jump { editor.select(tab, jump: jump) }
-            }), position: tab.position)
+            Spacer(minLength: 0)
             Toggle("Vim", isOn: $vim).toggleStyle(.button).help("Use the same motions as the document editor")
         }
+        .buttonStyle(.borderless)
+    }
+
+    private func warning(_ tab: EditorTab) -> String? {
+        if let message = tab.recoveryError { return message }
+        if tab.copyOnly { return "The original file is unavailable or read only. Your recovered text is safe here." }
+        if let message = tab.diskIssue ?? tab.error ?? store.offline { return message }
+        if tab.bytes > ProjectDraft.limit { return "This draft exceeds the 512 KiB limit. Reduce its size to save." }
+        if !tab.base.readOnly && !store.canWatch(tab.base) {
+            return "This project is no longer available. Copy your draft before closing."
+        }
+        return nil
+    }
+
+    private func announceWarning(_ tab: EditorTab) {
+        let message = visible ? warning(tab) : nil
+        guard lastWarning != message else { return }
+        lastWarning = message
+        if let message { AccessibilityNotification.Announcement(tab.path + ". " + message).post() }
+    }
+
+    private func copyDraft(_ tab: EditorTab) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(tab.text, forType: .string)
+    }
+
+    private func warningBar(_ tab: EditorTab, message: String) -> some View {
+        HStack(spacing: 8) {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(Reading.attention).lineLimit(2).help(message)
+            Spacer(minLength: 0)
+            if tab.recoveryError != nil {
+                Button("Retry") { tab.checkpoint() }
+            } else if tab.diskIssue != nil {
+                Button("Check Again") { Task { await tab.checkDisk(store) } }
+            } else if tab.copyOnly || !store.canWatch(tab.base) {
+                Button("Copy Draft") { copyDraft(tab) }
+            }
+        }
+        .font(.callout).padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Reading.attentionBg)
     }
 
     private func pane(_ tab: EditorTab, isRight: Bool = false) -> some View {
         let active = editor.active === tab
         return VStack(spacing: 0) {
-            Button { editor.select(tab) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: tab.base.readOnly ? "lock" : "doc.text")
-                    Text(verbatim: tab.path).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 2)
-                    if tab.recovered { Label("Recovered", systemImage: "clock.arrow.circlepath") }
-                    else if tab.dirty { Text("Edited") }
-                    else if tab.saved { Label("Saved", systemImage: "checkmark") }
+            if editor.split {
+                Button { editor.select(tab) } label: {
+                    HStack(spacing: 6) {
+                        Text(isRight ? "Right" : "Left").foregroundStyle(Reading.muted)
+                        Text(verbatim: editor.labels[tab.id] ?? tab.path).lineLimit(1).truncationMode(.middle)
+                            .fontWeight(active ? .semibold : .regular)
+                        Spacer(minLength: 2)
+                        if active { Image(systemName: "checkmark") }
+                    }
+                    .font(.callout).padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
                 }
-                .font(.callout).foregroundStyle(active ? Color.primary : Color.secondary)
-                .padding(.horizontal, 12).frame(height: 30).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(tab.base.folder + "/" + tab.path)
-            Rectangle().fill(active ? Color.accentColor : Color.secondary.opacity(0.15)).frame(height: 2)
+                .buttonStyle(.plain).help(tab.base.folder + "/" + tab.path)
+                .accessibilityLabel((isRight ? "Right pane, " : "Left pane, ") + tab.path)
+                .accessibilityValue(active ? "Active" : "Open")
+                Rectangle().fill(active ? Reading.brand : Reading.line).frame(height: 2)
+            }
+            if let message = warning(tab) { warningBar(tab, message: message) }
             if tab.previous != nil {
                 HStack(spacing: 8) {
                     Label("Reloaded from disk", systemImage: "arrow.clockwise").lineLimit(1)
@@ -185,36 +220,48 @@ struct ProjectFileEditor: View {
                     Text("Your draft").bold()
                 }.padding(8)
             }
-            ProjectEditorHost(tab: tab, editor: editor, vim: vim && !tab.base.readOnly, isRight: isRight)
+            ProjectEditorHost(tab: tab, editor: editor, vim: vim && !tab.base.readOnly, isRight: isRight, visible: visible)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }.frame(minWidth: 285, maxWidth: .infinity, maxHeight: .infinity)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .disabled(editor.saving)
     }
 
     private func footer(_ tab: EditorTab) -> some View {
         let bytes = tab.bytes
-        return HStack(spacing: 12) {
-            if tab.base.readOnly { Label("Read only", systemImage: "lock") }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        let language = SourceSyntax(path: tab.path)?.language ?? "Plain text"
+        let details = "\(language) · \(tab.base.crlf ? "CRLF" : "LF") · \(bytes) / \(ProjectDraft.limit) bytes"
+        return HStack(spacing: 8) {
+            if tab.base.readOnly { Image(systemName: "lock").accessibilityLabel("Read only") }
             else if vim {
-                Text(tab.mode).font(.system(.caption, design: .monospaced).bold()).foregroundStyle(Color.accentColor)
+                Text(tab.mode).font(.system(.caption, design: .monospaced).bold()).foregroundStyle(Reading.running)
                     .help("i insert · Esc normal")
             }
-            Text(SourceSyntax(path: tab.path)?.language ?? "Plain text").foregroundStyle(.secondary)
-            if tab.base.crlf { Text("CRLF").foregroundStyle(.secondary) }
-            Text("\(bytes) / 524288 bytes").monospacedDigit()
-                .foregroundStyle(bytes > ProjectDraft.limit ? Color.red : Color.secondary)
-            Spacer()
-            Button("Close Editor") {
+            LineJumpButton(text: tab.text, jump: Binding(get: { nil }, set: { jump in
+                if let jump { editor.select(tab, jump: jump) }
+            }), position: tab.position)
+                .buttonStyle(.borderless).monospacedDigit()
+            if let lines = tab.lineCount {
+                Text("\(lines) lines").monospacedDigit().foregroundStyle(Reading.muted)
+            }
+            Spacer(minLength: 0)
+            Text(size).foregroundStyle(bytes > ProjectDraft.limit ? Reading.danger : Reading.muted)
+                .help(details).accessibilityLabel(details)
+            Button {
                 closingAll = true
                 discard = editor.tabs.filter(\.dirty)
                 if discard.isEmpty { closeEditor() }
+            } label: { Image(systemName: "xmark.rectangle") }
+                .accessibilityLabel("Close Editor").help("Close Editor")
+            Button { Task { await editor.save(store, all: true) } } label: {
+                Image(systemName: "square.stack")
             }
-            Button("Save All") { Task { await editor.save(store, all: true) } }
-                .keyboardShortcut("s", modifiers: [.command, .option])
-                .disabled(!editor.tabs.contains(where: { $0.canSave(store) }))
+            .accessibilityLabel("Save All").help("Save All (⌥⌘S)")
+            .keyboardShortcut("s", modifiers: [.command, .option])
+            .disabled(!editor.tabs.contains(where: { $0.canSave(store) }))
             Button("Save") { Task { await editor.save(store, all: false) } }
                 .keyboardShortcut("s").buttonStyle(.borderedProminent).disabled(!tab.canSave(store))
-        }.lineLimit(1)
+        }.font(.callout).lineLimit(1)
     }
 
     private func close(_ tab: EditorTab) {

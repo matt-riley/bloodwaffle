@@ -192,7 +192,7 @@ final class WorkspaceSearch {
 // its own ⌘[ and ⌘] while it is presented.
 enum WorkspaceCommand: Int, CaseIterable {
     case back, forward, home, reload, search, sidebar
-    case details, files, changes, share, requests, quickOpen, projectSearch, terminal
+    case details, files, changes, share, requests, quickOpen, projectSearch, focusEditor, terminal
     case newSession, newDocument, checklist, widget
 
     var shortcut: (title: String, key: String) {
@@ -205,12 +205,13 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .sidebar: ("Toggle Sidebar", "s")
         case .details: ("Toggle Details", "i")
         case .files: ("Toggle Files", "e")
-        case .changes: ("Changes…", "g")
+        case .changes: ("Changes", "g")
         case .share: ("Share…", "")
         case .requests: ("Needs you…", "")
         case .quickOpen: ("Quick Open…", "p")
         case .projectSearch: ("Search Project…", "f")
-        case .terminal: ("Toggle Terminal", "`")
+        case .focusEditor: ("Focus Editor", "e")
+        case .terminal: ("Open Terminal", "`")
         case .newSession: ("New Session…", "n")
         case .newDocument: ("New Document…", "d")
         case .checklist: ("Shared Checklist…", "")
@@ -221,7 +222,7 @@ enum WorkspaceCommand: Int, CaseIterable {
     var modifiers: NSEvent.ModifierFlags {
         switch self {
         case .sidebar: [.control, .command]
-        case .details: [.option, .command]
+        case .details, .focusEditor: [.option, .command]
         case .files, .changes, .projectSearch, .newSession, .newDocument: [.shift, .command]
         case .terminal: .control
         default: .command
@@ -240,18 +241,31 @@ enum WorkspaceCommand: Int, CaseIterable {
         switch self {
         case .details: store.showingDetails ? "Hide Details" : "Show Details"
         case .files:
-            store.showFiles && (store.reviewSelected || store.placement.review > 0)
+            !store.showingEditor && store.showFiles && (store.reviewSelected || store.placement.review > 0)
                 ? "Return to Conversation" : "Show Files"
-        case .terminal: store.terminal == nil ? "Open Terminal" : "Close Terminal"
+        case .terminal:
+            if let session = store.terminal {
+                session.focused || session.maximised ? "Return to Work" : "Focus Terminal"
+            } else { "Open Terminal" }
         case .sidebar: store.sidebarVisible ? "Hide Sidebar" : "Show Sidebar"
         default: shortcut.title
         }
     }
 
     @MainActor func enabled(in store: WorkspaceStore, fromSearch: Bool = false) -> Bool {
-        guard store.canNavigate, !store.showSearch || fromSearch, !store.showRequests, !store.showChanges,
+        guard store.canUseWorkSurface, !store.showSearch || fromSearch, !store.showRequests,
               store.projectSearch == nil, store.newSessionParent == nil, store.error == nil else { return false }
+        if let editor = store.fileEditor {
+            switch self {
+            case .back: return store.editorFocused && editor.canGoBack
+            case .forward: return store.editorFocused && editor.canGoForward
+            case .focusEditor: return true
+            case .files, .changes, .requests, .quickOpen, .projectSearch, .sidebar, .details, .terminal, .reload: break
+            default: return false
+            }
+        }
         switch self {
+        case .focusEditor: return false
         case .back: return store.canGoBack
         case .forward: return store.canGoForward
         case .home: return store.snapshot?.home != nil
@@ -272,7 +286,21 @@ enum WorkspaceCommand: Int, CaseIterable {
 
     @MainActor func perform(in store: WorkspaceStore) {
         guard enabled(in: store) else { return }
+        // A work command must never focus a pane behind the full terminal.
         switch self {
+        case .focusEditor, .files, .changes, .quickOpen, .projectSearch:
+            store.terminal?.maximised = false
+        default: break
+        }
+        if let editor = store.fileEditor, store.editorFocused {
+            switch self {
+            case .back, .forward: editor.travel(backwards: self == .back); return
+            case .reload: Task { await editor.checkFiles(store) }; return
+            default: break
+            }
+        }
+        switch self {
+        case .focusEditor: store.revealEditor()
         case .back: store.goBack()
         case .forward: store.goForward()
         case .home: store.goHome()
@@ -281,14 +309,19 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .sidebar: store.sidebarVisible.toggle()
         case .details: store.toggleDetails()
         case .files: store.toggleFiles()
-        case .changes: store.showChanges = true
+        case .changes: store.openChanges()
         case .share: store.shareItem = store.detail?.current
         case .requests: store.showRequests = true
         case .quickOpen: store.projectSearch = .files
         case .projectSearch: store.projectSearch = .text
         case .terminal:
-            if store.terminal == nil { store.openTerminal() }
-            else { store.closeTerminal() }
+            if let session = store.terminal {
+                if session.focused || session.maximised { store.returnFromTerminal() }
+                else {
+                    session.workFocus.capture(store.selection, window: store.window)
+                    session.focusRequest += 1
+                }
+            } else { store.openTerminal() }
         case .newSession: store.newSessionParent = store.detail?.space
         case .newDocument: store.editor = DocumentDraft(id: store.selection)
         case .checklist, .widget:

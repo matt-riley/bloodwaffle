@@ -105,7 +105,13 @@ test("Mac launch failures use bounded, private categories even when the site is 
   assert.equal(server.at(-1).outcome, "listen-failed");
   const unavailable = join(home, "unavailable");
   await writeFile(unavailable, "fixture-not-a-directory");
-  for (let i = 0; i < 33; i++) launch(unavailable);
+  const seeded = Array.from({ length: 31 }, (_, i) => ({
+    stage: "site-unavailable",
+    status: 1,
+    time: event.time - 31 + i,
+  }));
+  await writeFile(file, JSON.stringify(seeded), { mode: 0o600 });
+  for (let i = 0; i < 3; i++) launch(unavailable);
   const info = await stat(file);
   assert.equal(info.mode & 0o777, 0o600);
   assert.equal(
@@ -115,6 +121,7 @@ test("Mac launch failures use bounded, private categories even when the site is 
   assert.ok(info.size <= 16384);
   const entries = JSON.parse(await readFile(file, "utf8"));
   assert.equal(entries.length, 32);
+  assert.ok(entries[0].time > seeded[0].time);
   for (const entry of entries) {
     assert.deepEqual(entry, {
       stage: "site-unavailable",

@@ -2,7 +2,8 @@
 //
 // Select: CHANGED_FILES, HEAD_BRANCH, EVENT_NAME, EVENT_ACTION, BASE_CHANGED and
 // DRAFT in the environment, paginated pull request files on stdin, and one
-// "job=true|false" line per job on stdout.
+// "job=true|false" line per job on stdout, then "packaging=true|false" for the
+// Mac job's release packaging steps.
 // Gate: "node scripts/ci-select.mjs gate" with NEEDS set to toJSON(needs).
 //
 // Anything not listed here runs every job.
@@ -31,17 +32,20 @@ const rules = [
   [/^(README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$/, meta],
   [/^docs\/.+\.(md|png|jpe?g|svg|webp|gif)$/, meta],
   [/^tests\/(publish|signing|workflow|build|ci-select)\.test\.mjs$/, meta],
+  [/^tests\/web-activity\.test\.mjs$/, meta],
   // The Mac job runs these two as well.
   [/^tests\/(toolchain|terminal-dependency)\.test\.mjs$/, mac],
 
   // Only files that nothing but the browser tests reads. The server tests read
-  // index.html, requests.js, the manifest and the icons, so those run everything.
+  // index.html, requests.js, review.js, the manifest and the
+  // icons, so those run everything.
   [
     /^web\/(activity|app|appearance|panes|plan|prose|reading|search|transcript)\.js$/,
     web,
   ],
   [/^web\/(frame\.html|style\.css)$/, web],
   [/^tests\/(ci-)?browser[^/]*\.mjs$/, web],
+  [/^tests\/browser\/[^/]+\.mjs$/, web],
   // The native client test compares its checklist with this file.
   [/^web\/widgets\.js$/, widgets],
 
@@ -60,7 +64,12 @@ const rules = [
     /^(scripts\/image-health|tests\/compose|tests\/direct-image)\.sh$/,
     container,
   ],
+  [/^tests\/compose\.test-override\.yaml$/, container],
 ];
+
+// A change to any of these rebuilds, packages and uploads the Mac app.
+const packagingInputs =
+  /^(scripts\/(mac.*|package\.sh|notices\.sh|sign-macos\.mjs)|mac\/Info\.plist|LICENSE|notices\/.*)$/;
 
 function simplePath(path) {
   return (
@@ -79,58 +88,74 @@ export function classify(path) {
 // gh api --paginate --slurp produces one array per page. Count file entries,
 // not paths, because a rename must also cover the original build input.
 // At the API's 3,000-file cap we can't rule out truncation.
-function changedJobs(pages, expected, branch) {
+// Returns the changed paths, or nothing when the list can't be trusted.
+function changedPaths(pages, expected) {
   if (
-    !simplePath(branch) ||
-    branch.startsWith("release-please") ||
     !/^[1-9]\d*$/.test(expected) ||
     Number(expected) >= 3000 ||
     !Array.isArray(pages)
   )
-    return jobs;
+    return;
   const seen = new Set();
-  const selected = new Set();
+  const all = [];
   for (const page of pages) {
-    if (!Array.isArray(page) || !page.length || page.length > 100) return jobs;
+    if (!Array.isArray(page) || !page.length || page.length > 100) return;
     for (const file of page) {
       if (!["added", "modified", "removed", "renamed"].includes(file?.status))
-        return jobs;
+        return;
       const { filename, previous_filename: previous, status } = file;
       if (
         seen.has(filename) ||
         filename === previous ||
         (status === "renamed") !== (previous !== undefined)
       )
-        return jobs;
+        return;
       seen.add(filename);
       const paths = status === "renamed" ? [filename, previous] : [filename];
-      // Packaging fails without the README, so losing it is not a docs change.
-      if (
-        (status === "removed" && filename === "README.md") ||
-        previous === "README.md"
-      )
-        return jobs;
-      for (const path of paths)
-        for (const job of classify(path)) selected.add(job);
+      all.push(
+        ...paths.map((path) => ({
+          path,
+          gone: path === (status === "removed" ? filename : previous),
+        })),
+      );
     }
   }
-  return seen.size === Number(expected) ? [...selected] : jobs;
+  return seen.size === Number(expected) ? all : undefined;
+}
+
+function changedJobs(paths, branch) {
+  if (!paths || !simplePath(branch) || branch.startsWith("release-please"))
+    return jobs;
+  const selected = new Set();
+  for (const { path, gone } of paths) {
+    // Packaging fails without the README, so losing it is not a docs change.
+    if (gone && path === "README.md") return jobs;
+    for (const job of classify(path)) selected.add(job);
+  }
+  return [...selected];
 }
 
 export function select(pages, env) {
   let selected = jobs;
+  let packaging = true;
   if (env.EVENT_NAME === "pull_request") {
     // Editing a title or description changes nothing to test.
-    if (env.EVENT_ACTION === "edited" && env.BASE_CHANGED === "false")
+    if (env.EVENT_ACTION === "edited" && env.BASE_CHANGED === "false") {
       selected = [];
-    else {
-      selected = changedJobs(pages, env.CHANGED_FILES, env.HEAD_BRANCH);
+      packaging = false;
+    } else {
+      const paths = changedPaths(pages, env.CHANGED_FILES);
+      selected = changedJobs(paths, env.HEAD_BRANCH);
+      packaging = paths?.some(({ path }) => packagingInputs.test(path)) ?? true;
       // Drafts never take a Mac runner. ready_for_review selects again.
       if (env.DRAFT === "true")
         selected = selected.filter((job) => job !== "mac");
     }
   }
-  return Object.fromEntries(jobs.map((job) => [job, selected.includes(job)]));
+  return Object.fromEntries([
+    ...jobs.map((job) => [job, selected.includes(job)]),
+    ["packaging", packaging],
+  ]);
 }
 
 // Returns why the gate fails; an empty list passes.

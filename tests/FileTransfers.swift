@@ -13,6 +13,26 @@ extension NativeIntegration {
               selected.name.utf8.elementsEqual(file.name.utf8) else {
             throw ClientError.rejected("Files selected the equivalent directory instead of the byte-distinct file.")
         }
+        var tree = ProjectOutline()
+        let other = ProjectFiles.Item(name: "second", directory: true)
+        let root = ProjectFiles(directory: true, files: [directory, file, other], text: "", preview: "", root: "A")
+        try tree.load(root, at: "")
+        precondition(tree.node(file.id)?.directory == false && tree.node(directory.id)?.directory == true)
+        precondition(tree.matches("main").isEmpty && !tree.loaded(directory.name))
+        let children = ProjectFiles(directory: true, files: [.init(name: "main.swift", directory: false)],
+                                    text: "", preview: "", root: "A", truncated: true)
+        try tree.load(children, at: directory.name)
+        try tree.load(children, at: other.name)
+        precondition(tree.matches("MAIN").count == 2 && tree.partial)
+        precondition(Set(tree.matches("main").map(\.parent)) == [directory.name, other.name])
+        try tree.load(.init(directory: true, files: [other], text: "", preview: "", root: "A"), at: "")
+        precondition(tree.matches("main").map(\.path) == ["second/main.swift"] && !tree.loaded(directory.name))
+        try tree.load(.init(directory: true, files: [other], text: "", preview: "", root: "B"), at: "")
+        precondition(!tree.partial && tree.matches("main").isEmpty)
+        do {
+            try tree.load(children, at: other.name)
+            preconditionFailure("Accepted an old project's listing")
+        } catch ClientError.rejected {}
     }
 
     static func verifyTransfers(api: WorkspaceAPI, project: String) async throws {
@@ -34,6 +54,10 @@ extension NativeIntegration {
             let input = scratch.appendingPathComponent(name)
             let output = scratch.appendingPathComponent("copy-" + name)
             try data.write(to: input)
+            do {
+                try await destination.upload(input, in: store, stillSelected: { false })
+                preconditionFailure("Published a file after leaving its destination")
+            } catch ClientError.rejected {}
             try await destination.upload(input, in: store)
             let file = destination.child(name)!
             let refreshed = try await api.files(id: made.id, path: "Samples", folder: project)

@@ -1,9 +1,9 @@
 // Each case gets its own extracted app process, actual local Blood server,
 // empty home and synthetic provider. An app failure only ends that case.
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
@@ -37,334 +37,349 @@ async function interact({ dir, folder, base }, scenario, id = 2) {
   );
 }
 
-test("Workspace shows a mixed reply and keeps the selected draft through conversation text size changes", async (t) => {
-  const site = await agent(t, {
-    executable,
-    respond: () => ({
-      text: [
-        "> Keep the release notes while checking the archive.",
-        "- [x] Read the samples\n- [ ] Rebuild the test project",
-        "Check each example in the same project before publishing. Retain the original until the replacement opens successfully.",
-        "| Language | Result | Count | Notes |\n|---|---|---:|---|\n| Swift | Passed | 32 | Checked the whole workspace |\n| Blood || 4 | New tests |\n| Short |",
-        '```swift\nlet name = "Scratch"\nprint(name)\n```',
-      ].join("\n\n"),
-    }),
-  });
-  const { id } = await site.call("prompt", {
-    id: 2,
-    text: "Which checks passed?",
-  });
-  await site.done(id);
-  await interact(site, "reading", id);
-});
-
-test("Composer preserves the insertion point across resizing and sends only on explicit Command-Return", async (t) => {
-  const site = await agent(t, { executable });
-  const { id } = await site.call("create", {
-    id: 2,
-    kind: "session",
-    name: "Compose",
-  });
-  await interact(site, "composer", id);
-  const state = await site.done(id);
-  assert.deepEqual(
-    state.events
-      .filter(({ kind }) => kind === "message")
-      .map(({ text }) => text),
-    ["First line\nSecond line"],
-  );
-});
-
-test("a revealed message stays in view through compact and wide layouts", async (t) => {
-  const site = await agent(t, { executable });
-  const { id } = await site.call("create", {
-    id: 2,
-    kind: "session",
-    name: "Release checklist",
-  });
-  for (let i = 0; i < 82; ++i) {
-    await site.call("message", {
-      id,
-      requestId: "review-" + i,
-      text:
-        `Change ${i}. ` +
-        "A note about the release test. Follow the remaining checks before sharing the project. " +
-        "Review the changes. ".repeat((i + 1) % 13),
+describe("mac interactions", { concurrency: 3 }, () => {
+  test("Workspace shows a mixed reply and keeps the selected draft through conversation text size changes", async (t) => {
+    const site = await agent(t, {
+      executable,
+      respond: () => ({
+        text: [
+          "> Keep the release notes while checking the archive.",
+          "- [x] Read the samples\n- [ ] Rebuild the test project",
+          "Check each example in the same project before publishing. Retain the original until the replacement opens successfully.",
+          "| Language | Result | Count | Notes |\n|---|---|---:|---|\n| Swift | Passed | 32 | Checked the whole workspace |\n| Blood || 4 | New tests |\n| Short |",
+          '```swift\nlet name = "Scratch"\nprint(name)\n```',
+        ].join("\n\n"),
+      }),
     });
-  }
-  await interact(site, "readingAnchor", id);
-});
-
-test("twenty reads disclose distinct outputs across a conversation refresh", async (t) => {
-  const site = await agent(t, {
-    executable,
-    respond: (_body, n) =>
-      n === 1
-        ? {
-            calls: Array.from({ length: 20 }, (_, i) => ({
-              name: "read",
-              args: { path: "sample-" + i + ".txt" },
-            })),
-          }
-        : { text: "Finished" },
+    const { id } = await site.call("prompt", {
+      id: 2,
+      text: "Which checks passed?",
+    });
+    await site.done(id);
+    await interact(site, "reading", id);
   });
-  for (let i = 0; i < 20; ++i) {
-    await writeFile(join(site.folder, "sample-" + i + ".txt"), "File " + i);
-  }
-  await site.call("coding", { id: 2, coding: { own: true, read: true } });
-  const { id } = await site.call("prompt", { id: 2, text: "Read the files" });
-  const state = await site.done(id);
-  assert.equal(state.events.filter((e) => e.kind === "tool").length, 20);
-  await interact(site, "grouping", id);
-  await interact(site, "groupingCompact", id);
-});
 
-test("code wraps locally and copies the original source through a private pasteboard", async (t) => {
-  await interact(await agent(t, { executable }), "code");
-});
+  test("Composer preserves the insertion point across resizing and sends only on explicit Command-Return", async (t) => {
+    const site = await agent(t, { executable });
+    const { id } = await site.call("create", {
+      id: 2,
+      kind: "session",
+      name: "Compose",
+    });
+    await interact(site, "composer", id);
+    const state = await site.done(id);
+    assert.deepEqual(
+      state.events
+        .filter(({ kind }) => kind === "message")
+        .map(({ text }) => text),
+      ["First line\nSecond line"],
+    );
+  });
 
-test("reading a previous prompt survives a streamed fence, another message and interruption", async (t) => {
-  const site = await agent(t, {
-    executable,
-    async onModel({ res, turn }) {
-      res.writeHead(200, { "Content-Type": "text/event-stream" });
-      function send(content, reason = null) {
-        res.write(
-          "data: " +
-            JSON.stringify({
-              id: "stream",
-              object: "chat.completion.chunk",
-              created: 1,
-              model: "test-model",
-              choices: [
-                { index: 0, delta: { content }, finish_reason: reason },
-              ],
-            }) +
-            "\n\n",
+  test("a revealed message stays in view through compact and wide layouts", async (t) => {
+    const site = await agent(t, { executable });
+    const { id } = await site.call("create", {
+      id: 2,
+      kind: "session",
+      name: "Release checklist",
+    });
+    for (let i = 0; i < 82; ++i) {
+      await site.call("message", {
+        id,
+        requestId: "review-" + i,
+        text:
+          `Change ${i}. ` +
+          "A note about the release test. Follow the remaining checks before sharing the project. " +
+          "Review the changes. ".repeat((i + 1) % 13),
+      });
+    }
+    await interact(site, "readingAnchor", id);
+  });
+
+  test("twenty reads disclose distinct outputs across a conversation refresh", async (t) => {
+    const site = await agent(t, {
+      executable,
+      respond: (_body, n) =>
+        n === 1
+          ? {
+              calls: Array.from({ length: 20 }, (_, i) => ({
+                name: "read",
+                args: { path: "sample-" + i + ".txt" },
+              })),
+            }
+          : { text: "Finished" },
+    });
+    for (let i = 0; i < 20; ++i) {
+      await writeFile(join(site.folder, "sample-" + i + ".txt"), "File " + i);
+    }
+    await site.call("coding", { id: 2, coding: { own: true, read: true } });
+    const { id } = await site.call("prompt", { id: 2, text: "Read the files" });
+    const state = await site.done(id);
+    assert.equal(state.events.filter((e) => e.kind === "tool").length, 20);
+    await interact(site, "grouping", id);
+    await interact(site, "groupingCompact", id);
+  });
+
+  test("code wraps locally and copies the original source through a private pasteboard", async (t) => {
+    await interact(await agent(t, { executable }), "code");
+  });
+
+  test("reading a previous prompt survives a streamed fence, another message and interruption", async (t) => {
+    const site = await agent(t, {
+      executable,
+      async onModel({ res, turn }) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        function send(content, reason = null) {
+          res.write(
+            "data: " +
+              JSON.stringify({
+                id: "stream",
+                object: "chat.completion.chunk",
+                created: 1,
+                model: "test-model",
+                choices: [
+                  { index: 0, delta: { content }, finish_reason: reason },
+                ],
+              }) +
+              "\n\n",
+          );
+        }
+        if (turn === 1) {
+          send("First answer", "stop");
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        send("# Result\n\n```swift\nlet value = ");
+        await until(async () =>
+          (await site.call("state", { id })).events.some(
+            (event) => event.text === "Begin stream",
+          ),
         );
-      }
-      if (turn === 1) {
-        send("First answer", "stop");
-        res.end("data: [DONE]\n\n");
-        return;
-      }
-      send("# Result\n\n```swift\nlet value = ");
+        for (let i = 1; i <= 20; ++i) {
+          send("\n// Update " + i + " " + "sample ".repeat(6));
+          if (i === 10) {
+            await site.call("message", { id, text: "New team message" });
+          }
+          await delay(310);
+        }
+        send("\n```\n\nFinal fragment");
+      },
+    });
+    const { id } = await site.call("prompt", {
+      id: 2,
+      text: "Review these changes.\n".repeat(12),
+    });
+    await site.done(id);
+    for (let i = 1; i <= 24; ++i) {
+      await site.call("message", {
+        id,
+        text: "Sample " + i + " " + "Check the changes. ".repeat(6),
+      });
+    }
+    await site.call("prompt", { id, text: "Continue the review" });
+    const active = await until(async () => {
+      const state = await site.call("state", { id });
+      return state.live.partial && state;
+    });
+    const interruption = (async () => {
       await until(async () =>
         (await site.call("state", { id })).events.some(
-          (event) => event.text === "Begin stream",
+          (event) => event.text === "Interrupt now",
         ),
       );
-      for (let i = 1; i <= 20; ++i) {
-        send("\n// Update " + i + " " + "sample ".repeat(6));
-        if (i === 10) {
-          await site.call("message", { id, text: "New team message" });
-        }
-        await delay(310);
-      }
-      send("\n```\n\nFinal fragment");
-    },
-  });
-  const { id } = await site.call("prompt", {
-    id: 2,
-    text: "Review these changes.\n".repeat(12),
-  });
-  await site.done(id);
-  for (let i = 1; i <= 24; ++i) {
-    await site.call("message", {
-      id,
-      text: "Sample " + i + " " + "Check the changes. ".repeat(6),
-    });
-  }
-  await site.call("prompt", { id, text: "Continue the review" });
-  const active = await until(async () => {
-    const state = await site.call("state", { id });
-    return state.live.partial && state;
-  });
-  const interruption = (async () => {
-    await until(async () =>
-      (await site.call("state", { id })).events.some(
-        (event) => event.text === "Interrupt now",
-      ),
+      await site.call("abort", { id, token: active.live.turn });
+    })();
+    await Promise.all([interact(site, "stream", id), interruption]);
+    const state = await site.done(id);
+    const answer = state.events.find((event) =>
+      event.text.startsWith("[Interrupted response]"),
     );
-    await site.call("abort", { id, token: active.live.turn });
-  })();
-  await Promise.all([interact(site, "stream", id), interruption]);
-  const state = await site.done(id);
-  const answer = state.events.find((event) =>
-    event.text.startsWith("[Interrupted response]"),
-  );
-  assert.ok(answer.text.includes("Final fragment"));
-  assert.equal(state.events.at(-1).text, "Stopped.");
-});
+    assert.ok(answer.text.includes("Final fragment"));
+    assert.equal(state.events.at(-1).text, "Stopped.");
+  });
 
-for (const scenario of ["decision", "decisionInline"])
-  test(
-    "A pending tool leaves the prompt active and requires a separate review " +
-      scenario,
-    async (t) => {
-      const site = await agent(t, {
-        executable,
-        respond: (_body, n) =>
-          n === 1
-            ? {
-                calls: [
-                  {
-                    name: "write",
-                    args: {
-                      path: "long.txt",
-                      content: "One line of a long write.\n".repeat(90),
+  for (const scenario of ["decision", "decisionInline"])
+    test(
+      "A pending tool leaves the prompt active and requires a separate review " +
+        scenario,
+      async (t) => {
+        const site = await agent(t, {
+          executable,
+          respond: (_body, n) =>
+            n === 1
+              ? {
+                  calls: [
+                    {
+                      name: "write",
+                      args: {
+                        path: "long.txt",
+                        content: "One line of a long write.\n".repeat(90),
+                      },
                     },
-                  },
-                ],
-              }
-            : { text: "Finished" },
-      });
-      await site.call("coding", {
-        id: 2,
-        coding: { own: true, confirm: true },
-      });
-      const { id } = await site.call("create", {
-        id: 2,
-        kind: "session",
-        name: "Review a write",
-      });
-      await interact(site, scenario, id);
-      const state = await site.done(id);
-      assert.equal(
-        state.events.filter(({ kind }) => kind === "tool-error").length,
-        1,
-      );
-      assert.equal(
-        state.events.filter(({ kind }) => kind === "tool").length,
-        0,
-      );
-      assert.equal(
-        state.events.filter(({ kind }) => kind === "prompt").length,
-        1,
-      );
-      assert.equal(
-        state.events.filter(({ kind }) => kind === "message").length,
-        0,
-      );
-    },
-  );
-
-test("A collaborator review loses stale evidence when another reviewer resolves it", async (t) => {
-  const site = await agent(t, { executable });
-  const { id } = await site.call("create", {
-    id: 2,
-    kind: "session",
-    name: "Request review",
-  });
-  const invite = await site.call("invite", { id, role: 2 });
-  const guest = await site.api("", {
-    op: "join",
-    token: invite.token,
-    name: "Reviewer",
-  });
-  await site.api(guest.token, {
-    op: "request",
-    id,
-    text: "Check the examples",
-  });
-  await interact(site, "requestReview", id);
-  const state = await site.done(id);
-  assert.deepEqual(
-    state.events.map(({ kind }) => kind),
-    ["dismissed"],
-  );
-});
-
-test("Plan review keeps the draft and invalidates a changed revision", async (t) => {
-  const site = await agent(t, {
-    executable,
-    respond: () => ({ text: "# Release\n## Verification\n- Check v1" }),
-  });
-  const { id } = await site.call("plan", { id: 2, text: "Plan the release" });
-  const state = await site.done(id);
-  const document = state.actions.find((action) => action.op === "open").id;
-  await site.call("edit", {
-    id: document,
-    version: 1,
-    text: "# Release\n## Verification\n- Check v2",
-  });
-  await interact(site, "planReview", id);
-  const after = await site.done(id);
-  assert.equal(after.rows.find((row) => row.id === document).version, 3);
-  assert.equal(after.status, "Planning · Read-only tools");
-  assert.equal(
-    after.events.some((event) => event.text.includes("Approved plan")),
-    false,
-  );
-  assert.equal(
-    after.events.some((event) => event.text === "Keep my discussion"),
-    false,
-  );
-});
-
-test("ApprovalView approves exactly one harmless fixture command", async (t) => {
-  const site = await agent(t, {
-    executable,
-    respond: (_body, n) =>
-      n === 1
-        ? {
-            calls: [
-              { name: "bash", args: { command: "printf interaction-fixture" } },
-            ],
-          }
-        : { text: "Finished" },
-  });
-  await site.call("coding", { id: 2, coding: { own: true, confirm: true } });
-  const { id } = await site.call("prompt", {
-    id: 2,
-    text: "Ask before printing",
-  });
-  await until(async () => (await site.call("state", { id })).live.dialogs[0]);
-  await interact(site, "approval", id);
-  const state = await site.done(id);
-  const tools = state.events.filter(
-    (event) => event.kind === "tool" || event.kind === "tool-error",
-  );
-  assert.equal(tools.length, 1);
-  assert.equal(tools[0].kind, "tool");
-  assert.equal(tools[0].text.trim(), "interaction-fixture");
-});
-
-test("ChangesView cancels staging with the same selection and index", async (t) => {
-  const site = await agent(t, { executable });
-  const git = await repository(site.folder);
-  await unlink(join(site.folder, "extra.txt"));
-  git("reset", "--quiet", "HEAD", "--", "note.txt");
-  const index = join(site.folder, ".git", "index");
-  const before = await readFile(index);
-  await interact(site, "staging");
-  assert.deepEqual(await readFile(index), before);
-  assert.match(git("diff", "--", "note.txt").toString(), /\+Another/);
-});
-
-test("WorkspaceWindow cancels close with both drafts intact", async (t) => {
-  await interact(await agent(t, { executable }), "close");
-});
-
-test("AccountView blocks sign-out while a draft is open", async (t) => {
-  const site = await agent(t, { executable });
-  await interact(site, "account");
-  assert.equal((await site.call("state", { id: 2 })).who, 1);
-});
-
-test("DocumentEditor isolates title and body undo and opens Find", async (t) => {
-  await interact(await agent(t, { executable }), "document");
-});
-
-test("ProjectFileEditor routes Find and Undo to the active split pane", async (t) => {
-  const site = await agent(t, { executable });
-  const paths = ["left.swift", "right.swift"];
-  for (const path of paths)
-    await writeFile(join(site.folder, path), "// " + path + "\n");
-  await interact(site, "split");
-  for (const path of paths)
-    assert.equal(
-      await readFile(join(site.folder, path), "utf8"),
-      "// " + path + "\n",
+                  ],
+                }
+              : { text: "Finished" },
+        });
+        await site.call("coding", {
+          id: 2,
+          coding: { own: true, confirm: true },
+        });
+        const { id } = await site.call("create", {
+          id: 2,
+          kind: "session",
+          name: "Review a write",
+        });
+        await interact(site, scenario, id);
+        const state = await site.done(id);
+        assert.equal(
+          state.events.filter(({ kind }) => kind === "tool-error").length,
+          1,
+        );
+        assert.equal(
+          state.events.filter(({ kind }) => kind === "tool").length,
+          0,
+        );
+        assert.equal(
+          state.events.filter(({ kind }) => kind === "prompt").length,
+          1,
+        );
+        assert.equal(
+          state.events.filter(({ kind }) => kind === "message").length,
+          0,
+        );
+      },
     );
+
+  test("A collaborator review loses stale evidence when another reviewer resolves it", async (t) => {
+    const site = await agent(t, { executable });
+    const { id } = await site.call("create", {
+      id: 2,
+      kind: "session",
+      name: "Request review",
+    });
+    const invite = await site.call("invite", { id, role: 2 });
+    const guest = await site.api("", {
+      op: "join",
+      token: invite.token,
+      name: "Reviewer",
+    });
+    await site.api(guest.token, {
+      op: "request",
+      id,
+      text: "Check the examples",
+    });
+    await interact(site, "requestReview", id);
+    const state = await site.done(id);
+    assert.deepEqual(
+      state.events.map(({ kind }) => kind),
+      ["dismissed"],
+    );
+  });
+
+  test("Plan review keeps the draft and invalidates a changed revision", async (t) => {
+    const site = await agent(t, {
+      executable,
+      respond: () => ({ text: "# Release\n## Verification\n- Check v1" }),
+    });
+    const { id } = await site.call("plan", { id: 2, text: "Plan the release" });
+    const state = await site.done(id);
+    const document = state.actions.find((action) => action.op === "open").id;
+    await site.call("edit", {
+      id: document,
+      version: 1,
+      text: "# Release\n## Verification\n- Check v2",
+    });
+    await interact(site, "planReview", id);
+    const after = await site.done(id);
+    assert.equal(after.rows.find((row) => row.id === document).version, 3);
+    assert.equal(after.status, "Planning · Read-only tools");
+    assert.equal(
+      after.events.some((event) => event.text.includes("Approved plan")),
+      false,
+    );
+    assert.equal(
+      after.events.some((event) => event.text === "Keep my discussion"),
+      false,
+    );
+  });
+
+  test("ApprovalView approves exactly one harmless fixture command", async (t) => {
+    const site = await agent(t, {
+      executable,
+      respond: (_body, n) =>
+        n === 1
+          ? {
+              calls: [
+                {
+                  name: "bash",
+                  args: { command: "printf interaction-fixture" },
+                },
+              ],
+            }
+          : { text: "Finished" },
+    });
+    await site.call("coding", { id: 2, coding: { own: true, confirm: true } });
+    const { id } = await site.call("prompt", {
+      id: 2,
+      text: "Ask before printing",
+    });
+    await until(async () => (await site.call("state", { id })).live.dialogs[0]);
+    await interact(site, "approval", id);
+    const state = await site.done(id);
+    const tools = state.events.filter(
+      (event) => event.kind === "tool" || event.kind === "tool-error",
+    );
+    assert.equal(tools.length, 1);
+    assert.equal(tools[0].kind, "tool");
+    assert.equal(tools[0].text.trim(), "interaction-fixture");
+  });
+
+  test("ChangesView cancels staging with the same selection and index", async (t) => {
+    const site = await agent(t, { executable });
+    const git = await repository(site.folder);
+    await unlink(join(site.folder, "extra.txt"));
+    git("reset", "--quiet", "HEAD", "--", "note.txt");
+    const index = join(site.folder, ".git", "index");
+    const before = await readFile(index);
+    await interact(site, "staging");
+    assert.deepEqual(await readFile(index), before);
+    assert.match(git("diff", "--", "note.txt").toString(), /\+Another/);
+  });
+
+  test("WorkspaceWindow cancels close with both drafts intact", async (t) => {
+    await interact(await agent(t, { executable }), "close");
+  });
+
+  test("AccountView blocks sign-out while a draft is open", async (t) => {
+    const site = await agent(t, { executable });
+    await interact(site, "account");
+    assert.equal((await site.call("state", { id: 2 })).who, 1);
+  });
+
+  test("DocumentEditor isolates title and body undo and opens Find", async (t) => {
+    await interact(await agent(t, { executable }), "document");
+  });
+
+  test("ProjectFileEditor routes Find and Undo to the active split pane", async (t) => {
+    const site = await agent(t, { executable });
+    for (const dir of ["Sources", "Tests"]) await mkdir(join(site.folder, dir));
+    const paths = ["Sources/main.swift", "Tests/main.swift"];
+    for (const path of paths)
+      await writeFile(join(site.folder, path), "// " + path + "\n");
+    await interact(site, "split");
+    for (const path of paths)
+      assert.equal(
+        await readFile(join(site.folder, path), "utf8"),
+        "// " + path + "\n",
+      );
+  });
+
+  test("Terminal keeps the live shell across zoom, maximise, restore and a cancelled End", async (t) => {
+    const site = await agent(t, { executable });
+    await interact(site, "terminal");
+    assert.equal(
+      await readFile(join(site.folder, "terminal-session"), "utf8"),
+      "kept\n",
+    );
+  });
 });

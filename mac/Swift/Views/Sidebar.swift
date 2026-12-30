@@ -109,7 +109,7 @@ struct Sidebar: View {
                         Text(store.needsYouCount.formatted()).monospacedDigit()
                     }
                 }
-                .disabled(!store.canNavigate || store.offline != nil || store.needsYouCount == 0)
+                .disabled(!store.canUseWorkSurface || store.offline != nil || store.needsYouCount == 0)
                 .accessibilityValue("\(store.needsYouCount) outstanding decisions")
                 Picker("Show", selection: $filter) {
                     Text("Working").tag(SidebarTree.Filter.working)

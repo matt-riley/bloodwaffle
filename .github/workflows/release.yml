@@ -260,30 +260,9 @@ jobs:
           SIGNED_ARM64: ${{ needs.sign-macos.outputs.arm64 }}
         run: node scripts/publish.mjs
 
-  track:
-    name: Wait for the tap update
-    needs: [prepare, publish]
-    if: >-
-      !cancelled() && needs.prepare.result == 'success' && needs.publish.outputs.run != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    permissions:
-      actions: read
-      checks: read
-      contents: read
-    steps:
-      - name: Follow the exact dispatch through completion
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ needs.publish.outputs.run }}
-        run: |
-          [[ "$RUN_ID" =~ ^[1-9][0-9]+$ ]]
-          echo "[Dispatched run $RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID)" >> "$GITHUB_STEP_SUMMARY"
-          gh run watch "$RUN_ID" --repo "$GITHUB_REPOSITORY" --exit-status --interval 20 --compact
-
   release-status:
     name: Verify publication and report unresolved drafts
-    needs: [request, checks, prepare, publish, track]
+    needs: [request, checks, prepare, publish]
     if: >-
       !cancelled() && github.repository == 'matt-riley/bloodwaffle' &&
       github.ref == 'refs/heads/main'
@@ -308,5 +287,4 @@ jobs:
           MODE: ${{ needs.prepare.outputs.mode || needs.request.outputs.mode }}
           RUN_ID: ${{ needs.publish.outputs.run }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
-          TRACK_RESULT: ${{ needs.track.result }}
         run: node scripts/publish.mjs --status

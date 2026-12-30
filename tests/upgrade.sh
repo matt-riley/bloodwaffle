@@ -18,6 +18,9 @@ rehearse() {
   if [ ! -x "$previous" ]; then
     source_dir="$stage/$version"
     mkdir "$source_dir"
+    if ! git cat-file -e "$revision^{commit}" 2>/dev/null; then
+      git fetch --no-tags --depth=1 origin "$revision"
+    fi
     git archive "$revision" -- src scripts package.blood package.lock package.json package-lock.json web > "$stage/source.tar"
     tar -xf "$stage/source.tar" -C "$source_dir"
     (
