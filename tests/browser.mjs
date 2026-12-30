@@ -6314,15 +6314,29 @@ async function prepareProjectChange(t, { page, api }) {
     await click(peer, "Save settings");
     assert.equal((await saved).status(), 200);
     await page.bringToFront();
-    await click(page, "Ask agent");
+    // Wait for this client's next projected state without opening a chooser
+    // over the panel whose project binding the test is exercising.
     await page
-      .getByRole("menu")
-      .getByText(/\/replacement$/)
-      .waitFor();
-    await page.keyboard.press("Escape");
+      .locator("#audienceHint")
+      .filter({ hasText: other })
+      .waitFor({ state: "attached" });
   };
   return { folder, other, change };
 }
+
+test("the audience menu discards an out-of-date destination when a peer switches projects", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page } = fixture;
+  const { folder, other, change } = await prepareProjectChange(t, fixture);
+  const trigger = btn(page, "Ask agent");
+  await trigger.click();
+  const menu = page.getByRole("menu", { name: "Audience" });
+  await menu.getByText("Project folder · " + folder, { exact: true }).waitFor();
+  await change();
+  await menu.waitFor({ state: "hidden" });
+  await trigger.click();
+  await menu.getByText("Project folder · " + other, { exact: true }).waitFor();
+});
 
 test("terminal opening keeps the original folder while loading scripts across a project change", async (t) => {
   const fixture = await ownerPage(t);

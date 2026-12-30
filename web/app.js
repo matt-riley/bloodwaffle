@@ -984,6 +984,9 @@ function purgeRevoked(next) {
   if (revoked || machine) {
     attachments = [];
     setHTML($("#attachment"), "");
+    setHTML($("#audienceHint"), "");
+    setHTML($("#where"), "");
+    setHTML($("#composeNote"), "");
     attachmentStatus("");
   }
   return revoked;
@@ -2068,7 +2071,14 @@ function renderComposer(p) {
   const keys = touch.matches
     ? "Use Send."
     : "Enter sends. Shift+Enter inserts a line break.";
-  setHTML($("#audienceHint"), esc(label + ". " + audienceHint(p) + " " + keys));
+  const project =
+    canRun && mode === "prompt" && !p.running && state.folder
+      ? " Project folder · " + state.folder + "."
+      : "";
+  setHTML(
+    $("#audienceHint"),
+    esc(label + ". " + audienceHint(p) + project + " " + keys),
+  );
   let actions = "";
   if (p.running && canRun)
     actions += ib("abort", "Stop agent", "stop", turnControl(p.id), "danger");
@@ -3974,7 +3984,7 @@ function choices(trigger) {
       esc(state.folder) +
       "</p>";
   }
-  const catalog = state.modelCatalog;
+  const displayed = JSON.stringify(destination(state, overrides));
   chooseFrom(
     trigger,
     "Audience",
@@ -3985,7 +3995,7 @@ function choices(trigger) {
       item().running === p.running &&
       state.live.turn === turn &&
       worker(item()) === canRun &&
-      state.modelCatalog === catalog,
+      JSON.stringify(destination(state, overrides)) === displayed,
   );
 }
 function usageNote() {
