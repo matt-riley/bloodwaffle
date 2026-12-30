@@ -215,12 +215,20 @@ jobs:
         with:
           name: bloodwaffle-linux_amd64
           path: dist
-      - name: Test the packaged Linux server in the browser
+      - name: Prepare the packaged server and browser test dependencies
         run: |
           archive=dist/bloodwaffle_linux_amd64.tar.gz
           test "$(tar -xOzf "$archive" COMMIT)" = "$(git rev-parse HEAD)"
           tar -xzf "$archive" bloodwaffle
           npm ci --ignore-scripts --no-audit --no-fund
+      - name: Cache Playwright browser binaries and FFmpeg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ matrix.browser }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
+      - name: Test the packaged Linux server in the browser
+        # Playwright reuses installed revisions, but each runner needs OS libraries.
+        run: |
           ./node_modules/.bin/playwright install --with-deps "$BW_BROWSER"
           npm run test:browser
 
