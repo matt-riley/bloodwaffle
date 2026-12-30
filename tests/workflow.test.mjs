@@ -448,12 +448,22 @@ test("both Linux architectures run ordinary and instrumented native checks", () 
   assert.match(native[1].env.ASAN_OPTIONS, /detect_leaks=1/);
 });
 
-test("only Linux amd64 pull requests fetch history for release recovery", () => {
+test("Linux amd64 seeds upgrade binaries on main and rehearses recovery even on PR cache hits", () => {
   const steps = jobs.linux.steps;
   const checkout = steps.find((step) =>
     step.uses?.startsWith("actions/checkout@"),
   );
   const upgrade = steps.find((step) => step.run === "sh tests/upgrade.sh");
+  const cache = steps.find((step) => step.uses?.startsWith("actions/cache@"));
+  assert(steps.indexOf(cache) < steps.indexOf(upgrade));
+  assert.equal(cache.with.path, upgrade.env.BW_UPGRADE_CACHE);
+  assert.match(cache.with.key, /matrix\.runner.*matrix\.platform/);
+  for (const file of [
+    "tests/upgrade.sh",
+    "tests/fixture-toolchain.sh",
+    "mise.toml",
+  ])
+    assert(cache.with.key.includes(file));
   assert.equal(checkout.with["persist-credentials"], false);
   for (const name of ["web", "mac", "mac-test", "container"]) {
     const target = jobs[name].steps.find((s) =>
@@ -465,7 +475,9 @@ test("only Linux amd64 pull requests fetch history for release recovery", () => 
   for (const event_name of ["pull_request", "push", "workflow_dispatch"])
     for (const platform of ["linux_amd64", "linux_arm64", "darwin_arm64"]) {
       const context = { github: { event_name }, matrix: { platform } };
-      const runs = platform === "linux_amd64" && event_name === "pull_request";
+      const runs =
+        platform === "linux_amd64" && event_name !== "workflow_dispatch";
+      assert.equal(evaluate(cache.if, context), String(runs));
       assert.equal(evaluate(depth, context), runs ? "0" : "1");
       assert.equal(evaluate(upgrade.if, context), String(runs));
     }

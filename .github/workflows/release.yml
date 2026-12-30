@@ -111,7 +111,7 @@ jobs:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
           # Only the Linux upgrade rehearsal needs the earlier tagged sources.
-          fetch-depth: ${{ matrix.platform == 'linux_amd64' && github.event_name == 'pull_request' && '0' || '1' }}
+          fetch-depth: ${{ matrix.platform == 'linux_amd64' && github.event_name != 'workflow_dispatch' && '0' || '1' }}
       - *node
       - &mise
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
@@ -164,8 +164,17 @@ jobs:
             set -- "$@" tests/native.mjs
           fi
           node --test --test-concurrency=3 "$@"
+      # Main seeds the shared cache. Only the two historical CLIs are reusable.
+      - name: Cache previous releases for upgrade tests
+        if: &upgrade matrix.platform == 'linux_amd64' && github.event_name != 'workflow_dispatch'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/upgrade-binaries
+          key: upgrade-${{ matrix.runner }}-${{ matrix.platform }}-${{ hashFiles('tests/upgrade.sh', 'tests/fixture-toolchain.sh', 'mise.toml') }}
       - name: Rehearse upgrades and restore with earlier releases
-        if: matrix.platform == 'linux_amd64' && github.event_name == 'pull_request'
+        if: *upgrade
+        env:
+          BW_UPGRADE_CACHE: ${{ runner.temp }}/upgrade-binaries
         run: sh tests/upgrade.sh
       - name: Check formatting, packaging and release logic
         if: matrix.platform == 'linux_amd64'
