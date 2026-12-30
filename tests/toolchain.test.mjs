@@ -39,6 +39,18 @@ function toolchain(file, node, blood) {
       "Check " + path,
     );
   const docker = file("Dockerfile");
+  const ciDocker = file(".github/ci/linux.Dockerfile");
+  assert.equal(
+    ciDocker.match(/^ARG BLOOD_VERSION=([^\s]+)$/m)?.[1],
+    version,
+    "Check the CI image Blood version",
+  );
+  assert(
+    ciDocker.includes(
+      "download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-${blood_arch}.tar.gz",
+    ),
+    "Check the CI image Blood archive URL",
+  );
   assert(
     docker.includes(
       "download/v" + version + "/blood-" + version + "-linux-$arch.tar.gz",
@@ -56,6 +68,15 @@ function toolchain(file, node, blood) {
       line?.includes("arch=" + arch + "; sha=" + digests[arch] + " ;;"),
       "Check the " + arch + " Blood checksum",
     );
+    const ciLine = ciDocker
+      .split("\n")
+      .find((s) => s.trim().startsWith(platform + ") blood_arch="));
+    assert(
+      ciLine?.includes(
+        "blood_arch=" + arch + "; blood_sha=" + digests[arch] + " ;;",
+      ),
+      "Check the CI image " + arch + " Blood checksum",
+    );
   }
 }
 
@@ -70,6 +91,14 @@ test("the compiler, packages and both Linux archives agree", () => {
     ["mac/package.blood", version, /mac\/package.blood/],
     ["Dockerfile", digests.arm64, /arm64/],
     ["Dockerfile", digests.x86_64, /x86_64/],
+    [".github/ci/linux.Dockerfile", version, /CI image Blood version/],
+    [".github/ci/linux.Dockerfile", digests.arm64, /CI image arm64/],
+    [".github/ci/linux.Dockerfile", digests.x86_64, /CI image x86_64/],
+    [
+      ".github/ci/linux.Dockerfile",
+      "linux-${blood_arch}.tar.gz",
+      /CI image Blood archive URL/,
+    ],
   ])
     assert.throws(
       () =>
