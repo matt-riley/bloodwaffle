@@ -337,12 +337,12 @@ export function releaseTarget(env, gh) {
   if (tag !== "v" + version) throw new Error("Tag disagrees with version.txt");
   if (expected && expected !== sha)
     throw new Error("Commit does not match the requested release");
-  // For a push that encountered a different release, confirm the tag is
-  // reachable from the present tip before dispatching a rebuild on main.
-  const delegate = !expected && head !== sha;
-  const tip = delegate
-    ? gh("api", `repos/${repo}/commits/main`, "--jq", ".sha")
-    : head;
+  // For a push whose commit is not the tagged one, confirm the tag is
+  // reachable from the present tip before requesting its release.
+  const tip =
+    !expected && head !== sha
+      ? gh("api", `repos/${repo}/commits/main`, "--jq", ".sha")
+      : head;
   if (
     !commit.test(tip) ||
     (tip !== sha &&
@@ -355,24 +355,27 @@ export function releaseTarget(env, gh) {
     verifyAssets(releases(repo, gh), tag, sha, false, undefined, true);
     return { ...target, mode: "published" };
   }
-  if (delegate) return { ...target, mode: "delegated" };
   return target;
 }
 
-export function prepare(env, gh) {
+// Release Please hands each tag to release.yml, which builds that exact commit.
+export function requestRelease(env, gh) {
   const target = releaseTarget(env, gh);
-  if (target.mode === "delegated") {
-    const run = dispatch(
-      gh,
-      env.GITHUB_REPOSITORY,
-      "release.yml",
-      "main",
-      "-f",
-      "inputs[release_sha]=" + target.sha,
-    );
-    return { ...target, run };
-  }
-  return { mode: "publish", ...target };
+  if (target.mode === "published") return target;
+  const run = dispatch(
+    gh,
+    env.GITHUB_REPOSITORY,
+    "release.yml",
+    "main",
+    "-f",
+    "inputs[release_sha]=" + target.sha,
+  );
+  return { ...target, run };
+}
+
+export function prepare(env, gh) {
+  if (!env.RELEASE_SHA) throw new Error("Set release_sha to the tagged commit");
+  return { mode: "publish", ...releaseTarget(env, gh) };
 }
 
 export function publish(env, gh, dir = "dist") {
@@ -420,8 +423,8 @@ export function publish(env, gh, dir = "dist") {
   return { run: dispatch(gh, repo, "homebrew.yml", tag) };
 }
 
-// Always run on main. A later successful build cannot hide a failed draft.
-// Only Release Please and an explicit, commit-bound retry can publish one.
+// Always run on main. A later successful release cannot hide a failed draft.
+// Only an explicit, commit-bound release run can publish one.
 export function verifyOutcome(env, gh) {
   const history = releases(env.GITHUB_REPOSITORY, gh);
   const outstanding = history.filter(
@@ -441,31 +444,18 @@ export function verifyOutcome(env, gh) {
         details.join(", "),
     );
   }
-  if (
-    !env.RELEASE_SHA &&
-    env.RELEASE_CREATED !== "true" &&
-    !env.TAG &&
-    !env.MODE
-  )
-    return;
   const { PREPARED_TAG: tag, PREPARED_SHA: sha, MODE: mode, RUN_ID: run } = env;
   if (
     !stable.test(tag) ||
     !commit.test(sha) ||
-    !["published", "publish", "delegated"].includes(mode)
+    !["published", "publish"].includes(mode)
   )
     throw new Error("The requested release was not prepared for publication");
-  if (
-    (env.RELEASE_SHA && env.RELEASE_SHA !== sha) ||
-    (env.TAG && env.TAG !== tag)
-  )
-    throw new Error(
-      "Prepared tag or commit differs from the requested release",
-    );
+  if (env.RELEASE_SHA !== sha)
+    throw new Error("Prepared commit differs from the requested release");
   if (mode === "publish" && env.PUBLISH_RESULT !== "success")
     throw new Error(`The publish job did not succeed for ${tag}`);
-  const needsRun =
-    mode === "delegated" || (mode === "publish" && canBeLatest(tag, history));
+  const needsRun = mode === "publish" && canBeLatest(tag, history);
   if ((run || needsRun) && (!runID.test(run) || env.TRACK_RESULT !== "success"))
     throw new Error(`The dispatched run for ${tag} did not succeed`);
   verifyAssets(history, tag, sha, false, undefined, mode === "published");
@@ -486,18 +476,20 @@ if (
   const output = (key, value) =>
     appendFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`);
   if (process.argv[2] === "--prepare") {
-    const { tag, sha, mode, run } = prepare(env, gh);
+    const { tag, sha, mode } = prepare(env, gh);
     output("tag", tag);
     output("sha", sha);
     output("mode", mode);
     output("signing", env.MACOS_SIGNING);
-    if (run) output("run", run);
+  } else if (process.argv[2] === "--dispatch") {
+    const { tag, run } = requestRelease(env, gh);
+    console.log(
+      run ? `Requested ${tag} in run ${run}` : `${tag} is already published`,
+    );
   } else if (process.argv[2] === "--status") {
     try {
       const tag = verifyOutcome(env, gh);
-      const message = tag
-        ? "Verified " + tag + " and all five published assets."
-        : "No unresolved release drafts.";
+      const message = "Verified " + tag + " and all five published assets.";
       appendFileSync(env.GITHUB_STEP_SUMMARY, message + "\n");
       console.log(message);
     } catch (error) {

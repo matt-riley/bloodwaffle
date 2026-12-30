@@ -91,12 +91,10 @@ test("Node has an explicit local floor and a tested major in CI", () => {
   );
   assert.match(read("Dockerfile"), /^FROM node:24-.*@sha256:/m);
   for (const [name, jobs] of Object.entries({
+    checks: ["changes", "linux", "web", "mac"],
+    "release-please": ["dispatch"],
     release: [
       "request",
-      "changes",
-      "linux",
-      "web",
-      "mac",
       "prepare",
       "sign-macos",
       "signed-smoke",

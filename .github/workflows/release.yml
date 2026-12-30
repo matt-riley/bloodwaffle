@@ -1,24 +1,20 @@
-name: CI and release
+name: Release
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main, "griddle/**"]
-    # Leaving draft must start the Mac jobs that the draft skipped.
-    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       release_sha:
         type: string
-        description: Run on main with the full commit of a tagged draft to rebuild. Leave empty for normal CI.
-        required: false
+        description: Full commit of a tagged draft release. Run on main.
+        required: true
+      no_cache:
+        type: boolean
+        description: Build without restoring any cache.
+        default: false
 
 concurrency:
-  # A stale push can wait for an exact-commit rebuild on main. Its child
-  # must run in another group. Publication itself is serialized below.
-  group: bloodwaffle-${{ inputs.release_sha && github.ref == 'refs/heads/main' && 'tagged-rebuilds' || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: bloodwaffle-release-${{ inputs.release_sha }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -55,396 +51,31 @@ jobs:
           RELEASE_SHA: ${{ inputs.release_sha }}
           MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
         run: node scripts/publish.mjs --prepare
-
-  changes:
-    name: Select Mac checks for this pull request
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  checks:
+    name: Checks
+    needs: request
+    if: >-
+      !cancelled() && needs.request.result == 'success' && needs.request.outputs.mode == 'publish'
     permissions:
       contents: read
       pull-requests: read
-    outputs:
-      mac: ${{ steps.files.outputs.mac }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: scripts/mac-ci.mjs
-      - *node
-      - name: List changed files and their previous names
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
-            > "$RUNNER_TEMP/mac-ci-files.json"
-      - id: files
-        env:
-          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
-          HEAD_BRANCH: ${{ github.head_ref }}
-        run: node scripts/mac-ci.mjs < "$RUNNER_TEMP/mac-ci-files.json" >> "$GITHUB_OUTPUT"
-
-  linux:
-    needs: request
-    if: &build-request >-
-      !cancelled() && (!inputs.release_sha ||
-      (needs.request.result == 'success' && needs.request.outputs.mode == 'publish'))
-    name: Build and test ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux_amd64
-            runner: ubuntu-24.04
-          - platform: linux_arm64
-            runner: ubuntu-24.04-arm
-    env:
-      TARGET: ${{ matrix.platform }}
-      BLOOD_CPU: generic
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.release_sha || github.sha }}
-          persist-credentials: false
-          # Only the Linux upgrade rehearsal needs the earlier tagged sources.
-          fetch-depth: ${{ matrix.platform == 'linux_amd64' && github.event_name != 'workflow_dispatch' && '0' || '1' }}
-      - *node
-      - &mise
-        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
-        with:
-          github_token: ${{ github.token }}
-      - name: Install Linux development headers
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y clang libclang-rt-dev libcurl4-openssl-dev libssl-dev
-      - name: Test native error paths
-        run: &native-errors |
-          set -- -lcurl
-          if [ "$RUNNER_OS" = Linux ]; then set -- "$@" -lcrypto -lutil; fi
-          clang -Wall -Wextra -Werror tests/native.c "$@" -o "$RUNNER_TEMP/native"
-          "$RUNNER_TEMP/native"
-      - name: Check native memory safety and undefined behaviour
-        env:
-          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          clang -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer \
-            -fsanitize=address,undefined -fno-sanitize-recover=all \
-            tests/native.c -lcurl -lcrypto -lutil -o "$RUNNER_TEMP/native-sanitized"
-          "$RUNNER_TEMP/native-sanitized"
-      - &dependencies
-        name: Fetch locked dependencies
-        run: |
-          blood --version
-          blood pkg fetch
-          npm ci --ignore-scripts --no-audit --no-fund
-          if [ -f tests/toolchain.test.mjs ]; then node --test tests/toolchain.test.mjs; fi
-          if [ -f tests/terminal-dependency.test.mjs ]; then node --test tests/terminal-dependency.test.mjs; fi
-      - name: Check and test Blood
-        run: &blood-tests |
-          blood check
-          blood lint
-          blood test
-          blood test --release
-      - name: Build the standalone CLI
-        run: npm run build
-      - name: Test the release binary with local model streams
-        run: &integration |
-          test "$(./bloodwaffle --version)" = "bloodwaffle $(cat version.txt)"
-          # A tagged rebuild may predate the concurrent runner or SwiftUI.
-          set -- tests/server.test.mjs
-          if [ -f tests/ci-server.mjs ]; then set -- tests/ci-server.mjs tests/sampling.test.mjs; fi
-          if [ -f mac/Swift/Package.swift ] && [ "$TARGET" = darwin_arm64 ]; then
-            export BW_NATIVE_SERVER="$PWD/build/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server"
-            native=tests/native.mjs
-            if [ -f tests/ci-native.mjs ]; then native=tests/ci-native.mjs; fi
-            set -- "$@" "$native"
-          fi
-          node --test --test-concurrency=3 "$@"
-      # Main seeds the shared cache. Only the two historical CLIs are reusable.
-      - name: Cache previous releases for upgrade tests
-        if: &upgrade matrix.platform == 'linux_amd64' && github.event_name != 'workflow_dispatch'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ runner.temp }}/upgrade-binaries
-          key: upgrade-${{ matrix.runner }}-${{ matrix.platform }}-${{ hashFiles('tests/upgrade.sh', 'tests/fixture-toolchain.sh', 'mise.toml') }}
-      - name: Rehearse upgrades and restore with earlier releases
-        if: *upgrade
-        env:
-          BW_UPGRADE_CACHE: ${{ runner.temp }}/upgrade-binaries
-        run: sh tests/upgrade.sh
-      - name: Check formatting, packaging and release logic
-        if: matrix.platform == 'linux_amd64'
-        run: |
-          npm run format:check
-          # A tagged repair can predate the development launcher.
-          if [ -f script/build_and_run.sh ]; then
-            shellcheck script/*.sh scripts/*.sh tests/*.sh
-          else
-            shellcheck scripts/*.sh tests/*.sh
-          fi
-          node --test tests/publish.test.mjs tests/signing.test.mjs tests/workflow.test.mjs
-          if [ -f tests/build.test.mjs ]; then node --test tests/build.test.mjs; fi
-          if [ -f tests/fixture-port.test.mjs ]; then node --test tests/fixture-port.test.mjs; fi
-      - name: Package the tested build
-        run: sh scripts/package.sh
-      - name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
-        run: sh tests/linux-archive.sh
-      - &upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: bloodwaffle-${{ env.TARGET }}
-          path: dist/bloodwaffle_*.tar.gz
-          retention-days: 7
-          if-no-files-found: error
-
-  web:
-    name: Test the web client in ${{ matrix.browser }}
-    needs: linux
-    if: "!cancelled() && needs.linux.result == 'success'"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        browser: [chromium, webkit]
-    env:
-      BW_BROWSER: ${{ matrix.browser }}
-    steps:
-      - &checkout-target
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.release_sha || github.sha }}
-          persist-credentials: false
-      - *node
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: bloodwaffle-linux_amd64
-          path: dist
-      - name: Prepare the packaged server and browser test dependencies
-        run: |
-          archive=dist/bloodwaffle_linux_amd64.tar.gz
-          test "$(tar -xOzf "$archive" COMMIT)" = "$(git rev-parse HEAD)"
-          tar -xzf "$archive" bloodwaffle
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Cache Playwright browser binaries and FFmpeg
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ matrix.browser }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
-      - name: Test the packaged Linux server in the browser
-        # Playwright reuses installed revisions, but each runner needs OS libraries.
-        run: |
-          ./node_modules/.bin/playwright install --with-deps "$BW_BROWSER"
-          # A tagged rebuild can predate the concurrent test entry point.
-          if [ -f tests/ci-browser.mjs ]; then
-            node --test tests/ci-browser.mjs
-          else
-            npm run test:browser
-          fi
-
-  mac:
-    needs: [request, changes]
-    if: >-
-      !cancelled() && (!inputs.release_sha ||
-      (needs.request.result == 'success' && needs.request.outputs.mode == 'publish')) &&
-      (github.event_name != 'pull_request' ||
-      (!github.event.pull_request.draft &&
-       (needs.changes.result != 'success' || needs.changes.outputs.mac != 'none')))
-    name: Build and test darwin_${{ matrix.arch }}
-    runs-on: macos-26
-    timeout-minutes: 42
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64]
-    env:
-      TARGET: darwin_${{ matrix.arch }}
-      BLOOD_CPU: generic
-    steps:
-      - *checkout-target
-      - *node
-      - name: Select a compatible Xcode
-        if: hashFiles('scripts/select-xcode.sh') != ''
-        run: |
-          developer="$(sh scripts/select-xcode.sh)"
-          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
-      - *mise
-      - name: Test native error paths
-        run: *native-errors
-      # Only the locked package store is reusable across workspaces.
-      - name: Cache Blood packages
-        if: github.event_name != 'workflow_dispatch'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/blood/v1/pkgs
-          key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'package.lock') }}
-      - *dependencies
-      - name: Identify Swift UI sources and toolchain
-        id: swift-ui
-        if: github.event_name != 'workflow_dispatch'
-        run: |
-          {
-            git rev-parse HEAD:mac/Swift HEAD:scripts/mac.sh HEAD:scripts/verify-terminal.mjs
-            xcodebuild -version
-            xcrun swiftc --version
-            xcrun --sdk macosx --show-sdk-build-version
-          } > "$RUNNER_TEMP/swift-inputs"
-          digest=$(shasum -a 256 "$RUNNER_TEMP/swift-inputs")
-          echo "key=${digest%% *}" >> "$GITHUB_OUTPUT"
-          echo "BW_SWIFT_CACHE=$RUNNER_TEMP/waffle-ui" >> "$GITHUB_ENV"
-      - name: Cache compiled Swift UI and runtime resources
-        if: steps.swift-ui.outputs.key != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ runner.temp }}/waffle-ui
-          key: waffle-ui-${{ runner.arch }}-${{ steps.swift-ui.outputs.key }}
-      - name: Check Blood while building the CLI and Mac app
-        env:
-          BLOOD_CHECKS: *blood-tests
-        run: |
-          # The CLI compiler uses a temporary source tree. SwiftPM and the
-          # launcher build separately under build/ghostty and mac/.
-          bash -e -c "$BLOOD_CHECKS" &
-          checks=$!
-          build_status=0
-          npm run build:mac || build_status=$?
-          check_status=0
-          wait "$checks" || check_status=$?
-          echo "Mac build exit $build_status, Blood checks exit $check_status"
-          test "$build_status" -eq 0 && test "$check_status" -eq 0
-      - name: Check the Mac launcher
-        working-directory: mac
-        run: |
-          blood check
-          blood lint
-          blood test
-      - name: Verify the Mac bundle is rebuilt cleanly
-        run: |
-          touch build/Bloodwaffle.app/Contents/Resources/stale-test-file
-          env -u TARGET sh scripts/mac.sh
-          test ! -e build/Bloodwaffle.app/Contents/Resources/stale-test-file
-          if [ -f tests/mac-rebuild.sh ]; then sh tests/mac-rebuild.sh; fi
-      - name: Package the Mac build
-        run: sh scripts/package.sh
-      - name: Verify the notices in a disposable Homebrew keg and app
-        run: sh tests/homebrew.sh
-      # Keep build products and installed dependencies out of archive tests.
-      - name: Prepare a clean checkout for archive verification
-        run: |
-          git worktree add --detach "$RUNNER_TEMP/archive-check" HEAD
-          mkdir "$RUNNER_TEMP/archive-check/dist"
-          cp "dist/bloodwaffle_$TARGET.tar.gz" "$RUNNER_TEMP/archive-check/dist/"
-      - name: Check the Mac archive with the release staging tools
-        working-directory: &archive-check ${{ runner.temp }}/archive-check
-        run: |
-          RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs stage
-          mv "staged/${{ matrix.arch }}" build
-          cp build/bloodwaffle .
-      - name: Identify the Swift integration harness
-        if: github.event_name != 'workflow_dispatch'
-        id: harness
-        working-directory: *archive-check
-        run: |
-          key=$(node tests/native-build.mjs --cache-key)
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-      - name: Cache the Swift integration harness
-        id: native-cache
-        if: steps.harness.outputs.key != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ runner.temp }}/archive-check/build/native-integration
-          key: native-integration-${{ runner.arch }}-${{ steps.harness.outputs.key }}
-      - name: Reuse the restored harness when available
-        if: steps.native-cache.outputs.cache-hit == 'true'
-        working-directory: *archive-check
-        run: |
-          if [ -x build/native-integration ]; then
-            echo "BW_NATIVE_EXECUTABLE=build/native-integration" >> "$GITHUB_ENV"
-          fi
-      - name: Test the release binary with local model streams
-        working-directory: *archive-check
-        run: *integration
-      - name: Build the Mac quit-dialog test
-        if: hashFiles('tests/mac-window.swift') != ''
-        working-directory: *archive-check
-        run: |
-          xcrun swiftc -swift-version 6 -parse-as-library -target "arm64-apple-macosx26.0" \
-            mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o build/mac-window
-      - name: Test Mac sign-in and shutdown
-        working-directory: *archive-check
-        run: |
-          if [ -f tests/mac-window.swift ]; then
-            lipo build/mac-window -verify_arch "$(uname -m)"
-            export BW_WINDOW_TEST=build/mac-window
-          fi
-          sh tests/mac.sh
-      - name: Exercise the packaged CLI, terminal and local Git review
-        if: hashFiles('tests/mac-release-smoke.mjs') != ''
-        working-directory: *archive-check
-        run: node tests/mac-release-smoke.mjs build "v$(cat version.txt)"
-      - name: Test noisy startup and request macOS termination of the owner and client
-        working-directory: *archive-check
-        run: |
-          sh tests/mac-noise.sh
-          clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$RUNNER_TEMP/mac-quit"
-          BW_SYSTEM_QUIT="$RUNNER_TEMP/mac-quit" node --test tests/mac-lifecycle.mjs
-      - *upload
-
-  container:
-    needs: request
-    if: *build-request
-    name: Verify Docker Compose
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - *checkout-target
-      - name: Check the image and the default, .env and shell-selected Compose ports
-        run: |
-          test ! -e .env
-          unset BLOODWAFFLE_PORT
-          if [ -f tests/direct-image.sh ]; then
-            sh tests/direct-image.sh
-            sh tests/compose.sh 8798
-          fi
-          echo BLOODWAFFLE_PORT=18798 > .env
-          sh tests/compose.sh 18798
-          BLOODWAFFLE_PORT=18799 sh tests/compose.sh 18799
-
-  release-please:
-    needs: [mac, web, container]
-    if: >-
-      !cancelled() && needs.mac.result == 'success' && needs.web.result == 'success' && needs.container.result == 'success' &&
-      github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.release_sha
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: write
-    uses: matt-riley/matt-riley-ci/.github/workflows/release-please.yml@b5ba1a0ee1fb7da54986b56459115f478600bbfa # v4.3.2
+    uses: ./.github/workflows/checks.yml
     with:
-      config-file: release-please-config.json
-      manifest-file: .release-please-manifest.json
+      release_sha: ${{ inputs.release_sha }}
+      no_cache: ${{ inputs.no_cache }}
 
   prepare:
     name: Verify the draft and resolve the signing policy
-    needs: [mac, web, container, release-please]
+    needs: [request, checks]
     if: >-
-      !cancelled() && github.repository == 'matt-riley/bloodwaffle' && github.ref == 'refs/heads/main' &&
-      needs.mac.result == 'success' && needs.web.result == 'success' && needs.container.result == 'success' &&
-      ((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
-       (github.event_name == 'workflow_dispatch' && inputs.release_sha != ''))
+      !cancelled() && needs.request.result == 'success' && needs.checks.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      # The API restricts draft visibility to repository writers.
       contents: write
-      actions: write
     outputs:
       mode: ${{ steps.draft.outputs.mode }}
-      run: ${{ steps.draft.outputs.run }}
       tag: ${{ steps.draft.outputs.tag }}
       sha: ${{ steps.draft.outputs.sha }}
       signing: ${{ steps.draft.outputs.signing }}
@@ -458,10 +89,10 @@ jobs:
       - id: draft
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-please.outputs.tag_name }}
           RELEASE_SHA: ${{ inputs.release_sha }}
           MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
         run: node scripts/publish.mjs --prepare
+
 
   sign-macos:
     name: Sign and notarise the Mac archive
@@ -583,7 +214,7 @@ jobs:
         needs.signed-smoke.outputs.arm64 != '' && needs.signed-smoke.outputs.arm64 == needs.sign-macos.outputs.arm64) ||
        (needs.prepare.outputs.signing == 'disabled' && needs.sign-macos.result == 'skipped' && needs.signed-smoke.result == 'skipped'))
     concurrency:
-      # Only main and the single tagged-rebuild group can reach this job.
+      # Releases of different commits share one publication slot.
       group: bloodwaffle-publication
       cancel-in-progress: false
     outputs:
@@ -627,11 +258,10 @@ jobs:
         run: node scripts/publish.mjs
 
   track:
-    name: Wait for the dispatched rebuild or tap update
+    name: Wait for the tap update
     needs: [prepare, publish]
     if: >-
-      !cancelled() && needs.prepare.result == 'success' &&
-      (needs.prepare.outputs.run != '' || needs.publish.outputs.run != '')
+      !cancelled() && needs.prepare.result == 'success' && needs.publish.outputs.run != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
@@ -642,7 +272,7 @@ jobs:
       - name: Follow the exact dispatch through completion
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ needs.prepare.outputs.run || needs.publish.outputs.run }}
+          RUN_ID: ${{ needs.publish.outputs.run }}
         run: |
           [[ "$RUN_ID" =~ ^[1-9][0-9]+$ ]]
           echo "[Dispatched run $RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID)" >> "$GITHUB_STEP_SUMMARY"
@@ -650,10 +280,10 @@ jobs:
 
   release-status:
     name: Verify publication and report unresolved drafts
-    needs: [request, release-please, prepare, publish, track]
+    needs: [request, checks, prepare, publish, track]
     if: >-
       !cancelled() && github.repository == 'matt-riley/bloodwaffle' &&
-      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -669,13 +299,11 @@ jobs:
       - name: Require the requested release and a complete manifest
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_CREATED: ${{ needs.release-please.outputs.release_created }}
-          TAG: ${{ needs.release-please.outputs.tag_name }}
           RELEASE_SHA: ${{ inputs.release_sha }}
           PREPARED_TAG: ${{ needs.prepare.outputs.tag || needs.request.outputs.tag }}
           PREPARED_SHA: ${{ needs.prepare.outputs.sha || needs.request.outputs.sha }}
           MODE: ${{ needs.prepare.outputs.mode || needs.request.outputs.mode }}
-          RUN_ID: ${{ needs.prepare.outputs.run || needs.publish.outputs.run }}
+          RUN_ID: ${{ needs.publish.outputs.run }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           TRACK_RESULT: ${{ needs.track.result }}
         run: node scripts/publish.mjs --status
