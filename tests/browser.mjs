@@ -1129,6 +1129,27 @@ test("search keeps the input and current result in view at double text size", as
       .evaluate((el) => el.scrollWidth - el.clientWidth),
     0,
   );
+  await page.emulateMedia({ forcedColors: "active" });
+  if (
+    await page.evaluate(() => matchMedia("(forced-colors: active)").matches)
+  ) {
+    await query.fill("Welcome");
+    await selected.waitFor();
+    await query.press("ArrowUp");
+    const active = await selected.boundingBox();
+    const results = await page.locator("#results").boundingBox();
+    assert.ok(
+      active.y >= results.y - 1 &&
+        active.y + active.height <= results.y + results.height + 1,
+      JSON.stringify({ active, results }),
+    );
+    assert.equal(
+      await selected.evaluate((el) => getComputedStyle(el).outlineStyle),
+      "solid",
+    );
+  }
+  await page.emulateMedia({ forcedColors: "none" });
+  await query.fill("");
   await page.setViewportSize({ width: 568, height: 320 });
   await query.fill("Welcome");
   await selected.waitFor();
