@@ -352,7 +352,8 @@ final class WorkspaceStore {
         if canNavigate, let place = snapshot?.home { select(place.id) }
     }
     func go(to hit: WorkspaceHit) {
-        guard !editing else { return }
+        guard canNavigate, offline == nil else { return }
+        if showSearch && snapshot?.place(hit.id)?.active != true { return }
         showSearch = false
         visit(.init(id: hit.id, event: hit.event == 0 ? nil : hit.event), direction: .visit)
     }
