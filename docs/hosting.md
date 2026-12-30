@@ -138,9 +138,36 @@ Open **Share** on the narrowest item needed. Invitations are single-use for 24 h
 | Admin | Also invite people, manage access, make items private and retain access below them |
 | Owner | Manage groups, block accounts, grant machine access, select project folders and configure tools and providers |
 
-Personal and group grants descend through the tree. A personal **None** can remove inherited access. A group **None** stops that group’s inherited grant. **Inherit** removes the explicit entry. Marking an item private stops ordinary inherited grants. An ancestor's Admin rights still apply. Editors receive Admin on items they create. A blocked account loses machine access and its active logins.
-
 Only the owner can browse the full directory. An item Admin can manage the people who have access and any person or group with an explicit role on that item, including **None**. Use an invitation link to bring someone new into an item.
+
+### How inherited roles combine
+
+Start at the item and work towards the root. A private item includes its own grants and stops ordinary inheritance from above. **Admin** on the item or any ancestor always applies, even through privacy or **None**, whether granted personally or through a group. Blocking an account takes away all access.
+
+- Use the nearest level with a positive group role. If several groups apply there, take the highest role at that level. A group **None** stops only that group's ordinary grants from farther up.
+- The nearest personal role overrides groups at its level and above. If a closer group grants a higher role, keep the higher one. A nearest personal **None** blocks even closer group roles.
+- **Inherit** removes the explicit entry. Check the effective role again after removing an entry.
+
+Casey belongs to Build and Docs. On the parent, Build has Editor and Docs has Viewer. Each row starts afresh with those two grants.
+
+| Additional grants or settings | Casey's access on the child |
+| --- | --- |
+| No changes | Editor |
+| Child gives Docs Participant | Participant |
+| Child gives Build None | Viewer |
+| Child gives Build Editor and Casey Viewer | Viewer |
+| Parent gives Casey Editor and child gives Docs Participant | Editor |
+| Parent gives Casey None and child gives Build Editor | None |
+| Parent gives Casey None and child gives Casey Viewer | Viewer |
+| Child is private | None |
+| Private child gives Docs Participant | Participant |
+| Parent raises Build to Admin and private child gives Build and Casey None | Admin |
+
+### Review access after a membership change
+
+When someone other than the owner creates an item with Editor or Admin on its parent, they receive a personal **Admin** grant on the new item. For example, Casey creates a session as a Build Editor. Removing Casey from Build leaves that session grant in place. Creating a session as a Participant adds no such grant.
+
+As owner, check **Share → Access** on the parent and on items the person created. Compare personal entries with effective access. Choose **Inherit** to remove a direct entry when appropriate, then check for other groups and ancestor Admin roles. Review account-wide machine access separately in Settings.
 
 **Directory capacity.** The owner can see workspace totals in **Settings → People and groups**. The limits are 512 accounts including the owner, 128 groups, 4,096 group memberships and 16,384 explicit roles across the site. An explicit **None** also occupies a role. Older sites over a limit retain existing access and can replace or remove entries. Failed redemptions leave the invitation available until expiry. An invitation can add access to an existing account even when the account limit has been reached.
 
@@ -152,7 +179,9 @@ Only the owner can browse the full directory. An item Admin can manage the peopl
 
 The Mac owner can [stage, unstage and commit](features.md#git-review-and-commits) and [manage branches and sync](features.md#branches-and-sync) with the local Git installation. These are manual actions in the native client. The HTTP Git review endpoint only reads repository data. Opening a review runs no Git hooks. Explicit actions can run repository hooks, filters, SSH and credential helpers under the Mac account. Use trusted repositories and check the displayed push destination. Git credentials belong in local Git helpers or the SSH agent. The Blood server does not handle Git authentication or expose branch, fetch, pull or push commands.
 
-Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. The local owner can save project files directly from the Mac editor. These manual edits bypass agent tool prompts. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
+Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
+
+The local owner can save project files in the Mac editor. Linked Mac windows show read-only project tabs, even for an owner. The server independently allows **any account with machine access and Participant or higher on an active item** to call `save-file` directly. A Viewer with machine access or an Admin without it cannot do so. The request must include the exact current project folder and the preview's `editToken` for an eligible writable text file. Replacements must be UTF-8 up to 512 KiB. Direct saves bypass agent tool approval.
 
 Plans are shared documents. A participant can revise a plan, so read the exact version shown at approval. **Approve and implement** requires machine access and permission to participate in the session. The server checks the version again before sending it to the configured model. Review individual tool requests separately. Local checks can flag suspicious commands and withhold recognised credentials from results, but cannot reliably interpret arbitrary shell scripts.
 
