@@ -193,6 +193,7 @@ test("Mac CI runs on Apple silicon for all non-documentation changes", () => {
     "tests/GitProcessLifecycle.swift",
     "tests/browser.mjs",
     "tests/ci-server.mjs",
+    "tests/ci-native.mjs",
     "tests/server.test.mjs",
     "tests/sampling.test.mjs",
     "tests/request-contract.json",
