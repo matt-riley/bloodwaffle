@@ -398,8 +398,16 @@ test("native connection lifetime and bounded responses", async (t) => {
   const polls = [];
   const waiting = Promise.withResolvers();
   const proxy = createServer(async (req, res) => {
+    // Review 3 deliberately hits its deadline. URLSession can cancel a
+    // poll before its body arrives. The ticket must still be cancelled.
+    const polling = polls.length > 0 && !cancelled.has(3);
     let raw = "";
-    for await (const part of req) raw += part;
+    try {
+      for await (const part of req) raw += part;
+    } catch (error) {
+      if (polling && !req.complete && error.code === "ECONNRESET") return;
+      throw error;
+    }
     const body = JSON.parse(raw);
     const page = body.after ?? 0;
     res.setHeader("Content-Type", "application/json");
