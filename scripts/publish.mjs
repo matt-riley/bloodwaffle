@@ -168,6 +168,13 @@ function validate(dir, file, sha, version, mac) {
   return createHash("sha256").update(data).digest("hex");
 }
 
+// Routine pull requests can exercise a single Mac archive. Release and
+// Homebrew verification below always require both CPUs for each platform.
+export function verifyArm64Archive(dir, sha, version) {
+  releaseIdentity(sha, "v" + version);
+  return validate(dir, "bloodwaffle_darwin_arm64.tar.gz", sha, version, true);
+}
+
 // Run the same checks before publishing and on the public release downloads.
 export function verifyArchives(
   dir,

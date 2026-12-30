@@ -22,11 +22,17 @@ const host = parse(readFileSync(".github/workflows/mac-host.yml", "utf8"));
 
 test("the Intel host and tap workflows use the intended events and permissions", () => {
   assert.deepEqual(Object.keys(host.on).sort(), [
-    "pull_request",
     "push",
+    "workflow_call",
     "workflow_dispatch",
   ]);
+  assert.equal(jobs["mac-host"].uses, "./.github/workflows/mac-host.yml");
+  assert.equal(jobs["mac-host"].needs, "changes");
   assert.deepEqual(host.on.push.branches, ["main"]);
+  assert.deepEqual(host.on.push.paths.slice().sort(), [
+    ".github/workflows/mac-host.yml",
+    "mise.toml",
+  ]);
   assert.equal(host.jobs.cache["runs-on"], "ubuntu-24.04");
   assert.equal(host.jobs.compiler.needs, "cache");
   assert.deepEqual(host.jobs.intel.needs, ["cache", "compiler"]);
@@ -39,7 +45,8 @@ test("the Intel host and tap workflows use the intended events and permissions",
   for (const wf of [homebrew, host, workflow]) {
     for (const job of Object.values(wf.jobs))
       for (const step of [job, ...(job.steps || [])]) {
-        if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
+        if (step.uses && step !== jobs["mac-host"])
+          assert.match(step.uses, /@[a-f0-9]{40}$/);
         if (step.uses?.startsWith("actions/checkout@"))
           assert.equal(step.with["persist-credentials"], false);
       }
@@ -154,15 +161,17 @@ function evaluate(expression, context, cancelled = false, succeeded = true) {
     call: () =>
       new data.BooleanData(name === "cancelled" ? cancelled : succeeded),
   }));
-  const tokens = new Lexer(expression).lex().tokens;
+  const body = expression.trim().replace(/^\$\{\{([\s\S]+)\}\}$/, "$1");
+  const tokens = new Lexer(body).lex().tokens;
   const parsed = new Parser(tokens, Object.keys(context), functions).parse();
-  return new Evaluator(
+  const value = new Evaluator(
     parsed,
     JSON.parse(JSON.stringify(context), data.reviver),
     new Map(functions.map((fn) => [fn.name, fn])),
-  )
-    .evaluate()
-    .coerceString();
+  ).evaluate();
+  return value instanceof data.Array
+    ? JSON.parse(JSON.stringify(value, data.replacer))
+    : value.coerceString();
 }
 
 function jobAllows(job, context, cancelled = false, ok = true) {
@@ -369,35 +378,38 @@ test("verify an explicit tag before checkout and do not rebuild a published tag"
   assert(!allows("request", published));
 });
 
-test("the browser and Mac checks depend only on their own builds", () => {
+test("the browser and Mac checks use their own builds and matching runners", () => {
   assert.equal(jobs.web.needs, "linux");
-  assert.equal(jobs["mac-test"].needs, "mac");
+  assert.deepEqual(jobs["mac-test"].needs, ["mac", "changes"]);
   assert.deepEqual(jobs.web.strategy.matrix.browser.slice().sort(), [
     "chromium",
     "webkit",
   ]);
-  const macRunners = (name) =>
-    jobs[name].strategy.matrix.include
-      .map(({ arch, runner }) => [arch, runner])
-      .sort();
-  assert.deepEqual(macRunners("mac-test"), [
+  const runners = jobs["signed-smoke"].strategy.matrix.include;
+  assert.deepEqual(runners.map(({ arch, runner }) => [arch, runner]).sort(), [
     ["amd64", "macos-15-intel"],
     ["arm64", "macos-latest"],
   ]);
-  assert.deepEqual(
-    macRunners("signed-smoke"),
-    macRunners("mac-test"),
-    "test published downloads on the same hardware and OS as the Mac archives",
-  );
+  for (const { arch, runner } of runners) {
+    assert.equal(
+      evaluate(jobs["mac-test"]["runs-on"], { matrix: { arch } }),
+      runner,
+      "test published downloads on the same hardware and OS as the Mac archives",
+    );
+  }
   assert.equal(jobs.linux.needs, "request");
   assert.deepEqual(jobs.mac.needs, ["request", "changes"]);
-  for (const name of ["mac", "linux"]) {
-    assert.deepEqual(
-      jobs[name].strategy.matrix.include.map((row) => row.platform).sort(),
-      ["amd64", "arm64"].map(
-        (arch) => (name === "mac" ? "darwin" : "linux") + "_" + arch,
-      ),
+  for (const job of [jobs.mac, jobs["mac-test"]]) {
+    assert.equal(job.env.TARGET, "darwin_${{ matrix.arch }}");
+    assert.doesNotMatch(JSON.stringify(job), /matrix\.(platform|runner|cpu)\b/);
+  }
+  assert.equal(jobs.linux.env.TARGET, "${{ matrix.platform }}");
+  for (const job of [jobs.mac, jobs.linux]) {
+    const upload = job.steps.find((step) =>
+      step.with?.name?.startsWith("bloodwaffle-"),
     );
+    assert.match(upload.uses, /^actions\/upload-artifact@/);
+    assert.equal(upload.with.name, "bloodwaffle-${{ env.TARGET }}");
   }
   for (const job of ["mac", "linux", "web", "mac-test"]) {
     const { steps, strategy } = jobs[job];
@@ -475,13 +487,8 @@ test("Mac archive jobs run the matching prebuilt quit test without publishing it
     step.with?.name?.startsWith("mac-window-"),
   );
   assert(upload && download);
-  for (const { arch } of jobs["mac-test"].strategy.matrix.include) {
-    const platform = "darwin_" + arch;
-    assert.equal(
-      upload.with.name.replace("${{ matrix.platform }}", platform),
-      download.with.name.replace("${{ matrix.arch }}", arch),
-    );
-  }
+  assert.equal(upload.with.name, "mac-window-darwin_${{ matrix.arch }}");
+  assert.equal(download.with.name, upload.with.name);
   assert.equal(upload.with.path, "build/mac-window");
   assert(
     jobs["mac-test"].steps.some((step) =>
@@ -598,59 +605,135 @@ test("the third-party Blood scan is pinned, read-only and separate from releases
   );
 });
 
-test("draft and documentation pull requests skip only the Mac jobs", () => {
-  const pr = (draft, mac) => {
-    const context = release(false, false);
-    context.github.event_name = "pull_request";
-    context.github.event = { pull_request: { draft } };
-    context.needs.changes = {
-      result: draft ? "skipped" : mac ? "success" : "failure",
-      outputs: mac ? { mac } : {},
-    };
-    return context;
+function pullRequest(mac, result = "success", head = "topic") {
+  const context = release(false, false);
+  context.github = {
+    ...context.github,
+    event_name: "pull_request",
+    ref: "refs/pull/42/merge",
+    head_ref: head,
+    event: {
+      pull_request: {
+        draft: result === "skipped",
+        number: 42,
+        head: { ref: head },
+        changed_files: 37,
+      },
+    },
   };
-  assert(workflow.on.pull_request.types.includes("ready_for_review"));
-  // An empty output means that the file check itself failed.
-  for (const [draft, mac, runs] of [
-    [false, "true", true],
-    [false, "", true],
-    [false, "false", false],
-    [true, "", false],
-  ]) {
-    const context = pr(draft, mac);
-    assert.equal(allows("changes", context), !draft);
-    assert.equal(allows("mac", context, false, false), runs);
-    context.needs.mac = { result: runs ? "success" : "skipped" };
-    assert.equal(allows("mac-test", context, false, false), runs);
-    for (const job of ["linux", "container"])
-      assert(allows(job, context, false, false), job);
-  }
-  for (const retry of [true, false]) {
-    const context = release(retry, false);
-    context.needs.changes = { result: "skipped", outputs: {} };
-    assert(!allows("changes", context));
-    assert(allows("mac", context, false, false));
-  }
+  context.needs.changes = { result, outputs: mac === undefined ? {} : { mac } };
+  return context;
+}
+
+test("classify the paginated PR files without giving the classifier the API token", () => {
+  const { changes } = jobs;
+  assert.deepEqual(changes.permissions, {
+    contents: "read",
+    "pull-requests": "read",
+  });
+  assert.deepEqual(changes.outputs, {
+    mac: "${{ steps.files.outputs.mac }}",
+  });
+  const { steps } = changes;
+  const checkout = steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  const list = steps.find((step) => step.run?.includes("gh api"));
+  const files = steps.find((step) => step.id === "files");
+  assert.equal(checkout.with["sparse-checkout"], "scripts/mac-ci.mjs");
+  assert.equal(checkout.with["persist-credentials"], false);
+  assert(steps.indexOf(checkout) < steps.indexOf(files));
+  assert(steps.indexOf(list) < steps.indexOf(files));
+  assert.equal(list.env.GH_TOKEN, "${{ github.token }}");
+  assert.match(list.run, /gh api --paginate --slurp .*\/pulls\/\$PR\/files/);
+  assert.match(list.run, /> "\$RUNNER_TEMP\/mac-ci-files\.json"/);
+  assert.equal(changes.env?.GH_TOKEN, undefined);
+  assert.deepEqual(Object.keys(files.env).sort(), [
+    "CHANGED_FILES",
+    "HEAD_BRANCH",
+  ]);
+  assert.match(
+    files.run,
+    /node scripts\/mac-ci\.mjs < "\$RUNNER_TEMP\/mac-ci-files\.json" >> "\$GITHUB_OUTPUT"/,
+  );
+  const context = pullRequest();
+  assert.equal(evaluate(list.env.PR, context), "42");
+  assert.equal(evaluate(files.env.CHANGED_FILES, context), "37");
+  assert.equal(evaluate(files.env.HEAD_BRANCH, context), "topic");
 });
 
-test("documentation detection treats any other or renamed file as code", () => {
-  const { run } = jobs.changes.steps[0];
-  const pattern = new RegExp(run.match(/grep -qvE '([^']+)'/)[1]);
-  assert.match(run, /previous_filename/);
-  for (const path of [
-    "docs/hosting.md",
-    "docs/planning.png",
-    "README.md",
-    "CHANGELOG.md",
-  ])
-    assert.match(path, pattern);
-  for (const path of [
-    "mac/docs/a.md",
-    "README.md.sh",
-    "notices/LICENSE",
-    "src",
-  ])
-    assert.doesNotMatch(path, pattern);
+function checkMacMatrix(context, arches) {
+  const build = jobs.mac;
+  const archive = jobs["mac-test"];
+  for (const job of [build, archive]) {
+    assert.deepEqual(Object.keys(job.strategy.matrix), ["arch"]);
+    assert.deepEqual(evaluate(job.strategy.matrix.arch, context), arches);
+  }
+  assert.equal(
+    evaluate(archive.env.STAGE_MODE, context),
+    arches.length === 1 ? "stage-arm64" : "stage",
+  );
+}
+
+test("push, manual CI and tagged retries always build and stage both Mac archives", () => {
+  const manual = release(false, false);
+  manual.github.event_name = "workflow_dispatch";
+  for (const context of [release(false, false), manual, release(true, true)]) {
+    // Even a stray PR output must never narrow release coverage.
+    for (const changes of [
+      { result: "skipped", outputs: {} },
+      { result: "success", outputs: { mac: "arm64" } },
+      { result: "success", outputs: { mac: "none" } },
+    ]) {
+      context.needs.changes = changes;
+      assert(!allows("changes", context));
+      assert(!allows("mac-host", context, false, changes.result === "success"));
+      assert(allows("mac", context, false, false));
+      assert(allows("mac-test", context, false, false));
+      checkMacMatrix(context, ["arm64", "amd64"]);
+    }
+  }
+  const stage = jobs["mac-test"].steps.find((step) =>
+    step.run?.includes("node scripts/sign-macos.mjs"),
+  );
+  assert.match(stage.run, /node scripts\/sign-macos\.mjs "\$STAGE_MODE"/);
+});
+
+test("routine PRs use Apple silicon and packaging, Release Please and unknown changes retain Intel", () => {
+  assert(workflow.on.pull_request.types.includes("ready_for_review"));
+  const both = ["arm64", "amd64"];
+  for (const [label, context, arches] of [
+    ["ordinary", pullRequest("arm64"), ["arm64"]],
+    ["packaging", pullRequest("both"), both],
+    [
+      "release",
+      pullRequest("both", "success", "release-please--branches--main"),
+      both,
+    ],
+    ["failed", pullRequest(undefined, "failure"), both],
+    ["failed after output", pullRequest("arm64", "failure"), both],
+    ["failed after docs output", pullRequest("none", "failure"), both],
+    ["missing output", pullRequest(), both],
+    ["unknown output", pullRequest("false"), both],
+    ["documentation", pullRequest("none"), []],
+    ["draft", pullRequest(undefined, "skipped"), []],
+  ]) {
+    const run = arches.length > 0;
+    const ok = context.needs.changes.result === "success";
+    assert.equal(allows("changes", context), label !== "draft", label);
+    assert.equal(allows("mac", context, false, false), run, label);
+    assert.equal(
+      allows("mac-host", context, false, ok),
+      arches.includes("amd64"),
+      label,
+    );
+    assert(!allows("mac-host", context, true, false), label);
+    context.needs.mac = { result: run ? "success" : "skipped" };
+    assert.equal(allows("mac-test", context, false, false), run, label);
+    if (run) checkMacMatrix(context, arches);
+    for (const job of ["linux", "container"])
+      assert(allows(job, context, false, false), label + " " + job);
+  }
 });
 
 test("Intel verification runs on pull requests after a cache hit or successful bootstrap", () => {

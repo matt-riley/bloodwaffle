@@ -59,7 +59,18 @@ BW_NATIVE_SERVER="$PWD/build/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server" 
 
 With a local Docker Engine and Compose, `sh tests/compose.sh` checks the disposable service before and after restart and removes its own temporary volumes on exit. Set `BLOODWAFFLE_PORT` to an unused port if 8798 is busy.
 
-[CI and release](.github/workflows/release.yml) tests Linux and macOS on x86-64 and ARM64. Chromium and WebKit run independently against the packaged Linux server. Each Mac architecture runs its packaged app and server on matching hardware. Build archives and signed Mac artifacts expire after seven days in Actions. The Mac window and Intel integration test binaries expire after one day. Run `node --test tests/ci-server.mjs tests/sampling.test.mjs` to exercise the server as in CI. The sampling test has its own process so other fixtures cannot interrupt its progress checks. Use `node --test --test-concurrency=1 tests/server.test.mjs tests/sampling.test.mjs` for serial debugging.
+[CI and release](.github/workflows/release.yml) tests Linux on x86-64 and ARM64. Chromium and WebKit run independently against the packaged Linux server. Run `node --test tests/ci-server.mjs tests/sampling.test.mjs` to exercise the server as in CI. The sampling test has its own process so other fixtures cannot interrupt its progress checks. Use `node --test --test-concurrency=1 tests/server.test.mjs tests/sampling.test.mjs` for serial debugging.
+
+The [Mac target selector](scripts/mac-ci.mjs) checks the current and previous names of changed files on PRs into `main`.
+
+| Change | Mac checks |
+| --- | --- |
+| Draft or documentation only | None. Marking a draft ready starts a fresh check. |
+| Routine application or test changes | Apple silicon build and packaged app tests |
+| Release Please, toolchain, packaging, native interfaces or uncertain inputs | Both architectures and the Intel developer build |
+| Push to `main` or release rebuild | Both architectures before publication |
+
+Each selected archive runs on matching hardware. Build archives and signed Mac artifacts expire after seven days in Actions. The Mac window and Intel integration test binaries expire after one day. Run `node --test tests/toolchain.test.mjs tests/workflow.test.mjs` after changing the selector or job conditions.
 
 ### Blood scan
 

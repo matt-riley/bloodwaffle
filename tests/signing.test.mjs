@@ -2,7 +2,13 @@ import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyEnvironment } from "../scripts/macos-credentials.mjs";
@@ -23,14 +29,41 @@ test("standalone Mac staging rejects invalid tag and commit inputs before creati
   ]) {
     const cwd = mkdtempSync(join(tmpdir(), "bw-invalid-signing-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
-    const result = spawnSync(process.execPath, [script, "stage"], {
-      cwd,
-      encoding: "utf8",
-      env: { TAG, RELEASE_SHA },
-    });
-    assert.notEqual(result.status, 0);
-    assert.equal(existsSync(join(cwd, "staged")), false);
-    assert.match(result.stderr, /release identity/i);
+    for (const command of ["stage", "stage-arm64"]) {
+      const result = spawnSync(process.execPath, [script, command], {
+        cwd,
+        encoding: "utf8",
+        env: { TAG, RELEASE_SHA },
+      });
+      assert.notEqual(result.status, 0);
+      assert.equal(existsSync(join(cwd, "staged")), false);
+      assert.match(result.stderr, /release identity/i);
+    }
+  }
+});
+
+test("Mac staging refuses missing and corrupt archives before extraction", (t) => {
+  const script = resolve("scripts/sign-macos.mjs");
+  for (const [command, arch] of [
+    ["stage-arm64", "arm64"],
+    ["stage", "amd64"],
+  ]) {
+    for (const corrupt of [false, true]) {
+      const cwd = mkdtempSync(join(tmpdir(), "bw-archive-"));
+      t.after(() => rmSync(cwd, { recursive: true, force: true }));
+      mkdirSync(join(cwd, "dist"));
+      const file = "bloodwaffle_darwin_" + arch + ".tar.gz";
+      if (corrupt) writeFileSync(join(cwd, "dist", file), "not an archive");
+      const result = spawnSync(process.execPath, [script, command], {
+        cwd,
+        encoding: "utf8",
+        env: { TAG: "v0.1.7", RELEASE_SHA: "a".repeat(40) },
+      });
+      assert.notEqual(result.status, 0);
+      assert(result.stderr.includes(file), result.stderr);
+      assert.match(result.stderr, corrupt ? /failed: tar/i : /ENOENT/);
+      assert(!existsSync(join(cwd, "staged", arch)));
+    }
   }
 });
 

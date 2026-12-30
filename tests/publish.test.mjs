@@ -6,6 +6,7 @@ import {
   chmodSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
   rmSync,
@@ -15,6 +16,7 @@ import { join } from "node:path";
 import * as releases from "../scripts/publish.mjs";
 import { publish, releaseTarget, verifyArchives } from "../scripts/publish.mjs";
 import { renderCask } from "../scripts/homebrew.mjs";
+import * as mac from "../scripts/sign-macos.mjs";
 
 const commit = "a".repeat(40);
 const other = "b".repeat(40);
@@ -291,6 +293,91 @@ test("native releases require executable helpers, terminal resources and complet
     verifyArchives(dir, commit, "0.1.7", ["darwin"]).digests.size,
     2,
   );
+});
+
+test("PR staging accepts a lone ARM archive with the native release checks", (t) => {
+  const version = "0.1.7";
+  const { dir, bundle } = fixture(t, { version });
+  bundle();
+  rmSync(join(dir, "bloodwaffle_darwin_amd64.tar.gz"));
+  const root = join(dir, "staged");
+  mkdirSync(root);
+  const calls = [];
+  const info = {
+    CFBundleIdentifier: "me.mattriley.bloodwaffle",
+    CFBundleExecutable: "Bloodwaffle",
+    CFBundleShortVersionString: version,
+    CFBundleVersion: version,
+  };
+  const native = (program, ...args) => {
+    calls.push([program, ...args]);
+    if (program === "plutil") return info[args[1]];
+  };
+  mac.stageArm64Archive(dir, root, commit, version, native);
+  assert.deepEqual(readdirSync(root), ["arm64"]);
+  const arm = join(root, "arm64");
+  const app = join(arm, "Bloodwaffle.app");
+  assert.equal(readFileSync(join(arm, "bloodwaffle"), "utf8"), "darwin-arm64");
+  assert.deepEqual(calls, [
+    ...Object.keys(info).map((field) => [
+      "plutil",
+      "-extract",
+      field,
+      "raw",
+      join(app, "Contents/Info.plist"),
+    ]),
+    ["lipo", join(arm, "bloodwaffle"), "-verify_arch", "arm64"],
+    [
+      "lipo",
+      join(app, "Contents/MacOS/bloodwaffle-server"),
+      "-verify_arch",
+      "arm64",
+    ],
+    ["lipo", join(app, "Contents/MacOS/Bloodwaffle"), "-verify_arch", "arm64"],
+    ["codesign", "--verify", "--deep", "--strict", app],
+  ]);
+});
+
+test("PR staging rejects stale or damaged ARM packages before native checks", (t) => {
+  const version = "0.1.7";
+  const { dir, bundle } = fixture(t, { version });
+  const root = join(dir, "staged");
+  mkdirSync(root);
+  const stage = () =>
+    mac.stageArm64Archive(dir, root, commit, version, () =>
+      assert.fail("unexpected native command"),
+    );
+  bundle(other);
+  assert.throws(stage, /wrong commit/);
+  bundle(commit, true, "mismatch");
+  assert.throws(stage, /mismatched terminal notice/);
+  assert.throws(
+    () => mac.stageArchives(dir, root, commit, version),
+    /mismatched terminal notice/,
+  );
+});
+
+test("full staging, distribution and publication reject either missing Mac target", (t) => {
+  for (const missing of ["amd64", "arm64"]) {
+    const { dir, bundle, signed, gh, calls } = fixture(t);
+    bundle();
+    const release = signed(env);
+    const file = "bloodwaffle_darwin_" + missing + ".tar.gz";
+    rmSync(join(dir, file));
+    const absent = (error) =>
+      error.code === "ENOENT" && error.path.endsWith(file);
+    assert.throws(
+      () => mac.stageArchives(dir, join(dir, "staged"), commit, "0.1.0"),
+      absent,
+    );
+    assert.throws(() => mac.inspectArchives(dir, commit, "0.1.0"), absent);
+    for (const mode of ["enabled", "disabled"])
+      assert.throws(
+        () => publish({ ...release, MACOS_SIGNING: mode }, gh, dir),
+        absent,
+      );
+    assert.deepEqual(calls, []);
+  }
 });
 
 test("publication requires complete installable notices in both packages", (t) => {

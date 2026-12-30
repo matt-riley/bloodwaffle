@@ -108,6 +108,8 @@ Keep the qualification pending when the policy is disabled or credentials are un
 
 ### Mac verification by architecture
 
+Routine pull requests exercise the Apple silicon archive with `stage-arm64`. Release Please and changes to packaging, compiler inputs or native interfaces run the full [Mac checks](../CONTRIBUTING.md). The selector also requests both architectures if the changed file list is incomplete. Main builds and tagged rebuilds always use `stage`, which requires both archives. Signing and publication use the full set independently of PR selection.
+
 | Check | Apple silicon | Intel |
 |---|---|---|
 | Release build | Native Blood and Swift build | Cross-built on Apple silicon with full LTO for the CLI and launcher |
