@@ -2,33 +2,7 @@ import SwiftUI
 
 struct WorkspaceView: View {
     @Bindable var store: WorkspaceStore
-    @State private var inspector = true
-    @State private var compactHeader = false
-    @State private var showingFiles = false
-    @State private var creating = false
-    @State private var parent: Place?
     @State private var searchFocus = WorkspaceFocus()
-
-    private func location(_ state: Snapshot) -> some View {
-        let layout = compactHeader ? AnyLayout(HStackLayout(spacing: 8)) :
-            AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-        return layout {
-            Text(state.rows.first { $0.id == store.selection }?.name ?? "Workspace")
-                .font(.headline).lineLimit(1)
-                .fixtureTarget("sessionTitle")
-            if let detail = store.detail, let place = detail.current, place.kind == "session" {
-                ActivityMarks(labels: detail.activity(for: place))
-                    .fixtureTarget("sessionActivity")
-                    .onChange(of: detail.activity(for: place)) { _, labels in
-                        AccessibilityNotification.Announcement(
-                            labels.map(\.rawValue).joined(separator: ", ")
-                        ).post()
-                    }
-                    .id(place.id)
-                    .layoutPriority(1)
-            }
-        }
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,79 +19,14 @@ struct WorkspaceView: View {
             if let state = store.snapshot {
                 HSplitView {
                     if store.sidebarVisible {
-                        Sidebar(store: store, rows: state.rows, create: {
-                            parent = store.detail?.space
-                            creating = parent != nil
-                        })
+                        Sidebar(store: store, rows: state.rows, create: { WorkspaceCommand.newSession.perform(in: store) })
                         .frame(minWidth: 185, idealWidth: 236, maxWidth: 270)
                     }
                     VStack(spacing: 0) {
-                        if compactHeader {
-                            location(state).frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12).padding(.top, 8)
-                        }
-                        HStack(spacing: compactHeader ? 8 : 12) {
-                            Button { store.sidebarVisible.toggle() } label: { Image(systemName: "sidebar.left") }
-                                .accessibilityLabel("Toggle Sidebar").help("Toggle Sidebar (⌃⌘S)")
-                            if !compactHeader { location(state) }
-                            Spacer()
-                            if let place = store.detail?.current, place.canCreateDocument {
-                                Button { store.editor = DocumentDraft(id: place.id) } label: {
-                                    Image(systemName: "doc.badge.plus")
-                                }
-                                .accessibilityLabel("New document").help("New document (⇧⌘D)")
-                                .keyboardShortcut("d", modifiers: [.command, .shift])
-                                .disabled(store.busy || store.offline != nil)
-                                NewWidgetMenu(store: store, parent: place)
-                                    .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden)
-                                    .fixedSize().help("New widget")
-                            }
-                            if let detail = store.detail, detail.canReview {
-                                ProjectNavigationButtons(store: store, id: detail.selected, folder: detail.folder) {
-                                    store.fileEditor = EditorTabs($0)
-                                }
-                                Button { showingFiles.toggle() } label: {
-                                    Image(systemName: showingFiles ? "bubble.left.and.bubble.right" : "folder")
-                                }
-                                .accessibilityLabel(showingFiles ? "Conversation" : "Files")
-                                .help(showingFiles ? "Return to conversation (⇧⌘E)" : "Browse files (⇧⌘E)")
-                                .keyboardShortcut("e", modifiers: [.command, .shift])
-                                Button {
-                                    if store.terminal == nil { store.openTerminal() }
-                                    else { store.closeTerminal() }
-                                } label: {
-                                    Image(systemName: store.terminal == nil ? "terminal" : "terminal.fill")
-                                }
-                                .accessibilityLabel(store.terminal == nil ? "Terminal" : "Close terminal")
-                                .help(store.terminal == nil ? "Open project shell (⌃\u{60})" : "Close shell (⌃\u{60})")
-                                .keyboardShortcut("\u{60}", modifiers: .control)
-                                .disabled(store.terminal == nil && store.offline != nil)
-                                ChangesButton(store: store, id: detail.selected, folder: detail.folder)
-                            }
-                            if let item = store.detail?.current, item.canShare {
-                                Button { store.shareItem = item } label: { Image(systemName: "person.badge.plus") }
-                                    .help("Share this item").accessibilityLabel("Share")
-                            }
-                            Button { store.settingsPage = store.canConfigure ? .providers : .account } label: {
-                                Image(systemName: "gearshape")
-                            }
-                            .help("Settings (⌘,)").accessibilityLabel("Settings")
-                            .disabled(store.busy || store.offline != nil)
-                            Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                                .help("Reload (⌘R)").accessibilityLabel("Reload workspace")
-                            Button { inspector.toggle() } label: { Image(systemName: "sidebar.right") }
-                                .keyboardShortcut("i", modifiers: [.command, .option])
-                                .help("Toggle inspector").accessibilityLabel(inspector ? "Hide inspector" : "Show inspector")
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless).padding(.horizontal, compactHeader ? 12 : 18)
-                        .frame(height: compactHeader ? 34 : 48)
-                        .onGeometryChange(for: Bool.self) { $0.size.width < 570 } action: { compactHeader = $0 }
-                        Divider()
                         if let detail = store.detail, let place = detail.current {
                             VSplitView {
                                 VStack(spacing: 0) {
-                                    if showingFiles && detail.canReview {
+                                    if store.showFiles && detail.canReview {
                                         ProjectBrowser(store: store, id: detail.selected, folder: detail.folder)
                                             .id(detail.folder.pathBytes)
                                         if let decision = detail.pendingDecision {
@@ -145,7 +54,7 @@ struct WorkspaceView: View {
                         }
                     }
                     .frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity)
-                    if inspector {
+                    if store.detailsVisible {
                         Inspector(store: store, state: state)
                             .frame(minWidth: 205, idealWidth: 242, maxWidth: 252)
                     }
@@ -161,11 +70,11 @@ struct WorkspaceView: View {
             } else { Spacer() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: store.focusComposer) { showingFiles = false }
-        .onChange(of: store.selection) { showingFiles = false }
-        .onChange(of: store.revealedEvent) { if store.revealedEvent != nil { showingFiles = false } }
+        .onChange(of: store.focusComposer) { store.showFiles = false }
+        .onChange(of: store.selection) { store.showFiles = false }
+        .onChange(of: store.revealedEvent) { if store.revealedEvent != nil { store.showFiles = false } }
         .onChange(of: store.showSearch) {
-            if store.showSearch { searchFocus.capture(store.selection) }
+            if store.showSearch { searchFocus.capture(store.selection, window: store.window) }
         }
         .sheet(isPresented: $store.showSearch, onDismiss: { searchFocus.restore(store.selection) }) {
             WorkspaceSearchPanel(store: store)
@@ -194,9 +103,16 @@ struct WorkspaceView: View {
             AccessPanelView(store: store, item: item).frame(width: 580, height: 610)
         }
         .sheet(isPresented: $store.showRequests) { AwaitingApproval(store: store) }
-        .sheet(isPresented: $creating) {
-            if let parent { NewSessionSheet(store: store, parent: parent) }
+        .sheet(item: $store.newSessionParent) { parent in
+            NewSessionSheet(store: store, parent: parent)
         }
+        .sheet(isPresented: $store.showChanges) {
+            if let detail = store.detail, detail.canReview {
+                ChangesView(store: store, id: detail.selected, folder: detail.folder).id(detail.folder.pathBytes)
+            }
+        }
+        .modifier(ProjectNavigationSheet(store: store, id: store.selection, folder: store.detail?.folder ?? "",
+                                         open: { store.fileEditor = EditorTabs($0) }, mode: $store.projectSearch))
         .alert("Bloodwaffle", isPresented: Binding(get: { store.error != nil },
                 set: { if !$0 { store.error = nil } })) {
             Button("OK", role: .cancel) {}
@@ -300,8 +216,8 @@ struct RestoreNotice: View {
     private weak var window: NSWindow?
     private var item: UInt64?
 
-    func capture(_ id: UInt64) {
-        window = NSApp.keyWindow
+    func capture(_ id: UInt64, window: NSWindow?) {
+        self.window = window
         responder = window?.firstResponder
         item = id
     }

@@ -28,6 +28,7 @@ public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke:
 @MainActor
 private final class WorkspaceWindow: NSWindow {
     weak var store: WorkspaceStore?
+    var workspaceToolbar: WorkspaceToolbar?
 
     override func swipe(with event: NSEvent) {
         guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil, let store,
@@ -193,10 +194,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 1190, height: 780),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = endpoint === api ? "Bloodwaffle" : "Bloodwaffle · " + endpoint.origin
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.store = store
+        store.window = window
+        window.workspaceToolbar = WorkspaceToolbar(window: window, store: store)
         window.contentView = NSHostingView(rootView: WorkspaceView(store: store))
         window.minSize = NSSize(width: 810, height: 520)
         window.center()
@@ -250,6 +252,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationDidResignActive(_ notification: Notification) {
         for window in windows.keys { updatePolling(window) }
         saveLayout()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        (notification.object as? WorkspaceWindow)?.workspaceToolbar?.resize()
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -599,13 +605,15 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         edit.addItem(.separator())
         edit.addItem(WorkspaceTextView.findMenuItem())
         let view = menu("View")
+        file.addItem(.separator())
         for action in WorkspaceCommand.allCases {
-            if action == .search || action == .sidebar { view.addItem(.separator()) }
-            let item = view.addItem(withTitle: action.shortcut.title, action: #selector(command(_:)),
+            if action == .search || action == .sidebar || action == .quickOpen { view.addItem(.separator()) }
+            let group = action.rawValue >= WorkspaceCommand.newSession.rawValue ? file : view
+            let item = group.addItem(withTitle: action.shortcut.title, action: #selector(command(_:)),
                                     keyEquivalent: action.shortcut.key)
             item.tag = action.rawValue
             item.target = self
-            if action == .sidebar { item.keyEquivalentModifierMask = [.control, .command] }
+            item.keyEquivalentModifierMask = action.modifiers
         }
         view.addItem(.separator())
         let sizes = NSMenu(title: "Conversation Text Size")

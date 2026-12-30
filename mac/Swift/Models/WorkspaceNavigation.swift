@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 struct WorkspaceHit: Decodable, Hashable {
@@ -62,6 +62,34 @@ extension Snapshot {
         }
         return names.reversed().joined(separator: " › ")
     }
+}
+
+// An unshared parent ends the path. Only active rows from the current
+// authenticated projection may contribute a name or a navigation target.
+struct WorkspaceLocation {
+    let path: [Place]
+    let activity: [Activity]
+
+    init(_ state: Snapshot?) {
+        guard let state, let item = state.current, item.active else {
+            path = []
+            activity = []
+            return
+        }
+        var ancestors = [item]
+        var seen: Set<UInt64> = [item.id]
+        var parent = item.parent
+        while parent != 0, let row = state.place(parent), row.active, seen.insert(parent).inserted {
+            ancestors.append(row)
+            parent = row.parent
+        }
+        path = ancestors.reversed()
+        activity = item.kind == "session" ? state.activity(for: item) : []
+    }
+
+    var title: String { path.last?.name ?? "Workspace" }
+    var parent: String? { path.dropLast().last?.name }
+    var description: String { path.isEmpty ? title : path.map(\.name).joined(separator: " › ") }
 }
 
 // Store only server IDs. A history entry is committed after the destination
@@ -160,6 +188,8 @@ final class WorkspaceSearch {
 // its own ⌘[ and ⌘] while it is presented.
 enum WorkspaceCommand: Int, CaseIterable {
     case back, forward, home, reload, search, sidebar
+    case details, files, changes, share, requests, quickOpen, projectSearch, terminal
+    case newSession, newDocument, checklist, widget
 
     var shortcut: (title: String, key: String) {
         switch self {
@@ -169,17 +199,68 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .reload: ("Reload", "r")
         case .search: ("Search Workspace…", "k")
         case .sidebar: ("Toggle Sidebar", "s")
+        case .details: ("Toggle Details", "i")
+        case .files: ("Toggle Files", "e")
+        case .changes: ("Changes…", "g")
+        case .share: ("Share…", "")
+        case .requests: ("Needs you…", "")
+        case .quickOpen: ("Quick Open…", "p")
+        case .projectSearch: ("Search Project…", "f")
+        case .terminal: ("Toggle Terminal", "`")
+        case .newSession: ("New Session…", "n")
+        case .newDocument: ("New Document…", "d")
+        case .checklist: ("Shared Checklist…", "")
+        case .widget: ("Custom HTML…", "")
         }
     }
 
-    @MainActor func enabled(in store: WorkspaceStore) -> Bool {
-        guard store.canNavigate, !store.showSearch, store.error == nil else { return false }
+    var modifiers: NSEvent.ModifierFlags {
+        switch self {
+        case .sidebar: [.control, .command]
+        case .details: [.option, .command]
+        case .files, .changes, .projectSearch, .newSession, .newDocument: [.shift, .command]
+        case .terminal: .control
+        default: .command
+        }
+    }
+
+    var modifierSymbols: String {
+        guard !shortcut.key.isEmpty else { return "" }
+        return (modifiers.contains(.control) ? "⌃" : "") +
+            (modifiers.contains(.option) ? "⌥" : "") +
+            (modifiers.contains(.shift) ? "⇧" : "") +
+            (modifiers.contains(.command) ? "⌘" : "")
+    }
+
+    @MainActor func label(in store: WorkspaceStore) -> String {
+        switch self {
+        case .details: store.detailsVisible ? "Hide Details" : "Show Details"
+        case .files: store.showFiles ? "Return to Conversation" : "Show Files"
+        case .terminal: store.terminal == nil ? "Open Terminal" : "Close Terminal"
+        case .sidebar: store.sidebarVisible ? "Hide Sidebar" : "Show Sidebar"
+        default: shortcut.title
+        }
+    }
+
+    @MainActor func enabled(in store: WorkspaceStore, fromSearch: Bool = false) -> Bool {
+        guard store.canNavigate, !store.showSearch || fromSearch, !store.showRequests, !store.showChanges,
+              store.projectSearch == nil, store.newSessionParent == nil, store.error == nil else { return false }
         switch self {
         case .back: return store.canGoBack
         case .forward: return store.canGoForward
         case .home: return store.snapshot?.home != nil
-        case .search: return store.offline == nil && store.snapshot != nil
+        case .search: return !fromSearch && store.offline == nil && store.snapshot != nil
         case .reload, .sidebar: return true
+        case .details: return store.snapshot != nil
+        case .files: return store.detail?.canReview == true
+        case .changes: return store.detail?.canReview == true && store.offline == nil
+        case .share: return store.detail?.current?.canShare == true && !store.busy && store.offline == nil
+        case .requests: return store.needsYouCount > 0
+        case .quickOpen, .projectSearch: return store.canSearchProject && !store.busy
+        case .terminal: return store.terminal != nil || (store.detail?.canReview == true && store.offline == nil)
+        case .newSession: return store.detail?.space?.canWrite == true && !store.busy && store.offline == nil
+        case .newDocument, .checklist, .widget:
+            return store.detail?.current?.canCreateDocument == true && !store.busy && store.offline == nil
         }
     }
 
@@ -192,6 +273,20 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .reload: store.refresh()
         case .search: store.showSearch = true
         case .sidebar: store.sidebarVisible.toggle()
+        case .details: store.detailsVisible.toggle()
+        case .files: store.showFiles.toggle()
+        case .changes: store.showChanges = true
+        case .share: store.shareItem = store.detail?.current
+        case .requests: store.showRequests = true
+        case .quickOpen: store.projectSearch = .files
+        case .projectSearch: store.projectSearch = .text
+        case .terminal:
+            if store.terminal == nil { store.openTerminal() }
+            else { store.closeTerminal() }
+        case .newSession: store.newSessionParent = store.detail?.space
+        case .newDocument: store.editor = DocumentDraft(id: store.selection)
+        case .checklist, .widget:
+            store.editor = DocumentDraft(id: store.selection, kind: .widget, text: self == .checklist ? Checklist.html : "")
         }
     }
 }

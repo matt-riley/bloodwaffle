@@ -36,6 +36,21 @@ final class WorkspaceStore {
     var showRequests = false
     var focusComposer = 0
     var sidebarVisible = true
+    var detailsVisible = true
+    var showFiles = false
+    var projectSearch: ProjectSearchMode?
+    var showChanges = false
+    var newSessionParent: Place?
+    var needsYouCount: UInt64 {
+        guard let snapshot else { return 0 }
+        return snapshot.awaitingReview.reduce(0) { count, item in
+            let pending = (item.pendingEvent ?? 0) > 0 ? item.pending : 0
+            let waiting = item.needsToolReview &&
+                (item.id != snapshot.selected || (snapshot.live.approvalSeconds ?? 0) > 0)
+            return count + pending + (waiting ? 1 : 0)
+        }
+    }
+    @ObservationIgnored weak var window: NSWindow?
     var conversationTextSize = ConversationTextSize.standard
     var retryingSend: Bool { pendingSends[selection] != nil }
     @ObservationIgnored private var poll: Task<Void, Never>?
@@ -332,6 +347,8 @@ final class WorkspaceStore {
     private func visit(_ target: WorkspaceHistory.Location, direction: WorkspaceHistory.Direction) {
         guard !expired, !closed, !gitBusy else { return }
         error = nil
+        showFiles = false
+        projectSearch = nil
         closeTerminal()
         pendingLayout = nil
         restoring = false
@@ -464,6 +481,12 @@ final class WorkspaceStore {
                     showSearch = false
                 }
                 instance = server
+                if !next.canReview || snapshot?.folder.pathBytes != next.folder.pathBytes {
+                    showFiles = false
+                    projectSearch = nil
+                    showChanges = false
+                }
+                if let parent = newSessionParent, next.place(parent.id)?.canWrite != true { newSessionParent = nil }
                 snapshot = next
                 if !api.localOwner && (!next.canReview || fileEditor?.active.base.folder.pathBytes != next.folder.pathBytes) {
                     fileEditor = nil
@@ -676,6 +699,12 @@ final class WorkspaceStore {
         pendingDrafts.removeAll()
         pendingLayout = nil
         submitted.removeAll()
+        showRequests = false
+        shareItem = nil
+        newSessionParent = nil
+        projectSearch = nil
+        showChanges = false
+        showFiles = false
         error = nil
         restoreNotice = nil
     }
