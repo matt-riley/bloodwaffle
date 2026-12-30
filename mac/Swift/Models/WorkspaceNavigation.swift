@@ -1,23 +1,30 @@
 import AppKit
 import Observation
 
-struct WorkspaceHit: Decodable, Hashable {
-    let id, event: UInt64
-    let name, kind, snippet: String
+package struct WorkspaceHit: Decodable, Hashable {
+    package let id, event: UInt64
+    package let name, kind, snippet: String
+    package init(id: UInt64, event: UInt64, name: String, kind: String, snippet: String) {
+        self.id = id
+        self.event = event
+        self.name = name
+        self.kind = kind
+        self.snippet = snippet
+    }
 }
 
-enum PlaceAction: String, Identifiable {
+package enum PlaceAction: String, Identifiable {
     case createSpace = "New Space", rename = "Rename", pin = "Pin", unpin = "Unpin"
     case archive = "Archive", restore = "Restore"
-    var id: String { rawValue }
+    package var id: String { rawValue }
 }
 
 extension Place {
-    var canOrganize: Bool { id != 1 && active && role >= 3 }
-    var canCreateSpace: Bool { active && isSpace && role >= 3 }
-    var canKeepDraft: Bool { (isSpace || kind == "session") && role >= 2 }
+    package var canOrganize: Bool { id != 1 && active && role >= 3 }
+    package var canCreateSpace: Bool { active && isSpace && role >= 3 }
+    package var canKeepDraft: Bool { (isSpace || kind == "session") && role >= 2 }
 
-    func allows(_ action: PlaceAction, in state: Snapshot) -> Bool {
+    package func allows(_ action: PlaceAction, in state: Snapshot) -> Bool {
         switch action {
         case .createSpace: canCreateSpace
         case .rename, .archive: canOrganize
@@ -29,7 +36,7 @@ extension Place {
 }
 
 extension Snapshot {
-    static func writableScopes(_ rows: [Place], from selection: UInt64) -> [Place] {
+    package static func writableScopes(_ rows: [Place], from selection: UInt64) -> [Place] {
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var scopes = [Place](), seen = Set<UInt64>()
         var id = selection
@@ -40,19 +47,19 @@ extension Snapshot {
         return scopes
     }
 
-    func place(_ id: UInt64) -> Place? { rows.first { $0.id == id } }
+    package func place(_ id: UInt64) -> Place? { rows.first { $0.id == id } }
 
-    func canRestore(_ item: Place) -> Bool {
+    package func canRestore(_ item: Place) -> Bool {
         item.id != 1 && item.archived && item.role >= 3 &&
             (item.parent == 0 || place(item.parent)?.active == true)
     }
 
-    var home: Place? {
+    package var home: Place? {
         if let workspace = place(2), workspace.active { return workspace }
         return rows.first { $0.active && $0.isSpace } ?? rows.first { $0.active }
     }
 
-    func path(to item: Place) -> String {
+    package func path(to item: Place) -> String {
         var names = [item.name]
         var parent = item.parent
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -66,11 +73,11 @@ extension Snapshot {
 
 // An unshared parent ends the path. Only active rows from the current
 // authenticated projection may contribute a name or a navigation target.
-struct WorkspaceLocation {
-    let path: [Place]
-    let activity: [Activity]
+package struct WorkspaceLocation {
+    package let path: [Place]
+    package let activity: [Activity]
 
-    init(_ state: Snapshot?) {
+    package init(_ state: Snapshot?) {
         guard let state, let item = state.current, item.active else {
             path = []
             activity = []
@@ -87,31 +94,31 @@ struct WorkspaceLocation {
         activity = item.kind == "session" ? state.activity(for: item) : []
     }
 
-    var title: String { path.last?.name ?? "Workspace" }
-    var parent: String? { path.dropLast().last?.name }
-    var description: String { path.isEmpty ? title : path.map(\.name).joined(separator: " › ") }
+    package var title: String { path.last?.name ?? "Workspace" }
+    package var parent: String? { path.dropLast().last?.name }
+    package var description: String { path.isEmpty ? title : path.map(\.name).joined(separator: " › ") }
 }
 
 // Store only server IDs. A history entry is committed after the destination
 // and (for search hits) its exact event are present in an authenticated read.
-struct WorkspaceHistory {
-    struct Location: Equatable {
-        let id: UInt64
-        var event: UInt64?
+package struct WorkspaceHistory {
+    package struct Location: Equatable {
+        package let id: UInt64
+        package var event: UInt64?
     }
-    enum Direction { case back, forward, visit, fallback }
-    struct Visit {
-        let target: Location
-        let direction: Direction
-        var review: ReviewRoute? = nil
+    package enum Direction { case back, forward, visit, fallback }
+    package struct Visit {
+        package let target: Location
+        package let direction: Direction
+        package var review: ReviewRoute? = nil
     }
-    private(set) var current: Location?
-    private(set) var recent: [UInt64] = []
-    private(set) var back: [Location] = []
-    private(set) var forward: [Location] = []
-    var pending: Visit?
+    package private(set) var current: Location?
+    package private(set) var recent: [UInt64] = []
+    package private(set) var back: [Location] = []
+    package private(set) var forward: [Location] = []
+    package var pending: Visit?
 
-    mutating func filter(_ rows: [Place]) {
+    package mutating func filter(_ rows: [Place]) {
         let allowed = Set(rows.lazy.filter(\.active).map(\.id))
         recent.removeAll { !allowed.contains($0) }
         back.removeAll { !allowed.contains($0.id) }
@@ -119,7 +126,7 @@ struct WorkspaceHistory {
         if let current, !allowed.contains(current.id) { self.current = nil }
     }
 
-    mutating func accept(_ item: UInt64) {
+    package mutating func accept(_ item: UInt64) {
         defer { pending = nil }
         let next = pending?.target ?? Location(id: item)
         guard next != current else { return }
@@ -145,7 +152,7 @@ struct WorkspaceHistory {
         if forward.count > 100 { forward.removeFirst() }
     }
 
-    mutating func reject() {
+    package mutating func reject() {
         if let target = pending?.target {
             back.removeAll { $0 == target }
             forward.removeAll { $0 == target }
@@ -153,25 +160,32 @@ struct WorkspaceHistory {
         pending = nil
     }
 
-    mutating func clearEvent() { current?.event = nil }
+    package mutating func clearEvent() { current?.event = nil }
+    package init(current: Location? = nil, recent: [UInt64] = [], back: [Location] = [], forward: [Location] = [], pending: Visit? = nil) {
+        self.current = current
+        self.recent = recent
+        self.back = back
+        self.forward = forward
+        self.pending = pending
+    }
 }
 
 @MainActor @Observable
-final class WorkspaceSearch {
-    var query = ""
-    var hits: [WorkspaceHit] = []
-    var pending = false
-    var error: String?
+package final class WorkspaceSearch {
+    package var query = ""
+    package var hits: [WorkspaceHit] = []
+    package var pending = false
+    package var error: String?
     private var generation = UUID()
 
-    func cancel() {
+    package func cancel() {
         generation = UUID()
         hits = []
         error = nil
         pending = false
     }
 
-    func update(_ text: String, api: WorkspaceAPI) async {
+    package func update(_ text: String, api: WorkspaceAPI) async {
         cancel()
         query = text
         let request = generation
@@ -186,16 +200,22 @@ final class WorkspaceSearch {
             if request == generation && !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
+    package init(query: String = "", hits: [WorkspaceHit] = [], pending: Bool = false, error: String? = nil) {
+        self.query = query
+        self.hits = hits
+        self.pending = pending
+        self.error = error
+    }
 }
 
 // A command always targets the foreground workspace. The file editor owns
 // its own ⌘[ and ⌘] while it is presented.
-enum WorkspaceCommand: Int, CaseIterable {
+package enum WorkspaceCommand: Int, CaseIterable {
     case back, forward, home, reload, search, sidebar
     case details, files, changes, share, requests, quickOpen, projectSearch, focusEditor, terminal
     case newSession, newDocument, checklist, widget
 
-    var shortcut: (title: String, key: String) {
+    package var shortcut: (title: String, key: String) {
         switch self {
         case .back: ("Back", "[")
         case .forward: ("Forward", "]")
@@ -219,7 +239,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         }
     }
 
-    var modifiers: NSEvent.ModifierFlags {
+    package var modifiers: NSEvent.ModifierFlags {
         switch self {
         case .sidebar: [.control, .command]
         case .details, .focusEditor: [.option, .command]
@@ -229,7 +249,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         }
     }
 
-    var modifierSymbols: String {
+    package var modifierSymbols: String {
         guard !shortcut.key.isEmpty else { return "" }
         return (modifiers.contains(.control) ? "⌃" : "") +
             (modifiers.contains(.option) ? "⌥" : "") +
@@ -237,7 +257,7 @@ enum WorkspaceCommand: Int, CaseIterable {
             (modifiers.contains(.command) ? "⌘" : "")
     }
 
-    @MainActor func label(in store: WorkspaceStore) -> String {
+    @MainActor package func label(in store: WorkspaceStore) -> String {
         switch self {
         case .details: store.showingDetails ? "Hide Details" : "Show Details"
         case .files:
@@ -252,7 +272,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         }
     }
 
-    @MainActor func enabled(in store: WorkspaceStore, fromSearch: Bool = false) -> Bool {
+    @MainActor package func enabled(in store: WorkspaceStore, fromSearch: Bool = false) -> Bool {
         guard store.canUseWorkSurface, !store.showSearch || fromSearch, !store.showRequests,
               store.projectSearch == nil, store.newSessionParent == nil, store.error == nil else { return false }
         if let editor = store.fileEditor {
@@ -284,7 +304,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         }
     }
 
-    @MainActor func perform(in store: WorkspaceStore) {
+    @MainActor package func perform(in store: WorkspaceStore) {
         guard enabled(in: store) else { return }
         // A work command must never focus a pane behind the full terminal.
         switch self {

@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct OrganizeItem: Identifiable {
     let action: PlaceAction

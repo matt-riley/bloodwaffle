@@ -1,5 +1,6 @@
 import SwiftUI
 import ImageIO
+import WaffleCore
 
 struct ProjectBrowser: View {
     let store: WorkspaceStore

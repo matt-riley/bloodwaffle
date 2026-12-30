@@ -2,26 +2,26 @@ import AppKit
 import Observation
 
 @MainActor @Observable
-final class EditorTabs: Identifiable {
-    let id: UUID
+package final class EditorTabs: Identifiable {
+    package let id: UUID
     @ObservationIgnored private var archive: DraftArchive?
     @ObservationIgnored private weak var watching: WorkspaceStore?
-    var review: FileReview?
-    private(set) var tabs: [EditorTab]
-    private(set) var active: EditorTab
-    private(set) var left: EditorTab
-    private(set) var right: EditorTab?
-    private(set) var split = false
-    @ObservationIgnored var splitFraction = 0.5
-    private(set) var focusID = UUID()
-    private(set) var saving = false
+    package var review: FileReview?
+    package private(set) var tabs: [EditorTab]
+    package private(set) var active: EditorTab
+    package private(set) var left: EditorTab
+    package private(set) var right: EditorTab?
+    package private(set) var split = false
+    @ObservationIgnored package var splitFraction = 0.5
+    package private(set) var focusID = UUID()
+    package private(set) var saving = false
 
     private var back: [EditorLocation] = []
     private var forward: [EditorLocation] = []
-    var canGoBack: Bool { !back.isEmpty }
-    var canGoForward: Bool { !forward.isEmpty }
+    package var canGoBack: Bool { !back.isEmpty }
+    package var canGoForward: Bool { !forward.isEmpty }
 
-    init(_ file: ProjectDraft) {
+    package init(_ file: ProjectDraft) {
         id = UUID()
         let tab = EditorTab(file)
         tabs = [tab]
@@ -29,7 +29,7 @@ final class EditorTabs: Identifiable {
         active = tab
     }
 
-    init?(restoring layout: EditorLayout, files: [ProjectDraft], drafts: [FileRecovery] = []) {
+    package init?(restoring layout: EditorLayout, files: [ProjectDraft], drafts: [FileRecovery] = []) {
         id = layout.group ?? UUID()
         let disk = Dictionary(files.map { ($0.path.pathBytes, $0) }, uniquingKeysWith: { first, _ in first })
         let copies = Dictionary(drafts.map { ($0.location.path.pathBytes, $0) }, uniquingKeysWith: { first, _ in first })
@@ -66,7 +66,7 @@ final class EditorTabs: Identifiable {
         reconcileHistory()
     }
 
-    var layout: EditorLayout {
+    package var layout: EditorLayout {
         EditorLayout(folder: active.base.folder,
                      tabs: tabs.map(\.bookmark),
                      active: active.path, left: left.path, right: right?.path, split: split,
@@ -75,7 +75,7 @@ final class EditorTabs: Identifiable {
 
     // A project-root file and a file under a same-named subfolder can
     // share every trailing component. Include the root when necessary.
-    var labels: [UUID: String] {
+    package var labels: [UUID: String] {
         let paths = tabs.map { $0.path.split(separator: "/") }
         var counts: [String: Int] = [:]
         for path in paths {
@@ -104,25 +104,25 @@ final class EditorTabs: Identifiable {
         return result
     }
 
-    func focusActive() { focusID = UUID() }
+    package func focusActive() { focusID = UUID() }
 
-    func draftText(for path: String) -> String? {
+    package func draftText(for path: String) -> String? {
         tabs.first { $0.dirty && $0.path.pathBytes == path.pathBytes }?.text
     }
 
-    var hasChanges: Bool { tabs.contains(where: \.dirty) }
+    package var hasChanges: Bool { tabs.contains(where: \.dirty) }
 
-    func enableRecovery(_ archive: DraftArchive) {
+    package func enableRecovery(_ archive: DraftArchive) {
         self.archive = archive
         for tab in tabs { tab.enableRecovery(archive, group: id) }
     }
 
-    func watchFiles(_ store: WorkspaceStore?) {
+    package func watchFiles(_ store: WorkspaceStore?) {
         watching = store
         for tab in tabs { tab.watch(store) }
     }
 
-    func checkFiles(_ store: WorkspaceStore) async {
+    package func checkFiles(_ store: WorkspaceStore) async {
         for tab in tabs where !Task.isCancelled && watching === store {
             guard self.tabs.contains(where: { $0 === tab }) else { continue }
             await tab.checkDisk(store)
@@ -138,7 +138,7 @@ final class EditorTabs: Identifiable {
 
     // Before quitting, retry any failed writes. A failed discard leaves the
     // editor open, with the other unsaved tabs protected again.
-    func finishRecovery(discard: Bool) -> Bool {
+    package func finishRecovery(discard: Bool) -> Bool {
         for tab in tabs {
             if !tab.finishRecovery(discard: discard) {
                 if discard {
@@ -173,13 +173,13 @@ final class EditorTabs: Identifiable {
         focusID = UUID()
     }
 
-    func select(_ tab: EditorTab, jump: SourceJump? = nil) {
+    package func select(_ tab: EditorTab, jump: SourceJump? = nil) {
         guard tabs.contains(where: { $0 === tab }) else { return }
         if tab !== active || (jump != nil && jump?.range != active.selection) { record() }
         show(tab, jump: jump)
     }
 
-    func open(_ file: ProjectDraft) {
+    package func open(_ file: ProjectDraft) {
         guard file.id == active.base.id, file.folder.utf8.elementsEqual(active.base.folder.utf8) else { return }
         if let tab = tabs.first(where: { $0.path.pathBytes == file.path.pathBytes }) {
             tab.receive(file)
@@ -191,17 +191,17 @@ final class EditorTabs: Identifiable {
         }
     }
 
-    func cycle(_ delta: Int) {
+    package func cycle(_ delta: Int) {
         guard let index = tabs.firstIndex(where: { $0 === active }) else { return }
         select(tabs[(index + delta + tabs.count) % tabs.count])
     }
 
-    func focusOther() {
+    package func focusOther() {
         guard let right else { return }
         select(active === right ? left : right)
     }
 
-    func toggleSplit() {
+    package func toggleSplit() {
         if split {
             left = active
             right = nil
@@ -213,14 +213,14 @@ final class EditorTabs: Identifiable {
         }
     }
 
-    func openBeside(_ tab: EditorTab) {
+    package func openBeside(_ tab: EditorTab) {
         guard tab !== active else { return }
         split = true
         if active === left { right = tab } else { left = tab }
         select(tab)
     }
 
-    func travel(backwards: Bool) {
+    package func travel(backwards: Bool) {
         guard let point = backwards ? back.popLast() : forward.popLast(),
               let tab = tabs.first(where: { $0.path.pathBytes == point.path.pathBytes }) else { return }
         if backwards { forward.append(location) } else { back.append(location) }
@@ -252,7 +252,7 @@ final class EditorTabs: Identifiable {
     }
 
     // The editor handles closing the final tab after any discard confirmation.
-    func remove(_ tab: EditorTab) {
+    package func remove(_ tab: EditorTab) {
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
         guard tab.finishRecovery(discard: true) else { select(tab); return }
         tab.watch(nil)
@@ -274,7 +274,7 @@ final class EditorTabs: Identifiable {
         focusID = UUID()
     }
 
-    func save(_ store: WorkspaceStore, all: Bool) async {
+    package func save(_ store: WorkspaceStore, all: Bool) async {
         guard !saving, review == nil else { return }
         saving = true
         defer { saving = false }

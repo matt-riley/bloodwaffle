@@ -1,6 +1,6 @@
 import Foundation
 
-enum GitSyncResult: Sendable {
+package enum GitSyncResult: Sendable {
     case review(GitSyncRequest)
     case done(String)
 }
@@ -107,7 +107,7 @@ extension GitSyncRepository {
 
     // A pull has a fetch phase, followed by review of an immutable commit
     // range. A push preview is entirely local. No remote write before review.
-    @concurrent func run(_ request: GitSyncRequest,
+    @concurrent package func run(_ request: GitSyncRequest,
                          authorize: @MainActor @Sendable () throws -> Void) async throws -> GitSyncResult {
         if let name = request.action.remote?.name ?? request.action.branch?.remote, !GitRemote.validName(name) {
             throw ClientError.rejected("Unsupported remote name. Use a simple remote name without paths or options.")

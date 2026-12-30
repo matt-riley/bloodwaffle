@@ -57,7 +57,7 @@ test("every tracked file is classified", () => {
     if (file === "web/widgets.js") return widgets;
     if (/^mac\/.*\.blood$/.test(file)) return [...mac, "blood-scan"];
     if (
-      /^mac\/|^tests\/([^/]+\.swift|mac[^/]*|native\.mjs|native-build\.mjs|ci-native\.mjs)$/.test(
+      /^mac\/|^tests\/(mac[^/]*|native\.mjs|native-build\.mjs|ci-native\.mjs)$/.test(
         file,
       ) ||
       /^scripts\/(mac\.sh|macos-credentials\.mjs|icons?\.(sh|mjs)|compile-icon\.sh|check-mac-bundle\.sh|install-mac\.c|select-xcode\.sh|verify-terminal\.mjs)$/.test(

@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct AccountView: View {
     let store: WorkspaceStore

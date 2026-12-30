@@ -51,7 +51,6 @@ const rules = [
 
   [/^mac\/.+\.blood$/, [...mac, "blood-scan"]],
   [/^mac\//, mac],
-  [/^tests\/[^/]+\.swift$/, mac],
   // tests/native.c also runs on Linux, so it is deliberately absent.
   [/^tests\/(mac[^/]*|native(-build)?\.mjs|ci-native\.mjs)$/, mac],
   [

@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 // HSplitView doesn't expose the divider position. Keep the two SwiftUI panes
 // in a native split view so the divider can follow the saved width ratio.

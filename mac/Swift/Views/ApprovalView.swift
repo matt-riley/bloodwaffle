@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct PendingToolReview: View {
     let store: WorkspaceStore

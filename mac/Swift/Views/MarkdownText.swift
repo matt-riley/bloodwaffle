@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct MarkdownText: View {
     @Environment(\.conversationTextSize) private var textSize

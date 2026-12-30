@@ -864,7 +864,8 @@ test("Mac UI reuse pins Swift sources and tools unless caches are refused", () =
   );
   assert.match(inputs.if, /!inputs\.no_cache/);
   for (const input of [
-    "HEAD:mac/Swift",
+    "git ls-tree HEAD mac/Swift/",
+    "/NativeIntegration$",
     "HEAD:scripts/mac.sh",
     "HEAD:scripts/verify-terminal.mjs",
     "xcodebuild -version",

@@ -1,6 +1,6 @@
 import Foundation
 
-enum SettingsPage: String, Identifiable {
+package enum SettingsPage: String, Identifiable {
     case providers = "Providers"
     case add = "Add provider"
     case defaults = "Agent"
@@ -8,15 +8,15 @@ enum SettingsPage: String, Identifiable {
     case recovery = "Drafts"
     case account = "Account"
     case people = "People"
-    var id: Self { self }
+    package var id: Self { self }
 }
 
-enum ProviderFormat: String, CaseIterable, Codable {
+package enum ProviderFormat: String, CaseIterable, Codable {
     case chat = "openai-completions"
     case responses = "openai-responses"
     case messages = "anthropic-messages"
 
-    var title: String {
+    package var title: String {
         switch self {
         case .chat: "OpenAI-compatible chat"
         case .responses: "OpenAI Responses"
@@ -24,42 +24,54 @@ enum ProviderFormat: String, CaseIterable, Codable {
         }
     }
 
-    var baseURL: String {
+    package var baseURL: String {
         self == .messages ? "https://api.anthropic.com" : "https://api.openai.com/v1"
     }
 }
 
 // The server returns only a credential indicator. Never fetch or prefill keys.
-struct ProviderCard: Decodable, Identifiable {
-    let name, api, baseUrl: String
-    let models: [String]
-    let credential: Bool
-    let contextWindow, maxTokens: Int?
-    let reasoning: Bool?
-    let thinkingMode: String?
-    var id: String { name }
+package struct ProviderCard: Decodable, Identifiable {
+    package let name, api, baseUrl: String
+    package let models: [String]
+    package let credential: Bool
+    package let contextWindow, maxTokens: Int?
+    package let reasoning: Bool?
+    package let thinkingMode: String?
+    package var id: String { name }
 }
 
-struct ProviderTarget: Decodable, Identifiable {
-    let name, endpoint, catalog: String
-    var id: String { name }
+package struct ProviderTarget: Decodable, Identifiable {
+    package let name, endpoint, catalog: String
+    package var id: String { name }
 }
 
-struct NewProvider {
-    var name = ""
-    var format = ProviderFormat.chat
-    var baseURL = ProviderFormat.chat.baseURL
-    var models = ""
-    var reasoning = false
-    var thinkingMode = ""
-    var limits = ProviderLimits()
+package struct NewProvider {
+    package var name = ""
+    package var format = ProviderFormat.chat
+    package var baseURL = ProviderFormat.chat.baseURL
+    package var models = ""
+    package var reasoning = false
+    package var thinkingMode = ""
+    package var limits = ProviderLimits()
 
-    mutating func selectFormat(_ next: ProviderFormat) {
+    package init(name: String = "", format: ProviderFormat = .chat, baseURL: String = ProviderFormat.chat.baseURL,
+                 models: String = "", reasoning: Bool = false, thinkingMode: String = "",
+                 limits: ProviderLimits = ProviderLimits()) {
+        self.name = name
+        self.format = format
+        self.baseURL = baseURL
+        self.models = models
+        self.reasoning = reasoning
+        self.thinkingMode = thinkingMode
+        self.limits = limits
+    }
+
+    package mutating func selectFormat(_ next: ProviderFormat) {
         if baseURL == format.baseURL { baseURL = next.baseURL }
         format = next
     }
 
-    func command(key: String) throws -> Command {
+    package func command(key: String) throws -> Command {
         let provider = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...60).contains(provider.utf8.count), !provider.contains("/") else {
             throw ClientError.rejected("Enter a provider name of up to 60 bytes without a slash.")
@@ -94,19 +106,19 @@ struct NewProvider {
     }
 }
 
-struct ToolPolicy: Codable, Equatable {
-    var own, read, write, edit, bash, confirm: Bool
-    var maxBytes, maxLines: Int
+package struct ToolPolicy: Codable, Equatable {
+    package var own, read, write, edit, bash, confirm: Bool
+    package var maxBytes, maxLines: Int
 }
 
-struct AgentSettings: Decodable, Equatable {
-    var folder, model, thinking, instructions: String
-    let inheritedModel, inheritedThinking: String?
-    var trusted: Bool
-    var coding: ToolPolicy
-    let effective: ToolPolicy
+package struct AgentSettings: Decodable, Equatable {
+    package var folder, model, thinking, instructions: String
+    package let inheritedModel, inheritedThinking: String?
+    package var trusted: Bool
+    package var coding: ToolPolicy
+    package let effective: ToolPolicy
 
-    static func label(_ level: String) -> String {
+    package static func label(_ level: String) -> String {
         switch level {
         case "": "Inherit"
         case "default": "Provider default"
@@ -114,7 +126,7 @@ struct AgentSettings: Decodable, Equatable {
         }
     }
 
-    func choiceError(in state: Snapshot) -> String? {
+    package func choiceError(in state: Snapshot) -> String? {
         if let name = state.effectiveModel(model, inherited: inheritedModel ?? ""), !state.models.contains(name) {
             return "This model is unavailable. Choose another model or inherit a default."
         }
@@ -125,13 +137,13 @@ struct AgentSettings: Decodable, Equatable {
         return nil
     }
 
-    func defaultsCommand(for place: Place) -> Command {
+    package func defaultsCommand(for place: Place) -> Command {
         let project = place.kind == "project"
         return Command(op: "defaults", id: place.id, text: instructions, model: model, thinking: thinking,
                        flag: project && !folder.isEmpty && trusted, folder: project ? folder : "")
     }
 
-    func toolsCommand(for place: Place) -> Command {
+    package func toolsCommand(for place: Place) -> Command {
         var policy = coding
         if place.id == 1 { policy.own = true }
         if !policy.own {
@@ -142,12 +154,12 @@ struct AgentSettings: Decodable, Equatable {
     }
 }
 
-struct ProviderLimits: Equatable {
-    static let compact = ProviderLimits(context: "8192", output: "2048")
-    var context = "32768"
-    var output = "8192"
+package struct ProviderLimits: Equatable {
+    package static let compact = ProviderLimits(context: "8192", output: "2048")
+    package var context = "32768"
+    package var output = "8192"
 
-    func validated() throws -> (context: Int, output: Int) {
+    package func validated() throws -> (context: Int, output: Int) {
         guard let context = Int(context), (2048...2_000_000).contains(context) else {
             throw ClientError.rejected("Choose a context window from 2,048 to 2,000,000 tokens.")
         }
@@ -157,31 +169,35 @@ struct ProviderLimits: Equatable {
         return (context, output)
     }
 
-    func command(provider: String, thinking: String? = nil) throws -> Command {
+    package func command(provider: String, thinking: String? = nil) throws -> Command {
         let values = try validated()
         return Command(op: "provider-limits", name: provider, thinking: thinking,
                        contextWindow: values.context, maxTokens: values.output)
     }
+    package init(context: String = "32768", output: String = "8192") {
+        self.context = context
+        self.output = output
+    }
 }
 
-struct ModelOptions: Decodable {
-    let name: String
-    let levels: [String]
-    let contextWindow, maxTokens: Int?
+package struct ModelOptions: Decodable {
+    package let name: String
+    package let levels: [String]
+    package let contextWindow, maxTokens: Int?
 }
 
 extension ModelOptions {
-    var limits: String? {
+    package var limits: String? {
         guard let contextWindow, let maxTokens else { return nil }
         return "\(contextWindow.formatted()) context · \(maxTokens.formatted()) output tokens"
     }
 }
 
-struct UsageTotals: Decodable {
-    let requests, inputReports, outputReports, cachedReports, creationReports: UInt64
-    let inputTokens, outputTokens, cachedTokens, creationTokens: UInt64
+package struct UsageTotals: Decodable {
+    package let requests, inputReports, outputReports, cachedReports, creationReports: UInt64
+    package let inputTokens, outputTokens, cachedTokens, creationTokens: UInt64
 
-    func details(_ title: String, last: Bool = false) -> UsageDetails {
+    package func details(_ title: String, last: Bool = false) -> UsageDetails {
         var items: [String] = []
         if !last { items.append("\(requests) " + (requests == 1 ? "request" : "requests")) }
         func add(_ name: String, _ count: UInt64, _ reports: UInt64, required: Bool = false) {
@@ -200,19 +216,19 @@ struct UsageTotals: Decodable {
     }
 }
 
-struct UsageDetails {
-    let title: String
-    let items: [String]
+package struct UsageDetails {
+    package let title: String
+    package let items: [String]
 }
 
-struct ModelUsage: Decodable {
-    let inputTokens, outputTokens, cachedTokens, contextWindow, outputLimit: UInt64
-    let estimatedInput, omitted, shortened: UInt64
-    let creationTokens: UInt64?
-    let inputKnown, outputKnown, cachedKnown, creationKnown: Bool?
-    let turn, session: UsageTotals?
+package struct ModelUsage: Decodable {
+    package let inputTokens, outputTokens, cachedTokens, contextWindow, outputLimit: UInt64
+    package let estimatedInput, omitted, shortened: UInt64
+    package let creationTokens: UInt64?
+    package let inputKnown, outputKnown, cachedKnown, creationKnown: Bool?
+    package let turn, session: UsageTotals?
 
-    var details: [UsageDetails] {
+    package var details: [UsageDetails] {
         let latest = UsageTotals(requests: 1,
                                  inputReports: inputKnown == true || inputTokens > 0 ? 1 : 0,
                                  outputReports: outputKnown == true || outputTokens > 0 ? 1 : 0,
@@ -230,29 +246,29 @@ struct ModelUsage: Decodable {
         return lines
     }
 
-    var summary: String {
+    package var summary: String {
         details.map { ([$0.title] + $0.items).joined(separator: " · ") }.joined(separator: "\n")
     }
 }
 
 extension Snapshot {
-    func effectiveModel(_ model: String, inherited: String? = nil) -> String? {
+    package func effectiveModel(_ model: String, inherited: String? = nil) -> String? {
         if !model.isEmpty { return model }
         let parent = inherited ?? inheritedModel ?? ""
         if !parent.isEmpty { return parent }
         return missingDefault == true ? nil : models.first
     }
 
-    func effectiveThinking(_ level: String, inherited: String? = nil) -> String {
+    package func effectiveThinking(_ level: String, inherited: String? = nil) -> String {
         level.isEmpty ? (inherited ?? inheritedThinking ?? "") : level
     }
 
-    func options(model: String, inherited: String? = nil) -> ModelOptions? {
+    package func options(model: String, inherited: String? = nil) -> ModelOptions? {
         let current = effectiveModel(model, inherited: inherited)
         return modelOptions?.first { $0.name == current }
     }
 
-    func levels(model: String, inherited: String? = nil) -> [String] {
+    package func levels(model: String, inherited: String? = nil) -> [String] {
         options(model: model, inherited: inherited)?.levels ?? ["", "default"]
     }
 }

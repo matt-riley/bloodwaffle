@@ -2,27 +2,27 @@ import Foundation
 
 // Only explicit choices are restored. Width pressure changes the placement,
 // never the user's preferences or the contents of a work surface.
-struct WorkspaceGeometry: Codable, Equatable {
-    static let sidebarRange: ClosedRange<CGFloat> = 208...300
-    static let detailsRange: ClosedRange<CGFloat> = 240...320
-    static let minimumConversation: CGFloat = 420
-    static let minimumEditor: CGFloat = 420
-    static let minimumSplit = minimumEditor * 2 + 1
-    static let minimumReview: CGFloat = 360
+package struct WorkspaceGeometry: Codable, Equatable {
+    package static let sidebarRange: ClosedRange<CGFloat> = 208...300
+    package static let detailsRange: ClosedRange<CGFloat> = 240...320
+    package static let minimumConversation: CGFloat = 420
+    package static let minimumEditor: CGFloat = 420
+    package static let minimumSplit = minimumEditor * 2 + 1
+    package static let minimumReview: CGFloat = 360
 
-    var sidebarVisible = true
-    var detailsVisible = false
-    var sidebarWidth: CGFloat = 240
-    var detailsWidth: CGFloat = 264
+    package var sidebarVisible = true
+    package var detailsVisible = false
+    package var sidebarWidth: CGFloat = 240
+    package var detailsWidth: CGFloat = 264
 
-    var clamped: Self {
+    package var clamped: Self {
         var result = self
         result.sidebarWidth = max(Self.sidebarRange.lowerBound, min(Self.sidebarRange.upperBound, sidebarWidth))
         result.detailsWidth = max(Self.detailsRange.lowerBound, min(Self.detailsRange.upperBound, detailsWidth))
         return result
     }
 
-    func placement(width: CGFloat, files: Bool, editor: Bool = false, split: Bool = false) -> WorkspacePlacement {
+    package func placement(width: CGFloat, files: Bool, editor: Bool = false, split: Bool = false) -> WorkspacePlacement {
         let options = clamped
         // Every visible divider takes one point. Reserve the conversation
         // first, then the sidebar, then the active review and finally Details.
@@ -42,9 +42,15 @@ struct WorkspaceGeometry: Codable, Equatable {
         let conversation = work - (review > 0 ? review + 1 : 0)
         return WorkspacePlacement(sidebar: sidebar, conversation: conversation, review: review, details: details)
     }
+    package init(sidebarVisible: Bool = true, detailsVisible: Bool = false, sidebarWidth: CGFloat = 240, detailsWidth: CGFloat = 264) {
+        self.sidebarVisible = sidebarVisible
+        self.detailsVisible = detailsVisible
+        self.sidebarWidth = sidebarWidth
+        self.detailsWidth = detailsWidth
+    }
 }
 
-struct WorkspacePlacement: Equatable {
-    let sidebar, conversation, review, details: CGFloat
-    var work: CGFloat { conversation + (review > 0 ? review + 1 : 0) }
+package struct WorkspacePlacement: Equatable {
+    package let sidebar, conversation, review, details: CGFloat
+    package var work: CGFloat { conversation + (review > 0 ? review + 1 : 0) }
 }

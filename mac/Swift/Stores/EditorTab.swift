@@ -2,14 +2,14 @@ import AppKit
 import Observation
 
 @MainActor
-struct FileReview: Identifiable {
-    let id = UUID()
-    let tab: EditorTab
-    let original, mine: String
-    let disk: ProjectDraft
-    let merging: Bool
+package struct FileReview: Identifiable {
+    package let id = UUID()
+    package let tab: EditorTab
+    package let original, mine: String
+    package let disk: ProjectDraft
+    package let merging: Bool
 
-    var current: Bool {
+    package var current: Bool {
         guard tab.diskIssue == nil, disk.token == tab.base.token,
               disk.text.utf8.elementsEqual(tab.base.text.utf8) else { return false }
         if merging { return tab.latest != nil && mine.utf8.elementsEqual(tab.text.utf8) }
@@ -18,11 +18,11 @@ struct FileReview: Identifiable {
 }
 
 @MainActor @Observable
-final class EditorTab: Identifiable {
-    let id: UUID
+package final class EditorTab: Identifiable {
+    package let id: UUID
     // The most recent authenticated version, including its write token.
     // During a conflict ancestor stays fixed, even across repeated writes.
-    private(set) var base: ProjectDraft
+    package private(set) var base: ProjectDraft
     private struct Ancestor {
         let version: Data
         let text: String? // Older recovery records have only the fingerprint.
@@ -31,17 +31,17 @@ final class EditorTab: Identifiable {
     // File notifications advance base independently. Only a successful local
     // save rebases older merge undo entries onto a new common ancestor.
     @ObservationIgnored private var lastSave: (id: UUID, origin: Ancestor)?
-    private(set) var latest: ProjectDraft?
-    private(set) var previous: String?
-    private(set) var diskIssue: String?
-    var text: String {
+    package private(set) var latest: ProjectDraft?
+    package private(set) var previous: String?
+    package private(set) var diskIssue: String?
+    package var text: String {
         didSet {
             if destination != nil { draftRevision = UUID() }
             checkpoint()
         }
     }
-    private(set) var recovered = false
-    private(set) var recoveryError: String?
+    package private(set) var recovered = false
+    package private(set) var recoveryError: String?
     @ObservationIgnored private var destination: (archive: DraftArchive, group: UUID)?
     @ObservationIgnored private var draftRevision: UUID?
     @ObservationIgnored private var hasCopy: Bool
@@ -50,24 +50,24 @@ final class EditorTab: Identifiable {
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var readID = UUID()
     @ObservationIgnored private var writing = false
-    var error: String?
-    var saved = false
-    var mode = "NORMAL"
-    var position = "Ln 1, Col 1"
-    var lineCount: Int?
-    @ObservationIgnored var pendingJump: SourceJump?
-    @ObservationIgnored var pendingScrollY: Double?
+    package var error: String?
+    package var saved = false
+    package var mode = "NORMAL"
+    package var position = "Ln 1, Col 1"
+    package var lineCount: Int?
+    @ObservationIgnored package var pendingJump: SourceJump?
+    @ObservationIgnored package var pendingScrollY: Double?
 
     // Do not construct a text view just to update a hidden, restored tab.
     @ObservationIgnored private var buffer: ProjectEditorSurface?
-    var surface: ProjectEditorSurface {
+    package var surface: ProjectEditorSurface {
         if let buffer { return buffer }
         let created = ProjectEditorSurface(tab: self)
         buffer = created
         return created
     }
 
-    init(_ draft: ProjectDraft, recovering copy: FileRecovery? = nil) {
+    package init(_ draft: ProjectDraft, recovering copy: FileRecovery? = nil) {
         id = copy?.id ?? UUID()
         base = draft
         text = copy?.text ?? draft.text
@@ -85,19 +85,19 @@ final class EditorTab: Identifiable {
 
     deinit { watcher?.cancel() }
 
-    var path: String { base.path }
-    var hasRecovery: Bool { destination != nil }
-    var copyOnly: Bool { recovered && base.readOnly }
-    var dirty: Bool { copyOnly || !base.text.utf8.elementsEqual(text.utf8) }
-    var bytes: Int { base.encoded(text).utf8.count }
-    var selection: NSRange { pendingJump?.range ?? surface.view.selectedRange() }
+    package var path: String { base.path }
+    package var hasRecovery: Bool { destination != nil }
+    package var copyOnly: Bool { recovered && base.readOnly }
+    package var dirty: Bool { copyOnly || !base.text.utf8.elementsEqual(text.utf8) }
+    package var bytes: Int { base.encoded(text).utf8.count }
+    package var selection: NSRange { pendingJump?.range ?? surface.view.selectedRange() }
 
-    var bookmark: EditorLocation {
+    package var bookmark: EditorLocation {
         let y = pendingJump == nil ? surface.scroll.contentView.bounds.minY : pendingScrollY
         return EditorLocation(path: path, range: selection, scrollY: y, draftRevision: draftRevision)
     }
 
-    func enableRecovery(_ archive: DraftArchive, group: UUID) {
+    package func enableRecovery(_ archive: DraftArchive, group: UUID) {
         destination = (archive, group)
         // A crash can fall between a successful save and deleting its copy.
         if hasCopy != dirty { checkpoint() }
@@ -105,7 +105,7 @@ final class EditorTab: Identifiable {
 
     // A snapshot consists of immutable value types. Serialization, access
     // checks and atomic replacement all run on the serial recovery queue.
-    func checkpoint() {
+    package func checkpoint() {
         guard dirty else {
             if latest != nil { latest = nil; error = nil }
             recovered = false
@@ -157,7 +157,7 @@ final class EditorTab: Identifiable {
 
     // Closing a tab must be ordered after even a still-running first write.
     @discardableResult
-    func finishRecovery(discard: Bool) -> Bool {
+    package func finishRecovery(discard: Bool) -> Bool {
         guard let destination else { return true }
         if discard { scheduleRemoval() }
         else if dirty || recoveryError != nil { checkpoint() }
@@ -168,7 +168,7 @@ final class EditorTab: Identifiable {
         return recoveryError == nil
     }
 
-    func watch(_ store: WorkspaceStore?) {
+    package func watch(_ store: WorkspaceStore?) {
         guard let store, store.canWatch(base) else {
             watcher?.cancel()
             watcher = nil
@@ -188,7 +188,7 @@ final class EditorTab: Identifiable {
 
     // Never apply a stale read to a saved, closed or repurposed tab.
     @discardableResult
-    func checkDisk(_ store: WorkspaceStore) async -> Bool {
+    package func checkDisk(_ store: WorkspaceStore) async -> Bool {
         guard !writing, store.canWatch(base), !Task.isCancelled else { return false }
         let request = UUID()
         readID = request
@@ -212,7 +212,7 @@ final class EditorTab: Identifiable {
 
     // Quick Open can finish before the filesystem notification. Route that
     // authenticated read through the same logic without replacing the tab.
-    func receive(_ file: ProjectDraft) {
+    package func receive(_ file: ProjectDraft) {
         guard !writing, base.id == file.id, path.pathBytes == file.path.pathBytes,
               base.folder.pathBytes == file.folder.pathBytes else { return }
         if dirty && file.readOnly {
@@ -257,16 +257,16 @@ final class EditorTab: Identifiable {
     }
 
     @discardableResult
-    func showDifference() -> SourceJump? {
+    package func showDifference() -> SourceJump? {
         guard let disk = latest else { return nil }
         let difference = SourceJump.firstDifference(disk: disk.text, draft: text)
         latest?.jump = difference.disk
         return difference.draft
     }
 
-    func dismissUpdate() { previous = nil }
+    package func dismissUpdate() { previous = nil }
 
-    var review: FileReview? {
+    package var review: FileReview? {
         if let latest, let original = ancestor?.text {
             return FileReview(tab: self, original: original, mine: text, disk: latest, merging: true)
         }
@@ -276,14 +276,14 @@ final class EditorTab: Identifiable {
         return nil
     }
 
-    func acceptDiskBase(token: String) {
+    package func acceptDiskBase(token: String) {
         guard latest?.token == token, diskIssue == nil else { return }
         installMerge(text: text, selection: selection, against: diskVersion, recovered: recovered)
     }
 
     // Review is an optimistic snapshot. Check the server again before
     // changing the live draft, even if a file notification is still pending.
-    func applyMerge(_ review: FileReview, plan: ThreeWayMerge, choices: [Int: ThreeWayMerge.Choice],
+    package func applyMerge(_ review: FileReview, plan: ThreeWayMerge, choices: [Int: ThreeWayMerge.Choice],
                     store: WorkspaceStore) async -> Bool {
         guard review.tab === self, review.merging, review.current,
               let merged = plan.result(choices), await checkDisk(store),
@@ -319,11 +319,11 @@ final class EditorTab: Identifiable {
         if conflict { compare(base) }
     }
 
-    func canSave(_ store: WorkspaceStore) -> Bool {
+    package func canSave(_ store: WorkspaceStore) -> Bool {
         dirty && latest == nil && diskIssue == nil && !writing && store.canSave(base) && bytes <= ProjectDraft.limit
     }
 
-    func save(_ store: WorkspaceStore) async {
+    package func save(_ store: WorkspaceStore) async {
         guard canSave(store) else { return }
         let draft = text
         readID = UUID()

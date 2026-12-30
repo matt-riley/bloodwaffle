@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 // The server supplies a turn identity but no start time. Time only what
 // this window has observed, and stop scheduling updates while hidden.

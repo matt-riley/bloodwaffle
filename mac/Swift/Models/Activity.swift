@@ -1,10 +1,10 @@
 import Foundation
 
-enum Activity: String {
+package enum Activity: String {
     case ready = "Ready", planning = "Planning", working = "Working", waiting = "Needs you"
     case finished = "Finished", failed = "Failed", stopped = "Stopped", unknown = "Unknown"
 
-    var cells: String {
+    package var cells: String {
         switch self {
         case .ready: "ooooooooo"
         case .planning: "xxx...xxx"
@@ -17,7 +17,7 @@ enum Activity: String {
         }
     }
 
-    static func labels(running: Bool?, planning: Bool, waiting: Bool, request: Bool,
+    package static func labels(running: Bool?, planning: Bool, waiting: Bool, request: Bool,
                        result: Activity?) -> [Activity] {
         let activity: Activity
         if running == true {

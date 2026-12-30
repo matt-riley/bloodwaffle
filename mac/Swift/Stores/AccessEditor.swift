@@ -2,13 +2,13 @@ import Foundation
 import Observation
 
 @MainActor @Observable
-final class AccessEditor {
+package final class AccessEditor {
     private let api: WorkspaceAPI
-    let id: UInt64
-    private(set) var panel: AccessPanel?
-    private(set) var busy = false
+    package let id: UInt64
+    package private(set) var panel: AccessPanel?
+    package private(set) var busy = false
 
-    init(api: WorkspaceAPI, id: UInt64) {
+    package init(api: WorkspaceAPI, id: UInt64) {
         self.api = api
         self.id = id
     }
@@ -20,7 +20,7 @@ final class AccessEditor {
         return fresh
     }
 
-    func load() async throws {
+    package func load() async throws {
         guard !busy else { return }
         busy = true
         defer { busy = false }
@@ -43,13 +43,13 @@ final class AccessEditor {
     }
 
     @discardableResult
-    func change(_ command: Command) async throws -> Answer {
+    package func change(_ command: Command) async throws -> Answer {
         try await apply { stamp in
             try await api.perform(command.reviewedAccess(stamp))
         }
     }
 
-    func issue(_ kind: WorkspaceLink.Kind, for target: UInt64, role: UInt64 = 0, host: String) async throws -> WorkspaceLink {
+    package func issue(_ kind: WorkspaceLink.Kind, for target: UInt64, role: UInt64 = 0, host: String) async throws -> WorkspaceLink {
         try await apply { stamp in
             try await api.issueLink(kind, id: target, role: role, stamp: stamp, host: host)
         }

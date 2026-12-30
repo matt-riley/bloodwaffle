@@ -1,5 +1,6 @@
 import SwiftUI
 import GhosttyTerminal
+import WaffleCore
 
 struct TerminalPane: View {
     let store: WorkspaceStore

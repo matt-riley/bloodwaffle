@@ -4,8 +4,8 @@ import Synchronization
 
 // A single serial queue owns the child, its wait status and the continuation.
 // Cancellation sets a synchronous prelaunch marker before entering that queue.
-final class GitChild: @unchecked Sendable {
-    enum Stop: String, Error { case cancelled, timeout = "timed out" }
+package final class GitChild: @unchecked Sendable {
+    package enum Stop: String, Error { case cancelled, timeout = "timed out" }
 
     private let queue = DispatchQueue(label: "Bloodwaffle.GitChild", qos: .userInitiated)
     private let cancelled = Mutex(false)
@@ -18,16 +18,16 @@ final class GitChild: @unchecked Sendable {
     private enum Phase { case running, terminating, forced }
     private var phase: Phase = .running
     private let timeout, grace: DispatchTimeInterval
-    typealias WaitID = @Sendable (idtype_t, id_t, UnsafeMutablePointer<siginfo_t>?, Int32) -> Int32
+    package typealias WaitID = @Sendable (idtype_t, id_t, UnsafeMutablePointer<siginfo_t>?, Int32) -> Int32
     private let queryStatus: WaitID
 
-    init(timeout: DispatchTimeInterval, grace: DispatchTimeInterval, queryStatus: @escaping WaitID = waitid) {
+    package init(timeout: DispatchTimeInterval, grace: DispatchTimeInterval, queryStatus: @escaping WaitID = waitid) {
         self.timeout = timeout
         self.grace = grace
         self.queryStatus = queryStatus
     }
 
-    func run(root: String, arguments: [String], environment: [String: String], input: FileHandle?,
+    package func run(root: String, arguments: [String], environment: [String: String], input: FileHandle?,
              output: FileHandle, errors: FileHandle) async throws -> Int32 {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

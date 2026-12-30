@@ -2,94 +2,107 @@ import Foundation
 
 // Ref names are byte strings to Git. Keep exact identity even when two names
 // compare equal after Swift's Unicode normalization.
-struct GitTarget: Sendable, Equatable {
-    let remote, branch: String
-    var display: String { "\(remote)/\(branch)" }
-    var ref: String { "refs/remotes/" + display }
-    static func == (lhs: Self, rhs: Self) -> Bool {
+package struct GitTarget: Sendable, Equatable {
+    package let remote, branch: String
+    package var display: String { "\(remote)/\(branch)" }
+    package var ref: String { "refs/remotes/" + display }
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.remote.utf8.elementsEqual(rhs.remote.utf8) && lhs.branch.utf8.elementsEqual(rhs.branch.utf8)
+    }
+    package init(remote: String, branch: String) {
+        self.remote = remote
+        self.branch = branch
     }
 }
 
-struct GitBranch: Identifiable, Equatable, Sendable {
-    let name, oid: String
-    let remote: String?
-    let upstream: GitTarget?
-    let checkedOut: Bool
+package struct GitBranch: Identifiable, Equatable, Sendable {
+    package let name, oid: String
+    package let remote: String?
+    package let upstream: GitTarget?
+    package let checkedOut: Bool
 
-    var target: GitTarget? { remote.map { GitTarget(remote: $0, branch: name) } }
-    var display: String { target?.display ?? name }
-    var ref: String { target?.ref ?? "refs/heads/" + name }
-    var id: Data { Data(ref.utf8) }
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    package var target: GitTarget? { remote.map { GitTarget(remote: $0, branch: name) } }
+    package var display: String { target?.display ?? name }
+    package var ref: String { target?.ref ?? "refs/heads/" + name }
+    package var id: Data { Data(ref.utf8) }
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.oid == rhs.oid && lhs.target == rhs.target &&
         lhs.upstream == rhs.upstream && lhs.checkedOut == rhs.checkedOut
     }
 }
 
-struct GitRemote: Identifiable, Sendable, Equatable {
-    struct Endpoint: Sendable, Equatable {
-        let label: String
-        let fingerprint: Data
-        var insecure: Bool { label.hasPrefix("http://") || label.hasPrefix("git://") }
+package struct GitRemote: Identifiable, Sendable, Equatable {
+    package struct Endpoint: Sendable, Equatable {
+        package let label: String
+        package let fingerprint: Data
+        package var insecure: Bool { label.hasPrefix("http://") || label.hasPrefix("git://") }
     }
-    let name: String
-    let fetch, push: Endpoint?
-    var id: Data { Data(name.utf8) }
-    var separatePush: Bool { push != fetch }
+    package let name: String
+    package let fetch, push: Endpoint?
+    package var id: Data { Data(name.utf8) }
+    package var separatePush: Bool { push != fetch }
 
     // Keep remote names distinct from paths, URLs, options and refspecs.
-    static func validName(_ name: String) -> Bool {
+    package static func validName(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 128 && !name.hasPrefix("-") && !name.hasPrefix(".") &&
         !name.hasSuffix(".") && !name.hasSuffix(".lock") && !name.contains("..") &&
         name.allSatisfy { $0.isLetter || $0.isNumber || "._-".contains($0) }
     }
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.fetch == rhs.fetch && lhs.push == rhs.push
     }
+    package init(name: String, fetch: Endpoint?, push: Endpoint?) {
+        self.name = name
+        self.fetch = fetch
+        self.push = push
+    }
 }
 
-struct GitDistance: Sendable, Equatable {
-    let ahead, behind: Int
-    var diverged: Bool { ahead > 0 && behind > 0 }
-    var summary: String { "\(ahead) ahead · \(behind) behind" }
+package struct GitDistance: Sendable, Equatable {
+    package let ahead, behind: Int
+    package var diverged: Bool { ahead > 0 && behind > 0 }
+    package var summary: String { "\(ahead) ahead · \(behind) behind" }
+    package init(ahead: Int, behind: Int) {
+        self.ahead = ahead
+        self.behind = behind
+    }
 }
 
-struct GitSyncState: Sendable {
-    let project: UInt64
-    let snapshot: GitSnapshot
-    let branches: [GitBranch]
-    let remotes: [GitRemote]
-    let distance: GitDistance?
-    let trackedChanges: Bool
-    let restriction: String?
+package struct GitSyncState: Sendable {
+    package let project: UInt64
+    package let snapshot: GitSnapshot
+    package let branches: [GitBranch]
+    package let remotes: [GitRemote]
+    package let distance: GitDistance?
+    package let trackedChanges: Bool
+    package let restriction: String?
 
-    var current: GitBranch? {
+    package var current: GitBranch? {
         branches.first { $0.remote == nil && $0.name.utf8.elementsEqual(snapshot.branch.utf8) }
     }
-    var upstream: GitTarget? { current?.upstream }
-    var defaultRemote: GitRemote? {
+    package var upstream: GitTarget? { current?.upstream }
+    package var defaultRemote: GitRemote? {
         remotes.first { $0.name.utf8.elementsEqual((upstream?.remote ?? "origin").utf8) }
             ?? remotes.first { $0.name == "origin" } ?? remotes.first
     }
 
-    func destination(on remote: GitRemote) -> GitTarget {
+    package func destination(on remote: GitRemote) -> GitTarget {
         if let upstream, upstream.remote.utf8.elementsEqual(remote.name.utf8) { return upstream }
         return GitTarget(remote: remote.name, branch: snapshot.branch)
     }
 
-    func tracking(_ target: GitTarget) -> GitBranch? { branches.first { $0.target == target } }
+    package func tracking(_ target: GitTarget) -> GitBranch? { branches.first { $0.target == target } }
 
     // A push URL can designate an entirely different repository. Its
     // history cannot be inferred from this remote's fetch-tracking ref.
-    func comparisonTip(for action: GitSyncAction) -> String? {
+    package func comparisonTip(for action: GitSyncAction) -> String? {
         guard let remote = action.remote else { return nil }
         if case .push = action, remote.separatePush { return nil }
         return tracking(destination(on: remote))?.oid
     }
 
-    func restriction(for action: GitSyncAction, drafts: Bool) -> String? {
+    package func restriction(for action: GitSyncAction, drafts: Bool) -> String? {
         if let restriction { return restriction }
         if let branch = action.branch {
             guard branches.contains(branch) else { return "The selected branch changed. Refresh the list." }
@@ -129,31 +142,31 @@ struct GitSyncState: Sendable {
     }
 }
 
-enum GitSyncAction: Sendable {
+package enum GitSyncAction: Sendable {
     case create, addRemote
     case switchTo(GitBranch), rename(GitBranch), delete(GitBranch)
     case checkout(GitBranch), track(GitBranch)
     case fetch(GitRemote), pull(GitRemote), push(GitRemote)
 
-    var branch: GitBranch? {
+    package var branch: GitBranch? {
         switch self {
         case .switchTo(let b), .rename(let b), .delete(let b), .checkout(let b), .track(let b): b
         default: nil
         }
     }
-    var remote: GitRemote? {
+    package var remote: GitRemote? {
         switch self {
         case .fetch(let r), .pull(let r), .push(let r): r
         default: nil
         }
     }
-    var updatesFiles: Bool {
+    package var updatesFiles: Bool {
         switch self {
         case .switchTo, .checkout, .pull: true
         default: false
         }
     }
-    var title: String {
+    package var title: String {
         switch self {
         case .create: "Create and Switch"
         case .addRemote: "Add Remote"
@@ -167,7 +180,7 @@ enum GitSyncAction: Sendable {
         case .push: "Push"
         }
     }
-    var needsName: Bool {
+    package var needsName: Bool {
         switch self {
         case .create, .rename, .checkout: true
         default: false
@@ -175,22 +188,22 @@ enum GitSyncAction: Sendable {
     }
 }
 
-struct GitSyncRequest: Identifiable, Sendable {
-    struct Transfer: Sendable {
-        let target: GitTarget
-        let tip: String?
-        let count: Int
-        let subjects: [String]
+package struct GitSyncRequest: Identifiable, Sendable {
+    package struct Transfer: Sendable {
+        package let target: GitTarget
+        package let tip: String?
+        package let count: Int
+        package let subjects: [String]
     }
 
-    let id = UUID()
-    let state: GitSyncState
-    let action: GitSyncAction
-    var name = ""
-    var address = ""
-    var transfer: Transfer?
+    package let id = UUID()
+    package let state: GitSyncState
+    package let action: GitSyncAction
+    package var name = ""
+    package var address = ""
+    package var transfer: Transfer?
 
-    var nameIssue: String? {
+    package var nameIssue: String? {
         if case .addRemote = action {
             guard GitRemote.validName(name) else {
                 return "Use letters, numbers, dots, underscores or dashes for the remote name."
@@ -216,7 +229,14 @@ struct GitSyncRequest: Identifiable, Sendable {
         return nil
     }
 
-    static var stale: ClientError {
+    package static var stale: ClientError {
         .rejected("The checkout, branch or remote changed. Refresh and review the new state.")
+    }
+    package init(state: GitSyncState, action: GitSyncAction, name: String = "", address: String = "", transfer: Transfer? = nil) {
+        self.state = state
+        self.action = action
+        self.name = name
+        self.address = address
+        self.transfer = transfer
     }
 }

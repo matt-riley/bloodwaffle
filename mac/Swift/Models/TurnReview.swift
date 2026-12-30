@@ -1,11 +1,11 @@
 import Foundation
 
-struct TurnReview: Identifiable {
-    let id: UInt64
-    let outcome: Activity
-    let reports, drift: [String]
-    let failed, incomplete: Bool
-    let run: Snapshot.RunFiles?
+package struct TurnReview: Identifiable {
+    package let id: UInt64
+    package let outcome: Activity
+    package let reports, drift: [String]
+    package let failed, incomplete: Bool
+    package let run: Snapshot.RunFiles?
 
     // Keep reports verbatim. These prefixes only promote warnings from
     // the server's verification event, never a pass or an overall verdict.
@@ -14,7 +14,7 @@ struct TurnReview: Identifiable {
         "No recognised check · ", "Review debug markers · ", "Partial scan."
     ]
 
-    init?(events: ArraySlice<Entry>, run: Snapshot.RunFiles?) {
+    package init?(events: ArraySlice<Entry>, run: Snapshot.RunFiles?) {
         guard let start = events.first, start.id > 0,
               zip(events, events.dropFirst()).allSatisfy({ $0.id < $1.id }),
               let outcome = events.reversed().lazy.compactMap(\.outcome).first else { return nil }
@@ -39,13 +39,13 @@ struct TurnReview: Identifiable {
 }
 
 extension Snapshot {
-    var reviewRun: RunFiles? {
+    package var reviewRun: RunFiles? {
         guard canReview, current?.running == false, let lastRun,
               lastRun.folder.utf8.elementsEqual(folder.utf8) else { return nil }
         return lastRun
     }
 
-    var turnReview: TurnReview? {
+    package var turnReview: TurnReview? {
         guard canReview, current?.kind == "session", current?.running == false,
               let start = events.lastIndex(where: \.startsTurn) else { return nil }
         return TurnReview(events: events[start...], run: reviewRun)

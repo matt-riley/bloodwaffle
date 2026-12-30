@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct Composer: View {
     @Environment(\.conversationTextSize) private var textSize

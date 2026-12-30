@@ -3,8 +3,8 @@ import Foundation
 // A compatibility identifier and the text used to create a widget. This
 // is never interpreted. The integration test checks the bytes published by
 // this client against sampleWidget in web/widgets.js.
-struct Checklist {
-    static let html = #"""
+package struct Checklist {
+    package static let html = #"""
         <!doctype html>
         <html lang="en"><meta charset="utf-8">
         <style>
@@ -38,38 +38,38 @@ struct Checklist {
         </script></html>
         """#
 
-    struct Context: Hashable {
-        let id, source, who: UInt64
-        let server: String
-        let navigation: UUID
+    package struct Context: Hashable {
+        package let id, source, who: UInt64
+        package let server: String
+        package let navigation: UUID
 
-        func matches(_ state: Snapshot, instance: String) -> Bool {
+        package func matches(_ state: Snapshot, instance: String) -> Bool {
             server == instance && who == state.who && id == state.selected &&
             source == state.current?.version && state.current?.active == true && state.isChecklist
         }
     }
 
-    struct Item: Identifiable, Equatable {
-        let id, name: String
-        var done: Bool
+    package struct Item: Identifiable, Equatable {
+        package let id, name: String
+        package var done: Bool
     }
 
-    enum Change {
+    package enum Change {
         case add(Item)
         case set(Item, Bool)
 
         // Keep a stable key across a rejected write or a lost response.
-        static func adding(_ text: String) -> Self {
+        package static func adding(_ text: String) -> Self {
             let time = UInt64(Date().timeIntervalSince1970 * 1000)
             let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return .add(Item(id: "task-\(time)-\(UUID().uuidString)", name: name, done: false))
         }
     }
 
-    static let limit = 256 * 1024
-    let items: [Item]
+    package static let limit = 256 * 1024
+    package let items: [Item]
 
-    init(data: String) throws {
+    package init(data: String) throws {
         // A custom widget can leave unrelated data behind after a restore.
         // Never silently coerce it or drop fields by re-encoding a subset.
         let unsupported = ClientError.rejected("This checklist contains custom data. Open the web client to inspect it.")
@@ -87,7 +87,7 @@ struct Checklist {
 
     // Only the two operations offered by the browser's built-in checklist
     // are available. An already-applied change is an idempotent success.
-    func applying(_ edit: Change) throws -> String? {
+    package func applying(_ edit: Change) throws -> String? {
         var next = items
         switch edit {
         case .add(let task):

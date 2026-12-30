@@ -3,34 +3,34 @@ import Foundation
 // Foundation supplies the CommonMark/GFM structure, including the actual
 // ordinal of the first list item. Rebuild only the safe inline attributes;
 // image URLs, HTML instructions and unsupported link schemes never reach UI.
-struct NativeMarkdown {
-    struct Paragraph {
-        var text = AttributedString()
-        var heading: Int?
-        var marker: String?
-        var checked: Bool?
-        var depth = 0
-        var quoted = false
-        var code = false
-        var syntax: SourceSyntax?
+package struct NativeMarkdown {
+    package struct Paragraph {
+        package var text = AttributedString()
+        package var heading: Int?
+        package var marker: String?
+        package var checked: Bool?
+        package var depth = 0
+        package var quoted = false
+        package var code = false
+        package var syntax: SourceSyntax?
         fileprivate var originalCode: String?
 
-        var codeText: String { originalCode ?? String(displayText.characters) }
+        package var codeText: String { originalCode ?? String(displayText.characters) }
 
-        var highlight: [SourceSyntax.Span] {
+        package var highlight: [SourceSyntax.Span] {
             guard let syntax else { return [] }
             let source = codeText
             guard source.utf8.count <= 64 * 1024 else { return [] }
             return syntax.spans(source)
         }
 
-        var displayText: AttributedString {
+        package var displayText: AttributedString {
             // Foundation terminates each code block with a newline, even for an open fence.
             guard code, text.characters.last == "\n" else { return text }
             return AttributedString(text[text.startIndex..<text.characters.index(before: text.endIndex)])
         }
 
-        mutating func recognizeTask() {
+        package mutating func recognizeTask() {
             guard marker != nil, !code else { return }
             let prefix = String(text.characters.prefix(4)).lowercased()
             guard prefix == "[x] " || prefix == "[ ] " else { return }
@@ -40,16 +40,16 @@ struct NativeMarkdown {
         }
     }
 
-    struct Table {
-        var rows: [[AttributedString]] = []
-        let alignments: [PresentationIntent.TableColumn.Alignment]
+    package struct Table {
+        package var rows: [[AttributedString]] = []
+        package let alignments: [PresentationIntent.TableColumn.Alignment]
 
-        func cell(row: Int, column: Int) -> AttributedString {
+        package func cell(row: Int, column: Int) -> AttributedString {
             let cells = rows[row]
             return column < cells.count ? cells[column] : AttributedString()
         }
 
-        func cellLabel(row: Int, column: Int) -> String {
+        package func cellLabel(row: Int, column: Int) -> String {
             let heading = String(cell(row: 0, column: column).characters)
             let name = heading.isEmpty ? "Column \(column + 1)" : heading
             guard row != 0 else { return name }
@@ -57,7 +57,7 @@ struct NativeMarkdown {
             return name + ", " + (value.isEmpty ? "Empty" : value)
         }
 
-        mutating func add(_ text: AttributedString, row: Int, column: Int) {
+        package mutating func add(_ text: AttributedString, row: Int, column: Int) {
             guard column >= 0, column < alignments.count, row >= 0 else { return }
             while rows.count <= row { rows.append([]) }
             while rows[row].count <= column { rows[row].append(AttributedString()) }
@@ -65,14 +65,14 @@ struct NativeMarkdown {
         }
     }
 
-    enum Block {
+    package enum Block {
         case paragraph(Paragraph)
         case table(Table)
         case plain(String)
     }
-    let blocks: [Block]
+    package let blocks: [Block]
 
-    static func canOpen(_ url: URL) -> Bool {
+    package static func canOpen(_ url: URL) -> Bool {
         switch url.scheme?.lowercased() {
         case "http", "https": url.host?.isEmpty == false && url.user == nil && url.password == nil
         case "mailto": !url.path.isEmpty
@@ -123,7 +123,7 @@ struct NativeMarkdown {
         return boundary
     }
 
-    init(_ source: String, streaming: Bool = false) {
+    package init(_ source: String, streaming: Bool = false) {
         if streaming {
             let boundary = Self.completedPrefix(source)
             var completed = NativeMarkdown(String(source[..<boundary])).blocks

@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct ProviderList: View {
     let store: WorkspaceStore

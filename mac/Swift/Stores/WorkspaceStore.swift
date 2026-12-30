@@ -3,65 +3,65 @@ import Observation
 
 // Project tickets share a connection across windows but use the activity
 // of the particular window that opened their panel.
-@MainActor final class WindowActivity {
-    fileprivate(set) var visible = true
+@MainActor package final class WindowActivity {
+    package fileprivate(set) var visible = true
 }
 
 @MainActor @Observable
-final class WorkspaceStore {
-    let api: WorkspaceAPI
-    let activity = WindowActivity()
+package final class WorkspaceStore {
+    package let api: WorkspaceAPI
+    package let activity = WindowActivity()
     @ObservationIgnored private var retrySeconds = 0
     private let frame = UUID().uuidString
-    private(set) var instance = ""
-    var canSearchProject: Bool {
+    package private(set) var instance = ""
+    package var canSearchProject: Bool {
         !closed && !expired && offline == nil && !instance.isEmpty &&
         detail?.canReview == true && detail?.supportsProjectSearch == true
     }
-    private(set) var closed = false
-    private(set) var selection: UInt64 = 2
-    private(set) var snapshot: Snapshot?
-    private(set) var offline: String?
-    private(set) var expired = false
-    private(set) var busy = false
-    private(set) var gitBusy = false
+    package private(set) var closed = false
+    package private(set) var selection: UInt64 = 2
+    package private(set) var snapshot: Snapshot?
+    package private(set) var offline: String?
+    package private(set) var expired = false
+    package private(set) var busy = false
+    package private(set) var gitBusy = false
     private var submitted: [UInt64: String] = [:]
     private var drafts: [UInt64: Draft] = [:]
     private var pendingSends: [UInt64: Command] = [:]
-    private(set) var navigation = UUID()
+    package private(set) var navigation = UUID()
     private var history = WorkspaceHistory()
-    var showSearch = false
-    var showJoin = false
-    var shareItem: Place?
-    var showRequests = false
-    var focusComposer = 0
-    var geometry = WorkspaceGeometry() {
+    package var showSearch = false
+    package var showJoin = false
+    package var shareItem: Place?
+    package var showRequests = false
+    package var focusComposer = 0
+    package var geometry = WorkspaceGeometry() {
         didSet { if geometry != oldValue { workspaceChanged?() } }
     }
-    var sidebarVisible: Bool {
+    package var sidebarVisible: Bool {
         get { geometry.sidebarVisible }
         set { geometry.sidebarVisible = newValue }
     }
-    var detailsVisible: Bool {
+    package var detailsVisible: Bool {
         get { geometry.detailsVisible }
         set { geometry.detailsVisible = newValue }
     }
-    var compactDetails = false
-    var showFiles = false
-    struct PlanPane {
-        let id = UUID()
-        let document: UInt64
-        var source: Snapshot?
+    package var compactDetails = false
+    package var showFiles = false
+    package struct PlanPane {
+        package let id = UUID()
+        package let document: UInt64
+        package var source: Snapshot?
     }
-    private(set) var planPane: PlanPane?
-    var planReview: PlanReview?
-    @ObservationIgnored let planFocus = WorkspaceFocus()
-    var reviewSelected = false
-    @ObservationIgnored let conversationFocus = WorkspaceFocus()
-    @ObservationIgnored let reviewFocus = WorkspaceFocus()
-    @ObservationIgnored let detailsFocus = WorkspaceFocus()
-    var projectSearch: ProjectSearchMode?
-    var showChanges = false
+    package private(set) var planPane: PlanPane?
+    package var planReview: PlanReview?
+    @ObservationIgnored package let planFocus = WorkspaceFocus()
+    package var reviewSelected = false
+    @ObservationIgnored package let conversationFocus = WorkspaceFocus()
+    @ObservationIgnored package let reviewFocus = WorkspaceFocus()
+    @ObservationIgnored package let detailsFocus = WorkspaceFocus()
+    package var projectSearch: ProjectSearchMode?
+    package var showChanges = false
 
     // The same space can contain several conversations. Keep the draft in
     // this window, bound to the exact project and checkout, never on disk.
@@ -75,7 +75,7 @@ final class WorkspaceStore {
         guard canUseLocalFiles, let state = detail, state.canReview, !state.folder.isEmpty else { return nil }
         return CommitProject(space: state.space?.id ?? state.selected, folder: state.folder.pathBytes, instance: instance)
     }
-    var commitMessage: String {
+    package var commitMessage: String {
         get { commitProject.flatMap { commitMessages[$0] } ?? "" }
         set {
             guard let project = commitProject, !gitBusy, !reviewingClose else { return }
@@ -84,28 +84,28 @@ final class WorkspaceStore {
     }
 
     func discardCommitMessages() { commitMessages.removeAll() }
-    var newSessionParent: Place?
-    @ObservationIgnored weak var window: NSWindow?
-    var sidebarFolded: Set<UInt64> = []
-    var conversationTextSize = ConversationTextSize.standard
-    var retryingSend: Bool { pendingSends[selection] != nil }
-    static let defaultOfflineRetrySeconds = 3
-    static let defaultOfflineHiddenFloorSeconds = 6
-    static let defaultOfflineMaxRetrySeconds = 15
-    @ObservationIgnored var offlineBackoffOverride: ((_ visible: Bool, _ attempt: Int) -> Duration)?
-    @ObservationIgnored var watcherRetryDelay: Duration?
+    package var newSessionParent: Place?
+    @ObservationIgnored package weak var window: NSWindow?
+    package var sidebarFolded: Set<UInt64> = []
+    package var conversationTextSize = ConversationTextSize.standard
+    package var retryingSend: Bool { pendingSends[selection] != nil }
+    package static let defaultOfflineRetrySeconds = 3
+    package static let defaultOfflineHiddenFloorSeconds = 6
+    package static let defaultOfflineMaxRetrySeconds = 15
+    @ObservationIgnored package var offlineBackoffOverride: ((_ visible: Bool, _ attempt: Int) -> Duration)?
+    @ObservationIgnored package var watcherRetryDelay: Duration?
     @ObservationIgnored private var poll: Task<Void, Never>?
-    var error: String?
-    var editor: DocumentDraft?
-    var editorSelected = false
-    var showingEditor: Bool { editorSelected && fileEditor != nil }
-    var editorFocused: Bool {
+    package var error: String?
+    package var editor: DocumentDraft?
+    package var editorSelected = false
+    package var showingEditor: Bool { editorSelected && fileEditor != nil }
+    package var editorFocused: Bool {
         guard showingEditor, let view = window?.firstResponder as? NSView, let editor = fileEditor else { return false }
         let scroll = editor.active.surface.scroll
         return view === scroll || view.isDescendant(of: scroll)
     }
 
-    func openFile(_ file: ProjectDraft) {
+    package func openFile(_ file: ProjectDraft) {
         guard !reviewingClose, !busy, canWatch(file) || (canSearchProject && file.readOnly &&
               selection == file.id && detail?.folder.pathBytes == file.folder.pathBytes) else { return }
         if let fileEditor {
@@ -118,7 +118,7 @@ final class WorkspaceStore {
         }
     }
 
-    var fileEditor: EditorTabs? {
+    package var fileEditor: EditorTabs? {
         didSet {
             oldValue?.watchFiles(nil)
             if fileEditor != nil { revealEditor() } else { editorSelected = false }
@@ -128,12 +128,12 @@ final class WorkspaceStore {
             workspaceChanged?()
         }
     }
-    @ObservationIgnored var workspaceChanged: (() -> Void)?
+    @ObservationIgnored package var workspaceChanged: (() -> Void)?
     private var pendingLayout: WindowLayout?
     // Navigation and a layout fallback may outlive one another. Keep the
     // recovery identity until the right project actually reopens the files.
     private var pendingDrafts: [FileRecovery]
-    var recoverableFiles: [FileRecovery] {
+    package var recoverableFiles: [FileRecovery] {
         guard api.localOwner, let state = detail, state.who == 1, state.canReview,
               !restoring, fileEditor == nil, !expired, !closed, offline == nil else { return [] }
         return pendingDrafts.filter {
@@ -142,7 +142,7 @@ final class WorkspaceStore {
         }
     }
 
-    func recoverFiles() {
+    package func recoverFiles() {
         guard let recovery, let first = recoverableFiles.first, !editing else { return }
         // Another window may have saved or discarded the records meanwhile.
         let saved = recovery.restore([]).windows.first { $0.layout.editor?.group == first.group }
@@ -157,53 +157,53 @@ final class WorkspaceStore {
         refresh()
     }
     private let recovery: DraftArchive?
-    private(set) var restoring = false
-    var canSkipRestore: Bool { pendingLayout != nil && (restoring || offline != nil) }
+    package private(set) var restoring = false
+    package var canSkipRestore: Bool { pendingLayout != nil && (restoring || offline != nil) }
 
     private func refreshGroup(_ id: UUID, copies: [FileRecovery]) {
         pendingDrafts.removeAll { $0.group == id }
         pendingDrafts.append(contentsOf: copies)
     }
-    var restoreNotice: String?
-    var closeTabRequest = 0
-    var editing: Bool { editor != nil || fileEditor != nil }
-    private(set) var fileRevision = 0
-    var settingsPage: SettingsPage?
-    private(set) var terminal: TerminalSession?
+    package var restoreNotice: String?
+    package var closeTabRequest = 0
+    package var editing: Bool { editor != nil || fileEditor != nil }
+    package private(set) var fileRevision = 0
+    package var settingsPage: SettingsPage?
+    package private(set) var terminal: TerminalSession?
     @ObservationIgnored private var closing: Task<Void, Never>?
 
-    let messages: ConversationArchive?
-    let windowID: UUID
-    @ObservationIgnored var recoveryChanged: (() -> Void)?
+    package let messages: ConversationArchive?
+    package let windowID: UUID
+    @ObservationIgnored package var recoveryChanged: (() -> Void)?
 
-    var reviewingClose = false
-    var closeBlocked: Bool {
+    package var reviewingClose = false
+    package var closeBlocked: Bool {
         busy || gitBusy || fileEditor?.saving == true || fileEditor?.review != nil || settingsPage != nil
     }
-    var unsentDrafts: [UInt64: Draft] { drafts.filter { $0.value.hasContent } }
-    var unsentRequests: [UInt64: String] {
+    package var unsentDrafts: [UInt64: Draft] { drafts.filter { $0.value.hasContent } }
+    package var unsentRequests: [UInt64: String] {
         guard let snapshot, !expired else { return [:] }
         return drafts.filter { id, draft in
             draft.audience.isRequest && draft.hasContent && snapshot.place(id)?.canWrite != true
         }.mapValues(\.text)
     }
 
-    func discardRequest(_ id: UInt64) {
+    package func discardRequest(_ id: UInt64) {
         guard !busy, unsentRequests[id] != nil else { return }
         drafts[id] = nil
         pendingSends[id] = nil
     }
 
-    var recentPlaces: [UInt64] { history.recent }
-    var needsYouCount: UInt64 { snapshot?.needsYouCount ?? 0 }
+    package var recentPlaces: [UInt64] { history.recent }
+    package var needsYouCount: UInt64 { snapshot?.needsYouCount ?? 0 }
 
-    func openRequest(_ item: Place) {
+    package func openRequest(_ item: Place) {
         if let route = snapshot?.reviewRoutes.first(where: { $0.place.id == item.id }) {
             openReview(route)
         }
     }
 
-    func openReview(_ route: ReviewRoute) {
+    package func openReview(_ route: ReviewRoute) {
         guard canUseWorkSurface, offline == nil, let current = snapshot?.reviewRoutes.first(where: { $0.id == route.id }),
               route.decision == current.decision else { return }
         showRequests = false
@@ -221,17 +221,17 @@ final class WorkspaceStore {
 
     // Keep editors and Git sheets (including their unsaved text) mounted.
     // The new window fetches its own current decision and turn before review.
-    func openToolReview(_ id: UInt64) {
+    package func openToolReview(_ id: UInt64) {
         guard !closed, !expired, !reviewingClose, offline == nil,
               snapshot?.awaitingReview.contains(where: { $0.id == id && $0.needsToolReview }) == true else { return }
         openConnection?(WorkspaceConnection(api: api, destination: id))
     }
 
-    var hasUnsent: Bool {
+    package var hasUnsent: Bool {
         drafts.values.contains { $0.hasContent } || !(messages?.copies(for: windowID).isEmpty ?? true)
     }
 
-    var unprotectedMessages: Bool {
+    package var unprotectedMessages: Bool {
         guard let messages, messages.enabled, messages.warning == nil else { return hasUnsent }
         let stored = messages.copies(for: windowID)
         return drafts.contains { id, draft in
@@ -240,7 +240,7 @@ final class WorkspaceStore {
         }
     }
 
-    func setConversationRecovery(_ enabled: Bool) {
+    package func setConversationRecovery(_ enabled: Bool) {
         guard api.localOwner, snapshot?.who == 1, let messages else { return }
         messages.setEnabled(enabled)
         if enabled {
@@ -251,17 +251,17 @@ final class WorkspaceStore {
         workspaceChanged?()
     }
 
-    func updateConversationRecovery() {
+    package func updateConversationRecovery() {
         guard api.localOwner, snapshot?.who == 1, messages?.enabled == true else { return }
         for (item, value) in drafts { messages?.record(value, in: windowID, item: item) }
     }
 
-    func discardComposer() {
+    package func discardComposer() {
         guard !busy, !navigating else { return }
         draft = nil
     }
 
-    func discardMessages() {
+    package func discardMessages() {
         messages?.forget(windowID)
         drafts.removeAll()
         pendingSends.removeAll()
@@ -282,7 +282,7 @@ final class WorkspaceStore {
         drafts[item.id] = restored
     }
 
-    func openTerminal() {
+    package func openTerminal() {
         guard let state = detail, state.canReview, !closed, offline == nil else { return }
         if let terminal, !terminal.ended {
             terminal.focusRequest += 1
@@ -294,7 +294,7 @@ final class WorkspaceStore {
         terminal?.setVisible(activity.visible)
     }
 
-    func returnFromTerminal() {
+    package func returnFromTerminal() {
         guard let session = terminal else { return }
         session.maximised = false
         Task { @MainActor in
@@ -306,7 +306,7 @@ final class WorkspaceStore {
         }
     }
 
-    func closeTerminal() {
+    package func closeTerminal() {
         if let cleanup = terminal?.close() {
             let previous = closing
             closing = Task {
@@ -317,13 +317,13 @@ final class WorkspaceStore {
         terminal = nil
     }
 
-    @ObservationIgnored var accountWindows: (() -> [WorkspaceStore])?
-    @ObservationIgnored var openConnection: ((WorkspaceConnection) -> Void)?
+    @ObservationIgnored package var accountWindows: (() -> [WorkspaceStore])?
+    @ObservationIgnored package var openConnection: ((WorkspaceConnection) -> Void)?
 
-    var canUseLocalFiles: Bool { api.localOwner && snapshot?.who == 1 && !expired && !closed }
-    var canConfigure: Bool { snapshot?.who == 1 && !busy && !expired && offline == nil }
+    package var canUseLocalFiles: Bool { api.localOwner && snapshot?.who == 1 && !expired && !closed }
+    package var canConfigure: Bool { snapshot?.who == 1 && !busy && !expired && offline == nil }
 
-    func configure(_ command: Command) async throws {
+    package func configure(_ command: Command) async throws {
         guard canConfigure else { throw ClientError.rejected("Settings are unavailable. Check the server connection.") }
         busy = true
         defer { busy = false }
@@ -340,7 +340,7 @@ final class WorkspaceStore {
         refresh()
     }
 
-    init(api: WorkspaceAPI, restoring layout: WindowLayout? = nil, recovery: DraftArchive? = nil,
+    package init(api: WorkspaceAPI, restoring layout: WindowLayout? = nil, recovery: DraftArchive? = nil,
          drafts: [FileRecovery] = [], messages: ConversationArchive? = nil) {
         let layout = api.localOwner ? layout : nil
         self.messages = api.localOwner ? messages : nil
@@ -353,7 +353,7 @@ final class WorkspaceStore {
         selection = layout?.selection ?? 2
     }
 
-    var windowLayout: WindowLayout {
+    package var windowLayout: WindowLayout {
         let preferences = geometry == WorkspaceGeometry() ? nil : geometry.clamped
         if var pendingLayout {
             if messages != nil { pendingLayout.windowID = windowID }
@@ -365,7 +365,7 @@ final class WorkspaceStore {
                             editor: editor, windowID: messages == nil ? nil : windowID, geometry: preferences)
     }
 
-    func skipRestore() {
+    package func skipRestore() {
         pendingLayout = nil
         restoring = false
         if offline != nil && snapshot == nil { selection = 2 }
@@ -403,8 +403,8 @@ final class WorkspaceStore {
         }
     }
 
-    var detail: Snapshot? { !navigating && selection != 0 && snapshot?.selected == selection ? snapshot : nil }
-    var draft: Draft? {
+    package var detail: Snapshot? { !navigating && selection != 0 && snapshot?.selected == selection ? snapshot : nil }
+    package var draft: Draft? {
         get { navigating ? nil : drafts[selection] ?? detail.map(Draft.init) }
         set {
             guard !navigating, !expired, !closed else { return }
@@ -416,34 +416,34 @@ final class WorkspaceStore {
         }
     }
 
-    var navigating: Bool { history.pending != nil }
-    var revealedEvent: UInt64? { navigating ? nil : history.current?.event }
-    func followLatest() { history.clearEvent() }
-    var canNavigate: Bool { canUseWorkSurface && fileEditor == nil }
-    var canUseWorkSurface: Bool {
+    package var navigating: Bool { history.pending != nil }
+    package var revealedEvent: UInt64? { navigating ? nil : history.current?.event }
+    package func followLatest() { history.clearEvent() }
+    package var canNavigate: Bool { canUseWorkSurface && fileEditor == nil }
+    package var canUseWorkSurface: Bool {
         !expired && !closed && editor == nil && fileEditor?.saving != true && fileEditor?.review == nil &&
             !reviewingClose && settingsPage == nil && shareItem == nil && !showJoin &&
             !gitBusy && !restoring && !navigating
     }
-    var canGoBack: Bool { canNavigate && !history.back.isEmpty }
-    var canGoForward: Bool { canNavigate && !history.forward.isEmpty }
-    func goBack() {
+    package var canGoBack: Bool { canNavigate && !history.back.isEmpty }
+    package var canGoForward: Bool { canNavigate && !history.forward.isEmpty }
+    package func goBack() {
         if canGoBack, let location = history.back.last { visit(location, direction: .back) }
     }
-    func goForward() {
+    package func goForward() {
         if canGoForward, let location = history.forward.last { visit(location, direction: .forward) }
     }
-    func goHome() {
+    package func goHome() {
         if canNavigate, let place = snapshot?.home { select(place.id) }
     }
-    func go(to hit: WorkspaceHit) {
+    package func go(to hit: WorkspaceHit) {
         guard canNavigate, offline == nil else { return }
         if showSearch && snapshot?.place(hit.id)?.active != true { return }
         showSearch = false
         visit(.init(id: hit.id, event: hit.event == 0 ? nil : hit.event), direction: .visit)
     }
 
-    func select(_ id: UInt64) {
+    package func select(_ id: UInt64) {
         guard !editing, settingsPage == nil, !reviewingClose,
               id != selection || revealedEvent != nil else { return }
         visit(.init(id: id), direction: .visit)
@@ -510,7 +510,7 @@ final class WorkspaceStore {
         return true
     }
 
-    func organize(_ action: PlaceAction, item: Place, name: String = "", folder: String = "", isolated: Bool = false) async throws {
+    package func organize(_ action: PlaceAction, item: Place, name: String = "", folder: String = "", isolated: Bool = false) async throws {
         guard !busy, !navigating, !closed, offline == nil, !expired, let state = snapshot,
               let current = state.place(item.id), current.parent == item.parent, current.name == item.name,
               current.allows(action, in: state) else {
@@ -541,7 +541,7 @@ final class WorkspaceStore {
     }
 
     @discardableResult
-    func close() -> Task<Void, Never>? {
+    package func close() -> Task<Void, Never>? {
         closeTerminal()
         planPane = nil
         planReview = nil
@@ -552,7 +552,7 @@ final class WorkspaceStore {
         return closing
     }
 
-    func setVisible(_ visible: Bool) {
+    package func setVisible(_ visible: Bool) {
         guard activity.visible != visible, !closed else { return }
         activity.visible = visible
         terminal?.setVisible(visible)
@@ -561,7 +561,7 @@ final class WorkspaceStore {
 
     // Only one read loop owns the selection. Cancelling also invalidates any
     // response already decoded when the user switches between conversations.
-    func refresh() {
+    package func refresh() {
         guard !expired, !closed else { return }
         poll?.cancel()
         poll = Task { [weak self] in
@@ -665,7 +665,7 @@ final class WorkspaceStore {
         }
     }
 
-    func openAccepted(_ item: UInt64) {
+    package func openAccepted(_ item: UInt64) {
         guard !closed, !expired, !editing else { return }
         if item == selection { refresh() }
         else { visit(.init(id: item), direction: .visit) }
@@ -683,21 +683,21 @@ final class WorkspaceStore {
         return remote.api.origin == "https://" + host
     }
 
-    enum AccountAction {
+    package enum AccountAction {
         case reload, profile(String), link, revoke(AccountDevice), signOut(everywhere: Bool)
     }
 
-    struct AccountUpdate {
-        var devices: [AccountDevice]?
-        var link: WorkspaceLink?
-        var warning: String?
+    package struct AccountUpdate {
+        package var devices: [AccountDevice]?
+        package var link: WorkspaceLink?
+        package var warning: String?
     }
 
     @ObservationIgnored private var changingAccount = false
 
     // Claim the sheet on the main actor before creating a task. Dismissal,
     // settings navigation and duplicate submissions see the same busy state.
-    func accountAction(_ action: AccountAction) -> Task<AccountUpdate, Error>? {
+    package func accountAction(_ action: AccountAction) -> Task<AccountUpdate, Error>? {
         guard !busy, !closed, !expired, !reviewingClose, offline == nil, let state = snapshot else { return nil }
         let windows = accountWindows?() ?? [self]
         guard !windows.contains(where: { $0.changingAccount && sameAccount($0) }) else {
@@ -770,7 +770,7 @@ final class WorkspaceStore {
         affected.forEach { $0.expire() }
     }
 
-    func checkSignOut(everywhere: Bool) throws {
+    package func checkSignOut(everywhere: Bool) throws {
         _ = try signOutTargets(everywhere: everywhere, windows: accountWindows?() ?? [self])
     }
 
@@ -861,7 +861,7 @@ final class WorkspaceStore {
         refresh()
     }
 
-    func create(name: String, in space: UInt64, isolated: Bool = false) async {
+    package func create(name: String, in space: UInt64, isolated: Bool = false) async {
         let source = selection
         await write {
             let created = try await api.perform(Command(op: "create", id: space, name: name, kind: "session", flag: isolated))
@@ -872,9 +872,9 @@ final class WorkspaceStore {
     // Coordinate local mutations across the workspace windows. Git still
     // owns the on-disk locks for operations from other clients.
     private static var gitProjects = Set<Data>()
-    @ObservationIgnored var otherGitDrafts: ((String) -> Bool)?
+    @ObservationIgnored package var otherGitDrafts: ((String) -> Bool)?
 
-    var canInsertReference: Bool {
+    package var canInsertReference: Bool {
         guard canUseLocalFiles, !closed, !busy, !reviewingClose, !retryingSend, offline == nil, showChanges,
               let state = detail, state.canReview, state.current?.kind == "session", state.current?.running == false,
               let draft, draft.audience == .agent else { return false }
@@ -882,7 +882,7 @@ final class WorkspaceStore {
     }
 
     @discardableResult
-    func insertReference(_ reference: GitReference) -> Bool {
+    package func insertReference(_ reference: GitReference) -> Bool {
         guard canInsertReference, reference.visit == navigation, var value = draft else { return false }
         if !value.text.isEmpty && !value.text.hasSuffix("\n") { value.text += "\n" }
         value.text += reference.text
@@ -892,7 +892,7 @@ final class WorkspaceStore {
         return true
     }
 
-    func hasGitDrafts(_ folder: String) -> Bool {
+    package func hasGitDrafts(_ folder: String) -> Bool {
         fileEditor?.tabs.contains { $0.base.folder.utf8.elementsEqual(folder.utf8) && $0.dirty } == true ||
             otherGitDrafts?(folder) == true
     }
@@ -927,7 +927,7 @@ final class WorkspaceStore {
         }
     }
 
-    @ObservationIgnored var stagingPrompt: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+    @ObservationIgnored package var stagingPrompt: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
 
     // Consent applies to one frozen index operation. Run no local Git,
     // including rev-parse, until the person has accepted the exact path.
@@ -945,7 +945,7 @@ final class WorkspaceStore {
         return stagingPrompt(alert) == .alertSecondButtonReturn
     }
 
-    func applyGit(_ request: GitRequest) async throws -> GitApplyResult {
+    package func applyGit(_ request: GitRequest) async throws -> GitApplyResult {
         let folder = request.snapshot.root
         let project = commitProject
         try authorizeGit(request.project, folder)
@@ -966,7 +966,7 @@ final class WorkspaceStore {
         return result
     }
 
-    func gitBranches(project: UInt64, folder: String) async throws -> GitSyncState {
+    package func gitBranches(project: UInt64, folder: String) async throws -> GitSyncState {
         try authorizeGit(project, folder)
         do {
             let state = try await GitSyncRepository(project: project, folder: folder, api: api).inspect()
@@ -978,7 +978,7 @@ final class WorkspaceStore {
         }
     }
 
-    func syncGit(_ request: GitSyncRequest) async throws -> GitSyncResult {
+    package func syncGit(_ request: GitSyncRequest) async throws -> GitSyncResult {
         let project = request.state.project
         let folder = request.state.snapshot.root
         return try await withGit(project, folder) {
@@ -994,16 +994,16 @@ final class WorkspaceStore {
         }
     }
 
-    func canWatch(_ file: ProjectDraft) -> Bool {
+    package func canWatch(_ file: ProjectDraft) -> Bool {
         canUseLocalFiles && offline == nil && selection == file.id && detail?.canReview == true &&
         detail?.folder.utf8.elementsEqual(file.folder.utf8) == true
     }
 
-    func canSave(_ file: ProjectDraft) -> Bool {
+    package func canSave(_ file: ProjectDraft) -> Bool {
         !file.readOnly && !busy && canWatch(file)
     }
 
-    func saveFile(_ file: ProjectDraft, text: String) async throws -> String {
+    package func saveFile(_ file: ProjectDraft, text: String) async throws -> String {
         guard canSave(file) else { throw ClientError.rejected("This project is no longer available for editing.") }
         let contents = file.encoded(text)
         guard contents.utf8.count <= ProjectDraft.limit, !contents.contains("\0") else {
@@ -1024,13 +1024,13 @@ final class WorkspaceStore {
     }
 
     private var restoredRevision: (id: UInt64, version: UInt64)?
-    var waitingForRevision: Bool {
+    package var waitingForRevision: Bool {
         guard let restoredRevision, let item = detail?.current else { return false }
         return item.id == restoredRevision.id && item.version < restoredRevision.version
     }
 
     @discardableResult
-    func restoreRevision(id: UInt64, from: UInt64, current: UInt64, text: String) async throws -> UInt64 {
+    package func restoreRevision(id: UInt64, from: UInt64, current: UInt64, text: String) async throws -> UInt64 {
         guard !busy, !closed, !expired, !editing, offline == nil, !waitingForRevision,
               let item = detail?.current, item.id == id, item.canEditSource, item.version == current,
               from > 0, from < current else {
@@ -1057,7 +1057,7 @@ final class WorkspaceStore {
         }
     }
 
-    func saveDocument(_ draft: DocumentDraft) async throws {
+    package func saveDocument(_ draft: DocumentDraft) async throws {
         guard !busy, !closed, !expired, offline == nil, selection == draft.id,
               let current = detail?.current, draft.canSave(in: current)
         else { throw ClientError.rejected("This item is unavailable for editing.") }
@@ -1084,12 +1084,12 @@ final class WorkspaceStore {
         }
     }
 
-    var currentPlan: Snapshot? {
+    package var currentPlan: Snapshot? {
         guard !closed, offline == nil, let source = planPane?.source, detail?.containsPlan(source) == true else { return nil }
         return source
     }
 
-    func openPlan(_ action: PlanAction) {
+    package func openPlan(_ action: PlanAction) {
         guard canUseWorkSurface, !busy, offline == nil, action.op == "open",
               detail?.actions.contains(action) == true, detail?.planDocument?.id == action.id else { return }
         conversationFocus.capture(selection, window: window)
@@ -1100,14 +1100,14 @@ final class WorkspaceStore {
         reviewSelected = true
     }
 
-    func closePlan() {
+    package func closePlan() {
         guard planPane != nil else { return }
         planPane = nil
         planReview = nil
         reviewSelected = false
     }
 
-    func readPlan() async throws {
+    package func readPlan() async throws {
         guard let pane = planPane, let session = detail, session.planDocument?.id == pane.document,
               !closed, offline == nil else { throw CancellationError() }
         let source: Snapshot
@@ -1134,18 +1134,18 @@ final class WorkspaceStore {
     private var planScope: UUID { planPane?.id ?? navigation }
     private var planSource: Snapshot? { planPane == nil ? detail : currentPlan }
 
-    func reviewPlan(_ approval: RunApproval) {
+    package func reviewPlan(_ approval: RunApproval) {
         guard !busy, canUseWorkSurface, offline == nil, !waitingForRevision, planReview == nil,
               approval.plan != nil, approval.matches(planSource) else { return }
         planFocus.capture(selection, window: window)
         planReview = PlanReview(scope: planScope, server: instance, approval: approval)
     }
 
-    func matches(_ review: PlanReview) -> Bool {
+    package func matches(_ review: PlanReview) -> Bool {
         review.scope == planScope && review.server == instance && review.approval.matches(planSource)
     }
 
-    func confirmPlan(_ review: PlanReview) async {
+    package func confirmPlan(_ review: PlanReview) async {
         guard planReview?.id == review.id else { return }
         planReview = nil
         guard matches(review), canUseWorkSurface, !waitingForRevision else { return }
@@ -1163,7 +1163,7 @@ final class WorkspaceStore {
         }
     }
 
-    func composePlan(_ action: PlanAction) {
+    package func composePlan(_ action: PlanAction) {
         guard action.op == "compose", detail?.actions.contains(action) == true, var outgoing = draft else { return }
         outgoing.audience = .agent
         outgoing.plan = action
@@ -1172,7 +1172,7 @@ final class WorkspaceStore {
         draft = outgoing
     }
 
-    func planAction(_ action: PlanAction) async {
+    package func planAction(_ action: PlanAction) async {
         guard let state = detail, state.actions.contains(action), !editing, !waitingForRevision else {
             error = "The plan changed. Review its latest version."
             return
@@ -1188,7 +1188,7 @@ final class WorkspaceStore {
         }
     }
 
-    func chooseMode(_ mode: Audience) {
+    package func chooseMode(_ mode: Audience) {
         guard let state = detail, var value = draft, !busy,
               mode == .team || (mode.isRequest ? state.canRequest : state.canReview),
               !mode.duringTurn || (state.current?.running == true && state.live.turn?.isEmpty == false) else { return }
@@ -1200,7 +1200,7 @@ final class WorkspaceStore {
         focusComposer += 1
     }
 
-    func canResend(_ entry: Entry) -> Bool {
+    package func canResend(_ entry: Entry) -> Bool {
         guard let state = detail, !busy, !closed, offline == nil, !reviewingClose, state.canReview,
               state.current?.running == false, entry.author == state.who,
               entry.kind == "steer" || entry.kind == "follow_up",
@@ -1212,20 +1212,20 @@ final class WorkspaceStore {
         }
     }
 
-    func editForResend(_ entry: Entry) {
+    package func editForResend(_ entry: Entry) {
         guard canResend(entry) else { return }
         chooseMode(.agent)
         draft?.text = entry.text
     }
 
-    func stop(displayed: Snapshot) async {
+    package func stop(displayed: Snapshot) async {
         guard let state = detail, state.canReview, state.selected == displayed.selected,
               state.current?.running == true, displayed.current?.running == true,
               state.live.turn == displayed.live.turn else { return }
         await control(Command(op: "abort", id: state.selected, token: state.live.turn))
     }
 
-    func send(displayed: Snapshot? = nil) async {
+    package func send(displayed: Snapshot? = nil) async {
         guard let state = detail, let item = state.current, item.canWrite, let outgoing = draft else { return }
         if let displayed, !retryingSend {
             guard displayed.selected == item.id, displayed.who == state.who,
@@ -1284,12 +1284,12 @@ final class WorkspaceStore {
 
     // A second window can resolve a dialog while this window is reviewing it.
     // Only send the exact decision still on screen, once per server acknowledgment.
-    func canAnswer(_ review: ToolDecisionReview) -> Bool {
+    package func canAnswer(_ review: ToolDecisionReview) -> Bool {
         review.matches(detail) && submitted[review.session] != review.id && !closed && !expired &&
             !reviewingClose && !busy && offline == nil
     }
 
-    func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil) async {
+    package func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil) async {
         guard let detail, let review = ToolDecisionReview(detail), review.session == id, review.decision == decision,
               review.decision.message.utf8.elementsEqual(decision.message.utf8),
               turn == nil || turn == review.turn, !allow || review.canSubmit, canAnswer(review) else { return }
@@ -1300,7 +1300,7 @@ final class WorkspaceStore {
         }
     }
 
-    func approve(_ review: RunApproval) async {
+    package func approve(_ review: RunApproval) async {
         guard canUseWorkSurface, !waitingForRevision, review.matches(detail), selection == detail?.selected else {
             error = "The request, draft or session settings changed. Review again."
             return
@@ -1312,13 +1312,13 @@ final class WorkspaceStore {
         }
     }
 
-    func declineRequest(in id: UInt64, event: UInt64) async {
+    package func declineRequest(in id: UInt64, event: UInt64) async {
         guard selection == id, let state = detail, state.canReview,
               state.events.contains(where: { $0.id == event && $0.kind == "request" }) else { return }
         await control(Command(op: "dismiss", id: id, subject: event))
     }
 
-    func control(_ request: Command) async {
+    package func control(_ request: Command) async {
         guard request.id == selection, let state = detail, state.current?.canWrite == true else { return }
         if request.op == "abort" {
             guard state.canReview, state.current?.running == true,
@@ -1331,7 +1331,7 @@ final class WorkspaceStore {
         }
     }
 
-    func openBrowser() async {
+    package func openBrowser() async {
         guard let state = detail, let window = NSApp.keyWindow, NSApp.isActive, canNavigate else { return }
         let widget = state.current?.kind == "widget" ? state.current : nil
         let origin = navigation
@@ -1349,7 +1349,7 @@ final class WorkspaceStore {
 }
 
 extension WorkspaceStore {
-    func attachmentTarget() throws -> AttachmentTarget {
+    package func attachmentTarget() throws -> AttachmentTarget {
         guard !busy, !closed, !expired, !reviewingClose, offline == nil, let state = detail,
               state.canReview, state.current?.running == false, var value = draft else {
             throw ClientError.rejected("Choose an idle, writable conversation to attach files.")
@@ -1378,7 +1378,7 @@ extension WorkspaceStore {
         draft = value
     }
 
-    func attachDocument(_ id: UInt64) throws {
+    package func attachDocument(_ id: UInt64) throws {
         let target = try attachmentTarget()
         guard let row = detail?.place(id), row.active, row.kind == "document" else {
             throw ClientError.rejected("That document is no longer available.")
@@ -1390,7 +1390,7 @@ extension WorkspaceStore {
         try append(PromptAttachment(name: row.name, size: Int(size), source: .document(id, row.version)), to: target)
     }
 
-    func removeAttachment(_ id: UUID) {
+    package func removeAttachment(_ id: UUID) {
         guard !busy, var value = draft else { return }
         value.attachments.removeAll { $0.id == id }
         if value.attachments.isEmpty { value.attachmentTarget = nil }
@@ -1414,7 +1414,7 @@ extension WorkspaceStore {
         drafts[target.item] = value
     }
 
-    func attachLocal(_ file: URL, to target: AttachmentTarget) async throws {
+    package func attachLocal(_ file: URL, to target: AttachmentTarget) async throws {
         let item = PromptAttachment(name: file.lastPathComponent, size: 0, source: .pending)
         try append(item, to: target)
         do {
@@ -1428,7 +1428,7 @@ extension WorkspaceStore {
         }
     }
 
-    func attachProject(_ file: ProjectSelection) async throws {
+    package func attachProject(_ file: ProjectSelection) async throws {
         try file.check(self)
         let target = try attachmentTarget()
         let item = PromptAttachment(name: file.path, size: 0, source: .pending)
@@ -1450,14 +1450,14 @@ extension WorkspaceStore {
 }
 
 extension WorkspaceStore {
-    var checklistContext: Checklist.Context? {
+    package var checklistContext: Checklist.Context? {
         guard !closed, !expired, !instance.isEmpty, let state = detail,
               let item = state.current, item.active, state.isChecklist else { return nil }
         return Checklist.Context(id: item.id, source: item.version, who: state.who,
                                  server: instance, navigation: navigation)
     }
 
-    func changeChecklist(_ edit: Checklist.Change, in context: Checklist.Context,
+    package func changeChecklist(_ edit: Checklist.Change, in context: Checklist.Context,
                          visible: () -> Bool = { true }) async throws {
         let stale = ClientError.rejected("This checklist changed or is no longer visible. Review it and try again.")
         guard !busy, var state = detail else { throw stale }

@@ -4,7 +4,7 @@ import Foundation
 // Layout, project edits and opt-in conversations share the same private
 // storage policy. Keep operations anchored to the checked directory even
 // when the site is moved between launches.
-enum PrivateRecovery {
+package enum PrivateRecovery {
     private static func openDirectory(_ directory: URL, create: Bool) throws -> Int32 {
         if create && mkdir(directory.path, 0o700) != 0 && errno != EEXIST {
             throw CocoaError(.fileWriteNoPermission)
@@ -22,7 +22,7 @@ enum PrivateRecovery {
         return fd
     }
 
-    static func check(_ directory: URL, create: Bool) throws {
+    package static func check(_ directory: URL, create: Bool) throws {
         close(try openDirectory(directory, create: create))
     }
 
@@ -33,7 +33,7 @@ enum PrivateRecovery {
 
     // Open before inspecting, and use that descriptor for the bounded read.
     // O_NONBLOCK lets us reject a FIFO without waiting for a writer.
-    static func openRecord(_ file: URL, limit: Int) throws -> FileHandle {
+    package static func openRecord(_ file: URL, limit: Int) throws -> FileHandle {
         let directory = try openDirectory(file.deletingLastPathComponent(), create: false)
         defer { close(directory) }
         let fd = openat(directory, file.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -49,7 +49,7 @@ enum PrivateRecovery {
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
-    static func read(_ file: URL, limit: Int) throws -> Data {
+    package static func read(_ file: URL, limit: Int) throws -> Data {
         let handle = try openRecord(file, limit: limit)
         defer { try? handle.close() }
         var data = Data()
@@ -60,7 +60,7 @@ enum PrivateRecovery {
         return data
     }
 
-    static func synchronize(_ fd: Int32) throws {
+    package static func synchronize(_ fd: Int32) throws {
         while fsync(fd) != 0 {
             if errno != EINTR { throw CocoaError(.fileWriteUnknown) }
         }
@@ -76,7 +76,7 @@ enum PrivateRecovery {
         throw CocoaError(.fileWriteUnknown)
     }
 
-    static func write(_ data: Data, to file: URL, limit: Int,
+    package static func write(_ data: Data, to file: URL, limit: Int,
                       sync: (Int32) throws -> Void = synchronize) throws {
         guard data.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
         let directory = try openDirectory(file.deletingLastPathComponent(), create: true)
@@ -99,7 +99,7 @@ enum PrivateRecovery {
         try sync(directory)
     }
 
-    static func remove(_ file: URL) throws {
+    package static func remove(_ file: URL) throws {
         // A first write may have failed before installing any copy.
         var metadata = stat()
         if lstat(file.path, &metadata) != 0 && errno == ENOENT { return }

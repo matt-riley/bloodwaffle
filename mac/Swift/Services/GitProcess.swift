@@ -4,12 +4,12 @@ import Foundation
 // The live Changes panel uses the server's read-only Git library. Branches
 // & Sync also queries local refs with Git. Only explicit transfers enable
 // Git transports, including local file transfers.
-struct GitProcess: Sendable {
-    enum Transport { case local, transfer }
-    let root: String
-    var index: String?
-    var timeout: DispatchTimeInterval = .seconds(120)
-    var grace: DispatchTimeInterval = .milliseconds(500)
+package struct GitProcess: Sendable {
+    package enum Transport { case local, transfer }
+    package let root: String
+    package var index: String?
+    package var timeout: DispatchTimeInterval = .seconds(120)
+    package var grace: DispatchTimeInterval = .milliseconds(500)
 
     // Private, unlinked descriptors avoid both pipe deadlocks (including hooks
     // with verbose output) and putting a commit message in process arguments.
@@ -33,7 +33,7 @@ struct GitProcess: Sendable {
     }
 
     @discardableResult
-    func run(_ args: [String], allowAbsent: Bool = false, message: String? = nil,
+    package func run(_ args: [String], allowAbsent: Bool = false, message: String? = nil,
              identity: GitIdentity? = nil, transport: Transport = .local) async throws -> Data {
         try Task.checkCancellation()
         let arguments = ["--no-pager", "-c", "core.fsmonitor=false"] + args
@@ -97,5 +97,11 @@ struct GitProcess: Sendable {
         let data = try output.read(upToCount: limit + 1) ?? Data()
         guard data.count <= limit else { throw ClientError.rejected("Git output was too large to verify.") }
         return data
+    }
+    package init(root: String, index: String? = nil, timeout: DispatchTimeInterval = .seconds(120), grace: DispatchTimeInterval = .milliseconds(500)) {
+        self.root = root
+        self.index = index
+        self.timeout = timeout
+        self.grace = grace
     }
 }

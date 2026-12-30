@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct GitSyncReview: View {
     let request: GitSyncRequest

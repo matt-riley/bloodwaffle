@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct DocumentEditor: View {
     let store: WorkspaceStore

@@ -4,34 +4,34 @@ import Observation
 // One immutable exchange per PTY. The server caches the last serial's
 // output. Later input and resizes wait behind its acknowledgement.
 @MainActor @Observable
-final class TerminalSession {
-    let id: UInt64
-    let folder: String
+package final class TerminalSession {
+    package let id: UInt64
+    package let folder: String
     private let api: WorkspaceAPI
     private let instance: String
-    private(set) var retry = 0
-    private(set) var ended = false
-    private(set) var connected = false
-    private(set) var failure: String?
-    var preferredHeight: CGFloat = 220
-    var maximised = false
-    var confirmEnd = false
-    var focused = false
-    var focusRequest = 0
+    package private(set) var retry = 0
+    package private(set) var ended = false
+    package private(set) var connected = false
+    package private(set) var failure: String?
+    package var preferredHeight: CGFloat = 220
+    package var maximised = false
+    package var confirmEnd = false
+    package var focused = false
+    package var focusRequest = 0
     @ObservationIgnored let workFocus = WorkspaceFocus()
 
-    var status: String {
+    package var status: String {
         if ended { return failure == nil ? "Exited" : "Disconnected" }
         if retry > 0 { return "Reconnecting…" }
         return connected ? "Connected" : "Connecting…"
     }
 
-    func maximumDockHeight(in available: CGFloat) -> CGFloat {
+    package func maximumDockHeight(in available: CGFloat) -> CGFloat {
         // Leave the work switcher, editor controls and save row above the seam.
         max(140, available - 345)
     }
 
-    func dockHeight(in available: CGFloat) -> CGFloat {
+    package func dockHeight(in available: CGFloat) -> CGFloat {
         maximised ? available : min(maximumDockHeight(in: available), max(140, preferredHeight))
     }
     @ObservationIgnored private var stopped = false
@@ -41,21 +41,21 @@ final class TerminalSession {
     @ObservationIgnored private var rows: UInt64 = 24
     @ObservationIgnored private var idle: Task<Void, Never>?
     @ObservationIgnored private var loop: Task<Void, Never>?
-    @ObservationIgnored var output: ((Data) -> Void)?
+    @ObservationIgnored package var output: ((Data) -> Void)?
 
-    init(api: WorkspaceAPI, id: UInt64, folder: String, instance: String) {
+    package init(api: WorkspaceAPI, id: UInt64, folder: String, instance: String) {
         self.instance = instance
         self.api = api
         self.id = id
         self.folder = folder
     }
 
-    func start() {
+    package func start() {
         guard loop == nil, !stopped else { return }
         loop = Task { await run() }
     }
 
-    func setVisible(_ value: Bool) {
+    package func setVisible(_ value: Bool) {
         guard visible != value else { return }
         visible = value
         if visible { idle?.cancel() }
@@ -67,13 +67,13 @@ final class TerminalSession {
         idle = nil
     }
 
-    func resize(columns: Int, rows: Int) {
+    package func resize(columns: Int, rows: Int) {
         cols = UInt64(min(500, max(10, columns)))
         self.rows = UInt64(min(250, max(2, rows)))
         if retry == 0 { idle?.cancel() }
     }
 
-    func send(_ text: String) {
+    package func send(_ text: String) {
         guard !stopped, !ended else { return }
         guard pending.utf8.count + text.utf8.count <= 262144 else {
             failure = "Input exceeded 256 KiB. The shell was closed to avoid sending a partial command."
@@ -85,7 +85,7 @@ final class TerminalSession {
     }
 
     @discardableResult
-    func close() -> Task<Void, Never>? {
+    package func close() -> Task<Void, Never>? {
         stopped = true
         ended = true
         pending = ""

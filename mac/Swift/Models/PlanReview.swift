@@ -1,23 +1,23 @@
 import Foundation
 
-struct PlanReview: Identifiable {
-    let id = UUID()
-    let scope: UUID
-    let server: String
-    let approval: RunApproval
+package struct PlanReview: Identifiable {
+    package let id = UUID()
+    package let scope: UUID
+    package let server: String
+    package let approval: RunApproval
 }
 
 extension DocumentHistory {
-    func earlierVersions(than current: UInt64) -> [UInt64] {
+    package func earlierVersions(than current: UInt64) -> [UInt64] {
         guard versions.last?.version == current else { return [] }
         return versions.reversed().map(\.version).filter { $0 > 0 && $0 < current }
     }
 }
 
-struct PlanComparison: Sendable {
-    let removed, added: String
+package struct PlanComparison: Sendable {
+    package let removed, added: String
 
-    init(earlier: String, current: String) {
+    package init(earlier: String, current: String) {
         // The editor already compares complete lines by byte and bounds large
         // rewrites. With the base unchanged on disk only the current side differs.
         let changes = ThreeWayMerge(base: earlier, mine: current, disk: earlier).changes

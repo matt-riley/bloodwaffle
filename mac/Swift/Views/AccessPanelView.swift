@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct IssuedLink: Identifiable {
     let id = UUID()

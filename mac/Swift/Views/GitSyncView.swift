@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct GitSyncView: View {
     let store: WorkspaceStore

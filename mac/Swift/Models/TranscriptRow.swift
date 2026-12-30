@@ -3,11 +3,11 @@ import Foundation
 // The server records each turn's prompt or approval before its tools. IDs
 // increase across the whole site, so gaps can belong to another session.
 // A retained suffix without a start cannot establish that relationship.
-struct TranscriptRow: Identifiable {
-    let entries: ArraySlice<Entry>
-    var id: UInt64 { entries[entries.startIndex].id }
+package struct TranscriptRow: Identifiable {
+    package let entries: ArraySlice<Entry>
+    package var id: UInt64 { entries[entries.startIndex].id }
 
-    var summary: String? {
+    package var summary: String? {
         guard entries.count > 1 else { return nil }
         let count = entries.count
         let name = entries[entries.startIndex].name
@@ -23,7 +23,7 @@ struct TranscriptRow: Identifiable {
         }
     }
 
-    static func rows(_ events: [Entry]) -> [Self] {
+    package static func rows(_ events: [Entry]) -> [Self] {
         var result: [Self] = []
         var inTurn = false
         var previous: UInt64 = 0
@@ -51,10 +51,10 @@ struct TranscriptRow: Identifiable {
 }
 
 extension Entry {
-    var isTool: Bool { kind == "tool" || kind == "tool-error" }
-    var isPrompt: Bool { ["prompt", "steer", "follow_up"].contains(kind) && author != 0 }
+    package var isTool: Bool { kind == "tool" || kind == "tool-error" }
+    package var isPrompt: Bool { ["prompt", "steer", "follow_up"].contains(kind) && author != 0 }
 
-    var transcriptRole: String? {
+    package var transcriptRole: String? {
         let label = switch kind {
         case "assistant": "Agent"
         case "message": "Team message"
@@ -67,12 +67,12 @@ extension Entry {
         return author == 0 && name == label ? nil : label
     }
 
-    var canFold: Bool {
+    package var canFold: Bool {
         isPrompt && (text.count > 600 || text.split(maxSplits: 8, omittingEmptySubsequences: false,
                                                   whereSeparator: \.isNewline).count > 8)
     }
 
-    var startsTurn: Bool {
+    package var startsTurn: Bool {
         guard author != 0 else { return false }
         if kind == "prompt" { return true }
         guard kind == "notice" else { return false }

@@ -1,11 +1,11 @@
 // A window can enlarge its reading surfaces without changing the source
 // editor, terminal, or system controls.
-enum ConversationTextSize: Int, CaseIterable {
+package enum ConversationTextSize: Int, CaseIterable {
     case standard = 14
     case large = 17
     case extraLarge = 20
 
-    var title: String {
+    package var title: String {
         switch self {
         case .standard: "Default"
         case .large: "Large"

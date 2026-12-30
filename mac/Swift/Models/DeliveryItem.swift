@@ -1,17 +1,17 @@
-struct DeliveryItem: Identifiable, Equatable {
-    let id: UInt64
-    let action, title, preview: String
-    let sent, attention: Bool
-    let warning: String?
-    var label: String { action + " · " + title }
+package struct DeliveryItem: Identifiable, Equatable {
+    package let id: UInt64
+    package let action, title, preview: String
+    package let sent, attention: Bool
+    package let warning: String?
+    package var label: String { action + " · " + title }
 }
 
 extension Entry {
-    var deliveryWarning: String? {
+    package var deliveryWarning: String? {
         delivery == "unconfirmed" ? "Check the session before sending again." : nil
     }
 
-    var deliveryItem: DeliveryItem? {
+    package var deliveryItem: DeliveryItem? {
         guard author != 0, let deliveryTitle, kind == "steer" || kind == "follow_up" else { return nil }
         let action = kind == "steer" ? "Steer" : "Follow-up"
         let text = text.prefix(101)

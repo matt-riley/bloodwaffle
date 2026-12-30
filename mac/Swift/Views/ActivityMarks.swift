@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct ActivityMarks: View {
     let labels: [Activity]

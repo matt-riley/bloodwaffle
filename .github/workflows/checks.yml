@@ -401,7 +401,9 @@ jobs:
         if: ${{ !inputs.no_cache && hashFiles('scripts/verify-terminal.mjs') != '' }}
         run: |
           {
-            git rev-parse HEAD:mac/Swift HEAD:scripts/mac.sh HEAD:scripts/verify-terminal.mjs
+            # The native harness sources are not part of the app library.
+            git ls-tree HEAD mac/Swift/ | grep -v '/NativeIntegration$'
+            git rev-parse HEAD:scripts/mac.sh HEAD:scripts/verify-terminal.mjs
             xcodebuild -version
             xcrun swiftc --version
             xcrun --sdk macosx --show-sdk-build-version
@@ -503,6 +505,8 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/archive-check" HEAD
           mkdir "$RUNNER_TEMP/archive-check/dist"
           cp "dist/bloodwaffle_$TARGET.tar.gz" "$RUNNER_TEMP/archive-check/dist/"
+          # The Swift harness reuses the dependencies this checkout resolved.
+          echo "BW_SWIFT_SCRATCH=$PWD/build/ghostty" >> "$GITHUB_ENV"
       - name: Check the Mac archive with the release staging tools
         working-directory: &archive-check ${{ runner.temp }}/archive-check
         run: |

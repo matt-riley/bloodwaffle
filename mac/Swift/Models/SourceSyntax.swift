@@ -2,19 +2,19 @@ import Foundation
 
 // Small lexical scanner for the native preview and editor. Keep offsets in
 // UTF-16 so TextKit can apply these ranges directly, even after emoji.
-struct SourceSyntax: Sendable {
-    enum Style { case keyword, string, comment, number, type, function, key }
-    struct Span: Sendable {
-        let style: Style
-        let range: NSRange
+package struct SourceSyntax: Sendable {
+    package enum Style { case keyword, string, comment, number, type, function, key }
+    package struct Span: Sendable {
+        package let style: Style
+        package let range: NSRange
     }
 
-    let language: String
+    package let language: String
     private let comment: String
     private let block: Bool
     private let keywords: Set<String>
 
-    init?(language: String) {
+    package init?(language: String) {
         let name = language.lowercased()
         guard !name.isEmpty, name.count <= 20, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) })
         else { return nil }
@@ -27,7 +27,7 @@ struct SourceSyntax: Sendable {
         self.init(path: "source." + ext)
     }
 
-    init?(path: String) {
+    package init?(path: String) {
         let ext = (path as NSString).pathExtension.lowercased()
         let file = (path as NSString).lastPathComponent
         let common = "if else for while break continue return switch case default try catch throw true false null const let var import export in as is async await class static public private enum struct new this self super type void int bool char double float long unsigned"
@@ -80,7 +80,7 @@ struct SourceSyntax: Sendable {
         keywords = Set(words.components(separatedBy: " "))
     }
 
-    func spans(_ text: String) -> [Span] {
+    package func spans(_ text: String) -> [Span] {
         let source = Array(text.utf16)
         let marker = Array(comment.utf16)
         var result: [Span] = []

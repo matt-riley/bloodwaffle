@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WaffleCore
 
 // In a hidden fixture, mark the bounds of real SwiftUI controls. Events
 // stay inside this process. No screen coordinates or Accessibility access.

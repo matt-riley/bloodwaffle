@@ -1,26 +1,26 @@
 import Foundation
 
-struct ApprovalTarget: Decodable, Equatable {
-    let id, document, version: UInt64
-    let model, thinking, folder, catalog, draft: String
-    let planning: Bool
+package struct ApprovalTarget: Decodable, Equatable {
+    package let id, document, version: UInt64
+    package let model, thinking, folder, catalog, draft: String
+    package let planning: Bool
 }
 
 // Keep the evidence captured when the sheet opened. Polls may invalidate
 // the sheet, but must never update the command beneath the person reviewing it.
-struct RunApproval: Identifiable {
-    let target: ApprovalTarget
-    let session: String
-    let request: Entry?
-    let plan: PlanAction?
-    let draft: String
-    var id: UInt64 { request?.id ?? target.document }
+package struct RunApproval: Identifiable {
+    package let target: ApprovalTarget
+    package let session: String
+    package let request: Entry?
+    package let plan: PlanAction?
+    package let draft: String
+    package var id: UInt64 { request?.id ?? target.document }
 
-    var command: Command {
+    package var command: Command {
         get throws { try Command.approval(target, event: request?.id) }
     }
 
-    func matches(_ state: Snapshot?) -> Bool {
+    package func matches(_ state: Snapshot?) -> Bool {
         guard let state, state.approval == target, state.models.contains(target.model),
               state.place(target.id)?.name.utf8.elementsEqual(session.utf8) == true,
               state.approval?.model.utf8.elementsEqual(target.model.utf8) == true,
@@ -38,7 +38,7 @@ struct RunApproval: Identifiable {
 }
 
 extension Snapshot {
-    var planDocument: Place? {
+    package var planDocument: Place? {
         guard current?.kind == "session", current?.active == true,
               let open = actions.first(where: { $0.op == "open" }),
               let document = place(open.id), document.parent == selected,
@@ -46,7 +46,7 @@ extension Snapshot {
         return document
     }
 
-    func containsPlan(_ source: Snapshot) -> Bool {
+    package func containsPlan(_ source: Snapshot) -> Bool {
         guard let document = planDocument, source.selected == document.id, source.who == who,
               source.work == work, source.current?.version == document.version,
               source.current?.role == document.role, source.current?.active == true,
@@ -54,32 +54,32 @@ extension Snapshot {
         return source.actions.contains { $0.op == "open" && $0.id == selected }
     }
 
-    func matchesRequest(_ request: Entry, in session: UInt64) -> Bool {
+    package func matchesRequest(_ request: Entry, in session: UInt64) -> Bool {
         canReview && selected == session && events.contains {
             $0.id == request.id && $0.author == request.author && $0.kind == "request" &&
             $0.name.utf8.elementsEqual(request.name.utf8) && $0.text.utf8.elementsEqual(request.text.utf8)
         }
     }
 
-    var pendingRequest: Entry? {
+    package var pendingRequest: Entry? {
         guard canReview, let current, current.pending > 0 else { return nil }
         return events.first { $0.id == current.pendingEvent && $0.kind == "request" }
     }
 
-    func showsRequestInTranscript(_ entry: Entry) -> Bool {
+    package func showsRequestInTranscript(_ entry: Entry) -> Bool {
         guard canReview, entry.kind == "request" else { return false }
         // A tool decision takes the pinned position. Keep every other
         // request reachable from its original message.
         return pendingDecision != nil || pendingRequest?.id != entry.id
     }
 
-    func approving(_ event: UInt64) -> RunApproval? {
+    package func approving(_ event: UInt64) -> RunApproval? {
         guard let approval, approval.id == selected, let current, canReview, !current.running,
               let request = events.first(where: { $0.id == event && $0.kind == "request" }) else { return nil }
         return RunApproval(target: approval, session: current.name, request: request, plan: nil, draft: approval.draft)
     }
 
-    func approving(_ action: PlanAction) -> RunApproval? {
+    package func approving(_ action: PlanAction) -> RunApproval? {
         guard let approval, action.op == "approve-plan", actions.contains(action),
               approval.id == action.id, approval.document == action.subject, approval.version == action.version,
               let session = rows.first(where: { $0.id == approval.id }) else { return nil }
