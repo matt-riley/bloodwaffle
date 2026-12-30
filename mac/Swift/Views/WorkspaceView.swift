@@ -30,7 +30,7 @@ struct WorkspaceView: View {
                                         range: WorkspaceGeometry.sidebarRange, direction: 1, preference: $store.geometry.sidebarWidth)
                         }
                         if let detail = store.detail, let place = detail.current {
-                            WorkspaceWork(store: store, state: detail, place: place, layout: layout)
+                            WorkspaceWork(store: store, state: detail, place: place, layout: layout, workHeight: proxy.size.height)
                                 .id(WorkspaceScope(account: state.who, instance: store.instance, selection: place.id))
                         } else if !store.navigating && !state.rows.contains(where: \.active) {
                             ContentUnavailableView("No accessible items", systemImage: "lock",

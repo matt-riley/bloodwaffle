@@ -266,7 +266,26 @@ struct NativeIntegration {
         try await wait("terminal input, size and UTF-8 output") {
             output().contains("value=11") && output().contains("32 95") && output().contains("A λ and a waffle 🧇")
         }
-        precondition(output().contains(shell.folder) && shell.connected)
+        precondition(output().contains(shell.folder) && shell.connected && shell.status == "Connected")
+        precondition(shell.dockHeight(in: 700) == 220)
+        shell.preferredHeight = 100
+        precondition(shell.dockHeight(in: 600) == 140)
+        shell.preferredHeight = 300
+        precondition(shell.dockHeight(in: 400) < 200 && shell.dockHeight(in: 750) == 300)
+        precondition(shell.dockHeight(in: 520) + 1 <= 520 - 344)
+        shell.maximised = true
+        store.openTerminal()
+        precondition(store.terminal === shell && shell.dockHeight(in: 750) == 750)
+        precondition(shell.dockHeight(in: 520) == 520)
+        shell.confirmEnd = true
+        shell.confirmEnd = false
+        precondition(store.terminal === shell && !shell.ended)
+        shell.send("stty -icanon min 1 -echo; printf 'escape=%s\\n' ready; dd bs=1 count=1 of=terminal-escape 2>/dev/null; stty sane\r")
+        try await wait("raw input") { output().contains("escape=ready") }
+        shell.send("\u{1b}")
+        let escape = URL(fileURLWithPath: shell.folder).appendingPathComponent("terminal-escape")
+        try await wait("Escape delivered as a byte") { (try? Data(contentsOf: escape)) == Data([27]) }
+        shell.maximised = false
         shell.send("printf 'idle=%s\\n' foreground\r")
         try await wait("foreground marker") { output().contains("idle=foreground") }
         try await Task.sleep(for: .milliseconds(1800))
@@ -289,6 +308,7 @@ struct NativeIntegration {
         try await wait("interrupt") { output().contains("resumed=yes") }
         shell.send("exit\r")
         try await wait("process exit") { shell.ended }
+        precondition(shell.status == "Exited")
         precondition(shell.failure == nil && output().components(separatedBy: "value=11").count == 2)
         store.openTerminal()
         guard let replacement = store.terminal else { exit(1) }

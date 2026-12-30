@@ -663,7 +663,7 @@ test("appearance resolves before the app loads and follows only the selected sou
     );
   };
   const checkPalette = async () => {
-    const colors = await page.evaluate(() => {
+    const colors = await page.evaluate(async () => {
       const probe = document.createElement("span");
       document.body.append(probe);
       const palette = {};
@@ -698,6 +698,11 @@ test("appearance resolves before the app loads and follows only the selected sou
       ]) {
         probe.style.color = "var(--" + role + ", transparent)";
         palette[role] = getComputedStyle(probe).color;
+      }
+      const { terminalColors } = await import("/panes.js");
+      for (const [role, color] of Object.entries(terminalColors())) {
+        probe.style.color = color;
+        palette["terminal." + role] = getComputedStyle(probe).color;
       }
       probe.remove();
       return palette;
@@ -742,6 +747,20 @@ test("appearance resolves before the app loads and follows only the selected sou
     pair("attention", "attentionBg");
     pair("pass", "addBg");
     pair("danger", "removeBg");
+    for (const role of Object.keys(colors)) {
+      if (!role.startsWith("terminal.")) continue;
+      if (
+        ["terminal.background", "terminal.selectionBackground"].includes(role)
+      )
+        continue;
+      const background =
+        role === "terminal.selectionForeground"
+          ? "selectionBackground"
+          : role === "terminal.cursorAccent"
+            ? "cursor"
+            : "background";
+      pair(role, "terminal." + background);
+    }
   };
   // Hold the module so that this checks the connecting screen as well as the app.
   let resume;

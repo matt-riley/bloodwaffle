@@ -255,7 +255,12 @@ struct Conversation: View {
                             captureAnchor()
                         }
                     }
-                    .onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { _, _ in
+                    .task(id: viewport.size) {
+                        // The dock and the transcript can resize in the same
+                        // pass. Let the lazy stack adopt the new line lengths
+                        // before resolving an offscreen row by its identifier.
+                        await Task.yield()
+                        guard !Task.isCancelled, !viewport.isEmpty else { return }
                         // Keep a search hit in view across pane and window changes
                         // only until the reader chooses another position.
                         if let pinnedHit, pinnedHit == store.revealedEvent, !scrolling {

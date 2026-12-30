@@ -5,6 +5,9 @@ struct WorkspaceWork: View {
     let state: Snapshot
     let place: Place
     let layout: WorkspacePlacement
+    // Measure the parent. A maximised terminal with an explicit height can
+    // otherwise keep the entire stack at its previous size as a window shrinks.
+    let workHeight: CGFloat
     @FocusState private var switchFocused: Bool
     @State private var conversationHeight: CGFloat = 520
 
@@ -37,7 +40,8 @@ struct WorkspaceWork: View {
     }
 
     var body: some View {
-        VSplitView {
+        let full = store.terminal?.maximised == true
+        VStack(spacing: 0) {
             VStack(spacing: 0) {
                 if switching || (store.fileEditor != nil && (hasReview || !store.showingEditor)) {
                     Picker("Work surface", selection: surface) {
@@ -61,7 +65,7 @@ struct WorkspaceWork: View {
                             .background(Reading.canvas)
                     }
                     .frame(width: layout.conversation)
-                    .frame(maxHeight: .infinity)
+                    .frame(minHeight: 0, maxHeight: .infinity)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { conversationHeight = $0 }
                     .opacity(showingConversation ? 1 : 0)
                     .allowsHitTesting(showingConversation)
@@ -121,13 +125,21 @@ struct WorkspaceWork: View {
                     ApprovalPrompt(store: store, state: state).id(decision.id)
                 }
             }
-            .frame(minHeight: 240, maxHeight: .infinity)
+            .frame(minHeight: full ? 0 : 240, maxHeight: full ? 0 : .infinity)
+            .clipped().allowsHitTesting(!full).disabled(full).accessibilityHidden(full)
             if let terminal = store.terminal {
+                if !full {
+                    if terminal.maximumDockHeight(in: workHeight) > 140 {
+                        TerminalDivider(session: terminal, height: workHeight)
+                    } else { Divider().frame(height: 1) }
+                }
                 TerminalPane(store: store, session: terminal)
+                    .frame(height: terminal.dockHeight(in: workHeight))
                     .id(ObjectIdentifier(terminal))
             }
         }
         .frame(width: layout.work)
+        .frame(maxHeight: .infinity)
         .onChange(of: state.pendingDecision?.id ?? state.pendingRequest.map { "request-\($0.id)" }, initial: true) {
             if let review = ToolDecisionReview(state), review.matches(state) {
                 AccessibilityNotification.Announcement("Needs you. " + review.question).post()
