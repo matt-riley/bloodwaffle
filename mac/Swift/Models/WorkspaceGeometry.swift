@@ -6,6 +6,8 @@ struct WorkspaceGeometry: Codable, Equatable {
     static let sidebarRange: ClosedRange<CGFloat> = 208...300
     static let detailsRange: ClosedRange<CGFloat> = 240...320
     static let minimumConversation: CGFloat = 420
+    static let minimumEditor: CGFloat = 420
+    static let minimumSplit = minimumEditor * 2 + 1
     static let minimumReview: CGFloat = 360
 
     var sidebarVisible = true
@@ -20,13 +22,13 @@ struct WorkspaceGeometry: Codable, Equatable {
         return result
     }
 
-    func placement(width: CGFloat, files: Bool) -> WorkspacePlacement {
+    func placement(width: CGFloat, files: Bool, editor: Bool = false, split: Bool = false) -> WorkspacePlacement {
         let options = clamped
         // Every visible divider takes one point. Reserve the conversation
         // first, then the sidebar, then the active review and finally Details.
         let width = max(0, width)
         let minimumConversation = Self.minimumConversation
-        let minimumReview = Self.minimumReview
+        let minimumReview = editor ? (split ? Self.minimumSplit : Self.minimumEditor) : Self.minimumReview
         let sidebarRoom = width - minimumConversation - 1
         let sidebar = options.sidebarVisible && sidebarRoom >= Self.sidebarRange.lowerBound
             ? min(options.sidebarWidth, sidebarRoom) : 0

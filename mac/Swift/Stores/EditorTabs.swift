@@ -73,6 +73,43 @@ final class EditorTabs: Identifiable {
                      fraction: splitFraction, back: back, forward: forward, group: id)
     }
 
+    // A project-root file and a file under a same-named subfolder can
+    // share every trailing component. Include the root when necessary.
+    var labels: [UUID: String] {
+        let paths = tabs.map { $0.path.split(separator: "/") }
+        var counts: [String: Int] = [:]
+        for path in paths {
+            var suffix = ""
+            for part in path.reversed() {
+                suffix = "/" + part + suffix
+                counts[suffix, default: 0] += 1
+            }
+        }
+        var result: [UUID: String] = [:]
+        for (tab, path) in zip(tabs, paths) {
+            guard let name = path.last else { result[tab.id] = tab.path; continue }
+            var suffix = "/" + name
+            if counts[suffix] == 1 { result[tab.id] = String(name); continue }
+            var parent = "/"
+            for part in path.dropLast().reversed() {
+                suffix = "/" + part + suffix
+                if counts[suffix] == 1 {
+                    parent = String(suffix.dropFirst().dropLast(name.count + 1))
+                    break
+                }
+                parent = String(suffix.dropLast(name.count + 1))
+            }
+            result[tab.id] = String(name) + " — " + parent
+        }
+        return result
+    }
+
+    func focusActive() { focusID = UUID() }
+
+    func draftText(for path: String) -> String? {
+        tabs.first { $0.dirty && $0.path.pathBytes == path.pathBytes }?.text
+    }
+
     var hasChanges: Bool { tabs.contains(where: \.dirty) }
 
     func enableRecovery(_ archive: DraftArchive) {
@@ -214,7 +251,7 @@ final class EditorTabs: Identifiable {
         forward.removeAll { $0.path.pathBytes == tab.path.pathBytes }
     }
 
-    // The sheet handles closing the final tab after any discard confirmation.
+    // The editor handles closing the final tab after any discard confirmation.
     func remove(_ tab: EditorTab) {
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
         guard tab.finishRecovery(discard: true) else { select(tab); return }

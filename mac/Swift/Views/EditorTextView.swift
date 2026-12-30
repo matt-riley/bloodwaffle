@@ -23,12 +23,16 @@ struct EditorTextView: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard let view = notification.object as? NSTextView, let report else { return }
+            guard let view = notification.object as? NSTextView else { return }
+            (view as? WorkspaceTextView)?.selectionChanged()
+            guard let report else { return }
             pending?.cancel()
             pending = Task { @MainActor [weak view] in
                 do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
                 guard let view else { return }
-                report(SourceJump.label(offset: view.selectedRange().location, in: view.string))
+                let position = (view as? WorkspaceTextView)?.positionLabel
+                    ?? SourceJump.label(offset: view.selectedRange().location, in: view.string)
+                report(position)
             }
         }
     }
@@ -69,6 +73,7 @@ struct EditorTextView: NSViewRepresentable {
         view.syntax = path.flatMap { SourceSyntax(path: $0) }
         view.highlight()
         scroll.documentView = view
+        if path != nil { view.installGutter(in: scroll) }
         return (scroll, view)
     }
 
@@ -240,7 +245,202 @@ private struct Buffer {
     }
 }
 
+// The ruler follows TextKit's visible fragments. The line index is rebuilt
+// on character edits, never on a scroll, a selection change or syntax colouring.
+final class EditorGutter: NSRulerView {
+    private weak var view: WorkspaceTextView?
+    private var starts = [0]
+    private var digits = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+
+    init(scroll: NSScrollView, view: WorkspaceTextView) {
+        self.view = view
+        super.init(scrollView: scroll, orientation: .verticalRuler)
+        clientView = view
+        if let storage = view.textStorage {
+            NotificationCenter.default.addObserver(self, selector: #selector(edited(_:)),
+                                                   name: NSTextStorage.didProcessEditingNotification, object: storage)
+        }
+        if let source = view.textStorage?.string { indexLines(source as NSString) }
+        measure()
+    }
+
+    required init(coder: NSCoder) { fatalError("Editor gutters are created with their buffer") }
+    override var isFlipped: Bool { true }
+    var lineCount: Int { starts.count }
+
+    @objc private func edited(_ note: Notification) {
+        guard let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+        indexLines(storage.string as NSString, change: storage.editedRange, delta: storage.changeInLength)
+        // Resizing the ruler here would tile the scroll view while AppKit's
+        // old selection can still point past the end of a replaced file.
+        if String(starts.count).count != measuredDigits {
+            DispatchQueue.main.async { [weak self] in self?.measure() }
+        }
+        needsDisplay = true
+    }
+
+    private var measuredDigits = 0
+    private func indexLines(_ source: NSString, change: NSRange? = nil, delta: Int = 0) {
+        // Scan one line on either side of the edit, including either half of
+        // a CRLF. Unchanged rows after that point only need their offsets moved.
+        let first = change.map { max(0, line(at: $0.location) - 2) } ?? 0
+        let last = change.map { min(starts.count, line(at: NSMaxRange($0) - delta) + 1) } ?? starts.count
+        let limit = last < starts.count ? starts[last] + delta : source.length
+        var offset = starts[first]
+        var replacement = [offset]
+        while offset < limit {
+            var end = 0, after = 0
+            source.getLineStart(nil, end: &after, contentsEnd: &end, for: NSRange(location: offset, length: 0))
+            guard after > end else { break }
+            if after == limit && last < starts.count { break }
+            replacement.append(after)
+            offset = after
+        }
+        starts.replaceSubrange(first..<last, with: replacement)
+        if delta != 0 {
+            for index in (first + replacement.count)..<starts.count { starts[index] += delta }
+        }
+    }
+
+    func measure() {
+        guard let view else { return }
+        digits = .monospacedDigitSystemFont(ofSize: view.sourceSize - 1, weight: .regular)
+        let sample = String(starts.count) as NSString
+        measuredDigits = sample.length
+        let width = ceil(sample.size(withAttributes: [.font: digits]).width) + 16
+        if ruleThickness != width { ruleThickness = width }
+        needsDisplay = true
+    }
+
+    func line(at offset: Int) -> Int {
+        var low = 0, high = starts.count
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if starts[middle] <= offset { low = middle } else { high = middle }
+        }
+        return low + 1
+    }
+
+    func visibleLines() -> [(number: Int, rect: NSRect)] {
+        guard let view, let layout = view.layoutManager, let container = view.textContainer else { return [] }
+        let origin = view.textContainerOrigin
+        let visible = view.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+        var rows: [(Int, NSRect)] = []
+        func append(_ number: Int, _ rect: NSRect) {
+            guard rect.intersects(visible) else { return }
+            rows.append((number, convert(rect.offsetBy(dx: origin.x, dy: origin.y), from: view)))
+        }
+        layout.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, range, _ in
+            let offset = layout.characterIndexForGlyph(at: range.location)
+            let number = self.line(at: offset)
+            if self.starts[number - 1] == offset { append(number, rect) }
+        }
+        if starts.last == view.textStorage?.length { append(starts.count, layout.extraLineFragmentRect) }
+        return rows
+    }
+
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        guard let view else { return }
+        NSColor(Reading.subtle).setFill()
+        bounds.intersection(rect).fill()
+        let current = line(at: view.selectedRange().location)
+        for row in visibleLines() {
+            let active = row.number == current
+            let label = String(row.number) as NSString
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: digits, .foregroundColor: NSColor(active ? Reading.text : Reading.muted)
+            ]
+            let size = label.size(withAttributes: attributes)
+            if active {
+                NSColor(Reading.control).setFill()
+                NSRect(x: 0, y: row.rect.minY, width: 2, height: row.rect.height).fill()
+            }
+            label.draw(at: NSPoint(x: ruleThickness - 8 - size.width, y: row.rect.midY - size.height / 2),
+                       withAttributes: attributes)
+        }
+    }
+}
+
 final class WorkspaceTextView: NSTextView {
+    private weak var gutter: EditorGutter?
+    private(set) var sourceSize: CGFloat = 13
+    var lineCount: Int? { gutter?.lineCount }
+    var positionLabel: String {
+        let offset = selectedRange().location
+        guard let gutter else { return SourceJump.label(offset: offset, in: string) }
+        let source = string as NSString
+        let start = source.lineRange(for: NSRange(location: offset, length: 0)).location
+        let column = source.substring(with: NSRange(location: start, length: offset - start)).count + 1
+        return "Ln \(gutter.line(at: offset)), Col \(column)"
+    }
+
+    func installGutter(in scroll: NSScrollView) {
+        let ruler = EditorGutter(scroll: scroll, view: self)
+        gutter = ruler
+        scroll.verticalRulerView = ruler
+        scroll.hasVerticalRuler = true
+        scroll.rulersVisible = true
+        backgroundColor = NSColor(Reading.subtle)
+        textColor = NSColor(Reading.text)
+        applySourceStyle()
+    }
+
+    @objc func zoomSource(_ sender: NSMenuItem) {
+        resizeSource(by: CGFloat(sender.tag))
+    }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(zoomSource(_:)) else { return super.validateMenuItem(item) }
+        guard gutter != nil, !hasMarkedText() else { return false }
+        if item.tag == 0 { return sourceSize != 13 }
+        return item.tag > 0 ? sourceSize < 26 : sourceSize > 10
+    }
+
+    func resizeSource(by delta: CGFloat) {
+        guard gutter != nil, !hasMarkedText() else { return }
+        let size = delta == 0 ? 13 : min(26, max(10, sourceSize + delta))
+        guard size != sourceSize else { return }
+        sourceSize = size
+        applySourceStyle()
+    }
+
+    private func applySourceStyle() {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = ceil(sourceSize * 19 / 13)
+        let font = NSFont.monospacedSystemFont(ofSize: sourceSize, weight: .regular)
+        let range = NSRange(location: 0, length: textStorage?.length ?? 0)
+        tabUndo.disableUndoRegistration()
+        defer { tabUndo.enableUndoRegistration() }
+        defaultParagraphStyle = paragraph
+        textStorage?.addAttributes([.font: font, .paragraphStyle: paragraph], range: range)
+        typingAttributes[.font] = font
+        typingAttributes[.paragraphStyle] = paragraph
+        gutter?.measure()
+        needsDisplay = true
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard gutter != nil, !hasMarkedText(), let layout = layoutManager else { return }
+        let offset = selectedRange().location
+        let fragment: NSRect
+        if offset == textStorage?.length && !layout.extraLineFragmentRect.isEmpty {
+            fragment = layout.extraLineFragmentRect
+        } else if offset < (textStorage?.length ?? 0) {
+            fragment = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: offset), effectiveRange: nil)
+        } else { return }
+        NSColor(Reading.control).withAlphaComponent(0.08).setFill()
+        NSRect(x: 0, y: fragment.minY + textContainerOrigin.y, width: bounds.width, height: fragment.height)
+            .intersection(rect).fill()
+    }
+
+    func selectionChanged() {
+        guard let gutter else { return }
+        gutter.needsDisplay = true
+        needsDisplay = true
+    }
+
     private var lastJump: UUID?
 
     // Let AppKit route ⌘F to the focused editor. Search fields, the
@@ -408,13 +608,11 @@ final class WorkspaceTextView: NSTextView {
             for span in spans {
                 guard NSMaxRange(span.range) <= storage.length else { continue }
                 let color: NSColor = switch span.style {
-                case .comment: .secondaryLabelColor
-                case .keyword: .systemPurple
-                case .number: .systemBlue
-                case .string: .systemRed
-                case .type: .systemTeal
-                case .function: .systemIndigo
-                case .key: .systemBrown
+                case .comment: NSColor(Reading.muted)
+                case .keyword: NSColor(Reading.running)
+                case .number: NSColor(Reading.attention)
+                case .string: NSColor(Reading.pass)
+                case .type, .function, .key: NSColor(Reading.syntaxName)
                 }
                 layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: span.range)
             }
@@ -426,7 +624,18 @@ final class WorkspaceTextView: NSTextView {
     var status: ((String) -> Void)?
     private(set) var vim = false
     private enum Mode: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", lines = "V-LINE" }
-    private var mode = Mode.normal
+    private var mode = Mode.normal {
+        didSet {
+            guard mode != oldValue, vim, gutter != nil, window?.firstResponder === self else { return }
+            AccessibilityNotification.Announcement(mode.rawValue).post()
+        }
+    }
+
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        var caret = rect
+        if vim && mode == .normal && !hasMarkedText() { caret.size.width = max(3, rect.width) }
+        super.drawInsertionPoint(in: caret, color: color, turnedOn: flag)
+    }
     private var visual: Bool { mode == .visual || mode == .lines }
     private var anchor = 0, head = 0
     private var count = 0, multiplier = 0

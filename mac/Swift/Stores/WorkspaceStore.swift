@@ -97,9 +97,31 @@ final class WorkspaceStore {
     @ObservationIgnored private var poll: Task<Void, Never>?
     var error: String?
     var editor: DocumentDraft?
+    var editorSelected = false
+    var showingEditor: Bool { editorSelected && fileEditor != nil }
+    var editorFocused: Bool {
+        guard showingEditor, let view = window?.firstResponder as? NSView, let editor = fileEditor else { return false }
+        let scroll = editor.active.surface.scroll
+        return view === scroll || view.isDescendant(of: scroll)
+    }
+
+    func openFile(_ file: ProjectDraft) {
+        guard !reviewingClose, !busy, canWatch(file) || (canSearchProject && file.readOnly &&
+              selection == file.id && detail?.folder.pathBytes == file.folder.pathBytes) else { return }
+        if let fileEditor {
+            guard fileEditor.active.base.id == file.id, fileEditor.active.base.folder.pathBytes == file.folder.pathBytes,
+                  !fileEditor.saving, fileEditor.review == nil else { return }
+            fileEditor.open(file)
+            revealEditor()
+        } else {
+            fileEditor = EditorTabs(file)
+        }
+    }
+
     var fileEditor: EditorTabs? {
         didSet {
             oldValue?.watchFiles(nil)
+            if fileEditor != nil { revealEditor() } else { editorSelected = false }
             if fileEditor == nil { restoreNotice = nil }
             fileEditor?.watchFiles(self)
             if let recovery, api.localOwner, snapshot?.who == 1 { fileEditor?.enableRecovery(recovery) }
@@ -182,9 +204,18 @@ final class WorkspaceStore {
     }
 
     func openReview(_ route: ReviewRoute) {
-        guard canNavigate, offline == nil, let current = snapshot?.reviewRoutes.first(where: { $0.id == route.id }),
+        guard canUseWorkSurface, offline == nil, let current = snapshot?.reviewRoutes.first(where: { $0.id == route.id }),
               route.decision == current.decision else { return }
         showRequests = false
+        if fileEditor != nil {
+            if current.place.id == selection {
+                switchPane(toReview: false)
+                focusComposer += 1
+            } else {
+                openConnection?(WorkspaceConnection(api: api, destination: current.place.id))
+            }
+            return
+        }
         visit(.init(id: current.place.id, event: current.event), direction: .visit, review: current)
     }
 
@@ -371,8 +402,10 @@ final class WorkspaceStore {
     var navigating: Bool { history.pending != nil }
     var revealedEvent: UInt64? { navigating ? nil : history.current?.event }
     func followLatest() { history.clearEvent() }
-    var canNavigate: Bool {
-        !expired && !closed && !editing && !reviewingClose && settingsPage == nil && shareItem == nil && !showJoin &&
+    var canNavigate: Bool { canUseWorkSurface && fileEditor == nil }
+    var canUseWorkSurface: Bool {
+        !expired && !closed && editor == nil && fileEditor?.saving != true && fileEditor?.review == nil &&
+            !reviewingClose && settingsPage == nil && shareItem == nil && !showJoin &&
             !gitBusy && !restoring && !navigating
     }
     var canGoBack: Bool { canNavigate && !history.back.isEmpty }
@@ -1040,9 +1073,10 @@ final class WorkspaceStore {
     }
 
     func openPlan(_ action: PlanAction) {
-        guard canNavigate, !busy, offline == nil, action.op == "open",
+        guard canUseWorkSurface, !busy, offline == nil, action.op == "open",
               detail?.actions.contains(action) == true, detail?.planDocument?.id == action.id else { return }
         conversationFocus.capture(selection, window: window)
+        editorSelected = false
         showChanges = false
         showFiles = false
         planPane = PlanPane(document: action.id)
@@ -1084,7 +1118,7 @@ final class WorkspaceStore {
     private var planSource: Snapshot? { planPane == nil ? detail : currentPlan }
 
     func reviewPlan(_ approval: RunApproval) {
-        guard !busy, !closed, !editing, offline == nil, !waitingForRevision, planReview == nil,
+        guard !busy, canUseWorkSurface, offline == nil, !waitingForRevision, planReview == nil,
               approval.plan != nil, approval.matches(planSource) else { return }
         planFocus.capture(selection, window: window)
         planReview = PlanReview(scope: planScope, server: instance, approval: approval)
@@ -1097,11 +1131,11 @@ final class WorkspaceStore {
     func confirmPlan(_ review: PlanReview) async {
         guard planReview?.id == review.id else { return }
         planReview = nil
-        guard matches(review), !editing, !waitingForRevision else { return }
+        guard matches(review), canUseWorkSurface, !waitingForRevision else { return }
         await write {
             let approval = review.approval
             let source = try await api.reviewPlan(id: approval.target.document, instance: instance)
-            guard !closed, !editing, offline == nil, matches(review), approval.matches(source),
+            guard canUseWorkSurface, offline == nil, matches(review), approval.matches(source),
                   source.who == detail?.who, source.revision >= (detail?.revision ?? 0) else {
                 throw ClientError.rejected("The plan or its destination changed. Review it again.")
             }
@@ -1250,7 +1284,7 @@ final class WorkspaceStore {
     }
 
     func approve(_ review: RunApproval) async {
-        guard !editing, !waitingForRevision, review.matches(detail), selection == detail?.selected else {
+        guard canUseWorkSurface, !waitingForRevision, review.matches(detail), selection == detail?.selected else {
             error = "The request, draft or session settings changed. Review again."
             return
         }

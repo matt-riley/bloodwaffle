@@ -469,7 +469,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func closeTabOrWindow() {
         guard !savingToQuit, let key = NSApp.keyWindow else { return }
-        if let parent = key.sheetParent, let store = windows[parent], store.fileEditor != nil {
+        if let store = windows[key], store.editorFocused {
             store.closeTabRequest += 1
         } else if let parent = key.sheetParent, let store = windows[parent], store.editor != nil {
             store.closeTabRequest += 1
@@ -626,6 +626,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                                      keyEquivalent: "")
             item.tag = size.rawValue
             item.target = self
+        }
+        let editorSizes = NSMenu(title: "Editor Text Size")
+        view.addItem(withTitle: editorSizes.title, action: nil, keyEquivalent: "").submenu = editorSizes
+        for (title, delta, key) in [("Larger", 1, "+"), ("Smaller", -1, "-"), ("Reset", 0, "")] {
+            let item = editorSizes.addItem(withTitle: title, action: #selector(WorkspaceTextView.zoomSource(_:)),
+                                           keyEquivalent: key)
+            item.tag = delta
         }
         let window = menu("Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

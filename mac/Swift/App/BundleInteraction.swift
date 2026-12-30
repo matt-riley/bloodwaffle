@@ -832,17 +832,21 @@ private extension BundleInteraction {
             }
             return draft
         }
-        let editor = EditorTabs(try await draft("left.swift"))
+        let editor = EditorTabs(try await draft("Sources/main.swift"))
         editor.toggleSplit()
-        editor.open(try await draft("right.swift"))
+        editor.open(try await draft("Tests/main.swift"))
         guard let right = editor.right else { throw ClientError.rejected("No second editor pane.") }
         let left = editor.left
         store.fileEditor = editor
-        host(ProjectFileEditor(store: store, editor: editor))
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = NSHostingView(rootView: WorkspaceView(store: store))
+        window.setContentSize(NSSize(width: 1190, height: 780))
+        window.orderBack(nil)
         try await wait("Split panes did not attach with distinct labels.") {
             left.surface.view.window === window && right.surface.view.window === window &&
-                left.surface.view.accessibilityLabel() == "Left pane, File contents, left.swift" &&
-                right.surface.view.accessibilityLabel() == "Right pane, File contents, right.swift"
+                left.surface.view.accessibilityLabel() == "Left pane, File contents, Sources/main.swift" &&
+                right.surface.view.accessibilityLabel() == "Right pane, File contents, Tests/main.swift"
         }
         for tab in [left, right] {
             let view = tab.surface.view
@@ -852,6 +856,41 @@ private extension BundleInteraction {
             view.breakUndoCoalescing()
             try await wait("The file draft did not change.") { tab.dirty }
         }
+        let selection = NSRange(location: 3, length: 4)
+        left.surface.view.setSelectedRange(selection)
+        right.surface.view.resizeSource(by: 2)
+        WorkspaceCommand.changes.perform(in: store)
+        try await wait("Opening Changes did not hide both buffers.") {
+            store.showChanges && left.surface.view.isHiddenOrHasHiddenAncestor && right.surface.view.isHiddenOrHasHiddenAncestor
+        }
+        store.commitMessage = "Review both files"
+        WorkspaceCommand.files.perform(in: store)
+        try await wait("Files unavailable while the editor is open.") { store.showFiles && !store.showChanges }
+        guard store.fileEditor === editor, !store.canNavigate, store.commitMessage == "Review both files" else {
+            throw ClientError.rejected("Changing work surfaces lost the editor or the commit draft.")
+        }
+        store.commitMessage = ""
+        WorkspaceCommand.focusEditor.perform(in: store)
+        try await wait("Editor visible \(store.showingEditor), review \(store.reviewSelected), right active \(editor.active === right), hidden \(right.surface.view.isHiddenOrHasHiddenAncestor), responder \(String(describing: window.firstResponder.map { type(of: $0) }))") {
+            store.showingEditor && editor.active === right && window.firstResponder === right.surface.view
+        }
+        window.setContentSize(NSSize(width: 810, height: 520))
+        try await wait("Compact editor lost its split or exposed the inactive pane.") {
+            editor.split && editor.active === right && left.surface.view.isHiddenOrHasHiddenAncestor &&
+                !right.surface.view.isHiddenOrHasHiddenAncestor && right.surface.view.visibleRect.width >= 300
+        }
+        editor.focusOther()
+        try await wait("The hidden file could not be activated.") {
+            editor.active === left && !left.surface.view.isHiddenOrHasHiddenAncestor &&
+                right.surface.view.isHiddenOrHasHiddenAncestor && window.firstResponder === left.surface.view
+        }
+        window.setContentSize(NSSize(width: 1190, height: 780))
+        try await wait("Split presentation did not resume.") {
+            !left.surface.view.isHiddenOrHasHiddenAncestor && !right.surface.view.isHiddenOrHasHiddenAncestor &&
+                left.surface.view.visibleRect.width >= 300 && right.surface.view.visibleRect.width >= 300
+        }
+        guard left.selection == selection, left.surface.view.sourceSize == 13, right.surface.view.sourceSize == 15,
+              left.dirty, right.dirty else { throw ClientError.rejected("The split changed a draft or selection.") }
         for (tab, other) in [(left, right), (right, left)] {
             let view = tab.surface.view
             let untouched = other.text

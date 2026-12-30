@@ -4,6 +4,7 @@ import SwiftUI
 // in a native split view so the divider can follow the saved width ratio.
 struct EditorSplit<Left: View, Right: View>: NSViewRepresentable {
     let editor: EditorTabs
+    var compact = false
     let changed: () -> Void
     @ViewBuilder var left: () -> Left
     @ViewBuilder var right: () -> Right
@@ -27,7 +28,19 @@ struct EditorSplit<Left: View, Right: View>: NSViewRepresentable {
         if split.subviews.count > expected { split.subviews.last?.removeFromSuperview() }
         coordinator.mount(left(), at: 0, in: split)
         if editor.split { coordinator.mount(right(), at: 1, in: split) }
-        if wasSplit != editor.split { coordinator.arrange(split) }
+        let hidden = compact && editor.split
+        let first = split.subviews.first
+        let last = split.subviews.last
+        if editor.split {
+            first?.isHidden = hidden && editor.active === editor.right
+            last?.isHidden = hidden && editor.active === editor.left
+        } else {
+            first?.isHidden = false
+        }
+        if wasSplit != editor.split || coordinator.compact != hidden || hidden {
+            coordinator.compact = hidden
+            coordinator.arrange(split)
+        }
     }
 
     @MainActor
@@ -35,7 +48,8 @@ struct EditorSplit<Left: View, Right: View>: NSViewRepresentable {
         let editor: EditorTabs
         let changed: () -> Void
         var updating = false
-        private let minimum: CGFloat = 285
+        var compact = false
+        private let minimum = WorkspaceGeometry.minimumEditor
 
         init(editor: EditorTabs, changed: @escaping () -> Void) {
             self.editor = editor
@@ -74,6 +88,10 @@ struct EditorSplit<Left: View, Right: View>: NSViewRepresentable {
                 first.frame = split.bounds
                 return
             }
+            if compact {
+                for pane in split.subviews where !pane.isHidden { pane.frame = split.bounds }
+                return
+            }
             let available = max(0, split.bounds.width - split.dividerThickness)
             let limit = min(minimum, available / 2)
             let width = min(available - limit, max(limit, (available * editor.splitFraction).rounded()))
@@ -83,7 +101,7 @@ struct EditorSplit<Left: View, Right: View>: NSViewRepresentable {
         }
 
         func splitViewDidResizeSubviews(_ notification: Notification) {
-            guard !updating, editor.split, let split = notification.object as? NSSplitView,
+            guard !updating, !compact, editor.split, let split = notification.object as? NSSplitView,
                   split.subviews.count == 2 else { return }
             let available = split.bounds.width - split.dividerThickness
             let width = split.subviews[0].frame.width
