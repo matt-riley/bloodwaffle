@@ -50,7 +50,13 @@ Choose **Edit → Find** (⌘F) to search the focused document or file, includin
 
 The Mac project editor keeps one tab per path and shows up to two files side by side. Each tab retains its draft, selection, scroll position and undo history. Opening an existing tab preserves unsaved edits. If the matched line differs from the saved file, search asks you to save and refresh or use Quick Open. Back and Forward track the last 100 locations in open tabs, including switches between panes. Closing a tab removes its locations. Closing the editor clears the tab list and history. Both actions ask before discarding drafts.
 
-Quit with the project editor open to resume it automatically. The Mac app saves each window’s selected space or session, tab order, split layout and divider ratio, focused file, cursor or selection, scroll position and both history stacks. Each window has its own layout, even when two windows show the same project. Choose **Keep Drafts and Quit** to leave project files unchanged. **Save All and Quit** stops on a conflict. **Discard Changes and Quit** clears unsaved edits across all open windows.
+Quit with the local project editor open to resume it automatically. The Mac app saves each local window’s selected space or session, tab order, split layout and divider ratio, focused file, cursor or selection, scroll position and both history stacks.
+
+Closing a window reviews that window. Quitting reviews every open window. Check the window number and workspace on each prompt.
+
+- For each unsaved document, widget or project file, choose **Save**, **Cancel** or **Discard**. Files with a recovery copy also offer **Keep Draft**, which leaves the file on disk unchanged.
+- For unsent messages, choose **Cancel** or **Discard**. **Keep Drafts** is available when [conversation recovery](hosting.md#native-mac-recovery) has protected all drafts in that window and there are no attachments. Nothing is sent on quit.
+- A conflict or cancellation stops the close. Completed saves remain in place. Discards wait until review finishes, including [the server decision](hosting.md#start-and-sign-in) when the app started the server. Choose **Keep Server Running**, **Cancel** or **Stop Server and Quit**.
 
 The Mac app keeps a [local recovery copy](hosting.md#native-mac-recovery) for each edited file in each window. It updates on typing, paste, Vim edits, undo and redo. After a crash or restart, the app checks your access and project folder, then reads each file and its current edit permissions. **Recovered** marks unsaved text. New recovery copies also preserve the original text for three-way comparison after a restart.
 
@@ -105,7 +111,9 @@ Choose **Plan** or send `/plan Add an export command`. The session allows only t
 
 ### Search without a shell
 
-Ask “Where is the input validated, and which files call that function?” The agent can search and follow imports without running project code. Navigation is lexical and works on incomplete files. TypeScript, JavaScript, Rust, Go, Lua and Blood have language-specific handling. Re-exports, aliases, dynamic dispatch and generated code can lead to missing or extra results. Check the source before editing.
+Ask “Where is the input validated, and which files call that function?” The agent can search without running project code. Its outlines, definitions and references use lexical patterns. They can work on incomplete files and can miss or misidentify symbols.
+
+JavaScript and TypeScript support limited import and re-export tracing. Rust has rules for `use`, Go for grouped imports and receivers, and Lua for module paths. Blood declarations such as `fn` and Python declarations such as `def` are recognised. C and C++ participate in the scan, but common function signatures and preprocessor directives can be missed. The scanner skips lines over 16 KiB. Check the source for aliases, dynamic calls or generated code. Try `code_search` for other languages, including Swift, or when navigation comes up empty.
 
 The catalog honours local `.gitignore`, `.ignore` and Git exclude rules. It skips symlinks, private application data, known credential paths and common dependency directories. An ignore rule limits discovery. It does not prevent an explicit file read. Scans are bounded to 4,096 files, 1 MiB per text file and 16 MiB of text per pass. Narrow a partial result with `path`. If matching files change while paging, restart the search without its cursor.
 
@@ -181,20 +189,28 @@ Await each `state.change` before submitting more work. A frame accepts up to 16 
 
 ## Source map and limits
 
+One Blood server owns a site. Its [runtime](../src/workers.blood) holds live jobs, terminals and a [Site](../src/model.blood) value. The server saves the site to `site.json`. Both clients poll for changes and receive a view filtered by the current account.
+
+- **Requests.** The [browser](../web/requests.js) and [Swift](../mac/Swift/Models/ReviewedRequests.swift) build [reviewed requests](request-contract.md) for `POST /api`. The [server](../src/server.blood) checks authority and current state. Accepted sends store a receipt with the message so a retry can recover a lost reply.
+- **Journals.** The in-memory [row journal](../src/rows.blood) tracks changed IDs for incremental polling. Visibility changes invalidate it. The [turn journal](../src/recovery.blood) lives in the same snapshot as the conversation so restart can flag unfinished tools without replaying them. Project files have their own history outside the snapshot.
+- **Git.** The [HTTP comparison](../src/changes.blood) is read-only. The local Mac owner uses [GitRepository](../mac/Swift/Services/GitRepository.swift) for index changes and commits. [GitSyncRepository](../mac/Swift/Services/GitSyncRepository.swift) inspects branches and remotes before [sync actions](../mac/Swift/Services/GitSyncActions.swift). These commands use the Mac account and its Git configuration.
+
 | Area | Source |
 | --- | --- |
-| CLI, HTTP routes and persistence | `src/main.blood`, `server.blood`, `storage.blood` |
-| Roles, invitations and filtered views | `src/model.blood`, `auth.blood`, `views.blood` |
-| Agent loop and context | `src/workers.blood`, `project.blood`, `messages.blood` |
-| Project navigation | `src/catalog.blood`, `scans.blood`, `search.blood`, `symbols.blood`, `imports.blood` |
-| Planning and tool policy | `src/planning.blood`, `guardrail.blood`, `credentials.blood` |
-| Change detection and recovery | `src/drift.blood`, `sampling.blood`, `recovery.blood` |
-| Verification | `src/checks.blood`, `verification.blood` |
-| Provider formats and streaming | `src/providers.blood`, `stream.blood`, `responses.blood`, `anthropic.blood` |
-| Tools, files, terminal and Git | `src/tools.blood`, `commands.blood`, `files.blood`, `terminal.blood`, `changes.blood` |
-| Native adapters | `src/host.c` for OS functions, `src/transport.c` for libcurl |
-| Browser and desktop | `web/` for the embedded client, `mac/main.blood` for lifecycle and `mac/Swift/` for the SwiftUI client and settings |
+| Startup, HTTP and authentication | [main](../src/main.blood), [server](../src/server.blood), [auth](../src/auth.blood) |
+| Workspace state, directory and visibility | [model](../src/model.blood), [directory](../src/directory.blood), [views](../src/views.blood), [rows](../src/rows.blood) |
+| Snapshots, content saves and host diagnostics | [storage](../src/storage.blood), [content_save](../src/content_save.blood), [operations](../src/operations.blood) |
+| Send receipts, turns and recovery | [sends](../src/sends.blood), [workers](../src/workers.blood), [recovery](../src/recovery.blood) |
+| Prompt context and planning | [project](../src/project.blood), [messages](../src/messages.blood), [context](../src/context.blood), [planning](../src/planning.blood) |
+| Project navigation | [catalog](../src/catalog.blood), [scans](../src/scans.blood), [search](../src/search.blood), [symbols](../src/symbols.blood), [imports](../src/imports.blood) |
+| Tool calls and policy | [tools](../src/tools.blood), [commands](../src/commands.blood), [guardrail](../src/guardrail.blood), [credentials](../src/credentials.blood) |
+| Files, terminals and background project reviews | [files](../src/files.blood), [terminal](../src/terminal.blood), [reviews](../src/reviews.blood), [changes](../src/changes.blood) |
+| Change detection and verification | [drift](../src/drift.blood), [sampling](../src/sampling.blood), [checks](../src/checks.blood), [verification](../src/verification.blood) |
+| Model formats and streaming | [providers](../src/providers.blood), [stream](../src/stream.blood), [responses](../src/responses.blood), [anthropic](../src/anthropic.blood) |
+| Native adapters | [OS functions](../src/host.c), [libcurl](../src/transport.c) |
+| Browser | [Workspace](../web/app.js), [widget sandbox](../web/frame.html) |
+| Desktop | [Launcher](../mac/main.blood), [app lifecycle](../mac/Swift/App/Application.swift), [workspace store](../mac/Swift/Stores/WorkspaceStore.swift), [HTTP client](../mac/Swift/Services/WorkspaceAPI.swift) |
 
 This version uses one process, atomic JSON snapshots and revision-based polling. It is intended for a small trusted installation. An installation can run 12 concurrent agent turns and 16 terminals. A turn stops after one hour or 80 requests. The selected provider may impose smaller limits. Large histories and attachments increase memory, disk and request sizes.
 
-Built-ins ship with the application. There is no third-party plugin runtime, external session importer, hosted account service, remote execution fleet or provider OAuth flow. Providers use the configured API or a local endpoint. The SwiftUI Mac client talks to the same server. It supports native provider setup, agent defaults, coding tool permissions, conversations, [Markdown editing with optional Vim motions, version history and plan approval](../README.md#native-mac-workspace), tool previews and approvals, collaborator requests, [Git review, staging and local commits](#git-review-and-commits), [branches and sync](#branches-and-sync), project browsing, code editing, image previews and a libghostty terminal. The Mac terminal uses the same server-managed pseudo-terminal and access checks as the browser. The browser client provides the remaining workspace features.
+Built-ins ship with the application. There is no third-party plugin runtime, external session importer, hosted account service, remote execution fleet or provider OAuth flow. Providers use the configured API or a local endpoint. The SwiftUI Mac client talks to the same server. It supports native provider setup, agent defaults, coding tool permissions, conversations, [Markdown editing with optional Vim motions, version history and plan approval](mac-workspace.md#documents-and-plans), tool previews and approvals, collaborator requests, [Git review, staging and local commits](#git-review-and-commits), [branches and sync](#branches-and-sync), project browsing, code editing, image previews and a libghostty terminal. The Mac terminal uses the same server-managed pseudo-terminal and access checks as the browser. The browser client provides the remaining workspace features.
