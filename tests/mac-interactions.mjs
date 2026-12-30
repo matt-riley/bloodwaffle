@@ -94,6 +94,29 @@ test("a revealed message stays in view through compact and wide layouts", async 
   await interact(site, "readingAnchor", id);
 });
 
+test("twenty reads disclose distinct outputs across a conversation refresh", async (t) => {
+  const site = await agent(t, {
+    executable,
+    respond: (_body, n) =>
+      n === 1
+        ? {
+            calls: Array.from({ length: 20 }, (_, i) => ({
+              name: "read",
+              args: { path: "sample-" + i + ".txt" },
+            })),
+          }
+        : { text: "Finished" },
+  });
+  for (let i = 0; i < 20; ++i) {
+    await writeFile(join(site.folder, "sample-" + i + ".txt"), "File " + i);
+  }
+  await site.call("coding", { id: 2, coding: { own: true, read: true } });
+  const { id } = await site.call("prompt", { id: 2, text: "Read the files" });
+  const state = await site.done(id);
+  assert.equal(state.events.filter((e) => e.kind === "tool").length, 20);
+  await interact(site, "grouping", id);
+});
+
 test("ApprovalView approves exactly one harmless fixture command", async (t) => {
   const site = await agent(t, {
     executable,

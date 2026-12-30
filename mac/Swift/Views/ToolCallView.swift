@@ -1,9 +1,40 @@
 import SwiftUI
 
+struct ToolDisclosure: View {
+    @Environment(\.conversationTextSize) private var textSize
+    let title: String
+    var target: String?
+    var status: (String, String, Color) = ("Completed", "checkmark.circle", Reading.pass)
+    @Binding var expanded: Bool
+
+    var body: some View {
+        Button {
+            expanded.toggle()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(textSize.metadata.bold()).foregroundStyle(Reading.secondary).frame(width: 10)
+                Text(verbatim: title).font(textSize.label).lineLimit(1)
+                if let target {
+                    Text(verbatim: target).readingCode()
+                        .foregroundStyle(Reading.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                Label(status.0, systemImage: status.1).font(textSize.metadata.weight(.medium))
+                    .foregroundStyle(status.2).fixedSize()
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+    }
+}
+
 struct ToolCallView: View {
     @Environment(\.conversationTextSize) private var textSize
     let entry: Entry
-    @State private var expanded = false
+    @Binding var expanded: Bool
 
     private var status: (String, String, Color) {
         if entry.kind != "tool-error" { return ("Completed", "checkmark.circle", Reading.pass) }
@@ -14,53 +45,38 @@ struct ToolCallView: View {
 
     var body: some View {
         let input = ToolInput.parse(entry.detail)
-        let summary = input?.path ?? input?.command ?? input?.query ?? input?.symbol
-        VStack(alignment: .leading, spacing: 12) {
-            Button {
-                expanded.toggle()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(textSize.metadata.bold()).foregroundStyle(Reading.secondary).frame(width: 10)
-                    Label(entry.name, systemImage: icon).font(textSize.label)
-                    if let summary {
-                        Text(verbatim: summary).readingCode()
-                            .foregroundStyle(Reading.secondary).lineLimit(1).truncationMode(.middle)
-                    }
-                    Spacer(minLength: 0)
-                    Label(status.0, systemImage: status.1).font(textSize.metadata.weight(.medium))
-                        .foregroundStyle(status.2).fixedSize()
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        let target = input?.path ?? input?.command ?? input?.query ?? input?.symbol ?? input?.file
+        VStack(alignment: .leading, spacing: 8) {
+            ToolDisclosure(title: entry.name, target: target, status: status, expanded: $expanded)
+                .fixtureTarget("tool-\(entry.id)")
             if expanded {
                 if entry.detail.isEmpty && entry.text.isEmpty {
                     Label("Details require machine access.", systemImage: "lock")
                 } else {
                     ToolArguments(name: entry.name, raw: entry.detail, input: input)
-                    if !entry.text.isEmpty {
+                    if entry.text.isEmpty {
+                        Text("Empty result").font(textSize.metadata).foregroundStyle(Reading.secondary)
+                    } else {
                         CodeSection(title: entry.kind == "tool-error" ? "Error" : "Result", text: entry.text)
+                            .fixtureTarget("result-\(entry.id)")
                         if entry.text.utf8.count >= 51197 {
                             Text("The server may have shortened this result.").font(textSize.metadata)
                         }
                     }
                 }
-            } else if entry.kind == "tool-error" && !entry.text.isEmpty {
-                Text(verbatim: entry.text).readingProse().lineLimit(2).foregroundStyle(Reading.secondary)
+            } else {
+                if entry.kind == "tool-error" && !entry.text.isEmpty {
+                    Text(verbatim: entry.text).readingProse().lineLimit(3).foregroundStyle(Reading.secondary)
+                        .textSelection(.enabled)
+                }
+                if entry.name == "edit", let input, !input.replacements.isEmpty {
+                    Text(verbatim: input.editPatch).readingCode().lineLimit(4)
+                        .foregroundStyle(Reading.secondary).textSelection(.enabled)
+                }
             }
         }
-        .padding(12).background(Reading.surface, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var icon: String {
-        switch entry.name {
-        case "bash": "terminal"
-        case "edit": "pencil"
-        case "write": "doc.badge.plus"
-        case "read": "doc.text"
-        default: "magnifyingglass"
-        }
+        .padding(.bottom, 4)
+        .overlay(alignment: .bottom) { Reading.line.frame(height: 1) }
     }
 }
 

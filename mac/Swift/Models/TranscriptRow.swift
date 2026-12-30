@@ -1,0 +1,86 @@
+import Foundation
+
+// The server records each turn's prompt or approval before its tools. IDs
+// increase across the whole site, so gaps can belong to another session.
+// A retained suffix without a start cannot establish that relationship.
+struct TranscriptRow: Identifiable {
+    let entries: ArraySlice<Entry>
+    var id: UInt64 { entries[entries.startIndex].id }
+
+    var summary: String? {
+        guard entries.count > 1 else { return nil }
+        let count = entries.count
+        let name = entries[entries.startIndex].name
+        switch name {
+        case "read":
+            let paths = Set(entries.compactMap { ToolInput.parse($0.detail)?.path })
+            return paths.count == count ? "Read \(count) files" : "\(count) reads"
+        case "code_search": return "\(count) searches"
+        case "repo_map": return "\(count) project maps"
+        case "file_outline": return "\(count) file outlines"
+        case "find_definition": return "\(count) definition searches"
+        default: return "\(count) reference searches"
+        }
+    }
+
+    static func rows(_ events: [Entry]) -> [Self] {
+        var result: [Self] = []
+        var inTurn = false
+        var previous: UInt64 = 0
+        var routine: String?
+        for (index, entry) in events.enumerated() {
+            if entry.id <= previous {
+                inTurn = false
+            } else if entry.startsTurn {
+                inTurn = true
+            } else if !entry.withinTurn {
+                inTurn = false
+            }
+            previous = entry.id
+            let next = inTurn && entry.routineSuccess ? entry.name : nil
+            if next != nil, next == routine {
+                let start = result.removeLast().entries.startIndex
+                result.append(Self(entries: events[start...index]))
+            } else {
+                result.append(Self(entries: events[index...index]))
+            }
+            routine = next
+        }
+        return result
+    }
+}
+
+extension Entry {
+    var isTool: Bool { kind == "tool" || kind == "tool-error" }
+
+    fileprivate var startsTurn: Bool {
+        guard author != 0 else { return false }
+        if kind == "prompt" { return true }
+        guard kind == "notice" else { return false }
+        if text == "Approved the request to run the agent." { return true }
+        let prefix = "Approved plan version ", suffix = " for implementation."
+        return text.hasPrefix(prefix) && text.hasSuffix(suffix) &&
+            UInt64(text.dropFirst(prefix.count).dropLast(suffix.count)) != nil
+    }
+
+    fileprivate var withinTurn: Bool {
+        if isTool { return author == 0 }
+        if kind == "verification" || kind == "drift" { return author == 0 }
+        guard author != 0 else { return false }
+        if kind == "notice" { return text.hasPrefix("Approved ") || text.hasPrefix("Declined ") }
+        return ["message", "request", "approved", "declined", "steer", "follow_up"].contains(kind)
+    }
+
+    fileprivate var routineSuccess: Bool {
+        guard kind == "tool", author == 0, !detail.contains("[redacted]"),
+              let input = ToolInput.parse(detail) else { return false }
+        switch name {
+        case "read", "file_outline": return input.path?.isEmpty == false
+        case "code_search": return input.query?.isEmpty == false
+        case "find_definition": return input.symbol?.isEmpty == false
+        case "find_references": return input.symbol?.isEmpty == false || input.file?.isEmpty == false
+        case "repo_map": return true
+        default: return false
+        }
+    }
+}
