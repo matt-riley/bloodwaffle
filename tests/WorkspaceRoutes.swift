@@ -9,7 +9,74 @@ extension NativeIntegration {
         throw ClientError.rejected("Timed out waiting for \(label)")
     }
 
+    static func verifySidebarRoutes() throws {
+        func row(_ id: Int, _ parent: Int, _ name: String, kind: String = "session",
+                 pinned: Bool = false, running: Bool = false, updated: Int = 0) throws -> Place {
+            let value: [String: Any] = [
+                "id": id, "parent": parent, "role": 2, "updated": updated, "pending": 0, "version": 1,
+                "name": name, "kind": kind, "active": true, "running": running, "pinned": pinned, "archived": false
+            ]
+            return try JSONDecoder().decode(Place.self, from: JSONSerialization.data(withJSONObject: value))
+        }
+        let rows = try [
+            row(1, 0, "Home", kind: "global"), row(2, 1, "Books", kind: "project"),
+            row(3, 2, "Notes", running: true), row(4, 2, "Notes", updated: 500),
+            row(5, 0, "Notes", pinned: true)
+        ]
+        let tree = SidebarTree(rows)
+        precondition(tree.visible(folded: []).map(\.id) == [1, 2, 3, 4, 5])
+        precondition(tree.visible(folded: [2]).map(\.id) == [1, 2, 5])
+        precondition(tree.visible(folded: [2], query: "notes").map(\.id) == [3, 4, 5])
+        precondition(tree.visible(folded: [2], filter: .working).map(\.id) == [3])
+        let recent = tree.visible(folded: [2], filter: .recent, recent: [4, 3, 10])
+        precondition(recent.map(\.id) == [4, 3])
+        var history = WorkspaceHistory()
+        history.accept(3)
+        history.accept(5)
+        history.accept(3)
+        precondition(history.recent == [3, 5])
+        history.filter(Array(rows.dropLast()))
+        precondition(history.recent == [3])
+        precondition(tree.ancestors(of: 3) == [1, 2] && tree.ancestors(of: 5).isEmpty)
+        precondition(tree.label(for: rows[2]) != tree.label(for: rows[3]))
+        precondition(tree.label(for: rows[4]).contains("Direct") && !tree.label(for: rows[4]).contains("Books"))
+    }
+
+    static func verifyDecisionRoutes() throws {
+        func snapshot(work: Bool = true, role: Int = 2, seconds: Int = 30) throws -> Snapshot {
+            let item: [String: Any] = [
+                "id": 8, "parent": 0, "role": role, "updated": 1, "pending": 2, "pendingEvent": 42,
+                "version": 1, "name": "Notes", "kind": "session", "active": true, "running": true,
+                "pinned": false, "archived": false, "awaitingTool": true
+            ]
+            let dialog: [String: Any] = ["id": "tool", "title": "", "message": "", "reason": "",
+                                        "method": "shell", "options": []]
+            let data: [String: Any] = [
+                "revision": 1, "selected": 8, "who": 1, "name": "Alex", "model": "", "thinking": "",
+                "folder": "", "status": "", "modelError": "", "text": "", "work": work,
+                "failed": false, "loading": false, "rows": [item], "actions": [], "events": [], "models": [],
+                "live": ["partial": "", "tool": "", "progress": "", "dialogs": [dialog],
+                         "approvalMs": seconds * 1000], "online": []
+            ]
+            return try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        let state = try snapshot()
+        precondition(state.needsYouCount == 3 && state.reviewRoutes.count == 2)
+        precondition(state.reviewRoutes.contains { $0.event == 42 })
+        precondition(state.reviewRoutes.contains { $0.event == nil })
+        let expired = try snapshot(seconds: 0)
+        precondition(expired.needsYouCount == 2 && expired.reviewRoutes.count == 1)
+        let tool = state.reviewRoutes.first { $0.event == nil }!
+        precondition(tool.matches(state) && !tool.matches(expired))
+        let viewer = try snapshot(role: 1)
+        let guest = try snapshot(work: false)
+        precondition(viewer.needsYouCount == 0 && guest.needsYouCount == 0)
+        precondition(!tool.matches(viewer) && !tool.matches(guest))
+    }
+
     static func verifyWorkspaceRoutes(api: WorkspaceAPI, project: String) async throws {
+        try verifySidebarRoutes()
+        try verifyDecisionRoutes()
         let owner = WorkspaceStore(api: api)
         defer { owner.close() }
         owner.refresh()

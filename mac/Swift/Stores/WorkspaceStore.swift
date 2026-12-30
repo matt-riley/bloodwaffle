@@ -55,16 +55,8 @@ final class WorkspaceStore {
     var projectSearch: ProjectSearchMode?
     var showChanges = false
     var newSessionParent: Place?
-    var needsYouCount: UInt64 {
-        guard let snapshot else { return 0 }
-        return snapshot.awaitingReview.reduce(0) { count, item in
-            let pending = (item.pendingEvent ?? 0) > 0 ? item.pending : 0
-            let waiting = item.needsToolReview &&
-                (item.id != snapshot.selected || (snapshot.live.approvalSeconds ?? 0) > 0)
-            return count + pending + (waiting ? 1 : 0)
-        }
-    }
     @ObservationIgnored weak var window: NSWindow?
+    var sidebarFolded: Set<UInt64> = []
     var conversationTextSize = ConversationTextSize.standard
     var retryingSend: Bool { pendingSends[selection] != nil }
     @ObservationIgnored private var poll: Task<Void, Never>?
@@ -145,10 +137,20 @@ final class WorkspaceStore {
         pendingSends[id] = nil
     }
 
+    var recentPlaces: [UInt64] { history.recent }
+    var needsYouCount: UInt64 { snapshot?.needsYouCount ?? 0 }
+
     func openRequest(_ item: Place) {
-        guard canNavigate, let current = snapshot?.awaitingReview.first(where: { $0.id == item.id }) else { return }
-        let event = current.needsToolReview ? nil : current.pendingEvent.flatMap { $0 == 0 ? nil : $0 }
-        visit(.init(id: current.id, event: event), direction: .visit)
+        if let route = snapshot?.reviewRoutes.first(where: { $0.place.id == item.id }) {
+            openReview(route)
+        }
+    }
+
+    func openReview(_ route: ReviewRoute) {
+        guard canNavigate, offline == nil, let current = snapshot?.reviewRoutes.first(where: { $0.id == route.id }),
+              route.decision == current.decision else { return }
+        showRequests = false
+        visit(.init(id: current.place.id, event: current.event), direction: .visit, review: current)
     }
 
     // Keep editors and Git sheets (including their unsaved text) mounted.
@@ -361,7 +363,8 @@ final class WorkspaceStore {
         visit(.init(id: id), direction: .visit)
     }
 
-    private func visit(_ target: WorkspaceHistory.Location, direction: WorkspaceHistory.Direction) {
+    private func visit(_ target: WorkspaceHistory.Location, direction: WorkspaceHistory.Direction,
+                       review: ReviewRoute? = nil) {
         guard !expired, !closed, !gitBusy else { return }
         error = nil
         showFiles = false
@@ -373,7 +376,7 @@ final class WorkspaceStore {
         restoring = false
         if direction != .fallback { restoreNotice = nil }
         navigation = UUID()
-        history.pending = .init(target: target, direction: direction)
+        history.pending = .init(target: target, direction: direction, review: review)
         selection = target.id
         fileEditor?.watchFiles(nil)
         refresh()
@@ -383,8 +386,10 @@ final class WorkspaceStore {
     // history. A revoked selection falls back only to a currently visible row.
     private func accept(_ state: Snapshot) -> Bool {
         history.filter(state.rows)
+        sidebarFolded.formIntersection(state.rows.lazy.filter(\.active).map(\.id))
         let event = history.pending?.target.event
         guard state.selected == selection, state.current?.active == true,
+              history.pending?.review?.matches(state) != false,
               event == nil || state.events.contains(where: { $0.id == event }) else {
             if let editor = fileEditor, let recovery, api.localOwner, state.who == 1 {
                 if editor.finishRecovery(discard: false) {
@@ -407,7 +412,7 @@ final class WorkspaceStore {
                 restoring = false
                 workspaceChanged?()
             }
-            if fromVisit { error = "That item or message is no longer available." }
+            if fromVisit { error = "That item, message or review is no longer available." }
             return false
         }
         let moved = history.pending != nil

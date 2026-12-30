@@ -103,14 +103,17 @@ struct WorkspaceHistory {
     struct Visit {
         let target: Location
         let direction: Direction
+        var review: ReviewRoute? = nil
     }
     private(set) var current: Location?
+    private(set) var recent: [UInt64] = []
     private(set) var back: [Location] = []
     private(set) var forward: [Location] = []
     var pending: Visit?
 
     mutating func filter(_ rows: [Place]) {
         let allowed = Set(rows.lazy.filter(\.active).map(\.id))
+        recent.removeAll { !allowed.contains($0) }
         back.removeAll { !allowed.contains($0.id) }
         forward.removeAll { !allowed.contains($0.id) }
         if let current, !allowed.contains(current.id) { self.current = nil }
@@ -135,6 +138,9 @@ struct WorkspaceHistory {
             }
         }
         self.current = next
+        recent.removeAll { $0 == next.id }
+        recent.insert(next.id, at: 0)
+        if recent.count > 20 { recent.removeLast() }
         if back.count > 100 { back.removeFirst() }
         if forward.count > 100 { forward.removeFirst() }
     }

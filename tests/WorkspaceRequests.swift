@@ -33,11 +33,14 @@ extension NativeIntegration {
         first.select(project.id)
         other.select(b.id)
         try await eventually("approval list") { first.detail?.awaitingReview.count == 2 && other.detail?.current?.pending == 1 }
-        let requests = first.detail!.awaitingReview
-        first.openRequest(requests.first { $0.id == a.id }!)
+        precondition(first.needsYouCount == 2 && writer.needsYouCount == 0)
+        let route = first.detail!.reviewRoutes.first { $0.place.id == a.id }!
+        first.openReview(route)
         try await eventually("reveal first request") { first.detail?.selected == a.id && first.revealedEvent != nil }
         await first.declineRequest(in: a.id, event: first.revealedEvent!)
         try await eventually("decline from list") { first.detail?.awaitingReview.count == 1 }
+        first.openReview(route)
+        precondition(!first.navigating && first.needsYouCount == 1)
         first.openRequest(first.detail!.awaitingReview.first!)
         try await eventually("second request") { first.detail?.selected == b.id && first.revealedEvent != nil }
         let event = first.revealedEvent!
@@ -61,6 +64,7 @@ extension NativeIntegration {
             first.detail?.current?.running == false && first.detail?.awaitingReview.isEmpty == true &&
                 first.detail?.events.contains { $0.kind == "assistant" } == true
         }
+        precondition(first.needsYouCount == 0)
         precondition(first.detail?.events.filter { $0.kind == "approved" }.count == 1)
         precondition(first.detail?.status.contains("Read-only") == true)
         writer.draft?.text = "Keep my typed request"
