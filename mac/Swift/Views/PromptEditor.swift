@@ -87,6 +87,7 @@ struct PromptEditor: NSViewRepresentable {
     let files: ([URL]) -> Void
     let command: (UInt16) -> Bool
     @Environment(\.isEnabled) private var enabled
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 14
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -128,7 +129,8 @@ struct PromptEditor: NSViewRepresentable {
         view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.lineFragmentPadding = 0
-        view.font = .preferredFont(forTextStyle: .body)
+        view.font = .systemFont(ofSize: size)
+        view.textColor = NSColor(Reading.text)
         view.setAccessibilityLabel("Message")
         view.string = text
         view.delegate = context.coordinator
@@ -146,6 +148,7 @@ struct PromptEditor: NSViewRepresentable {
         view.importFiles = files
         view.command = command
         view.isEditable = enabled
+        if view.font?.pointSize != size { view.font = .systemFont(ofSize: size) }
         if !view.hasMarkedText(), !view.string.utf8.elementsEqual(text.utf8) {
             view.string = text
             view.localUndo.removeAllActions()

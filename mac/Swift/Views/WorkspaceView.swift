@@ -16,7 +16,7 @@ struct WorkspaceView: View {
                     Spacer()
                     if store.canSkipRestore { Button("Skip Restore") { store.skipRestore() } }
                     if !store.expired { Button("Retry") { store.refresh() } }
-                }.padding(10).background(.orange.opacity(0.14))
+                }.padding(10).foregroundStyle(Reading.attention).background(Reading.attentionBg)
             }
             if store.fileEditor == nil { RestoreNotice(store: store) }
             if !store.unsentRequests.isEmpty { UnsentRequests(store: store) }
@@ -100,6 +100,8 @@ struct WorkspaceView: View {
                                         }
                                     } else {
                                         Conversation(store: store, state: detail, place: place)
+                                            .foregroundStyle(Reading.text)
+                                            .background(Reading.canvas)
                                     }
                                 }
                                 .frame(minHeight: 240, maxHeight: .infinity)
@@ -252,7 +254,7 @@ struct RestoreNotice: View {
                 Label("Unsaved files are available for this project.", systemImage: "doc.badge.clock")
                 Spacer()
                 Button("Recover Files") { store.recoverFiles() }
-            }.padding(10).background(.secondary.opacity(0.08))
+            }.padding(10).foregroundStyle(Reading.text).background(Reading.subtle)
         }
         if let message = store.messages?.warning ?? store.restoreNotice {
             HStack {
@@ -262,7 +264,7 @@ struct RestoreNotice: View {
                 if store.messages?.warning != nil {
                     Button("Recovery Settings") { store.settingsPage = .recovery }
                 } else { Button("Dismiss") { store.restoreNotice = nil } }
-            }.padding(10).background(.secondary.opacity(0.08))
+            }.padding(10).foregroundStyle(Reading.text).background(Reading.subtle)
         }
     }
 }
