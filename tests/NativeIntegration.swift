@@ -205,6 +205,7 @@ struct NativeIntegration {
         }
 
         verifyMergeRules()
+        try await verifyTreeWatching()
         try await verifyWatching(api: api, code: code)
         try await verifyDraftRecovery(api: api, code: code, nextToken: nextToken)
         store.openTerminal()
@@ -366,8 +367,8 @@ struct NativeIntegration {
         // buffer. The watcher must preserve its unsaved text for review.
         var livePatch = ""
         let tree = Task {
-            await ProjectFileWatcher.observeTree(folder: project) { watching in
-                precondition(watching)
+            await ProjectFileWatcher.observeTree(ProjectFileWatcher.TreeRoot(project)!) { watching in
+                precondition(watching == .live)
                 livePatch = (try? await api.changes(id: reviewID, path: "note.txt"))?.patch ?? ""
             }
         }
