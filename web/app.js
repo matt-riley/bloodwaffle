@@ -24,7 +24,7 @@ const gate = $("#gate"),
   modal = $("#modal"),
   discard = $("#discard"),
   prompt = $("#prompt");
-const small = matchMedia("(max-width: 760px)");
+const touch = matchMedia("(any-pointer: coarse)");
 const drawer = matchMedia("(width < 1024px)");
 // WebKit can paint the new toggle before it updates a cached media query.
 const drawerMode = () => getComputedStyle($("#rail")).position === "fixed";
@@ -146,7 +146,14 @@ const button = (
     : "") +
   "</button>";
 const menuTrigger = (act) =>
-  ["menu", "create-menu", "compose-menu", "model", "thinking"].includes(act)
+  [
+    "menu",
+    "create-menu",
+    "compose-menu",
+    "attach-menu",
+    "model",
+    "thinking",
+  ].includes(act)
     ? ' aria-haspopup="menu" aria-expanded="false"'
     : "";
 const ib = (act, text, glyph, id = "", cls = "") =>
@@ -588,11 +595,21 @@ function loadTabDrafts() {
       if (
         row(id)?.role >= 2 &&
         typeof text === "string" &&
-        ["prompt", "message", "request", "steer", "follow_up"].includes(mode)
+        [
+          "prompt",
+          "message",
+          "request",
+          "steer",
+          "follow_up",
+          "choose",
+        ].includes(mode)
       )
         drafts.set(id, {
           text,
-          mode,
+          mode:
+            !worker(row(id)) && mode !== "message" && mode !== "request"
+              ? "choose"
+              : mode,
           restored: {
             plan: /^\s*\/plan(?:\s|$)/.test(text),
             files: !!flags?.files,
@@ -684,7 +701,11 @@ function signOut(message = "", remove = true) {
     "#warning",
     "#waitingTools",
     "#toast",
-    "#actions",
+    "#audience",
+    "#sendActions",
+    "#audienceHint",
+    "#composeNote",
+    "#attachmentStatus",
     "#where",
     "#attachment",
     "#shortcuts",
@@ -904,13 +925,17 @@ function purgeRevoked(next) {
     if (machine || lost(id) || lost(revision.subject)) revisions.delete(id);
   }
   for (const [id, draft] of drafts) {
-    if (
-      lost(id) ||
-      (machine && draft.mode !== "message" && draft.mode !== "request")
-    )
-      drafts.delete(id);
+    if (lost(id)) drafts.delete(id);
     else if (machine) {
+      if (draft.mode !== "message" && draft.mode !== "request")
+        draft.mode = "choose";
+      if (
+        draft.attachments?.length ||
+        pendingFiles.get(draft.attachments)?.size
+      )
+        draft.restored = { ...draft.restored, files: true };
       draft.attachments = [];
+      draft.modeTurn = "";
       draft.overrides = {};
       draft.promptReview = null;
     }
@@ -946,12 +971,21 @@ function purgeRevoked(next) {
     overrides = {};
     promptReview = null;
   }
-  if (revoked || (machine && mode !== "message" && mode !== "request")) {
+  if (revoked) {
     prompt.value = "";
     restored = null;
+  } else if (machine) {
+    if (mode !== "message" && mode !== "request")
+      mode = prompt.value ? "choose" : "message";
+    if (attachments.length || pendingFiles.get(attachments)?.size)
+      restored = { ...restored, files: true };
+    modeTurn = "";
+  }
+  if (revoked || machine) {
     attachments = [];
     setHTML($("#attachment"), "");
-  } else if (machine) attachments = [];
+    attachmentStatus("");
+  }
   return revoked;
 }
 function renderWarning() {
@@ -1027,7 +1061,11 @@ async function refresh(force = false, route = null) {
     const lost = purgeRevoked(next);
     if (route || selected !== next.selected) {
       if (selected && !lost) {
-        if (prompt.value || attachments.length)
+        if (
+          prompt.value ||
+          attachments.length ||
+          pendingFiles.get(attachments)?.size
+        )
           drafts.set(selected, {
             text: prompt.value,
             attachments,
@@ -1046,6 +1084,7 @@ async function refresh(force = false, route = null) {
       selected = next.selected;
       const draft = drafts.get(selected);
       attachments = draft?.attachments || [];
+      attachmentStatus("");
       prompt.value = draft?.text || "";
       history[
         route && !route.replace && selected ? "pushState" : "replaceState"
@@ -1224,16 +1263,29 @@ function resumePolling() {
 document.addEventListener("visibilitychange", resumePolling);
 window.addEventListener("online", resumePolling);
 function sizePrompt() {
-  trackPrompt();
-  if (!prompt.value) {
-    prompt.style.height = "";
-    return;
-  }
   prompt.style.height = "auto";
-  prompt.style.height =
-    Math.min(prompt.scrollHeight, window.innerHeight * 0.25) + "px";
+  if (prompt.value) prompt.style.height = prompt.scrollHeight + "px";
+  if (item() && !$("#composer").hidden) renderComposer(item());
 }
 prompt.addEventListener("input", sizePrompt);
+let promptWidth = 0;
+new ResizeObserver(([entry]) => {
+  if (entry.contentRect.width === promptWidth) return;
+  promptWidth = entry.contentRect.width;
+  if (promptWidth && prompt.value) sizePrompt();
+}).observe(prompt);
+const viewport = window.visualViewport;
+function fitViewport() {
+  // A software keyboard can shrink the visible viewport without changing dvh.
+  const visible = viewport?.scale === 1;
+  const inset = visible ? Math.max(0, innerHeight - viewport.height) : 0;
+  app.style.setProperty("--keyboard-inset", inset + "px");
+  app.style.top = visible ? viewport.offsetTop + "px" : "";
+  app.classList.toggle("short", innerHeight - inset <= 520);
+}
+viewport?.addEventListener("resize", fitViewport);
+viewport?.addEventListener("scroll", fitViewport);
+fitViewport();
 function syncRail() {
   const visible = drawerMode()
     ? app.classList.contains("open")
@@ -1855,13 +1907,59 @@ function renderWelcome(canRun, setup) {
       : "";
   hint.hidden = !hint.textContent;
 }
-function composerStatus(p) {
-  if (p.running) return "";
-  if (!worker(p)) return names[p.role];
-  if (mode === "message") return "Team chat";
-  if (!state.models.length) return button("model", "No model", "", "", "small");
-  if (model && !state.models.includes(model)) return "Choose a model";
-  return p.kind === "session" ? "" : "Agent ready";
+const planningDraft = () => /^\/plan(?:\s|$)/.test(prompt.value.trim());
+const audienceLabel = (p) =>
+  ({
+    message: "Message team",
+    request: planningDraft() ? "Request a plan" : "Request a run",
+    steer: "Steer agent",
+    follow_up: "Queue follow-up",
+    prompt: p.running ? "Queue follow-up" : "Ask agent",
+    choose: "Choose audience",
+  })[mode];
+function audienceHint(p) {
+  if (mode === "choose")
+    return "Machine access changed. Choose an audience for this draft.";
+  if (mode === "message")
+    return "Everyone in the session can read this message. It is not sent as a prompt. History may reach a provider later.";
+  if (mode === "request")
+    return "Everyone in the session can read this request. A reviewer must approve it before it reaches a provider.";
+  const target = p.running
+    ? state.live.model
+    : destination(state, overrides).model;
+  return (
+    "Everyone in the session can read your prompt. " +
+    (target ? target + " receives" : "The selected provider receives") +
+    " prompts, attachments and tool results. Session history may also reach the provider."
+  );
+}
+function composerChoice(act, label) {
+  return button(act, label, "", "", "choice").replace(
+    "</button>",
+    icon("down") + "</button>",
+  );
+}
+function thinkingSummary(target) {
+  const label = thinkingLabel(target.thinking || "default");
+  return !level && target.thinking ? "Inherited · " + label : label;
+}
+function modelProblem(p) {
+  if (mode !== "prompt" || p.running) return "";
+  const target = destination(state, overrides);
+  if (!state.models.length)
+    return owner()
+      ? ""
+      : "No model connected. You can still message your team.";
+  if (!state.models.includes(target.model))
+    return "Choose an available model before sending.";
+  if (!thinkingLevels(target.model).includes(target.thinking))
+    return (
+      target.model +
+      " does not support " +
+      target.thinking +
+      ". Choose a supported thinking level."
+    );
+  return "";
 }
 // A session can start another turn (or the server can restart) while this
 // control is on screen. Capture the displayed turn, including its instance.
@@ -1876,11 +1974,54 @@ const currentTurn = ({ id, token }) =>
 const queuedMode = (mode) => mode === "steer" || mode === "follow_up";
 const attachmentLabel = (file) =>
   file.path || file.name || row(file.document)?.name || "Unavailable document";
+function attachmentChip(file, index) {
+  const label = attachmentLabel(file);
+  const version = file.document ? " · v" + file.version : "";
+  return (
+    '<button type="button" data-act="detach" data-id="' +
+    index +
+    '" aria-label="' +
+    esc("Remove " + label + version) +
+    '" title="' +
+    esc(label + version) +
+    '">' +
+    icon("close") +
+    ell(label) +
+    (version ? "<small>" + version + "</small>" : "") +
+    "</button>"
+  );
+}
+function composerNotice(p, problem) {
+  if (problem) return problem;
+  if (mode === "choose") return audienceHint(p);
+  if (blockedQueue(p))
+    return "Attachments stay with your next prompt. Choose Queue follow-up to send text only.";
+  if (mode !== "prompt" && mode !== "request") return "";
+  const pending = pendingFiles.get(attachments);
+  if (mode === "prompt" && pending?.size)
+    return (
+      "Reading " +
+      [...pending]
+        .flat()
+        .map((f) => f.name)
+        .join(", ") +
+      "…"
+    );
+  if (
+    mode === "prompt" &&
+    attachments.some(
+      (file) => file.document && row(file.document)?.version !== file.version,
+    )
+  )
+    return "A document changed or is unavailable. Remove it and review the current version.";
+  if (planningDraft()) return "Planning · Read-only tools";
+  return "";
+}
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
-  if (!canRun && mode !== "request") mode = "message";
-  if (!isRoom && mode === "request") mode = "message";
+  if (!canRun && mode !== "message" && mode !== "request" && mode !== "choose")
+    mode = prompt.value ? "choose" : "message";
   if (!p.running && queuedMode(mode) && !prompt.value) mode = "prompt";
   if (!prompt.value && mode === "prompt") modeTurn = "";
   trackPrompt();
@@ -1895,13 +2036,6 @@ function renderComposer(p) {
         .map((s, i) => button("starter", s.label, s.icon, i, "outline"))
         .join(""),
     );
-  const labels = {
-    message: "Message",
-    request: "Request a run",
-    steer: "Steer",
-    follow_up: "Follow up",
-    prompt: "Ask agent",
-  };
   prompt.placeholder = {
     message: isRoom
       ? "Write to everyone in this session…"
@@ -1909,88 +2043,69 @@ function renderComposer(p) {
     request: "Ask the host to run this prompt…",
     prompt: setup
       ? "Draft a task to send after setup…"
-      : "Describe a change or ask about your code…",
+      : "Ask about your code…",
     steer: "Guide the next step…",
     follow_up: "Queue a follow-up…",
+    choose: "Choose an audience before sending…",
   }[mode];
-  const choice = (act, text) =>
-    button(act, text, "", "", "choice").replace(
-      "</button>",
-      icon("down") + "</button>",
-    );
-  const rule = '<span class="rule"></span>';
+  const label = audienceLabel(p);
+  const problem = modelProblem(p);
+  const loading = mode === "prompt" && pendingFiles.get(attachments)?.size;
+  setHTML(
+    $("#audience"),
+    (canRun || isRoom || mode === "choose"
+      ? composerChoice("compose-menu", label)
+      : "<strong>" + esc(label) + "</strong>") +
+      (canRun && mode === "prompt" && !p.running && !setup
+        ? ib("attach-menu", "Attach files", "clip")
+        : ""),
+  );
+  const keys = touch.matches
+    ? "Use Send."
+    : "Enter sends. Shift+Enter inserts a line break.";
+  setHTML($("#audienceHint"), esc(label + ". " + audienceHint(p) + " " + keys));
   let actions = "";
-  if (setup)
-    actions = button("mode", "Message people", "chat", "message", "choice");
-  else if (mode === "prompt" && !p.running)
-    actions +=
-      ib("compose-menu", "Attach or change message mode", "clip") +
-      rule +
-      choice(
-        "model",
-        model.split("/").at(-1) ||
-          (state.missingDefault ? "Choose model" : "Default model"),
-      ) +
-      rule +
-      choice("thinking", level ? thinkingLabel(level) : "Thinking");
-  else if (canRun || isRoom)
-    actions += choice(
-      "compose-menu",
-      p.running && mode === "prompt" ? "Running…" : labels[mode],
-    );
-  else actions = icon("chat") + "Message";
-  actions += '<span class="end"></span>';
   if (p.running && canRun)
     actions += ib("abort", "Stop agent", "stop", turnControl(p.id), "danger");
-  if (setup) {
-    if (owner())
-      actions += button(
-        "add-provider",
-        "Add provider",
-        "plus",
-        "",
-        "primary setup",
-      );
+  if (setup && owner()) {
+    actions += button(
+      "add-provider",
+      "Add provider",
+      "plus",
+      "",
+      "primary setup",
+    );
   } else
     actions +=
       '<button class="primary" type="submit" aria-label="' +
       (p.running && mode === "prompt" ? "Queue text" : "Send") +
       '" ' +
-      (busy || blockedQueue(p) ? "disabled" : "") +
+      (busy || blockedQueue(p) || mode === "choose" || problem || loading
+        ? "disabled"
+        : "") +
       ">" +
       icon("up") +
       "</button>";
-  setHTML($("#actions"), actions);
+  setHTML($("#sendActions"), actions);
   $("#attachment").hidden = !attachments.length || mode !== "prompt";
-  setHTML(
-    $("#attachment"),
-    attachments
-      .map((f, i) => button("detach", attachmentLabel(f), "close", i, ""))
-      .join(""),
-  );
-  const folder = space()?.name || p.name;
+  setHTML($("#attachment"), attachments.map(attachmentChip).join(""));
+  const settings = canRun && mode === "prompt" && !p.running && !setup;
+  const target = destination(state, overrides);
   setHTML(
     $("#where"),
-    icon("folder") +
-      '<span class="ellipsis" title="' +
-      esc(state.folder) +
-      '">' +
-      esc(folder) +
-      '</span><span class="end"></span>' +
-      state.actions
-        .filter(
-          (a) =>
-            a.op === "compose" && !state.status && mode === "prompt" && !setup,
-        )
-        .map(actionButton)
-        .join("") +
-      (isRoom && mode === "prompt" && !p.running && !setup
-        ? button("compose-menu", labels[mode], "", "", "small")
-        : "") +
-      '<span class="agent-state">' +
-      composerStatus(p) +
-      "</span>",
+    settings
+      ? composerChoice("model", target.model || "Choose model") +
+          composerChoice("thinking", thinkingSummary(target)) +
+          state.actions
+            .filter((a) => a.op === "compose" && !state.status)
+            .map(actionButton)
+            .join("")
+      : "",
   );
+  const note = $("#composeNote");
+  const status = composerNotice(p, problem);
+  setHTML(note, esc(status));
+  note.hidden = !status;
 }
 const timeString = (e) =>
   new Date(e.time).toLocaleTimeString([], {
@@ -2638,13 +2753,22 @@ function needsDraftReview() {
 async function send() {
   const p = item(),
     text = prompt.value.trim();
-  if (navigation || !p || busy || !text || $("#composer").hidden) return;
+  if (
+    navigation ||
+    !p ||
+    busy ||
+    !text ||
+    $("#composer").hidden ||
+    mode === "choose"
+  )
+    return;
   if (blockedQueue(p))
     return toast(
       "Follow-ups are text only. Keep the attachments for the next prompt or choose Queue follow-up explicitly.",
     );
   if (mode === "prompt" && pendingFiles.get(attachments)?.size)
     return toast("Wait for your files to finish loading.");
+  if (modelProblem(p)) return;
   if (needsDraftReview()) return;
   if (mode === "prompt" && !p.running && !state.models.length) {
     if (owner()) addProvider();
@@ -2676,9 +2800,10 @@ async function send() {
       prompt.value = "";
       restored = null;
     }
+    attachmentStatus("");
+    if (sentMode === "prompt" && !p.running) attachments = [];
     saveTabDrafts();
     sizePrompt();
-    if (sentMode === "prompt" && !p.running) attachments = [];
     if (id !== selected) await navigate(id);
     else await refresh(true);
     scrollToLatest();
@@ -2693,18 +2818,22 @@ $("#composer").onsubmit = (e) => {
   run(send);
 };
 prompt.onkeydown = (e) => {
-  if (!$("#mentions").hidden && !e.isComposing) {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (!$("#mentions").hidden) {
     if (e.key === "Escape") {
       e.preventDefault();
       clearSuggestions();
       return;
     }
-    if (["ArrowUp", "ArrowDown"].includes(e.key)) {
+    if (choicesAtCursor.length && ["ArrowUp", "ArrowDown"].includes(e.key)) {
       e.preventDefault();
       highlight(e.key === "ArrowDown" ? 1 : -1);
       return;
     }
-    if (e.key === "Tab" || e.key === "Enter") {
+    if (
+      choicesAtCursor.length &&
+      (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))
+    ) {
       e.preventDefault();
       run(() => selectSuggestion(highlighted));
       return;
@@ -2713,11 +2842,10 @@ prompt.onkeydown = (e) => {
   if (
     e.key === "Enter" &&
     !e.shiftKey &&
-    !e.isComposing &&
-    (!small.matches || e.metaKey || e.ctrlKey)
+    (!touch.matches || e.metaKey || e.ctrlKey)
   ) {
     e.preventDefault();
-    run(send);
+    if (!e.repeat) run(send);
   }
 };
 
@@ -2797,9 +2925,17 @@ function closeChooser(restore = true) {
 }
 function placeChooser() {
   if (!choiceMenu) return;
-  const { trigger } = choiceMenu;
+  let { trigger } = choiceMenu;
+  if (trigger.closest("#where") && !trigger.getClientRects().length) {
+    // Keep an open model or thinking menu anchored as controls fold.
+    trigger.removeAttribute("aria-controls");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger = choiceMenu.trigger = $("#audience button");
+    trigger?.setAttribute("aria-controls", chooser.id);
+    trigger?.setAttribute("aria-expanded", "true");
+  }
   if (
-    !trigger.isConnected ||
+    !trigger?.isConnected ||
     !trigger.getClientRects().length ||
     trigger.closest("[inert]")
   )
@@ -2840,7 +2976,7 @@ function placeChooser() {
   });
 }
 function menuItems() {
-  return [...chooser.querySelectorAll(".row:not(:disabled)")];
+  return [...chooser.querySelectorAll(".row:not(:disabled):not([hidden])")];
 }
 function chooseFrom(trigger, title, list, valid, wide = false) {
   closeChooser(false);
@@ -2902,12 +3038,20 @@ function checkChooser() {
 }
 chooser.addEventListener("keydown", (e) => {
   if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (
+    e.target.matches("input") &&
+    !["ArrowDown", "ArrowUp", "Escape", "Tab"].includes(e.key)
+  )
+    return;
   const items = menuItems();
   const index = items.indexOf(document.activeElement);
   let next;
   switch (e.key) {
     case "ArrowUp":
-      next = items[index - 1] || items.at(-1);
+      next =
+        items[index - 1] ||
+        (index === 0 && chooser.querySelector("input")) ||
+        items.at(-1);
       break;
     case "ArrowDown":
       next = items[index + 1] || items[0];
@@ -3714,62 +3858,121 @@ function search() {
     },
   });
 }
-function choices(trigger) {
-  const p = item(),
-    docs = state.rows.filter((r) => r.active && r.kind === "document");
-  let list = button("mode", "Message people", "chat", "message");
-  if (worker(p)) {
-    if (p.running)
-      list +=
-        button(
-          "queue-mode",
-          "Steer agent",
-          "right",
-          turnControl(p.id, "steer"),
-        ) +
-        button(
-          "queue-mode",
-          "Queue follow-up",
-          "plus",
-          turnControl(p.id, "follow_up"),
-        );
-    else list += button("mode", "Ask agent", "terminal", "prompt");
-  } else if (p.kind === "session")
-    list += button("mode", "Request a run", "inbox", "request");
-  if (worker(p) && !p.running) {
+function attachmentChoices(trigger) {
+  const p = item();
+  if (!worker(p) || p.running || mode !== "prompt") return;
+  const docs = state.rows.filter((r) => r.active && r.kind === "document");
+  let list =
+    button("attach-device", "Attach from this device", "up") +
+    button("attach-project", "Browse project files", "folder") +
+    '<p class="dim">Attach up to eight items, 256 KiB per text file or document and 4 MiB in total. Images can be PNG, JPEG, GIF or WebP. The model receives their contents, and answers are visible to everyone in this session.</p>';
+  if (docs.length)
     list +=
-      "<hr>" +
-      button("attach-device", "Attach from this device", "up") +
-      button("attach-project", "Browse project files", "folder") +
-      '<p class="dim">Attach up to eight items, 256 KiB per text file or document and 4 MiB in total. Images can be PNG, JPEG, GIF or WebP. The model receives their contents, and answers are visible to everyone in this session.</p>';
-    if (p.role >= 3)
-      list +=
-        "<hr>" +
-        button("new-doc", "New document", "file", p.id) +
-        button("new-widget", "New widget", "widget", p.id);
-    if (docs.length)
-      list +=
-        '<hr><p class="dim">Attach a document</p>' +
-        docs
-          .map((d) =>
-            button("attach", d.name, "file", JSON.stringify(documentFile(d))),
-          )
-          .join("");
+      '<hr><p class="dim">Attach a document</p>' +
+      docs
+        .map((d) =>
+          button("attach", d.name, "file", JSON.stringify(documentFile(d))),
+        )
+        .join("");
+  chooseFrom(
+    trigger,
+    "Attach files",
+    list,
+    () =>
+      selected === p.id &&
+      worker(item()) &&
+      !item().running &&
+      mode === "prompt" &&
+      docs.every((d) => row(d.id)?.active && row(d.id).version === d.version),
+  );
+}
+function choices(trigger) {
+  const p = item();
+  const canRun = worker(p);
+  const turn = state.live.turn;
+  let list = button(
+    "mode",
+    "Message team",
+    "chat",
+    "message",
+    "row",
+    mode === "message",
+  );
+  if (canRun && p.running) {
+    for (const [name, label] of [
+      ["steer", "Steer agent"],
+      ["follow_up", "Queue follow-up"],
+    ]) {
+      list += button(
+        "queue-mode",
+        label,
+        name === "steer" ? "right" : "plus",
+        turnControl(p.id, name),
+        "row",
+        audienceLabel(p) === label,
+      );
+    }
+  } else if (canRun) {
+    list += button(
+      "mode",
+      "Ask agent",
+      "terminal",
+      "prompt",
+      "row",
+      mode === "prompt",
+    );
+  }
+  if (p.kind === "session") {
+    list +=
+      button(
+        "mode",
+        "Request a run",
+        "inbox",
+        "request",
+        "row",
+        mode === "request" && !planningDraft(),
+      ) +
+      button(
+        "mode",
+        "Request a plan",
+        "list",
+        "request-plan",
+        "row",
+        mode === "request" && planningDraft(),
+      );
   }
   const active = changedQueueDestination();
-  const review = active
-    ? "<p>The running agent uses different settings. Review this destination before queuing your draft.</p>" +
-      '<pre class="review" tabindex="0">' +
-      esc(destinationText(active)) +
-      "</pre>"
-    : "";
   if (active)
-    return dialog("Compose", review + '<div class="menu">' + list + "</div>");
-  const turn = state.live.turn;
-  const canRun = worker(p);
-  const menu = chooseFrom(
+    return dialog(
+      "Compose",
+      "<p>The running agent uses different settings. Review this destination before queuing your draft.</p>" +
+        '<pre class="review" tabindex="0">' +
+        esc(destinationText(active)) +
+        '</pre><div class="menu">' +
+        list +
+        "</div>",
+    );
+  list += '<p class="dim">' + esc(audienceHint(p)) + "</p>";
+  if (!touch.matches)
+    list += '<p class="dim">Enter sends. Shift+Enter inserts a line break.</p>';
+  if (canRun && mode === "prompt" && !p.running) {
+    const target = destination(state, overrides);
+    list +=
+      "<hr>" +
+      button("model", "Model · " + (target.model || "Choose model")) +
+      button("thinking", "Thinking · " + thinkingSummary(target)) +
+      state.actions
+        .filter((a) => a.op === "compose" && !state.status)
+        .map((a) => button("agent-action", a.label, "list", JSON.stringify(a)))
+        .join("") +
+      '<p class="dim">Project folder · ' +
+      esc(state.folder) +
+      "</p>";
+  }
+  const catalog = state.modelCatalog;
+  chooseFrom(
     trigger,
-    "Compose",
+    "Audience",
     list,
     () =>
       item()?.id === p.id &&
@@ -3777,27 +3980,13 @@ function choices(trigger) {
       item().running === p.running &&
       state.live.turn === turn &&
       worker(item()) === canRun &&
-      docs.every((d) => row(d.id)?.active && row(d.id).version === d.version),
+      state.modelCatalog === catalog,
   );
-  if (!menu) return;
-  for (const option of chooser.querySelectorAll(
-    '[data-act="mode"],[data-act="queue-mode"]',
-  )) {
-    option.setAttribute("role", "menuitemradio");
-    option.setAttribute(
-      "aria-checked",
-      String(
-        (option.dataset.act === "mode"
-          ? option.dataset.id
-          : JSON.parse(option.dataset.id).name) === mode,
-      ),
-    );
-  }
-  chooser.querySelector('[aria-checked="true"]')?.focus();
 }
 function usageNote() {
   const u = state.usage;
-  if (!u?.contextWindow) return "";
+  if (!u?.contextWindow)
+    return '<p class="dim">No context estimate available.</p>';
   function counts(label, report) {
     const n = report.requests;
     const parts = [label];
@@ -3827,7 +4016,7 @@ function usageNote() {
   if (u.session?.requests) lines.push(counts("Session", u.session));
   const budget = [
     "Estimated input",
-    u.estimatedInput,
+    u.estimatedInput ?? "Unknown",
     u.contextWindow + " context",
     u.outputLimit + " output limit",
   ];
@@ -3836,11 +4025,49 @@ function usageNote() {
   lines.push(budget.join(" · "));
   return lines.map((line) => '<p class="dim">' + esc(line) + "</p>").join("");
 }
+function catalogue() {
+  const groups = new Map();
+  for (const name of state.models) {
+    const provider = name.split("/")[0];
+    if (!groups.has(provider)) groups.set(provider, []);
+    groups
+      .get(provider)
+      .push(button("pick-model", name, "", name, "row", name === model));
+  }
+  const search =
+    state.models.length > 8
+      ? '<input type="search" aria-label="Search models" placeholder="Search models" autocomplete="off"><p role="status" hidden>No matching models</p>'
+      : "";
+  const choices = [...groups]
+    .map(
+      ([provider, options]) =>
+        '<p class="providerName">' + esc(provider) + "</p>" + options.join(""),
+    )
+    .join("");
+  return search + choices;
+}
+function filterModels(e) {
+  const term = e.target.value.trim().toLowerCase();
+  const rows = [...chooser.querySelectorAll('[data-act="pick-model"]')];
+  for (const row of rows)
+    row.hidden = !row.textContent.toLowerCase().includes(term);
+  for (const heading of chooser.querySelectorAll(".providerName")) {
+    let row = heading.nextElementSibling;
+    while (row?.matches('[data-act="pick-model"][hidden]'))
+      row = row.nextElementSibling;
+    heading.hidden = !row?.matches('[data-act="pick-model"]');
+  }
+  chooser.querySelector('[role="status"]').hidden = rows.some(
+    (row) => !row.hidden,
+  );
+  placeChooser();
+}
 async function models(trigger) {
   const id = selected;
   const title = "Choose a model";
-  const valid = () => selected === id && worker(item());
-  const container = trigger.parentNode;
+  const valid = () =>
+    selected === id && worker(item()) && !item().running && mode === "prompt";
+  const compact = !!trigger.closest("#audience");
   const loading = chooseFrom(
     trigger,
     title,
@@ -3858,7 +4085,10 @@ async function models(trigger) {
     throw error;
   }
   if (choiceMenu !== loading) return;
-  trigger = container.querySelector('[data-act="model"]');
+  trigger =
+    state.models.length && (compact || !$("#where").getClientRects().length)
+      ? $("#audience button")
+      : $("#where [data-act=model]");
   if (!trigger) {
     closeChooser();
     if (!state.models.length)
@@ -3866,11 +4096,11 @@ async function models(trigger) {
     return;
   }
   const catalog = state.modelCatalog;
-  let list = usageNote();
+  let list =
+    '<p class="dim">' + esc(audienceHint(item())) + "</p>" + usageNote();
   if (state.models.length && !state.missingDefault)
     list += button("pick-model", "Default model", "", "", "row", !model);
-  for (const name of state.models)
-    list += button("pick-model", name, "", name, "row", name === model);
+  list += catalogue();
   if (state.models.length && state.modelError && owner())
     list += '<p class="error">' + esc(state.modelError) + "</p>";
   if (!state.models.length)
@@ -3884,18 +4114,21 @@ async function models(trigger) {
       "</p>";
   if (owner())
     list += "<hr>" + button("providers", "Model providers", "settings");
-  chooseFrom(
+  const menu = chooseFrom(
     trigger,
     title,
     list,
     () => valid() && state.modelCatalog === catalog,
     true,
   );
+  const search = chooser.querySelector("input");
+  if (menu && search) {
+    search.addEventListener("input", filterModels);
+    search.focus();
+  }
 }
 function chooseModel(value) {
   model = overrides.model = value;
-  if (!thinkingLevels(model).includes(level))
-    level = overrides.thinking = "default";
   if (promptReview) {
     const choice = destination(state, overrides);
     promptReview.model = choice.model;
@@ -4572,7 +4805,7 @@ async function files(path = "") {
       el.innerHTML =
         '<div class="file-actions">' +
         button("download", "Download", "down", path, "outline") +
-        (!$("#composer").hidden && !item()?.running
+        (!$("#composer").hidden && !item()?.running && mode === "prompt"
           ? button("attach-path", "Attach to prompt", "plus", path, "outline")
           : "") +
         "</div>";
@@ -4830,6 +5063,10 @@ async function act(key, value, size, trigger) {
       const a = state.actions.find((x) => JSON.stringify(x) === value);
       if (!a || edit) return;
       if (a.op === "compose") {
+        if (mode !== "prompt" && prompt.value)
+          return toast(
+            "Choose Ask agent before using this draft for planning.",
+          );
         if (
           a.version &&
           restored?.plan &&
@@ -4848,7 +5085,6 @@ async function act(key, value, size, trigger) {
           prompt.value = a.text + prompt.value;
         saveTabDrafts();
         sizePrompt();
-        renderComposer(item());
         prompt.focus();
       } else if (a.op === "open") {
         await navigate(a.id);
@@ -5115,6 +5351,9 @@ async function act(key, value, size, trigger) {
     case "compose-menu":
       choices(trigger);
       break;
+    case "attach-menu":
+      attachmentChoices(trigger);
+      break;
     case "starter": {
       const starter = starters[id];
       if (starter && !$("#starters").hidden && !prompt.value) {
@@ -5131,10 +5370,17 @@ async function act(key, value, size, trigger) {
       if (target && !currentTurn(target))
         return toast("This turn has finished. Review the current turn.");
       mode = target?.name || value;
+      if (value === "request-plan") {
+        mode = "request";
+        if (!planningDraft()) prompt.value = "/plan " + prompt.value;
+      } else if (value === "request" && planningDraft()) {
+        prompt.value = prompt.value.trimStart().slice(5).trimStart();
+      }
       modeTurn = target?.token || "";
+      attachmentStatus("");
       if (restored) restored.turn = false;
       saveTabDrafts();
-      renderComposer(item());
+      sizePrompt();
       prompt.focus();
       break;
     }
@@ -5156,6 +5402,7 @@ async function act(key, value, size, trigger) {
       break;
     case "detach":
       attachments.splice(id, 1);
+      attachmentStatus("");
       saveTabDrafts();
       renderComposer(item());
       break;
@@ -5166,7 +5413,7 @@ async function act(key, value, size, trigger) {
       await downloadFile(value);
       break;
     case "model":
-      await models(trigger);
+      await models(trigger.isConnected ? trigger : $("#audience button"));
       break;
     case "pick-model":
       chooseModel(value);
@@ -5176,7 +5423,7 @@ async function act(key, value, size, trigger) {
       const id = selected;
       const catalog = state.modelCatalog;
       chooseFrom(
-        trigger,
+        trigger.isConnected ? trigger : $("#audience button"),
         "Thinking",
         thinkingLevels(model)
           .map((t) =>
@@ -5233,7 +5480,6 @@ async function act(key, value, size, trigger) {
       saveTabDrafts();
       clearSuggestions();
       sizePrompt();
-      renderComposer(p);
       prompt.focus();
       break;
     }
@@ -5704,6 +5950,12 @@ async function versions(p, version = 0) {
 }
 
 const pendingFiles = new WeakMap();
+function attachmentStatus(text, error = false) {
+  const status = $("#attachmentStatus");
+  status.classList.toggle("error", error);
+  setHTML(status, "<span>" + esc(text) + "</span>");
+  status.hidden = !text;
+}
 const textLimit = 256 * 1024;
 const textLimitMessage =
   "Limit each text attachment to 256 KiB. Larger attachments must be PNG, JPEG, GIF or WebP.";
@@ -5729,40 +5981,51 @@ function checkAttachments(files) {
 }
 function attach(files) {
   const p = item();
-  if (!worker(p) || p.running || busy || $("#composer").hidden) return;
+  if (
+    !worker(p) ||
+    p.running ||
+    busy ||
+    $("#composer").hidden ||
+    mode !== "prompt"
+  )
+    return;
   checkAttachments(files);
   attachments.push(...files);
-  mode = "prompt";
+  attachmentStatus("Attached " + files.map(attachmentLabel).join(", "));
   saveTabDrafts();
   modal.close();
   closePanel();
   renderComposer(p);
   prompt.focus();
 }
-async function loadFile(file) {
+async function loadFile(file, validate = false) {
   if (file.size > 4194304) throw new Error("The file limit is 4 MiB.");
   const bytes = new Uint8Array(await file.arrayBuffer());
+  if (validate) {
+    // Match image_type's prefixes. The server verifies all submitted bytes.
+    const header = String.fromCharCode(...bytes.subarray(0, 12));
+    const image =
+      header.length === 12 &&
+      (header.startsWith("\x89PNG\r\n\x1a\n") ||
+        header.startsWith("\xff\xd8\xff") ||
+        header.startsWith("GIF8") ||
+        (header.startsWith("RIFF") && header.endsWith("WEBP")));
+    if (!image) {
+      if (file.size > textLimit) throw new Error(textLimitMessage);
+      try {
+        if (bytes.includes(0)) throw new Error();
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        throw new Error(
+          file.name + " requires UTF-8 text, PNG, JPEG, GIF or WebP.",
+        );
+      }
+    }
+  }
   let binary = "";
   for (let i = 0; i < bytes.length; i += 8192)
     binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return { name: file.name, size: file.size, data: btoa(binary) };
-}
-async function loadAttachment(file) {
-  if (file.size > textLimit) {
-    // Match image_type's prefixes before reading a large local attachment.
-    // The server checks the actual submitted bytes, including project files.
-    const header = String.fromCharCode(
-      ...new Uint8Array(await file.slice(0, 12).arrayBuffer()),
-    );
-    if (
-      !header.startsWith("\x89PNG\r\n\x1a\n") &&
-      !header.startsWith("\xff\xd8\xff") &&
-      !header.startsWith("GIF8") &&
-      !(header.startsWith("RIFF") && header.endsWith("WEBP"))
-    )
-      throw new Error(textLimitMessage);
-  }
-  return loadFile(file);
 }
 function chooseFiles(upload) {
   const picker = document.createElement("input"),
@@ -5803,18 +6066,38 @@ function chooseFiles(upload) {
 }
 async function attachLocal(files, id) {
   if (id !== selected || busy) return;
-  checkAttachments(files);
+  if (!worker(item()) || item().running || mode !== "prompt")
+    return attachmentStatus(
+      "Choose Ask agent when the session is idle to attach files.",
+      true,
+    );
   const target = attachments,
     pending = pendingFiles.get(target) || new Set();
   pendingFiles.set(target, pending);
-  pending.add(files);
-  let contents;
   try {
-    contents = await Promise.all(files.map(loadAttachment));
+    checkAttachments(files);
+    pending.add(files);
+    attachmentStatus("");
+    renderComposer(item());
+    const contents = await Promise.all(
+      files.map((file) => loadFile(file, true)),
+    );
+    pending.delete(files);
+    if (selected === id && target === attachments) {
+      if (mode === "prompt" && !item().running) attach(contents);
+      else
+        attachmentStatus("Choose Ask agent and attach the files again.", true);
+    } else if (drafts.get(id)?.attachments === target && worker(row(id))) {
+      target.push(...contents);
+      saveTabDrafts();
+    }
+  } catch (error) {
+    if (selected === id && target === attachments)
+      attachmentStatus(error.message, true);
   } finally {
     pending.delete(files);
+    if (selected === id && target === attachments) renderComposer(item());
   }
-  if (selected === id && target === attachments) attach(contents);
 }
 async function downloadFile(path) {
   const id = selected;
@@ -5824,23 +6107,34 @@ async function downloadFile(path) {
   saveDownload(bytes, downloadName(path.split("/").at(-1)));
 }
 prompt.addEventListener("paste", (e) => {
-  if (!worker(item()) || !e.clipboardData?.files.length || item().running)
-    return;
+  if (!e.clipboardData?.files.length) return;
   e.preventDefault();
   const files = [...e.clipboardData.files],
     id = selected;
   run(() => attachLocal(files, id));
 });
 $("#composer").addEventListener("dragover", (e) => {
-  if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+  if (!e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  const allowed =
+    worker(item()) && !item().running && mode === "prompt" && !busy;
+  e.dataTransfer.dropEffect = allowed ? "copy" : "none";
+  $("#composer").classList.toggle("dropping", allowed);
+  attachmentStatus(
+    allowed
+      ? "Drop to attach files to this prompt."
+      : "Choose Ask agent when the session is idle to attach files.",
+  );
+});
+$("#composer").addEventListener("dragleave", (e) => {
+  if (e.currentTarget.contains(e.relatedTarget)) return;
+  e.currentTarget.classList.remove("dropping");
+  attachmentStatus("");
 });
 $("#composer").addEventListener("drop", (e) => {
   if (!e.dataTransfer.files.length) return;
   e.preventDefault();
-  if (!worker(item()) || item().running) {
-    toast("Attach files when the agent is ready for a prompt.");
-    return;
-  }
+  e.currentTarget.classList.remove("dropping");
   const files = [...e.dataTransfer.files],
     id = selected;
   run(() => attachLocal(files, id));
@@ -6168,10 +6462,18 @@ prompt.addEventListener("input", () => {
               c.name.toLowerCase().includes(term),
           )
           .slice(0, 12);
-        if (!choicesAtCursor.length) return;
         mentionStart = pos;
         highlighted = 0;
         const box = $("#mentions");
+        if (!choicesAtCursor.length) {
+          box.innerHTML =
+            '<p role="status">' +
+            (prefix === "/" ? "No matching commands" : "No matching mentions") +
+            "</p>";
+          box.hidden = false;
+          prompt.setAttribute("aria-expanded", "true");
+          return;
+        }
         box.innerHTML = choicesAtCursor
           .map(
             (c, i) =>
