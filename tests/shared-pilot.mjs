@@ -151,7 +151,7 @@ async function trial(browser, run) {
     await inbox.click();
     const dialog = page.getByRole("dialog");
     await button(page, name + " · 1 request").click();
-    await button(page, "Run request").click();
+    await button(page, "Review request").click();
     const preview = await dialog.innerText();
     assert.ok(
       preview.includes(text) &&
@@ -162,13 +162,14 @@ async function trial(browser, run) {
       (r) =>
         r.url().endsWith("/api") && r.request().postDataJSON().op === "approve",
     );
-    await button(dialog, "Run once").click();
+    await button(dialog, "Run request").click();
     assert.ok((await accepted).ok());
     if (task === "decline") {
       const pending = performance.now();
-      await button(page, "Allow write?").waitFor();
+      const review = page.getByRole("region", { name: "Pending review" });
+      await review.getByText("Write this file?", { exact: true }).waitFor();
       metrics.waits.push(elapsed(pending));
-      await button(page, "Allow write?").click();
+      await button(review, "Review").click();
       assert.equal(
         await dialog
           .getByRole("region", { name: "Path", exact: true })

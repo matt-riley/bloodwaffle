@@ -12,6 +12,14 @@ const btn = (page, name) =>
     .or(page.getByRole("menuitem", { name, exact: true }))
     .or(page.getByRole("menuitemradio", { name, exact: true }));
 const click = (page, name) => btn(page, name).click();
+const toolReview = (page, question) =>
+  btn(
+    page
+      .getByRole("region", { name: "Pending review" })
+      .locator(".line")
+      .filter({ hasText: question }),
+    "Review",
+  );
 // Match a single resource error on the affected page to an actual API
 // rejection. Browser logs can arrive before the corresponding response.
 const allowances = new WeakMap();
@@ -401,14 +409,14 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await click(b, "Send");
     await b.locator(".entry.request").waitFor();
     await click(a, "Please check this project");
-    await click(a, "Run request");
+    await click(a, "Review request");
     const approval = a.getByRole("dialog");
     assert.match(await approval.innerText(), /Shared input/);
     assert.match(
       await approval.innerText(),
       /Create a short note in proof.txt/,
     );
-    await click(approval, "Run once");
+    await click(approval, "Run request");
     await a.locator(".entry.assistant").waitFor();
     await b.locator(".entry.assistant").waitFor();
     await snap(a, "chat");
@@ -646,12 +654,12 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Use current settings");
     assert.equal(requests.length, 0);
     await click(p, "Send");
-    await btn(p, "Allow write?").waitFor();
+    await toolReview(p, "Write this file?").waitFor();
     assert.match(
       await p.locator("#updates").textContent(),
       /Approval required/,
     );
-    await click(p, "Allow write?");
+    await toolReview(p, "Write this file?").click();
     await p.locator("pre.review").filter({ hasText: "proof.txt" }).waitFor();
     await snap(p, "approval");
     await click(p, "Allow once");
@@ -737,6 +745,46 @@ test("resend restores unsent text for review without sending or losing a new dra
   }
 });
 
+test("a teammate can review their request status while only eligible reviewers see a decision", async (t) => {
+  const { page, base, api, requests } = await ownerPage(t);
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Request inbox",
+  });
+  const guest = await api("", {
+    op: "join",
+    name: "Sam",
+    token: (await api(token, { op: "invite", id, role: 2 })).token,
+  });
+  const peer = await anotherDevice(t, page, base + "/#" + id, guest.token);
+  await page.goto(base + "/#" + id);
+  const draft = page.locator("#prompt");
+  await draft.fill("Keep writing");
+  await api(guest.token, { op: "request", id, text: "Check changes" });
+  const strip = page.getByRole("region", { name: "Pending review" });
+  await strip.getByText("Sam requested a run").waitFor();
+  assert(await draft.evaluate((el) => document.activeElement === el));
+  await peer.locator(".entry.request").waitFor();
+  assert.equal(await btn(peer, "Review request").count(), 0);
+  assert.equal(await peer.getByText(/localtest\/test-model/).count(), 0);
+  await click(strip, "Review request");
+  const review = page.getByRole("dialog");
+  await review.getByText("Check changes").waitFor();
+  await click(review, "Review later");
+  await click(strip, "Review request");
+  const answer = apiResponse(page, "dismiss");
+  await click(review, "Decline");
+  const body = (await answer).request().postDataJSON();
+  assert.equal(body.id, id);
+  assert.ok(body.subject);
+  await strip.waitFor({ state: "hidden" });
+  assert.equal(await draft.inputValue(), "Keep writing");
+  assert.equal(requests.length, 0);
+});
+
 test("reviewing a shared plan request flags a changed draft and binds the fresh revision", async (t) => {
   const draft =
     "# Shared plan\n\nOriginal instructions\n\n## Verification\nTest once.";
@@ -769,7 +817,7 @@ test("reviewing a shared plan request flags a changed draft and binds the fresh 
     id,
     text: "/plan Revise <initial> notes",
   });
-  await click(page, "Run request");
+  await click(page, "Review request");
   const review = page.getByRole("dialog");
   await review.getByText(/Original instructions/).waitFor();
   const text = await review.innerText();
@@ -786,13 +834,13 @@ test("reviewing a shared plan request flags a changed draft and binds the fresh 
     text: draft.replace("Original", "Collaborative"),
   });
   await review.getByText(/changed.*review again/i).waitFor();
-  assert.ok(await btn(review, "Run once").isDisabled());
-  await click(review, "Cancel");
-  await click(page, "Run request");
+  assert.ok(await btn(review, "Run plan request").isDisabled());
+  await click(review, "Review later");
+  await click(page, "Review request");
   await review.getByText(/Collaborative instructions/).waitFor();
   assert.equal(requests.length, 1);
   const response = apiResponse(page, "approve");
-  await click(review, "Run once");
+  await click(review, "Run plan request");
   const body = (await response).request().postDataJSON();
   assert.equal(body.serial, doc);
   assert.equal(body.version, 2);
@@ -903,7 +951,7 @@ test("a person can plan, review, revise and approve from the workspace", async (
     const d = page.getByRole("dialog");
     await d.getByText(/Check before committing/).waitFor();
     await click(d, "Approve v2 and implement");
-    await click(page, "Allow write?");
+    await toolReview(page, "Write this file?").click();
     await d.getByText(/control file/).waitFor();
     await snap(page, "guardrail");
     await click(d, "Allow once");
@@ -1649,7 +1697,7 @@ test("trusting instructions still shows the Git execution reason before running 
   await api(token, { op: "defaults", id: 2, folder, flag: true });
   await page.locator("#prompt").fill("Check this checkout");
   await click(page, "Send");
-  await click(page, "Allow bash?");
+  await toolReview(page, "Run this command?").click();
   const review = page.getByRole("dialog");
   await review
     .getByText(/Git may run commands from project configuration/)
@@ -2289,7 +2337,7 @@ test("streaming keeps selected text, focus, open progress and the reader's scrol
     .locator("#prompt")
     .fill("Keep this selected\n" + "Context\n".repeat(60));
   await click(page, "Send");
-  await click(page, "Allow bash?");
+  await toolReview(page, "Run this command?").click();
   await click(page, "Allow once");
   const summary = page.locator("#transcript summary", { hasText: "Progress" });
   // The pre-command project scan can briefly show its own Progress panel.
@@ -3650,7 +3698,7 @@ async function pairedTurn(t, approval = false, restart = false) {
   await page.goto(url);
   const ready = (p, round) =>
     approval
-      ? btn(p, "Allow write?").waitFor()
+      ? toolReview(p, "Write this file?").waitFor()
       : p.getByText("Working " + round, { exact: true }).waitFor();
   await Promise.all([ready(page, 1), ready(peer, 1)]);
   const snapshot = () => api(token, { op: "state", id });
@@ -3692,11 +3740,184 @@ async function pairedTurn(t, approval = false, restart = false) {
   return { ...fixture, first, snapshot, replace, id };
 }
 
+test("a tool review arrives beside a touch draft and can be reopened without answering", async (t) => {
+  const { base, link, api } = await setup(t, {
+    respond: () => ({
+      calls: [{ name: "bash", args: { command: "printf x\n".repeat(90) } }],
+    }),
+  });
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, {
+    viewport: { width: 320, height: 568 },
+    hasTouch: true,
+    colorScheme: "dark",
+  });
+  page.setDefaultTimeout(6500);
+  await page.goto(base + "/#owner=" + link);
+  await page.locator("#prompt").waitFor();
+  const token = await browserToken(page);
+  await api(token, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Review commands",
+  });
+  await page.goto(base + "/#" + id);
+  await page
+    .getByRole("heading", { name: "Review commands", exact: true })
+    .waitFor();
+  const field = page.locator("#prompt");
+  await field.fill("A draft\n".repeat(25));
+  assert(await field.evaluate((el) => el === document.activeElement));
+  const decisions = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
+      decisions.push(r.postDataJSON());
+  });
+  await api(token, { op: "prompt", id, text: "Begin" });
+  const strip = page.getByRole("region", { name: "Pending review" });
+  const open = btn(strip, "Review");
+  await open.waitFor();
+  assert(await field.evaluate((el) => el === document.activeElement));
+  await field.pressSequentially("Still typing");
+  assert.match(await strip.innerText(), /Run this command\?.*printf x/s);
+  await strip.getByText(/\d+:\d\d left/).waitFor();
+  const { turn, dialogs } = (await api(token, { op: "state", id })).live;
+  await page.setViewportSize({ width: 320, height: 300 });
+  const review = page.getByRole("dialog", { name: "Run this command?" });
+  for (const later of [true, false]) {
+    await open.tap();
+    await review.waitFor();
+    assert(
+      await review
+        .getByRole("heading")
+        .evaluate((el) => el === document.activeElement),
+    );
+    await page.keyboard.press("Enter");
+    const evidence = review.getByRole("region", { name: "Command" });
+    assert(await evidence.evaluate((el) => el.scrollHeight > el.clientHeight));
+    for (const label of ["Review later", "Decline", "Allow once"]) {
+      const box = await btn(review, label).boundingBox();
+      assert(box.height >= 44 && box.y + box.height <= 300, label);
+    }
+    if (later) await btn(review, "Review later").tap();
+    else await page.keyboard.press("Escape");
+    await review.waitFor({ state: "hidden" });
+    assert(await open.evaluate((el) => el === document.activeElement));
+    assert.equal(decisions.length, 0);
+  }
+  await open.tap();
+  const answer = apiResponse(page, "dialog");
+  await btn(review, "Decline").tap();
+  assert.equal((await answer).status(), 200);
+  await review.waitFor({ state: "hidden" });
+  await click(page, "Stop agent");
+  await btn(page, "Stop agent").waitFor({ state: "hidden" });
+  assert.equal(decisions[0].id, id);
+  assert.equal(decisions[0].token, turn);
+  assert.equal(decisions[0].name, dialogs[0].id);
+  assert.equal(decisions[0].flag, false);
+  assert.equal(
+    await field.inputValue(),
+    "A draft\n".repeat(25) + "Still typing",
+  );
+});
+
+test("revoking a reviewer's machine access removes private evidence even with a review open", async (t) => {
+  const { page, base, api } = await ownerPage(t, {
+    respond: () => ({
+      calls: [
+        {
+          name: "write",
+          args: { path: "note.txt", content: "Reviewer-only evidence" },
+        },
+      ],
+    }),
+  });
+  const owner = await browserToken(page);
+  const { id } = await api(owner, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Project check",
+  });
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await api(owner, { op: "invite", id, role: 2 })).token,
+  });
+  await api(owner, { op: "work", subject: guest.id, flag: true });
+  await api(owner, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  const peer = await anotherDevice(t, page, base + "/#" + id, guest.token);
+  await api(owner, { op: "prompt", id, text: "Review this" });
+  const pending = peer.locator("#pendingReview");
+  await toolReview(peer, "Write this file?").click();
+  await peer.getByText("Reviewer-only evidence").waitFor();
+  const old = await btn(peer, "Allow once").elementHandle();
+  await api(owner, { op: "work", subject: guest.id, flag: false });
+  await pending.waitFor({ state: "hidden" });
+  assert.equal(await peer.locator("#modal").textContent(), "");
+  assert.equal(await pending.textContent(), "");
+  assert.doesNotMatch(
+    await peer.locator("body").textContent(),
+    /Reviewer-only evidence|note\.txt/,
+  );
+  await old.evaluate((el) => el.click());
+  const state = await api(owner, { op: "state", id });
+  assert.equal(state.live.dialogs.length, 1);
+  await api(owner, { op: "abort", id });
+});
+
+test("the local deadline closes an open decision without issuing an answer", async (t) => {
+  const { page, id, first, api, snapshot } = await pairedTurn(t, true);
+  const decisions = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
+      decisions.push(r.postDataJSON());
+  });
+  const review = page.getByRole("dialog");
+  await toolReview(page, "Write this file?").click();
+  await review.waitFor();
+  const button = await btn(review, "Allow once").elementHandle();
+  const loaded = Promise.withResolvers();
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "state" || body.id !== id) return route.continue();
+    const response = await route.fetch();
+    if (response.status() === 204) return route.fulfill({ response });
+    const json = await response.json();
+    json.live.approvalMs = 90;
+    await route.fulfill({ response, json });
+    loaded.resolve();
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await loaded.promise;
+  await review.waitFor({ state: "hidden" });
+  await page
+    .getByRole("region", { name: "Pending review" })
+    .waitFor({ state: "hidden" });
+  await button.evaluate((el) => el.click());
+  assert.deepEqual(decisions, []);
+  assert.deepEqual((await snapshot()).live.dialogs, first.dialogs);
+  await api(await browserToken(page), { op: "abort", id });
+  await btn(page, "Stop agent").waitFor({ state: "hidden" });
+});
+
 test("a submitted approval stays inert until the next decision has loaded", async (t) => {
   const { page, first } = await pairedTurn(t, true);
   const review = page.getByRole("dialog");
-  const previous = await btn(page, "Allow write?").elementHandle();
-  await click(page, "Allow write?");
+  const previous = await toolReview(page, "Write this file?").elementHandle();
+  await toolReview(page, "Write this file?").click();
   await review.getByText("Attempt 1", { exact: true }).waitFor();
   const decisions = [];
   const hold = Promise.withResolvers();
@@ -3722,14 +3943,14 @@ test("a submitted approval stays inert until the next decision has loaded", asyn
     });
     await page.keyboard.press("Escape");
     await review.waitFor({ state: "hidden" });
-    await click(page, "Allow write?");
+    await toolReview(page, "Write this file?").click();
     await page.getByText("Updating approvals…").waitFor();
     assert.ok(!(await review.isVisible()), "The submitted decision reopened");
   } finally {
     hold.resolve();
   }
   await previous.waitForElementState("hidden");
-  await click(page, "Allow write?");
+  await toolReview(page, "Write this file?").click();
   await review.getByText("Attempt 2", { exact: true }).waitFor();
   await click(review, "Decline");
   await page.getByText("Working 3", { exact: true }).waitFor();
@@ -3788,13 +4009,13 @@ test("tool previews preserve multiline commands, literal writes, separate edits 
     await click(review, "Decline");
     await review.waitFor({ state: "hidden" });
   };
-  await click(page, "Allow bash?");
+  await toolReview(page, "Run this command?").click();
   await review.getByText(/left$/).waitFor();
   assert.match(await review.innerText(), /multi-line command/);
   assert.equal(await block("Command").textContent(), command);
   assert.match(await review.innerText(), /5 seconds/);
   await decline();
-  await click(page, "Allow write?");
+  await toolReview(page, "Write this file?").click();
   const write = block("File contents");
   assert.match(
     await review.innerText(),
@@ -3807,7 +4028,7 @@ test("tool previews preserve multiline commands, literal writes, separate edits 
   await page.keyboard.press("PageDown");
   await until(() => write.evaluate((el) => el.scrollTop > 0));
   await decline();
-  await click(page, "Allow edit?");
+  await toolReview(page, "Apply this edit?").click();
   for (const [index, edit] of edits.entries()) {
     const label = "Replacement " + (index + 1);
     assert.equal(
@@ -3832,7 +4053,7 @@ test("tool previews preserve multiline commands, literal writes, separate edits 
   );
   await snap(page, "tool-edits-mobile");
   await decline();
-  await click(page, "Allow write?");
+  await toolReview(page, "Write this file?").click();
   assert.match(await block("File contents").textContent(), /\[redacted\]/);
   assert.match(await block("File contents").textContent(), /visible: yes/);
   assert.doesNotMatch(await review.innerText(), /fixture-(first|last)/);
@@ -3883,7 +4104,7 @@ test("tool previews with malformed, withheld or unknown data support only declin
   await click(page, "Send");
   const review = page.getByRole("dialog");
   for (const _ of samples) {
-    await click(page, "Allow write?");
+    await toolReview(page, "Write this file?").click();
     await review.getByText(/No safe preview/).waitFor();
     assert.ok(!(await review.innerText()).includes(hidden));
     assert.equal(await review.locator('[type="submit"]').count(), 0);
@@ -3969,8 +4190,9 @@ test("a replacement turn cannot inherit an approval opened over an editor", asyn
   });
   await click(page, "Review waiting tool");
   await page.locator("pre.review").filter({ hasText: "Attempt 1" }).waitFor();
+  const stale = await btn(page, "Allow once").elementHandle();
   const live = await replace();
-  await click(page, "Allow once");
+  await stale.evaluate((button) => button.click());
   await page.getByText(/approval is no longer active/).waitFor();
   assert.deepEqual(decisions, []);
   assert.deepEqual((await snapshot()).live.dialogs, live.dialogs);
@@ -4044,7 +4266,7 @@ for (const [label, op] of [
         op === "dialog",
         op === "abort",
       );
-      if (op === "dialog") await click(page, "Allow write?");
+      if (op === "dialog") await toolReview(page, "Write this file?").click();
       if (op === "steer") {
         await click(page, "Queue follow-up");
         await click(page.getByRole("menu"), label);
@@ -4097,17 +4319,19 @@ test("a stale approval cannot answer the next dialog and a valid decision settle
     if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
       decisions.push(r.postDataJSON());
   });
-  await click(page, "Allow write?");
+  await toolReview(page, "Write this file?").click();
   await page.locator("pre.review").filter({ hasText: "Attempt 1" }).waitFor();
+  const old = await btn(page, "Allow once").elementHandle();
   const live = await replace();
   await page
     .locator(".entry.prompt")
     .filter({ hasText: "Replacement task" })
     .waitFor();
-  await click(page, "Allow once");
   await page.getByText(/approval is no longer active/).waitFor();
+  assert.equal(await btn(page, "Allow once").count(), 0);
+  await old.evaluate((button) => button.click());
   assert.deepEqual(decisions, []);
-  await click(page, "Allow write?");
+  await toolReview(page, "Write this file?").click();
   await page.locator("pre.review").filter({ hasText: "Attempt 2" }).waitFor();
   await btn(page, "Allow once").evaluate((button) => {
     button.click();
