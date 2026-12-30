@@ -2289,6 +2289,53 @@ async function pairedTurn(t, approval = false) {
   return { ...fixture, first, snapshot, replace, id };
 }
 
+test("a submitted approval stays inert until the next decision has loaded", async (t) => {
+  const { page, first } = await pairedTurn(t, true);
+  const review = page.getByRole("dialog");
+  const previous = await btn(page, "Allow write?").elementHandle();
+  await click(page, "Allow write?");
+  await review.getByText("Attempt 1", { exact: true }).waitFor();
+  const decisions = [];
+  const hold = Promise.withResolvers();
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "dialog") decisions.push(body);
+    if (body.op === "state" && decisions.length) await hold.promise;
+    await route.continue();
+  });
+  try {
+    const refresh = page.waitForRequest((request) => {
+      if (!request.url().endsWith("/api")) return false;
+      const body = request.postDataJSON();
+      return body.op === "state" && body.after === 0;
+    });
+    await click(review, "Decline");
+    await refresh;
+    assert.ok(await review.isVisible(), "A stale approval was exposed");
+    assert.ok(await review.locator("form").evaluate((form) => form.inert));
+    await review.locator("form").evaluate((form) => {
+      form.requestSubmit();
+      form.querySelector("[data-act=agent-dialog-cancel]").click();
+    });
+    await page.keyboard.press("Escape");
+    await review.waitFor({ state: "hidden" });
+    await click(page, "Allow write?");
+    await page.getByText("Updating approvals…").waitFor();
+    assert.ok(!(await review.isVisible()), "The submitted decision reopened");
+  } finally {
+    hold.resolve();
+  }
+  await previous.waitForElementState("hidden");
+  await click(page, "Allow write?");
+  await review.getByText("Attempt 2", { exact: true }).waitFor();
+  await click(review, "Decline");
+  await page.getByText("Working 3", { exact: true }).waitFor();
+  assert.equal(decisions.length, 2);
+  assert.equal(decisions[0].name, first.dialogs[0].id);
+  assert.notEqual(decisions[1].name, decisions[0].name);
+  assert.ok(decisions.every((body) => !body.flag && body.token === first.turn));
+});
+
 test("tool previews preserve multiline commands, literal writes, separate edits and redaction", async (t) => {
   const command = "printf '%s' '<b>Hello</b>'\nprintf '%s' 'line two'";
   const content =
@@ -3637,6 +3684,97 @@ test("widget state keeps both versions and requires a fresh action on a replacem
     JSON.parse((await api(token, { op: "state", id })).data).count,
     1,
   );
+});
+
+test(
+  "ending a terminal waits for its last exchange and stops polls until close settles",
+  { timeout: 30000 },
+  async (t) => {
+    const { page } = await ownerPage(t);
+    const order = [];
+    let releasePacket, releaseClose, incoming, closing;
+    const packet = new Promise((ok) => (incoming = ok));
+    const close = new Promise((ok) => (closing = ok));
+    const holdPacket = new Promise((ok) => (releasePacket = ok));
+    const holdClose = new Promise((ok) => (releaseClose = ok));
+    await page.route("**/api", async (route) => {
+      const op = route.request().postDataJSON().op;
+      if (op === "term") {
+        incoming();
+        await holdPacket;
+        const response = await route.fetch();
+        order.push("packet " + response.status());
+        return route.fulfill({ response });
+      }
+      if (op === "term-close") {
+        order.push("close");
+        const response = await route.fetch();
+        closing();
+        await holdClose;
+        return route.fulfill({ response });
+      }
+      return route.continue();
+    });
+    try {
+      await click(page, "Terminal");
+      await packet;
+      await click(page, "End terminal");
+      const end = btn(page, "End terminal");
+      const disabled = await end.isDisabled();
+      releasePacket();
+      await close;
+      // The server has closed the shell, but its reply has not arrived.
+      // A visibility change must not wake a new exchange on the old handle.
+      await page.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await end.evaluate((button) => button.click());
+      releaseClose();
+      await page.locator("#panel").waitFor({ state: "hidden" });
+      assert.deepEqual(order, ["packet 200", "close"]);
+      assert.ok(disabled);
+    } finally {
+      releasePacket();
+      releaseClose();
+    }
+  },
+);
+
+test("a failed terminal close resumes the same shell and permits a retry", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  let opens = 0,
+    closes = 0;
+  await page.route("**/api", async (route) => {
+    const op = route.request().postDataJSON().op;
+    if (op === "term-open") opens++;
+    if (op === "term-close" && ++closes === 1) {
+      allowApiFailure(page, op, 503);
+      return route.fulfill({
+        status: 503,
+        json: { error: "Close unavailable" },
+      });
+    }
+    return route.continue();
+  });
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await click(page, "End terminal");
+  await page
+    .locator("#toast")
+    .filter({ hasText: "Close unavailable" })
+    .waitFor();
+  assert.ok(await btn(page, "End terminal").isEnabled());
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.type("printf ready > resumed");
+  await page.keyboard.press("Enter");
+  await until(
+    async () =>
+      (await readFile(join(folder, "resumed"), "utf8").catch(() => "")) ===
+      "ready",
+  );
+  await click(page, "End terminal");
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.deepEqual([opens, closes], [1, 2]);
 });
 
 test("hiding a terminal keeps its shell through Escape, a file attachment and navigation until explicitly ended", async (t) => {
