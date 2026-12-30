@@ -1129,6 +1129,27 @@ test("search keeps the input and current result in view at double text size", as
       .evaluate((el) => el.scrollWidth - el.clientWidth),
     0,
   );
+  await page.emulateMedia({ forcedColors: "active" });
+  if (
+    await page.evaluate(() => matchMedia("(forced-colors: active)").matches)
+  ) {
+    await query.fill("Welcome");
+    await selected.waitFor();
+    await query.press("ArrowUp");
+    const active = await selected.boundingBox();
+    const results = await page.locator("#results").boundingBox();
+    assert.ok(
+      active.y >= results.y - 1 &&
+        active.y + active.height <= results.y + results.height + 1,
+      JSON.stringify({ active, results }),
+    );
+    assert.equal(
+      await selected.evaluate((el) => getComputedStyle(el).outlineStyle),
+      "solid",
+    );
+  }
+  await page.emulateMedia({ forcedColors: "none" });
+  await query.fill("");
   await page.setViewportSize({ width: 568, height: 320 });
   await query.fill("Welcome");
   await selected.waitFor();
@@ -2622,13 +2643,14 @@ test("widget presence continues during motion and downloads strip leading dots a
 
 const browserToken = (page) =>
   page.evaluate(() => localStorage.getItem("bloodwaffle.auth"));
-async function anotherDevice(t, page, url, token) {
+async function anotherDevice(t, page, url, token, prepare) {
   const other = await newPage(t, page.context().browser());
   other.setDefaultTimeout(6500);
   await other.addInitScript(
     (value) => localStorage.setItem("bloodwaffle.auth", value),
     token,
   );
+  if (prepare) await prepare(other);
   await other.goto(url);
   return other;
 }
@@ -2760,7 +2782,7 @@ async function runningSession(t, attach = false) {
   assert.equal(await page.locator("#prompt").inputValue(), "My next prompt");
   return { ...f, id, token };
 }
-async function pairedTurn(t, approval = false) {
+async function pairedTurn(t, approval = false, restart = false) {
   const fixture = await ownerPage(t, {
     respond: (_, round) =>
       approval && round <= 2
@@ -2789,21 +2811,36 @@ async function pairedTurn(t, approval = false) {
     kind: "login",
     token: (await api(token, { op: "pair", subject: 1 })).token,
   });
-  const peer = await anotherDevice(t, page, url, login.token);
-  // A new route can only pause future polls. Track both devices before
-  // Stop so an earlier state read cannot reach the closed listener.
-  const reads = new Set();
-  for (const device of [page, peer]) {
-    device.on("request", (request) => {
-      if (
-        request.url().endsWith("/api") &&
-        request.postDataJSON()?.op === "state"
-      )
-        reads.add(request);
+  // A state response can trigger another request for the transcript avatar.
+  // Track only requests forwarded to the listener. The held Stop stays
+  // in the outer route until the replacement turn is running.
+  const pending = new Set();
+  let reopening;
+  const guard = async (device) => {
+    device.on("requestfinished", (request) => pending.delete(request));
+    device.on("requestfailed", (request) => pending.delete(request));
+    await device.route(base + "/**", async (route) => {
+      const request = route.request();
+      if (reopening) {
+        if (
+          request.url() === base + "/api" &&
+          request.postDataJSON()?.op === "state"
+        )
+          return route.fulfill({ status: 204 });
+        await reopening.promise;
+      }
+      pending.add(request);
+      return route.fallback();
     });
-    device.on("requestfinished", (request) => reads.delete(request));
-    device.on("requestfailed", (request) => reads.delete(request));
-  }
+  };
+  if (restart) await guard(page);
+  const peer = await anotherDevice(
+    t,
+    page,
+    url,
+    login.token,
+    restart ? guard : undefined,
+  );
   await page.goto(url);
   const ready = (p, round) =>
     approval
@@ -2812,21 +2849,19 @@ async function pairedTurn(t, approval = false) {
   await Promise.all([ready(page, 1), ready(peer, 1)]);
   const snapshot = () => api(token, { op: "state", id });
   const first = (await snapshot()).live;
-  const replace = async (restart = false) => {
+  const replace = async () => {
     await click(peer, "Stop agent");
     await btn(peer, "Send").waitFor();
     if (restart) {
-      // Keep polls away from the closed port but send the delayed control
-      // over the original URL after the same server directory reopens.
-      const pause = (route) =>
-        route.request().postDataJSON().op === "state"
-          ? route.fulfill({ status: 204 })
-          : route.fallback();
-      for (const p of [page, peer]) await p.route("**/api", pause);
-      await until(() => reads.size === 0);
-      await fixture.stop();
-      await fixture.start();
-      for (const p of [page, peer]) await p.unroute("**/api", pause);
+      reopening = Promise.withResolvers();
+      try {
+        await until(() => pending.size === 0);
+        await fixture.stop();
+        await fixture.start();
+      } finally {
+        reopening.resolve();
+        reopening = null;
+      }
       // Only the delayed Stop should come from the old instance. Reload
       // the sending device so its model review belongs to the new server.
       await peer.reload();
@@ -3201,6 +3236,7 @@ for (const [label, op] of [
       const { page, first, id, snapshot, replace, requests } = await pairedTurn(
         t,
         op === "dialog",
+        op === "abort",
       );
       if (op === "dialog") await click(page, "Allow write?");
       if (op === "steer") {
@@ -3213,7 +3249,7 @@ for (const [label, op] of [
       const hold = new Promise((resolve) => (release = resolve));
       await page.route("**/api", async (route) => {
         if (route.request().postDataJSON().op === op) await hold;
-        return route.continue();
+        return route.fallback();
       });
       allowApiFailure(page, op, 409);
       let replacement;
@@ -3224,7 +3260,7 @@ for (const [label, op] of [
         );
         await click(page, op === "steer" ? "Send" : label);
         await sent;
-        replacement = await replace(op === "abort");
+        replacement = await replace();
         response = apiResponse(page, op);
       } finally {
         release();
