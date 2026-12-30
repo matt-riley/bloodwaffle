@@ -284,8 +284,6 @@ jobs:
           path: ~/.cache/blood/v1/pkgs
           key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'package.lock') }}
       - *dependencies
-      - name: Check and test Blood
-        run: *blood-tests
       - name: Identify Swift UI sources and toolchain
         id: swift-ui
         if: github.event_name != 'workflow_dispatch'
@@ -305,8 +303,20 @@ jobs:
         with:
           path: ${{ runner.temp }}/waffle-ui
           key: waffle-ui-${{ runner.arch }}-${{ steps.swift-ui.outputs.key }}
-      - name: Build the standalone CLI and Mac app
-        run: npm run build:mac
+      - name: Check Blood while building the CLI and Mac app
+        env:
+          BLOOD_CHECKS: *blood-tests
+        run: |
+          # The CLI compiler uses a temporary source tree. SwiftPM and the
+          # launcher build separately under build/ghostty and mac/.
+          bash -e -c "$BLOOD_CHECKS" &
+          checks=$!
+          build_status=0
+          npm run build:mac || build_status=$?
+          check_status=0
+          wait "$checks" || check_status=$?
+          echo "Mac build exit $build_status, Blood checks exit $check_status"
+          test "$build_status" -eq 0 && test "$check_status" -eq 0
       - name: Check the Mac launcher
         working-directory: mac
         run: |

@@ -521,6 +521,53 @@ test("Mac UI reuse pins Swift sources and tools while dispatched builds compile 
   );
 });
 
+test("Mac packaging waits for both the build and every Blood check", (t) => {
+  const { steps } = jobs.mac;
+  const parallel = steps.find((step) => step.env?.BLOOD_CHECKS);
+  const checks = jobs.linux.steps.find(
+    (step) => step.name === "Check and test Blood",
+  );
+  assert.equal(parallel.env.BLOOD_CHECKS, checks.run);
+  assert(
+    steps.indexOf(parallel) <
+      steps.findIndex((step) => step.run === "sh scripts/package.sh"),
+  );
+  for (const fail of ["", "build", "check", "lint", "test", "test --release"]) {
+    const dir = mkdtempSync(join(tmpdir(), "bw-parallel-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    // Neither command can finish until the other has started.
+    for (const [command, peer, result] of [
+      ["blood", "npm", "$*"],
+      ["npm", "blood", "build"],
+    ])
+      writeFileSync(
+        join(dir, command),
+        `#!/bin/bash
+touch ${command}.started
+until test -f ${peer}.started; do sleep 0.02; done
+echo "${result}" >> ${command}.log
+test "$FAIL" != "${result}"
+`,
+        { mode: 0o700 },
+      );
+    const result = spawnSync("bash", ["-e", "-c", parallel.run], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 5000,
+      env: { ...parallel.env, FAIL: fail, PATH: dir + ":/usr/bin:/bin" },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, fail ? 1 : 0, fail + result.stderr);
+    assert.equal(readFileSync(join(dir, "npm.log"), "utf8"), "build\n");
+    const commands = ["check", "lint", "test", "test --release"];
+    const count = commands.indexOf(fail) + 1 || commands.length;
+    assert.deepEqual(
+      readFileSync(join(dir, "blood.log"), "utf8").trim().split("\n"),
+      commands.slice(0, count),
+    );
+  }
+});
+
 test("Mac verification stages the packaged archive in a clean worktree before upload", () => {
   const { steps } = jobs.mac;
   const prepare = steps.findIndex((step) =>
