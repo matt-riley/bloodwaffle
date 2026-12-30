@@ -14,9 +14,16 @@ const repo = "matt-riley/bloodwaffle";
 const homebrew = parse(readFileSync(".github/workflows/homebrew.yml", "utf8"));
 const host = parse(readFileSync(".github/workflows/mac-host.yml", "utf8"));
 
-test("the Intel host check and tap only run for their intended events", () => {
-  assert.deepEqual(Object.keys(host.on), ["pull_request"]);
-  assert.equal(host.jobs.intel.needs, "compiler");
+test("the Intel host and tap workflows use the intended events and permissions", () => {
+  assert.deepEqual(Object.keys(host.on).sort(), [
+    "pull_request",
+    "push",
+    "workflow_dispatch",
+  ]);
+  assert.deepEqual(host.on.push.branches, ["main"]);
+  assert.equal(host.jobs.cache["runs-on"], "ubuntu-24.04");
+  assert.equal(host.jobs.compiler.needs, "cache");
+  assert.deepEqual(host.jobs.intel.needs, ["cache", "compiler"]);
   assert.equal(host.jobs.intel["runs-on"], "macos-15-intel");
   assert.deepEqual(host.permissions, { contents: "read" });
   assert.deepEqual(Object.keys(homebrew.on), ["workflow_dispatch"]);
@@ -152,11 +159,15 @@ function evaluate(expression, context, cancelled = false, succeeded = true) {
     .coerceString();
 }
 
-function allows(name, context, cancelled = false, ok = true) {
-  const condition = jobs[name].if;
+function jobAllows(job, context, cancelled = false, ok = true) {
+  const condition = job.if;
   if (!ok && !/\b(cancelled|success|failure|always)\(/.test(condition))
     return false;
   return evaluate(condition, context, cancelled, ok) === "true";
+}
+
+function allows(name, ...args) {
+  return jobAllows(jobs[name], ...args);
 }
 
 function release(retry, signed) {
@@ -372,8 +383,9 @@ test("the browser and Mac checks depend only on their own builds", () => {
     macRunners("mac-test"),
     "test published downloads on the same hardware and OS as the Mac archives",
   );
+  assert.equal(jobs.linux.needs, "request");
+  assert.deepEqual(jobs.mac.needs, ["request", "changes"]);
   for (const name of ["mac", "linux"]) {
-    assert.equal(jobs[name].needs, "request");
     assert.deepEqual(
       jobs[name].strategy.matrix.include.map((row) => row.platform).sort(),
       ["amd64", "arm64"].map(
@@ -507,4 +519,119 @@ test("both archive jobs exercise the bundled server and Intel downloads its nati
   const launch = signed.steps.find((step) => step.id === "smoke").run;
   assert.match(launch, /tests\/mac-smoke.mjs/);
   assert.doesNotMatch(launch, /BLOODWAFFLE_PORT=\d/);
+});
+
+test("draft and documentation pull requests skip only the Mac jobs", () => {
+  const pr = (draft, mac) => {
+    const context = release(false, false);
+    context.github.event_name = "pull_request";
+    context.github.event = { pull_request: { draft } };
+    context.needs.changes = {
+      result: draft ? "skipped" : mac ? "success" : "failure",
+      outputs: mac ? { mac } : {},
+    };
+    return context;
+  };
+  assert(workflow.on.pull_request.types.includes("ready_for_review"));
+  // An empty output means that the file check itself failed.
+  for (const [draft, mac, runs] of [
+    [false, "true", true],
+    [false, "", true],
+    [false, "false", false],
+    [true, "", false],
+  ]) {
+    const context = pr(draft, mac);
+    assert.equal(allows("changes", context), !draft);
+    assert.equal(allows("mac", context, false, false), runs);
+    context.needs.mac = { result: runs ? "success" : "skipped" };
+    assert.equal(allows("mac-test", context, false, false), runs);
+    for (const job of ["linux", "container"])
+      assert(allows(job, context, false, false), job);
+  }
+  for (const retry of [true, false]) {
+    const context = release(retry, false);
+    context.needs.changes = { result: "skipped", outputs: {} };
+    assert(!allows("changes", context));
+    assert(allows("mac", context, false, false));
+  }
+});
+
+test("documentation detection treats any other or renamed file as code", () => {
+  const { run } = jobs.changes.steps[0];
+  const pattern = new RegExp(run.match(/grep -qvE '([^']+)'/)[1]);
+  assert.match(run, /previous_filename/);
+  for (const path of [
+    "docs/hosting.md",
+    "docs/planning.png",
+    "README.md",
+    "CHANGELOG.md",
+  ])
+    assert.match(path, pattern);
+  for (const path of [
+    "mac/docs/a.md",
+    "README.md.sh",
+    "notices/LICENSE",
+    "src",
+  ])
+    assert.doesNotMatch(path, pattern);
+});
+
+test("Intel verification runs on pull requests after a cache hit or successful bootstrap", () => {
+  const { compiler, intel } = host.jobs;
+  for (const event_name of ["pull_request", "push", "workflow_dispatch"]) {
+    for (const hit of ["true", "false", ""]) {
+      const build = hit !== "true";
+      const context = {
+        github: { event_name },
+        needs: {
+          cache: { result: "success", outputs: { hit } },
+          compiler: { result: build ? "success" : "skipped" },
+        },
+      };
+      assert.equal(jobAllows(compiler, context), build);
+      assert.equal(
+        jobAllows(intel, context, false, build),
+        event_name === "pull_request",
+      );
+      assert(!jobAllows(intel, context, true, false));
+      context.needs.compiler.result = "failure";
+      assert(!jobAllows(intel, context, false, false));
+      context.needs.cache.result = "failure";
+      context.needs.compiler.result = "skipped";
+      assert(!jobAllows(intel, context, false, false));
+    }
+  }
+});
+
+test("every Mac host job uses the same cache identity", () => {
+  const cacheStep = (job) => {
+    const steps = host.jobs[job].steps.filter((step) =>
+      step.uses?.startsWith("actions/cache/"),
+    );
+    assert.equal(steps.length, 1, job);
+    return steps[0];
+  };
+  const lookup = cacheStep("cache");
+  const save = cacheStep("compiler");
+  const restore = cacheStep("intel");
+  assert.match(lookup.uses, /^actions\/cache\/restore@/);
+  assert.equal(lookup.id, "lookup");
+  assert.deepEqual(host.jobs.cache.outputs, {
+    key: "${{ steps.lookup.outputs.cache-primary-key }}",
+    hit: "${{ steps.lookup.outputs.cache-hit }}",
+  });
+  assert.equal(lookup.with["lookup-only"], true);
+  assert.match(
+    lookup.with.key,
+    /hashFiles\('mise\.toml', '\.github\/workflows\/mac-host\.yml'\)/,
+  );
+  assert.match(save.uses, /^actions\/cache\/save@/);
+  assert.match(restore.uses, /^actions\/cache\/restore@/);
+  assert.equal(restore.with["fail-on-cache-miss"], true);
+  // GitHub hashes the literal path with the key, so a different path misses.
+  assert.equal(lookup.with.path, "toolchain");
+  for (const step of [save, restore]) {
+    assert.equal(step.with.path, lookup.with.path);
+    assert.equal(step.with.key, "${{ needs.cache.outputs.key }}");
+  }
 });

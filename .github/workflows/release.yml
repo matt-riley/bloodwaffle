@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # Leaving draft must start the Mac jobs that the draft skipped.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       release_sha:
@@ -53,6 +55,30 @@ jobs:
           RELEASE_SHA: ${{ inputs.release_sha }}
           MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
         run: node scripts/publish.mjs --prepare
+
+  changes:
+    name: Decide whether the pull request needs Mac runners
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      mac: ${{ steps.files.outputs.mac }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # Include the old name so moving code into docs still counts as code.
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          mac=true
+          if [ -n "$files" ] && ! grep -qvE '^(docs/.*|README\.md|CHANGELOG\.md)$' <<< "$files"; then
+            mac=false
+          fi
+          echo "mac=$mac" | tee -a "$GITHUB_OUTPUT"
 
   linux:
     needs: request
@@ -198,8 +224,15 @@ jobs:
           npm run test:browser
 
   mac:
-    needs: request
-    if: *build-request
+    needs: [request, changes]
+    # GitHub runs few Mac jobs at once, so drafts and documentation changes
+    # only use Linux, which packages the same documents. If the file check
+    # fails, its output is empty and the Mac jobs still run.
+    if: >-
+      !cancelled() && (!inputs.release_sha ||
+      (needs.request.result == 'success' && needs.request.outputs.mode == 'publish')) &&
+      (github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft && needs.changes.outputs.mac != 'false'))
     name: Build and test ${{ matrix.platform }}
     runs-on: macos-latest
     timeout-minutes: 30
