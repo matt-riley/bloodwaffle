@@ -76,6 +76,7 @@ struct EditorTextView: NSViewRepresentable {
         guard let view = scroll.documentView as? WorkspaceTextView else { return }
         view.isEditable = !readOnly && enabled
         if view.vim != vim { view.setVim(vim, focus: true) }
+        if readOnly { view.updatePreview(text, in: scroll) }
         view.navigate(to: jump, focus: focusOnJump)
     }
 }
@@ -195,6 +196,19 @@ private struct Buffer {
 
 final class WorkspaceTextView: NSTextView {
     private var lastJump: UUID?
+
+    // Keep the user's viewport while changing a resolution. Navigating to
+    // a different hunk still selects and centres it via its own jump ID.
+    func updatePreview(_ text: String, in scroll: NSScrollView) {
+        guard !string.utf8.elementsEqual(text.utf8) else { return }
+        let clip = scroll.contentView
+        let origin = clip.bounds.origin
+        string = text
+        highlight()
+        if let textContainer { layoutManager?.ensureLayout(for: textContainer) }
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
 
     func navigate(to jump: SourceJump?, focus: Bool = true) {
         guard let jump, lastJump != jump.id else { return }

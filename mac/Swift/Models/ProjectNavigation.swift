@@ -70,8 +70,13 @@ struct QuickFile {
 // A new identity lets repeated jumps to the same place refocus the editor
 // without resetting the cursor on every SwiftUI update.
 struct SourceJump {
-    let id = UUID()
+    let id: UUID
     let range: NSRange
+
+    init(range: NSRange, id: UUID = UUID()) {
+        self.range = range
+        self.id = id
+    }
 
     private static func row(_ line: Int, in text: String) -> NSRange? {
         guard line > 0 else { return nil }

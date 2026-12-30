@@ -32,6 +32,8 @@ Quitting or closing the last window of the app that started the server asks how 
 
 The Mac app stores navigation details, project folders and relative filenames in `native-workspace-v1.json` under the private data directory (`~/.bloodwaffle` by default). Automatic restoration opens up to 24 windows, matching the server’s presence limit.
 
+The layout and both kinds of drafts are plaintext. Keep their backups private too. Recovery requires owner-only directories (0700) and regular, individually owned files (0600) without links. On a warning, close the app and check the owner and permissions before restoring a trusted copy. The app writes a private temporary file, syncs it, replaces the record and syncs its directory. A failed final sync can leave the new copy visible. Keep the editor open and retry until it confirms the checkpoint. Removing a local record leaves any copies in backups.
+
 In **Settings → Drafts**, the local owner can enable recovery of unsent conversation text. The app saves the text, audience and whether a plan action or missing attachments need review in plain text under `native-conversations-v1/owner.json`, grouped by window and item. Treat the directory and backups as sensitive. The app excludes attachment data, sign-in links, model settings and approval decisions. A draft can contain up to 64 KiB of text and the archive can occupy up to 8 MiB. Keep a window open if a warning says the latest text could not be saved.
 
 Sending successfully, discarding a draft or losing write access removes its saved copy. Signing out clears recovery for that account. **Disable and Clear Saved Drafts** removes the file and keeps the open drafts in memory. An archived item can recover its drafts once you restore access. The browser has its own separate draft setting.
@@ -179,6 +181,8 @@ When the Mac client starts a prompt, it supplies the model catalogue revision, e
 
 The browser asks for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` option still receive complete rows.
 
+For repeatable measurements of workspace size, save costs and interactive latency, see the [storage benchmark](storage-benchmark.md).
+
 ### Back up and restore
 
 Run `bloodwaffle backup` while the server is running or stopped. It prints the path to a private snapshot of the last committed `site.json` in the data directory. Pass the same `--dir` as the server. A live backup excludes partial replies, open terminals and other in-memory state. It includes attachments, private model history, project paths, grants and hashed sign-in credentials. Keep a protected copy off the host. Manual backups remain until you remove them.
@@ -194,6 +198,26 @@ bloodwaffle server --dir "$HOME/bloodwaffle-restored" --port 8799
 Restore refuses existing directories. It preserves people, spaces and grants, clears logins, pending links and send receipts, and issues a fresh owner link on normal startup. Turns in progress appear as interrupted. Inspect the project before continuing because commands or writes may already have completed.
 
 Back up `models.json`, `providers.json`, environment secrets and project folders separately. For a consistent copy across files, stop the server with `bloodwaffle stop` and wait for exit, or run `docker compose stop`. Back up both Compose volumes. For an online site snapshot in Compose, run `docker compose exec bloodwaffle bloodwaffle backup` and copy the printed path out of the data volume. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind.
+
+### Recover after an upgrade
+
+On startup, if the current format adds fields to an existing site, Bloodwaffle first saves the original bytes in a private `pre-upgrade-<digest>.json` alongside `site.json`. This happens before expired links are removed or interrupted turns are reconciled. The same original always uses the same filename. A compatible restart or patch release with no format changes creates no extra copy. A failed backup or unsupported newer field stops startup with the original intact.
+
+These copies are separate from rotating history. They contain private data and can include credentials in hashed form. Allow room for the original, backup and replacement. Keep an independent protected copy of the site, provider settings, secrets and project files before upgrading. Keep the matching earlier binary.
+
+To recover, stop the upgraded server, wait for it to exit and keep its directory intact. Select the matching pre-upgrade file and a **new** directory. Run the earlier release’s restore command under the same account. For example, replace the binary path and digest below with the actual values.
+
+```sh
+old="$HOME/releases/bloodwaffle-0.1.6/bloodwaffle"
+snapshot="$HOME/.bloodwaffle/pre-upgrade-<digest>.json"
+target="$HOME/bloodwaffle-recovered"
+"$old" restore --from "$snapshot" --dir "$target"
+"$old" server --dir "$target" --port 8799 --no-login-link
+```
+
+In another terminal run `"$HOME/releases/bloodwaffle-0.1.6/bloodwaffle" login --dir "$HOME/bloodwaffle-recovered"`. Check the workspace, grants, plans, attachments and interrupted turns. Restore clears logins, sign-in links, invitations and send receipts. No tool resumes automatically. Inspect the project separately for work already performed. Keep the earlier binary away from the upgraded directory.
+
+Restore `models.json`, `providers.json` and environment secrets separately if needed, using versions compatible with the earlier server. Recheck project paths before enabling tools. Browser session drafts, Mac drafts and unsent attachments live on the client and are outside the site snapshot.
 
 ### Automatic retention
 
