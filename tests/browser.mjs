@@ -2235,7 +2235,7 @@ test("widget presence continues during motion and downloads strip leading dots a
     void window.bloodwaffle.download(new Blob(["a"]), "  . .hidden.txt ");
   });
   await page
-    .getByRole("dialog")
+    .getByRole("alertdialog", { name: "Save this file?" })
     .getByText("hidden.txt · 1 byte", { exact: true })
     .waitFor();
   await click(page, "Cancel");
@@ -3866,7 +3866,8 @@ async function widgetProposal(t) {
     id: 2,
     kind: "widget",
     name: "Exports",
-    text: "<p>Export</p>",
+    text: `<p>Export</p>
+      <button onclick="bloodwaffle.download(new Blob(['ok']), 'report.txt')">Offer file</button>`,
   });
   await click(page, "Exports");
   const frame = page.frameLocator("#widget iframe").locator("p");
@@ -3879,13 +3880,42 @@ async function widgetProposal(t) {
       },
       { size, name },
     );
-    const save = btn(page.getByRole("dialog"), "Save");
+    const save = btn(page.getByRole("alertdialog"), "Save");
     await save.waitFor();
     await until(() => save.isEnabled());
     return save;
   };
   return { ...fixture, frame, token, id, offer };
 }
+
+test("a widget confirmation starts on its heading outside the frame", async (t) => {
+  const { page } = await widgetProposal(t);
+  const downloads = [];
+  page.on("download", (file) => downloads.push(file));
+  const offer = btn(page.frameLocator("#widget iframe"), "Offer file");
+  await offer.press("Enter");
+  const dialog = page.getByRole("alertdialog", { name: "Save this file?" });
+  const heading = page.getByRole("heading", { name: "Save this file?" });
+  await heading.waitFor();
+  assert(await dialog.isVisible());
+  const description = await dialog.evaluate(
+    (el) =>
+      document.getElementById(el.getAttribute("aria-describedby"))?.textContent,
+  );
+  assert.match(description, /Escape to cancel/);
+  await until(() => btn(dialog, "Save").isEnabled());
+  assert(await heading.evaluate((el) => document.activeElement === el));
+  await page.keyboard.press("Enter");
+  assert(await dialog.isVisible());
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(downloads.length, 0);
+  await click(page, "Edit HTML");
+  const editor = page.getByRole("dialog", { name: "Widget HTML" });
+  await editor.waitFor();
+  assert.equal(await editor.getAttribute("aria-describedby"), null);
+  assert.equal(await page.getByRole("alertdialog").count(), 0);
+});
 
 test("a fresh keyboard gesture saves a widget download once after review", async (t) => {
   const { page, offer } = await widgetProposal(t);
@@ -3956,10 +3986,10 @@ test("widget downloads bound file and name sizes, render plain text and keep the
         .then(() => "Unexpected confirmation"),
     ]);
     assert.match(outcome, message);
-    assert.ok(await page.getByRole("dialog").isHidden());
+    assert.ok(await page.locator("dialog[open]").isHidden());
   }
   const save = await offer(4194304, " . .<b>hi</b>\u202e?.txt ");
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("alertdialog");
   assert.equal(await dialog.locator("b").count(), 0);
   assert.match(await dialog.innerText(), /_b_hi__b___\.txt · 4194304 bytes/);
   const event = page.waitForEvent("download");
@@ -4032,6 +4062,8 @@ test("replacing widget markup dismisses a stale download proposal", async (t) =>
   });
   await frame.filter({ hasText: "Updated export" }).waitFor();
   await save.waitFor({ state: "hidden" });
+  const heading = page.getByRole("heading", { name: "Exports", exact: true });
+  assert(await heading.evaluate((el) => document.activeElement === el));
   await page.keyboard.press("Enter");
   assert.equal(downloads.length, 0);
 });
@@ -4104,7 +4136,9 @@ test("widget requests need fresh confirmation after presentation", async (t) => 
   const accept = btn(page, "Run request");
   await accept.waitFor();
   const target = await api(token, { op: "state", id });
-  const summary = await page.getByRole("dialog").innerText();
+  const summary = await page
+    .getByRole("alertdialog", { name: "Run the agent in Requests?" })
+    .innerText();
   assert.ok(summary.includes(target.folder));
   assert.ok(summary.includes(target.models[0]));
   await page.locator("#dialogForm").evaluate((form) => form.requestSubmit());
