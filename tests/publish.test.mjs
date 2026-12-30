@@ -141,7 +141,10 @@ function fixture(
       for (const name of ["Bloodwaffle", "bloodwaffle-server"])
         chmodSync(join(mac, name), 0o755);
       const root = join(dir, "Bloodwaffle.app/Contents/Resources");
-      const bundle = "GhosttyKit_GhosttyTerminal.bundle/Contents/";
+      const base = "GhosttyKit_GhosttyTerminal.bundle/";
+      const flat = fault?.startsWith("flat");
+      const bundle = flat ? base : base + "Contents/";
+      const data = flat ? base : bundle + "Resources/";
       const digest = createHash("sha256").update("fixture").digest("hex");
       const manifest = {
         schema_version: 1,
@@ -156,9 +159,11 @@ function fixture(
       };
       for (const name of [
         bundle + "Info.plist",
-        bundle + "Resources/en.lproj/Localizable.strings",
-        bundle + "Resources/terminfo/78/xterm-ghostty",
-        bundle + "Resources/Ghostty/shell-integration/bash/ghostty.bash",
+        data + "en.lproj/Localizable.strings",
+        (fault === "flat-split" ? base + "Contents/Resources/" : data) +
+          "terminfo/78/xterm-ghostty",
+        data + "Ghostty/shell-integration/bash/ghostty.bash",
+        ...(fault === "flat-both" ? [base + "Contents/Info.plist"] : []),
         "Licenses/ghostty/LICENSE",
         "Licenses/ghostty/source.patch",
         "Licenses/libghostty-spm/LICENSE",
@@ -257,6 +262,8 @@ test("publication rejects swapped architectures, invalid ELF files and lost exec
 
 test("native releases require executable helpers, terminal resources and complete source notices", (t) => {
   for (const fault of [
+    "flat-split",
+    "flat-both",
     "missing-resources",
     "empty",
     "mismatch",
@@ -267,7 +274,7 @@ test("native releases require executable helpers, terminal resources and complet
     bundle(commit, true, fault);
     assert.throws(
       () => verifyArchives(dir, commit, "0.1.6", ["darwin"]),
-      /missing|empty|mismatch|executable/i,
+      /missing|empty|mismatch|executable|ambiguous/i,
     );
   }
   for (const version of ["0.1.5", "0.1.6"]) {
@@ -278,6 +285,12 @@ test("native releases require executable helpers, terminal resources and complet
       2,
     );
   }
+  const { dir, bundle } = fixture(t, { version: "0.1.7" });
+  bundle(commit, true, "flat");
+  assert.equal(
+    verifyArchives(dir, commit, "0.1.7", ["darwin"]).digests.size,
+    2,
+  );
 });
 
 test("publication requires complete installable notices in both packages", (t) => {
