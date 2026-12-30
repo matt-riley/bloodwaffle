@@ -311,6 +311,12 @@ async function integrationBinary() {
   return process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
 }
 
+// Start the longest case first so the shorter Git and API cases can overlap it.
+test(
+  "native store drives an isolated Blood server and streaming model",
+  streamingStore,
+);
+
 test("native request contract matches shared fixtures and the live API", async (t) => {
   const binary = await integrationBinary();
   await contracts(
@@ -507,7 +513,7 @@ test("native connection lifetime and bounded responses", async (t) => {
   );
 });
 
-test("native store drives an isolated Blood server and streaming model", async (t) => {
+async function streamingStore(t) {
   const turns = [];
   const checks = [];
   const { link, base, providerBase, requests, folder } = await setup(t, {
@@ -718,4 +724,4 @@ test("native store drives an isolated Blood server and streaming model", async (
   }
   assert.match(requests[1][0].content, /Native settings integration/);
   assert.ok(!JSON.stringify(requests).includes("disposable-server-only"));
-});
+}
