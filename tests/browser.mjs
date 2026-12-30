@@ -2513,6 +2513,20 @@ async function pairedTurn(t, approval = false) {
     token: (await api(token, { op: "pair", subject: 1 })).token,
   });
   const peer = await anotherDevice(t, page, url, login.token);
+  // A new route can only pause future polls. Track both devices before
+  // Stop so an earlier state read cannot reach the closed listener.
+  const reads = new Set();
+  for (const device of [page, peer]) {
+    device.on("request", (request) => {
+      if (
+        request.url().endsWith("/api") &&
+        request.postDataJSON()?.op === "state"
+      )
+        reads.add(request);
+    });
+    device.on("requestfinished", (request) => reads.delete(request));
+    device.on("requestfailed", (request) => reads.delete(request));
+  }
   await page.goto(url);
   const ready = (p, round) =>
     approval
@@ -2532,6 +2546,7 @@ async function pairedTurn(t, approval = false) {
           ? route.fulfill({ status: 204 })
           : route.fallback();
       for (const p of [page, peer]) await p.route("**/api", pause);
+      await until(() => reads.size === 0);
       await fixture.stop();
       await fixture.start();
       for (const p of [page, peer]) await p.unroute("**/api", pause);
