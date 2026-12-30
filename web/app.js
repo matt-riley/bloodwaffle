@@ -1,5 +1,6 @@
 import { activity, activityMarks, replyAnnouncement } from "./activity.js";
 import { setupPanes } from "./panes.js";
+import { workspaceSearch } from "./search.js";
 import {
   downloadName,
   saveDownload,
@@ -3642,111 +3643,109 @@ async function defaults(p) {
       modal.querySelector('[name="trust"]').checked = false;
     };
 }
-function searchResult(r, index) {
-  const kind =
-      r.kind === "project"
-        ? "space"
-        : r.kind === "global"
-          ? "all spaces"
-          : r.kind,
-    snippet =
-      r.kind === "document" ? r.snippet?.replace(/^#{1,6}\s+/, "") : r.snippet;
-  return (
-    '<button type="button" class="row" role="option" tabindex="-1" aria-selected="false" id="result' +
-    index +
-    '" data-act="hit" data-id="' +
-    r.id +
-    "-" +
-    (r.event || 0) +
-    '">' +
-    icon(r.kind === "message" ? "chat" : itemIcon(r)) +
-    '<span class="user">' +
-    ell(r.name) +
-    '<small class="ellipsis">' +
-    esc(kind[0].toUpperCase() + kind.slice(1)) +
-    (snippet ? " · " + esc(snippet) : "") +
-    "</small></span></button>"
-  );
+function workspaceCommands() {
+  const commands = [];
+  if (
+    state.rows.some(
+      (r) => r.active && r.role >= 2 && ["global", "project"].includes(r.kind),
+    )
+  )
+    commands.push({ key: "new", label: "New session", icon: "plus" });
+  if (worker(item())) {
+    if (panel !== "changes")
+      commands.push({ key: "changes", label: "Show Changes", icon: "git" });
+    if (panel !== "files")
+      commands.push({ key: "browse", label: "Show Files", icon: "file" });
+    if (planDocument() && panel !== "plan")
+      commands.push({ key: "show-plan", label: "Show Plan", icon: "list" });
+  }
+  if (decisions().length)
+    commands.push({ key: "inbox", label: "Needs you", icon: "inbox" });
+  if (item()?.active && item().role === 4)
+    commands.push({ key: "share", label: "Share", icon: "share" });
+  commands.push({ key: "settings", label: "Settings", icon: "settings" });
+  return commands;
 }
 function search() {
-  dialog(
-    "Search",
-    '<input id="query" role="combobox" aria-label="Search" aria-controls="results" aria-autocomplete="list" aria-expanded="false" placeholder="Find spaces, documents or messages…" autocomplete="off">' +
-      '<div id="results" class="menu" role="listbox" aria-label="Search results" hidden></div>' +
-      '<div id="searchHint" class="small dim" role="status"></div>',
-  );
-  const query = $("#query"),
-    results = $("#results"),
-    hint = $("#searchHint");
-  let request = 0,
-    active,
-    openFirst = false,
-    timer;
-  function select(option) {
-    active?.classList.remove("chosen");
-    active?.setAttribute("aria-selected", "false");
-    active = option;
-    active.classList.add("chosen");
-    active.setAttribute("aria-selected", "true");
-    query.setAttribute("aria-activedescendant", active.id);
-    active.scrollIntoView({ block: "nearest" });
+  const place = selected,
+    start = instance,
+    folder = state.folder;
+  const duplicates = new Set();
+  const names = new Set();
+  for (const p of state.rows) {
+    if (names.has(p.name)) duplicates.add(p.name);
+    names.add(p.name);
   }
-  function updateResults() {
-    const text = query.value.trim(),
-      id = ++request;
-    const current = () => id === request && modal.open && query.isConnected;
-    clearTimeout(timer);
-    active = null;
-    openFirst = false;
-    query.removeAttribute("aria-activedescendant");
-    query.setAttribute("aria-expanded", "false");
-    results.hidden = true;
-    results.replaceChildren();
-    hint.textContent = "Searching…";
-    timer = setTimeout(load, text ? 100 : 0);
-    async function load() {
-      if (!current()) return;
-      let rows;
-      try {
-        rows = await api("search", { text });
-      } catch (error) {
-        if (current()) hint.textContent = error.message;
+  function describe(hit) {
+    // Resolve every part of the path against the current permission-filtered
+    // snapshot. A direct grant is allowed to have no parent at all.
+    const p = row(hit.id);
+    if (!p) return;
+    const type = hit.event ? "Message" : placeTypes[p.kind];
+    const path = ancestors(p)
+      .map((parent) => parent.name)
+      .join(" / ");
+    return {
+      id: p.id,
+      event: hit.event || 0,
+      icon: hit.event ? "chat" : itemIcon(p),
+      label: p.name,
+      detail: [
+        type,
+        path,
+        duplicates.has(p.name) ? "#" + p.id : "",
+        p.active ? "" : "Archived",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      snippet: hit.snippet?.replace(/^#{1,6}\s+/, ""),
+    };
+  }
+  workspaceSearch({
+    modal,
+    dialog,
+    icon,
+    commands: workspaceCommands,
+    describe,
+    recent: () =>
+      state.rows
+        .filter((p) => p.active)
+        .sort(
+          (a, b) =>
+            Number(b.id === selected) - Number(a.id === selected) ||
+            b.updated - a.updated ||
+            a.id - b.id,
+        )
+        .slice(0, 12)
+        .map(describe),
+    lookup: (text) => api("search", { text }),
+    open(result) {
+      if (
+        navigation ||
+        selected !== place ||
+        start !== instance ||
+        (result.key
+          ? !workspaceCommands().some((c) => c.key === result.key) ||
+            folder !== state.folder
+          : !row(result.id))
+      ) {
+        toast("This result changed. Reopen search.", true);
         return;
       }
-      if (!current()) return;
-      if (!rows.length) {
-        hint.textContent = "No results. Try a shorter search.";
-        return;
+      modal.close();
+      setDrawer(false);
+      if (!result.key)
+        return run(() => act("hit", result.id + "-" + result.event));
+      if (["show-plan", "changes", "browse"].includes(result.key)) {
+        if (activeReview && activeReview.folder !== folder) {
+          closePanel();
+          return toast("The project folder changed. Reopen review.", true);
+        }
+        reviewFolder = folder;
       }
-      results.innerHTML = rows.map(searchResult).join("");
-      results.hidden = false;
-      query.setAttribute("aria-expanded", "true");
-      select(results.firstElementChild);
-      const count = rows.length;
-      hint.textContent =
-        (count === 100 ? "First 100" : count) +
-        (count === 1 ? " result" : " results") +
-        " · ↑ ↓ to select · Enter to open";
-      if (openFirst && document.activeElement === query) active.click();
-    }
-  }
-  query.oninput = updateResults;
-  query.onkeydown = (e) => {
-    if (e.isComposing) return;
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (active) active.click();
-      else openFirst = true;
-    } else if (active && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-      e.preventDefault();
-      select(
-        e.key === "ArrowDown"
-          ? active.nextElementSibling || results.firstElementChild
-          : active.previousElementSibling || results.lastElementChild,
-      );
-    }
-  };
-  updateResults();
+      run(() => act(result.key, String(place)));
+    },
+  });
 }
 function choices(trigger) {
   const p = item(),
@@ -4927,11 +4926,19 @@ async function act(key, value, size, trigger) {
       break;
     case "hit": {
       const [target, event] = value.split("-").map(Number);
-      await navigate(target);
-      if (event)
-        $('#transcript [data-event="' + event + '"]')?.scrollIntoView({
-          block: "center",
-        });
+      if (!(await navigate(target))) break;
+      const message =
+        event && target === selected
+          ? $('#transcript [data-event="' + event + '"]')
+          : null;
+      if (message) {
+        message.scrollIntoView({ block: "center" });
+        focusHeading(message);
+      } else {
+        focusHeading($("#currentPlace"));
+        if (event || selected !== target)
+          toast("This result is no longer available.", true);
+      }
       break;
     }
     case "filter":
@@ -5383,7 +5390,13 @@ document.addEventListener("keydown", (e) => {
     e.target.closest?.('[role="menu"]')
   )
     return;
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+  if (
+    (e.metaKey || e.ctrlKey) &&
+    !e.shiftKey &&
+    !e.altKey &&
+    !e.target.closest?.(".xterm,#editor,[contenteditable=true]") &&
+    e.key.toLowerCase() === "k"
+  ) {
     e.preventDefault();
     if (!modal.open) search();
     else $("#query")?.select();
