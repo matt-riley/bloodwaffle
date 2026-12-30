@@ -572,6 +572,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        edit.addItem(WorkspaceTextView.findMenuItem())
         let view = menu("View")
         for action in WorkspaceCommand.allCases {
             if action == .search || action == .sidebar { view.addItem(.separator()) }

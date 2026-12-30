@@ -58,6 +58,7 @@ struct NativeIntegration {
 
         _ = NSApplication.shared
         verifyVimOperators()
+        try await verifyEditorNavigation()
         verifyRichMarkdown()
         let sourcePath = "Samples/edit.swift"
         let source = try await api.files(id: space.id, path: sourcePath)

@@ -49,7 +49,9 @@ struct SourceSyntax: Sendable {
         case "html", "htm":
             language = "HTML"
             words += " function from extends typeof instanceof undefined of delete yield finally"
-        case "css", "scss", "less": language = ext.uppercased()
+        case "css", "scss", "less":
+            language = ext.uppercased()
+            if ext == "css" { line = "" }
         case "sql":
             language = "SQL"
             line = "--"
@@ -93,7 +95,7 @@ struct SourceSyntax: Sendable {
                 i += 1
                 while letter(at(i)) || digit(at(i)) || at(i) == 45 { i += 1 }
                 style = .type
-            } else if c == marker[0] && (marker.count == 1 || at(i) == marker[1]) {
+            } else if c == marker.first && (marker.count == 1 || at(i) == marker[1]) {
                 while i < source.count && !newline(at(i)) { i += 1 }
                 style = .comment
             } else if block && c == 47 && at(i) == 42 {
@@ -102,6 +104,12 @@ struct SourceSyntax: Sendable {
                 i = min(i + 2, source.count)
                 style = .comment
             } else if c == 34 || c == 39 || c == 96 {
+                if language == "RS", c == 39, letter(at(i)) || at(i) >= 128 {
+                    // A Rust lifetime or loop label has no closing quote.
+                    var end = i + 1
+                    while letter(at(end)) || digit(at(end)) || at(end) >= 128 { end += 1 }
+                    if at(end) != 39 { i = end; continue }
+                }
                 let triple = at(i) == c && at(i + 1) == c
                 if triple { i += 2 }
                 while i < source.count {
