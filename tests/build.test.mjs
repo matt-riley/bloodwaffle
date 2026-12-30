@@ -5,12 +5,13 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import test from "node:test";
 
 function checkout(t) {
@@ -99,6 +100,34 @@ for (const [file, side] of [
     }
   });
 }
+
+test("the icon compiler resolves the current checkout even with a different working directory", (t) => {
+  const stage = mkdtempSync(join(tmpdir(), "bw icon "));
+  t.after(() => rmSync(stage, { recursive: true, force: true }));
+  writeFileSync(
+    join(stage, "xcrun"),
+    '#!/bin/sh\ncd /\nprintf "%s\\n" "$@"\n',
+    {
+      mode: 0o700,
+    },
+  );
+  const result = spawnSync(
+    "sh",
+    ["scripts/compile-icon.sh", relative(process.cwd(), stage)],
+    {
+      encoding: "utf8",
+      env: { ...process.env, PATH: stage + ":" + process.env.PATH },
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const args = result.stdout.trimEnd().split("\n");
+  assert.equal(args[args.indexOf("--compile") + 1], realpathSync(stage));
+  assert.equal(
+    args[args.indexOf("--output-partial-info-plist") + 1],
+    join(realpathSync(stage), "Info.plist"),
+  );
+  assert.equal(args.at(-1), join(realpathSync("."), "mac/Bloodwaffle.icon"));
+});
 
 test("the legacy icon contains all Mac sizes", () => {
   const icon = readFileSync("mac/Bloodwaffle.icns");
