@@ -6,7 +6,7 @@ struct MarkdownText: View {
 
     var body: some View {
         let blocks = NativeMarkdown(source).blocks
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
                 switch blocks[index] {
                 case .paragraph(let value): paragraph(value)
@@ -19,11 +19,7 @@ struct MarkdownText: View {
     }
 
     private func paragraph(_ value: Paragraph) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            if value.quoted {
-                Capsule().fill(.secondary.opacity(0.5)).frame(width: 3)
-                    .accessibilityHidden(true)
-            }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let marker = value.marker { Text(verbatim: marker).monospacedDigit() }
             if let checked = value.checked {
                 Image(systemName: checked ? "checkmark.square.fill" : "square")
@@ -32,7 +28,7 @@ struct MarkdownText: View {
             }
             if value.code {
                 ScrollView(.horizontal) {
-                    Text(value.text).font(.system(.callout, design: .monospaced)).fixedSize().padding(10)
+                    Text(value.displayText).font(.system(.callout, design: .monospaced)).fixedSize().padding(10)
                 }
                 .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
             } else if let level = value.heading {
@@ -42,8 +38,16 @@ struct MarkdownText: View {
                 Text(value.text).lineSpacing(3)
             }
         }
-        .padding(.leading, CGFloat(min(value.depth, 20)) * 18)
         .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, value.quoted ? 11 : 0)
+        .overlay(alignment: .topLeading) {
+            if value.quoted {
+                Capsule().fill(.secondary.opacity(0.5)).frame(width: 3)
+                    .padding(.vertical, 2)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.leading, CGFloat(min(value.depth, 20)) * 18)
         .accessibilityElement(children: .combine)
     }
 
@@ -53,17 +57,24 @@ struct MarkdownText: View {
                 ForEach(table.rows.indices, id: \.self) { row in
                     GridRow {
                         ForEach(table.alignments.indices, id: \.self) { column in
-                            let text = column < table.rows[row].count ? table.rows[row][column] : AttributedString()
-                            let alignment = table.alignments[column]
+                            let text = table.cell(row: row, column: column)
+                            let columnAlignment = table.alignments[column]
+                            let alignment: Alignment = columnAlignment == .right ? .trailing :
+                                columnAlignment == .center ? .center : .leading
+                            let header = String(table.cell(row: 0, column: column).characters)
+                            let content = text.characters.isEmpty ? "Empty" : String(text.characters)
                             Text(text).fontWeight(row == 0 ? .semibold : .regular)
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .gridColumnAlignment(alignment == .right ? .trailing : alignment == .center ? .center : .leading)
+                                .padding(.horizontal, 10)
+                                .frame(maxWidth: .infinity, minHeight: 18, alignment: alignment)
+                                .padding(.vertical, 6)
+                                .accessibilityLabel(row == 0 || header.isEmpty ? content : "\(header), \(content)")
+                                .accessibilityAddTraits(row == 0 ? .isHeader : [])
                         }
                     }
                     .background(.secondary.opacity(row == 0 ? 0.13 : row.isMultiple(of: 2) ? 0.05 : 0))
-                    .accessibilityElement(children: .combine)
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
         }.overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
     }
 }

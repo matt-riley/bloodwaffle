@@ -13,6 +13,12 @@ struct NativeMarkdown {
         var quoted = false
         var code = false
 
+        var displayText: AttributedString {
+            // Foundation terminates each code block with a newline, even for an open fence.
+            guard code, text.characters.last == "\n" else { return text }
+            return AttributedString(text[text.startIndex..<text.characters.index(before: text.endIndex)])
+        }
+
         mutating func recognizeTask() {
             guard marker != nil else { return }
             let prefix = String(text.characters.prefix(4)).lowercased()
@@ -26,6 +32,12 @@ struct NativeMarkdown {
     struct Table {
         var rows: [[AttributedString]] = []
         let alignments: [PresentationIntent.TableColumn.Alignment]
+
+        func cell(row: Int, column: Int) -> AttributedString {
+            let cells = rows[row]
+            return column < cells.count ? cells[column] : AttributedString()
+        }
+
         mutating func add(_ text: AttributedString, row: Int, column: Int) {
             guard column >= 0, column < alignments.count, row >= 0 else { return }
             while rows.count <= row { rows.append([]) }

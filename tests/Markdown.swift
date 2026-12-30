@@ -55,5 +55,48 @@ c ![waffle](https://bad.invalid/pixel)
         precondition(table.count == 1 && table[0].rows.count == 3)
         precondition(table[0].rows.map { $0.map { String($0.characters) } } ==
                      [["Lang", "Count"], ["Swift", "42"], ["Blood", "10"]])
+
+        let mixed = NativeMarkdown("""
+        > > Nested
+        > > quote
+
+        - [x] Checked
+
+        A paragraph
+
+        | A | B | C |
+        |---|---|---|
+        | one || three |
+        | short |
+        | two | four | six |
+
+        ~~~
+        line
+
+        ~~~
+        """)
+        guard mixed.blocks.count == 5,
+              case .paragraph(let quote) = mixed.blocks[0],
+              case .paragraph(let task) = mixed.blocks[1],
+              case .paragraph(let prose) = mixed.blocks[2],
+              case .table(let grid) = mixed.blocks[3],
+              case .paragraph(let fence) = mixed.blocks[4] else {
+            preconditionFailure("Unexpected mixed reply structure")
+        }
+        precondition(quote.quoted && String(quote.displayText.characters) == "Nested\nquote")
+        precondition(task.checked == true && String(task.displayText.characters) == "Checked")
+        precondition(String(prose.displayText.characters) == "A paragraph")
+        precondition(grid.rows.count == 4 && grid.alignments.count == 3)
+        precondition(grid.cell(row: 1, column: 1).characters.isEmpty)
+        precondition(String(grid.cell(row: 1, column: 2).characters) == "three")
+        precondition(grid.cell(row: 2, column: 2).characters.isEmpty)
+        precondition(String(grid.cell(row: 3, column: 2).characters) == "six")
+        precondition(fence.code && String(fence.displayText.characters) == "line\n")
+        for source in ["~~~\nline\n~~~", "~~~\nline", "~~~\nline\n"] {
+            guard case .paragraph(let code) = NativeMarkdown(source).blocks.first else {
+                preconditionFailure("Missing code block")
+            }
+            precondition(code.code && String(code.displayText.characters) == "line")
+        }
     }
 }
