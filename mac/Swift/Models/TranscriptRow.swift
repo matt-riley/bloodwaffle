@@ -87,11 +87,11 @@ extension Entry {
         if kind == "verification" || kind == "drift" { return author == 0 }
         guard author != 0 else { return false }
         if kind == "notice" { return text.hasPrefix("Approved ") || text.hasPrefix("Declined ") }
-        return ["message", "request", "approved", "declined", "steer", "follow_up"].contains(kind)
+        return ["message", "request", "approved", "dismissed", "steer", "follow_up"].contains(kind)
     }
 
     fileprivate var routineSuccess: Bool {
-        guard kind == "tool", author == 0, !detail.contains("[redacted]"),
+        guard kind == "tool", author == 0, !detail.contains("[redacted]"), !text.contains("[redacted]"),
               let input = ToolInput.parse(detail) else { return false }
         switch name {
         case "read", "file_outline": return input.path?.isEmpty == false

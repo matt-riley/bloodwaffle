@@ -43,19 +43,20 @@ extension NativeIntegration {
     }
 
     static func verifyDecisionRoutes() throws {
-        func snapshot(work: Bool = true, role: Int = 2, seconds: Int = 30) throws -> Snapshot {
+        func snapshot(work: Bool = true, role: Int = 2, seconds: Int = 30,
+                      tool: String = "bash", message: String = #"{"command":"echo note"}"#) throws -> Snapshot {
             let item: [String: Any] = [
                 "id": 8, "parent": 0, "role": role, "updated": 1, "pending": 2, "pendingEvent": 42,
                 "version": 1, "name": "Notes", "kind": "session", "active": true, "running": true,
                 "pinned": false, "archived": false, "awaitingTool": true
             ]
-            let dialog: [String: Any] = ["id": "tool", "title": "", "message": "", "reason": "",
-                                        "method": "shell", "options": []]
+            let dialog: [String: Any] = ["id": "tool", "title": "", "message": message, "reason": "",
+                                        "method": "confirm", "options": []]
             let data: [String: Any] = [
                 "revision": 1, "selected": 8, "who": 1, "name": "Alex", "model": "", "thinking": "",
                 "folder": "", "status": "", "modelError": "", "text": "", "work": work,
                 "failed": false, "loading": false, "rows": [item], "actions": [], "events": [], "models": [],
-                "live": ["partial": "", "tool": "", "progress": "", "dialogs": [dialog],
+                "live": ["partial": "", "tool": tool, "progress": "", "dialogs": [dialog],
                          "approvalMs": seconds * 1000], "online": []
             ]
             return try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: data))
@@ -67,6 +68,22 @@ extension NativeIntegration {
         let expired = try snapshot(seconds: 0)
         let review = ToolDecisionReview(state)!
         precondition(review.matches(state) && !review.matches(expired))
+        precondition(review.canSubmit && review.canExpandInline)
+        let withheld = #"{"withheld":true,"command":"not-a-preview"}"#
+        let hidden = try snapshot(message: withheld)
+        let hiddenReview = ToolDecisionReview(hidden)!
+        precondition(!hiddenReview.canSubmit && !hiddenReview.canExpandInline && hiddenReview.summary == "bash")
+        precondition(ToolInput.parse(withheld) == nil)
+        precondition(ToolInput.isWithheld(#"{"withheld":true,"command":"unfinished"#))
+        precondition(ToolInput.isWithheld(#"{"\u0077ithheld":true}"#))
+        precondition(!ToolInput.isWithheld(#"{"command":"echo withheld"}"#))
+        for malformed in ["", "{", "{}", #"{"command":" "}"#] {
+            let invalid = try snapshot(message: malformed)
+            precondition(ToolDecisionReview(invalid)?.canSubmit == false)
+        }
+        let unknown = try snapshot(tool: "unfamiliar")
+        precondition(ToolDecisionReview(unknown)?.canSubmit == false)
+        precondition(!review.matches(hidden))
         precondition(expired.needsYouCount == 2 && expired.reviewRoutes.count == 1)
         let tool = state.reviewRoutes.first { $0.event == nil }!
         precondition(tool.matches(state) && !tool.matches(expired))

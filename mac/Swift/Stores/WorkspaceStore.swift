@@ -1181,7 +1181,7 @@ final class WorkspaceStore {
     func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil) async {
         guard let detail, let review = ToolDecisionReview(detail), review.session == id, review.decision == decision,
               review.decision.message.utf8.elementsEqual(decision.message.utf8),
-              turn == nil || turn == review.turn, canAnswer(review) else { return }
+              turn == nil || turn == review.turn, !allow || review.canSubmit, canAnswer(review) else { return }
         await write {
             _ = try await api.perform(Command.turn("dialog", id: id, turn: review.turn,
                                                    name: decision.id, flag: allow, text: text))

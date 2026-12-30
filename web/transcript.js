@@ -62,11 +62,10 @@ export function transcriptGroups(events) {
     const valid = Number.isSafeInteger(event.id) && event.id > last;
     last = event.id;
     if (!valid) inTurn = false;
-    else if (
-      event.kind === "prompt" ||
-      (event.kind === "notice" && event.author > 0)
-    )
-      inTurn = event.author > 0;
+    else if (startsTurn(event)) inTurn = true;
+    else if (event.kind === "notice")
+      inTurn =
+        inTurn && event.author > 0 && /^(Approved|Declined) /.test(event.text);
     else if (
       ![
         "tool",

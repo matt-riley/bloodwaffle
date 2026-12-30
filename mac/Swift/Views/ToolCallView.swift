@@ -53,7 +53,11 @@ struct ToolCallView: View {
                 if entry.detail.isEmpty && entry.text.isEmpty {
                     Label("Details require machine access.", systemImage: "lock")
                 } else {
-                    ToolArguments(name: entry.name, raw: entry.detail, input: input)
+                    if input == nil && ToolInput.isWithheld(entry.detail) {
+                        Label("Arguments withheld", systemImage: "lock")
+                    } else {
+                        ToolArguments(name: entry.name, raw: entry.detail, input: input)
+                    }
                     if entry.text.isEmpty {
                         Text("Empty result").font(textSize.metadata).foregroundStyle(Reading.secondary)
                     } else {

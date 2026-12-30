@@ -29,14 +29,19 @@ struct ToolDecisionReview: Identifiable {
             state.live.approvalSeconds != 0
     }
 
-    var canExpandInline: Bool {
-        guard decision.method == "confirm", let input, !decision.message.contains("[redacted]") else { return false }
+    var canSubmit: Bool {
+        guard decision.method == "confirm" else { return true }
+        guard let input else { return false }
         switch tool {
-        case "bash": return input.command != nil
-        case "write": return input.path != nil && input.content != nil
-        case "edit": return input.path != nil && !input.replacements.isEmpty
+        case "bash": return input.command?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        case "write": return input.path?.isEmpty == false && input.content != nil
+        case "edit": return input.path?.isEmpty == false && !input.replacements.isEmpty
         default: return false
         }
+    }
+
+    var canExpandInline: Bool {
+        decision.method == "confirm" && canSubmit && !decision.message.contains("[redacted]")
     }
 
     var question: String {
@@ -71,7 +76,17 @@ struct ToolInput: Decodable {
     }
 
     static func parse(_ text: String) -> Self? {
-        try? JSONDecoder().decode(Self.self, from: Data(text.utf8))
+        guard !isWithheld(text) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: Data(text.utf8))
+    }
+
+    static func isWithheld(_ text: String) -> Bool {
+        guard text.contains("withheld") || text.contains(#"\u"#) else { return false }
+        if let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
+            return object["withheld"] != nil
+        }
+        // A projected record may end before the JSON closes.
+        return text.range(of: #""withheld"\s*:"#, options: .regularExpression) != nil
     }
 
     // Keep each exact replacement separate. These are snippets and can start
