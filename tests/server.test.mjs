@@ -450,6 +450,46 @@ for (const outcome of ["stop", "provider error", "crash"]) {
   });
 }
 
+for (const op of ["steer", "follow_up"]) {
+  test(
+    op + " stays unsent when local instruction loading fails before dispatch",
+    async (t) => {
+      let release;
+      const wait = new Promise((resolve) => (release = resolve));
+      t.after(release);
+      const { call, requests, done, folder, stop, start } = await agent(t, {
+        respond: async (_, turn) => {
+          if (turn === 1) await wait;
+          return { text: "Done." };
+        },
+      });
+      await call("defaults", { id: 2, folder, flag: true });
+      const { id } = await call("prompt", { id: 2, text: "Start" });
+      await until(() => requests.length === 1);
+      await call(op, { id, text: "Queued question" });
+      const path = join(folder, "AGENTS.md");
+      await writeFile(path, Buffer.from([255]));
+      release();
+      const failed = await done(id);
+      assert.match(failed.events.at(-1).text, /Cannot load AGENTS.md/);
+      assert.equal(failed.events.find((e) => e.kind === op).delivery, "unsent");
+      assert.equal(requests.length, 1);
+      await stop();
+      await start();
+      const restored = await call("state", { id });
+      assert.equal(
+        restored.events.find((e) => e.kind === op).delivery,
+        "unsent",
+      );
+      await writeFile(path, "Valid instructions");
+      await call("prompt", { id, text: "Continue" });
+      await done(id);
+      assert.equal(requests.length, 2);
+      assert.doesNotMatch(JSON.stringify(requests[1]), /Queued question/);
+    },
+  );
+}
+
 test("a collaborator's queued instructions stay unsent if their machine access is revoked", async (t) => {
   let release;
   const wait = new Promise((resolve) => (release = resolve));
@@ -2215,10 +2255,8 @@ for (const outcome of ["HTTP 503", "blank reply", "stop", "crash"]) {
             };
           if (turn === 2) return { text: answer };
           if (turn === 3 && outcome === "blank reply") return { text: " \n" };
-          if (turn === 3)
-            return outcome === "HTTP 503"
-              ? { status: 503 }
-              : { text: "Partial replacement", hold: true };
+          if (turn <= 5 && outcome === "HTTP 503") return { status: 503 };
+          if (turn === 3) return { text: "Partial replacement", hold: true };
           return { text: "Continuing." };
         },
       });
@@ -2243,18 +2281,25 @@ for (const outcome of ["HTTP 503", "blank reply", "stop", "crash"]) {
       };
       const result = await done(id);
       check(result);
-      if (outcome === "HTTP 503")
+      if (outcome === "HTTP 503") {
         assert.match(result.events.at(-1).text, /503/);
+        assert.equal(requests.length, 5);
+        assert.deepEqual(requests[2], requests[3]);
+        assert.deepEqual(requests[2], requests[4]);
+      }
       assert.equal(requests[2].at(-2).content, answer);
       await stop();
       await start();
       check(await call("state", { id }));
       await call("prompt", { id, text: "Continue" });
       await done(id);
-      assert.equal(requests.length, 4);
-      assert.equal(requests[3].filter((m) => m.content === answer).length, 1);
+      assert.equal(requests.length, outcome === "HTTP 503" ? 6 : 4);
+      assert.equal(
+        requests.at(-1).filter((m) => m.content === answer).length,
+        1,
+      );
       assert.doesNotMatch(
-        JSON.stringify(requests[3]),
+        JSON.stringify(requests.at(-1)),
         /Verification reminder|Partial replacement/,
       );
     },
@@ -4116,7 +4161,7 @@ test("a broken connection retries only before output, pending input or tool exec
             "tool_calls",
           ),
         );
-      httpFailure(res, 502, "After tool");
+      res.destroy();
     },
   });
   const { id } = await call("prompt", { id: 2, text: "Try" });
@@ -4129,8 +4174,165 @@ test("a broken connection retries only before output, pending input or tool exec
   await call("prompt", { id, text: "Use tool" });
   const final = await done(id);
   assert.equal(requests.length, 5);
-  assert.match(final.events.at(-1).text, /HTTP 502.*After tool/);
+  assert.match(final.events.at(-1).text, /connection failed/i);
   assert.equal(final.events.filter((e) => e.kind === "tool").length, 1);
+});
+
+const readAndWrite = () =>
+  chatEvent(
+    {
+      tool_calls: [
+        {
+          index: 0,
+          id: "read",
+          function: { name: "read", arguments: '{"path":"input.txt"}' },
+        },
+        {
+          index: 1,
+          id: "write",
+          function: {
+            name: "write",
+            arguments: '{"path":"once.txt","content":"once"}',
+          },
+        },
+      ],
+    },
+    "tool_calls",
+  );
+
+test("later overload and context rejections retry one request without replaying tools", async (t) => {
+  const { call, done, folder, requests, stop, start } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1)
+        return stream(res, chatEvent({ content: "Before" }, "stop"));
+      if (turn === 2) return stream(res, readAndWrite());
+      if (turn === 3) return httpFailure(res, 502, "After tool");
+      if (turn === 4)
+        return httpFailure(res, 400, "maximum context length exceeded");
+      stream(res, chatEvent({ content: "Recovered" }, "stop"), {
+        choices: [],
+        usage: { prompt_tokens: 100, completion_tokens: 11 },
+      });
+    },
+  });
+  await writeFile(join(folder, "input.txt"), "a read");
+  const { id } = await call("prompt", { id: 2, text: "Earlier prompt" });
+  await done(id);
+  await call("prompt", { id, text: "Use both" });
+  const result = await done(id);
+  assert.equal(result.events.at(-1).text, "Recovered");
+  assert.equal(requests.length, 5);
+  assert.deepEqual(requests[2], requests[3]);
+  assert(requests[3].some((m) => m.content === "Earlier prompt"));
+  assert(!requests[4].some((m) => m.content === "Earlier prompt"));
+  assert.deepEqual(requests[4].slice(1), requests[3].slice(-4));
+  assert.deepEqual(
+    result.events.filter((e) => e.kind === "tool").map((e) => e.name),
+    ["read", "write"],
+  );
+  assert(!result.events.some((e) => e.kind === "recovery"));
+  assert.equal(result.usage.inputTokens, 100);
+  assert.equal(result.usage.outputTokens, 11);
+  assert(result.usage.omitted > 0);
+  await stop();
+  await start();
+  assert.equal(await readFile(join(folder, "once.txt"), "utf8"), "once");
+  assert.equal(
+    (await call("state", { id })).events.filter((e) => e.kind === "tool")
+      .length,
+    2,
+  );
+  assert.equal(requests.length, 5);
+});
+
+for (const interruption of [
+  "steer",
+  "follow_up",
+  "abort",
+  "restart",
+  "settings",
+  "instructions",
+  "provider",
+]) {
+  test(
+    "a later retry stops on " + interruption + " and never repeats a write",
+    async (t) => {
+      const { call, done, folder, dir, requests, crash, start } = await agent(
+        t,
+        {
+          onModel({ res, turn }) {
+            if (turn === 1) return stream(res, readAndWrite());
+            if (turn === 2)
+              return httpFailure(res, 429, "Busy", { "Retry-After": "1" });
+            stream(res, chatEvent({ content: "Unexpected retry" }, "stop"));
+          },
+        },
+      );
+      await writeFile(join(folder, "input.txt"), "input");
+      await call("defaults", { id: 2, folder, flag: true });
+      const { id } = await call("prompt", { id: 2, text: "Write once" });
+      await until(
+        async () =>
+          (await call("state", { id })).live.tool.includes("Retrying"),
+        4000,
+      );
+      if (interruption === "restart") {
+        await crash();
+        await start();
+      } else if (interruption === "settings") {
+        await call("coding", { id: 2, coding: { own: true, write: false } });
+      } else if (interruption === "instructions") {
+        await writeFile(join(folder, "AGENTS.md"), "Use new instructions");
+      } else if (interruption === "provider") {
+        await writeFile(
+          join(dir, "models.json"),
+          JSON.stringify({ providers: {} }),
+        );
+        await call("models");
+      } else {
+        await call(interruption, { id, text: "A new input" });
+      }
+      const state = await done(id);
+      assert.equal(requests.length, 2);
+      assert.equal(await readFile(join(folder, "once.txt"), "utf8"), "once");
+      assert.equal(state.events.filter((e) => e.kind === "tool").length, 2);
+      assert.match(
+        state.events.find((e) => e.kind === "recovery").text,
+        /Finished: read, write/,
+      );
+      if (["steer", "follow_up"].includes(interruption))
+        assert.equal(
+          state.events.find((e) => e.kind === interruption).delivery,
+          "unsent",
+        );
+      if (["settings", "instructions", "provider"].includes(interruption))
+        assert.match(state.events.at(-1).text, /changed/i);
+    },
+  );
+}
+
+test("later provider errors after partial output retain reported usage and do not retry", async (t) => {
+  const { call, done, folder, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1) return stream(res, readAndWrite());
+      stream(
+        res,
+        {
+          ...chatEvent({ content: "Partial" }),
+          usage: { prompt_tokens: 72, completion_tokens: 4 },
+        },
+        { error: { message: "HTTP 503" } },
+      );
+    },
+  });
+  await writeFile(join(folder, "input.txt"), "input");
+  const { id } = await call("prompt", { id: 2, text: "Try once" });
+  const state = await done(id);
+  assert.equal(requests.length, 2);
+  assert.match(state.events.at(-1).text, /503/);
+  assert.match(state.events.at(-2).text, /Interrupted.*Partial/s);
+  assert.equal(state.usage.inputTokens, 72);
+  assert.equal(state.usage.outputTokens, 4);
 });
 
 test("a retry wait is cancellable and never absorbs a new queued instruction", async (t) => {
@@ -5930,6 +6132,38 @@ test("steering during verification preserves the original answer before the new 
   } finally {
     release();
   }
+});
+
+test("a queued question after a completed revision keeps the new plan without a discussion notice", async (t) => {
+  let release;
+  const wait = new Promise((resolve) => (release = resolve));
+  t.after(release);
+  const revised = "# Revised\n## Verification\nRun the suite.";
+  const { call, done, requests } = await agent(t, {
+    respond: async (_, turn) => {
+      if (turn === 1) return { text: "# Draft\n## Verification\nCheck it." };
+      if (turn === 2) {
+        await wait;
+        return { text: revised };
+      }
+      return { text: "The suite covers both changes." };
+    },
+  });
+  const { id } = await call("plan", { id: 2, text: "Plan it" });
+  const doc = (await done(id)).actions.find((a) => a.op === "open").id;
+  await call("prompt", { id, text: "/plan Revise the checks" });
+  await until(() => requests.length === 2);
+  await call("follow_up", { id, text: "What does this cover?" });
+  release();
+  const state = await done(id);
+  assert.equal((await call("state", { id: doc })).text, revised);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].at(-1).content, "What does this cover?");
+  assert(
+    !state.events.some(
+      (e) => e.kind === "notice" && /discussion/i.test(e.text),
+    ),
+  );
 });
 
 test("steering a plan revision switches to discussion and offers a version-bound retry", async (t) => {

@@ -67,6 +67,8 @@ struct Job {
     retryAt: u64 = 0
     retries: u64 = 0
     retryReason: str = ""
+    retryInputs: str = ""
+    refitUsed: bool = false
     compact: bool = false
     activeFrom: u64 = 0
     flow: Flow = Flow {}
@@ -113,8 +115,10 @@ struct Job {
     inspected: Option<Inspection> = .None
     lastFailed: bool = false
     reminder: str = ""
+    reminderRevision: str = ""
 }
 
+@derive(std.Json)
 struct Settings {
     planning: bool = false
     trusted: bool = false
@@ -335,7 +339,10 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 if result == .Pending {
                     j.error = "Could not confirm the queued input on disk. It was not sent."
                 } else if a.op == "steer" {
-                    if j.connection == 0 { j.reminder = "" }
+                    if j.connection == 0 && j.inspection != .Settle {
+                        j.reminder = ""
+                        j.reminderRevision = ""
+                    }
                     j.steer.push(QueuedInput { at, login })
                 } else { j.follow.push(QueuedInput { at, login }) }
             }
@@ -517,16 +524,19 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         let received = chunk.view_of()[0..n.to_u64()]
         if status == 200 {
             feed(mut job.flow, job.model.api, received)
+            db.places[i].usage = job.flow.usage.clone()
             if job.flow.error.is_empty() { return true }
         } else if job.flow.buffer.len() + received.len() <= ERROR_BYTES {
             job.flow.buffer.push_bytes(received)
-            if http_detail(job.flow.buffer).is_empty() { return true }
+            // Wait for the transport to confirm that the rejection finished.
+            return true
         }
     }
     let delay = HostControl.retry_after(job.connection)
     HostControl.disconnect(job.connection)
     job.connection = 0
     if n == -200 { end_stream(mut job.flow, job.model.api) }
+    db.places[i].usage = job.flow.usage.clone()
     if !job.flow.error.is_empty() {
         job.error = provider_detail(job.flow.error, job.model.key)
         if job.error.is_empty() { job.error = "The provider refused this request." }
@@ -537,7 +547,6 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
         model_failure(mut job, status, n, delay, job.uptime)
         return true
     }
-    db.places[i].usage = job.flow.usage.clone()
     if job.flow.finish == "length" {
         job.error = "The model reached its output limit (${job.model.maxTokens} tokens). Ask it to continue or increase the limit. Incomplete tools were not run."
         return true
@@ -558,6 +567,13 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
             return true
         }
         ids.push(c.id.clone())
+    }
+    // Inspection may have raced a queued request. Only count a reminder
+    // once the provider has accepted it, before inspecting its next reply.
+    if !job.reminder.is_empty() {
+        job.gate.lastRevision = std.mem.take(mut job.reminderRevision)
+        job.gate.reminders += 1
+        job.gate.warned = job.gate.failures
     }
     if job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty() {
         job.inspection = .Settle
@@ -605,6 +621,7 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
         if !verdict.reminder.is_empty() && job.round < 80 {
             db.places[i].journal.provisional = db.places[i].conversation.len()
             job.reminder = verdict.reminder.clone()
+            job.reminderRevision = verdict.revision.clone()
             job.flow = Flow {}
             job.tools.clear()
             job.next = 0
@@ -619,6 +636,7 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
         if (try save_plan(mut db, i, job, job.flow.partial, now)) is .Err(e) {
             let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Draft left in chat. ${e.error}", now)
         }
+        job.revisePlan = false
     }
     if !job.flow.partial.is_empty() {
         let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now, job.model.name)
@@ -629,6 +647,44 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
     if job.tools.is_empty() && job.steer.is_empty() && job.follow.is_empty() { job.ended = true }
     else { job.unsaved = true }
     true
+}
+
+fn mark_unsent(mut place: Place, sending: Vec<QueuedInput>) {
+    for item in sending { set_delivery(mut place, item.at, "unsent") }
+}
+
+// A handle is the boundary between local failure and uncertain delivery.
+// Always remove the temporary request inputs from the saved conversation.
+fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Config, role: u64, retrying: bool) -> i32
+    needs { Native, HostControl, std.sys.Fs } fails { Problem } {
+    if opts.trusted { add_instructions(mut opts, cfg.dir)? }
+    if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
+    if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
+    let history = place.conversation.len()
+    // History stays append-only and untrimmed while this job owns the
+    // session. Re-read mutable settings and trusted files for every attempt.
+    let inputs = fingerprint("$role:$history:${job.activeFrom}:${std.json.encode(opts)}:${job.reminder}")
+    if retrying && inputs != job.retryInputs {
+        fail conflict("The model request changed while waiting to retry. Review the current settings and instructions.")
+    }
+    job.retryInputs = inputs
+    // Resolve the command once, against current project trust at delivery.
+    // The transcript keeps the user's text. The private history must match
+    // the transmitted bytes even if a template changes while the model runs.
+    for item in job.sending {
+        let raw = place.events[item.at].text.clone()
+        job.prepared.push(if opts.trusted { expand_prompt(opts, cfg.dir, raw) } else { raw.clone() })
+    }
+    append_inputs(mut place, job.prepared)
+    if !job.reminder.is_empty() {
+        place.conversation.push(Message { role: "user", text: job.reminder.clone() })
+    }
+    let result = try request_model(job.model, opts, place.conversation, job.activeFrom, job.compact, mut job.flow, mut job.delivered)
+    place.conversation.truncate(history)
+    match result {
+        .Ok(handle) => handle
+        .Err(e) => fail e
+    }
 }
 
 // Each tick advances one bounded action in a session. Requests, tool batches,
@@ -645,7 +701,8 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
             return true
         }
     } else if job.uptime >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
-    if job.retryAt != 0 {
+    let retrying = job.retryAt != 0
+    if retrying {
         if !job.steer.is_empty() || !job.follow.is_empty() {
             job.error = job.retryReason.clone()
             return true
@@ -687,37 +744,20 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         }
         for item in job.sending { set_delivery(mut db.places[i], item.at, "sending") }
         if !job_checkpoint(db, mut job, cfg.dir, .Queue) {
-            if job.pendingSave.is_none() {
-                for item in job.sending { set_delivery(mut db.places[i], item.at, "unsent") }
-            }
+            if job.pendingSave.is_none() { mark_unsent(mut db.places[i], job.sending) }
             return true
         }
     }
     job.round += 1
-    if opts.trusted && (try add_instructions(mut opts, cfg.dir)) is .Err(e) {
-        job.error = e.error
-        return true
-    }
-    if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
-    if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
-    let history = db.places[i].conversation.len()
-    // Resolve the command once, against current project trust at delivery.
-    // The transcript keeps the user's text. The private history must match
-    // the transmitted bytes even if a template changes while the model runs.
-    for item in job.sending {
-        let raw = db.places[i].events[item.at].text.clone()
-        job.prepared.push(if opts.trusted { expand_prompt(opts, cfg.dir, raw) } else { raw.clone() })
-    }
-    append_inputs(mut db.places[i], job.prepared)
-    if !job.reminder.is_empty() {
-        db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
-    }
-    let result = try request_model(job.model, opts, db.places[i].conversation, job.activeFrom, job.compact, mut job.flow, mut job.delivered)
-    db.places[i].conversation.truncate(history)
-    match result {
-        .Ok(handle) => { job.connection = handle; job.lastByte = job.uptime }
+    let role = access(db, job.who, job.id)
+    match try dispatch_model(mut db.places[i], mut job, move opts, cfg, role, retrying) {
+        .Ok(handle) => {
+            job.connection = handle
+            job.lastByte = job.uptime
+            db.places[i].usage = job.flow.usage.clone()
+        }
         .Err(e) => {
-            for item in job.sending { set_delivery(mut db.places[i], item.at, "unsent") }
+            mark_unsent(mut db.places[i], job.sending)
             job.error = e.error
         }
     }
@@ -755,9 +795,7 @@ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl,
         // The live job knows these calls never left the server. A crash
         // before this point conservatively leaves recovery to the journal.
         if job.pendingSave is .Some(.Intent) { rt.db.places[i].journal.pending.clear() }
-        if job.pendingSave is .Some(.Queue) {
-            for item in job.sending { set_delivery(mut rt.db.places[i], item.at, "unsent") }
-        }
+        if job.pendingSave is .Some(.Queue) { mark_unsent(mut rt.db.places[i], job.sending) }
         repair_history(mut rt.db.places[i])
         let awaiting_verification = rt.db.places[i].journal.provisional != 0
         if job.stopping || !job.error.is_empty() {
@@ -831,6 +869,11 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
         let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
         job.uptime = uptime
         let prior = row_stamp(rt.db, job.id)
+        if job.retryAt != 0 && uptime >= job.retryAt && !job.stopping && job.error.is_empty() {
+            let selected = settings(rt.db, job.id, rt.cfg.folder).model
+            let same = (try choose_model(rt, selected)) is .Ok(model) && model == job.model
+            if !same { job.error = "The provider changed while waiting to retry. Choose the model again." }
+        }
         if !job.stopping && job.error.is_empty() && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
             rt.revision += 1
             let current = row_stamp(rt.db, job.id)
