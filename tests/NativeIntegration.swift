@@ -75,6 +75,12 @@ struct NativeIntegration {
         precondition(pending?.0.storageWarning?.contains("Waiting for disk sync") == true)
         let current = try await api.read(id: space.id, frame: "current", revision: 0, instance: "old-instance")
         precondition(current?.0.supportsProjectSearch == true && current?.1 != prior?.1)
+        // The editor suite can finish before the next background poll. Exercise
+        // cursor reuse directly against the same space and server instance.
+        guard let (snapshot, instance) = current else { preconditionFailure("Missing current workspace") }
+        let incremental = try await api.read(id: space.id, frame: "current", revision: 0,
+                                             instance: instance, previous: snapshot)
+        precondition(incremental?.0.append == true && incremental?.0.cursor == snapshot.cursor)
         let root = try await api.files(id: space.id, path: "")
         precondition(root.directory && root.ordered.first?.directory == true)
         precondition(root.truncated == false)
