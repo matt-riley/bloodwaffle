@@ -17,34 +17,21 @@ struct WorkspaceView: View {
             if store.fileEditor == nil { RestoreNotice(store: store) }
             if !store.unsentRequests.isEmpty { UnsentRequests(store: store) }
             if let state = store.snapshot {
-                HSplitView {
-                    if store.sidebarVisible {
-                        Sidebar(store: store, rows: state.rows, create: { WorkspaceCommand.newSession.perform(in: store) })
-                        .frame(minWidth: 185, idealWidth: 236, maxWidth: 270)
-                    }
-                    VStack(spacing: 0) {
+                GeometryReader { proxy in
+                    let layout = store.geometry.placement(width: proxy.size.width, files: store.showFiles)
+                    HStack(spacing: 0) {
+                        if layout.sidebar > 0 {
+                            Sidebar(store: store, rows: state.rows, create: { WorkspaceCommand.newSession.perform(in: store) })
+                                .frame(width: layout.sidebar)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityLabel("Sidebar")
+                                .fixtureTarget("sidebar")
+                            PaneDivider(title: "Sidebar", width: layout.sidebar,
+                                        range: WorkspaceGeometry.sidebarRange, direction: 1, preference: $store.geometry.sidebarWidth)
+                        }
                         if let detail = store.detail, let place = detail.current {
-                            VSplitView {
-                                VStack(spacing: 0) {
-                                    if store.showFiles && detail.canReview {
-                                        ProjectBrowser(store: store, id: detail.selected, folder: detail.folder)
-                                            .id(detail.folder.pathBytes)
-                                        if let decision = detail.pendingDecision {
-                                            ApprovalPrompt(store: store, state: detail, decision: decision).id(decision.id)
-                                        }
-                                    } else {
-                                        Conversation(store: store, state: detail, place: place)
-                                            .environment(\.conversationTextSize, store.conversationTextSize)
-                                            .foregroundStyle(Reading.text)
-                                            .background(Reading.canvas)
-                                    }
-                                }
-                                .frame(minHeight: 240, maxHeight: .infinity)
-                                if let terminal = store.terminal {
-                                    TerminalPane(store: store, session: terminal)
-                                        .id(ObjectIdentifier(terminal))
-                                }
-                            }.id(place.id)
+                            WorkspaceWork(store: store, state: detail, place: place, layout: layout)
+                                .id(WorkspaceScope(account: state.who, instance: store.instance, selection: place.id))
                         } else if !store.navigating && !state.rows.contains(where: \.active) {
                             ContentUnavailableView("No accessible items", systemImage: "lock",
                                 description: Text("Check Archive or ask a workspace Admin for access."))
@@ -52,11 +39,25 @@ struct WorkspaceView: View {
                         } else {
                             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
+                        if layout.details > 0 {
+                            PaneDivider(title: "Details", width: layout.details,
+                                        range: WorkspaceGeometry.detailsRange, direction: -1, preference: $store.geometry.detailsWidth)
+                            Inspector(store: store, state: state)
+                                .frame(width: layout.details)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityLabel("Details")
+                                .fixtureTarget("details")
+                        }
                     }
-                    .frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity)
-                    if store.detailsVisible {
-                        Inspector(store: store, state: state)
-                            .frame(minWidth: 205, idealWidth: 242, maxWidth: 252)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onChange(of: layout.details > 0) { _, visible in
+                        if visible { store.compactDetails = false }
+                    }
+                    .popover(isPresented: $store.compactDetails, arrowEdge: .top) {
+                        if let current = store.snapshot {
+                            Inspector(store: store, state: current)
+                                .frame(width: 300, height: 420)
+                        }
                     }
                 }
             } else if store.expired {
@@ -71,8 +72,20 @@ struct WorkspaceView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: store.focusComposer) { store.showFiles = false }
-        .onChange(of: store.selection) { store.showFiles = false }
         .onChange(of: store.revealedEvent) { if store.revealedEvent != nil { store.showFiles = false } }
+        .onChange(of: store.showFiles) { _, showing in
+            if !showing { store.filesSelected = false }
+        }
+        .onChange(of: store.detailsVisible) { _, showing in
+            if showing && !store.compactDetails {
+                AccessibilityNotification.Announcement("Details").post()
+            } else if !showing {
+                store.detailsFocus.restore(store.selection)
+            }
+        }
+        .onChange(of: store.compactDetails) { _, showing in
+            if !showing && !store.showingDetails { store.detailsFocus.restore(store.selection) }
+        }
         .onChange(of: store.showSearch) {
             if store.showSearch { searchFocus.capture(store.selection, window: store.window) }
         }
@@ -120,25 +133,39 @@ struct WorkspaceView: View {
     }
 }
 
+private struct WorkspaceScope: Hashable {
+    let account: UInt64
+    let instance: String
+    let selection: UInt64
+}
+
 private struct Inspector: View {
     let store: WorkspaceStore
     let state: Snapshot
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Details").font(.headline).padding(.horizontal, 16).frame(height: 48)
+            HStack {
+                Text("Details").font(.headline)
+                Spacer()
+                Button("Hide Details", systemImage: "xmark") {
+                    store.compactDetails = false
+                    store.detailsVisible = false
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Hide Details")
+            }.padding(.horizontal, 16).frame(height: 38)
             Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 12) {
                     field("Signed in as", state.name, "person.circle")
                     field("Server", store.api.origin, "network")
                     Button("Open Workspace Link…") { store.showJoin = true }.buttonStyle(.link)
                     if let detail = store.detail, let item = detail.current {
-                        if let space = detail.space {
+                        if let space = detail.space, space.active {
                             field("Space", space.name, "folder")
                         }
-                        if !detail.folder.isEmpty {
-                            field("Project folder", detail.folder, "folder.badge.gearshape")
+                        if detail.canReview && !detail.folder.isEmpty {
+                            projectFolder(detail.folder)
                         }
                         if item.canWrite && detail.work {
                             let model = store.draft?.model ?? detail.model
@@ -178,6 +205,29 @@ private struct Inspector: View {
         }
     }
 
+    private func projectFolder(_ folder: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Label("Project folder", systemImage: "folder.badge.gearshape")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Button("Copy project folder", systemImage: "doc.on.doc") {
+                    guard let current = store.detail, current.canReview,
+                          current.folder.pathBytes == folder.pathBytes else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(folder, forType: .string)
+                }
+                .buttonStyle(.borderless).labelStyle(.iconOnly).help("Copy project folder")
+            }
+            Text(verbatim: folder).lineLimit(1).truncationMode(.middle).help(folder)
+                .textSelection(.enabled)
+            DisclosureGroup("Full path") {
+                Text(verbatim: folder).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     private func field(_ title: String, _ value: String, _ symbol: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Label(title, systemImage: symbol).font(.subheadline).foregroundStyle(.secondary)
@@ -208,22 +258,5 @@ struct RestoreNotice: View {
                 } else { Button("Dismiss") { store.restoreNotice = nil } }
             }.padding(10).foregroundStyle(Reading.text).background(Reading.subtle)
         }
-    }
-}
-
-@MainActor private final class WorkspaceFocus {
-    private weak var responder: NSResponder?
-    private weak var window: NSWindow?
-    private var item: UInt64?
-
-    func capture(_ id: UInt64, window: NSWindow?) {
-        self.window = window
-        responder = window?.firstResponder
-        item = id
-    }
-
-    func restore(_ id: UInt64) {
-        guard id == item, let responder, let window, window.attachedSheet == nil else { return }
-        window.makeFirstResponder(responder)
     }
 }

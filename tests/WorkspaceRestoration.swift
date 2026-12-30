@@ -5,6 +5,7 @@ extension NativeIntegration {
                                            notes: ProjectDraft, blank: ProjectDraft, match: SourceJump,
                                            line: SourceJump) async throws {
         try PrivateRecordChecks.run()
+        try verifyGeometry(api: api)
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -135,5 +136,45 @@ extension NativeIntegration {
         precondition(archive.load().isEmpty)
         try archive.save([otherWindow])
         precondition(archive.load() == [otherWindow])
+    }
+
+    private static func verifyGeometry(api: WorkspaceAPI) throws {
+        let fresh = WorkspaceStore(api: api)
+        defer { fresh.close() }
+        precondition(fresh.sidebarVisible && !fresh.detailsVisible && !fresh.showFiles)
+        precondition(fresh.windowLayout.geometry == nil)
+        let geometry = WorkspaceGeometry(detailsVisible: true)
+        let regular = geometry.placement(width: 1440, files: true)
+        precondition(regular.sidebar == 240 && regular.details == 264)
+        precondition(regular.conversation >= 420 && regular.review >= 360)
+        let work = geometry.placement(width: 1190, files: true)
+        precondition(work.details == 0 && work.review >= 360 && work.conversation >= 420)
+        let compact = geometry.placement(width: 810, files: true)
+        precondition(compact.sidebar == 240 && compact.details == 0 && compact.review == 0)
+        precondition(geometry.placement(width: 1440, files: true) == regular)
+        precondition(geometry.placement(width: 628, files: true).sidebar == 0)
+        precondition(geometry.placement(width: 629, files: true).sidebar == 208)
+        precondition(geometry.placement(width: 1021, files: true).review == 0)
+        precondition(geometry.placement(width: 1022, files: true).review == 360)
+        precondition(geometry.placement(width: 1262, files: true).details == 0)
+        precondition(geometry.placement(width: 1263, files: true).details == 240)
+
+        let custom = WorkspaceGeometry(sidebarVisible: false, detailsVisible: true,
+                                       sidebarWidth: 276, detailsWidth: 312)
+        fresh.geometry = custom
+        fresh.showFiles = true
+        let bytes = try JSONEncoder().encode(fresh.windowLayout)
+        let restored = WorkspaceStore(api: api, restoring: try JSONDecoder().decode(WindowLayout.self, from: bytes))
+        defer { restored.close() }
+        precondition(restored.geometry == custom && !restored.showFiles)
+        fresh.geometry.sidebarVisible = true
+        precondition(!restored.sidebarVisible && fresh.sidebarVisible)
+        let unsafe = WindowLayout(who: 1, selection: 2, geometry: WorkspaceGeometry(sidebarWidth: -10, detailsWidth: 10000))
+        let clamped = WorkspaceStore(api: api, restoring: unsafe)
+        defer { clamped.close() }
+        precondition(clamped.geometry.sidebarWidth == 208 && clamped.geometry.detailsWidth == 320)
+        let other = WorkspaceStore(api: api, restoring: WindowLayout(who: 9, selection: 2, geometry: custom))
+        defer { other.close() }
+        precondition(other.geometry == WorkspaceGeometry())
     }
 }

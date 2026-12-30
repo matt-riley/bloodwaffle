@@ -128,6 +128,7 @@ struct BundleInteraction {
                 guard store.draft?.text == "Review the examples." else { throw ClientError.malformed }
                 try await verifyReadingSize()
             }
+            try await verifyWorkspacePanes()
             guard let first = state.events.first else { throw ClientError.malformed }
             store.go(to: WorkspaceHit(id: id, event: first.id, name: "", kind: "session", snippet: ""))
             try await wait("The first search hit was outside the transcript.") {
@@ -191,6 +192,70 @@ struct BundleInteraction {
 }
 
 private extension BundleInteraction {
+    func verifyWorkspacePanes() async throws {
+        guard let prompt = control(PromptText.self, in: window.contentView),
+              !store.detailsVisible, !store.showFiles, window.makeFirstResponder(prompt)
+        else { throw ClientError.rejected("The workspace did not start with the conversation and sidebar.") }
+        let selection = prompt.selectedRange()
+
+        func invoke(_ command: WorkspaceCommand) async throws {
+            try await wait("Toolbar route unavailable: " + command.shortcut.title) {
+                let items = window.toolbar?.visibleItems ?? []
+                let button = items.first { $0.tag == command.rawValue && $0.isEnabled }
+                let more = items.compactMap { $0 as? NSMenuToolbarItem }.first
+                let menu = more?.menu.items.first { $0.tag == command.rawValue && $0.isEnabled }
+                if let button, let action = button.action {
+                    return NSApp.sendAction(action, to: button.target, from: button)
+                }
+                if let menu, let action = menu.action {
+                    return NSApp.sendAction(action, to: menu.target, from: menu)
+                }
+                return false
+            }
+        }
+
+        try await invoke(.files)
+        try await wait("Files did not open at the compact width.") {
+            store.filesSelected && find("files", in: window.contentView) != nil
+        }
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1440, height: 900)), display: true)
+        try await wait("Files and the conversation did not share the work area.") {
+            find("conversation", in: window.contentView) != nil && find("files", in: window.contentView) != nil
+        }
+        try await invoke(.details)
+        try await wait("Details did not open alongside work.") {
+            find("details", in: window.contentView) != nil
+        }
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+        try await wait("Details did not yield to work.") {
+            store.detailsVisible && find("details", in: window.contentView) == nil &&
+                store.showFiles && find("sidebar", in: window.contentView) != nil &&
+                find(store.filesSelected ? "files" : "conversation", in: window.contentView) != nil
+        }
+        // A focused prompt stays visible when the split collapses.
+        if !store.filesSelected {
+            try await invoke(.files)
+            try await wait("The Files route did not switch the compact work surface.") {
+                store.filesSelected && find("files", in: window.contentView) != nil
+            }
+        }
+        try await invoke(.files)
+        try await wait("Closing Files lost the original conversation or insertion point.") {
+            !store.showFiles && find("conversation", in: window.contentView) != nil &&
+                window.firstResponder === prompt && prompt.selectedRange() == selection &&
+                prompt.string == "Review the examples." && store.draft?.text == prompt.string
+        }
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+        try await wait("Details did not return after widening the window.") {
+            find("details", in: window.contentView) != nil
+        }
+        try await invoke(.details)
+        try await wait("Toggling Details disturbed the prompt.") {
+            !store.detailsVisible && find("details", in: window.contentView) == nil &&
+                window.firstResponder === prompt && prompt.selectedRange() == selection
+        }
+    }
+
     func verifyReadingSize() async throws {
         guard let menu = NSApp.mainMenu?.item(withTitle: "View")?.submenu?
                 .item(withTitle: "Conversation Text Size")?.submenu,

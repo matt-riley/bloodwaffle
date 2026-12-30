@@ -1,0 +1,48 @@
+import Foundation
+
+// Only explicit choices are restored. Width pressure changes the placement,
+// never the user's preferences or the contents of a work surface.
+struct WorkspaceGeometry: Codable, Equatable {
+    static let sidebarRange: ClosedRange<CGFloat> = 208...300
+    static let detailsRange: ClosedRange<CGFloat> = 240...320
+    static let minimumConversation: CGFloat = 420
+    static let minimumReview: CGFloat = 360
+
+    var sidebarVisible = true
+    var detailsVisible = false
+    var sidebarWidth: CGFloat = 240
+    var detailsWidth: CGFloat = 264
+
+    var clamped: Self {
+        var result = self
+        result.sidebarWidth = max(Self.sidebarRange.lowerBound, min(Self.sidebarRange.upperBound, sidebarWidth))
+        result.detailsWidth = max(Self.detailsRange.lowerBound, min(Self.detailsRange.upperBound, detailsWidth))
+        return result
+    }
+
+    func placement(width: CGFloat, files: Bool) -> WorkspacePlacement {
+        let options = clamped
+        // Every visible divider takes one point. Reserve the conversation
+        // first, then the sidebar, then the active review and finally Details.
+        let width = max(0, width)
+        let minimumConversation = Self.minimumConversation
+        let minimumReview = Self.minimumReview
+        let sidebarRoom = width - minimumConversation - 1
+        let sidebar = options.sidebarVisible && sidebarRoom >= Self.sidebarRange.lowerBound
+            ? min(options.sidebarWidth, sidebarRoom) : 0
+        let available = width - (sidebar > 0 ? sidebar + 1 : 0)
+        let minimum = files ? minimumConversation + minimumReview + 1 : minimumConversation
+        let detailsRoom = available - minimum - 1
+        let details = options.detailsVisible && detailsRoom >= Self.detailsRange.lowerBound
+            ? min(options.detailsWidth, detailsRoom) : 0
+        let work = available - (details > 0 ? details + 1 : 0)
+        let review = files && work >= minimum ? max(minimumReview, min(work * 0.44, work - minimumConversation - 1)) : 0
+        let conversation = work - (review > 0 ? review + 1 : 0)
+        return WorkspacePlacement(sidebar: sidebar, conversation: conversation, review: review, details: details)
+    }
+}
+
+struct WorkspacePlacement: Equatable {
+    let sidebar, conversation, review, details: CGFloat
+    var work: CGFloat { conversation + (review > 0 ? review + 1 : 0) }
+}

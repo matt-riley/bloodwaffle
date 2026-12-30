@@ -1,0 +1,129 @@
+import SwiftUI
+
+struct WorkspaceWork: View {
+    @Bindable var store: WorkspaceStore
+    let state: Snapshot
+    let place: Place
+    let layout: WorkspacePlacement
+    @FocusState private var switchFocused: Bool
+
+    private var files: Bool { store.showFiles && state.canReview }
+    private var switching: Bool { files && layout.review == 0 }
+    private var showingConversation: Bool { !switching || !store.filesSelected }
+    private var showingReview: Bool { files && (!switching || store.filesSelected) }
+
+    var body: some View {
+        VSplitView {
+            VStack(spacing: 0) {
+                if switching {
+                    Picker("Work surface", selection: Binding(get: { store.filesSelected },
+                                                               set: { store.switchPane(toFiles: $0) })) {
+                        Text("Conversation").tag(false)
+                        Text("Files").tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().focused($switchFocused)
+                    .padding(8)
+                }
+                ZStack(alignment: .leading) {
+                    // Keeping this node mounted preserves the transcript, editor
+                    // and IME even when Files occupies the entire work area.
+                    VStack(spacing: 0) {
+                        Conversation(store: store, state: state, place: place)
+                            .environment(\.conversationTextSize, store.conversationTextSize)
+                            .foregroundStyle(Reading.text)
+                            .background(Reading.canvas)
+                    }
+                    .frame(width: layout.conversation)
+                    .frame(maxHeight: .infinity)
+                    .opacity(showingConversation ? 1 : 0)
+                    .allowsHitTesting(showingConversation)
+                    .disabled(!showingConversation)
+                    .accessibilityHidden(!showingConversation)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Conversation")
+                    .fixtureTarget(showingConversation ? "conversation" : "hiddenConversation")
+                    if files {
+                        HStack(spacing: 0) {
+                            if !switching { Divider().frame(width: 1) }
+                            ProjectBrowser(store: store, id: state.selected, folder: state.folder)
+                                .id(state.folder.pathBytes)
+                                .frame(width: switching ? layout.work : layout.review)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityLabel("Files")
+                                .fixtureTarget(showingReview ? "files" : "hiddenFiles")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .opacity(showingReview ? 1 : 0)
+                        .allowsHitTesting(showingReview)
+                        .disabled(!showingReview)
+                        .accessibilityHidden(!showingReview)
+                    }
+                }
+                if !showingConversation, let decision = state.pendingDecision {
+                    ApprovalPrompt(store: store, state: state, decision: decision).id(decision.id)
+                }
+            }
+            .frame(minHeight: 240, maxHeight: .infinity)
+            if let terminal = store.terminal {
+                TerminalPane(store: store, session: terminal)
+                    .id(ObjectIdentifier(terminal))
+            }
+        }
+        .frame(width: layout.work)
+        .onChange(of: store.filesSelected) { _, selected in
+            let focus = selected ? store.filesFocus : store.conversationFocus
+            if switching && selected { switchFocused = true }
+            focus.restore(store.selection)
+            AccessibilityNotification.Announcement(selected ? "Files" : "Conversation").post()
+        }
+        .onChange(of: layout.review) { oldSize, newSize in
+            // A resize should keep the active editor visible. Opening Files
+            // explicitly at a compact width must still show the new pane.
+            if oldSize > 0, newSize == 0, files, store.window?.firstResponder is PromptText {
+                store.filesSelected = false
+            }
+        }
+    }
+}
+
+struct PaneDivider: View {
+    let title: String
+    let width: CGFloat
+    let range: ClosedRange<CGFloat>
+    let direction: CGFloat
+    @Binding var preference: CGFloat
+    @State private var start: CGFloat?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Divider()
+            .frame(width: 1)
+            .overlay {
+                Rectangle().fill(focused ? Color.accentColor : .clear)
+                    .frame(width: focused ? 3 : 8).contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { gesture in
+                            if start == nil { start = width }
+                            resize((start ?? width) + gesture.translation.width * direction)
+                        }
+                        .onEnded { _ in start = nil })
+            }
+            .focusable().focused($focused)
+            .onKeyPress(.leftArrow) { resize(width - 8 * direction); return .handled }
+            .onKeyPress(.rightArrow) { resize(width + 8 * direction); return .handled }
+            .accessibilityElement()
+            .accessibilityLabel("Resize " + title)
+            .accessibilityValue("\(Int(width)) points")
+            .accessibilityAdjustableAction { adjustment in
+                switch adjustment {
+                case .increment: resize(width + 8)
+                case .decrement: resize(width - 8)
+                @unknown default: break
+                }
+            }
+    }
+
+    private func resize(_ value: CGFloat) {
+        preference = max(range.lowerBound, min(range.upperBound, value))
+    }
+}

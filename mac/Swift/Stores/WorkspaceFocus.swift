@@ -1,0 +1,62 @@
+import AppKit
+
+@MainActor final class WorkspaceFocus {
+    private weak var responder: NSResponder?
+    private weak var window: NSWindow?
+    private var item: UInt64?
+
+    func capture(_ id: UInt64, window: NSWindow?) {
+        self.window = window
+        responder = window?.firstResponder
+        item = id
+    }
+
+    func reset() {
+        item = nil
+        responder = nil
+        window = nil
+    }
+
+    func restore(_ id: UInt64) {
+        guard id == item, let responder, let window, window.attachedSheet == nil else { return }
+        if let view = responder as? NSView, view.window !== window || view.isHiddenOrHasHiddenAncestor { return }
+        window.makeFirstResponder(responder)
+    }
+}
+
+extension WorkspaceStore {
+    var placement: WorkspacePlacement {
+        geometry.placement(width: window?.contentLayoutRect.width ?? 1190, files: showFiles)
+    }
+
+    var showingDetails: Bool { compactDetails || placement.details > 0 }
+
+    func toggleDetails() {
+        if showingDetails {
+            compactDetails = false
+            detailsVisible = false
+        } else {
+            detailsFocus.capture(selection, window: window)
+            detailsVisible = true
+            compactDetails = placement.details == 0
+        }
+    }
+
+    func toggleFiles() {
+        if showFiles && (filesSelected || placement.review > 0) {
+            showFiles = false
+            filesSelected = false
+        } else {
+            conversationFocus.capture(selection, window: window)
+            showFiles = true
+            filesSelected = true
+        }
+    }
+
+    func switchPane(toFiles: Bool) {
+        guard showFiles, toFiles != filesSelected else { return }
+        let current = toFiles ? conversationFocus : filesFocus
+        current.capture(selection, window: window)
+        filesSelected = toFiles
+    }
+}
