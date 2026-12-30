@@ -30,6 +30,12 @@ extension NativeIntegration {
         precondition(TranscriptRow.rows([approval] + distinct).compactMap(\.summary) == ["Read 2 files"])
         let stopped = Entry(id: 4, author: 0, time: 4, name: "Bloodwaffle", kind: "notice",
                             text: "Stopped.", detail: "")
+        let masked = read(3, detail: #"{"withheld":true,"path":"not-a-preview"}"#)
+        let partial = Entry(id: 3, author: 0, time: 3, name: "read", kind: "tool",
+                            text: "Result [redacted]", detail: #"{"path":"file.swift"}"#)
+        for result in [masked, partial] {
+            precondition(TranscriptRow.rows([approval, read(2), result]).count == 3)
+        }
         precondition(TranscriptRow.rows([approval] + distinct + [stopped, read(5), read(6)]).count == 5)
         let untrusted = Entry(id: 3, author: 2, time: 3, name: "read", kind: "tool",
                               text: "Result", detail: #"{"path":"other.swift"}"#)

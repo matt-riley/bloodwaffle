@@ -2061,11 +2061,26 @@ test("tool history separates edits, errors, withheld inputs, team messages and u
   add("unknown", "Other", "Marker");
   read();
   read();
+  add(
+    "notice",
+    "Alex",
+    "Exited planning without implementing the plan.",
+    "",
+    1,
+  );
+  read();
+  read();
+  add("notice", "Alex", "Approved bash.", "", 1);
+  read();
+  read();
+  add("notice", "Alex", "Approved the request to run the agent.", "", 1);
+  read();
+  read();
   const { page } = await readingPage(t, events);
   const log = page.locator("#transcript");
   assert.deepEqual(
     await log.locator("details.toolGroup > summary").allTextContents(),
-    ["2 reads", "2 reads", "2 searches"],
+    ["2 reads", "2 reads", "2 searches", "2 reads"],
   );
   assert.deepEqual(
     await log

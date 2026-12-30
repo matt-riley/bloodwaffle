@@ -153,8 +153,10 @@ struct ApprovalView: View {
             if review.tool == "bash" {
                 Text("Shell commands can access files outside this folder.").foregroundStyle(Reading.secondary)
             }
-            if review.decision.message.isEmpty || review.decision.message == #"{"withheld":true}"# {
+            if review.decision.message.isEmpty || ToolInput.isWithheld(review.decision.message) {
                 Label("Arguments withheld", systemImage: "lock")
+            } else if !review.canSubmit {
+                Label("A complete preview is unavailable. You can decline this request.", systemImage: "exclamationmark.triangle")
             } else if review.tool == "edit", let input = review.input, !input.replacements.isEmpty {
                 if let path = input.path {
                     Label(path, systemImage: "doc").readingCode().textSelection(.enabled)
@@ -191,9 +193,11 @@ struct ApprovalView: View {
             if store.offline != nil { Text("Offline").foregroundStyle(Reading.secondary) }
             Group {
                 ReviewAction(title: "Decline", destructive: true) { submit(false) }.fixtureTarget("decline")
-                ReviewAction(title: review.decision.method == "confirm" ? "Allow once" : "Submit") { submit(true) }
-                    .fixtureTarget("approve")
-                    .disabled(review.decision.method == "select" && response.isEmpty)
+                if review.canSubmit {
+                    ReviewAction(title: review.decision.method == "confirm" ? "Allow once" : "Submit") { submit(true) }
+                        .fixtureTarget("approve")
+                        .disabled(review.decision.method == "select" && response.isEmpty)
+                }
             }
             .disabled(!store.canAnswer(review))
         }
