@@ -148,11 +148,7 @@ private struct ProjectNavigator: View {
             }
             HStack {
                 if opening { ProgressView().controlSize(.small) }
-                if query.mode == .files {
-                    Text(rows.count == 1 ? "1 file" : "\(rows.count) files")
-                } else {
-                    Text(rows.count == 1 ? "1 matching line" : "\(rows.count) matching lines")
-                }
+                Text(loaded == query ? resultCount : "Searching…")
                 Spacer()
                 Text("↑ ↓ Select    ↩ Open    Esc Close")
             }.font(.caption).foregroundStyle(.secondary)
@@ -160,8 +156,20 @@ private struct ProjectNavigator: View {
         .padding(18).frame(width: 600, height: 420)
         .disabled(opening)
         .onChange(of: active) { if !active { dismiss() } }
-        .task(id: SearchKey(query: query, revision: refresh)) { await load(query) }
+        .task(id: SearchKey(query: query, revision: refresh)) {
+            let input = query
+            await load(input)
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, active, loaded == input, failure == nil,
+                  preview == nil, !opening else { return }
+            AccessibilityNotification.Announcement(resultCount + (partial ? ", partial results" : "")).post()
+        }
         .onDisappear { visible = false }
+    }
+
+    private var resultCount: String {
+        if query.mode == .files { return rows.count == 1 ? "1 file" : "\(rows.count) files" }
+        return rows.count == 1 ? "1 matching line" : "\(rows.count) matching lines"
     }
 
     private var results: some View {
@@ -175,6 +183,7 @@ private struct ProjectNavigator: View {
                             SearchResultRow(icon: row.hit == nil ? "doc.text" : "text.magnifyingglass",
                                             title: (row.path as NSString).lastPathComponent,
                                             subtitle: row.id.subtitle, snippet: row.hit?.snippet,
+                                            match: query.mode == .files ? QuickFile(query.text).query : (query.useRegex ? "" : query.text),
                                             selected: current == row.id)
                         }
                         .buttonStyle(.plain).id(row.id).help(row.label)
@@ -284,6 +293,7 @@ struct SearchResultRow: View {
     let subtitle: String
     var snippet: String?
     var shortcut = ""
+    var match = ""
     let selected: Bool
     @Environment(\.appearsActive) private var appearsActive
 
@@ -297,13 +307,22 @@ struct SearchResultRow: View {
         return Color(nsColor: appearsActive ? .selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor)
     }
 
+    private func highlighted(_ content: String) -> Text {
+        var literal = AttributedString(content)
+        if !match.isEmpty, let range = literal.range(of: match, options: .caseInsensitive) {
+            literal[range].inlinePresentationIntent = .stronglyEmphasized
+            literal[range].underlineStyle = .single
+        }
+        return Text(literal)
+    }
+
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).frame(width: 18)
+            Image(systemName: icon).frame(width: 18).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: title).fontWeight(.medium)
-                if !subtitle.isEmpty { Text(verbatim: subtitle).font(.caption) }
-                if let snippet { Text(verbatim: snippet).font(.system(.body, design: .monospaced)) }
+                highlighted(title).fontWeight(.medium)
+                if !subtitle.isEmpty { highlighted(subtitle).font(.caption) }
+                if let snippet { highlighted(snippet).font(.system(.body, design: .monospaced)) }
             }.lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
             if !shortcut.isEmpty { Text(verbatim: shortcut).font(.callout) }

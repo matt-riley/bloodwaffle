@@ -111,15 +111,13 @@ struct PaneDivider: View {
             .focusable().focused($focused)
             .onKeyPress(.leftArrow) { resize(width - 8 * direction); return .handled }
             .onKeyPress(.rightArrow) { resize(width + 8 * direction); return .handled }
-            .accessibilityElement()
-            .accessibilityLabel("Resize " + title)
-            .accessibilityValue("\(Int(width)) points")
-            .accessibilityAdjustableAction { adjustment in
-                switch adjustment {
-                case .increment: resize(width + 8)
-                case .decrement: resize(width - 8)
-                @unknown default: break
+            // A custom adjustable Divider is exported as AXUnknown on Mac.
+            // Use the system slider role and the same bounds as drag and keys.
+            .accessibilityRepresentation {
+                Slider(value: $preference, in: range) {
+                    Text("Resize " + title)
                 }
+                .accessibilityValue("\(Int(width)) points")
             }
     }
 

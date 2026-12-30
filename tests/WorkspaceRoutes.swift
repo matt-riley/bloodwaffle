@@ -79,6 +79,11 @@ extension NativeIntegration {
         precondition(SearchInput(">  home") == .commands("home"))
         precondition(SearchInput("\\>") == .places(">"))
         precondition(SearchInput("a > b") == .places("a > b"))
+        precondition(SearchInput.recent.summary(2, returned: 0) == "2 recent places")
+        precondition(SearchInput("> home").summary(1, returned: 0) == "1 command")
+        precondition(SearchInput("Notes").summary(1, returned: 5) == "1 result")
+        precondition(SearchInput("Notes").summary(86, returned: 100) == "86 results · First 100 matches only")
+        precondition(SearchInput("\\>").match == ">")
         var selection = SearchSelection<UInt64>()
         let ids: [UInt64] = [4, 9, 3]
         precondition(selection.current(in: ids) == 4)

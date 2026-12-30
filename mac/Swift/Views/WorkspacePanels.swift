@@ -138,7 +138,7 @@ struct WorkspaceSearchPanel: View {
     @State private var results = WorkspaceSearch()
     @State private var text = ""
     @State private var selection = SearchSelection<Result.ID>()
-    @State private var command: WorkspaceCommand?
+    @State private var command: (WorkspaceCommand, String)?
     @State private var grants: [UInt64: UInt64] = [:]
     @State private var origin: Origin?
     @Environment(\.dismiss) private var dismiss
@@ -159,14 +159,14 @@ struct WorkspaceSearchPanel: View {
 
     private enum Result: Identifiable {
         enum ID: Hashable {
-            case hit(UInt64, UInt64), command(WorkspaceCommand)
+            case hit(UInt64, UInt64), command(WorkspaceCommand, String)
         }
-        case hit(WorkspaceHit, Place), command(WorkspaceCommand)
+        case hit(WorkspaceHit, Place), command(WorkspaceCommand, String)
 
         var id: ID {
             switch self {
             case .hit(let hit, _): .hit(hit.id, hit.event)
-            case .command(let action): .command(action)
+            case .command(let action, let label): .command(action, label)
             }
         }
     }
@@ -183,9 +183,10 @@ struct WorkspaceSearchPanel: View {
             }
         case .commands(let query):
             return WorkspaceCommand.allCases.compactMap { action in
-                guard action.enabled(in: store, fromSearch: true),
-                      query.isEmpty || action.shortcut.title.localizedCaseInsensitiveContains(query) else { return nil }
-                return .command(action)
+                guard action.enabled(in: store, fromSearch: true) else { return nil }
+                let label = action.label(in: store)
+                guard query.isEmpty || label.localizedCaseInsensitiveContains(query) else { return nil }
+                return .command(action, label)
             }
         case .places(let query):
             guard query == results.query else { return [] }
@@ -200,8 +201,8 @@ struct WorkspaceSearchPanel: View {
         guard active, store.showSearch, let item = visible.first(where: { $0.id == id }) else { return }
         switch item {
         case .hit(let hit, _): store.go(to: hit)
-        case .command(let action):
-            command = action
+        case .command(let action, let label):
+            command = (action, label)
             store.showSearch = false
         }
     }
@@ -213,8 +214,10 @@ struct WorkspaceSearchPanel: View {
         guard let id = selection.current(in: ids), let index = ids.firstIndex(of: id) else { return }
         let title: String
         switch items[index] {
-        case .command(let action): title = action.shortcut.title
-        case .hit(let hit, let place): title = "\(place.name), \(hit.snippet)"
+        case .command(_, let label): title = label
+        case .hit(let hit, let place):
+            let location = SidebarTree(store.snapshot?.rows ?? []).label(for: place)
+            title = [location, hit.snippet].filter { !$0.isEmpty }.joined(separator: ", ")
         }
         AccessibilityNotification.Announcement("\(index + 1) of \(items.count), \(title)").post()
     }
@@ -222,16 +225,16 @@ struct WorkspaceSearchPanel: View {
     private func row(_ item: Result, tree: SidebarTree, selected: Bool) -> some View {
         let content: SearchResultRow
         switch item {
-        case .command(let action):
+        case .command(let action, let label):
             let key = action.shortcut.key
             let shortcut = key.isEmpty ? "" : action.modifierSymbols + key.uppercased()
-            content = SearchResultRow(icon: "command", title: action.shortcut.title, subtitle: "",
-                                      shortcut: shortcut, selected: selected)
+            content = SearchResultRow(icon: "command", title: label, subtitle: "",
+                                      shortcut: shortcut, match: SearchInput(text).match, selected: selected)
         case .hit(let hit, let place):
             let subtitle = tree.subtitle(for: place, flat: true) ?? ""
             let detail = [subtitle, hit.snippet].filter { !$0.isEmpty }.joined(separator: " · ")
             content = SearchResultRow(icon: hit.event == 0 ? place.icon : "text.bubble",
-                                      title: place.name, subtitle: detail, selected: selected)
+                                      title: place.name, subtitle: detail, match: SearchInput(text).match, selected: selected)
         }
         return Button { open(item.id) } label: { content }
             .buttonStyle(.plain)
@@ -276,7 +279,7 @@ struct WorkspaceSearchPanel: View {
                 }
             }
             HStack {
-                Text(input == .recent ? "Recent" : "\(items.count) results")
+                Text(results.pending ? "Searching…" : input.summary(items.count, returned: results.hits.count))
                 Spacer()
                 Text("↑ ↓ Choose    Return Open    Esc Cancel")
             }.font(.caption).foregroundStyle(.secondary)
@@ -293,10 +296,16 @@ struct WorkspaceSearchPanel: View {
             } else {
                 results.cancel()
             }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, active, store.showSearch, results.error == nil,
+                  input == SearchInput(text) else { return }
+            AccessibilityNotification.Announcement(input.summary(visible.count, returned: results.hits.count)).post()
         }
         .onDisappear {
             results.cancel()
-            if active, let command { command.perform(in: store) }
+            if active, let (action, label) = command, action.label(in: store) == label {
+                action.perform(in: store)
+            }
             command = nil
         }
     }

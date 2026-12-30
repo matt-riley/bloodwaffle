@@ -71,6 +71,7 @@ struct Sidebar: View {
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             }
             Image(systemName: place.icon)
+                .accessibilityLabel(place.isSpace ? "Space" : place.kind.capitalized)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: place.name).lineLimit(1).fontWeight(place.isSpace ? .semibold : .regular)
                 if let subtitle = tree.subtitle(for: place, flat: filter != .spaces || !query.isEmpty) {
@@ -117,6 +118,7 @@ struct Sidebar: View {
                 }.labelsHidden().pickerStyle(.segmented)
                 HStack(spacing: 8) {
                     TextField("Filter by name", text: $query).textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Filter sidebar by name")
                     if !pinned.isEmpty {
                         Menu {
                             ForEach(pinned) { item in
