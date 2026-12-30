@@ -174,6 +174,15 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(DocumentHistory.self, from: data)
     }
 
+    // The adjacent pane reads the plan without moving the conversation's presence.
+    func reviewPlan(id: UInt64, instance: String) async throws -> Snapshot {
+        let (data, response) = try await request(Command(op: "state", id: id, kind: "native-review"))
+        guard !instance.isEmpty, response.value(forHTTPHeaderField: "X-Instance") == instance else {
+            throw ClientError.rejected("The server changed. Review the current plan again.")
+        }
+        return try JSONDecoder().decode(Snapshot.self, from: data)
+    }
+
     func searchProject(id: UInt64, folder: String, query: ProjectQuery, panel: String = "",
                        instance: String? = nil, activity: WindowActivity? = nil) async throws -> ProjectResults {
         let command = Command(op: "project-search", id: id, name: panel, kind: query.mode.rawValue,

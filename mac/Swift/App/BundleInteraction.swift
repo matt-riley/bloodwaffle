@@ -216,6 +216,7 @@ struct BundleInteraction {
         case "decision": try await verifyDecision(compact: true)
         case "decisionInline": try await verifyDecision(compact: false)
         case "requestReview": try await verifyRequestReview()
+        case "planReview": try await verifyPlanReview()
         case "approval":
             // Never approve an arbitrary tool, even inside a fixture.
             guard let decision = state.pendingDecision, decision.method == "confirm", state.live.tool == "bash",
@@ -268,6 +269,61 @@ struct BundleInteraction {
 }
 
 private extension BundleInteraction {
+    func verifyPlanReview() async throws {
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        func resize(_ width: CGFloat, _ height: CGFloat) {
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: width, height: height)), display: true)
+        }
+        resize(810, 520)
+        let draft = "Keep my discussion"
+        store.draft?.text = draft
+        try await wait("Plan route unavailable.") {
+            find("reviewPlan", in: window.contentView) != nil && store.detail?.planDocument?.version == 2
+        }
+        guard let prompt = control(PromptText.self, in: window.contentView), window.makeFirstResponder(prompt)
+        else { throw ClientError.malformed }
+        let selection = NSRange(location: 1, length: 3)
+        prompt.setSelectedRange(selection)
+        try await press("reviewPlan")
+        try await wait("The compact plan did not expose both revision and source controls.") {
+            find("plan", in: window.contentView) != nil && find("planSource", in: window.contentView) != nil &&
+                find("planCompare", in: window.contentView) != nil && find("planReview", in: window.contentView) != nil
+        }
+        try await press("planSource")
+        resize(1190, 780)
+        try await wait("The plan and conversation did not share the work area.") {
+            find("plan", in: window.contentView) != nil && find("conversation", in: window.contentView) != nil
+        }
+        try await press("planReview")
+        try await wait("The plan confirmation did not show the exact revision.") {
+            find("code-Plan source v2", in: window.attachedSheet?.contentView) != nil &&
+                find("approvePlan", in: window.attachedSheet?.contentView) != nil
+        }
+        guard let review = store.planReview?.approval, review.draft == "# Release\n## Verification\n- Check v2",
+              let sheet = window.attachedSheet else { throw ClientError.malformed }
+        _ = try await store.api.perform(Command(op: "edit", id: review.target.document, version: 2,
+                                               text: "# Release\n## Verification\n- Check v3"))
+        store.refresh()
+        try await wait("The stale plan remained approvable.") {
+            find("planStale", in: sheet.contentView) != nil && find("approvePlan", in: sheet.contentView) == nil
+        }
+        guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
+              context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false,
+              keyCode: 53) else { throw ClientError.malformed }
+        sheet.sendEvent(escape)
+        try await wait("Escape did not return to the current plan.") {
+            window.attachedSheet == nil && store.planReview == nil && store.currentPlan?.current?.version == 3
+        }
+        try await press("closePlan")
+        try await wait("Closing the plan lost the discussion draft or selection.") {
+            store.planPane == nil && window.firstResponder === prompt && prompt.selectedRange() == selection &&
+                prompt.string == draft && store.draft?.text == draft
+        }
+    }
+
     func verifyRequestReview() async throws {
         window.alphaValue = 0
         window.ignoresMouseEvents = true
@@ -581,7 +637,7 @@ private extension BundleInteraction {
 
         try await invoke(.files)
         try await wait("Files did not open at the compact width.") {
-            store.filesSelected && find("files", in: window.contentView) != nil
+            store.reviewSelected && find("files", in: window.contentView) != nil
         }
         window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1440, height: 900)), display: true)
         try await wait("Files and the conversation did not share the work area.") {
@@ -595,13 +651,13 @@ private extension BundleInteraction {
         try await wait("Details did not yield to work.") {
             store.detailsVisible && find("details", in: window.contentView) == nil &&
                 store.showFiles && find("sidebar", in: window.contentView) != nil &&
-                find(store.filesSelected ? "files" : "conversation", in: window.contentView) != nil
+                find(store.reviewSelected ? "files" : "conversation", in: window.contentView) != nil
         }
         // A focused prompt stays visible when the split collapses.
-        if !store.filesSelected {
+        if !store.reviewSelected {
             try await invoke(.files)
             try await wait("The Files route did not switch the compact work surface.") {
-                store.filesSelected && find("files", in: window.contentView) != nil
+                store.reviewSelected && find("files", in: window.contentView) != nil
             }
         }
         try await invoke(.files)

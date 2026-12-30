@@ -75,8 +75,10 @@ private struct UnavailableRequest: View {
 struct RunApprovalSheet: View {
     let store: WorkspaceStore
     let review: RunApproval
+    var planReview: PlanReview? = nil
     @Environment(\.dismiss) private var dismiss
     @FocusState private var laterFocused: Bool
+    @State private var stale = false
 
     private var permissions: String {
         if let request = review.request {
@@ -84,13 +86,14 @@ struct RunApprovalSheet: View {
                 return "Read-only planning. Implementation needs separate approval."
             }
             if review.target.planning { return "Read-only discussion. The draft stays unchanged." }
+            return "This run uses the session’s normal tool permissions."
         }
-        return "This run uses the session’s normal tool permissions."
+        return "Implementation returns to the session’s normal tool permissions."
     }
 
     var body: some View {
         let target = review.target
-        let current = review.matches(store.detail)
+        let current = !stale && (planReview.map { store.matches($0) } ?? review.matches(store.detail))
         VStack(alignment: .leading, spacing: 12) {
             if current {
                 Text(review.request == nil ? "Implement plan v\(target.version)?" : "Run shared request?")
@@ -101,21 +104,24 @@ struct RunApprovalSheet: View {
                             GridRow { Text("Session"); Text(verbatim: review.session) }
                             GridRow { Text("Model"); Text(verbatim: target.model) }
                             GridRow { Text("Thinking"); Text(verbatim: target.thinking.isEmpty ? "Provider default" : target.thinking) }
-                            GridRow { Text("Project"); Text(verbatim: target.folder) }
+                            GridRow { Text("Project folder"); Text(verbatim: target.folder) }
                         }.textSelection(.enabled)
                         Text(permissions).foregroundStyle(Reading.secondary)
                         if let request = review.request {
                             CodeSection(title: "Shared input from " + request.name, text: request.text)
                         }
                         if target.document != 0 {
-                            CodeSection(title: "Shared draft v\(target.version)", text: review.draft)
+                            CodeSection(title: planReview == nil ? "Shared draft v\(target.version)" :
+                                        "Plan source v\(target.version)", text: review.draft)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     .fixtureTarget("requestEvidence")
                 }
             } else {
-                Label("The request, draft or session settings changed. Close this sheet and review again.",
+                Label(planReview == nil ? "The request, draft or session settings changed. Close this sheet and review again." :
+                        "The plan or its destination changed. Close this sheet and review again.",
                       systemImage: "exclamationmark.triangle")
+                    .fixtureTarget("planStale")
                 Spacer()
             }
             HStack {
@@ -131,15 +137,28 @@ struct RunApprovalSheet: View {
                             }
                         }
                     }
-                    Button(review.plan?.label ?? "Run once") {
-                        dismiss()
-                        Task { await store.approve(review) }
-                    }.fixtureTarget("approveRequest")
+                    if let planReview {
+                        Button("Approve v\(target.version) and implement") {
+                            Task { await store.confirmPlan(planReview) }
+                        }.fixtureTarget("approvePlan")
+                    } else {
+                        Button("Run once") {
+                            dismiss()
+                            Task { await store.approve(review) }
+                        }.fixtureTarget("approveRequest")
+                    }
                 }.disabled(!current || store.busy || store.offline != nil || store.waitingForRevision)
             }
             .accessibilityElement(children: .contain).accessibilityLabel("Decision actions")
         }
         .padding(16).frame(width: 600, height: 390)
         .onAppear { laterFocused = true }
+        .onChange(of: current, initial: true) {
+            if !current && !stale && planReview != nil {
+                stale = true
+                laterFocused = true
+                AccessibilityNotification.Announcement("The plan or its destination changed. Review it again.").post()
+            }
+        }
     }
 }

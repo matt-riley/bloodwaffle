@@ -3,8 +3,6 @@ import SwiftUI
 struct PlanControls: View {
     let store: WorkspaceStore
     let state: Snapshot
-    @State private var review: RunApproval?
-
     var body: some View {
         if !state.status.isEmpty && !(state.current?.running == true && state.status == "Planning · Read-only tools") {
             Label(state.status, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
@@ -16,24 +14,22 @@ struct PlanControls: View {
             }
             .controlSize(.small)
             .disabled(store.busy || store.offline != nil || store.waitingForRevision)
-            .sheet(item: $review) { item in
-                RunApprovalSheet(store: store, review: item)
-            }
         }
     }
 
     @ViewBuilder private var controls: some View {
-        ForEach(state.actions, id: \.op) { action in
-            switch action.op {
-            case "approve-plan":
-                Button(action.label) { review = state.approving(action) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(state.approval == nil)
-            case "open", "cancel-plan":
-                Button(action.label) { Task { await store.planAction(action) } }
-            default: EmptyView()
+        if let plan = state.planDocument, let open = state.actions.first(where: { $0.op == "open" }) {
+            Button("Review plan · v\(plan.version)", systemImage: "list.bullet.clipboard") {
+                store.openPlan(open)
             }
-        }.fixedSize()
+            .fixtureTarget("reviewPlan")
+            .disabled(store.planPane != nil)
+        } else {
+            PlanReviewButton(store: store, source: state)
+            ForEach(state.actions.filter { $0.op == "open" || $0.op == "cancel-plan" }, id: \.op) { action in
+                Button(action.label) { Task { await store.planAction(action) } }
+            }
+        }
     }
 }
 

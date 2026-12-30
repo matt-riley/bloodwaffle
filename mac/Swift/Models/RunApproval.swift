@@ -23,18 +23,37 @@ struct RunApproval: Identifiable {
     func matches(_ state: Snapshot?) -> Bool {
         guard let state, state.approval == target, state.models.contains(target.model),
               state.place(target.id)?.name.utf8.elementsEqual(session.utf8) == true,
+              state.approval?.model.utf8.elementsEqual(target.model.utf8) == true,
               state.approval?.draft.utf8.elementsEqual(target.draft.utf8) == true,
               state.approval?.folder.utf8.elementsEqual(target.folder.utf8) == true else { return false }
         if let request {
             return state.current?.running == false && state.matchesRequest(request, in: target.id)
         }
         guard let plan else { return false }
-        return state.actions.contains(plan) && state.selected == target.document &&
+        return state.work && target.planning && state.place(target.id)?.canWrite == true &&
+            state.place(target.id)?.running == false && state.current?.active == true &&
+            state.current?.parent == target.id && state.actions.contains(plan) && state.selected == target.document &&
             state.current?.version == target.version && state.text.utf8.elementsEqual(draft.utf8)
     }
 }
 
 extension Snapshot {
+    var planDocument: Place? {
+        guard current?.kind == "session", current?.active == true,
+              let open = actions.first(where: { $0.op == "open" }),
+              let document = place(open.id), document.parent == selected,
+              document.kind == "document", document.active, document.role > 0 else { return nil }
+        return document
+    }
+
+    func containsPlan(_ source: Snapshot) -> Bool {
+        guard let document = planDocument, source.selected == document.id, source.who == who,
+              source.work == work, source.current?.version == document.version,
+              source.current?.role == document.role, source.current?.active == true,
+              source.current?.parent == selected, source.place(selected)?.role == current?.role else { return false }
+        return source.actions.contains { $0.op == "open" && $0.id == selected }
+    }
+
     func matchesRequest(_ request: Entry, in session: UInt64) -> Bool {
         canReview && selected == session && events.contains {
             $0.id == request.id && $0.author == request.author && $0.kind == "request" &&
