@@ -73,6 +73,50 @@ test("browser request contract matches shared fixtures and the live API", async 
   );
 });
 
+test("reviewing an adjacent document preserves presence and the authorized projection", async (t) => {
+  const { call, api } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Discussion",
+  });
+  const doc = await call("create", {
+    id,
+    kind: "document",
+    name: "Review",
+    text: "A short plan.",
+  });
+  const before = await call("state", { id, name: "reader" });
+  const review = await call("state", {
+    id: doc.id,
+    kind: "review",
+    name: "reader",
+  });
+  assert.equal(review.text, "A short plan.");
+  assert.match(review.html, /A short plan/);
+  const native = await call("state", { id: doc.id, kind: "native-review" });
+  assert.equal(native.text, review.text);
+  assert.equal(native.html, "");
+  assert.equal(native.revision, before.revision);
+  assert.equal(review.revision, before.revision);
+  assert.ok(!review.online.some((p) => p.frame === "reader"));
+  const after = await call("state", { id, name: "reader" });
+  assert.deepEqual(after.online, before.online);
+  const invite = await call("invite", { id: 3, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Visitor",
+  });
+  const denied = await api(guest.token, {
+    op: "state",
+    id: doc.id,
+    kind: "review",
+  });
+  assert.equal(denied.selected, 0);
+  assert.equal(denied.text, "");
+});
+
 test("operational events are opt-in", async (t) => {
   const { dir, call, stop } = await agent(t);
   await call("logoutAll");

@@ -167,7 +167,9 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
     }
     match a.op {
         "state" => {
-            presence(mut rt, who, a.id, a.name, now)
+            // A side pane reads the same per-person projection without moving
+            // the active window or adding a phantom peer to the document.
+            if a.kind != "review" && a.kind != "native-review" { presence(mut rt, who, a.id, a.name, now) }
             let native = a.kind == "native-delta"
             let delta = native || a.kind == "delta"
             let document = delta && a.version != 0
@@ -176,7 +178,7 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
             if matches && a.after == rt.revision { return http.Response.no_content() }
             let cursor = if matches { a.cursor.clone() } else { "" }
             let after = if matches && delta { a.after } else { 0 }
-            let body: DocumentBody = if matches && document { .Unchanged } else if native { .Text } else { .Rendered }
+            let body: DocumentBody = if matches && document { .Unchanged } else if native || a.kind == "native-review" { .Text } else { .Rendered }
             http.Response.json(200, snapshot(rt, who, a.id, cursor, after, body)?).with_header("X-Instance", rt.instance)
         }
         "search" => http.Response.json(200, search(rt.db, who, a.text)?)
@@ -248,7 +250,7 @@ fn assets(override_dir: str) -> Vec<str> needs { HostControl, std.sys.Fs } fails
     let web = override_dir.clone()
     if web.is_empty() && embedded_asset("index.html").is_empty() { web = adjacent_web()? }
     let files: Vec<str> = []
-    for file in ["index.html", "app.js", "style.css", "icon.svg", "manifest.webmanifest", "vendor/xterm.js", "vendor/fit.js", "vendor/xterm.css", "frame.html", "widgets.js", "requests.js", "appearance.js", "waffle-20.svg", "waffle-24.svg", "activity.js", "panes.js", "search.js", "transcript.js", "prose.js", "reading.js"] {
+    for file in ["index.html", "app.js", "style.css", "icon.svg", "manifest.webmanifest", "vendor/xterm.js", "vendor/fit.js", "vendor/xterm.css", "frame.html", "widgets.js", "requests.js", "appearance.js", "waffle-20.svg", "waffle-24.svg", "activity.js", "panes.js", "search.js", "transcript.js", "prose.js", "reading.js", "plan.js"] {
         let text = if web.is_empty() { embedded_asset(file) } else {
             std.sys.Fs.read_text("$web/$file") ?? fail unavailable("Missing $web/$file. Supply --web with the Bloodwaffle web directory.")
         }
@@ -285,6 +287,7 @@ fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native,
         20 => http.Response.ok(rt.assets[17].clone()).with_content_type("text/javascript; charset=utf-8")
         21 => http.Response.ok(rt.assets[18].clone()).with_content_type("text/javascript; charset=utf-8")
         22 => http.Response.ok(rt.assets[19].clone()).with_content_type("text/javascript; charset=utf-8")
+        23 => http.Response.ok(rt.assets[20].clone()).with_content_type("text/javascript; charset=utf-8")
         6 => http.Response.ok("bloodwaffle\n")
         7 => {
             let result = try api(mut rt, req)
@@ -322,6 +325,7 @@ layer WorkspaceServer(state: std.sync.Shared<std.sync.Mutex<Runtime>>): http.App
         b.add(.Get, "/transcript.js", 20)?
         b.add(.Get, "/prose.js", 21)?
         b.add(.Get, "/reading.js", 22)?
+        b.add(.Get, "/plan.js", 23)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
