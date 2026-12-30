@@ -66,6 +66,13 @@ extension Snapshot {
         return events.first { $0.id == current.pendingEvent && $0.kind == "request" }
     }
 
+    func showsRequestInTranscript(_ entry: Entry) -> Bool {
+        guard canReview, entry.kind == "request" else { return false }
+        // A tool decision takes the pinned position. Keep every other
+        // request reachable from its original message.
+        return pendingDecision != nil || pendingRequest?.id != entry.id
+    }
+
     func approving(_ event: UInt64) -> RunApproval? {
         guard let approval, approval.id == selected, let current, canReview, !current.running,
               let request = events.first(where: { $0.id == event && $0.kind == "request" }) else { return nil }

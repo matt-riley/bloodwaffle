@@ -9,6 +9,13 @@ extension NativeIntegration {
             Entry(id: id, author: 1, time: id, name: "Taylor", kind: kind, text: "Check this", detail: "")
         }
         let prompt = message(1, "prompt")
+        let report = Entry(id: 2, author: 0, time: 2, name: "Verification", kind: "verification",
+                           text: "No recorded checks", detail: "")
+        let person = Entry(id: 3, author: 2, time: 3, name: "Team message", kind: "message",
+                           text: "A human message", detail: "")
+        precondition(report.transcriptRole == nil, "A system report should identify itself once")
+        precondition(person.transcriptRole == "Team message", "A display name must not hide a person's role")
+        precondition(prompt.transcriptRole == "Prompt")
         let reads = (1...20).map { read(UInt64($0 * 2)) }
         let rows = TranscriptRow.rows([prompt] + reads)
         precondition(rows.count == 2 && rows[1].summary == "20 reads")
@@ -19,6 +26,7 @@ extension NativeIntegration {
         let approval = Entry(id: 1, author: 3, time: 1, name: "Drew", kind: "notice",
                              text: "Approved the request to run the agent.", detail: "")
         let distinct = [read(2), read(3, detail: #"{"path":"other.swift"}"#)]
+        precondition(approval.transcriptRole == "Approval")
         precondition(TranscriptRow.rows([approval] + distinct).compactMap(\.summary) == ["Read 2 files"])
         let stopped = Entry(id: 4, author: 0, time: 4, name: "Bloodwaffle", kind: "notice",
                             text: "Stopped.", detail: "")

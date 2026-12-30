@@ -375,9 +375,12 @@ private struct EntryView: View {
                 } else {
                     Text(String(entry.name.prefix(1)).uppercased()).font(textSize.label)
                         .frame(width: 20, height: 20).background(Reading.subtle, in: Circle())
+                        .accessibilityHidden(true)
                 }
                 Text(verbatim: entry.name).font(textSize.label).lineLimit(1).help(entry.name)
-                Text(audience).font(textSize.metadata).foregroundStyle(Reading.secondary)
+                if let role = entry.transcriptRole {
+                    Text(verbatim: role).font(textSize.metadata).foregroundStyle(Reading.secondary)
+                }
                 if let delivery = entry.deliveryTitle {
                     Text(delivery).font(textSize.metadata.bold())
                         .foregroundStyle(entry.delivery == "unsent" || entry.delivery == "unconfirmed"
@@ -398,7 +401,7 @@ private struct EntryView: View {
                 Button(folded ? "Show prompt" : "Fold prompt", action: toggleFold)
                     .controlSize(.small).fixtureTarget("foldPrompt")
             }
-            if entry.kind == "request" && state.canReview {
+            if state.showsRequestInTranscript(entry) {
                 RequestReviewButton(store: store, state: state, request: entry)
             }
             if let warning = entry.deliveryWarning {
@@ -426,18 +429,6 @@ private struct EntryView: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(entry.text, forType: .string)
             }
-        }
-    }
-
-    private var audience: String {
-        switch entry.kind {
-        case "assistant": return "Agent"
-        case "message": return "Team message"
-        case "follow_up": return "Follow-up"
-        case "request": return "Run request"
-        case "notice" where entry.author != 0 && entry.text.hasPrefix("Approved "): return "Approval"
-        case "notice" where entry.author != 0 && entry.text.hasPrefix("Declined "): return "Declined"
-        default: return entry.kind.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
 }
