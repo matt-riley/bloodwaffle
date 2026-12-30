@@ -37,6 +37,7 @@ extension NativeIntegration {
         try await eventually("editor access") { editor.detail?.selected == nested.id }
         precondition(editor.detail?.current?.pinned == false && editor.detail?.current?.role == 3)
         precondition(item(editor, 2) == nil && item(editor, space.id)?.parent == 0)
+        precondition(WorkspaceLocation(editor.detail).description == "Shelf › Volumes")
         do {
             try await editor.organize(.createSpace, item: editor.detail!.current!, name: "Wrong folder", folder: project)
             preconditionFailure("An Editor cannot choose a local project")
@@ -50,6 +51,19 @@ extension NativeIntegration {
         viewer.select(nested.id)
         try await eventually("viewer access") { viewer.detail?.selected == nested.id }
         precondition(viewer.detail?.current?.canOrganize == false && viewer.detail?.current?.canWrite == false)
+        precondition(WorkspaceLocation(viewer.detail).description == "Volumes")
+        precondition(WorkspaceLocation(editor.detail).description == "Shelf › Volumes › Editor space")
+        precondition(WorkspaceLocation(owner.detail).parent == "Shelf")
+        precondition(!WorkspaceCommand.share.enabled(in: viewer) && !WorkspaceCommand.changes.enabled(in: viewer))
+        precondition(WorkspaceCommand.share.enabled(in: owner) && WorkspaceCommand.changes.enabled(in: owner))
+        WorkspaceCommand.share.perform(in: viewer)
+        precondition(viewer.shareItem == nil && owner.shareItem == nil)
+        WorkspaceCommand.share.perform(in: owner)
+        precondition(owner.shareItem?.id == nested.id && viewer.shareItem == nil)
+        owner.shareItem = nil
+        precondition(WorkspaceCommand.details.modifierSymbols == "⌥⌘")
+        precondition(WorkspaceCommand.projectSearch.modifierSymbols == "⇧⌘")
+        precondition(WorkspaceCommand.terminal.modifierSymbols == "⌃")
         do {
             try await viewer.organize(.archive, item: viewer.detail!.current!)
             preconditionFailure("A viewer cannot archive")
@@ -124,6 +138,8 @@ extension NativeIntegration {
         precondition(WorkspaceCommand.back.enabled(in: owner) && !WorkspaceCommand.forward.enabled(in: owner))
         WorkspaceCommand.search.perform(in: owner)
         precondition(owner.showSearch && !WorkspaceCommand.back.enabled(in: owner))
+        precondition(WorkspaceCommand.back.enabled(in: owner, fromSearch: true))
+        precondition(!WorkspaceCommand.search.enabled(in: owner, fromSearch: true))
         WorkspaceCommand.back.perform(in: owner)
         precondition(!owner.navigating && owner.selection == session.id)
         owner.showSearch = false

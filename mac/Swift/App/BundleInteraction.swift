@@ -108,13 +108,22 @@ struct BundleInteraction {
             window.alphaValue = 0
             window.ignoresMouseEvents = true
             window.orderBack(nil)
-            for size in [NSSize(width: 810, height: 520), NSSize(width: 1190, height: 780)] {
+            for width in [810, 876, 1190, 1440, 810] {
+                let size = NSSize(width: width, height: width < 1190 ? 520 : 780)
                 window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
                 try await wait("The session title, activity or transcript was clipped.") {
-                    guard let title = find("sessionTitle", in: window.contentView),
-                          let activity = find("sessionActivity", in: window.contentView),
-                          find("transcriptEntry", in: window.contentView) != nil else { return false }
-                    return title.visibleRect.width >= 60 && activity.visibleRect.width >= 40
+                    guard let items = window.toolbar?.visibleItems,
+                          let location = items.first(where: { $0.itemIdentifier.rawValue == "Workspace.location" }),
+                          let title = find("sessionTitle", in: location.view),
+                          let activity = find("sessionActivity", in: location.view),
+                          let entry = find("transcriptEntry", in: window.contentView),
+                          window.title.contains(state.current?.name ?? ""),
+                          items.contains(where: { $0.tag == WorkspaceCommand.details.rawValue && $0.isEnabled }),
+                          items.contains(where: { $0.tag == WorkspaceCommand.changes.rawValue && $0.isEnabled })
+                    else { return false }
+                    let bounds = entry.convert(entry.visibleRect, to: nil)
+                    return title.visibleRect.width >= 60 && activity.visibleRect.width >= 40 &&
+                        window.contentLayoutRect.contains(bounds)
                 }
                 guard store.draft?.text == "Review the examples." else { throw ClientError.malformed }
                 try await verifyReadingSize()

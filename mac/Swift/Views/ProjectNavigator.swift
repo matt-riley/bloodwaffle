@@ -7,7 +7,6 @@ struct ProjectNavigationButtons: View {
     var draftText: ((String) -> String?)? = nil
     let open: (ProjectDraft) -> Void
     @State private var mode: ProjectSearchMode?
-    @State private var destination: ProjectDraft?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -24,13 +23,30 @@ struct ProjectNavigationButtons: View {
         }
         .buttonStyle(.borderless)
         .disabled(!store.canSearchProject || store.busy || store.detail?.folder != folder)
+        .modifier(ProjectNavigationSheet(store: store, id: id, folder: folder,
+                                         draftText: draftText, open: open, mode: $mode))
+    }
+}
+
+struct ProjectNavigationSheet: ViewModifier {
+    let store: WorkspaceStore
+    let id: UInt64
+    let folder: String
+    var draftText: ((String) -> String?)? = nil
+    let open: (ProjectDraft) -> Void
+    @Binding var mode: ProjectSearchMode?
+    @State private var destination: ProjectDraft?
+
+    func body(content: Content) -> some View {
+        content
         .onChange(of: store.focusComposer) { mode = nil }
         .onChange(of: store.instance) { destination = nil; mode = nil }
         .onChange(of: store.canSearchProject) { if !store.canSearchProject { destination = nil; mode = nil } }
         .sheet(item: $mode, onDismiss: {
             if let destination {
                 self.destination = nil
-                if store.canSearchProject && store.selection == id && store.detail?.folder == folder {
+                if store.canSearchProject && store.selection == id && destination.id == id &&
+                    destination.folder.pathBytes == folder.pathBytes && store.detail?.folder.pathBytes == folder.pathBytes {
                     open(destination)
                 }
             }
