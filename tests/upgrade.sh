@@ -7,20 +7,27 @@ root=$PWD
 stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bloodwaffle-upgrade.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 
+# Local rehearsals rebuild in the disposable stage unless explicitly opted in.
+cache=${BW_UPGRADE_CACHE:-"$stage/bin"}
+mkdir -p "$cache"
+
 rehearse() {
   version=$1
   revision=$2
-  source_dir="$stage/$version"
-  mkdir "$source_dir"
-  git archive "$revision" -- src scripts package.blood package.lock package.json package-lock.json web > "$stage/source.tar"
-  tar -xf "$stage/source.tar" -C "$source_dir"
-  (
-    cd "$source_dir"
-    npm ci --ignore-scripts --no-audit --no-fund
-    blood pkg fetch
-    npm run build
-  )
-  previous="$source_dir/bloodwaffle"
+  previous="$cache/bloodwaffle-$revision"
+  if [ ! -x "$previous" ]; then
+    source_dir="$stage/$version"
+    mkdir "$source_dir"
+    git archive "$revision" -- src scripts package.blood package.lock package.json package-lock.json web > "$stage/source.tar"
+    tar -xf "$stage/source.tar" -C "$source_dir"
+    (
+      cd "$source_dir"
+      npm ci --ignore-scripts --no-audit --no-fund
+      blood pkg fetch
+      npm run build
+    )
+    mv "$source_dir/bloodwaffle" "$previous"
+  fi
   test "$("$previous" --version)" = "bloodwaffle $version"
   echo "Testing recovery from v$version"
   BW_OLD_BINARY="$previous" BW_BINARY="$root/bloodwaffle" node --test tests/upgrade.mjs
