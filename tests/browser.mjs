@@ -6,7 +6,11 @@ import { join } from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { agent, setup, repository, until } from "./fixture.mjs";
 const browserName = process.env.BW_BROWSER || "chromium";
-const btn = (page, name) => page.getByRole("button", { name, exact: true });
+const btn = (page, name) =>
+  page
+    .getByRole("button", { name, exact: true })
+    .or(page.getByRole("menuitem", { name, exact: true }))
+    .or(page.getByRole("menuitemradio", { name, exact: true }));
 const click = (page, name) => btn(page, name).click();
 // Match a single resource error on the affected page to an actual API
 // rejection. Browser logs can arrive before the corresponding response.
@@ -608,7 +612,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Save limits");
     await p.getByText("Model limits updated").waitFor();
     await click(p, "Workspace options");
-    await click(p.locator("#modal"), "Settings");
+    await click(p.locator("#chooser"), "Settings");
     await p.getByLabel("Load project instructions").check();
     await click(p, "Save settings");
     await click(p, "Workspace options");
@@ -1629,7 +1633,7 @@ test("text size preflight preserves a draft, an attached document and permitted 
   const prompt = page.locator("#prompt");
   await prompt.fill("Review this");
   await click(page, "Attach or change message mode");
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("menu");
   assert.match(await dialog.innerText(), /256 KiB/);
   assert.match(await dialog.innerText(), /4 MiB/);
   await click(dialog, "Welcome");
@@ -1836,7 +1840,7 @@ test("the model picker explains an unavailable default and still offers working 
   };
   await writeFile(path, JSON.stringify(config));
   await click(page, "Default model");
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("menu");
   await btn(dialog, "localtest/test-model").waitFor();
   assert.match(await dialog.innerText(), /unavailable.*environment/i);
   assert.equal(await btn(dialog, "Default model").count(), 0);
@@ -1863,7 +1867,7 @@ test("model picker distinguishes reported usage from the request budget", async 
   await click(page, "Send");
   await page.locator(".entry.assistant").waitFor();
   await click(page, "Default model");
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("menu");
   await btn(dialog, "localtest/test-model").waitFor();
   assert.match(await dialog.innerText(), /220 input.*11 output/i);
   assert.match(
@@ -2251,7 +2255,7 @@ test("restored plan and attachment intent require separate review before sending
   await click(page, "Revise plan");
   await page.locator("#prompt").fill("/plan Add a check");
   await click(page, "Attach or change message mode");
-  await click(page.getByRole("dialog"), "Welcome");
+  await click(page.getByRole("menu"), "Welcome");
   const saved = await page.evaluate(() =>
     sessionStorage.getItem("bloodwaffle.tabDrafts"),
   );
@@ -2556,7 +2560,7 @@ async function runningSession(t, attach = false) {
   await page.waitForURL(f.base + "/#" + id);
   if (attach) {
     await click(page, "Attach or change message mode");
-    await click(page.getByRole("dialog"), "Welcome");
+    await click(page.getByRole("menu"), "Welcome");
     await page.locator("#attachment button").waitFor();
   }
   await page.locator("#prompt").fill("My next prompt");
@@ -3611,7 +3615,7 @@ test("losing access elsewhere preserves this draft, widget and document attachme
   await page.getByText("What shall we build?").waitFor();
   await page.locator("#prompt").fill("Keep this");
   await click(page, "Attach or change message mode");
-  await click(page.getByRole("dialog"), "Welcome");
+  await click(page.getByRole("menu"), "Welcome");
   await click(page, "Workspace options");
   await click(page, "New widget");
   await page.getByLabel("HTML", { exact: true }).fill("<p>Draft</p>");
@@ -3642,7 +3646,7 @@ for (const source of ["attachment menu", "mention"])
       const prompt = page.locator("#prompt");
       const menu = async () => {
         await click(page, "Attach or change message mode");
-        await click(page.getByRole("dialog"), "Welcome");
+        await click(page.getByRole("menu"), "Welcome");
       };
       if (source === "mention") {
         await prompt.fill("@Wel");
@@ -3792,7 +3796,7 @@ test("an inherited model change requires fresh review and empty overrides remain
   assert.equal(requests.length, 0);
   await click(review, "Use current settings");
   await click(page, "Default model");
-  await click(page.getByRole("dialog"), "Default model");
+  await click(page.getByRole("menu"), "Default model");
   await click(page, "Thinking");
   await click(page, "Inherit");
   const response = apiResponse(page, "prompt");
@@ -3830,7 +3834,7 @@ test("saved options refresh the composer without overwriting explicit changes", 
   await click(page, "high");
   await api(token, { op: "defaults", id, model: "", thinking: "medium" });
   await btn(page, "Default model").waitFor();
-  assert(await btn(page, "high").isVisible());
+  await btn(page, "high").waitFor();
   await page.locator("#prompt").fill("Use my explicit thinking level");
   const response = apiResponse(page, "prompt");
   await click(page, "Send");
@@ -4281,13 +4285,13 @@ test("panel toggles and prompt combobox follow keyboard selection and dismissal"
   await page.keyboard.press("Escape");
   assert.equal(await files.getAttribute("aria-expanded"), "false");
   await page.locator('#actions [data-act="model"]').press("Enter");
-  const active = page.locator("#modal .chosen");
+  const active = page.locator("#chooser [aria-checked=true]");
   await active.waitFor();
-  assert.equal(await active.getAttribute("aria-pressed"), "true");
+  assert.equal(await active.getAttribute("aria-checked"), "true");
   await page.keyboard.press("Escape");
   await page.locator('#actions [data-act="thinking"]').press("Enter");
   await active.waitFor();
-  assert.equal(await active.getAttribute("aria-pressed"), "true");
+  assert.equal(await active.getAttribute("aria-checked"), "true");
   await page.keyboard.press("Escape");
   const input = page.getByRole("combobox", { name: "Message", exact: true });
   await input.fill("@Wel");
@@ -4410,6 +4414,144 @@ test("a trimmed event cannot copy a missing or newer message", async (t) => {
   assert.deepEqual(await page.evaluate(() => window.copied), ["Newer post"]);
 });
 
+test("the chooser stays anchored and preserves drafts on dismissal", async (t) => {
+  const { page, requests } = await ownerPage(t);
+  const trigger = page.locator('#actions [data-act="model"]');
+  const menu = page.getByRole("menu", { name: "Choose a model" });
+  await page.locator("#prompt").fill("Keep this draft");
+  await trigger.press("Enter");
+  await menu.getByRole("menuitemradio", { checked: true }).waitFor();
+  assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+  assert.equal(
+    await trigger.getAttribute("aria-controls"),
+    await menu.getAttribute("id"),
+  );
+  const fullyVisible = () =>
+    menu.evaluate((el) => {
+      const { left, right, top, bottom } = el.getBoundingClientRect();
+      return (
+        left >= 8 &&
+        top >= 8 &&
+        right <= innerWidth - 8 &&
+        bottom <= innerHeight - 8
+      );
+    });
+  assert(await fullyVisible());
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Home");
+  assert.equal(
+    await page.evaluate(() => document.activeElement.textContent),
+    "Default model",
+  );
+  await page.keyboard.press("End");
+  assert.equal(
+    await page.evaluate(() => document.activeElement.textContent),
+    "Model providers",
+  );
+  await page.keyboard.press("Escape");
+  assert(await trigger.evaluate((el) => el === document.activeElement));
+  await trigger.press("Enter");
+  await menu.getByRole("menuitemradio").first().waitFor();
+  await page.mouse.click(10, 10);
+  await menu.waitFor({ state: "hidden" });
+  assert(await trigger.evaluate((el) => el === document.activeElement));
+  assert.equal(await page.locator("#prompt").inputValue(), "Keep this draft");
+  assert.equal(requests.length, 0);
+  await trigger.press("Enter");
+  await menu.getByRole("menuitemradio").first().waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await btn(page, "test-model").waitFor();
+  assert.equal(requests.length, 0);
+});
+
+test("the chooser wraps long names and stays reachable across keyboard-sized viewports", async (t) => {
+  const { base, link, dir } = await setup(t);
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, {
+    viewport: { width: 820, height: 768 },
+    hasTouch: true,
+  });
+  page.setDefaultTimeout(6500);
+  await page.goto(base + "/#owner=" + link);
+  const trigger = page.locator('#actions [data-act="model"]');
+  await trigger.waitFor();
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  const name = "long-" + "model".repeat(12);
+  config.providers.localtest.models[0].id = name;
+  config.defaultModel = "localtest/" + name;
+  await writeFile(path, JSON.stringify(config));
+  await trigger.tap();
+  const menu = page.getByRole("menu", { name: "Choose a model" });
+  await menu.getByRole("menuitemradio").first().waitFor();
+  const option = menu.getByRole("menuitemradio", { name: "localtest/" + name });
+  await option.waitFor();
+  for (const viewport of [
+    { width: 390, height: 320 },
+    { width: 320, height: 255 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.waitForFunction(() => {
+      const el = document.getElementById("chooser");
+      const { top, left, bottom, right } = el.getBoundingClientRect();
+      return (
+        top >= 7 &&
+        left >= 7 &&
+        bottom <= innerHeight - 7 &&
+        right <= innerWidth - 7 &&
+        el.scrollWidth <= el.clientWidth
+      );
+    });
+    assert((await option.boundingBox()).height >= 44);
+  }
+  await option.tap();
+  assert.equal(await menu.count(), 0);
+  assert.equal(await page.locator("#prompt").inputValue(), "");
+});
+
+test("the chooser returns to the composer if the provider list becomes empty", async (t) => {
+  const { page, dir, requests } = await ownerPage(t);
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  config.providers = {};
+  await writeFile(path, JSON.stringify(config));
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Still drafting");
+  await click(page, "Default model");
+  await btn(page, "Add provider").waitFor();
+  await page
+    .getByText("No models available. You can still message your team.")
+    .waitFor();
+  assert.equal(await page.getByRole("menu").count(), 0);
+  assert(await prompt.evaluate((el) => el === document.activeElement));
+  assert.equal(await prompt.inputValue(), "Still drafting");
+  assert.equal(requests.length, 0);
+});
+
+test("row shortcuts and context clicks open the same chooser and return focus", async (t) => {
+  const { page } = await ownerPage(t);
+  const row = btn(page, "Welcome");
+  const menu = page.getByRole("menu", { name: "Welcome" });
+  for (const open of [
+    () => row.press("Shift+F10"),
+    () => row.click({ button: "right" }),
+    () => btn(page, "Welcome options").click(),
+  ]) {
+    await open();
+    await menu.getByRole("menuitem", { name: "Rename" }).waitFor();
+    await page.keyboard.press("Escape");
+    assert(
+      await btn(page, "Welcome options").evaluate(
+        (el) => el === document.activeElement,
+      ),
+    );
+  }
+  await page.locator("#prompt").click({ button: "right" });
+  assert.equal(await menu.count(), 0);
+});
+
 test("a superseded item menu cannot act on a newly archived row", async (t) => {
   const { page, api } = await ownerPage(t);
   await click(page, "Welcome options");
@@ -4419,8 +4561,13 @@ test("a superseded item menu cannot act on a newly archived row", async (t) => {
     .locator('#tree [data-id="3"]')
     .first()
     .waitFor({ state: "detached" });
-  await click(page, "Rename");
   await page.getByText("This item has changed. Reopen its options.").waitFor();
+  assert.equal(await btn(page, "Rename").count(), 0);
+  assert(
+    await btn(page, "Hide sidebar").evaluate(
+      (el) => el === document.activeElement,
+    ),
+  );
   assert.equal(await page.getByRole("dialog").count(), 0);
 });
 
@@ -4577,10 +4724,7 @@ test("sidebar refresh retains keyboard focus on the same action", async (t) => {
     ),
   );
   await page.keyboard.press("Enter");
-  await page
-    .getByRole("dialog")
-    .getByRole("heading", { name: "Welcome" })
-    .waitFor();
+  await page.getByRole("menu", { name: "Welcome" }).waitFor();
 });
 async function widgetProposal(t) {
   const fixture = await ownerPage(t);
@@ -5027,12 +5171,12 @@ test("thinking menu follows the selected model and distinguishes inheritance fro
   await click(page, "Thinking");
   assert.equal(await btn(page, "off").count(), 0);
   assert.equal(await btn(page, "minimal").count(), 0);
-  assert(await btn(page, "Inherit").isVisible());
+  await btn(page, "Inherit").waitFor();
   await click(page, "Provider default");
   await click(page, "claude-sonnet-5-5");
   await click(page, "lab/claude-sonnet-4-6");
   await click(page, "Provider default");
-  assert(await btn(page, "off").isVisible());
+  await btn(page, "off").waitFor();
   assert.equal(await btn(page, "xhigh").count(), 0);
 });
 
@@ -5048,7 +5192,7 @@ async function prepareProjectChange(t, { page, api }) {
   });
   const peer = await anotherDevice(t, page, page.url(), login.token);
   await click(peer, "Workspace options");
-  await click(peer.locator("#modal"), "Settings");
+  await click(peer.locator("#chooser"), "Settings");
   await peer.getByLabel("Project folder (absolute path)").fill(other);
   const change = async () => {
     const saved = apiResponse(peer, "defaults");
