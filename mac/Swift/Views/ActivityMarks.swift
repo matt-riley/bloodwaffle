@@ -3,6 +3,7 @@ import SwiftUI
 struct ActivityMarks: View {
     let labels: [Activity]
     var sidebar = false
+    var foreground: Color?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -31,7 +32,7 @@ struct ActivityMarks: View {
                     .accessibilityHidden(true)
                     if showText || label == .unknown { Text(label.rawValue) }
                 }
-                .foregroundStyle(sidebar ? Color.primary : label == .waiting ? Reading.attention : Reading.secondary)
+                .foregroundStyle(foreground ?? (sidebar ? Color.primary : label == .waiting ? Reading.attention : Reading.secondary))
             }
         }
         .font(.caption)

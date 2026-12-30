@@ -37,6 +37,7 @@ extension NativeIntegration {
         try await eventually("editor access") { editor.detail?.selected == nested.id }
         precondition(editor.detail?.current?.pinned == false && editor.detail?.current?.role == 3)
         precondition(item(editor, 2) == nil && item(editor, space.id)?.parent == 0)
+        precondition(WorkspaceLocation(editor.detail).description == "Shelf › Volumes")
         do {
             try await editor.organize(.createSpace, item: editor.detail!.current!, name: "Wrong folder", folder: project)
             preconditionFailure("An Editor cannot choose a local project")
@@ -51,7 +52,7 @@ extension NativeIntegration {
         try await eventually("viewer access") { viewer.detail?.selected == nested.id }
         precondition(viewer.detail?.current?.canOrganize == false && viewer.detail?.current?.canWrite == false)
         precondition(WorkspaceLocation(viewer.detail).description == "Volumes")
-        precondition(WorkspaceLocation(editor.detail).description == "Shelf › Volumes")
+        precondition(WorkspaceLocation(editor.detail).description == "Shelf › Volumes › Editor space")
         precondition(WorkspaceLocation(owner.detail).parent == "Shelf")
         precondition(!WorkspaceCommand.share.enabled(in: viewer) && !WorkspaceCommand.changes.enabled(in: viewer))
         precondition(WorkspaceCommand.share.enabled(in: owner) && WorkspaceCommand.changes.enabled(in: owner))

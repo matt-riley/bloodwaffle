@@ -181,11 +181,12 @@ private struct ToolbarLocation: View {
                 if !location.activity.isEmpty || location.parent != nil {
                     HStack(spacing: 8) {
                         if let parent = location.parent {
-                            Text(verbatim: parent).font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: parent).font(.caption)
+                                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
                                 .lineLimit(1).truncationMode(.middle)
                         }
                         if !location.activity.isEmpty {
-                            ActivityMarks(labels: location.activity, sidebar: true)
+                            ActivityMarks(labels: location.activity, foreground: Color(nsColor: .labelColor))
                                 .fixtureTarget("sessionActivity")
                                 .layoutPriority(1)
                                 .onChange(of: location.activity) { _, labels in
@@ -202,6 +203,7 @@ private struct ToolbarLocation: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .foregroundStyle(Color(nsColor: .labelColor))
         .accessibilityLabel(location.description)
         .accessibilityValue(location.activity.map(\.rawValue).joined(separator: ", "))
         .accessibilityHint("Show location")
