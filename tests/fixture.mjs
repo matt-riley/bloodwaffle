@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { waitForFixtureServer, withFixturePort } from "./fixture-port.mjs";
 
 export async function repository(folder) {
   const git = (...args) =>
@@ -214,7 +215,7 @@ export async function setup(
       stdio: "pipe",
     }).trim();
   const launch = async (server, port) => {
-    proc = spawn(
+    const child = spawn(
       server,
       [
         "--dir",
@@ -230,26 +231,16 @@ export async function setup(
         ...(operationalEvents ? ["--operational-events"] : []),
         ...(host ? ["--public-host", host] : []),
       ],
-      { cwd: folder, env },
+      { cwd: folder, env, stdio: ["ignore", "pipe", "pipe"] },
     );
-    let buf = "",
-      errors = "";
-    proc.stderr.on("data", (chunk) => {
-      errors += chunk;
-    });
-    proc.stdout.on("data", (chunk) => {
-      buf += chunk;
-    });
-    for (let i = 0; i < 100 && proc.exitCode === null; i++) {
-      if (quiet && buf.includes("Bloodwaffle at")) {
-        assert(!buf.includes("#owner="));
-        return cli("login").split("#owner=")[1];
-      }
-      const match = buf.match(/#owner=([a-f0-9]{64})/);
-      if (match) return match[1];
-      await delay(40);
+    const ready = await waitForFixtureServer(child, dir, port, quiet);
+    proc = ready.proc;
+    if (!quiet) return ready.link;
+    try {
+      return cli("login").split("#owner=")[1];
+    } catch {
+      throw new Error("Could not issue a fixture login link");
     }
-    throw new Error("server startup: " + errors);
   };
   async function api(token, body, status = 200, extra = {}, polls = 0) {
     const r = await fetch(base + "/api", {
@@ -287,35 +278,17 @@ export async function setup(
     );
     return r.ok && text ? JSON.parse(text) : null;
   }
-  // The CLI needs a concrete port. Probe immediately before spawning,
-  // but a sibling fixture (or any process) can still bind it first.
-  // Validation of damaged sites also needs a free port, since the listener
-  // is reserved before loading. Ordinary restarts retain their exact URL.
-  async function available(firstPort) {
-    for (let attempt = 0; ; attempt++) {
-      let port;
-      if (attempt === 0 && firstPort) port = firstPort;
-      else {
-        const probe = createServer();
-        port = await listen(probe);
-        await new Promise((resolve) => probe.close(resolve));
-      }
-      const base = "http://127.0.0.1:" + port;
-      try {
-        return { port, base, link: await launch(exe, port) };
-      } catch (error) {
-        if (
-          attempt >= 3 ||
-          proc.exitCode === null ||
-          error.message.trim() !==
-            "server startup: bloodwaffle: Cannot listen on " +
-              base +
-              ". Check the port."
-        )
-          throw error;
-      }
-    }
-  }
+  // Only initial launch and explicit startup probes may choose another
+  // free port. Ordinary restarts must retain their exact URL.
+  const available = (firstPort) =>
+    withFixturePort(
+      async (port) => ({
+        port,
+        base: "http://127.0.0.1:" + port,
+        link: await launch(exe, port),
+      }),
+      firstPort,
+    );
   const { port, base, link } = await available(firstPort);
   return {
     async crash() {
