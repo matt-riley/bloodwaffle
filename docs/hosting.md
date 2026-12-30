@@ -181,6 +181,8 @@ When the Mac client starts a prompt, it supplies the model catalogue revision, e
 
 The browser asks for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` option still receive complete rows.
 
+For repeatable measurements of workspace size, save costs and interactive latency, see the [storage benchmark](storage-benchmark.md).
+
 ### Back up and restore
 
 Run `bloodwaffle backup` while the server is running or stopped. It prints the path to a private snapshot of the last committed `site.json` in the data directory. Pass the same `--dir` as the server. A live backup excludes partial replies, open terminals and other in-memory state. It includes attachments, private model history, project paths, grants and hashed sign-in credentials. Keep a protected copy off the host. Manual backups remain until you remove them.
