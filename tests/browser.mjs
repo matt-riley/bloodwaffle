@@ -262,7 +262,7 @@ test("desktop workspace geometry stays stable across the former magnification th
         overflow: document.documentElement.scrollWidth > innerWidth,
         sizes: {
           bar: box("#bar").height,
-          title: type("#bar h2"),
+          title: type("#currentPlace"),
           control: box("#bar .outline").height,
           row: box(".branch.selected .item").height,
           send: box("#actions .primary").width,
@@ -2922,7 +2922,7 @@ test("a replacement turn cannot inherit an approval opened over an editor", asyn
   assert.equal(await editor.inputValue(), "Unsaved work");
 });
 
-test("the session list and Inbox lead to live tool approvals from another space", async (t) => {
+test("the session list and Needs you lead to live tool approvals from another space", async (t) => {
   const { page, base, id, snapshot } = await pairedTurn(t, true);
   const row = (await snapshot()).rows.find((p) => p.id === id);
   assert.equal(row.pending, 0);
@@ -2941,8 +2941,8 @@ test("the session list and Inbox lead to live tool approvals from another space"
   await btn(page, "Review tool in " + row.name)
     .first()
     .waitFor();
-  await click(page, "Inbox");
-  await click(page.getByRole("dialog"), "Tool approval · " + row.name);
+  await click(page, "Needs you");
+  await click(page, "Tool approval · " + row.name);
   await page.waitForURL(base + "/#" + id);
   const review = page.getByRole("dialog");
   await review.getByText(/\d+:\d\d left/).waitFor();
@@ -2959,7 +2959,9 @@ test("the session list and Inbox lead to live tool approvals from another space"
   await review.getByText(/\d+:\d\d left/).waitFor();
   assert.match(await review.innerText(), /Attempt 2/);
   await click(review, "Decline");
-  await btn(page, "Inbox").waitFor({ state: "detached" });
+  await page
+    .locator("#shortcuts [data-id=needs] .count")
+    .waitFor({ state: "hidden" });
   await btn(page, "Stop agent").waitFor();
   await click(page, "Stop agent");
 });
@@ -4299,6 +4301,142 @@ test("a superseded item menu cannot act on a newly archived row", async (t) => {
   await click(page, "Rename");
   await page.getByText("This item has changed. Reopen its options.").waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
+test("the navigator reveals a deep path on navigation and respects manual disclosure on refresh", async (t) => {
+  const { page, api, base } = await ownerPage(t);
+  const token = await browserToken(page);
+  let parent = 2;
+  for (let n = 1; n <= 10; n++)
+    parent = (
+      await api(token, {
+        op: "create",
+        id: parent,
+        kind: "project",
+        name: "Level " + n,
+      })
+    ).id;
+  const deep = (
+    await api(token, {
+      op: "create",
+      id: parent,
+      kind: "session",
+      name: "Duplicate",
+    })
+  ).id;
+  const other = (
+    await api(token, {
+      op: "create",
+      id: 2,
+      kind: "session",
+      name: "Duplicate",
+    })
+  ).id;
+  const row = (id) =>
+    page.locator('#tree [data-act="open"][data-id="' + id + '"]');
+  await row(deep).waitFor();
+  await row(deep).click();
+  await page.waitForURL(base + "/#" + deep);
+  assert.match(
+    await row(deep).getAttribute("title"),
+    /Level 1.*Level 10.*Duplicate/,
+  );
+  assert.match(
+    await page.locator("#currentPlace").getAttribute("title"),
+    /Level 1.*Level 10.*Duplicate/,
+  );
+  assert.notEqual(
+    await row(deep).getAttribute("title"),
+    await row(other).getAttribute("title"),
+  );
+  assert.equal(
+    await row(deep).evaluate((el) =>
+      el.closest(".branch").style.getPropertyValue("--level"),
+    ),
+    "3",
+  );
+  await row(parent).press("ArrowLeft");
+  await row(deep).waitFor({ state: "hidden" });
+  await api(token, { op: "message", id: other, text: "Refresh" });
+  await click(page, "Recent");
+  await row(other).waitFor();
+  await click(page, "Recent");
+  assert.equal(await row(deep).count(), 0);
+  await row(parent).press("ArrowRight");
+  await row(deep).waitFor();
+  await row(parent).press("ArrowRight");
+  assert(await row(deep).evaluate((el) => el === document.activeElement));
+  await row(deep).press("ArrowLeft");
+  assert(await row(parent).evaluate((el) => el === document.activeElement));
+  await row(other).click();
+  await page.waitForURL(base + "/#" + other);
+  await row(parent).press("ArrowLeft");
+  await page.goBack();
+  await row(deep).waitFor();
+  assert.equal(await row(deep).getAttribute("aria-current"), "page");
+});
+
+test("Needs you exposes only eligible requests and restores focus when one resolves", async (t) => {
+  const { page, api, base } = await ownerPage(t);
+  const token = await browserToken(page);
+  const first = (
+    await api(token, {
+      op: "create",
+      id: 2,
+      kind: "session",
+      name: "First request",
+    })
+  ).id;
+  const second = (
+    await api(token, {
+      op: "create",
+      id: 2,
+      kind: "session",
+      name: "Second request",
+    })
+  ).id;
+  const invite = async (role) =>
+    api("", {
+      op: "join",
+      name: "Guest " + role,
+      token: (await api(token, { op: "invite", id: 2, role })).token,
+    });
+  const guest = await invite(2);
+  for (const id of [first, second])
+    await api(guest.token, { op: "request", id, text: "Please review" });
+  const needs = btn(page, "Needs you");
+  await page.locator("#shortcuts [data-id=needs]").getByText("2").waitFor();
+  await click(page, "Hide sidebar");
+  assert.match(
+    await btn(page, "Show sidebar").getAttribute("aria-description"),
+    /2/,
+  );
+  await click(page, "Show sidebar");
+  await needs.click();
+  const request = btn(page, "First request · 1 request");
+  await request.focus();
+  const snapshot = await api(token, { op: "state", id: first });
+  const event = snapshot.events.find((e) => e.kind === "request");
+  await api(token, { op: "dismiss", id: first, subject: event.id });
+  await request.waitFor({ state: "detached" });
+  assert(await needs.evaluate((el) => el === document.activeElement));
+  await click(page, "Second request · 1 request");
+  await page.waitForURL(base + "/#" + second);
+  await page.locator(".entry.request").waitFor();
+  const viewer = await invite(1);
+  const peer = await anotherDevice(t, page, base + "/#2", viewer.token);
+  await btn(peer, "Needs you").waitFor();
+  await click(peer, "Needs you");
+  assert.equal(
+    await peer
+      .locator("#tree [data-act=hit], #tree [data-act=review-tool]")
+      .count(),
+    0,
+  );
+  assert.equal(
+    await peer.locator("#shortcuts [data-id=needs]").innerText(),
+    "Needs you",
+  );
 });
 
 test("sidebar refresh retains keyboard focus on the same action", async (t) => {

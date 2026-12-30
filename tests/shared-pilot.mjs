@@ -144,13 +144,13 @@ async function trial(browser, run) {
     await button(page, "New session").first().waitFor();
     const start = performance.now();
     await api(token, { op: "request", id, text });
-    const inbox = button(page, "Inbox");
-    await inbox.waitFor();
+    const inbox = button(page, "Needs you");
+    await inbox.locator(".count").waitFor();
     metrics.waits.push(elapsed(start));
     assert.equal(requests.length, editing ? 2 : 0);
     await inbox.click();
     const dialog = page.getByRole("dialog");
-    await button(dialog, name + " · 1 request").click();
+    await button(page, name + " · 1 request").click();
     await button(page, "Run request").click();
     const preview = await dialog.innerText();
     assert.ok(
