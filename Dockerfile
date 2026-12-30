@@ -15,17 +15,22 @@ WORKDIR /build
 COPY package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY package.blood package.lock ./
+RUN blood pkg fetch
 COPY src ./src
-RUN blood pkg fetch && blood check && blood test
+ARG RUN_TESTS=1
+RUN --mount=type=cache,target=/root/.cache/blood/objs \
+    if [ "$RUN_TESTS" = "1" ]; then blood check && blood test; fi
 COPY web ./web
 COPY scripts/assets.mjs scripts/build.mjs ./scripts/
-RUN BLOOD_CPU=generic node scripts/build.mjs
+RUN --mount=type=cache,target=/root/.cache/blood/objs \
+    BLOOD_CPU=generic node scripts/build.mjs
 COPY LICENSE ./
 COPY notices ./notices
 COPY scripts/notices.sh ./scripts/
 RUN sh scripts/notices.sh /build/legal
 COPY tests ./tests
-RUN --network=none node --test tests/ci-server.mjs tests/sampling.test.mjs
+RUN --network=none \
+    if [ "$RUN_TESTS" = "1" ]; then node --test tests/ci-server.mjs tests/sampling.test.mjs; fi
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep bash \

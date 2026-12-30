@@ -5,6 +5,7 @@ root=$(mktemp -d)
 name="bw-image-$(basename "$root" | tr '[:upper:]' '[:lower:]')"
 network=
 tag=
+# shellcheck disable=SC2317,SC2329
 cleanup() {
   for file in "$root"/cid-*; do
     if [ -s "$file" ]; then docker rm -f "$(cat "$file")" >/dev/null; fi
@@ -66,5 +67,11 @@ exercise() {
   echo "Image listener, health and restart passed on loopback port $port"
 }
 
-exercise 8798
-exercise 18797 server --host 0.0.0.0 --no-login-link --folder /workspace --port 18797
+exercise 8798 &
+pid1=$!
+exercise 18797 server --host 0.0.0.0 --no-login-link --folder /workspace --port 18797 &
+pid2=$!
+status=0
+wait "$pid1" || status=1
+wait "$pid2" || status=1
+exit "$status"
