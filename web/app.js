@@ -1923,6 +1923,15 @@ function trackPrompt() {
   )
     promptReview = destination(state, overrides);
 }
+// A draft composed while idle may have its own model override. A follow-up
+// goes to the running job instead, even if saved defaults have changed again.
+function changedQueueDestination() {
+  if (!promptReview || !prompt.value.trim() || !item()?.running) return null;
+  const active = destination(state, { model: state.live.model });
+  return JSON.stringify(active) === JSON.stringify(promptReview)
+    ? null
+    : active;
+}
 function destinationText(target) {
   return [
     "Model · " + (target.model || "Unavailable"),
@@ -2089,6 +2098,10 @@ async function sendOnce(p, text) {
       throw new Error(
         "This turn has finished. Choose a message mode for your draft.",
       );
+    if (mode === "prompt" && queuedMode(op) && changedQueueDestination()) {
+      choices();
+      return null;
+    }
     const target = op === "prompt" ? reviewPrompt() : null;
     if (op === "prompt" && !target) return null;
     const message = { id: p.id, text, requestId: crypto.randomUUID() };
@@ -3049,7 +3062,14 @@ function choices() {
           )
           .join("");
   }
-  dialog("Compose", '<div class="menu">' + list + "</div>");
+  const active = changedQueueDestination();
+  const review = active
+    ? "<p>The running agent uses different settings. Review this destination before queuing your draft.</p>" +
+      '<pre class="review" tabindex="0">' +
+      esc(destinationText(active)) +
+      "</pre>"
+    : "";
+  dialog("Compose", review + '<div class="menu">' + list + "</div>");
 }
 function usageNote() {
   const u = state.usage;
@@ -3364,12 +3384,24 @@ function disposeTerminal(session) {
 }
 async function endTerminal() {
   const session = shell;
-  if (!session) return;
+  if (!session || session.closing) return;
+  session.closing = true;
+  $("#panel [data-act=term-end]").disabled = true;
+  session.cancel();
+  // The server removes the handle on close. Let the current packet finish
+  // first, including its normal error handling, and don't start a new one.
+  await session.pending?.catch(() => {});
+  if (terminals.get(session.id) !== session) return;
   if (!session.ended) {
     try {
       await api("term-close", { id: session.id, token: session.token });
     } catch (e) {
-      if (e.status !== 404) throw e;
+      if (e.status !== 404) {
+        session.closing = false;
+        if (shell === session) $("#panel [data-act=term-end]").disabled = false;
+        session.wake();
+        throw e;
+      }
     }
   }
   if (shell === session) closePanel();
@@ -3686,6 +3718,7 @@ async function terminal() {
     shell = previous;
     el.replaceWith(previous.el);
     previous.heading = $("#panel .panelbar strong");
+    $("#panel [data-act=term-end]").disabled = previous.closing;
     previous.resize.observe(previous.el);
     previous.fit.fit();
     previous.term.focus();
@@ -3727,6 +3760,8 @@ async function terminal() {
     el,
     fit,
     ended: false,
+    closing: false,
+    pending: null,
     heading: $("#panel .panelbar strong"),
     cancel: () => clearTimeout(timer),
     wake: () => {
@@ -3736,13 +3771,12 @@ async function terminal() {
   });
   terminals.set(id, s);
   let input = "",
-    active = false,
     packet = null,
     serial = 0,
     delay = 0,
     timer;
   term.onData((d) => {
-    if (s.ended || s !== shell) return;
+    if (s.ended || s.closing || s !== shell) return;
     if (input.length + d.length > 65536) {
       toast("Terminal input is full. Wait for the connection to catch up.");
       return;
@@ -3753,8 +3787,7 @@ async function terminal() {
     run(exchange);
   });
   async function exchange() {
-    if (terminals.get(id) !== s || active || s.ended) return;
-    active = true;
+    if (terminals.get(id) !== s || s.pending || s.ended || s.closing) return;
     try {
       if (!packet) {
         packet = {
@@ -3768,7 +3801,8 @@ async function terminal() {
         };
         input = "";
       }
-      const r = await api("term", packet);
+      s.pending = api("term", packet);
+      const r = await s.pending;
       if (terminals.get(id) !== s) return;
       delay = 0;
       s.heading.textContent = "Terminal";
@@ -3814,7 +3848,7 @@ async function terminal() {
       disposeTerminal(s);
       if (visible) throw e;
     } finally {
-      active = false;
+      s.pending = null;
     }
   }
   await exchange();

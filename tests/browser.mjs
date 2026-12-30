@@ -2428,7 +2428,8 @@ test("tool previews preserve multiline commands, literal writes, separate edits 
               name: "write",
               args: {
                 path: "config.txt",
-                content: "password='synthetic-value-only'",
+                content:
+                  "password='synthetic-value-only'\nX-Api-Key: >2-\n    fixture-first\n  fixture-last\nvisible: yes",
               },
             },
           ],
@@ -2502,6 +2503,8 @@ test("tool previews preserve multiline commands, literal writes, separate edits 
   await decline();
   await click(page, "Allow write?");
   assert.match(await block("File contents").textContent(), /\[redacted\]/);
+  assert.match(await block("File contents").textContent(), /visible: yes/);
+  assert.doesNotMatch(await review.innerText(), /fixture-(first|last)/);
   assert.ok(!(await review.innerText()).includes("synthetic-value-only"));
   await decline();
   await page.getByText("Reviews complete", { exact: true }).waitFor();
@@ -2845,6 +2848,86 @@ test("an ambiguous queue response replays the original body after a replacement 
     after.events.filter((e) => e.text === "Original queue").length,
     1,
   );
+});
+
+test("an idle draft needs explicit review before joining a run on a different model", async (t) => {
+  const { page, base, api, providerBase, requests } = await ownerPage(t, {
+    respond: () => ({ text: "Holding the second model", hold: true }),
+  });
+  const token = await browserToken(page);
+  await api(token, {
+    op: "add-provider",
+    name: "second",
+    kind: "openai-completions",
+    model: "alternative",
+    folder: providerBase,
+  });
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Queue target",
+  });
+  const url = base + "/#" + id;
+  await page.goto(url);
+  await click(page, "Default model");
+  await click(page, "localtest/test-model");
+  const prompt = page.locator("#prompt");
+  await prompt.fill("For my first model");
+  const login = await api("", {
+    op: "join",
+    kind: "login",
+    token: (await api(token, { op: "pair", subject: 1 })).token,
+  });
+  const peer = await anotherDevice(t, page, url, login.token);
+  await click(peer, "Default model");
+  await click(peer, "second/alternative");
+  await peer.locator("#prompt").fill("Start a different run");
+  await click(peer, "Send");
+  await peer.getByText("Holding the second model", { exact: true }).waitFor();
+  // Saved settings can change again while the running job retains its model.
+  const reset = page.waitForResponse(
+    async (r) =>
+      r.url().endsWith("/api") &&
+      r.status() === 200 &&
+      r.request().postDataJSON().op === "state" &&
+      (await r.json()).model === "localtest/test-model",
+  );
+  await api(token, { op: "defaults", id, model: "localtest/test-model" });
+  await page.bringToFront();
+  await reset;
+  await page.getByText("Holding the second model", { exact: true }).waitFor();
+  const sent = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "follow_up")
+      sent.push(r.postDataJSON());
+  });
+  await prompt.press("Enter");
+  await page
+    .locator("#modal[open] #dialogForm, .entry.follow_up")
+    .first()
+    .waitFor();
+  assert.equal(sent.length, 0);
+  assert.equal(await prompt.inputValue(), "For my first model");
+  assert.equal(requests.length, 1);
+  const snapshot = () => api(token, { op: "state", id });
+  const waiting = await snapshot();
+  assert.equal(waiting.live.model, "second/alternative");
+  assert(!waiting.events.some((e) => e.kind === "follow_up"));
+  const review = page.getByRole("dialog");
+  await review.getByText(/second\/alternative/).waitFor();
+  await click(review, "Queue follow-up");
+  const response = apiResponse(page, "follow_up");
+  await click(page, "Send");
+  assert.equal((await response).status(), 200);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].token, waiting.live.turn);
+  assert.equal(sent[0].text, "For my first model");
+  assert.equal(
+    (await snapshot()).events.filter((e) => e.kind === "follow_up").length,
+    1,
+  );
+  await click(page, "Stop agent");
 });
 
 test("a second client starting a run cannot turn attachments into a silent text-only submission", async (t) => {
@@ -4291,6 +4374,97 @@ test("widget state keeps both versions and requires a fresh action on a replacem
     JSON.parse((await api(token, { op: "state", id })).data).count,
     1,
   );
+});
+
+test(
+  "ending a terminal waits for its last exchange and stops polls until close settles",
+  { timeout: 30000 },
+  async (t) => {
+    const { page } = await ownerPage(t);
+    const order = [];
+    let releasePacket, releaseClose, incoming, closing;
+    const packet = new Promise((ok) => (incoming = ok));
+    const close = new Promise((ok) => (closing = ok));
+    const holdPacket = new Promise((ok) => (releasePacket = ok));
+    const holdClose = new Promise((ok) => (releaseClose = ok));
+    await page.route("**/api", async (route) => {
+      const op = route.request().postDataJSON().op;
+      if (op === "term") {
+        incoming();
+        await holdPacket;
+        const response = await route.fetch();
+        order.push("packet " + response.status());
+        return route.fulfill({ response });
+      }
+      if (op === "term-close") {
+        order.push("close");
+        const response = await route.fetch();
+        closing();
+        await holdClose;
+        return route.fulfill({ response });
+      }
+      return route.continue();
+    });
+    try {
+      await click(page, "Terminal");
+      await packet;
+      await click(page, "End terminal");
+      const end = btn(page, "End terminal");
+      const disabled = await end.isDisabled();
+      releasePacket();
+      await close;
+      // The server has closed the shell, but its reply has not arrived.
+      // A visibility change must not wake a new exchange on the old handle.
+      await page.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await end.evaluate((button) => button.click());
+      releaseClose();
+      await page.locator("#panel").waitFor({ state: "hidden" });
+      assert.deepEqual(order, ["packet 200", "close"]);
+      assert.ok(disabled);
+    } finally {
+      releasePacket();
+      releaseClose();
+    }
+  },
+);
+
+test("a failed terminal close resumes the same shell and permits a retry", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  let opens = 0,
+    closes = 0;
+  await page.route("**/api", async (route) => {
+    const op = route.request().postDataJSON().op;
+    if (op === "term-open") opens++;
+    if (op === "term-close" && ++closes === 1) {
+      allowApiFailure(page, op, 503);
+      return route.fulfill({
+        status: 503,
+        json: { error: "Close unavailable" },
+      });
+    }
+    return route.continue();
+  });
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await click(page, "End terminal");
+  await page
+    .locator("#toast")
+    .filter({ hasText: "Close unavailable" })
+    .waitFor();
+  assert.ok(await btn(page, "End terminal").isEnabled());
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.type("printf ready > resumed");
+  await page.keyboard.press("Enter");
+  await until(
+    async () =>
+      (await readFile(join(folder, "resumed"), "utf8").catch(() => "")) ===
+      "ready",
+  );
+  await click(page, "End terminal");
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.deepEqual([opens, closes], [1, 2]);
 });
 
 test("hiding a terminal keeps its shell through Escape, a file attachment and navigation until explicitly ended", async (t) => {
