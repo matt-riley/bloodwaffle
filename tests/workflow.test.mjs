@@ -42,7 +42,8 @@ test("the tap publishes only the verified formula and cask", () => {
     );
   assert.deepEqual(Object.keys(homebrew.on), ["workflow_dispatch"]);
   assert.deepEqual(homebrew.permissions, { contents: "read" });
-  for (const wf of [homebrew, ci, checks, workflow, releasePlease]) {
+  const ciImage = load("ci-image");
+  for (const wf of [homebrew, ci, checks, workflow, releasePlease, ciImage]) {
     for (const job of Object.values(wf.jobs))
       for (const step of [job, ...(job.steps || [])]) {
         if (step.uses === "./.github/workflows/checks.yml") continue;
@@ -552,13 +553,12 @@ test("Linux amd64 rehearses upgrades everywhere but only reuses binaries in CI",
     );
     assert.equal(target.with["fetch-depth"], undefined);
   }
-  const depth = checkout.with["fetch-depth"].match(/^\$\{\{(.*)\}\}$/)[1];
+  assert.equal(checkout.with["fetch-depth"], 1);
   for (const release_sha of ["", "a".repeat(40)])
     for (const platform of ["linux_amd64", "linux_arm64", "darwin_arm64"]) {
       const context = { inputs: { release_sha }, matrix: { platform } };
       const runs = platform === "linux_amd64";
       assert.equal(evaluate(cache.if, context), String(runs && !release_sha));
-      assert.equal(evaluate(depth, context), runs ? "0" : "1");
       assert.equal(evaluate(upgrade.if, context), String(runs));
     }
 });

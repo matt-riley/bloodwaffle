@@ -71,8 +71,8 @@ jobs:
         with:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
-          # Only the Linux upgrade rehearsal needs the earlier tagged sources.
-          fetch-depth: ${{ matrix.platform == 'linux_amd64' && '0' || '1' }}
+          # Upgrade rehearsal fetches historical revisions on demand on cache miss.
+          fetch-depth: 1
       - *node
       - &mise
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
@@ -82,8 +82,11 @@ jobs:
           cache_save: ${{ !inputs.release_sha }}
       - name: Install Linux development headers
         run: |
+          set -- clang libclang-rt-dev libcurl4-openssl-dev
+          if ! dpkg -s libssl-dev >/dev/null 2>&1; then set -- "$@" libssl-dev; fi
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y clang libclang-rt-dev libcurl4-openssl-dev libssl-dev
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+            apt-get install --no-install-recommends --no-upgrade -y "$@"
       - name: Test native error paths
         run: &native-errors |
           set -- -lcurl
@@ -157,7 +160,13 @@ jobs:
           if [ -f tests/fixture-port.test.mjs ]; then node --test tests/fixture-port.test.mjs; fi
       - name: Package the tested build
         run: sh scripts/package.sh
+      - name: Set up Docker Buildx for Linux archive checks
+        if: ${{ !inputs.no_cache }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
+        env:
+          BW_ARCHIVE_CACHE_SCOPE: ${{ !inputs.no_cache && format('linux-archive-{0}', runner.arch) || '' }}
+          BW_ARCHIVE_CACHE_SAVE: ${{ !inputs.release_sha && 'true' || 'false' }}
         run: sh tests/linux-archive.sh
       - &upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -18,6 +18,38 @@ for name in GLIBC_ABI_DT_RELR CURL_OPENSSL_4 OPENSSL_3.0.0; do
   grep -F "Name: $name " "$root/versions"
 done
 test "$("$cli" --version)" = "bloodwaffle $(cat version.txt)"
-for stage in baseline previous; do
-  docker build --target "$stage" -f tests/linux-runtime.Dockerfile "$root"
-done
+build_stage() {
+  stage=$1
+  if [ -n "${BW_ARCHIVE_CACHE_SCOPE:-}" ]; then
+    scope="${BW_ARCHIVE_CACHE_SCOPE}-${stage}"
+    if [ "${BW_ARCHIVE_CACHE_SAVE:-true}" = "true" ]; then
+      docker buildx build \
+        --cache-from "type=gha,scope=${scope}" \
+        --cache-to "type=gha,mode=max,scope=${scope}" \
+        --target "$stage" \
+        -f tests/linux-runtime.Dockerfile "$root"
+    else
+      docker buildx build \
+        --cache-from "type=gha,scope=${scope}" \
+        --target "$stage" \
+        -f tests/linux-runtime.Dockerfile "$root"
+    fi
+  else
+    docker build --target "$stage" -f tests/linux-runtime.Dockerfile "$root"
+  fi
+}
+
+build_stage baseline &
+baseline_pid=$!
+build_stage previous &
+previous_pid=$!
+
+baseline_status=0
+wait "$baseline_pid" || baseline_status=$?
+previous_status=0
+wait "$previous_pid" || previous_status=$?
+
+if [ "$baseline_status" -ne 0 ] || [ "$previous_status" -ne 0 ]; then
+  echo "linux-archive docker build failed: baseline=$baseline_status previous=$previous_status" >&2
+  exit 1
+fi
