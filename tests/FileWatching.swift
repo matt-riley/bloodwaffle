@@ -1,6 +1,89 @@
 import AppKit
+import CoreServices
 
 extension NativeIntegration {
+    static func verifyTreeWatching() async throws {
+        let files = FileManager.default
+        let base = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = base.appendingPathComponent("Project")
+        let moved = base.appendingPathComponent("Moved")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: base) }
+        typealias Root = ProjectFileWatcher.TreeRoot
+        typealias Status = ProjectFileWatcher.TreeStatus
+        let batch = ProjectFileWatcher.TreeEvents()
+        let edit = FSEventStreamEventFlags(kFSEventStreamEventFlagItemModified)
+        let changed = FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged)
+        for _ in 0..<24 { [edit].withUnsafeBufferPointer(batch.receive) }
+        var iterator = batch.channel.stream.makeAsyncIterator()
+        let ordinary = await iterator.next()
+        [edit, changed | edit, edit].withUnsafeBufferPointer(batch.receive)
+        [edit].withUnsafeBufferPointer(batch.receive)
+        let invalidation = await iterator.next()
+        let finished = await iterator.next()
+        precondition(ordinary == .live && invalidation == .invalidated && finished == nil)
+        let original = Root(folder.path)!
+        let file = folder.appendingPathComponent("ordinary.txt")
+        try files.createSymbolicLink(at: base.appendingPathComponent("Link"), withDestinationURL: folder)
+        precondition(Root(base.appendingPathComponent("Link").path) == nil)
+        func wait(_ label: String, until ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !ready() {
+                precondition(ContinuousClock.now < deadline, "Missing watcher event: \(label)")
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        var updates = [Status]()
+        var running = 0, started = 0
+        func watch(_ root: Root) -> Task<Void, Never> {
+            updates = []
+            return Task {
+                running += 1
+                started += 1
+                defer { running -= 1 }
+                await ProjectFileWatcher.observeTree(root) { event in updates.append(event) }
+            }
+        }
+        let first = watch(original)
+        try await wait("initial observation") { updates.first == .live }
+        for i in 0..<24 { try Data("edit \(i)".utf8).write(to: file, options: .atomic) }
+        try await wait("ordinary edits") { updates.count > 1 }
+        precondition(updates.allSatisfy { $0 == .live } && original.current)
+        try files.moveItem(at: folder, to: moved)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("replacement".utf8).write(to: file)
+        try await wait("rename and replacement") { updates.last == .invalidated && running == 0 }
+        await first.value
+        precondition(!original.current)
+        // A selection change must not attach to the replacement.
+        await watch(original).value
+        precondition(updates == [.invalidated])
+        try files.removeItem(at: folder)
+        try files.moveItem(at: moved, to: folder)
+        precondition(original.current)
+        let second = watch(original)
+        try await wait("original folder restored") { updates.first == .live }
+        try files.removeItem(at: folder)
+        try await wait("removed root") { updates.last == .invalidated && running == 0 }
+        await second.value
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        await watch(original).value
+        precondition(updates == [.invalidated])
+        let recreated = Root(folder.path)!
+        let cancelled = watch(recreated)
+        cancelled.cancel()
+        await cancelled.value
+        precondition(updates.isEmpty)
+        for _ in 0..<12 {
+            let next = watch(recreated)
+            try await wait("selection change") { updates.first == .live }
+            next.cancel()
+            await next.value
+            precondition(running == 0)
+        }
+        precondition(started == 17 && running == 0)
+    }
+
     static func verifyMergeRules() {
         func merged(_ original: String, _ local: String, _ disk: String, _ expected: String?) {
             let plan = ThreeWayMerge(base: original, mine: local, disk: disk)
@@ -268,14 +351,22 @@ extension NativeIntegration {
         let binary = try Data(contentsOf: disk)
         precondition(binary == Data([0, 1, 2]))
         try write("another\nmiddle\nexternal\n")
-        try await wait("second conflict") { current.latest != nil }
+        try await wait("second conflict") {
+            current.latest?.text == "another\nmiddle\nexternal\n" && current.diskIssue == nil
+        }
+        // As with the first Apply, a duplicate filesystem notification
+        // must not supersede the authenticated read we expect to succeed.
+        current.watch(nil)
         let last = current.review!
         let entire = ThreeWayMerge(base: last.original, mine: last.mine, disk: last.disk.text)
         let diskChoices = Dictionary(uniqueKeysWithValues: entire.changes.map { ($0.id, ThreeWayMerge.Choice.disk) })
         let useDisk = await current.applyMerge(last, plan: entire, choices: diskChoices, store: reopened)
-        precondition(useDisk && !current.dirty && archive.restore([]).windows.isEmpty)
+        precondition(useDisk, "The current on-disk choice should be accepted")
+        precondition(!current.dirty && current.text == last.disk.text)
+        precondition(archive.restore([]).windows.isEmpty)
         buffer.undo(nil)
         precondition(current.text == "pre-" + merged && current.review?.original == merged)
+        current.watch(reopened)
         try write("late change\n")
         try await wait("disk changed before redo") { current.latest?.text == "late change\n" }
         buffer.redo(nil)

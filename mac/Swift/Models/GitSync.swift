@@ -31,11 +31,19 @@ struct GitRemote: Identifiable, Sendable, Equatable {
     struct Endpoint: Sendable, Equatable {
         let label: String
         let fingerprint: Data
+        var insecure: Bool { label.hasPrefix("http://") || label.hasPrefix("git://") }
     }
     let name: String
     let fetch, push: Endpoint?
     var id: Data { Data(name.utf8) }
     var separatePush: Bool { push != fetch }
+
+    // Keep remote names distinct from paths, URLs, options and refspecs.
+    static func validName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 128 && !name.hasPrefix("-") && !name.hasPrefix(".") &&
+        !name.hasSuffix(".") && !name.hasSuffix(".lock") && !name.contains("..") &&
+        name.allSatisfy { $0.isLetter || $0.isNumber || "._-".contains($0) }
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.fetch == rhs.fetch && lhs.push == rhs.push
@@ -184,9 +192,7 @@ struct GitSyncRequest: Identifiable, Sendable {
 
     var nameIssue: String? {
         if case .addRemote = action {
-            guard !name.isEmpty, name.utf8.count <= 128, !name.hasPrefix("-"),
-                  !name.hasPrefix("."), !name.hasSuffix("."), !name.contains(".."),
-                  name.allSatisfy({ $0.isLetter || $0.isNumber || "._-".contains($0) }) else {
+            guard GitRemote.validName(name) else {
                 return "Use letters, numbers, dots, underscores or dashes for the remote name."
             }
             guard !state.remotes.contains(where: { $0.name == name }) else { return "This remote already exists." }

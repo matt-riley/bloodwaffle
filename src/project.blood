@@ -3,12 +3,39 @@ namespace bloodwaffle
 // Only files below the specific folder the owner enabled. Never execute a
 // skill or a template as a script, and never scan the user's home or parents.
 @derive(std.Json)
-struct Suggestion { name: str, description: str, kind: str, path: str, manual: bool = false }
+struct Suggestion { name: str, description: str, kind: str, path: str, version: str, manual: bool = false }
 
 fn local_text(opts: Settings, dir: str, relative: str) -> str needs { Native, std.sys.Fs } {
     let .Ok(path) = try tool_path(opts, dir, relative) else { return "" }
     let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 65536) else { return "" }
     (bytes.to_str() ?? "").replace("\r\n", "\n")
+}
+
+// A separated # starts a comment only outside a quoted scalar. Leave the
+// quotes in place so callers can distinguish quoted text from block markers.
+fn header_scalar(raw: str) -> str {
+    let s = raw.trim()
+    let bytes: [u8] = s
+    let quote = 0u8
+    let i: u64 = 0
+    if bytes.len > 0 && (bytes[0] == 34 || bytes[0] == 39) {
+        quote = bytes[0]
+        i = 1
+    }
+    while i < bytes.len {
+        if quote != 0 {
+            if (quote == 34 && bytes[i] == 92) ||
+                (quote == 39 && bytes[i] == 39 && i+1 < bytes.len && bytes[i+1] == 39) {
+                i += 2
+                continue
+            }
+            if bytes[i] == quote { quote = 0 }
+        } else if bytes[i] == 35 && (i == 0 || std.text.is_ascii_space(bytes[i-1])) {
+            return s[0..i].trim()
+        }
+        i += 1
+    }
+    s
 }
 
 fn header_field(header: str, key: str) -> str {
@@ -21,7 +48,7 @@ fn header_field(header: str, key: str) -> str {
             continue
         }
         if line.starts_with("$key:") {
-            let s = line[key.len()+1..line.len()].trim()
+            let s = header_scalar(line[key.len()+1..line.len()])
             if s == ">" || s == ">-" || s == ">+" || s == "|" || s == "|-" || s == "|+" {
                 block = s.clone()
                 continue
@@ -33,6 +60,34 @@ fn header_field(header: str, key: str) -> str {
         }
     }
     std.text.join(values, if block.starts_with("|") { "\n" } else { " " }).trim()
+}
+
+// Absent flags allow discovery. A present flag must say false unambiguously
+// before either the model catalogue or a template can use the skill.
+fn manual_invocation(header: str) -> bool {
+    let key = "disable-model-invocation"
+    let seen = false
+    let active = false
+    for line in header.lines() {
+        if line.trim().is_empty() || line.trim().starts_with("#") { continue }
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if active { return true }
+            continue
+        }
+        active = false
+        let .Ok(pair) = try std.text.split_once(line, ":") else {
+            if line.trim() == key { return true }
+            continue
+        }
+        let name = pair.before.trim()
+        if name != key && name != "'$key'" && name != "\"$key\"" { continue }
+        if seen { return true }
+        let flag = header_scalar(pair.after)
+        if flag != "false" && flag != "'false'" && flag != "\"false\"" { return true }
+        seen = true
+        active = true
+    }
+    false
 }
 
 fn split_markdown(text: str) -> (str, str) {
@@ -82,7 +137,8 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
                 relative.push("/SKILL.md")
             }
             if !command_identifier(name) { continue }
-            let (header, body) = split_markdown(local_text(opts, dir, relative))
+            let source = local_text(opts, dir, relative)
+            let (header, body) = split_markdown(source)
             if body.trim().is_empty() { continue }
             let description = header_field(header, "description")
             if template {
@@ -98,8 +154,8 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
                 if item.kind == kind && item.name == name { break true }
             } else { false }
             if !duplicate {
-                out.push(Suggestion { name, kind, description, path: relative,
-                    manual: header_field(header, "disable-model-invocation") == "true" })
+                out.push(Suggestion { name, kind, description, path: relative, version: fingerprint(source),
+                    manual: manual_invocation(header) })
             }
         }
     }
@@ -233,4 +289,21 @@ test "frontmatter block fields and template boundaries" {
     assert header_field("description: >-\n  one\n  two\nnext: other", "description") == "one two"
     assert header_field("description: |\n  one\n  two", "description") == "one\ntwo"
     assert fill_template(r#"$ARGUMENTS_FOO $ARGUMENTS!"#, "x") == r#"$ARGUMENTS_FOO x!"#
+}
+
+test "frontmatter comments keep literal hashes and ambiguous flags require manual invocation" {
+    assert header_field("description: C# tests # note", "description") == "C# tests"
+    assert header_field("description: 'it''s #1' # note", "description") == "it''s #1"
+    assert header_field("description: \"say \\\" #1\" # note", "description") == "say \\\" #1"
+    assert header_field("description: | # note\n  # heading", "description") == "# heading"
+    assert !manual_invocation("description: |\n  disable-model-invocation: true")
+    for value in ["false", "false # note", "'false'\t# note", "\"false\""] {
+        assert !manual_invocation("disable-model-invocation: $value")
+    }
+    for value in ["true # note", "\"true\"", "'true'", "", "# note", "unknown", "'false", "false#note",
+        "false\n  true", "false\ndisable-model-invocation: false", "|\n  false"] {
+        assert manual_invocation("disable-model-invocation: $value")
+    }
+    assert manual_invocation("\"disable-model-invocation\": true")
+    assert manual_invocation("disable-model-invocation : true")
 }

@@ -1,4 +1,15 @@
-import { sandbox, sampleWidget } from "./widgets.js";
+import {
+  downloadName,
+  saveDownload,
+  sandbox,
+  sampleWidget,
+} from "./widgets.js";
+import {
+  accessRequest,
+  approvalRequest,
+  promptRequest,
+  turnRequest,
+} from "./requests.js";
 // All mutations and access decisions run on the Blood server. This adapter
 // renders its per-person snapshot and keeps transient browser state.
 const $ = (selector) => document.querySelector(selector);
@@ -80,7 +91,7 @@ function icon(key) {
 }
 const esc = escapeText;
 const ell = (value) => '<span class="ellipsis">' + esc(value) + "</span>";
-const button = (act, text, glyph = "", id = "", cls = "row") =>
+const button = (act, text, glyph = "", id = "", cls = "row", pressed) =>
   '<button type="button" data-act="' +
   act +
   '" data-id="' +
@@ -88,6 +99,8 @@ const button = (act, text, glyph = "", id = "", cls = "row") =>
   '" class="' +
   cls +
   '"' +
+  (pressed === undefined ? "" : ' aria-pressed="' + pressed + '"') +
+  (act === "fold" ? ' aria-expanded="' + !folded.has(id) + '"' : "") +
   (act === "open"
     ? ' title="' +
       esc(text) +
@@ -215,6 +228,7 @@ let model = "",
   connected = true;
 const drafts = new Map(),
   revisions = new Map(),
+  pendingApprovals = new Set(),
   folded = new Set();
 let pendingSend = null,
   startupRetry = null,
@@ -294,8 +308,12 @@ function markdown(html) {
   }
   return t.innerHTML;
 }
-function toast(message) {
-  const el = modal.open ? $("#modalError") : $("#toast");
+function toast(message, error = false) {
+  let el = $("#toast");
+  if (modal.open) {
+    $(error ? "#modalStatus" : "#modalError").hidden = true;
+    el = $(error ? "#modalError" : "#modalStatus");
+  } else el.setAttribute("role", error ? "alert" : "status");
   el.textContent = message;
   el.hidden = false;
   if (!modal.open) {
@@ -304,7 +322,7 @@ function toast(message) {
   }
 }
 function showError(error) {
-  if (error.name !== "AbortError") toast(error.message || String(error));
+  if (error.name !== "AbortError") toast(error.message || String(error), true);
 }
 function run(task) {
   Promise.resolve().then(task).catch(showError);
@@ -321,6 +339,7 @@ function dialog(title, html, onSubmit = null, wide = false) {
     ib("close", "Close", "close", "", "end") +
     '</div><form id="dialogForm">' +
     html +
+    '<p id="modalStatus" role="status" hidden></p>' +
     '<p id="modalError" role="alert" class="error" hidden></p></form>';
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
@@ -405,6 +424,9 @@ async function api(op, body = {}) {
   }
   if (op === "state") data.instance = r.headers.get("x-instance") || "";
   return data;
+}
+function execute({ op, ...fields }) {
+  return api(op, fields);
 }
 const draftKey = "bloodwaffle.tabDrafts";
 let restoreDrafts = false,
@@ -563,6 +585,7 @@ function signOut(message = "", remove = true) {
     "#account",
     "#contextActions",
     "#warning",
+    "#waitingTools",
     "#toast",
     "#actions",
     "#where",
@@ -766,8 +789,8 @@ function purgeRevoked(next) {
   if (
     pendingSend &&
     (lost(pendingSend.body.id) ||
-      (machine && !["message", "request"].includes(pendingSend.op)) ||
-      pendingSend.body.files.some(inaccessible))
+      (machine && !["message", "request"].includes(pendingSend.body.op)) ||
+      pendingSend.body.files?.some(inaccessible))
   )
     pendingSend = null;
   clearSuggestions();
@@ -826,11 +849,14 @@ async function refresh(force = false, route = null) {
   reads++;
   try {
     const after = force || state?.selected !== target ? 0 : state.revision;
+    const documentVersion =
+      after && row(target)?.kind === "document" ? row(target).version : 0;
     const next = await api("state", {
       id: target,
       kind: "delta",
       subject: state?.who || 0,
       after,
+      version: documentVersion,
       token: instance,
       cursor: state?.selected === target ? state.cursor : "",
       name: frame,
@@ -845,6 +871,25 @@ async function refresh(force = false, route = null) {
     if (next.live?.approvalMs)
       next.live.approvalDeadline = performance.now() + next.live.approvalMs;
     indexRows(next);
+    if (next.unchangedContent) {
+      const current = next.byId.get(target);
+      if (
+        !documentVersion ||
+        !next.partialRows ||
+        next.selected !== target ||
+        current?.kind !== "document" ||
+        current.version !== documentVersion ||
+        current.role !== row(target)?.role ||
+        next.work !== state.work ||
+        !next.append ||
+        next.cursor !== state.cursor
+      ) {
+        if (!force) return refresh(true, route);
+        throw new Error("Cannot reuse the previous document.");
+      }
+      next.text = state.text;
+      next.html = state.html;
+    }
     if (next.append)
       next.events = next.events.length
         ? state.events.concat(next.events)
@@ -939,6 +984,7 @@ async function refresh(force = false, route = null) {
         previous.selected === state.selected &&
         previous.name === state.name &&
         previous.work === state.work,
+      next.unchangedContent && !edit && old?.active === p?.active,
     );
   } catch (e) {
     if (seq !== sequence || !auth) return;
@@ -1009,17 +1055,30 @@ async function navigate(id, replace = false, attempt = 0) {
   }
 }
 window.addEventListener("popstate", () => run(boot));
-async function poll() {
+let pollTimer,
+  pollGeneration = 0,
+  offlineDelay = 0;
+async function poll(force = false) {
+  const generation = ++pollGeneration;
+  clearTimeout(pollTimer);
   if (state && !app.hidden && !document.hidden)
-    await refresh().catch(showError);
-  setTimeout(
-    poll,
-    item()?.running || state?.loading ? 240 : widget ? 550 : 1800,
-  );
+    await refresh(force).catch(showError);
+  if (generation !== pollGeneration || document.hidden) return;
+  offlineDelay =
+    connected || !state
+      ? 0
+      : Math.min(15000, offlineDelay ? offlineDelay * 2 : 2000);
+  const interval =
+    item()?.running || state?.loading ? 240 : widget ? 550 : 1800;
+  pollTimer = setTimeout(poll, offlineDelay || interval);
 }
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state) run(() => refresh(true));
-});
+function resumePolling() {
+  if (document.hidden) return;
+  shell?.wake();
+  run(() => poll(true));
+}
+document.addEventListener("visibilitychange", resumePolling);
+window.addEventListener("online", resumePolling);
 function sizePrompt() {
   trackPrompt();
   if (!prompt.value) {
@@ -1031,8 +1090,23 @@ function sizePrompt() {
     Math.min(prompt.scrollHeight, window.innerHeight * 0.25) + "px";
 }
 prompt.addEventListener("input", sizePrompt);
+function syncRail() {
+  const visible = small.matches
+    ? app.classList.contains("open")
+    : !app.classList.contains("collapsed");
+  for (const toggle of [
+    $("#rail .brand button"),
+    $("#scrim"),
+    $("#bar .collapse"),
+  ]) {
+    if (!toggle) continue;
+    toggle.setAttribute("aria-controls", "rail");
+    toggle.setAttribute("aria-expanded", String(visible));
+  }
+}
 function setDrawer(open) {
   app.classList.toggle("open", open);
+  syncRail();
   $("#work").inert = open;
   if (open) $("#rail [data-act=rail]").focus();
   else if (small.matches && $("#rail").contains(document.activeElement))
@@ -1171,6 +1245,33 @@ function ellAccount(name) {
   return '<strong class="ellipsis">' + esc(name) + "</strong>";
 }
 function renderBar(p) {
+  const pending =
+    edit || panel ? state.rows.filter((r) => r.awaitingTool && worker(r)) : [];
+  const toolsBanner = $("#waitingTools");
+  toolsBanner.hidden = !pending.length;
+  setHTML(
+    toolsBanner,
+    pending.length === 1
+      ? '<strong class="ellipsis">' +
+          esc(pending[0].name) +
+          "</strong>" +
+          button(
+            "review-tool",
+            "Review waiting tool",
+            "inbox",
+            pending[0].id,
+            "outline small",
+          )
+      : pending.length
+        ? button(
+            "inbox",
+            "Review waiting tools (" + pending.length + ")",
+            "inbox",
+            "",
+            "outline small",
+          )
+        : "",
+  );
   const online = [
     ...new Set(
       state.online.filter((x) => x.id !== state.who).map((x) => x.name),
@@ -1207,12 +1308,27 @@ function renderBar(p) {
       "</h2>" +
       (p ? ib("menu", "Item options", "more", p.id, "narrow-only") : "") +
       '<span class="end"></span>' +
-      (online
-        ? '<small class="presence ellipsis">' + esc(online) + "</small>"
-        : "") +
+      '<small class="presence ellipsis" hidden></small>' +
       sharing +
       tools,
   );
+  // A peer can leave between pointer-down and pointer-up. Keep the
+  // pressed controls mounted when only the presence label changes.
+  const presence = $("#bar .presence");
+  if (presence.textContent !== online) {
+    presence.textContent = online;
+    presence.hidden = !online;
+  }
+  syncRail();
+  for (const toggle of $("#bar").querySelectorAll(
+    '[data-act="files"],[data-act="terminal"]',
+  )) {
+    toggle.setAttribute("aria-controls", "panel");
+    toggle.setAttribute(
+      "aria-expanded",
+      String(toggle.classList.contains("on")),
+    );
+  }
 }
 // The server supplies the available actions and the exact version reviewed.
 const actionButton = (a) =>
@@ -1223,7 +1339,7 @@ const actionButton = (a) =>
     JSON.stringify(a),
     a.version ? "primary small" : "outline small",
   );
-function render(unchangedRows = false) {
+function render(unchangedRows = false, unchangedDocument = false) {
   if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
     modal.querySelector('[type="submit"]').disabled = true;
     toast(
@@ -1282,7 +1398,7 @@ function render(unchangedRows = false) {
               ? button("restore", "Restore", "archive", p.id, "outline")
               : "Restore its parent to continue."),
     );
-  if (doc) renderDocument(p);
+  if (doc && !unchangedDocument) renderDocument(p);
   if (applet) renderWidget(p);
   if (p.kind === "session") renderChat(p);
   if (!doc && !applet && canWrite) renderComposer(p);
@@ -1627,10 +1743,23 @@ function renderChat(p) {
     '<div class="committed" data-room="' +
     p.id +
     '"></div><div class="blank">Start the conversation.</div>' +
+    '<div class="runReview"></div>' +
     '<article class="entry live"><div class="author"><span class="status busy"></span><strong>Bloodwaffle</strong><small></small></div>' +
     '<div class="body"></div><details><summary>Progress</summary><pre></pre></details><div class="dialogs"></div></article>';
   setHTML(el, layout);
   renderEvents(el.firstElementChild, p);
+  setHTML(
+    el.querySelector(".runReview"),
+    worker(p) && !p.running && state.lastRun
+      ? button(
+          "review-project",
+          "Review project changes",
+          "git",
+          p.id,
+          "outline",
+        )
+      : "",
+  );
   el.querySelector(".blank").hidden = p.running || !!state.events.length;
   const tail = el.lastElementChild;
   tail.hidden = !p.running;
@@ -1774,15 +1903,14 @@ function blockedQueue(p) {
 function destination(snapshot, choices = {}) {
   const space = snapshot.byId.get(snapshot.selected)?.kind !== "session";
   return {
-    kind: "reviewed-model",
-    token: snapshot.modelCatalog,
+    catalog: snapshot.modelCatalog,
     folder: snapshot.folder,
-    name:
+    model:
       (choices.model ?? snapshot.model) ||
       (space && snapshot.model) ||
       snapshot.inheritedModel ||
       (snapshot.missingDefault ? "" : snapshot.models[0]),
-    cursor:
+    thinking:
       (choices.thinking ?? snapshot.thinking) ||
       (space && snapshot.thinking) ||
       snapshot.inheritedThinking ||
@@ -1812,9 +1940,9 @@ function changedQueueDestination() {
 }
 function destinationText(target) {
   return [
-    "Model · " + (target.name || "Unavailable"),
+    "Model · " + (target.model || "Unavailable"),
     "Thinking · " +
-      (target.cursor ? thinkingLabel(target.cursor) : "Provider default"),
+      (target.thinking ? thinkingLabel(target.thinking) : "Provider default"),
     "Project · " + target.folder,
   ].join("\n");
 }
@@ -1833,18 +1961,7 @@ function reviewApproval(action, request) {
     );
   const id = selected,
     credential = auth;
-  const body = {
-    id: target.id,
-    subject: action.subject,
-    version: target.version,
-    flag: target.planning,
-    serial: target.document,
-    kind: "reviewed-model",
-    token: target.catalog,
-    name: target.model,
-    cursor: target.thinking,
-    folder: target.folder,
-  };
+  const body = approvalRequest(target, request?.id);
   const current = () =>
     id === selected &&
     credential === auth &&
@@ -1877,7 +1994,7 @@ function reviewApproval(action, request) {
     "</pre>";
   dialog(
     request ? "Run shared request?" : action.label + "?",
-    preview(row(target.id).name, destinationText(body)) +
+    preview(row(target.id).name, destinationText(target)) +
       "<p>" +
       access +
       "</p>" +
@@ -1899,7 +2016,7 @@ function reviewApproval(action, request) {
         return toast("The review changed. Close this dialog and review again.");
       modal.close();
       try {
-        const result = await api(action.op, body);
+        const result = await execute(body);
         if (selected === id && result.id !== selected)
           await navigate(result.id);
         else await refresh(true);
@@ -1914,7 +2031,11 @@ function reviewApproval(action, request) {
 }
 function reviewPrompt() {
   const current = destination(state, overrides);
-  if (!current.token || !current.name || !state.models.includes(current.name))
+  if (
+    !current.catalog ||
+    !current.model ||
+    !state.models.includes(current.model)
+  )
     throw new Error("Choose an available model before sending.");
   if (!promptReview || JSON.stringify(promptReview) === JSON.stringify(current))
     return current;
@@ -1945,13 +2066,13 @@ function reviewPrompt() {
 // original envelope once, while this sender still owns it.
 const definitive = (error) =>
   error.status >= 400 && error.status < 500 && error.status !== 408;
-async function deliver({ op, body }, current) {
+async function deliver(body, current) {
   const ownerToken = auth;
   try {
-    return await api(op, body);
+    return await execute(body);
   } catch (error) {
     if (definitive(error) || auth !== ownerToken || !current()) throw error;
-    return api(op, body);
+    return execute(body);
   }
 }
 async function sendOnce(p, text) {
@@ -1969,7 +2090,7 @@ async function sendOnce(p, text) {
   // A poll may also change model defaults. They have no bearing on the
   // identity of a queued text retry, even after its turn has finished.
   const retryQueue =
-    queuedMode(pendingSend?.op) &&
+    queuedMode(pendingSend?.body.op) &&
     pendingSend.mode === mode &&
     pendingSend.body.id === p.id &&
     pendingSend.body.text === text;
@@ -1989,35 +2110,38 @@ async function sendOnce(p, text) {
     }
     const target = op === "prompt" ? reviewPrompt() : null;
     if (op === "prompt" && !target) return null;
-    pendingSend = {
-      key,
-      op,
-      mode,
-      body: {
-        id: p.id,
-        text,
-        ...(queuedMode(op) && { token }),
-        ...revision,
-        kind: op === "message" && p.kind !== "session" ? "session" : "",
-        ...target,
-        ...(target && overrides),
-        requestId: crypto.randomUUID(),
-        files:
-          op === "prompt" ? attachments.map(({ size, ...file }) => file) : [],
-      },
-    };
+    const message = { id: p.id, text, requestId: crypto.randomUUID() };
+    const body = target
+      ? promptRequest(op, {
+          ...message,
+          target,
+          revision,
+          ...overrides,
+          files: attachments,
+        })
+      : queuedMode(op)
+        ? turnRequest(op, { ...message, turn: token })
+        : {
+            op,
+            ...message,
+            kind: op === "message" && p.kind !== "session" ? "session" : "",
+            files: [],
+          };
+    pendingSend = { key, mode, body };
   }
   const request = pendingSend;
   try {
-    const result = await deliver(request, () => request === pendingSend);
+    const result = await deliver(request.body, () => request === pendingSend);
     if (request === pendingSend) pendingSend = null;
-    return request.op === "prompt" ? result.id : result.destination || p.id;
+    return request.body.op === "prompt"
+      ? result.id
+      : result.destination || p.id;
   } catch (error) {
     if (definitive(error)) {
       if (request === pendingSend) pendingSend = null;
       if (
         error.status === 409 &&
-        request.op === "prompt" &&
+        request.body.op === "prompt" &&
         p.id === selected
       ) {
         await refresh(true);
@@ -2211,7 +2335,7 @@ function itemMenu(p) {
       add("new-doc", "New document", "file");
       add("new-widget", "New widget", "widget");
     }
-    if (state.rows.some((r) => r.parent === p.id))
+    if (state.children.has(p.id))
       add("fold", folded.has(p.id) ? "Expand" : "Collapse", "down");
     add("pin", p.pinned ? "Unpin" : "Pin", "pin");
     if (p.role >= 3 && p.id !== 1) add("rename", "Rename", "edit");
@@ -2228,6 +2352,21 @@ function itemMenu(p) {
   } else if (p.archived && p.role >= 3) add("restore", "Restore", "archive");
   else list = "<p>Restore the parent space to access this item.</p>";
   dialog(p.name, '<div class="menu">' + list + "</div>");
+  $("#dialogForm").onclick = (event) => {
+    const current = row(p.id);
+    if (
+      current &&
+      current.active === p.active &&
+      current.role === p.role &&
+      current.name === p.name &&
+      current.pinned === p.pinned &&
+      current.isolated === p.isolated
+    )
+      return;
+    event.stopPropagation();
+    modal.close();
+    toast("This item has changed. Reopen its options.");
+  };
 }
 async function update(op, data) {
   const r = await api(op, data);
@@ -2365,14 +2504,20 @@ function accessChanges(id, data, render) {
       const decision = ask(...confirmation);
       active = $("#dialogForm");
       if (!(await decision)) {
-        if (op === "retire" && current()) render(data);
+        if (op === "retire" && current()) {
+          render(data);
+          modal
+            .querySelector('[data-act=retire][data-id="' + body.subject + '"]')
+            ?.focus({ preventScroll: true });
+          modal.scrollTop = scroll;
+        }
         return;
       }
       if (!current()) return;
     }
     let result, error;
     try {
-      result = await api(op, { ...body, token: data.stamp });
+      result = await execute(accessRequest(op, body, data.stamp));
     } catch (e) {
       error = e;
     }
@@ -2646,6 +2791,7 @@ function people(data, selectedGroup = 0, draft = "") {
     const { act, id } = button.dataset;
     const subject = Number(id);
     const target = data.rows.find((row) => row.id === subject);
+    if (!target) return;
     const focus = '[data-id="' + subject + '"]';
     switch (act) {
       case "work":
@@ -2907,7 +3053,7 @@ function choices() {
       "<hr>" +
       button("attach-device", "Attach from this device", "up") +
       button("attach-project", "Browse project files", "folder") +
-      '<p class="dim">Attach up to eight items. The model receives their contents, and answers are visible to everyone in this session.</p>';
+      '<p class="dim">Attach up to eight items, 256 KiB per text file or document and 4 MiB in total. Images can be PNG, JPEG, GIF or WebP. The model receives their contents, and answers are visible to everyone in this session.</p>';
     if (p.role >= 3)
       list +=
         "<hr>" +
@@ -2933,16 +3079,44 @@ function choices() {
 }
 function usageNote() {
   const u = state.usage;
-  if (!u?.estimatedInput) return "";
-  const tokens =
-    u.inputTokens || u.outputTokens
-      ? u.inputTokens + " input · " + u.outputTokens + " output tokens"
-      : "About " + u.estimatedInput + " input tokens";
-  const details = ["Last request · " + tokens];
-  if (u.cachedTokens) details.push(u.cachedTokens + " cached");
-  if (u.omitted) details.push(u.omitted + " older messages omitted");
-  if (u.shortened) details.push(u.shortened + " tool results shortened");
-  return '<p class="dim">' + esc(details.join(" · ")) + "</p>";
+  if (!u?.contextWindow) return "";
+  function counts(label, report) {
+    const n = report.requests;
+    const parts = [label];
+    if (n) parts.push(n + (n === 1 ? " request" : " requests"));
+    for (const [field, name] of [
+      ["input", "input"],
+      ["output", "output"],
+      ["cached", "cached"],
+      ["creation", "cache creation"],
+    ]) {
+      const value = report[field + "Tokens"];
+      const reported = n
+        ? report[field + "Reports"]
+        : report[field + "Known"] || value > 0;
+      if (reported) {
+        const observed =
+          n && reported < n ? " (" + reported + "/" + n + " reported)" : "";
+        parts.push(value + " " + name + observed);
+      } else if (field === "input" || field === "output") {
+        parts.push("unknown " + name);
+      }
+    }
+    return parts.join(" · ");
+  }
+  const lines = [counts("Last request", u)];
+  if (u.turn?.requests) lines.push(counts("Turn", u.turn));
+  if (u.session?.requests) lines.push(counts("Session", u.session));
+  const budget = [
+    "Estimated input",
+    u.estimatedInput,
+    u.contextWindow + " context",
+    u.outputLimit + " output limit",
+  ];
+  if (u.omitted) budget.push(u.omitted + " older messages omitted");
+  if (u.shortened) budget.push(u.shortened + " tool results shortened");
+  lines.push(budget.join(" · "));
+  return lines.map((line) => '<p class="dim">' + esc(line) + "</p>").join("");
 }
 async function models() {
   dialog("Choose a model", '<p class="dim">Reading configured models…</p>');
@@ -2960,6 +3134,7 @@ async function models() {
             "terminal",
             "",
             "row " + (!model ? "chosen" : ""),
+            !model,
           )
         : "") +
       state.models
@@ -2970,6 +3145,7 @@ async function models() {
             m === model ? "check" : "",
             m,
             "row " + (m === model ? "chosen" : ""),
+            m === model,
           ),
         )
         .join("") +
@@ -2999,8 +3175,9 @@ function chooseModel(value) {
     level = overrides.thinking = "default";
   if (promptReview) {
     const choice = destination(state, overrides);
-    promptReview.name = choice.name;
-    if (overrides.thinking !== undefined) promptReview.cursor = choice.cursor;
+    promptReview.model = choice.model;
+    if (overrides.thinking !== undefined)
+      promptReview.thinking = choice.thinking;
   }
   modal.close();
   renderComposer(item());
@@ -3062,10 +3239,42 @@ function showToolPreview(container, blocks) {
     container.append(title, block);
   }
 }
-function agentDialog(turn) {
+// A document editor and the project panel must stay mounted while a different
+// session asks for approval. Read its decision without navigating or moving
+// presence. Recheck that exact decision before submitting its turn token.
+async function reviewInPlace(id) {
+  const source = selected,
+    form = modal.open && $("#dialogForm");
+  const review = await api("state", { id });
+  if (
+    source !== selected ||
+    navigation ||
+    (form ? !form.isConnected || !modal.open : modal.open)
+  )
+    return;
+  if (
+    review.instance !== instance ||
+    review.selected !== id ||
+    !review.live.dialogs.length
+  )
+    return toast("This approval is no longer active.");
+  review.live.approvalDeadline = performance.now() + review.live.approvalMs;
+  agentDialog(
+    { id, token: review.live.turn, name: review.live.dialogs[0].id },
+    review,
+  );
+}
+function agentDialog(turn, review = null) {
   const credential = auth;
-  const d = state.live.dialogs.find((d) => d.id === turn.name);
-  if (!d || !currentTurn(turn)) return;
+  const d = (review || state).live.dialogs.find((d) => d.id === turn.name);
+  const current = () =>
+    review
+      ? review.instance === instance &&
+        worker(row(turn.id)) &&
+        row(turn.id).awaitingTool
+      : currentTurn(turn) &&
+        state.live.dialogs.some((entry) => entry.id === turn.name);
+  if (!d || !turn.token || !current()) return;
   const control =
     d.method === "select"
       ? '<select name="text">' +
@@ -3076,9 +3285,19 @@ function agentDialog(turn) {
         : '<textarea name="text" rows="4" aria-label="Response"></textarea>';
   const confirm = d.method === "confirm";
   const preview = confirm ? toolPreview(d) : [["Message", d.message]];
+  const key = JSON.stringify([turn.id, turn.token, turn.name]);
+  // Escape can dismiss the review while its response is still in flight.
+  if (pendingApprovals.has(key)) return toast("Updating approvals…");
   dialog(
     d.title || "Approval required",
     '<p class="approvalTime" role="timer"></p>' +
+      (review
+        ? '<p class="dim">' +
+          esc(row(turn.id).name) +
+          " · " +
+          esc(review.folder) +
+          "</p>"
+        : "") +
       (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
       '<div class="toolPreview"></div>' +
       control +
@@ -3094,14 +3313,11 @@ function agentDialog(turn) {
   function showTime() {
     if (!form.isConnected || !modal.open) return;
     const timer = form.querySelector(".approvalTime");
-    if (
-      !currentTurn(turn) ||
-      !state.live.dialogs.some((entry) => entry.id === turn.name)
-    ) {
+    if (!current()) {
       timer.textContent = "Review closed";
       return;
     }
-    const deadline = state.live.approvalDeadline;
+    const deadline = (review || state).live.approvalDeadline;
     if (!deadline) return;
     const left = Math.ceil((deadline - performance.now()) / 1000);
     timer.textContent =
@@ -3121,27 +3337,41 @@ function agentDialog(turn) {
   async function respond(flag, text = "") {
     if (form.inert || !form.isConnected || !modal.open || credential !== auth)
       return;
-    if (
-      !currentTurn(turn) ||
-      !state.live.dialogs.some((entry) => entry.id === turn.name)
-    ) {
-      modal.close();
-      return toast(
-        "This approval is no longer active. Review the current turn.",
-      );
-    }
     form.inert = true;
+    pendingApprovals.add(key);
     try {
-      await api("dialog", {
-        ...turn,
-        flag,
-        text,
-        ...(flag ? {} : { kind: "cancel" }),
-      });
+      const checked = review && (await api("state", { id: turn.id }));
+      if (!form.isConnected || !modal.open || credential !== auth) return;
+      if (
+        !current() ||
+        (review &&
+          (checked.instance !== review.instance ||
+            checked.selected !== turn.id ||
+            checked.folder !== review.folder ||
+            checked.live.turn !== turn.token ||
+            !checked.live.dialogs.some((entry) => entry.id === turn.name)))
+      ) {
+        modal.close();
+        return toast(
+          "This approval is no longer active. Review the current turn.",
+        );
+      }
+      await execute(
+        turnRequest("dialog", {
+          id: turn.id,
+          turn: turn.token,
+          name: turn.name,
+          flag,
+          text,
+        }),
+      );
+      // Keep the form inert and the old approval behind the modal until
+      // the session exposes the next decision, even if its title is identical.
+      await refresh(true);
     } finally {
+      pendingApprovals.delete(key);
       if (form.isConnected) modal.close();
     }
-    await refresh(true);
   }
 }
 
@@ -3253,7 +3483,8 @@ let reviewFolder = "",
   reviewPath = "";
 async function changes(commit = "", path = "") {
   const id = selected,
-    folder = reviewFolder;
+    folder = reviewFolder,
+    run = state.lastRun;
   closePanel();
   reviewCommit = commit;
   reviewPath = path;
@@ -3275,7 +3506,16 @@ async function changes(commit = "", path = "") {
         cursor,
       });
       while (r.pending) {
-        await new Promise((resolve) => setTimeout(resolve, 65));
+        await new Promise((resolve) => {
+          if (!document.hidden) return setTimeout(resolve, 65);
+          const wake = () => {
+            clearTimeout(timer);
+            document.removeEventListener("visibilitychange", wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, 1000);
+          document.addEventListener("visibilitychange", wake);
+        });
         if (!current()) {
           await api("changes", { id, token: r.pending, kind: "cancel" }).catch(
             () => {},
@@ -3292,16 +3532,19 @@ async function changes(commit = "", path = "") {
       const pages = [r];
       function display(index) {
         const r = pages[index];
+        let inHunk = index > 0 && pages[index - 1].inHunk;
         const lines = r.patch.split("\n").map((line) => {
+          if (line.startsWith("@@")) inHunk = true;
           const style = line.startsWith("@@")
             ? "hunk"
-            : line.startsWith("+")
+            : inHunk && line.startsWith("+")
               ? "added"
-              : line.startsWith("-")
+              : inHunk && line.startsWith("-")
                 ? "removed"
                 : "";
           return '<span class="' + style + '">' + esc(line) + "</span>";
         });
+        r.inHunk = inHunk;
 
         const controls =
           r.patchTruncated || index > 0
@@ -3344,11 +3587,30 @@ async function changes(commit = "", path = "") {
       display(0);
       return;
     }
-    const title = commit ? r.history.at(-1).subject : "Working tree";
+    const title = commit ? r.history.at(-1).subject : "Current project changes";
+    const recorded =
+      !commit && run?.folder === folder
+        ? "<div data-run-files><strong>Last run · direct writes and edits</strong>" +
+          (run.paths.length
+            ? "<ul>" +
+              run.paths
+                .map((path) => "<li><code>" + esc(path) + "</code></li>")
+                .join("") +
+              "</ul>"
+            : "<p>None recorded.</p>") +
+          (run.partial
+            ? "<p>The list is incomplete. Shell activity and some paths may be missing.</p>"
+            : "") +
+          "</div>"
+        : "";
     el.innerHTML =
       "<h3>" +
       esc(title) +
       "</h3>" +
+      (commit
+        ? ""
+        : '<p class="dim checkoutNote">This checkout can include earlier work and edits by others, even in files the agent touched.</p>' +
+          recorded) +
       (r.files
         .map(
           (f) =>
@@ -3409,6 +3671,9 @@ async function files(path = "") {
         '<div class="file-actions">' +
         upload +
         "</div>" +
+        (r.truncated
+          ? '<p role="status">Showing only the first 5,000 entries. This folder has more items.</p>'
+          : "") +
         (ordered
           .map((f) =>
             button(
@@ -3428,7 +3693,16 @@ async function files(path = "") {
           : "") +
         "</div>";
       const attachButton = el.querySelector('[data-act="attach-path"]');
-      if (attachButton) attachButton.dataset.size = r.size;
+      if (attachButton) {
+        attachButton.dataset.size = r.size;
+        if (!r.preview && r.size > textLimit) {
+          attachButton.disabled = true;
+          const note = document.createElement("p");
+          note.setAttribute("role", "status");
+          note.textContent = textLimitMessage;
+          el.append(note);
+        }
+      }
       const pre = document.createElement("pre");
       pre.textContent = r.preview || r.text;
       el.append(pre);
@@ -3461,6 +3735,7 @@ async function terminal() {
     previous.resize.observe(previous.el);
     previous.fit.fit();
     previous.term.focus();
+    previous.wake();
     return;
   }
   if (!window.Terminal) await loadScript("/xterm.js");
@@ -3531,7 +3806,7 @@ async function terminal() {
         packet = {
           id,
           token,
-          kind: s === shell ? "" : "drain",
+          kind: s === shell && !document.hidden ? "" : "drain",
           serial: ++serial,
           text: input,
           subject: term.cols,
@@ -3559,12 +3834,14 @@ async function terminal() {
         toast("Terminal response was out of order.");
         return;
       }
+      const busy = r.data || packet.text;
       packet = null;
       if (r.data)
         term.write(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
+      const foreground = s === shell && !document.hidden;
       timer = setTimeout(
         () => run(exchange),
-        input ? 0 : r.data ? 25 : s === shell ? 140 : 1200,
+        input ? 0 : busy ? 25 : foreground ? 140 : 1200,
       );
     } catch (e) {
       if (terminals.get(id) !== s) return;
@@ -3597,10 +3874,32 @@ function selectList(title, rows, action) {
       "</div>",
   );
 }
+const placeActions = new Set([
+  "open",
+  "menu",
+  "fold",
+  "pin",
+  "restore",
+  "archive-item",
+  "review-tool",
+  "rename",
+  "new-project",
+  "new-chat",
+  "new-doc",
+  "new-widget",
+  "widget-code",
+  "versions",
+  "defaults",
+  "coding",
+  "privacy",
+  "share",
+]);
 async function act(key, value, size) {
   if (navigation) return;
   const id = Number(value),
-    p = row(id) || item();
+    p = placeActions.has(key) ? row(id) : item();
+  if (!p && placeActions.has(key))
+    return toast("This item is no longer available.");
   switch (key) {
     case "retry-route":
       if (startupRetry && auth) await navigate(startupRetry.id, true);
@@ -3612,6 +3911,7 @@ async function act(key, value, size) {
       if (small.matches) setDrawer(!app.classList.contains("open"));
       else {
         app.classList.toggle("collapsed");
+        syncRail();
         $(
           app.classList.contains("collapsed")
             ? "#bar .collapse"
@@ -3683,6 +3983,7 @@ async function act(key, value, size) {
       itemMenu(p);
       break;
     case "fold":
+      if (!state.children.has(id)) return modal.close();
       if (folded.has(id)) folded.delete(id);
       else folded.add(id);
       modal.close();
@@ -3721,6 +4022,7 @@ async function act(key, value, size) {
       break;
     case "review-tool":
       if (!p?.awaitingTool || !worker(p)) return;
+      if (edit || panel) return reviewInPlace(id);
       await navigate(id);
       if (selected !== id) return;
       if (!state.live.dialogs.length)
@@ -3798,17 +4100,30 @@ async function act(key, value, size) {
     case "add-provider":
       addProvider();
       break;
+    case "provider-check":
+      await checkProvider();
+      break;
     case "provider-limits": {
       const provider = (await api("providers")).find((p) => p.name === value);
-      if (provider)
+      if (provider) {
+        const override =
+          provider.api === "anthropic-messages" && provider.reasoning;
         dialog(
           "Model limits · " + value,
-          limitFields(provider) + submit("Save limits"),
+          limitFields(provider) +
+            (override ? thinkingField(provider.thinkingMode) : "") +
+            submit("Save limits"),
           async (d) => {
-            await update("provider-limits", { name: value, ...modelLimits(d) });
+            await update("provider-limits", {
+              name: value,
+              thinking: d.thinking,
+              ...modelLimits(d),
+            });
             toast("Model limits updated");
           },
         );
+        bindPresets();
+      }
       break;
     }
     case "remove-provider":
@@ -3940,6 +4255,7 @@ async function act(key, value, size) {
                 t === level ? "check" : "",
                 t,
                 "row " + (t === level ? "chosen" : ""),
+                t === level,
               ),
             )
             .join("") +
@@ -3949,7 +4265,7 @@ async function act(key, value, size) {
     case "level":
       level = overrides.thinking = value;
       if (promptReview)
-        promptReview.cursor = destination(state, overrides).cursor;
+        promptReview.thinking = destination(state, overrides).thinking;
       modal.close();
       renderComposer(item());
       prompt.focus();
@@ -3972,7 +4288,7 @@ async function act(key, value, size) {
       const turn = JSON.parse(value);
       if (!currentTurn(turn))
         return toast("This turn has finished. Review the current turn.");
-      await api("abort", turn);
+      await execute(turnRequest("abort", { id: turn.id, turn: turn.token }));
       await refresh(true);
       break;
     }
@@ -3992,9 +4308,12 @@ async function act(key, value, size) {
       prompt.focus();
       break;
     }
-    case "copy-event":
-      await copy(state.events.find((e) => e.id === id).text);
+    case "copy-event": {
+      const event = state.events.find((e) => e.id === id);
+      if (!event) return toast("This message is no longer available.");
+      await copy(event.text);
       break;
+    }
     case "edit":
       beginEditing();
       break;
@@ -4028,6 +4347,11 @@ async function act(key, value, size) {
       break;
     case "browse":
       await files(folderPath);
+      break;
+    case "review-project":
+      if (selected !== id || !worker(p) || p.running || !state.lastRun) return;
+      reviewFolder = state.folder;
+      await changes();
       break;
     case "changes":
       await changes();
@@ -4099,6 +4423,7 @@ run(boot);
 poll();
 
 function stopWidget() {
+  if (modal.querySelector("[data-widget-proposal]")) modal.close();
   if (widget) widget.close();
   widget = null;
   $("#widget").replaceChildren();
@@ -4109,42 +4434,60 @@ function askWidget(title, text, accept) {
   const result = ask(title, text, accept);
   const control = modal.querySelector('[type="submit"]');
   const form = control.form;
+  form.dataset.widgetProposal = "";
   control.disabled = true;
-  let armed = false;
+  let pointer = false,
+    confirmed = false;
   const timer = setTimeout(() => {
     control.disabled = false;
   }, 500);
   modal.addEventListener("close", () => clearTimeout(timer), { once: true });
   control.addEventListener("pointerdown", (e) => {
-    armed = !control.disabled && e.isTrusted && e.button === 0 && e.isPrimary;
+    pointer = !control.disabled && e.isTrusted && e.button === 0 && e.isPrimary;
   });
   control.addEventListener("keydown", (e) => {
-    armed =
-      !control.disabled &&
-      e.isTrusted &&
-      !e.repeat &&
-      !e.isComposing &&
-      ["Enter", " "].includes(e.key);
+    if ((e.repeat || e.isComposing) && ["Enter", " "].includes(e.key))
+      e.preventDefault();
   });
   control.addEventListener("blur", () => {
-    armed = false;
+    pointer = false;
   });
   control.addEventListener("pointercancel", () => {
-    armed = false;
+    pointer = false;
   });
-  form.addEventListener("submit", (e) => {
+  // Keyboard and assistive activation can produce a trusted click without
+  // pointer events. A script cannot authorise a submit using a held pointer.
+  control.addEventListener("click", (e) => {
+    e.preventDefault();
+    const fresh = e.detail === 0 || pointer;
+    pointer = false;
+    const box = control.getBoundingClientRect();
+    const visible = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2,
+    );
     if (
-      !armed ||
-      e.submitter !== control ||
+      !fresh ||
+      !e.isTrusted ||
+      control.disabled ||
+      !control.isConnected ||
+      !control.contains(visible) ||
       !document.hasFocus() ||
       document.hidden ||
       !modal.open ||
       navigation
-    ) {
+    )
+      return;
+    confirmed = true;
+    form.requestSubmit(control);
+    confirmed = false;
+  });
+  form.addEventListener("submit", (e) => {
+    if (!confirmed || e.submitter !== control) {
       e.preventDefault();
       e.stopPropagation();
     }
-    armed = false;
+    confirmed = false;
   });
   return result;
 }
@@ -4187,13 +4530,15 @@ async function widgetSend(p, text, alive) {
     !alive()
   )
     return false;
-  const body = {
+  const fields = {
     id: chat.id,
     text: message,
-    ...target,
     requestId: crypto.randomUUID(),
   };
-  await deliver({ op, body }, alive);
+  const body = target
+    ? promptRequest(op, { ...fields, target })
+    : { op, ...fields };
+  await deliver(body, alive);
   toast(op === "prompt" ? "Sent to the agent" : "Sent for approval");
   await refresh(true);
   return true;
@@ -4369,6 +4714,9 @@ async function versions(p, version = 0) {
 }
 
 const pendingFiles = new WeakMap();
+const textLimit = 256 * 1024;
+const textLimitMessage =
+  "Limit each text attachment to 256 KiB. Larger attachments must be PNG, JPEG, GIF or WebP.";
 const documentFile = (doc) => ({ document: doc.id, version: doc.version });
 function checkAttachments(files) {
   const all = [...attachments, ...files];
@@ -4381,6 +4729,7 @@ function checkAttachments(files) {
       throw new Error(
         "An attached document changed or is unavailable. Remove it and review the current version.",
       );
+    if (doc.documentBytes > textLimit) throw new Error(textLimitMessage);
   }
   const bytes = all.reduce(
     (n, f) => n + (f.document ? row(f.document)?.documentBytes || 0 : f.size),
@@ -4407,6 +4756,23 @@ async function loadFile(file) {
   for (let i = 0; i < bytes.length; i += 8192)
     binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return { name: file.name, size: file.size, data: btoa(binary) };
+}
+async function loadAttachment(file) {
+  if (file.size > textLimit) {
+    // Match image_type's prefixes before reading a large local attachment.
+    // The server checks the actual submitted bytes, including project files.
+    const header = String.fromCharCode(
+      ...new Uint8Array(await file.slice(0, 12).arrayBuffer()),
+    );
+    if (
+      !header.startsWith("\x89PNG\r\n\x1a\n") &&
+      !header.startsWith("\xff\xd8\xff") &&
+      !header.startsWith("GIF8") &&
+      !(header.startsWith("RIFF") && header.endsWith("WEBP"))
+    )
+      throw new Error(textLimitMessage);
+  }
+  return loadFile(file);
 }
 function chooseFiles(upload) {
   const picker = document.createElement("input"),
@@ -4454,7 +4820,7 @@ async function attachLocal(files, id) {
   pending.add(files);
   let contents;
   try {
-    contents = await Promise.all(files.map(loadFile));
+    contents = await Promise.all(files.map(loadAttachment));
   } finally {
     pending.delete(files);
   }
@@ -4465,13 +4831,7 @@ async function downloadFile(path) {
   const r = await api("download", { id, root: folderRoot, folder: path });
   if (id !== selected || !worker(item())) return;
   const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(
-    new Blob([bytes], { type: "application/octet-stream" }),
-  );
-  a.download = path.split("/").at(-1);
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  saveDownload(bytes, downloadName(path.split("/").at(-1)));
 }
 prompt.addEventListener("paste", (e) => {
   if (!worker(item()) || !e.clipboardData?.files.length || item().running)
@@ -4590,19 +4950,95 @@ async function providers() {
           "</p></div>"
         : "") +
       rows +
+      (state.models.length
+        ? button("provider-check", "Check connection", "link")
+        : "") +
       button("add-provider", "Add provider", "plus", "", "row primary"),
     null,
     true,
   );
 }
+async function checkProvider() {
+  const targets = await api("provider-targets");
+  if (!targets.length) throw new Error("Choose a configured model.");
+  dialog(
+    "Check connection",
+    '<label>Model<select name="name">' +
+      targets.map((t) => opt(t.name, t.name, targets[0].name)).join("") +
+      '</select></label><p>Destination</p><p id="providerEndpoint" class="dim"></p>' +
+      "<p>Send “Reply OK.” with a limit of 16 output tokens. Your provider may charge for this request. No workspace content or tools are sent.</p>" +
+      submit("Send check"),
+    async ({ name }) => {
+      const { endpoint, catalog } = targets.find((t) => t.name === name);
+      picker.disabled = true;
+      $("#modalError").hidden = true;
+      const save = modal.querySelector('[type="submit"]');
+      save.textContent = "Checking…";
+      try {
+        let { pending } = await api("check-provider", {
+          kind: "start",
+          name,
+          folder: endpoint,
+          token: catalog,
+        });
+        while (pending) {
+          await new Promise((resolve) => setTimeout(resolve, 125));
+          ({ pending } = await api("check-provider", {
+            kind: "status",
+            token: pending,
+          }));
+        }
+        if (modal.open && picker.isConnected) {
+          modal.close();
+          toast("Connection verified");
+        }
+      } catch (error) {
+        if (modal.open && picker.isConnected) throw error;
+      } finally {
+        save.textContent = "Send check";
+        picker.disabled = false;
+      }
+    },
+  );
+  const picker = modal.querySelector('[name="name"]');
+  picker.onchange = () => {
+    $("#providerEndpoint").textContent = targets.find(
+      (t) => t.name === picker.value,
+    ).endpoint;
+    $("#modalError").hidden = true;
+  };
+  picker.onchange();
+}
+function thinkingField(mode = "") {
+  return (
+    '<label id="thinkingMode">Thinking mode<select name="thinking">' +
+    opt("", "Automatic", mode) +
+    opt("adaptive", "Adaptive", mode) +
+    opt("manual", "Manual budget", mode) +
+    "</select></label>"
+  );
+}
 function limitFields({ contextWindow = 32768, maxTokens = 8192 } = {}) {
   return (
+    '<label>Apply token preset<select id="limitPreset"><option value="">Keep current values</option><option value="compact">8,192 context · 2,048 output</option><option value="standard">32,768 context · 8,192 output</option></select></label>' +
     '<label>Context window (tokens)<input type="number" min="2048" max="2000000" name="contextWindow" required value="' +
     contextWindow +
     '"></label><label>Maximum output tokens<input type="number" min="64" max="128000" name="maxTokens" required value="' +
     maxTokens +
     '"></label><p class="dim">These limits apply to all models on this provider. Leave room for prompts, tools and history.</p>'
   );
+}
+function bindPresets() {
+  const preset = $("#limitPreset");
+  preset.onchange = () => {
+    if (!preset.value) return;
+    const compact = preset.value === "compact";
+    modal.querySelector('[name="contextWindow"]').value = compact
+      ? 8192
+      : 32768;
+    modal.querySelector('[name="maxTokens"]').value = compact ? 2048 : 8192;
+    preset.value = "";
+  };
 }
 function modelLimits(d) {
   return {
@@ -4634,6 +5070,7 @@ function addProvider() {
       '<p class="dim">Use the exact IDs from your provider. Choose models that support streaming and tool calls.</p>' +
       limitFields() +
       '<label class="line"><input type="checkbox" name="reasoning">These models support thinking levels</label>' +
+      thinkingField() +
       '<label>API key or $VARIABLE (optional)<input name="text" type="password" autocomplete="new-password"></label>' +
       '<p class="dim">Enter a variable set on the server, such as <code>$MODEL_API_KEY</code>. Pasted keys are stored in plain text in <code>providers.json</code>.</p>' +
       submit("Save provider"),
@@ -4651,11 +5088,24 @@ function addProvider() {
     },
     true,
   );
+  bindPresets();
   const picker = modal.querySelector('[name="kind"]');
+  const url = modal.querySelector('[name="folder"]');
+  const reasoning = modal.querySelector('[name="reasoning"]');
+  const updateThinking = () => {
+    const hidden = picker.value !== "anthropic-messages" || !reasoning.checked;
+    $("#thinkingMode").hidden = hidden;
+    modal.querySelector('[name="thinking"]').disabled = hidden;
+  };
+  reasoning.onchange = updateThinking;
+  updateThinking();
+  let edited = false;
+  url.oninput = () => {
+    edited = true;
+  };
   picker.onchange = () => {
-    modal.querySelector('[name="folder"]').value = formats.find(
-      (f) => f[0] === picker.value,
-    )[2];
+    if (!edited) url.value = formats.find((f) => f[0] === picker.value)[2];
+    updateThinking();
   };
 }
 
@@ -4670,6 +5120,7 @@ function clearSuggestions() {
   choicesAtCursor = [];
   $("#mentions").hidden = true;
   $("#mentions").replaceChildren();
+  prompt.setAttribute("aria-expanded", "false");
   prompt.removeAttribute("aria-activedescendant");
 }
 function highlight(step) {
@@ -4738,7 +5189,7 @@ prompt.addEventListener("input", () => {
               i +
               '" id="pick' +
               i +
-              '" role="option">' +
+              '" role="option" tabindex="-1">' +
               icon(
                 c.kind === "document"
                   ? "file"
@@ -4754,6 +5205,7 @@ prompt.addEventListener("input", () => {
           )
           .join("");
         box.hidden = false;
+        prompt.setAttribute("aria-expanded", "true");
         highlight(0);
       }),
     90,

@@ -1,0 +1,27 @@
+# Reviewed requests
+
+Bloodwaffle uses a flat JSON object at `POST /api`. Start with [the web builders](../web/requests.js) or [the Swift builders](../mac/Swift/Models/ReviewedRequests.swift). Each builder takes the values the person reviewed. The caller owns navigation, confirmation, network delivery and retries. The server still checks permissions and the live target.
+
+| Operation | Evidence carried by the request |
+| --- | --- |
+| `prompt`, `plan` | `id` identifies the session or parent space. Send `kind: "reviewed-model"`, the model catalogue in `token`, the effective model in `name`, effective thinking in `cursor` and the selected project in `folder`. Include both `subject` (document ID) and `version` for a plan revision. A web `/plan` prompt is converted to a plan by the server before receipt comparison. |
+| `approve`, `approve-plan` | Take the same model fields from the session's approval target. `subject` identifies the shared request or plan document. `serial` holds the active plan document, `version` its reviewed version and `flag` the planning state. Retain zero and false when there is no plan. The server reads the original shared text. |
+| `steer`, `follow_up`, `abort`, `dialog` | `token` identifies the displayed live turn, including its server instance. `dialog` adds the decision ID in `name` and consent in `flag`. Declining clears any response text. |
+| `invite`, `withdraw`, `grant`, `inherit`, `privacy` | `id` identifies the shared place and `token` is the stamp returned by its `share` call. Invitation roles are 1 through 4. A direct grant may use 0. Removing a grant uses `inherit`. |
+| `work`, `block`, `member`, `group`, `retire`, administrator `pair` | `token` is the directory stamp from `share` on id 1. `member` uses the group ID and person subject. `retire` includes the displayed name and kind. Pairing your own device outside the directory does not require admin access. |
+
+Omitting `model` or `thinking` keeps the saved selection. An explicit empty string restores inheritance. These values are independent of the effective model and thinking captured for review. A model selection is limited to 256 UTF-8 bytes.
+
+Use up to 65,536 UTF-8 bytes of prompt or queued text and a nonempty `requestId` of up to 100 bytes. Send at most eight attachments, 4 MiB total and 256 KiB for each text item. A document carries its ID and version. A project file carries its path and the listing's `root` transfer token. A local file carries its name and base64 bytes. Never substitute a turn or instance token for a file root.
+
+## Compatibility and retries
+
+Save the original command before delivery. A lost response can be retried with that same command. A changed payload requires a new request ID. The server compares its [existing receipt projection](../src/sends.blood) before a live-turn check, so a replay can succeed even after the turn ends. It retains up to 256 receipts per sender for one day. The legacy and first native receipt formats remain readable.
+
+Older clients can omit optional model, turn and access guards on ordinary sends, controls and access edits. A reviewed approval requires its model evidence. The current builders require the appropriate guards. If a reviewed action conflicts, reload the relevant view and ask for another action. Never replace a stale token on a pending command.
+
+## Verification
+
+[Fixture inputs and expected payloads](../tests/request-contract.json) are shared by both clients. A null result requires client-side rejection. [The live scenarios](../tests/request-contract.mjs) exercise real, disposable Blood servers with a loopback model. After building, run `node --test --test-name-pattern='request contract' tests/server.test.mjs`. On macOS include `tests/native.mjs` with `BW_NATIVE_SERVER` set to the absolute path of the server binary.
+
+Request construction is independent of the server's receipt and state-transition code. Any future change to that code needs separate replay and restart evidence.

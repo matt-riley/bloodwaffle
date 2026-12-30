@@ -27,6 +27,9 @@ struct Flow {
     truncatedInput: bool = false
     reasoning: Vec<str> = []
     chatField: str = ""
+    chatContent: str = ""
+    chatRefusal: str = ""
+    chatFinal: bool = false
     prefix: str = ""
     tool: str = ""
     progress: str = ""
@@ -84,8 +87,14 @@ fn chat_chunk(mut f: Flow, root: std.json.DocNode) {
     }
     if choice.get("delta") is .Some(delta) {
         if choice.get("message").is_some() { f.error = "Ambiguous chat choice."; return }
-        chat_delta(mut f, delta, false)
-    } else if choice.get("message") is .Some(full) { chat_delta(mut f, full, true) }
+        if f.chatFinal {
+            // A finish reason can arrive separately with an empty delta.
+            if !delta.is_null() && (!delta.is_object() || delta.len() != 0) {
+                f.error = "Unexpected data after the chat message."
+                return
+            }
+        } else { chat_delta(mut f, delta, false) }
+    } else if choice.get("message") is .Some(full) { reconcile_chat_message(mut f, full) }
     if !f.error.is_empty() { return }
     let finish = field(choice, "finish_reason")
     if finish.is_empty() { return }
@@ -96,9 +105,53 @@ fn chat_chunk(mut f: Flow, root: std.json.DocNode) {
     f.finish = finish
 }
 
+// Some gateways end a delta stream with a complete message. Parse that
+// snapshot independently, so it cannot append a second copy of any field.
+fn reconcile_chat_message(mut f: Flow, message: std.json.DocNode) {
+    if f.chatFinal || !message.is_object() { f.error = "Invalid final chat message."; return }
+    let content = field(message, "content")
+    let matches = if f.chatRefusal.is_empty() { content.starts_with(f.partial) }
+        else { content.starts_with(f.chatContent) && field(message, "refusal").starts_with(f.chatRefusal) }
+    if !matches { f.error = "Conflicting chat message text."; return }
+    let final = Flow {}
+    chat_delta(mut final, message, true)
+    if !final.error.is_empty() { f.error = final.error; return }
+    if final.calls.len() < f.calls.len() { f.error = "Missing final chat tool call."; return }
+    for i in 0..f.calls.len() {
+        let prior = f.calls[i]
+        let next = final.calls[i]
+        if (!prior.id.is_empty() && prior.id != next.id) || !next.name.starts_with(prior.name) ||
+            (coding_enabled(Coding {}, prior.name) && prior.name != next.name) || !next.args.starts_with(prior.args) {
+            f.error = "Conflicting final chat tool call."
+            return
+        }
+    }
+    if !final.chatField.is_empty() {
+        if !f.chatField.is_empty() && (final.chatField != f.chatField || !final.reasoning[0].starts_with(f.reasoning[0])) {
+            f.error = "Conflicting chat reasoning."
+            return
+        }
+        f.chatField = final.chatField
+        f.reasoning = final.reasoning
+    }
+    f.partial = final.partial
+    f.tool = final.tool
+    f.calls = final.calls
+    f.chatFinal = true
+}
+
 fn chat_delta(mut f: Flow, delta: std.json.DocNode, full: bool) {
-    f.partial.push(field(delta, "content"))
-    f.partial.push(field(delta, "refusal"))
+    let content = field(delta, "content")
+    let refusal = field(delta, "refusal")
+    // Keep the two channels distinct for reconciliation only when a
+    // refusal arrives. The ordinary text-only stream needs no extra copy.
+    if !full && (!refusal.is_empty() || !f.chatRefusal.is_empty()) {
+        if f.chatRefusal.is_empty() { f.chatContent = f.partial.clone() }
+        f.chatContent.push(content)
+        f.chatRefusal.push(refusal)
+    }
+    f.partial.push(content)
+    f.partial.push(refusal)
     // Some chat gateways stream an additional string required with a tool
     // result. Ignore other shapes and never put it in the visible reply.
     for key in ["reasoning_content", "reasoning"] {

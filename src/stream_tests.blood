@@ -60,6 +60,56 @@ test "Responses refuses conflicting or incomplete call items" {
     }
 }
 
+test "chat reconciles a complete message with the streamed choice exactly once" {
+    let text = r#"{"choices":[{"delta":{"content":"Ha"}}]}"#
+    let refusal = r#"{"choices":[{"delta":{"refusal":"No"}}]}"#
+    let prefix = r#"{"choices":[{"delta":{"reasoning_content":"think","tool_calls":[{"index":0,"id":"a","function":{"name":"repo_","arguments":"{"}}]}}]}"#
+    let final = r#"{"choices":[{"message":{"content":"HaHa!","reasoning_content":"thinking","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}},{"id":"b","function":{"name":"repo_map","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+    for width in [1u64, 13u64, 4096u64] {
+        let f = fragmented("openai-completions", frames([text.clone(), text.clone(), prefix.clone(), final.clone(), "[DONE]"]), width)
+        assert f.error.is_empty() && f.finish == "tool_calls" && f.partial == "HaHa!"
+        assert f.chatField == "reasoning_content" && f.reasoning.len() == 1 && f.reasoning[0] == "thinking"
+        assert f.calls.len() == 2 && f.calls[0].name == "repo_map" && f.calls[0].args == "{}"
+        assert f.calls[0].id == "a" && f.calls[1].id == "b"
+        let denied = fragmented("openai-completions", frames([
+            refusal.clone(),
+            r#"{"choices":[{"message":{"content":null,"refusal":"No 🦋"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ]), width)
+        assert denied.error.is_empty() && denied.finish == "stop" && denied.partial == "No 🦋"
+        let mixed = fragmented("openai-completions", frames([
+            text.clone(), refusal.clone(),
+            r#"{"choices":[{"message":{"content":"Ha!","refusal":"No."}}]}"#,
+            r#"{"choices":[{"delta":null,"finish_reason":"stop"}]}"#,
+        ]), width)
+        assert mixed.error.is_empty() && mixed.finish == "stop" && mixed.partial == "Ha!No."
+    }
+}
+
+test "chat rejects conflicting complete messages and late deltas" {
+    let prefix = r#"{"choices":[{"delta":{"content":"Hi","refusal":"No","reasoning":"why","tool_calls":[{"index":0,"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#
+    let full = r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#
+    for width in [1u64, 13u64, 4096u64] {
+        for final in [
+            r#"{"choices":[{"message":{"content":"Bye","refusal":"No","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"message":{"content":"HiNo","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"message":{"content":"Hi","refusal":"Yes","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","reasoning":"what","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[]}}]}"#,
+            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[{"id":"b","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[{"id":"a","function":{"name":"write","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{"}}]}}]}"#,
+        ] {
+            let bad = fragmented("openai-completions", frames([prefix.clone(), final.clone()]), width)
+            assert !bad.error.is_empty()
+        }
+        let late = fragmented("openai-completions", frames([full.clone(), prefix.clone()]), width)
+        assert !late.error.is_empty()
+        let duplicate = fragmented("openai-completions", frames([full.clone(), full.clone()]), width)
+        assert !duplicate.error.is_empty()
+    }
+}
+
 test "chat rejects ambiguous fragments and mixed framing" {
     let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"repo_map","arguments":"{"}}]}}]}"#
     let calls = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"repo_map","arguments":"{"}},{"index":1,"id":"b","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#

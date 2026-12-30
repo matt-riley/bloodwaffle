@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <stdio.h>
+#include <signal.h>
+static int inspect_child(const char *, char *const[], char *const[]);
 static int read_fault, sync_fault, read_attempts, sync_calls;
 static const char *swap_from, *swap_to;
 static ssize_t test_read(int fd, void *data, size_t count) {
@@ -34,14 +36,14 @@ static int test_sync(int fd) {
     return fsync(fd);
 }
 static int lock_error;
-static int waits;
+static int waits = -1;
 static int test_lock(int fd, int flags) {
     (void)fd; (void)flags;
     errno = lock_error;
     return -1;
 }
 static pid_t test_wait(pid_t pid, int *status, int flags) {
-    (void)status; (void)flags;
+    if (waits < 0) return waitpid(pid, status, flags);
     if (!waits++) { errno = EINTR; return -1; }
     return pid;
 }
@@ -59,7 +61,7 @@ static ssize_t test_write(int fd, const void *buf, size_t count) {
     assert(++write_calls <= 8);
     if (write_calls == 2) {
         if (write_scenario == 2) return 0;
-        errno = write_scenario == 1 ? EINTR : ENOSPC;
+        errno = write_scenario == 1 ? EINTR : write_scenario == 4 ? EAGAIN : ENOSPC;
         return -1;
     }
     return write(fd, buf, count > 2 ? 2 : count);
@@ -69,15 +71,70 @@ static ssize_t test_write(int fd, const void *buf, size_t count) {
 #define write test_write
 #define flock test_lock
 #define waitpid test_wait
+#define execve inspect_child
 #define linkat test_linkat
 #include "../src/host.c"
 #undef linkat
 #undef waitpid
+#undef execve
 #undef flock
 #undef write
 #undef fsync
 #undef read
+#include <curl/curl.h>
+static int fail_add;
+static CURLMcode test_add(CURLM *multi, CURL *easy) {
+    if (fail_add) return CURLM_OUT_OF_MEMORY;
+    return curl_multi_add_handle(multi, easy);
+}
+#define curl_multi_add_handle test_add
 #include "../src/transport.c"
+#undef curl_multi_add_handle
+#include "terminal.h"
+
+static void check_empty(int id) {
+    Transfer *t = &transfers[id - 1];
+    assert(!t->multi && !t->easy && !t->headers && !t->bytes);
+    assert(!t->size && !t->capacity && !t->offset && !t->done);
+    assert(!bw_status(id) && !bw_retry_after(id));
+    char out;
+    assert(bw_receive(id, &out, 1) == -1);
+}
+
+static void transfer_faults(void) {
+    const char url[] = "http://127.0.0.1:1/model", headers[] = "First: 1\nSecond: 2";
+    fail_add = 1; // Fail after libcurl has copied the request and allocated both handles.
+    assert(!bw_connect(url, strlen(url), headers, strlen(headers), "{}", 2));
+    check_empty(1);
+    fail_add = 0;
+    for (int id = 1; id <= slots; ++id) {
+        assert(bw_connect(url, strlen(url), headers, strlen(headers), "{}", 2) == id);
+    }
+    assert(!bw_connect(url, strlen(url), headers, strlen(headers), "{}", 2));
+    Transfer *t = &transfers[0];
+    assert(!receive(NULL, 0, 1, t) && !receive(NULL, SIZE_MAX, 2, t) && !t->bytes);
+    const size_t limit = 16u * 1024 * 1024;
+    char fragment[64 * 1024] = {0};
+    for (size_t n = 0; n < limit; n += sizeof(fragment)) {
+        fragment[0] = (char)(n / sizeof(fragment));
+        assert(receive(fragment, 1, sizeof(fragment), t) == sizeof(fragment));
+        assert(t->capacity >= t->size && t->capacity <= limit);
+    }
+    assert(t->size == limit && !t->done);
+    for (size_t n = 0; n < limit; n += sizeof(fragment)) {
+        assert(bw_receive(1, fragment, sizeof(fragment)) == sizeof(fragment));
+        assert(fragment[0] == (char)(n / sizeof(fragment)));
+    }
+    assert(!t->offset && !t->size);
+    for (size_t n = 0; n < limit; n += sizeof(fragment))
+        assert(receive(fragment, 1, sizeof(fragment), t) == sizeof(fragment));
+    assert(!receive("x", 1, 1, t) && t->done == -2 && t->size == limit);
+    for (int id = 1; id <= slots; ++id) {
+        bw_disconnect(id);
+        bw_disconnect(id);
+        check_empty(id);
+    }
+}
 
 static int listener(int *port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -112,6 +169,7 @@ static void proxy_route(const char *host, const char *bypass, int direct) {
     assert(pair[direct ? 0 : 1].revents & POLLIN);
     assert(!pair[direct ? 1 : 0].revents);
     bw_disconnect(id);
+    check_empty(id);
     curl_slist_free_all(resolve);
     close(pair[0].fd);
     close(pair[1].fd);
@@ -269,6 +327,8 @@ static void creation_faults(const char *root) {
 }
 
 int main(void) {
+    transfer_faults();
+    assert(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_THREADSAFE);
     Transfer transfer = {0};
     assert(receive(NULL, 1, 0, &transfer) == 0 && !transfer.bytes);
     assert(receive("ok", 1, 2, &transfer) == 2);
@@ -294,11 +354,18 @@ int main(void) {
     // Reject a local URL at the transport boundary before any transfer.
     const char url[] = "file:///dev/null";
     assert(!bw_connect(url,strlen(url),"",0,"",0));
+    waits = 0;
     assert(reap_child(42,0)==42 && waits==2);
+    waits = -1;
+    terminal_ownership(0);
+    terminal_ownership(1);
+    terminal_writes();
+    terminal_inheritance();
     int fd = open("/dev/null", O_WRONLY | O_APPEND);
     assert(fd >= 0 && configure_master(fd));
     assert((fcntl(fd,F_GETFL) & (O_APPEND|O_NONBLOCK))==(O_APPEND|O_NONBLOCK));
     assert(fcntl(fd,F_GETFD) & FD_CLOEXEC);
     close(fd);
+    curl_global_cleanup();
     puts("Native lock and protocol checks passed");
 }

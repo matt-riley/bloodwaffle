@@ -17,14 +17,14 @@ struct ChangesButton: View {
     }
 }
 
-private struct ChangesView: View {
+struct ChangesView: View {
     let store: WorkspaceStore
     let id: UInt64
     let folder: String
     @Environment(\.dismiss) private var dismiss
     @State private var comparison = Comparison.local
     @State private var selected: GitChange.ID?
-    @State private var preferred: GitChange?
+    @State private var preferred: GitChange.ID?
     @State private var review: RepositoryReview?
     @State private var history: [RepositoryReview.Commit] = []
     @State private var rows: [GitChange] = []
@@ -32,8 +32,13 @@ private struct ChangesView: View {
     @State private var failure: String?
     @State private var actionFailure: String?
     @State private var reload = 0
-    @State private var watching = false
-    @State private var writing = false
+    @State private var projectRoot: ProjectFileWatcher.TreeRoot?
+    @State private var linkedRoot: ProjectFileWatcher.TreeRoot?
+    @State private var projectWatch: ProjectFileWatcher.TreeStatus?
+    @State private var linkedWatch: ProjectFileWatcher.TreeStatus?
+    @State private var staleRoot = false
+    @State private var operation: Task<Void, Never>?
+    private var writing: Bool { store.gitBusy }
     @State private var syncing = false
     @State private var message = ""
     @State private var confirmation: GitRequest?
@@ -49,6 +54,7 @@ private struct ChangesView: View {
         let selection: GitChange.ID?
         let reload: Int
         let paused: Bool
+        let local: Bool
     }
 
     private var active: Bool {
@@ -57,7 +63,8 @@ private struct ChangesView: View {
     }
 
     private var query: Query {
-        Query(comparison: comparison, selection: selected, reload: reload, paused: writing || syncing || confirmation != nil)
+        Query(comparison: comparison, selection: selected, reload: reload,
+              paused: !active || staleRoot || writing || syncing || confirmation != nil, local: store.canUseLocalFiles)
     }
     private var repository: GitSnapshot? {
         guard store.canUseLocalFiles, let state = review?.repository, !state.root.isEmpty else { return nil }
@@ -71,14 +78,72 @@ private struct ChangesView: View {
         active && store.canConfigure && split && loaded == query && failure == nil && restriction == nil && !query.paused
     }
     private var linkedDirectory: String? {
-        guard let repo = repository, !repo.gitDir.hasPrefix(folder + "/"), !comparison.historical else { return nil }
+        guard !query.paused, let repo = repository, repo.root.utf8.elementsEqual(folder.utf8),
+              !repo.gitDir.utf8.starts(with: (folder + "/").utf8),
+              !comparison.historical else { return nil }
         return repo.gitDir
+    }
+
+    private var currentRoots: Bool {
+        projectRoot?.current == true && linkedRoot?.current != false
+    }
+
+    private func invalidateRoot() {
+        staleRoot = true
+        projectWatch = nil
+        linkedWatch = nil
+        review = nil
+        rows = []
+        history = []
+        loaded = nil
+        selected = nil
+        preferred = nil
+    }
+
+    private func refresh() {
+        guard active, !staleRoot || currentRoots else { return }
+        staleRoot = false
+        reload += 1
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 16).frame(height: 56)
+            HStack {
+                header
+                if writing, let operation {
+                    Button("Cancel Git Operation") { operation.cancel() }
+                        .help("Stop Git and refresh the index. A commit may already exist.")
+                }
+            }.padding(.horizontal, 16).frame(height: 56)
             Divider()
+            PendingToolReview(store: store)
+            if !comparison.historical {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Current project changes can include earlier work and edits by others, even in files the agent touched.")
+                        .foregroundStyle(.secondary)
+                    if let run = store.detail?.lastRun, run.folder.utf8.elementsEqual(folder.utf8) {
+                        if !run.paths.isEmpty {
+                            DisclosureGroup("Last run · direct writes and edits (\(run.paths.count))") {
+                                ScrollView {
+                                    Text(verbatim: run.paths.joined(separator: "\n"))
+                                        .font(.body.monospaced()).textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }.frame(maxHeight: 100)
+                            }
+                        } else { Text("Last run · no direct writes or edits recorded.") }
+                        if run.partial {
+                            Text("The list is incomplete. Shell activity and some paths may be missing.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                Divider()
+            }
+            if !query.paused && query.local && !comparison.historical && (projectWatch == .manual || linkedWatch == .manual) {
+                notice("Live updates are unavailable. Press ⌘R to refresh changes.", icon: "arrow.clockwise")
+            }
             if let restriction { notice(restriction, icon: "lock") }
             else if review?.truncated == true { notice("Only the first 2,000 paths are shown.", icon: "info.circle") }
             if review?.historyIncomplete == true {
@@ -136,27 +201,48 @@ private struct ChangesView: View {
             failure = nil
             loaded = nil
         }
-        .onChange(of: active) { if !active && !writing { dismiss() } }
+        .onChange(of: active) {
+            if !active {
+                operation?.cancel()
+                if !writing { dismiss() }
+            }
+        }
+        .onDisappear { operation?.cancel() }
         .task(id: query) {
             let request = query
-            guard active, !request.paused else { return }
-            watching = false
-            if request.comparison.historical || !store.canUseLocalFiles {
+            guard !Task.isCancelled, !request.paused else { return }
+            projectWatch = nil
+            if request.comparison.historical || !request.local {
                 await read(request)
             } else {
-                await ProjectFileWatcher.observeTree(folder: folder) { live in
+                guard let root = projectRoot ?? ProjectFileWatcher.TreeRoot(folder),
+                      root.folder.utf8.elementsEqual(folder.utf8), root.current, linkedRoot?.current != false else {
+                    invalidateRoot()
+                    return
+                }
+                projectRoot = root
+                await ProjectFileWatcher.observeTree(root) { status in
                     guard !Task.isCancelled, request == query, active else { return }
-                    watching = live
+                    guard status != .invalidated else { invalidateRoot(); return }
+                    projectWatch = status
                     await read(request)
                 }
             }
         }
         // A linked worktree stores the index and HEAD outside the project.
-        .task(id: linkedDirectory) {
-            guard let linkedDirectory else { return }
+        .task(id: linkedDirectory?.pathBytes) {
+            guard !Task.isCancelled else { return }
+            linkedWatch = nil
+            guard let directory = linkedDirectory else { return }
+            guard currentRoots, let root = linkedRoot ?? ProjectFileWatcher.TreeRoot(directory),
+                  root.folder.utf8.elementsEqual(directory.utf8) else { invalidateRoot(); return }
+            linkedRoot = root
             var initial = true
-            await ProjectFileWatcher.observeTree(folder: linkedDirectory) { _ in
-                if !initial && !query.paused { reload += 1 }
+            await ProjectFileWatcher.observeTree(root) { status in
+                guard !Task.isCancelled, linkedDirectory?.pathBytes == directory.pathBytes else { return }
+                guard status != .invalidated, currentRoots else { invalidateRoot(); return }
+                linkedWatch = status
+                if !initial { reload += 1 }
                 initial = false
             }
         }
@@ -178,23 +264,25 @@ private struct ChangesView: View {
             Spacer()
             if let repository {
                 Button {
+                    guard currentRoots else { invalidateRoot(); return }
                     receipt = nil
                     syncing = true
                 } label: {
                     Label("Branches & Sync", systemImage: "arrow.triangle.branch")
                 }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
-                .help("Manage branches, fetch, pull and push (⇧⌘B)")
+                .help("Inspect the local Git repository and manage branches, fetch, pull and push (⇧⌘B)")
                 .disabled(!store.canConfigure || !active || repository.root != folder)
                 Text(verbatim: repository.destination).lineLimit(1).truncationMode(.middle)
                     .help(repository.destination + " · " + repository.root)
             }
-            if watching && !comparison.historical && !writing {
+            if !query.paused && !comparison.historical && projectWatch == .live &&
+                (linkedDirectory == nil || linkedWatch == .live) {
                 Label("Live", systemImage: "dot.radiowaves.left.and.right")
                     .foregroundStyle(.secondary).help("Watching the project for changes")
             }
             if writing { ProgressView().controlSize(.small) }
-            Button { reload += 1 } label: { Image(systemName: "arrow.clockwise") }
+            Button { refresh() } label: { Image(systemName: "arrow.clockwise") }
                 .help("Refresh changes (⌘R)").accessibilityLabel("Refresh changes").keyboardShortcut("r")
             Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
         }.disabled(writing)
@@ -239,7 +327,10 @@ private struct ChangesView: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if let failure {
+        if staleRoot {
+            ContentUnavailableView("Project folder changed", systemImage: "exclamationmark.triangle",
+                                   description: Text("Live updates stopped. Restore the original folder and press ⌘R, or verify the project and reopen Changes."))
+        } else if let failure {
             ContentUnavailableView("Cannot show changes", systemImage: "exclamationmark.triangle",
                                    description: Text(failure))
         } else if review == nil || loaded?.selection != selected {
@@ -257,6 +348,7 @@ private struct ChangesView: View {
                                 if current.scope == .staged { Label("Unstage File", systemImage: "minus") }
                                 else { Label("Stage File", systemImage: "plus") }
                             }
+                            .fixtureTarget(current.scope == .staged ? "unstage" : "stage")
                             .disabled(!canWrite || !current.canToggle)
                             .help(current.scope == .staged ? "Remove this path from the next commit. Keep the file on disk." :
                                     "Stage the saved file, including all its changes. Git filters may run.")
@@ -332,23 +424,26 @@ private struct ChangesView: View {
     }
 
     private func perform(_ request: GitRequest) {
-        guard active, !writing else { return }
-        writing = true
-        actionFailure = nil
-        receipt = nil
-        Task {
+        guard active, !writing, operation == nil else { return }
+        guard currentRoots else { invalidateRoot(); return }
+        operation = Task {
+            defer { operation = nil }
             do {
-                let oid = try await store.applyGit(request)
-                switch request.action {
-                case .toggle(let file): preferred = file
-                case .commit:
+                switch try await store.applyGit(request) {
+                case .cancelled:
+                    return
+                case .toggled(let file):
+                    preferred = file
+                    receipt = nil
+                case .committed(let oid):
                     message = ""
                     receipt = oid
                 }
+                actionFailure = nil
             } catch {
-                actionFailure = error.localizedDescription
+                receipt = nil
+                actionFailure = error is CancellationError ? "Git cancelled. Review the refreshed changes." : error.localizedDescription
             }
-            writing = false
             if active { reload += 1 } else { dismiss() }
         }
     }
@@ -369,14 +464,16 @@ private struct ChangesView: View {
         case .commit(let oid): commit = oid; kind = nil
         }
         do {
-            let result = try await store.api.changes(id: id, commit: commit, path: path, folder: folder, kind: kind)
+            let result = try await store.api.changes(id: id, commit: commit, path: path, folder: folder,
+                                                     kind: kind, activity: store.activity)
             guard !Task.isCancelled, active, request == query else { return }
+            if request.local && !request.comparison.historical && !currentRoots { invalidateRoot(); return }
             if !request.comparison.historical { history = result.history }
             failure = nil
             review = result
             rows = result.changes(split: split)
             if let preferred {
-                selected = rows.first { $0.id.path == preferred.id.path && $0.scope != preferred.scope }?.id
+                selected = rows.first { $0.id.path == preferred.path && $0.scope != preferred.scope }?.id
                 self.preferred = nil
             }
             if loaded == nil {

@@ -13,12 +13,20 @@ concurrency:
 jobs:
   verify:
     name: Verify published archives and prepare the Mac cask
-    if: github.repository == 'matt-riley/bloodwaffle' && startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
     timeout-minutes: 10
     outputs:
       cask: ${{ steps.prepare.outputs.cask }}
     steps:
+      - name: Require a stable release tag in the source repository
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != matt-riley/bloodwaffle ||
+                "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Dispatch Homebrew on a stable release tag such as v1.2.3 in matt-riley/bloodwaffle." >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -27,6 +35,10 @@ jobs:
             scripts/publish.mjs
             scripts/homebrew.mjs
             scripts/sign-macos.mjs
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       - name: Check latest tag, commit, Mac signatures and release checksums
         id: prepare
         env:
@@ -86,16 +98,25 @@ jobs:
           test -n "$CASK"
           tap=repos/matt-riley/homebrew-tools
           path=Casks/bloodwaffle-app.rb
-          current=$(gh api "$tap/git/trees/main?recursive=1" \
-            --jq '.tree[] | select(.path == "Casks/bloodwaffle-app.rb") | .sha')
+          # A recursive tree can be incomplete. Read just the named blob and
+          # use its revision as the write precondition. Only 404 permits creation.
+          if item=$(gh api "$tap/contents/$path?ref=main"); then
+            current=$(jq -er --arg path "$path" \
+              'select(.type == "file" and .path == $path) | .sha | select(test("^[a-f0-9]{40}$"))' <<< "$item")
+          elif jq -e '.status == "404" or .status == 404' <<< "$item" >/dev/null; then
+            current=""
+          else
+            echo "Could not read the cask revision" >&2
+            exit 1
+          fi
           next=$(printf '%s' "$CASK" | base64 --decode | git hash-object --stdin)
           if [[ "$current" == "$next" ]]; then
             echo "Cask already up to date"
             exit 0
           fi
           # Require the current file revision to preserve concurrent edits.
-          args=()
+          args=(-f branch=main)
           if [[ -n "$current" ]]; then args+=(-f "sha=$current"); fi
           gh api --method PUT "$tap/contents/$path" \
-            -f branch=main -f "message=chore: update bloodwaffle-app to $GITHUB_REF_NAME" \
+            -f "message=chore: update bloodwaffle-app to $GITHUB_REF_NAME" \
             -f "content=$CASK" "${args[@]}" --jq '.commit.html_url'

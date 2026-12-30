@@ -89,17 +89,56 @@ enum ProjectFileWatcher {
         }
     }
 
+    // Keep this identity across tab selection, refreshes and paused Git work.
+    // An edit changes a directory's ctime, so compare its birth time instead.
+    struct TreeRoot: Sendable {
+        let folder: String
+        private let device: dev_t
+        private let inode: ino_t
+        private let birth: timespec
+
+        init?(_ folder: String) {
+            var info = stat()
+            guard folder.hasPrefix("/"), !folder.contains("\0"), lstat(folder, &info) == 0,
+                  info.st_mode & S_IFMT == S_IFDIR else { return nil }
+            self.folder = folder
+            device = info.st_dev
+            inode = info.st_ino
+            birth = info.st_birthtimespec
+        }
+
+        var current: Bool {
+            guard let other = Self(folder) else { return false }
+            return device == other.device && inode == other.inode &&
+                birth.tv_sec == other.birth.tv_sec && birth.tv_nsec == other.birth.tv_nsec
+        }
+    }
+
+    enum TreeStatus { case live, manual, invalidated }
+
     // An open Git review also needs new paths and edits in subdirectories
     // for files that have never had a tab. A single directory-level event
     // stream invalidates that view without traversing the tree or reading
     // contents here. Keep the callback and teardown on the same serial queue.
-    private final class TreeEvents {
-        let channel = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    final class TreeEvents {
+        let channel = AsyncStream<TreeStatus>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+        func receive(_ changes: UnsafeBufferPointer<FSEventStreamEventFlags>) {
+            if changes.contains(where: { $0 & FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged) != 0 }) {
+                // A later ordinary event must never displace this invalidation
+                // while an authenticated read is still in flight.
+                channel.continuation.yield(.invalidated)
+                channel.continuation.finish()
+            } else {
+                channel.continuation.yield(.live)
+            }
+        }
     }
 
     @MainActor
-    static func observeTree(folder: String, onChange: @escaping @MainActor (Bool) async -> Void) async {
+    static func observeTree(_ root: TreeRoot, onChange: @escaping @MainActor (TreeStatus) async -> Void) async {
         guard !Task.isCancelled else { return }
+        guard root.current else { await onChange(.invalidated); return }
         let events = TreeEvents()
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(events).toOpaque(),
             retain: { info in
@@ -108,12 +147,13 @@ enum ProjectFileWatcher {
             }, release: { info in
                 if let info { Unmanaged<TreeEvents>.fromOpaque(info).release() }
             }, copyDescription: nil)
-        guard folder.hasPrefix("/"), let stream = FSEventStreamCreate(nil, { _, info, _, _, _, _ in
+        guard let stream = FSEventStreamCreate(nil, { _, info, count, _, flags, _ in
             guard let info else { return }
-            Unmanaged<TreeEvents>.fromOpaque(info).takeUnretainedValue().channel.continuation.yield(())
-        }, &context, [folder] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+            let events = Unmanaged<TreeEvents>.fromOpaque(info).takeUnretainedValue()
+            events.receive(UnsafeBufferPointer(start: flags, count: count))
+        }, &context, [root.folder] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
            0.5, FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot)) else {
-            await onChange(false)
+            await onChange(root.current ? .manual : .invalidated)
             return
         }
         FSEventStreamSetDispatchQueue(stream, .main)
@@ -124,11 +164,14 @@ enum ProjectFileWatcher {
             FSEventStreamRelease(stream)
             events.channel.continuation.finish()
         }
-        await onChange(started)
+        guard !Task.isCancelled else { return }
+        guard root.current else { await onChange(.invalidated); return }
+        await onChange(started ? .live : .manual)
         guard started else { return }
-        for await _ in events.channel.stream {
+        for await event in events.channel.stream {
             guard !Task.isCancelled else { return }
-            await onChange(true)
+            guard event == .live, root.current else { await onChange(.invalidated); return }
+            await onChange(.live)
         }
     }
 }

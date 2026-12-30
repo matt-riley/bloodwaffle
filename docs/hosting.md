@@ -58,6 +58,8 @@ Replace the local port and model ID with those on your inference server. For a m
 
 Prefer a key reference such as `$MODEL_API_KEY`. The variable must exist in the **server process**. Set it before startup and restart the service after changing it. An empty key works for local providers that allow unauthenticated connections. Keys typed literally into the form are stored as plain text in `providers.json`. The settings response only indicates whether a credential exists.
 
+The owner can choose **Check connection** in provider settings. Select a saved model and review its full endpoint before choosing **Send check**. Only this last step contacts the provider. It sends the configured credential and “Reply OK.” with a limit of 16 output tokens. Your provider may charge for the request. The check runs outside the session, sends no workspace content or tool definitions, and leaves session usage unchanged. A successful response verifies the connection and response format. It cannot confirm which thinking levels or tools a model supports.
+
 Operators can instead place `models.json` in the data directory. The application reads it separately from settings saved by either client and leaves it untouched.
 
 ```json
@@ -74,11 +76,17 @@ Operators can instead place `models.json` in the data directory. The application
 }
 ```
 
-Use distinct provider names in the two files. After editing the file, choose **Settings → Providers → Reload models** in the Mac app or open the model picker in the browser. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+Use distinct provider names in the two files and unique model IDs within each provider. The `defaultModel` can refer to a validated model from either file. After editing the file, choose **Settings → Providers → Reload models** in the Mac app or open the model picker in the browser. The owner sees a warning for each unavailable provider and can still choose working models. If the configured default is unavailable or the server cannot read `models.json`, explicitly choose a working model before sending a prompt. This prevents accidental routing to another provider.
+
+**Apply token preset** fills in either 8,192 context and 2,048 output tokens or 32,768 context and 8,192 output tokens. Both fields stay editable. Check the limits against the provider’s documentation. Changing API format preserves a custom base URL and the current limits. For Messages providers with thinking enabled, **Thinking mode** lets you choose automatic detection, adaptive thinking or manual budgets. You can change that choice later under **Limits**.
 
 Under **Settings → Providers → Limits** on macOS or **Settings → Model providers → Limits** in the browser, set the context window and maximum output tokens for all models on a managed provider. Defaults are 32,768 and 8,192. For per-model limits, use `models.json`. Supply `contextWindow` and `maxTokens` as positive JSON integers. Missing values use defaults. An invalid limit disables that provider and leaves its siblings available. The server sends the output limit as [`max_completion_tokens` for Chat](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [`max_output_tokens` for Responses](https://developers.openai.com/api/docs/guides/reasoning) or `max_tokens` for Messages. If a reply hits the limit, review the marked partial answer before asking the agent to continue. Unfinished tools never run.
 
-Open the model picker in a session to see the last request's reported token counts or an input estimate. The server reserves the output limit, counts the system instructions and tool definitions, and budgets 2,048 tokens per image. Estimates depend on the tokenizer and image dimensions. Bloodwaffle preserves current instructions and the latest tool batch, shortens long tool results when necessary and omits older turns as units. This affects only the outgoing request. If the current instructions cannot fit, the request stops locally. Once per turn, a provider rejection explicitly identifying the context limit can trigger a smaller request without earlier turns. This counts towards the retry limit. The current instructions and every recent tool batch that still fits stay together.
+Open the session model picker to see token counts for the last request, the current or most recent agent turn and the session. A turn includes tool rounds, queued inputs and retries. Every dispatched attempt counts as a request. Only provider reports contribute tokens. For example, “220 input (1/2 reported)” means one of two attempts reported input. Missing counts appear as unknown. Cache reads and creation are included in reported input when supplied by Messages. These counts do not estimate cost.
+
+Session totals start with the first request tracked by this version. Earlier reports are not reconstructed. Saved totals survive restarts and history trimming. Restoring a backup restores its totals, and an interrupted request can lose reports received since the last save. Only session participants with machine access see usage.
+
+The local input estimate is separate. The server reserves the output limit, counts the system instructions and tool definitions, and budgets 2,048 tokens per image. Estimates depend on the tokenizer and image dimensions. Bloodwaffle preserves current instructions and the latest tool batch, shortens long tool results when necessary and omits older turns as units. This affects only the outgoing request. If the current instructions cannot fit, the request stops locally. Once per turn, a provider rejection explicitly identifying the context limit can trigger a smaller request without earlier turns. This counts towards the retry limit. The current instructions and every recent tool batch that still fits stay together.
 
 Enable thinking levels only on models that support them. In `models.json`, set `"reasoning": true` on the model. For Messages, Bloodwaffle selects [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/adaptive) by default and uses [manual budgets](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) for older Claude 3.7 and 4.0–4.5 IDs. Set `thinkingMode` to `manual` or `adaptive` to override detection for an alias. Manual thinking needs more than 1,024 output tokens.
 
@@ -90,7 +98,9 @@ Streaming providers should separate SSE records with a blank line. The server jo
 
 The transport honours libcurl’s proxy settings and `NO_PROXY` or `no_proxy` exclusions for remote providers. Localhost, 127.0.0.1, ::1 and host.docker.internal connections always bypass the proxy. The workspace API accepts `application/json` with an optional UTF-8 charset.
 
-A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget. Invalid streams and responses over 16 MiB are closed as soon as the parser detects the error.
+A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget.
+
+The native adapter buffers at most 16 MiB per transfer between reads. Draining the buffer frees space for the next burst. The stream parser separately counts the entire response body, including framing and heartbeats, and closes invalid streams and responses over 16 MiB. Provider redirects are never followed.
 
 Bloodwaffle allows two automatic retries across the entire turn, within the 80-request and one-hour limits. Delays start at 0.5 and 1 second. The server honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user.
 
@@ -112,7 +122,7 @@ HF_HUB_OFFLINE=1 python3 -m mlx_lm.server \
 
 1. Add an OpenAI-compatible chat provider named `local` with base URL `http://127.0.0.1:1234/v1`, model ID `default_model` and an empty key. Choose `local/default_model` in the composer.
 2. In a disposable project, create `input.txt` with a phrase of your choice. Enable only `read` and ask “Read ./input.txt and tell me the phrase.” Check the tool result against the file.
-3. Enable only `write` and **Ask before writes, edits and commands**. In a new session ask “Use the write tool to create hello.txt with the exact text WAFFLE_OK.” Check the path and contents before approving, then verify the file.
+3. Enable only `write` and **Review every write, edit and Bash command**. In a new session ask “Use the write tool to create hello.txt with the exact text WAFFLE_OK.” Check the path and contents before approving, then verify the file.
 
 This is a connectivity and tool check. Small models can skip tools, give an incorrect path or claim success in prose. Bloodwaffle executes structured tool calls only. Check the transcript and the actual changes. Use a larger tool-capable model and a higher output limit for substantial coding work.
 
@@ -128,9 +138,36 @@ Open **Share** on the narrowest item needed. Invitations are single-use for 24 h
 | Admin | Also invite people, manage access, make items private and retain access below them |
 | Owner | Manage groups, block accounts, grant machine access, select project folders and configure tools and providers |
 
-Personal and group grants descend through the tree. A personal **None** can remove inherited access. A group **None** stops that group’s inherited grant. **Inherit** removes the explicit entry. Marking an item private stops ordinary inherited grants. An ancestor's Admin rights still apply. Editors receive Admin on items they create. A blocked account loses machine access and its active logins.
-
 Only the owner can browse the full directory. An item Admin can manage the people who have access and any person or group with an explicit role on that item, including **None**. Use an invitation link to bring someone new into an item.
+
+### How inherited roles combine
+
+Start at the item and work towards the root. A private item includes its own grants and stops ordinary inheritance from above. **Admin** on the item or any ancestor always applies, even through privacy or **None**, whether granted personally or through a group. Blocking an account takes away all access.
+
+- Use the nearest level with a positive group role. If several groups apply there, take the highest role at that level. A group **None** stops only that group's ordinary grants from farther up.
+- The nearest personal role overrides groups at its level and above. If a closer group grants a higher role, keep the higher one. A nearest personal **None** blocks even closer group roles.
+- **Inherit** removes the explicit entry. Check the effective role again after removing an entry.
+
+Casey belongs to Build and Docs. On the parent, Build has Editor and Docs has Viewer. Each row starts afresh with those two grants.
+
+| Additional grants or settings | Casey's access on the child |
+| --- | --- |
+| No changes | Editor |
+| Child gives Docs Participant | Participant |
+| Child gives Build None | Viewer |
+| Child gives Build Editor and Casey Viewer | Viewer |
+| Parent gives Casey Editor and child gives Docs Participant | Editor |
+| Parent gives Casey None and child gives Build Editor | None |
+| Parent gives Casey None and child gives Casey Viewer | Viewer |
+| Child is private | None |
+| Private child gives Docs Participant | Participant |
+| Parent raises Build to Admin and private child gives Build and Casey None | Admin |
+
+### Review access after a membership change
+
+When someone other than the owner creates an item with Editor or Admin on its parent, they receive a personal **Admin** grant on the new item. For example, Casey creates a session as a Build Editor. Removing Casey from Build leaves that session grant in place. Creating a session as a Participant adds no such grant.
+
+As owner, check **Share → Access** on the parent and on items the person created. Compare personal entries with effective access. Choose **Inherit** to remove a direct entry when appropriate, then check for other groups and ancestor Admin roles. Review account-wide machine access separately in Settings.
 
 **Directory capacity.** The owner can see workspace totals in **Settings → People and groups**. The limits are 512 accounts including the owner, 128 groups, 4,096 group memberships and 16,384 explicit roles across the site. An explicit **None** also occupies a role. Older sites over a limit retain existing access and can replace or remove entries. Failed redemptions leave the invitation available until expiry. An invitation can add access to an existing account even when the account limit has been reached.
 
@@ -142,7 +179,9 @@ Only the owner can browse the full directory. An item Admin can manage the peopl
 
 The Mac owner can [stage, unstage and commit](features.md#git-review-and-commits) and [manage branches and sync](features.md#branches-and-sync) with the local Git installation. These are manual actions in the native client. The HTTP Git review endpoint only reads repository data. Opening a review runs no Git hooks. Explicit actions can run repository hooks, filters, SSH and credential helpers under the Mac account. Use trusted repositories and check the displayed push destination. Git credentials belong in local Git helpers or the SSH agent. The Blood server does not handle Git authentication or expose branch, fetch, pull or push commands.
 
-Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. The local owner can save project files directly from the Mac editor. These manual edits bypass agent tool prompts. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
+Without machine access, a Participant can submit a request in a session for someone with machine access to review. Everyone who can read that session can see prompts, messages and the assistant’s replies. Raw tool results and project browser access require machine access. Treat files, widget code, messages and generated responses as untrusted input. A model may include sensitive material in a reply.
+
+The local owner can save project files in the Mac editor. Linked Mac windows show read-only project tabs, even for an owner. The server independently allows **any account with machine access and Participant or higher on an active item** to call `save-file` directly. A Viewer with machine access or an Admin without it cannot do so. The request must include the exact current project folder and the preview's `editToken` for an eligible writable text file. Replacements must be UTF-8 up to 512 KiB. Direct saves bypass agent tool approval.
 
 Plans are shared documents. A participant can revise a plan, so read the exact version shown at approval. **Approve and implement** requires machine access and permission to participate in the session. The server checks the version again before sending it to the configured model. Review individual tool requests separately. Local checks can flag suspicious commands and withhold recognised credentials from results, but cannot reliably interpret arbitrary shell scripts.
 
@@ -158,12 +197,43 @@ The supplied Compose file keeps the home and workspace volumes across restarts. 
 
 Keep the HTTP listener private. For access from another device, place an HTTPS reverse proxy on a trusted network in front of it. Preserve the original `Host` and `Origin` headers. Forward the whole site, including `/api`, without caching. Choose a dedicated hostname, allow request bodies of at least 6 MiB and protect the proxy with your normal access controls. Set the exact lowercase host with optional nonstandard port.
 
+On loopback, use `127.0.0.1:PORT` or `localhost:PORT` with the matching HTTP origin. For a public host the origin must match `https://HOST`, including a configured port. CLI and native clients can omit `Origin`. An empty, repeated or malformed origin is refused. Send one `Content-Type: application/json` header, optionally with `charset=utf-8`.
+
+The HTTP parser accepts up to 6 MiB (6,291,456 bytes) of request body for application validation. Invalid JSON at that size returns HTTP 400. A declared body one byte larger returns HTTP 413 before the workspace handles the request. Individual commands and attachments have their own smaller limits.
+
 ```sh
 bloodwaffle server --public-host workspace.example.org --no-login-link
 bloodwaffle login --public-host workspace.example.org
 ```
 
 Run the second command in a different terminal. In Compose, append `--public-host` and the hostname to the existing container command, keeping `--host 0.0.0.0 --no-login-link --folder /workspace` and the loopback port mapping. Use `docker compose exec bloodwaffle bloodwaffle login --public-host workspace.example.org`. Binding to all interfaces on a host without isolation exposes cleartext HTTP. The host check is an additional application check and cannot replace transport protection.
+
+## Private operational events
+
+Start the server with `--operational-events` to keep local diagnostics. The default is off. Only the server’s operating system account should have access to `operations.json` in the private data directory. The server writes the file with mode `0600` and exposes no web or native endpoint for it. To inspect the newest entries on the host, use the data directory you supplied to `--dir` or the default shown here.
+
+```sh
+jq '.[-10:]' "$HOME/.bloodwaffle/operations.json"
+```
+
+The JSON array is in recording order. Each entry has a Unix timestamp in milliseconds (`time`), a local person ID (`actor`, or 0 for the server), an `operation`, an `outcome` and numeric IDs (`target` and `subject`, or 0 when unused). A grant targets an item and identifies the person or group as its subject. A device revocation targets a login or link ID. No prompt, command, file content, path, credential, link token or person name is included.
+
+The server records successful startup, failed port binding and failed workspace loads, access and coding policy changes, sign-ins, sign-outs, links, request and plan approvals, tool decisions and snapshot failures. A tool decision records permission only. Inspect the session to determine whether the tool ran. An access change marked `committed` completed its ordered save. A `failed` save leaves the previous snapshot in place. A `sync-pending` change is visible, and `sync` with outcome `confirmed` means the same snapshot passed a subsequent sync check.
+
+The file retains the latest 256 records across restarts, bounded to 64 KiB. Disabling the option leaves the file in place. Remove it with the server stopped to discard the records. The server skips unreadable, malformed or oversized logs. These best-effort diagnostics can have gaps after a crash or storage fault. They provide no tamper protection, are separate from site backups and never leave the host through the server.
+
+### Mac launch diagnostics
+
+For a single launch, quit the app and run the installed executable from Terminal with diagnostics enabled.
+
+```sh
+BLOODWAFFLE_OPERATIONAL_EVENTS=1 /Applications/Bloodwaffle.app/Contents/MacOS/Bloodwaffle
+jq '.[-10:]' "$HOME/.bloodwaffle-logs/native-startup.json"
+```
+
+The launcher records a timestamp in milliseconds, a fixed stage and, when available, the bundled server’s exit status or signal number. `site-unavailable` means the data directory failed the private directory check after the server exited. For `server-exited`, look for `listen-failed` or a failed workspace load in the server’s `operations.json`. This option enables server events only for a newly started server. Attaching leaves the running server’s options unchanged. The launcher discards both server output streams and records no process arguments or sign-in links.
+
+The separate owner-only file in `~/.bloodwaffle-logs` remains available even if the workspace cannot open. It holds up to 32 entries across sites and launches, capped at 16 KiB. An unsafe or unreadable log is skipped. Quit the app and remove the file to clear it. A normal launch leaves existing records in place.
 
 ## Storage and recovery
 
@@ -179,9 +249,15 @@ The Mac app checks the selected folder and the server’s opaque `root` from the
 
 When the Mac client starts a prompt, it supplies the model catalogue revision, effective model, thinking level and project folder it displayed. A changed destination requires another review. The server also checks the active turn identifier on steering, follow-ups, approvals and Stop. Retrying an unchanged submission after a lost response keeps the original request ID.
 
-The browser asks for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` option still receive complete rows.
+The browser and Mac app ask for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` or `native-delta` option still receive complete rows.
+
+When a client supplies the selected document’s version, the server can mark its content unchanged while still returning presence and sidebar updates. Reuse requires the same server instance, viewer, access level, item, version and transcript cursor. A mismatch requests a fresh projection. The Mac app renders Markdown locally and skips document HTML. Older clients that omit the version continue receiving the full document.
 
 For repeatable measurements of workspace size, save costs and interactive latency, see the [storage benchmark](storage-benchmark.md).
+
+The browser pauses state polling in a hidden tab. The Mac app polls an inactive or covered window every six seconds. Failed state reads back off to at most 15 seconds. Returning to a visible window or tab refreshes the state immediately. Terminal output continues to drain in the background, with slower polling when the shell is idle. After 20 minutes without foreground activity or new input, the server closes the shell. Background drainage and duplicate replies do not renew that deadline.
+
+Temporary backpressure keeps only unwritten terminal input queued. A hard write failure closes the handle and reports an error. Some bytes may already have reached the shell. Check the command's effects before entering it again. Closing a terminal ends jobs still in its session, even after the interactive shell exits. A job that deliberately starts its own session can outlive the terminal.
 
 ### Back up and restore
 
@@ -256,3 +332,64 @@ The composer keeps drafts in memory by default. **Settings → Restore draft tex
 Set `BLOODWAFFLE_PORT=18798` in the Compose project’s `.env` file and run `docker compose up -d --build`. Open `http://127.0.0.1:18798` using a fresh login link. Compose keeps the loopback mapping, listener and health check on the same port (default 8798). Changing only the published port can cause Host or Origin validation to reject requests. A shell value takes precedence over `.env`. The Compose smoke test reads its own server’s port and checks its loopback mapping before making any HTTP request.
 
 Back up the site and workspace before upgrading. Recreate the service with the same Compose project name to reuse both volumes. Avoid `down -v` on a live deployment. The service restarts unless explicitly stopped. The disposable Compose test checks login, health and data preservation across container recreation.
+
+### Standalone image
+
+The image health check reads the listener from `bloodwaffle status` in the default data directory and requests only its loopback health endpoint. Use the same port for both sides of the mapping. The default is 8798. For a different port, pass the complete server command since arguments after the image replace its default command.
+
+```sh
+docker build -t bloodwaffle-local .
+port=18798
+docker run --name bloodwaffle-local --detach --init \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --publish "127.0.0.1:$port:$port" \
+  --volume bloodwaffle-home:/home/waffle --volume bloodwaffle-project:/workspace \
+  bloodwaffle-local server --host 0.0.0.0 --no-login-link --folder /workspace --port "$port"
+docker exec bloodwaffle-local bloodwaffle status
+```
+
+`BLOODWAFFLE_PORT` is a Compose input. For a standalone container, use `--port` as shown. If you also move the site with `--dir /workspace-data`, provide a private writable data volume there and add `--health-cmd '/opt/bloodwaffle/image-health --dir /workspace-data'` before the image name. Pass the same directory to `status` and `login`.
+
+### Mount a development project
+
+The service account has UID 1000. Start with a dedicated checkout owned by that UID in the container. Group write access can allow new files, but the editor also checks ownership of existing files. On Linux, a separate checkout created as the matching user avoids changing permissions across a shared repository. Docker Desktop may translate ownership. Check from inside the container after configuring your mount.
+
+```sh
+docker compose run --rm --no-deps --entrypoint sh bloodwaffle -ec '
+  id
+  stat -c "%u:%g %a %n" /workspace
+  file=$(mktemp /workspace/.write-check.XXXXXX)
+  rm "$file"
+  if [ -f README.md ]; then
+    stat -c "%u:%g %a %n" README.md
+    test "$(stat -c %u README.md)" = "$(id -u)" && test -w README.md
+  fi
+'
+```
+
+The runtime contains Git, Bash and search tools. Add the test tools your project needs in a derived image. For example, after building `bloodwaffle-local` above, save this as `Dockerfile.project`.
+
+```dockerfile
+FROM bloodwaffle-local
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pytest \
+    && rm -rf /var/lib/apt/lists/*
+USER waffle
+```
+
+Use a local `compose.override.yaml` to select this build and replace the workspace volume. The example CPU, memory and process limits are optional. Size them for your largest build and test run, including worker processes and the server.
+
+```yaml
+services:
+  bloodwaffle:
+    build:
+      context: .
+      dockerfile: Dockerfile.project
+    volumes:
+      - /absolute/path/to/checkout:/workspace
+    cpus: "2.0"
+    mem_limit: 2g
+    pids_limit: 256
+```
+
+Run `docker compose config` to confirm the loopback mapping, user restrictions and intended mount. Then run `docker compose build`, check ownership as above and try `docker compose run --rm --no-deps --entrypoint python3 bloodwaffle -m pytest` before starting the service.

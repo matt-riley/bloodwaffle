@@ -1,6 +1,8 @@
 #!/bin/sh
 # Run from a full checkout after npm ci, blood pkg fetch and npm run build.
 set -eu
+PATH=$(sh tests/fixture-toolchain.sh)
+export PATH
 root=$PWD
 stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bloodwaffle-upgrade.XXXXXX")
 trap 'rm -rf "$stage"' EXIT

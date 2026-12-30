@@ -60,6 +60,7 @@ private struct ProjectNavigator: View {
     @State private var selection = 0
     @State private var loaded: ProjectQuery?
     @State private var partial = false
+    @State private var skipped = ""
     @State private var failure: String?
     @State private var opening = false
     @State private var preview: String?
@@ -70,6 +71,11 @@ private struct ProjectNavigator: View {
     private struct Row {
         let path: String
         var hit: ProjectResults.Hit?
+
+        var label: String {
+            guard let hit else { return path }
+            return "\(path), line \(hit.line), \(hit.snippet)"
+        }
     }
 
     private var active: Bool {
@@ -96,7 +102,7 @@ private struct ProjectNavigator: View {
                     .frame(height: 26).id(query.mode)
                 if query.mode == .text {
                     Toggle("Aa", isOn: $query.caseSensitive).help("Match case").accessibilityLabel("Match case")
-                    Toggle("Word", isOn: $query.wholeWord).help("Whole word")
+                    Toggle("Word", isOn: $query.wholeWord).help("Whole word").accessibilityLabel("Whole word")
                     Toggle(".*", isOn: $query.useRegex).help("Regular expression").accessibilityLabel("Regular expression")
                 }
             }.toggleStyle(.button)
@@ -116,8 +122,10 @@ private struct ProjectNavigator: View {
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-            if partial {
-                Text("Partial results. The project scan or 300 matching line limit was reached.")
+            if partial || !skipped.isEmpty {
+                let limit = query.mode == .text && rows.count == 300
+                let notice = limit ? "Partial results. Showing the first 300 matching lines. " : "Partial results. "
+                Text((partial ? notice : "") + skipped)
                     .foregroundStyle(.secondary).font(.callout)
             }
             HStack {
@@ -166,6 +174,9 @@ private struct ProjectNavigator: View {
                             .background(selection == index ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                         }.buttonStyle(.plain).id(index).help(row.path)
+                            .accessibilityLabel(Text(verbatim: row.label))
+                            .accessibilityValue("\(index + 1) of \(rows.count)")
+                            .accessibilityAddTraits(selection == index ? .isSelected : [])
                     }
                 }
             }
@@ -182,10 +193,12 @@ private struct ProjectNavigator: View {
         selection = 0
         rows = []
         partial = false
+        skipped = ""
         do {
             if input.mode == .files {
                 if catalog == nil {
-                    let result = try await store.api.searchProject(id: id, folder: folder, query: ProjectQuery(mode: .files), panel: panel, instance: instance)
+                    let result = try await store.api.searchProject(id: id, folder: folder, query: ProjectQuery(mode: .files),
+                                                                   panel: panel, instance: instance, activity: store.activity)
                     guard !Task.isCancelled, active, query == input else { return }
                     catalog = result
                 }
@@ -195,10 +208,12 @@ private struct ProjectNavigator: View {
                 }
             } else if !input.text.isEmpty {
                 try await Task.sleep(for: .milliseconds(250))
-                let result = try await store.api.searchProject(id: id, folder: folder, query: input, panel: panel, instance: instance)
+                let result = try await store.api.searchProject(id: id, folder: folder, query: input,
+                                                               panel: panel, instance: instance, activity: store.activity)
                 guard !Task.isCancelled, active, query == input else { return }
                 rows = result.hits.map { Row(path: $0.path, hit: $0) }
                 partial = result.partial
+                skipped = result.skipped ?? ""
             }
             loaded = input
         } catch {
@@ -210,8 +225,10 @@ private struct ProjectNavigator: View {
     }
 
     private func move(_ delta: Int) {
-        guard !rows.isEmpty else { return }
+        guard active, loaded == query, !rows.isEmpty else { return }
         selection = min(rows.count - 1, max(0, selection + delta))
+        // The text field keeps keyboard focus during arrow-key navigation.
+        AccessibilityNotification.Announcement("\(selection + 1) of \(rows.count), \(rows[selection].label)").post()
     }
 
     private func choose() {

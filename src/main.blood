@@ -21,6 +21,7 @@ bloodwaffle [server|login|status|stop|paths|backup|restore] [options]
   --port NUMBER      Loopback port (default 8798)
   --host ADDRESS     127.0.0.1 (default) or 0.0.0.0 for a protected container
   --no-login-link    Do not write credentials to server output. Use login.
+  --operational-events Keep the last 256 private operational events on this host
   --public-host HOST Allow this additional HTTPS reverse proxy hostname
   --web PATH         Override bundled assets with a trusted web directory
   --help             Show this help
@@ -45,7 +46,13 @@ fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { HostCont
         if key == "-h" || key == "--help" { return ("help", cfg) }
         if key == "--version" { return ("version", cfg) }
         if key == "--no-login-link" { cfg.quiet = true; i += 1; continue }
-        if key == "--watch-parent" { cfg.parent = HostControl.parent_pid(); i += 1; continue }
+        if key == "--operational-events" { cfg.operationalEvents = true; i += 1; continue }
+        if key == "--watch-parent" {
+            cfg.parent = HostControl.parent_pid()
+            if cfg.parent <= 1 { fail invalid("The launcher already exited.") }
+            i += 1
+            continue
+        }
         let value = args.get(i + 1) ?? fail invalid("Missing value for $key.")
         if value.is_empty() { fail invalid("Missing value for $key.") }
         match key {
@@ -53,6 +60,13 @@ fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { HostCont
             "--from" => cfg.source = value
             "--owner" => cfg.owner = clean_name(value)?
             "--folder" => cfg.folder = value
+            "--parent-pid" => {
+                let expected = std.num.parse_u64(value) ?? 0
+                if expected <= 1 || expected > 2147483647 || expected.to_i32() != HostControl.parent_pid() {
+                    fail invalid("The owning launcher is no longer the parent of this server.")
+                }
+                cfg.parent = expected.to_i32()
+            }
             "--web" => cfg.web = value
             "--host" => {
                 if value != "127.0.0.1" && value != "0.0.0.0" { fail invalid("Use --host 127.0.0.1 or --host 0.0.0.0.") }
@@ -102,6 +116,8 @@ fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sy
         if (std.sys.Fs.read_text("${rt.cfg.dir}/stop") ?? "") == rt.instance { return .Stop }
     }
     collect_reapers(mut rt.reapers)
+    if rt.probe.handle != 0 && (rt.uptime >= rt.probe.deadline || rt.syncPending ||
+        !has_login(rt.db, OWNER, rt.probe.login, now)) { close_probe(mut rt.probe) }
     if !rt.reviews.queue.is_empty() || !rt.reviews.workers.is_empty() {
         provide { std.sys.SystemFs } { poll_reviews(mut rt.reviews, rt.uptime) }
     }
@@ -110,14 +126,29 @@ fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sy
 }
 
 fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
-    if !confirm_site(mut rt) { fail sync_warning() }
+    if rt.syncPending {
+        if !confirm_site(mut rt) { fail sync_warning() }
+        operation(rt.cfg, timestamp(), 0, "sync", "confirmed")
+    }
+    if rt.jobs.is_empty() && !rt.dirty { return }
+    let stopped: Vec<u64> = []
+    let now = timestamp()
     for _ in 0..rt.jobs.len() {
         let .Ok(job) = try rt.jobs.pop_linear() else { break }
         job.stopping = true
-        finish(mut rt, move job, timestamp())
-        if !confirm_site(mut rt) { fail sync_warning() }
+        if finish_in_memory(mut rt, move job, now) is .Some(i) { stopped.push(i) }
     }
-    save(rt.db, rt.cfg.dir)?
+    let saved = match try history_checkpoint(mut rt.db, rt.cfg.dir, stopped) {
+        .Ok(result) => result
+        .Err(e) => {
+            operation(rt.cfg, now, 0, "backup", "failed")
+            for i in stopped { let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now) }
+            checkpoint(rt.db, rt.cfg.dir)
+        }
+    }
+    saved_site(mut rt, saved)
+    note_save(rt.cfg, now, 0, saved)
+    if published(saved)? == .Pending { fail sync_warning() }
 }
 
 fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Threads } fails { Problem } {
@@ -125,11 +156,20 @@ fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, 
     let web = assets(cfg.web)?
     let addr = "http://127.0.0.1:${cfg.port}"
     let bind = if cfg.network { http.ANY_ADDR } else { http.LOOPBACK }
-    let listener = http.listen_on(bind, cfg.port) ?? fail unavailable("Cannot listen on $addr. Check the port.")
+    let .Ok(listener) = try http.listen_on(bind, cfg.port) else {
+        operation(cfg, now, 0, "startup", "listen-failed")
+        fail unavailable("Cannot listen on $addr. Check the port.")
+    }
     defer { std.sys.Net.close(move listener) ?? () }
     // Loading can create the workspace or reconcile an interrupted turn.
     // Reserve the port first, while still holding the data directory lock.
-    let db = load_site(cfg.dir, cfg.owner, cfg.folder, now)?
+    let db = match try load_site(cfg.dir, cfg.owner, cfg.folder, now) {
+        .Ok(site) => move site
+        .Err(e) => {
+            operation(cfg, now, 0, "startup", "failed")
+            fail e
+        }
+    }
     let signals = std.sys.Signals.open([.Int, .Term]) ?? fail unavailable("Cannot receive process signals.")
     defer signals.close() ?? ()
     let info = Info { pid: HostControl.pid(), base: addr.clone(), publicHost: cfg.host.clone(), started: now, instance: secret()?, version: VERSION, compatibility: 1 }
@@ -150,6 +190,7 @@ fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, 
     std.sys.Stdio.write_out(banner) ?? fail unavailable("Unable to print the server address.")
     let rt = Runtime { cfg: cfg.clone(), db, jobs: Vec.new_linear<Job>(), assets: web, instance: info.instance.clone() }
     reload_models(mut rt)
+    operation(cfg, now, 0, "startup", "ready")
     let state = std.sync.Shared.new_mutex<Runtime>(move rt)
     defer std.sync.Shared.release_mutex_with(move state, { move r => close_runtime(move r) })
     provide { WorkspaceServer(state) } {

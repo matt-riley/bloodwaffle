@@ -13,7 +13,10 @@ priv layer SnapshotFault(stage: str): std.sys.Fs needs { std.sys.Fs } {
         std.sys.Fs.sync(fd, how)?
     }
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
-        if stage == "rename" { fail std.sys.IoError { kind: .Denied, path: "test" } }
+        if stage == "rename" || (stage == "site-rename" && (to.to_str() ?? "") == "/site/site.json") ||
+            (stage == "events-rename" && (to.to_str() ?? "") == "/site/operations.json") {
+            fail std.sys.IoError { kind: .Denied, path: "test" }
+        }
         std.sys.Fs.rename_os(from, to)?
     }
     fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
@@ -395,6 +398,163 @@ test "owner-wide sign-out cancels access and claims the link precisely on public
                 let restored = load_site("/site", "Owner", "/work", 3)?
                 assert (try check_owner_link(restored, "/site", link.digest, 4)).is_err() == visible
             }
+        }
+    }
+}
+
+// Count real atomic publications in the disposable workspace, not requests
+// or calls to helper functions.
+priv layer ShutdownWrites: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        std.sys.Fs.rename_os(from, to)?
+        let record = if (to.to_str() ?? "") == "/site/site.json" { "/commits" } else { "/backups" }
+        let prior = std.sys.Fs.read_text(record) ?? ""
+        std.sys.write_text(record, "$prior+")?
+    }
+    ..
+}
+
+priv fn shutdown_fixture(mut rt: Runtime, count: u64, trim: bool) needs { std.sys.Fs } fails { Problem } {
+    for n in 0..count {
+        let id = new_place(mut rt.db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Run $n" }, 2)?
+        let i = locate(rt.db, id)?
+        if trim {
+            for event in 0..1001 { let _ = append_event(mut rt.db, i, "message", OWNER, "Owner", "Entry $event", 3) }
+        }
+        let call = Call { name: "write", id: "pending", args: r#"{"path":"never.txt","content":"unexpected"}"# }
+        rt.db.places[i].running = true
+        rt.db.places[i].journal = TurnJournal { active: true, pending: [ToolMark { name: "write", id: "pending" }] }
+        rt.db.places[i].conversation.push(Message { role: "assistant", calls: [call.clone()] })
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        rt.jobs.push_linear(Job { id, who: OWNER, model, tools: [call], started: 1, children: Vec.new_linear<std.sys.IoChild>() })
+    }
+    save(rt.db, rt.cfg.dir)?
+}
+
+test "shutdown saves dirty work and publishes all interrupted turns once" {
+    provide { Native, HostControl, std.sys.Host } {
+        let counts: Vec<u64> = []
+        for count in [0u64, 1u64, 3u64] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let rt = Runtime { db: fresh("Owner", "/work", 1), jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                shutdown_fixture(mut rt, count, false)?
+                provide { ShutdownWrites } { flush(mut rt)? }
+                counts.push((std.sys.Fs.read_text("/commits") ?? "").len())
+                let restored = load_site("/site", "Owner", "/work", 5)?
+                for i in 3..restored.places.len() {
+                    let p = restored.places[i]
+                    assert !p.running && !p.journal.active
+                    assert p.events.len() == 2 && p.events[1].text == "Stopped."
+                    assert p.conversation.len() == 2 && p.conversation[1].error
+                    assert p.conversation[1].text.contains("Outcome uncertain")
+                }
+                assert !std.sys.Fs.exists("/work/never.txt")?
+            }
+        }
+        assert counts == [0u64, 1u64, 1u64]
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let rt = Runtime { db: fresh("Owner", "/work", 1), jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            shutdown_fixture(mut rt, 0, false)?
+            rt.db.places[2].text = "Unsaved"
+            rt.dirty = true
+            provide { ShutdownWrites } { flush(mut rt)? }
+            assert std.sys.Fs.read_text("/commits")? == "+"
+            assert load_site("/site", "Owner", "/work", 5)?.places[2].text == "Unsaved"
+        }
+    }
+}
+
+test "shutdown shares one durable backup and retains every turn on a sync failure" {
+    provide { Native, HostControl, std.sys.Host } {
+        for stage in ["none", "first-directory", "second-directory"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let rt = Runtime { db: fresh("Owner", "/work", 1), jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                shutdown_fixture(mut rt, 2, true)?
+                provide { ShutdownWrites } {
+                    provide { SnapshotFault(stage) } {
+                        assert (try flush(mut rt)).is_err() == (stage == "second-directory")
+                    }
+                }
+                assert std.sys.Fs.read_text("/commits")? == "+"
+                assert std.sys.Fs.read_text("/backups")? == "+"
+                assert rt.jobs.is_empty() && rt.syncPending == (stage == "second-directory")
+                assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                let full = read_snapshot("/site/history-0.json")?
+                let restored = load_site("/site", "Owner", "/work", 5)?
+                let trimmed = stage != "first-directory"
+                assert restored.historySlot == (if trimmed { 1 } else { 0 })
+                for i in 3..restored.places.len() {
+                    assert !full.places[i].running && full.places[i].events.len() == 1003
+                    assert full.places[i].events[1002].text == "Stopped."
+                    let p = restored.places[i]
+                    assert !p.running && !p.journal.active && p.conversation.len() == 2
+                    assert p.conversation[1].error && p.conversation[1].text.contains("Outcome uncertain")
+                    if trimmed {
+                        assert p.events.len() == 800 && p.events[799].text == "Stopped."
+                    } else {
+                        assert p.events.len() == 1004 && p.events[1002].text == "Stopped."
+                        assert p.events[1003].kind == "error" && p.events[1003].text.contains("not trimmed")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "failed shutdown rename leaves prior journals and the complete untrimmed backup" {
+    provide { Native, HostControl, std.sys.Host } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let rt = Runtime { db: fresh("Owner", "/work", 1), jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+            defer close_runtime(move rt)
+            shutdown_fixture(mut rt, 2, true)?
+            let prior = std.sys.Fs.read_text("/site/site.json")?
+            provide { SnapshotFault("site-rename") } { assert (try flush(mut rt)).is_err() }
+            assert rt.dirty && rt.failed && !rt.syncPending && rt.jobs.is_empty()
+            assert std.sys.Fs.read_text("/site/site.json")? == prior
+            assert std.sys.Fs.read_text("/site/history-0.json")? == std.json.encode(rt.db)
+            let restored = load_site("/site", "Owner", "/work", 5)?
+            for i in 3..restored.places.len() {
+                let p = restored.places[i]
+                assert !p.running && !p.journal.active && p.events.len() == 1003
+                assert p.events[1002].kind == "recovery"
+                assert p.conversation.len() == 2 && p.conversation[1].error
+            }
+        }
+    }
+}
+
+test "operational events distinguish a newly visible change from a durable save" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/site")?
+            let cfg = Config { dir: "/site", folder: "/project", operationalEvents: true }
+            let rt = Runtime { db: fresh("Owner", "/project", 1), cfg, jobs: Vec.new_linear<Job>() }
+            defer close_runtime(move rt)
+            let change = Action { op: "privacy", id: 2, flag: true, text: "hidden" }
+            provide { SnapshotFault("directory") } {
+                assert (try transact(mut rt, OWNER, "login", change, 2)).is_err()
+            }
+            assert rt.syncPending && rt.db.places[1].isolated
+            let log = std.json.decode<Vec<OperationalEvent>>(std.sys.Fs.read_text("/site/operations.json")?)?
+            assert log.len() == 2 && log[0].operation == "save"
+            assert log[1].operation == "isolate" && log[1].outcome == "sync-pending"
+            rt.uptime += 1000
+            tick(mut rt, 3)
+            let confirmed = std.json.decode<Vec<OperationalEvent>>(std.sys.Fs.read_text("/site/operations.json")?)?
+            assert confirmed.len() == 3 && confirmed[2].outcome == "confirmed"
+            provide { SnapshotFault("events-rename") } {
+                let _ = transact(mut rt, OWNER, "login", Action { op: "privacy", id: 2, flag: false }, 4)?
+            }
+            assert !rt.db.places[1].isolated && !read_snapshot("/site/site.json")?.places[1].isolated
+            assert std.sys.Fs.read_text("/site/operations.json")? == std.json.encode(confirmed)
+            assert std.sys.Fs.list("/site")?.len() == 2
         }
     }
 }

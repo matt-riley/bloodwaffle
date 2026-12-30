@@ -1,5 +1,24 @@
 namespace bloodwaffle
 
+// Request.header returns None for both absent and undecodable values.
+// Only an absent Origin may use the empty string accepted by admitted.
+// Use the pinned parser's header spans to reject empty or repeated fields.
+fn single_header(req: http.Request, name: str) -> Option<str> {
+    let bytes = req.rx.view_of()
+    let headers = req.head.headers
+    let .Ok(value) = try http.header_in(bytes, headers, name) else { return .Some("") }
+    if value.len == 0 { return .None }
+    let end = headers.off.to_u64() + headers.len.to_u64()
+    let after = value.off.to_u64() + value.len.to_u64()
+    if after > end || end > bytes.len() { return .None }
+    let next = http.line_end_of(bytes, after, end) + 2
+    if next < end {
+        let rest = std.bytes.Span { off: next.to_u32(), len: (end-next).to_u32() }
+        if (try http.header_in(bytes, rest, name)).is_ok() { return .None }
+    }
+    try http.text(bytes, value.off.to_u64(), after)
+}
+
 fn admitted(cfg: Config, host: str, origin: str) -> bool {
     if host == "127.0.0.1:${cfg.port}" || host == "localhost:${cfg.port}" {
         return origin.is_empty() || origin == "http://$host"
@@ -58,8 +77,17 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
     if sending { remember_send(mut db, who, a, result, now) }
     let saved = if sending {
         let i = locate(db, result.destination)?
-        save_history(mut db, rt.cfg.dir, i)?
-    } else { published(checkpoint(db, rt.cfg.dir))? }
+        match try save_history(mut db, rt.cfg.dir, i) {
+            .Ok(state) => {
+                note_save(rt.cfg, now, who, state, result.destination)
+                state
+            }
+            .Err(e) => {
+                note_save(rt.cfg, now, who, .Unpublished, result.destination)
+                fail e
+            }
+        }
+    } else { checked_save(rt.cfg, now, who, db)? }
     rt.db = move db
     rt.contentCache = ContentCache {}
     match a.op {
@@ -82,6 +110,7 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         row_changed(mut rt, a.id)
     } else { invalidate_rows(mut rt) }
     saved_site(mut rt, saved)
+    note_change(rt.cfg, now, who, a, result, saved)
     if saved == .Pending { fail sync_warning() }
     result
 }
@@ -117,7 +146,7 @@ fn json_media_type(header: str) -> bool {
 }
 
 fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
-    if !json_media_type(req.header("content-type") ?? "") { fail invalid("Expected application/json.") }
+    if !json_media_type(single_header(req, "content-type") ?? "") { fail invalid("Expected application/json.") }
     let a = req.json<Action>() ?? fail invalid("Invalid command.")
     let now = timestamp()
     rt.uptime = monotonic_ms()
@@ -139,14 +168,30 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
     match a.op {
         "state" => {
             presence(mut rt, who, a.id, a.name, now)
-            if a.after == rt.revision && a.token == rt.instance { return http.Response.no_content() }
-            let cursor = if a.token == rt.instance { a.cursor.clone() } else { "" }
-            let after = if a.token == rt.instance && a.kind == "delta" && a.subject == who { a.after } else { 0 }
-            http.Response.json(200, snapshot(rt, who, a.id, cursor, after)?).with_header("X-Instance", rt.instance)
+            let native = a.kind == "native-delta"
+            let delta = native || a.kind == "delta"
+            let document = delta && a.version != 0
+            let matches = a.token == rt.instance && (!delta || who == a.subject) &&
+                (!document || same_document(rt, who, a))
+            if matches && a.after == rt.revision { return http.Response.no_content() }
+            let cursor = if matches { a.cursor.clone() } else { "" }
+            let after = if matches && delta { a.after } else { 0 }
+            let body: DocumentBody = if matches && document { .Unchanged } else if native { .Text } else { .Rendered }
+            http.Response.json(200, snapshot(rt, who, a.id, cursor, after, body)?).with_header("X-Instance", rt.instance)
         }
         "search" => http.Response.json(200, search(rt.db, who, a.text)?)
         "devices" => http.Response.json(200, devices(rt.db, who, digest, now))
         "providers" => http.Response.json(200, provider_cards(rt.cfg.dir, who)?)
+        "provider-targets" | "check-provider" => {
+            if who != OWNER { fail denied() }
+            if a.op == "provider-targets" {
+                reload_models(mut rt)
+                return http.Response.json(200, provider_targets(rt))
+            }
+            require_storage(rt)?
+            let login = login_id(rt.db, who, digest, now)?
+            http.Response.json(200, check_provider(mut rt, login, a)?)
+        }
         "add-provider" | "remove-provider" | "provider-limits" => {
             set_provider(mut rt, who, a)?
             http.Response.json(200, Answer {})
@@ -203,7 +248,7 @@ fn assets(override_dir: str) -> Vec<str> needs { HostControl, std.sys.Fs } fails
     let web = override_dir.clone()
     if web.is_empty() && embedded_asset("index.html").is_empty() { web = adjacent_web()? }
     let files: Vec<str> = []
-    for file in ["index.html", "app.js", "style.css", "icon.svg", "manifest.webmanifest", "vendor/xterm.js", "vendor/fit.js", "vendor/xterm.css", "frame.html", "widgets.js"] {
+    for file in ["index.html", "app.js", "style.css", "icon.svg", "manifest.webmanifest", "vendor/xterm.js", "vendor/fit.js", "vendor/xterm.css", "frame.html", "widgets.js", "requests.js"] {
         let text = if web.is_empty() { embedded_asset(file) } else {
             std.sys.Fs.read_text("$web/$file") ?? fail unavailable("Missing $web/$file. Supply --web with the Bloodwaffle web directory.")
         }
@@ -214,7 +259,8 @@ fn assets(override_dir: str) -> Vec<str> needs { HostControl, std.sys.Fs } fails
 }
 
 fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
-    if !admitted(rt.cfg, req.header("host") ?? "", req.header("origin") ?? "") {
+    let origin = single_header(req, "origin")
+    if origin.is_none() || !admitted(rt.cfg, req.header("host") ?? "", origin ?? "") {
         return http.Response.text(403, "Host or origin not allowed.")
     }
     if http.unmatched_response(req) is .Some(r) { return r }
@@ -229,6 +275,7 @@ fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native,
         10 => http.Response.ok(rt.assets[7].clone()).with_content_type("text/css")
         11 => http.Response.ok(rt.assets[8].clone()).with_content_type("text/html; charset=utf-8")
         12 => http.Response.ok(rt.assets[9].clone()).with_content_type("text/javascript; charset=utf-8")
+        13 => http.Response.ok(rt.assets[10].clone()).with_content_type("text/javascript; charset=utf-8")
         6 => http.Response.ok("bloodwaffle\n")
         7 => {
             let result = try api(mut rt, req)
@@ -256,6 +303,7 @@ layer WorkspaceServer(state: std.sync.Shared<std.sync.Mutex<Runtime>>): http.App
         b.add(.Get, "/xterm.css", 10)?
         b.add(.Get, "/frame.html", 11)?
         b.add(.Get, "/widgets.js", 12)?
+        b.add(.Get, "/requests.js", 13)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {

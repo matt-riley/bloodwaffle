@@ -1,0 +1,128 @@
+// Build a new request only from values the caller has already reviewed.
+// Retrying a send reuses the result, including the original requestId.
+const bytes = (value) => new TextEncoder().encode(value).length;
+function required(condition, message = "Review the current selection again.") {
+  if (!condition) throw new RangeError(message);
+}
+function sendFields(id, text, requestId) {
+  required(text?.trim() && bytes(text) <= 65536, "Enter up to 64 KiB of text.");
+  required(requestId && bytes(requestId) <= 100, "Invalid request ID.");
+  return { id, text, requestId };
+}
+function reviewedModel(target) {
+  required(
+    target?.catalog &&
+      target.model &&
+      target.folder &&
+      typeof target.thinking === "string",
+    "Review the current model and project before sending.",
+  );
+  return {
+    kind: "reviewed-model",
+    token: target.catalog,
+    name: target.model,
+    cursor: target.thinking,
+    folder: target.folder,
+  };
+}
+
+export function promptRequest(
+  op,
+  { id, text, requestId, target, revision, model, thinking, files },
+) {
+  required(op === "prompt" || op === "plan");
+  required(!files || files.length <= 8, "Attach up to eight items.");
+  const body = {
+    op,
+    ...sendFields(id, text, requestId),
+    ...reviewedModel(target),
+  };
+  if (revision) {
+    required(revision.subject && revision.version);
+    body.subject = revision.subject;
+    body.version = revision.version;
+  }
+  // An explicit empty string selects inheritance. Omission retains a setting.
+  if (model !== undefined) body.model = model;
+  if (thinking !== undefined) body.thinking = thinking;
+  if (files) body.files = files.map(({ size, ...file }) => file);
+  return body;
+}
+
+export function approvalRequest(target, event) {
+  return {
+    op: event === undefined ? "approve-plan" : "approve",
+    ...reviewedModel(target),
+    id: target.id,
+    subject: event ?? target.document,
+    serial: target.document,
+    version: target.version,
+    flag: target.planning,
+  };
+}
+
+export function turnRequest(op, { id, turn, name, flag, text, requestId }) {
+  required(turn, "Review the current turn.");
+  const body = { op, id, token: turn };
+  switch (op) {
+    case "steer":
+    case "follow_up":
+      return { ...body, ...sendFields(id, text, requestId) };
+    case "abort":
+      return body;
+    case "dialog":
+      required(name && typeof flag === "boolean");
+      return {
+        ...body,
+        name,
+        flag,
+        text: flag ? text || "" : "",
+        ...(!flag && { kind: "cancel" }),
+      };
+    default:
+      throw new RangeError("Unknown turn control.");
+  }
+}
+
+export function accessRequest(
+  op,
+  { id, subject, role, name, kind, flag },
+  stamp,
+) {
+  required(stamp, "Reopen the access list to make changes.");
+  const body = { op, token: stamp };
+  switch (op) {
+    case "grant":
+    case "invite":
+      required(id && (op === "invite" || subject));
+      required(
+        Number.isInteger(role) && role >= (op === "grant" ? 0 : 1) && role <= 4,
+      );
+      return { ...body, id, role, ...(op === "grant" && { subject }) };
+    case "inherit":
+    case "withdraw":
+      required(id && subject);
+      return { ...body, id, subject };
+    case "privacy":
+      required(id && typeof flag === "boolean");
+      return { ...body, id, flag };
+    case "work":
+    case "block":
+      required(subject && typeof flag === "boolean");
+      return { ...body, subject, flag };
+    case "pair":
+      required(subject);
+      return { ...body, subject };
+    case "group":
+      required(name);
+      return { ...body, name };
+    case "member":
+      required(id && subject && typeof flag === "boolean");
+      return { ...body, id, subject, flag };
+    case "retire":
+      required(subject && name && (kind === "group" || kind === "person"));
+      return { ...body, subject, kind, name };
+    default:
+      throw new RangeError("Unknown access change.");
+  }
+}

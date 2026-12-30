@@ -4,11 +4,36 @@ import AppKit
 @main @MainActor
 struct NativeIntegration {
     static func main() async throws {
+        let scenario = CommandLine.arguments.dropFirst().first
+        if scenario == "--request-contract" {
+            try encodeRequests()
+            return
+        }
+        if scenario == "--connections", let link = readLine() {
+            try await verifyConnections(link)
+            return
+        }
         let key = String(repeating: "a", count: 64)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798@other.invalid/#owner=\(key)") == nil)
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
+        if let scenario {
+            guard let folder = readLine() else { exit(1) }
+            switch scenario {
+            case "--suggestions":
+                try await verifySuggestions(api: api, project: folder)
+            case "--git-changes":
+                _ = NSApplication.shared
+                try await verifyGitChanges(api: api, project: folder)
+            case "--git-sync":
+                _ = NSApplication.shared
+                try await verifyGitSync(api: api, project: folder)
+            default:
+                exit(1)
+            }
+            return
+        }
         let store = WorkspaceStore(api: api)
         defer { store.close() }
         func wait(_ label: String, until condition: () -> Bool) async throws {
@@ -24,6 +49,8 @@ struct NativeIntegration {
         try await wait("blank workspace") { store.detail?.models.isEmpty == true }
         guard let server = readLine(), let space = store.detail?.current else { exit(1) }
         precondition(store.canSearchProject)
+        let largeSnapshot = try await api.read(id: space.id, frame: "large-response", revision: 0, instance: "")
+        precondition(largeSnapshot?.0.text.utf8.count == 9 * 1024 * 1024)
         let prior = try await api.read(id: space.id, frame: "old-server", revision: 0, instance: "")
         precondition(prior?.0.supportsProjectSearch == false)
         precondition(prior?.0.storageWarning == nil)
@@ -33,6 +60,7 @@ struct NativeIntegration {
         precondition(current?.0.supportsProjectSearch == true && current?.1 != prior?.1)
         let root = try await api.files(id: space.id, path: "")
         precondition(root.directory && root.ordered.first?.directory == true)
+        precondition(root.truncated == false)
         precondition(root.files.contains { $0.directory && $0.name == "Samples" })
         let nested = try await api.files(id: space.id, path: "Samples")
         precondition(nested.files.count == 5)
@@ -53,7 +81,8 @@ struct NativeIntegration {
         } catch ClientError.rejected {}
 
         _ = NSApplication.shared
-        verifyVimOperators()
+        await verifyVimOperators()
+        try await verifyEditorNavigation()
         verifyRichMarkdown()
         let sourcePath = "Samples/edit.swift"
         let source = try await api.files(id: space.id, path: sourcePath)
@@ -189,6 +218,7 @@ struct NativeIntegration {
         }
 
         verifyMergeRules()
+        try await verifyTreeWatching()
         try await verifyWatching(api: api, code: code)
         try await verifyDraftRecovery(api: api, code: code, nextToken: nextToken)
         store.openTerminal()
@@ -204,6 +234,20 @@ struct NativeIntegration {
             output().contains("value=11") && output().contains("32 95") && output().contains("A λ and a waffle 🧇")
         }
         precondition(output().contains(shell.folder) && shell.connected)
+        shell.send("printf 'idle=%s\\n' foreground\r")
+        try await wait("foreground marker") { output().contains("idle=foreground") }
+        try await Task.sleep(for: .milliseconds(1800))
+        shell.send("printf 'idle=%s\\n' hidden; sleep 2; head -c 131072 /dev/zero | tr '\\0' x; printf 'busy=%s\\n' drained\r")
+        try await wait("background marker") { output().contains("idle=hidden") }
+        store.setVisible(false)
+        try await wait("drain background PTY") { output().contains("busy=drained") }
+        let burst = buffer.split(whereSeparator: { $0 != 120 }).map(\.count).max()
+        precondition(burst == 131072, "The whole background burst should arrive exactly once")
+        store.setVisible(true)
+        for n in 1...3 {
+            shell.send("printf 'latency=%s\\n' \(n)\r")
+            try await wait("foreground resume") { output().contains("latency=\(n)") }
+        }
         shell.resize(columns: 84, rows: 21)
         shell.send("stty size; sleep 30\r")
         try await wait("resized PTY") { output().contains("21 84") }
@@ -294,7 +338,8 @@ struct NativeIntegration {
             store.detail?.events.last?.text == "Hello **from Bloodwaffle**."
         }
         precondition(store.selection != session && store.draft?.text == "")
-        precondition(store.detail?.usage?.summary.contains("estimated") == true)
+        precondition(store.detail?.usage?.summary.contains("Estimated input · ") == true)
+        precondition(store.detail?.usage?.summary.contains("Turn · 1 request · unknown input · unknown output") == true)
         let reviewID = store.selection
         let initial = try await api.changes(id: reviewID, path: "note.txt")
         precondition(initial.files.contains { $0.path == "note.txt" && $0.status == "MM" })
@@ -335,8 +380,8 @@ struct NativeIntegration {
         // buffer. The watcher must preserve its unsaved text for review.
         var livePatch = ""
         let tree = Task {
-            await ProjectFileWatcher.observeTree(folder: project) { watching in
-                precondition(watching)
+            await ProjectFileWatcher.observeTree(ProjectFileWatcher.TreeRoot(project)!) { watching in
+                precondition(watching == .live)
                 livePatch = (try? await api.changes(id: reviewID, path: "note.txt"))?.patch ?? ""
             }
         }
@@ -346,7 +391,17 @@ struct NativeIntegration {
         let watching = EditorTabs(ProjectDraft(id: reviewID, folder: project, path: "note.txt", file: live)!)
         other.fileEditor = watching
         watching.active.surface.view.insertText("personal\n", replacementRange: NSRange(location: 0, length: 0))
-        await other.respond(in: reviewID, to: edit, allow: true)
+        other.draft?.text = "Unsent while reviewing"
+        var target: WorkspaceConnection?
+        other.openConnection = { target = $0 }
+        other.openToolReview(reviewID)
+        guard let route = target else { preconditionFailure("Missing review window") }
+        precondition(route.api === api && route.destination == reviewID && other.fileEditor === watching)
+        let reviewer = WorkspaceStore(api: route.api)
+        reviewer.select(reviewID)
+        defer { reviewer.close() }
+        try await wait("new review window") { reviewer.detail?.pendingDecision == edit }
+        await reviewer.respond(in: reviewID, to: edit, allow: true, turn: reviewer.detail?.live.turn)
         try await wait("agent edit watcher") { watching.active.latest?.text == "Approved\nSecond\n" }
         try await wait("live changes after approval") { livePatch.contains("+Approved") }
         tree.cancel()
@@ -373,6 +428,13 @@ struct NativeIntegration {
         precondition(instruction.reason.contains("control file"))
         await store.respond(in: reviewID, to: instruction, allow: false)
         try await wait("tool results") { store.detail?.current?.running == false }
+        precondition(store.detail?.lastRun?.paths == ["note.txt"])
+        precondition(other.fileEditor === watching && other.draft?.text == "Unsent while reviewing")
+        precondition(watching.active.text == "personal\nNew line\nAnother\n")
+        try await wait("review target retired") { other.detail?.current?.running == false }
+        target = nil
+        other.openToolReview(reviewID)
+        precondition(target == nil)
         let events = store.detail?.events ?? []
         precondition(events.contains { $0.kind == "tool" && $0.name == "edit" && $0.text == "Edited note.txt" })
         precondition(events.contains { $0.kind == "tool-error" && $0.name == "write" && $0.text.contains("declined") })
@@ -393,9 +455,10 @@ struct NativeIntegration {
         await store.declineRequest(in: destination, event: declined.id)
         try await wait("declined request") { store.detail?.current?.pending == 1 }
         let run = store.detail!.approving(approved.id)!
-        precondition(run.command.model == nil && run.command.thinking == nil)
-        precondition(run.command.kind == "reviewed-model" && run.command.name == "localtest/alternate")
-        precondition(run.command.folder == store.detail?.folder && run.command.cursor == "medium")
+        let runCommand = try run.command
+        precondition(runCommand.model == nil && runCommand.thinking == nil)
+        precondition(runCommand.kind == "reviewed-model" && runCommand.name == "localtest/alternate")
+        precondition(runCommand.folder == store.detail?.folder && runCommand.cursor == "medium")
         await store.approve(run)
         try await wait("approved request") {
             store.detail?.current?.pending == 0 && store.detail?.events.last?.kind == "assistant"
@@ -536,7 +599,8 @@ struct NativeIntegration {
         store.refresh()
         try await wait("child settings") { store.detail?.thinking == "high" }
         precondition(reviewedSeven.matches(store.detail))
-        precondition(reviewedSeven.command.cursor == "medium")
+        let planCommand = try reviewedSeven.command
+        precondition(planCommand.cursor == "medium")
         _ = try await api.perform(Command(op: "defaults", id: destination, thinking: "low"))
         store.refresh()
         try await wait("session settings") { store.detail?.approval?.thinking == "low" }
@@ -556,7 +620,6 @@ struct NativeIntegration {
         await store.send()
         precondition(store.error != nil && store.draft?.text.count == 65537)
         store.error = nil
-        try await verifySuggestions(api: api, project: project)
         try await verifyModels(api: api, server: server)
         try await verifyAttachments(api: api, project: project)
         try await verifyTurns(api: api, project: project)
@@ -565,12 +628,11 @@ struct NativeIntegration {
         try await wait("provider removal") { store.snapshot?.models.isEmpty == true }
         let remaining = try await api.providers()
         precondition(remaining.isEmpty)
-        try await verifyGitChanges(api: api, project: project)
-        try await verifyGitSync(api: api, project: project)
         try await verifyTransfers(api: api, project: project)
         try await verifyWorkspaceRoutes(api: api, project: project)
         try await verifyAccounts(api: api, project: project)
         try await verifyWidgets(api: api)
+        try await verifyProjection(api: api)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }

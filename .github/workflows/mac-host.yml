@@ -3,9 +3,23 @@ on:
   pull_request:
     paths: &paths
       - '.github/workflows/mac-host.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/homebrew.yml'
+      - '.github/workflows/storage-benchmark.yml'
       - 'mise.toml'
-      - 'scripts/mac.sh'
-      - 'scripts/build.mjs'
+      - 'scripts/**'
+      - 'mac/**'
+      - 'src/**'
+      - 'web/**'
+      - 'notices/**'
+      - 'LICENSE'
+      - 'version.txt'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'package.blood'
+      - 'package.lock'
+      - 'Dockerfile'
+      - 'tests/toolchain.test.mjs'
       - 'tests/mac-rebuild.sh'
   # Pull requests can only share a cache that was saved on main.
   push:
@@ -55,6 +69,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - *checkout
+      - &xcode
+        name: Select a compatible Xcode
+        run: |
+          developer="$(sh scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
       - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
         with:
           github_token: ${{ github.token }}
@@ -103,9 +122,13 @@ jobs:
     timeout-minutes: 25
     env:
       BLOOD_CPU: generic
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - *checkout
+      - *xcode
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: toolchain
@@ -123,6 +146,7 @@ jobs:
         run: |
           blood pkg fetch
           npm ci --ignore-scripts --no-audit --no-fund
+          node --test tests/toolchain.test.mjs
           env -u TARGET npm run build:mac
           for f in build/Bloodwaffle.app/Contents/MacOS/* mac/build/*.a; do
             lipo "$f" -verify_arch x86_64

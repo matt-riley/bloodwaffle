@@ -22,6 +22,73 @@ function checkLinux(file, header) {
     throw new Error(file + " has the wrong ELF header or architecture");
 }
 
+// The SwiftUI client first shipped in 0.1.6. Retried older downloads use
+// their original manifest, independently of the workflow's checkout.
+function checkNativeBundle(file, version, contents, member, tar) {
+  const [major, minor, patch] = version.split(".").map(BigInt);
+  if (major === 0n && (minor === 0n || (minor === 1n && patch < 6n))) return;
+  const app = "Bloodwaffle.app/Contents/";
+  for (const name of ["Bloodwaffle", "bloodwaffle-server"]) {
+    if (!/^-[r-][w-]x/.test(tar("-tvzf", file, app + "MacOS/" + name))) {
+      throw new Error(file + " must contain executable " + name);
+    }
+  }
+  const resource = (name) => {
+    const path = app + "Resources/" + name;
+    if (!contents.has(path)) throw new Error(file + " is missing " + name);
+    const value = member(path);
+    if (!value.length) throw new Error(file + " has empty " + name);
+    return value;
+  };
+  // SwiftPM produces a flat bundle with the hosted toolchain and a
+  // Contents/Resources bundle on newer Xcode. Require one complete layout.
+  const terminal = "GhosttyKit_GhosttyTerminal.bundle/";
+  const has = (path) => contents.has(app + "Resources/" + terminal + path);
+  const flat = has("Info.plist");
+  if (flat && has("Contents/Info.plist"))
+    throw new Error(file + " has ambiguous terminal bundle metadata");
+  resource(terminal + (flat ? "Info.plist" : "Contents/Info.plist"));
+  const data = terminal + (flat ? "" : "Contents/Resources/");
+  for (const name of [
+    "en.lproj/Localizable.strings",
+    "terminfo/78/xterm-ghostty",
+    "Ghostty/shell-integration/bash/ghostty.bash",
+  ]) {
+    resource(data + name);
+  }
+  resource("Licenses/DisplayLink.txt");
+  const manifest = JSON.parse(resource("Licenses/manifest.json"));
+  if (manifest.schema_version !== 1 || !Array.isArray(manifest.components)) {
+    throw new Error(file + " has an invalid terminal licence manifest");
+  }
+  const verify = (path, record) => {
+    if (
+      record?.path !== path ||
+      createHash("sha256")
+        .update(resource("Licenses/" + path))
+        .digest("hex") !== record.sha256
+    ) {
+      throw new Error(file + " has mismatched terminal notice " + path);
+    }
+  };
+  for (const name of ["ghostty", "libghostty-spm"]) {
+    const component = manifest.components.find((item) => item.name === name);
+    if (
+      !commit.test(component?.revision) ||
+      !Array.isArray(component?.notices)
+    ) {
+      throw new Error(file + " is missing terminal provenance for " + name);
+    }
+    const path = name + "/LICENSE";
+    verify(
+      path,
+      component.notices.find((notice) => notice.path === path),
+    );
+    if (name === "ghostty")
+      verify("ghostty/source.patch", component.source_patch);
+  }
+}
+
 function validate(dir, file, sha, version, mac) {
   const data = readFileSync(join(dir, file));
   const tar = (...args) =>
@@ -78,6 +145,7 @@ function validate(dir, file, sha, version, mac) {
     throw new Error(file + " has the wrong commit");
   if (tar("-xOzf", file, "version.txt") !== version)
     throw new Error(file + " has the wrong version");
+  if (mac) checkNativeBundle(file, version, contents, member, tar);
   const notice = member("NOTICE.txt");
   if (
     mac &&
@@ -107,6 +175,7 @@ export function verifyArchives(
   version,
   platforms = ["darwin", "linux"],
 ) {
+  releaseIdentity(sha, "v" + version);
   const digests = new Map();
   for (const os of platforms) {
     for (const arch of ["amd64", "arm64"]) {
@@ -125,6 +194,12 @@ export function verifyArchives(
 const stable = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const commit = /^[a-f0-9]{40}$/;
 const runID = /^[1-9]\d*$/;
+
+export function releaseIdentity(sha, tag) {
+  if (!stable.test(tag) || !commit.test(sha))
+    throw new Error("Invalid release identity");
+  return tag.slice(1);
+}
 
 export function canBeLatest(tag, history) {
   if (!stable.test(tag)) throw new Error("Invalid release tag");

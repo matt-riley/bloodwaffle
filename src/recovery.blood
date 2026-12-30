@@ -94,9 +94,10 @@ enum JobSave { Intent, Result, Queue, Answer }
 
 // Keep a published journal intact while the directory sync is pending.
 // The job will finish with an error, never repeat the action.
-fn job_checkpoint(db: Site, mut job: Job, dir: str, kind: JobSave) -> bool needs { std.sys.Fs } {
-    let result = checkpoint(db, dir)
+fn job_checkpoint(db: Site, mut job: Job, cfg: Config, kind: JobSave, now: u64) -> bool needs { std.sys.Fs } {
+    let result = checkpoint(db, cfg.dir)
     if result == .Durable { return true }
+    note_save(cfg, now, job.who, result, job.id)
     if result == .Pending { job.pendingSave = .Some(kind) }
     job.error = match kind {
         .Intent => "Cannot confirm the tool journal on disk. The tool was not started."

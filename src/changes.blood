@@ -232,7 +232,7 @@ fn check_review_stamps(stamps: Vec<Stamp>) needs { std.sys.Fs } fails { Problem 
     }
 }
 
-fn review(a: ReviewInput) -> ReviewResult needs { Native, std.sys.Fs } fails { Problem } {
+fn review(a: ReviewInput, cancelled: std.sync.Atomic<bool>) -> ReviewResult needs { Native, std.sys.Fs } fails { Problem } {
     let base = a.base
     if canonical(base)? != base || inside_data(base, a.dir) { fail denied() }
     let repo = git.open(base) ?? fail invalid("This folder is not in a Git worktree.")
@@ -247,9 +247,13 @@ fn review(a: ReviewInput) -> ReviewResult needs { Native, std.sys.Fs } fails { P
         if (canonical(path) ?? "") == path { sources.push(path) }
     }
     let stamps: Vec<Stamp> = []
-    for path in sources { stamps.push(Stamp { path: path.clone(), hash: review_stat(path) }) }
+    for path in sources {
+        check_cancelled(cancelled)?
+        stamps.push(Stamp { path: path.clone(), hash: review_stat(path) })
+    }
     let head = git.refs.resolve_head(repo) ?? fail invalid("Cannot read Git HEAD.")
-    let result = review_tree(repo, head, a)?
+    let result = review_tree(repo, head, a, cancelled)?
+    check_cancelled(cancelled)?
     let latest = git.refs.resolve_head(repo) ?? fail conflict("Git HEAD is unavailable. Refresh Changes.")
     if latest != head { fail conflict("Git HEAD changed. Refresh Changes.") }
     patch_page(mut result, a)?
@@ -257,7 +261,8 @@ fn review(a: ReviewInput) -> ReviewResult needs { Native, std.sys.Fs } fails { P
     ReviewResult { token: a.token.clone(), encoded: std.json.encode(result), stamps }
 }
 
-fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput) -> Review needs { Native, std.sys.Fs } fails { Problem } {
+fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput, cancelled: std.sync.Atomic<bool>) -> Review needs { Native, std.sys.Fs } fails { Problem } {
+    check_cancelled(cancelled)?
     let base = a.base
     let root = canonical(repo.root)?
     let project = if base == root { "" } else { std.text.strip_prefix(base, "$root/") ?? fail denied() }
@@ -271,6 +276,7 @@ fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput) -> Review 
         let oid = h
         let commit: Option<git.object.Commit> = try store.read_commit(oid)
         for _ in 0..50 {
+            check_cancelled(cancelled)?
             let hash = oid.to_hex()
             let .Some(entry) = std.mem.take(mut commit) else { out.historyIncomplete = true; break }
             if oid == h { old_tree = .Some(entry.tree) }
@@ -297,8 +303,10 @@ fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput) -> Review 
                 if end { break }
                 continue
             }
+            check_cancelled(cancelled)?
             let changes = git.diff.diff_trees(mut store, parent, current, git.diff.TreeDiffOptions {}) ?? fail invalid("Cannot compare these commits.")
             for change in changes {
+                check_cancelled(cancelled)?
                 let .Some(rel) = review_path(change.path, "", a) else { continue }
                 let status = if change.old_mode == 0 { "A" } else if change.new_mode == 0 { "D" } else { "M" }
                 review_change(mut out, rel, status)
@@ -312,15 +320,18 @@ fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput) -> Review 
     }
     if !a.name.is_empty() && out.historyIncomplete { fail invalid("Commit or parent unavailable in this checkout.") }
     if !a.name.is_empty() { fail invalid("This commit is no longer in the latest 50 commits.") }
+    check_cancelled(cancelled)?
     provide { ReviewIndex(repo.index_path(), store.format) } {
         let rows = git.status.status(repo, git.status.Options.default()) ?? fail invalid("Cannot read repository status.")
         for r in rows {
+            check_cancelled(cancelled)?
             let .Some(rel) = review_path(r.path, prefix, a) else { continue }
             let disk = "$base/$rel"
             let version = if native { git_file_version(disk, a.dir) } else { "" }
             review_change(mut out, rel, r.xy(), version)
             if out.truncated && a.text.is_empty() { break }
             if rel != a.text { continue }
+            check_cancelled(cancelled)?
             let preview = try local_patch(repo, mut store, old_tree, r.path, rel, a)
             match preview {
                 .Ok(diff) => { out.patch = diff }
@@ -337,6 +348,7 @@ fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput) -> Review 
         if native { out.repository.partial = out.truncated || rows.len() != out.files.len() }
     }
     if native {
+        check_cancelled(cancelled)?
         let fresh = git_snapshot(repo, store.format)?
         if out.repository.identity != fresh.identity || out.repository.index != fresh.index || out.repository.head != fresh.head || out.repository.branch != fresh.branch {
             fail conflict("The repository changed during review. Refresh and try again.")

@@ -20,9 +20,11 @@ extension NativeIntegration {
             store.draft?.text = text
             await menu.update(PromptQuery(store, cursor: NSRange(location: text.utf16.count, length: 0)), store: store)
         }
-        var cursor: Int?
+        var choice: Task<Int, Error>?
         input.command = { code in
-            try! menu.key(code, store: store) { cursor = $0 }
+            menu.key(code) { position in
+                choice = Task { try await menu.choose(position, store: store) }
+            }
         }
         func press(_ code: UInt16) {
             input.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -36,13 +38,16 @@ extension NativeIntegration {
         press(126)
         precondition(menu.index == 0)
         press(53)
-        precondition(menu.items.isEmpty && cursor == nil && store.draft?.text == "@")
+        precondition(menu.items.isEmpty && choice == nil && store.draft?.text == "@")
         await show("/rev")
         press(48)
-        precondition(menu.items.isEmpty && store.draft?.text == "/review " && cursor == 8)
+        let templateCursor = try await choice?.value
+        precondition(menu.items.isEmpty && store.draft?.text == "/review " && templateCursor == 8)
+        choice = nil
         await show("@Des")
         press(36)
-        precondition(store.draft?.attachments.count == 1 && cursor == 8)
+        let documentCursor = try await choice?.value
+        precondition(store.draft?.attachments.count == 1 && documentCursor == 8)
         store.discardComposer()
         store.draft?.text = "@Des"
         let query = PromptQuery(store, cursor: NSRange(location: 4, length: 0))

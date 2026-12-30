@@ -100,6 +100,12 @@ struct GitChange: Identifiable, Sendable {
     }
 }
 
+enum GitApplyResult: Sendable, Equatable {
+    case cancelled
+    case toggled(GitChange.ID)
+    case committed(String)
+}
+
 // Only used for this commit, without changing a repository or global config.
 struct GitIdentity: Sendable {
     var name = ""

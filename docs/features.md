@@ -40,13 +40,23 @@ All four settings are initially on for machine users. **Read files and search co
 
 When a tool needs approval, reviewers see it in the session list and in **Inbox** on the web or **Awaiting approval** on Mac. Open the session to review the tool and the time left. Each decision expires after 30 minutes. Requests from teammates are counted separately.
 
+While editing or reviewing Git changes, choose **Review waiting tool** in the browser or **Review in New Window** on the Mac. The browser keeps the editor and panel open. The Mac opens the waiting session in another window using the same account. Choose **Review…** there. Closing a preview leaves the decision pending.
+
 Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
 
 On macOS, **Quick Open** (⌘P) and **Search project** (⇧⌘F) use the project file list available to people with machine access and Participant rights. They work without a model. The list respects .gitignore, .ignore and local Git exclusions, skips symlinks and common secret and dependency paths, and includes up to 4,096 files. Text search scans up to 16 MiB of saved UTF-8 source, up to 512 KiB per file, and shows the first match on each of up to 300 matching lines. Queries can contain up to 256 bytes on one line. The panel flags partial scans. Refresh after external changes to get current results.
 
+Choose **Edit → Find** (⌘F) to search the focused document or file, including the active pane in a split editor. **Search project** uses ⇧⌘F and **Search Workspace** uses ⌘K.
+
 The Mac project editor keeps one tab per path and shows up to two files side by side. Each tab retains its draft, selection, scroll position and undo history. Opening an existing tab preserves unsaved edits. If the matched line differs from the saved file, search asks you to save and refresh or use Quick Open. Back and Forward track the last 100 locations in open tabs, including switches between panes. Closing a tab removes its locations. Closing the editor clears the tab list and history. Both actions ask before discarding drafts.
 
-Quit with the project editor open to resume it automatically. The Mac app saves each window’s selected space or session, tab order, split layout and divider ratio, focused file, cursor or selection, scroll position and both history stacks. Each window has its own layout, even when two windows show the same project. Choose **Keep Drafts and Quit** to leave project files unchanged. **Save All and Quit** stops on a conflict. **Discard Changes and Quit** clears unsaved edits across all open windows.
+Quit with the local project editor open to resume it automatically. The Mac app saves each local window’s selected space or session, tab order, split layout and divider ratio, focused file, cursor or selection, scroll position and both history stacks.
+
+Closing a window reviews that window. Quitting reviews every open window. Check the window number and workspace on each prompt.
+
+- For each unsaved document, widget or project file, choose **Save**, **Cancel** or **Discard**. Files with a recovery copy also offer **Keep Draft**, which leaves the file on disk unchanged.
+- For unsent messages, choose **Cancel** or **Discard**. **Keep Drafts** is available when [conversation recovery](hosting.md#native-mac-recovery) has protected all drafts in that window and there are no attachments. Nothing is sent on quit.
+- A conflict or cancellation stops the close. Completed saves remain in place. Discards wait until review finishes, including [the server decision](hosting.md#start-and-sign-in) when the app started the server. Choose **Keep Server Running**, **Cancel** or **Stop Server and Quit**.
 
 The Mac app keeps a [local recovery copy](hosting.md#native-mac-recovery) for each edited file in each window. It updates on typing, paste, Vim edits, undo and redo. After a crash or restart, the app checks your access and project folder, then reads each file and its current edit permissions. **Recovered** marks unsaved text. New recovery copies also preserve the original text for three-way comparison after a restart.
 
@@ -62,7 +72,11 @@ In the browser, the Files panel supports previews, new uploads and downloads. If
 
 ### Git review and commits
 
+After a run, choose **Review project changes** below the conversation. The comparison covers the current checkout, including earlier work and concurrent edits. **Last run** lists up to 16 paths that successful write or edit tools touched in this session’s most recent run. A listed file may have changed again or been reverted. Shell changes have no attribution here. The list can be incomplete, and changing the session’s project folder hides it. Check the actual patch before staging anything.
+
 On the Mac, choose **Changes** (⇧⌘G) in a workspace or the project editor. It opens on the active file if that file changed. **Local changes** separates the staged patch (HEAD to Git’s index) from the unstaged patch (index to disk). These comparisons include pre-existing edits and changes from other tools. **Working tree vs. HEAD** shows the combined result. You can also inspect the most recent 50 first-parent commits. When **Live** appears, the local comparison updates as files change. Press **⌘R** to refresh manually.
+
+If the project folder or linked Git directory moves or is replaced, live updates stop. Restore the original folder and press **⌘R**, or verify the new project location before reopening **Changes**.
 
 - Choose **Stage File** on a saved file or deletion to stage the entire change. Staging replaces any previous staged version of that path. **Unstage File** restores the staged entry from HEAD and preserves the file on disk. It also works before the first commit. Save any editor drafts you want to include first.
 - Type a message, choose **Review Commit** (⌘Return), and check the repository, branch and all staged files. **Commit** makes a local commit. **View commit** opens the resulting patch. Other edits stay on disk. The app checks the folder, branch, HEAD and index again before writing. If another Git client changes the staged version while you review, check the refreshed diff and retry with the retained message.
@@ -71,15 +85,17 @@ On the Mac, choose **Changes** (⇧⌘G) in a workspace or the project editor. I
 
 ### Branches and sync
 
-Open **Changes** (⇧⌘G), choose **Local changes**, then choose **Branches & Sync** (⇧⌘B). The top row shows the current checkout, upstream and ahead/behind counts against the local tracking branch. Fetch to check the latest upstream state. Press **⌘R** to reread local Git state. Opening the panel and refreshing it do not contact a remote.
+Open **Changes** (⇧⌘G), choose **Local changes**, then choose **Branches & Sync** (⇧⌘B). Check the folder and choose **Inspect Local Repository** to run Git on this Mac for the current panel. Repository configuration can run local commands. Proceed only in a repository you trust. The top row shows the current checkout, upstream and ahead/behind counts against the local tracking branch. Press **⌘R** to reread local Git state. Local inspection, staging and commits disable Git transports, including automatic object downloads in partial clones.
 
 - **New Branch** creates a branch at the current commit and switches to it, keeping staged and unstaged changes. Select a local branch to switch, rename or delete it. Deletion requires the branch to be merged into HEAD and pass Git’s normal merged-branch check. The current branch and branches open in other worktrees cannot be deleted. Renaming and deleting affect local branches only.
-- **Add Remote** saves a name and a Git address in the repository. Use a Git URL, an SSH address such as `git@host:team/project.git`, or an absolute local path. Keep credentials out of the address. Git uses configured credential helpers or your SSH agent and runs without terminal prompts. Choose the remote to use from the menu.
+- **Add Remote** saves a name and a Git address in the repository. Use a simple remote name such as `origin` and an HTTPS URL, SSH address such as `git@host:team/project.git`, or absolute local path. The app warns before using unencrypted HTTP or `git://` transfers. Keep credentials out of the address. Git uses configured credential helpers or your SSH agent and runs without terminal prompts. Choose the remote to use from the menu.
 - **Fetch** updates the selected remote’s tracking branches, including rewritten history. It leaves project files and local branches alone and does not prune stale refs. Select a fetched branch and choose **Check Out** to create a local tracking branch. **Set Upstream** connects the current local branch to the selected remote branch.
 - **Pull** fetches the current branch’s upstream. Review the commits and confirm the fast-forward before files change. Cancelling keeps the fetched information. Save editor drafts in every window and commit tracked changes before switching or pulling. Git refuses to overwrite conflicting untracked or ignored files. Divergent branches need a separate merge or rebase.
 - **Push** sends only the reviewed commit and its history to the displayed branch on the selected remote. Check the address and destination branch, particularly when the local branch and upstream have different names. **Publish** proposes the same branch name on a remote when no upstream is set. It sets tracking after a successful first push when the fetch and push addresses match. Separate push addresses get a warning and a local history preview. Git can advance the tracking branch on push even if the addresses point to different repositories. Fetch again to compare with the upstream. The app declines pushes to mirror remotes, multiple push URLs or remotes whose fetch settings may move local branches.
 
 The app rechecks the project, checkout, relevant refs and destination before applying a review. After an external change or a rejected push, fetch and review again. Transfers use system Git, respect repository hooks and never request a force push, remote branch deletion, recursive submodule sync or an automatic stash.
+
+Use **Cancel Git Operation** in Changes or **Cancel** in Branches & Sync to stop a running command. Git commands time out after two minutes. Cancelling leaves completed work in place. Check the refreshed history and staged files before retrying a commit. If a transfer stops, the remote may already have changed. The app refreshes local state without repeating the transfer. Choose **Fetch** and review the destination before retrying.
 
 ### Plan before coding
 
@@ -95,7 +111,9 @@ Choose **Plan** or send `/plan Add an export command`. The session allows only t
 
 ### Search without a shell
 
-Ask “Where is the input validated, and which files call that function?” The agent can search and follow imports without running project code. Navigation is lexical and works on incomplete files. TypeScript, JavaScript, Rust, Go, Lua and Blood have language-specific handling. Re-exports, aliases, dynamic dispatch and generated code can lead to missing or extra results. Check the source before editing.
+Ask “Where is the input validated, and which files call that function?” The agent can search without running project code. Its outlines, definitions and references use lexical patterns. They can work on incomplete files and can miss or misidentify symbols.
+
+JavaScript and TypeScript support limited import and re-export tracing. Rust has rules for `use`, Go for grouped imports and receivers, and Lua for module paths. Blood declarations such as `fn` and Python declarations such as `def` are recognised. C and C++ participate in the scan, but common function signatures and preprocessor directives can be missed. The scanner skips lines over 16 KiB. Check the source for aliases, dynamic calls or generated code. Try `code_search` for other languages, including Swift, or when navigation comes up empty.
 
 The catalog honours local `.gitignore`, `.ignore` and Git exclude rules. It skips symlinks, private application data, known credential paths and common dependency directories. An ignore rule limits discovery. It does not prevent an explicit file read. Scans are bounded to 4,096 files, 1 MiB per text file and 16 MiB of text per pass. Narrow a partial result with `path`. If matching files change while paging, restart the search without its cursor.
 
@@ -112,6 +130,8 @@ The agent must read an existing file before replacing or editing it. A whole-fil
 The agent cannot write a redaction placeholder. Both the editor and agent replace only regular, singly linked, owner-writable files owned by the server account. They refuse symbolic links and special mode bits, preserve the owner, group and ordinary permissions, and compare the file again before renaming. External writers can still race the final rename. If the server reports that a change is visible but the folder could not be synced, inspect the saved file before taking further action. New files use exclusive creation. Shell processes can write independently.
 
 With read access, the next prompt can report changed files and Git HEAD movement. The session tracks up to 256 directly observed files and samples up to 512 project files at a Git root between successful turns. The notice names up to 12 changed paths. Reverted changes and files outside the sample may go unnoticed.
+
+When a project or shell scan is incomplete, reviewers with machine access can see **Partial scan** even if no specific change could be identified. Repeated warnings are grouped together. A coverage warning alone never triggers an extra model request.
 
 ### Interrupted work and verification
 
@@ -132,6 +152,7 @@ This setting only controls what the agent reads as project guidance. Agent Git c
 - Instructions use the first non-empty file, starting with `AGENTS.override.md`, `AGENTS.md`, then the supported casing variants and `CLAUDE.md`. A higher-priority file that cannot be read as UTF-8 within 64 KiB stops the run and names the file. Fix it or remove it before retrying.
 - `.bloodwaffle/prompts/review.md` defines `/review`. Templates accept `$1`, `$2`, `$@` and `$ARGUMENTS`. Expansion treats the arguments as text.
 - `.bloodwaffle/skills/check/SKILL.md` or `.agents/skills/check/SKILL.md` defines `@check`. Include a front matter `description` and optionally `name`. Use up to 120 ASCII letters, digits, dots, underscores or hyphens for identifiers, starting with a letter or digit. The model sees single-line descriptions of available skills. Use `disable-model-invocation: true` to keep a skill out of that catalogue.
+- The invocation flag accepts `true` or `false`, optionally quoted and followed by a comment such as `true # manual only`. Omit the flag or set it to `false` for catalogue access. Empty, unrecognised or repeated flags require manual invocation.
 - Start the message with `@check` to include the skill body. A mention in prose or the name of an attached document stays text. Templates such as `/review plan @check` also accept skills from the model catalogue. Manual skills always require a leading command. Shared requests and approved plan drafts go through as reviewed.
 - Queued commands expand at delivery if the folder is still trusted. The transcript identifies expansions to the sender and owner. Attachments are labelled as data in both coding and chat-only prompts. These labels help the model interpret text. Review what you attach and limit tools and machine access separately.
 - Use `@` in the composer to find a document you can read. Attach at most eight items totaling 4 MiB per prompt. Each text attachment is limited to 256 KiB. The client also accepts PNG, JPEG, GIF and WebP.
@@ -167,22 +188,32 @@ Choose **Open web client** to run a custom widget. The Mac app requests a one-us
 
 The bridge also provides `state.get()`, `presence.set(value)`, `presence.watch(callback)`, `send(value)` and `download(blob, name)`. State is a versioned JSON object of at most 256 KiB. Presence is transient. Sending to a session and saving a file require user confirmation.
 
+Await each `state.change` before submitting more work. A frame accepts up to 16 pending changes. An identical update keeps the existing version, and a stale source or data version still conflicts. Downloads accept a Blob of up to 4 MiB and a proposed filename up to 4 KiB. The browser removes unsafe characters and displays the suggested filename before saving. Wait for the confirmation button to become available, then activate it once. Escape cancels the proposal.
+
 ## Source map and limits
+
+One Blood server owns a site. Its [runtime](../src/workers.blood) holds live jobs, terminals and a [Site](../src/model.blood) value. The server saves the site to `site.json`. Both clients poll for changes and receive a view filtered by the current account.
+
+- **Requests.** The [browser](../web/requests.js) and [Swift](../mac/Swift/Models/ReviewedRequests.swift) build [reviewed requests](request-contract.md) for `POST /api`. The [server](../src/server.blood) checks authority and current state. Accepted sends store a receipt with the message so a retry can recover a lost reply.
+- **Journals.** The in-memory [row journal](../src/rows.blood) tracks changed IDs for incremental polling. Visibility changes invalidate it. The [turn journal](../src/recovery.blood) lives in the same snapshot as the conversation so restart can flag unfinished tools without replaying them. Project files have their own history outside the snapshot.
+- **Git.** The [HTTP comparison](../src/changes.blood) is read-only. The local Mac owner uses [GitRepository](../mac/Swift/Services/GitRepository.swift) for index changes and commits. [GitSyncRepository](../mac/Swift/Services/GitSyncRepository.swift) inspects branches and remotes before [sync actions](../mac/Swift/Services/GitSyncActions.swift). These commands use the Mac account and its Git configuration.
 
 | Area | Source |
 | --- | --- |
-| CLI, HTTP routes and persistence | `src/main.blood`, `server.blood`, `storage.blood` |
-| Roles, invitations and filtered views | `src/model.blood`, `auth.blood`, `views.blood` |
-| Agent loop and context | `src/workers.blood`, `project.blood`, `messages.blood` |
-| Project navigation | `src/catalog.blood`, `scans.blood`, `search.blood`, `symbols.blood`, `imports.blood` |
-| Planning and tool policy | `src/planning.blood`, `guardrail.blood`, `credentials.blood` |
-| Change detection and recovery | `src/drift.blood`, `sampling.blood`, `recovery.blood` |
-| Verification | `src/checks.blood`, `verification.blood` |
-| Provider formats and streaming | `src/providers.blood`, `stream.blood`, `responses.blood`, `anthropic.blood` |
-| Tools, files, terminal and Git | `src/tools.blood`, `commands.blood`, `files.blood`, `terminal.blood`, `changes.blood` |
-| Native adapters | `src/host.c` for OS functions, `src/transport.c` for libcurl |
-| Browser and desktop | `web/` for the embedded client, `mac/main.blood` for lifecycle and `mac/Swift/` for the SwiftUI client and settings |
+| Startup, HTTP and authentication | [main](../src/main.blood), [server](../src/server.blood), [auth](../src/auth.blood) |
+| Workspace state, directory and visibility | [model](../src/model.blood), [directory](../src/directory.blood), [views](../src/views.blood), [rows](../src/rows.blood) |
+| Snapshots, content saves and host diagnostics | [storage](../src/storage.blood), [content_save](../src/content_save.blood), [operations](../src/operations.blood) |
+| Send receipts, turns and recovery | [sends](../src/sends.blood), [workers](../src/workers.blood), [recovery](../src/recovery.blood) |
+| Prompt context and planning | [project](../src/project.blood), [messages](../src/messages.blood), [context](../src/context.blood), [planning](../src/planning.blood) |
+| Project navigation | [catalog](../src/catalog.blood), [scans](../src/scans.blood), [search](../src/search.blood), [symbols](../src/symbols.blood), [imports](../src/imports.blood) |
+| Tool calls and policy | [tools](../src/tools.blood), [commands](../src/commands.blood), [guardrail](../src/guardrail.blood), [credentials](../src/credentials.blood) |
+| Files, terminals and background project reviews | [files](../src/files.blood), [terminal](../src/terminal.blood), [reviews](../src/reviews.blood), [changes](../src/changes.blood) |
+| Change detection and verification | [drift](../src/drift.blood), [sampling](../src/sampling.blood), [checks](../src/checks.blood), [verification](../src/verification.blood) |
+| Model formats and streaming | [providers](../src/providers.blood), [stream](../src/stream.blood), [responses](../src/responses.blood), [anthropic](../src/anthropic.blood) |
+| Native adapters | [OS functions](../src/host.c), [libcurl](../src/transport.c) |
+| Browser | [Workspace](../web/app.js), [widget sandbox](../web/frame.html) |
+| Desktop | [Launcher](../mac/main.blood), [app lifecycle](../mac/Swift/App/Application.swift), [workspace store](../mac/Swift/Stores/WorkspaceStore.swift), [HTTP client](../mac/Swift/Services/WorkspaceAPI.swift) |
 
 This version uses one process, atomic JSON snapshots and revision-based polling. It is intended for a small trusted installation. An installation can run 12 concurrent agent turns and 16 terminals. A turn stops after one hour or 80 requests. The selected provider may impose smaller limits. Large histories and attachments increase memory, disk and request sizes.
 
-Built-ins ship with the application. There is no third-party plugin runtime, external session importer, hosted account service, remote execution fleet or provider OAuth flow. Providers use the configured API or a local endpoint. The SwiftUI Mac client talks to the same server. It supports native provider setup, agent defaults, coding tool permissions, conversations, [Markdown editing with optional Vim motions, version history and plan approval](../README.md#native-mac-workspace), tool previews and approvals, collaborator requests, [Git review, staging and local commits](#git-review-and-commits), [branches and sync](#branches-and-sync), project browsing, code editing, image previews and a libghostty terminal. The Mac terminal uses the same server-managed pseudo-terminal and access checks as the browser. The browser client provides the remaining workspace features.
+Built-ins ship with the application. There is no third-party plugin runtime, external session importer, hosted account service, remote execution fleet or provider OAuth flow. Providers use the configured API or a local endpoint. The SwiftUI Mac client talks to the same server. It supports native provider setup, agent defaults, coding tool permissions, conversations, [Markdown editing with optional Vim motions, version history and plan approval](mac-workspace.md#documents-and-plans), tool previews and approvals, collaborator requests, [Git review, staging and local commits](#git-review-and-commits), [branches and sync](#branches-and-sync), project browsing, code editing, image previews and a libghostty terminal. The Mac terminal uses the same server-managed pseudo-terminal and access checks as the browser. The browser client provides the remaining workspace features.

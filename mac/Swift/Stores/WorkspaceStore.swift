@@ -1,9 +1,17 @@
 import AppKit
 import Observation
 
+// Project tickets share a connection across windows but use the activity
+// of the particular window that opened their panel.
+@MainActor final class WindowActivity {
+    fileprivate(set) var visible = true
+}
+
 @MainActor @Observable
 final class WorkspaceStore {
     let api: WorkspaceAPI
+    let activity = WindowActivity()
+    @ObservationIgnored private var retrySeconds = 0
     private let frame = UUID().uuidString
     private(set) var instance = ""
     var canSearchProject: Bool {
@@ -113,6 +121,14 @@ final class WorkspaceStore {
         visit(.init(id: current.id, event: event), direction: .visit)
     }
 
+    // Keep editors and Git sheets (including their unsaved text) mounted.
+    // The new window fetches its own current decision and turn before review.
+    func openToolReview(_ id: UInt64) {
+        guard !closed, !expired, !reviewingClose, offline == nil,
+              snapshot?.awaitingReview.contains(where: { $0.id == id && $0.needsToolReview }) == true else { return }
+        openConnection?(WorkspaceConnection(api: api, destination: id))
+    }
+
     var hasUnsent: Bool {
         drafts.values.contains { $0.hasContent } || !(messages?.copies(for: windowID).isEmpty ?? true)
     }
@@ -172,6 +188,7 @@ final class WorkspaceStore {
         guard let state = detail, state.canReview, !closed, offline == nil else { return }
         closeTerminal()
         terminal = TerminalSession(api: api, id: state.selected, folder: state.folder, instance: instance)
+        terminal?.setVisible(activity.visible)
     }
 
     func closeTerminal() {
@@ -403,6 +420,13 @@ final class WorkspaceStore {
         return closing
     }
 
+    func setVisible(_ visible: Bool) {
+        guard activity.visible != visible, !closed else { return }
+        activity.visible = visible
+        terminal?.setVisible(visible)
+        if visible { refresh() }
+    }
+
     // Only one read loop owns the selection. Cancelling also invalidates any
     // response already decoded when the user switches between conversations.
     func refresh() {
@@ -426,6 +450,7 @@ final class WorkspaceStore {
             guard !Task.isCancelled else { return nil }
             let reconnecting = offline != nil
             offline = nil
+            retrySeconds = 0
             if let (next, server) = result {
                 if let terminal, !next.canReview || next.folder.pathBytes != terminal.folder.pathBytes ||
                     next.selected != terminal.id || instance != server { closeTerminal() }
@@ -469,6 +494,7 @@ final class WorkspaceStore {
                 if let pendingLayout { try await restore(pendingLayout, state: next) }
             }
             if result != nil || reconnecting { fileEditor?.watchFiles(self) }
+            if !activity.visible { return .seconds(6) }
             if !editing && checklistContext != nil { return .milliseconds(550) }
             return detail?.current?.running == true || detail?.loading == true ? .milliseconds(240) : .milliseconds(1800)
         } catch {
@@ -482,7 +508,8 @@ final class WorkspaceStore {
             }
             offline = error.localizedDescription
             fileEditor?.watchFiles(nil)
-            return .seconds(3)
+            retrySeconds = min(15, max(3, retrySeconds * 2))
+            return .seconds(activity.visible ? retrySeconds : max(6, retrySeconds))
         }
     }
 
@@ -504,16 +531,76 @@ final class WorkspaceStore {
         return remote.api.origin == "https://" + host
     }
 
+    enum AccountAction {
+        case reload, profile(String), link, revoke(AccountDevice), signOut(everywhere: Bool)
+    }
+
+    struct AccountUpdate {
+        var devices: [AccountDevice]?
+        var link: WorkspaceLink?
+        var warning: String?
+    }
+
+    @ObservationIgnored private var changingAccount = false
+
+    // Claim the sheet on the main actor before creating a task. Dismissal,
+    // settings navigation and duplicate submissions see the same busy state.
+    func accountAction(_ action: AccountAction) -> Task<AccountUpdate, Error>? {
+        guard !busy, !closed, !expired, !reviewingClose, offline == nil, let state = snapshot else { return nil }
+        let windows = accountWindows?() ?? [self]
+        guard !windows.contains(where: { $0.changingAccount && sameAccount($0) }) else {
+            return Task { throw ClientError.rejected("Finish the account change in the other window first.") }
+        }
+        busy = true
+        changingAccount = true
+        return Task {
+            defer { changingAccount = false; busy = false; refresh() }
+            do {
+                guard !closed, snapshot?.who == state.who else { throw ClientError.expired }
+                var result = AccountUpdate()
+                switch action {
+                case .reload: break
+                case .profile(let name):
+                    _ = try await api.perform(Command(op: "profile", name: name))
+                case .link:
+                    result.link = try await api.issueLink(.login, id: state.who, stamp: nil, host: state.publicHost ?? "")
+                case .revoke(let device):
+                    try await revokeDevice(device)
+                case .signOut(let everywhere):
+                    try await signOut(everywhere: everywhere, windows: windows)
+                    return result
+                }
+                guard !closed, snapshot?.who == state.who else { throw ClientError.expired }
+                do { result.devices = try await api.devices() }
+                catch ClientError.expired { throw ClientError.expired }
+                catch {
+                    if case .reload = action { throw error }
+                    // A failed refresh must not discard a newly issued link
+                    // or suggest repeating a successful account mutation.
+                    result.warning = "Change saved. Reload the devices list. " + error.localizedDescription
+                }
+                return result
+            } catch ClientError.expired {
+                if !expired { expire() }
+                throw ClientError.expired
+            }
+        }
+    }
+
     private var readyForSignOut: Bool {
-        !hasUnsent && !editing && !busy && !gitBusy && !reviewingClose && !restoring && !navigating &&
+        !hasUnsent && !editing && !gitBusy && !reviewingClose && !restoring && !navigating &&
             shareItem == nil && !showJoin && messages?.hasCopies != true
     }
 
-    func revokeDevice(_ id: UInt64) async throws {
-        guard !busy, !closed, !expired else { throw ClientError.expired }
+    private func revokeDevice(_ device: AccountDevice) async throws {
+        let id = device.id
         let devices = try await api.devices()
-        guard devices.contains(where: { $0.id == id && !$0.current && !$0.pending }) else {
+        guard !closed, !device.current, devices.contains(device) else {
             throw ClientError.rejected("The list of devices changed. Reload and review it again.")
+        }
+        if device.pending {
+            _ = try await api.perform(Command(op: "revoke", id: id))
+            return
         }
         let others = (accountWindows?() ?? []).filter { !$0.closed && $0.api !== api && sameAccount($0) }
         var affected = [WorkspaceStore]()
@@ -522,7 +609,7 @@ final class WorkspaceStore {
                 if try await other.api.devices().contains(where: { $0.id == id && $0.current }) { affected.append(other) }
             } catch ClientError.expired { other.expire() }
         }
-        guard !closed, affected.allSatisfy({ $0.readyForSignOut && $0.settingsPage == nil }) else {
+        guard !closed, affected.allSatisfy({ !$0.busy && $0.readyForSignOut && $0.settingsPage == nil }) else {
             throw ClientError.rejected("Finish edits, settings and unsent drafts on that device before revoking it.")
         }
         affected.forEach { $0.reviewingClose = true }
@@ -531,21 +618,28 @@ final class WorkspaceStore {
         affected.forEach { $0.expire() }
     }
 
-    func signOut(everywhere: Bool, windows: [WorkspaceStore]) async throws {
-        guard !busy, !closed, snapshot != nil else { throw ClientError.expired }
+    func checkSignOut(everywhere: Bool) throws {
+        _ = try signOutTargets(everywhere: everywhere, windows: accountWindows?() ?? [self])
+    }
+
+    private func signOutTargets(everywhere: Bool, windows: [WorkspaceStore]) throws -> [WorkspaceStore] {
         let targets = ([self] + windows.filter { $0 !== self && !$0.closed }).filter { other in
             other.api === api || (everywhere && sameAccount(other))
         }
         // A voluntary sign-out cannot bypass a draft or confirmation sheet
         // in another window. Keep all work intact if any window is blocked.
         guard targets.allSatisfy({ window in
-            window.readyForSignOut && (window === self || window.settingsPage == nil)
+            window.readyForSignOut && (window === self || (!window.busy && window.settingsPage == nil))
         }) else {
             throw ClientError.rejected("Finish open edits and settings, then send or discard unsent drafts in all affected windows before signing out.")
         }
+        return targets
+    }
+
+    private func signOut(everywhere: Bool, windows: [WorkspaceStore]) async throws {
+        let targets = try signOutTargets(everywhere: everywhere, windows: windows)
         targets.forEach { $0.reviewingClose = true }
-        busy = true
-        defer { busy = false; targets.forEach { $0.reviewingClose = false } }
+        defer { targets.forEach { $0.reviewingClose = false } }
         do {
             _ = try await api.perform(Command(op: everywhere ? "logoutAll" : "logout"))
         } catch ClientError.expired {
@@ -665,10 +759,10 @@ final class WorkspaceStore {
         return stagingPrompt(alert) == .alertSecondButtonReturn
     }
 
-    func applyGit(_ request: GitRequest) async throws -> String? {
+    func applyGit(_ request: GitRequest) async throws -> GitApplyResult {
         let folder = request.snapshot.root
         try authorizeGit(request.project, folder)
-        if case .toggle(let file) = request.action, !confirmStaging(file, in: request.snapshot) { return nil }
+        if case .toggle(let file) = request.action, !confirmStaging(file, in: request.snapshot) { return .cancelled }
         return try await withGit(request.project, folder) {
             let review = try await api.changes(id: request.project, folder: folder, kind: "local")
             try request.validate(review)
@@ -881,7 +975,8 @@ final class WorkspaceStore {
             if let pending = pendingSends[item.id] {
                 command = pending
             } else {
-                command = try submission(outgoing, text: text, item: item, state: state)
+                command = try outgoing.submission(text: text, item: item, state: state,
+                                                  instance: instance, requestId: UUID().uuidString)
                 pendingSends[item.id] = command
             }
             let answer: Answer
@@ -912,55 +1007,14 @@ final class WorkspaceStore {
         }
     }
 
-    private func submission(_ outgoing: Draft, text: String, item: Place, state: Snapshot) throws -> Command {
-        if let problem = outgoing.deliveryProblem(in: state) { throw ClientError.rejected(problem) }
-        let requestID = UUID().uuidString
-        switch outgoing.audience {
-        case .request, .requestPlan:
-            let message = outgoing.audience == .requestPlan ? "/plan " + text : text
-            guard message.utf8.count <= 65536, outgoing.attachments.isEmpty else {
-                throw ClientError.rejected("Use up to 64 KiB of text without attachments.")
-            }
-            return Command(op: "request", id: item.id, text: message, requestId: requestID)
-        case .team:
-            return Command(op: "message", id: item.id, kind: item.isSpace ? "session" : nil,
-                           text: text, requestId: requestID)
-        case .steer, .followUp:
-            guard state.canReview else { throw ClientError.rejected("Agent access changed.") }
-            return Command(op: outgoing.audience == .steer ? "steer" : "follow_up", id: item.id,
-                           text: text, token: state.live.turn, requestId: requestID)
-        case .agent:
-            guard !outgoing.needsPlanReview else {
-                throw ClientError.rejected("Choose a planning action or explicitly switch message mode first.")
-            }
-            let plan = outgoing.plan
-            if let plan, !state.actions.contains(plan) {
-                throw ClientError.rejected("This planning action is no longer available. Review the session first.")
-            }
-            if !outgoing.attachments.isEmpty {
-                if ["/plan","/plan edit","/plan approve","/plan off","/plan exit","/plan cancel"].contains(text) {
-                    throw ClientError.rejected("Remove attachments before using this plan control.")
-                }
-            }
-            let files = try outgoing.promptFiles(in: state, instance: instance)
-            let reviewed = state.modelCatalog != nil
-            return Command(op: plan == nil ? "prompt" : "plan", id: item.id, subject: plan?.subject,
-                           version: plan?.version, name: reviewed ? state.effectiveModel(outgoing.model) : nil,
-                           kind: reviewed ? "reviewed-model" : nil, text: text, model: outgoing.selectedModel,
-                           thinking: outgoing.selectedThinking, token: state.modelCatalog,
-                           cursor: reviewed ? state.effectiveThinking(outgoing.thinking) : nil,
-                           folder: reviewed || files != nil ? state.folder : nil, requestId: requestID, files: files)
-        }
-    }
-
     // A second window can resolve a dialog while this window is reviewing it.
     // Only send the exact decision still on screen, once per server acknowledgment.
     func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil) async {
         guard selection == id, detail?.pendingDecision == decision,
               turn == nil || turn == detail?.live.turn, submitted[id] != decision.id else { return }
         await write {
-            _ = try await api.perform(Command(op: "dialog", id: id, name: decision.id,
-                                              text: allow ? text : "", flag: allow, token: detail?.live.turn))
+            _ = try await api.perform(Command.turn("dialog", id: id, turn: detail?.live.turn,
+                                                   name: decision.id, flag: allow, text: text))
             submitted[id] = decision.id
         }
     }
@@ -985,13 +1039,15 @@ final class WorkspaceStore {
 
     func control(_ request: Command) async {
         guard request.id == selection, let state = detail, state.current?.canWrite == true else { return }
-        var command = request
-        if command.op == "abort" {
+        if request.op == "abort" {
             guard state.canReview, state.current?.running == true,
-                  command.token == nil || command.token == state.live.turn else { return }
-            command.token = state.live.turn
+                  request.token == nil || request.token == state.live.turn else { return }
+            await write {
+                _ = try await api.perform(Command.turn("abort", id: state.selected, turn: state.live.turn))
+            }
+        } else {
+            await write { _ = try await api.perform(request) }
         }
-        await write { _ = try await api.perform(command) }
     }
 
     func openBrowser() async {

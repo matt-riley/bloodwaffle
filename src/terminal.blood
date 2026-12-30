@@ -66,6 +66,11 @@ fn drain_reapers(move pool: Reapers) needs { Native } {
     for worker in move workers { let _ = std.sys.Thread.join(move worker) }
 }
 
+fn retire_shell(mut rt: Runtime, i: u64) fails { Problem } {
+    let t = rt.shells.remove(i) ?? fail missing()
+    rt.reapers.pending.push(ClosingShell { pid: t.pid, fd: t.fd })
+}
+
 fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Output needs { Native, HostControl, std.sys.Random } fails { Problem } {
     if !can_run(rt.db, who, a.id) { fail denied() }
     let login = login_id(rt.db, who, digest, now)?
@@ -89,7 +94,6 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
     for i in 0..rt.shells.len() {
         if rt.shells[i].key != a.token || rt.shells[i].who != who || rt.shells[i].login != login || rt.shells[i].id != a.id { continue }
         if !shell_alive(rt.db, rt.shells[i], now, rt.uptime) { fail missing() }
-        if a.kind != "drain" || !a.text.is_empty() { rt.shells[i].last = rt.uptime }
         let fd = rt.shells[i].fd
         if a.op != "term-close" {
             // One outstanding exchange per client. Retry both halves of a
@@ -98,6 +102,10 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
             let last = rt.shells[i].reply.serial
             if a.serial != 0 && a.serial == last { return rt.shells[i].reply.clone() }
             if (last != 0 || a.serial != 0) && a.serial != last+1 { fail conflict("Terminal exchange out of order.") }
+            if a.text.len() + rt.shells[i].pending.len() > 262144 { fail invalid("Terminal input is too large.") }
+            // A replay of an old foreground request can arrive while a
+            // window is hidden. Only new, accepted activity renews the lease.
+            if a.kind != "drain" || !a.text.is_empty() { rt.shells[i].last = rt.uptime }
             let cols = std.num.clamp(a.subject, 10u64, 500u64)
             let rows = std.num.clamp(a.version, 2u64, 250u64)
             if cols != rt.shells[i].cols || rows != rt.shells[i].rows {
@@ -105,11 +113,16 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
                 rt.shells[i].cols = cols
                 rt.shells[i].rows = rows
             }
-            if a.text.len() + rt.shells[i].pending.len() > 262144 { fail invalid("Terminal input is too large.") }
             rt.shells[i].pending.push_bytes(a.text)
             let size = rt.shells[i].pending.len()
             if size > 0 {
                 let n = HostControl.term_write(fd, rt.shells[i].pending)
+                if n < 0 {
+                    // A previous write may already have delivered a prefix.
+                    // Retire before reporting the failure, even if the reply is lost.
+                    retire_shell(mut rt, i)?
+                    fail conflict("Terminal input failed. Some input may have reached the shell. Open a new terminal.")
+                }
                 if n > 0 { rt.shells[i].pending = rt.shells[i].pending.slice(n.to_u64(), size) }
             }
             let buf = Vec.filled(32768, 0u8)
@@ -120,9 +133,49 @@ fn terminal(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Outp
                 return reply
             }
         }
-        let t = rt.shells.remove(i) ?? fail missing()
-        rt.reapers.pending.push(ClosingShell { pid: t.pid, fd: t.fd })
+        retire_shell(mut rt, i)?
         return Output { ended: true }
     }
     fail missing()
+}
+
+test "hard terminal write failure discards unsent input and invalidates retries" {
+    provide { Native, HostControl, std.sys.Host } {
+        let db = fresh("Owner", "/work", 1)
+        begin_login(mut db, OWNER, "browser", 1)
+        let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+        defer close_runtime(move rt)
+        let login = rt.db.logins[0].id
+        rt.shells.push(Shell { key: "test", who: OWNER, login, id: 2, pid: -1, fd: -1,
+            last: 10, pending: std.bytes.of_str("suffix"), reply: Output { serial: 1 } })
+        let packet = Action { op: "term", id: 2, token: "test", text: "more", serial: 2 }
+        let .Err(problem) = try terminal(mut rt, OWNER, "browser", packet, 5) else { assert false; return }
+        assert problem.status == 409 && problem.error.contains("input failed")
+        assert rt.shells.is_empty() && rt.reapers.pending.len() == 1
+        let .Err(retry) = try terminal(mut rt, OWNER, "browser", packet, 5) else { assert false; return }
+        assert retry.status == 404 && rt.reapers.pending.len() == 1
+    }
+}
+
+test "background drains and retries do not renew a shell after twenty minutes" {
+    provide { Native, HostControl, std.sys.Host } {
+        let db = fresh("Owner", "/work", 1)
+        begin_login(mut db, OWNER, "browser", 1)
+        let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+        defer close_runtime(move rt)
+        let reply = Output { serial: 1, data: "eA==" }
+        let login = rt.db.logins[0].id
+        rt.shells.push(Shell { key: "test", who: OWNER, login, id: 2, pid: -1, fd: -1, last: 10, reply })
+        rt.uptime = 1200009
+        let replay = Action { op: "term", id: 2, token: "test", text: "old input", serial: 1 }
+        assert terminal(mut rt, OWNER, "browser", replay, 5)?.data == "eA=="
+        assert rt.shells[0].last == 10
+        let wrong = Action { op: "term", id: 2, token: "test", serial: 9 }
+        assert (try terminal(mut rt, OWNER, "browser", wrong, 5)).is_err()
+        assert rt.shells[0].last == 10
+        rt.uptime += 1
+        let drain = Action { op: "term", id: 2, token: "test", serial: 2, kind: "drain" }
+        assert (try terminal(mut rt, OWNER, "browser", drain, 5)).is_err()
+        assert (try terminal(mut rt, OWNER, "browser", replay, 5)).is_err()
+    }
 }

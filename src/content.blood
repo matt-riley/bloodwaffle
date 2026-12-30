@@ -58,6 +58,8 @@ fn apply_content(mut p: Place, a: Action, now: u64) -> Answer {
         p.text = a.text.clone()
         p.version += 1
     } else {
+        // content_target has already checked access and both versions.
+        if p.data == a.text { return Answer { id: p.id, version: p.dataVersion } }
         p.data = a.text.clone()
         p.dataVersion += 1
     }
@@ -95,6 +97,8 @@ test "widget state version and source version prevent stale writes" {
     a.version = 2
     assert (try change(mut db, who, a, 6)).is_err()
     a.subject = 2
+    assert change(mut db, who, a, 7)?.version == 2
+    a.text = r#"{"count":2}"#
     assert change(mut db, who, a, 7)?.version == 3
     a.version = 1
     assert editions(db, who, a)?.text == "first"

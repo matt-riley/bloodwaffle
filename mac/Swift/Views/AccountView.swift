@@ -6,7 +6,6 @@ struct AccountView: View {
     @State private var devices: [AccountDevice] = []
     @State private var issued: IssuedLink?
     @State private var failure: String?
-    @State private var busy = false
     @State private var revoke: AccountDevice?
     @State private var signOut: SignOut?
 
@@ -22,10 +21,7 @@ struct AccountView: View {
                     HStack {
                         TextField("Display name", text: $name)
                         Button("Save") {
-                            perform {
-                                _ = try await store.api.perform(Command(op: "profile", name: name))
-                                name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                            }
+                            perform(.profile(name.trimmingCharacters(in: .whitespacesAndNewlines)))
                         }.disabled(name == store.snapshot?.name || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } footer: {
@@ -50,21 +46,17 @@ struct AccountView: View {
                     }
                     HStack {
                         Button("Create Sign-In Link…", systemImage: "link") {
-                            guard let state = store.snapshot else { return }
-                            perform {
-                                let link = try await store.api.issueLink(.login, id: state.who, stamp: nil, host: state.publicHost ?? "")
-                                if !store.closed { issued = IssuedLink(link: link, target: state.name) }
-                            }
+                            perform(.link)
                         }
                         Spacer()
-                        Button("Reload") { perform {} }
+                        Button("Reload") { perform(.reload) }
                     }
                 }
                 Section {
                     HStack {
-                        Button("Sign Out…") { signOut = .device }
+                        Button("Sign Out…") { reviewSignOut(.device) }.fixtureTarget("signOut")
                         Spacer()
-                        Button("Sign Out Everywhere…", role: .destructive) { signOut = .all }
+                        Button("Sign Out Everywhere…", role: .destructive) { reviewSignOut(.all) }
                     }
                 } footer: {
                     Text("Finish edits and send or discard drafts in the affected windows first. Signing out clears saved conversation drafts for this identity.")
@@ -72,19 +64,17 @@ struct AccountView: View {
             }.formStyle(.grouped)
             if let failure {
                 Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).padding(.horizontal)
+                    .fixtureTarget("accountError")
             }
         }
-        .onAppear { name = store.snapshot?.name ?? ""; perform {} }
-        .disabled(busy || store.busy || store.offline != nil)
+        .onAppear { name = store.snapshot?.name ?? ""; perform(.reload) }
+        .disabled(store.busy || store.offline != nil)
         .sheet(item: $issued) { CopyLinkSheet(issued: $0) }
         .alert(revoke?.pending == true ? "Revoke this unused link?" : "Sign out this device?",
                isPresented: Binding(get: { revoke != nil }, set: { if !$0 { revoke = nil } }), presenting: revoke) { device in
             Button("Cancel", role: .cancel) {}
             Button(device.pending ? "Revoke Link" : "Sign Out Device", role: .destructive) {
-                perform {
-                    if device.pending { _ = try await store.api.perform(Command(op: "revoke", id: device.id)) }
-                    else { try await store.revokeDevice(device.id) }
-                }
+                perform(.revoke(device))
             }
         } message: { device in
             Text(device.pending ? "The link will no longer work." :
@@ -94,7 +84,7 @@ struct AccountView: View {
                isPresented: Binding(get: { signOut != nil }, set: { if !$0 { signOut = nil } }), presenting: signOut) { action in
             Button("Cancel", role: .cancel) {}
             Button(action.rawValue, role: .destructive) {
-                perform { try await store.signOut(everywhere: action == .all, windows: store.accountWindows?() ?? [store]) }
+                perform(.signOut(everywhere: action == .all))
             }
         } message: { action in
             Text(action == .all ?
@@ -103,19 +93,30 @@ struct AccountView: View {
         }
     }
 
+    // Explain the block before offering a destructive confirmation. The
+    // store checks every affected window again when the user confirms.
+    private func reviewSignOut(_ action: SignOut) {
+        do {
+            try store.checkSignOut(everywhere: action == .all)
+            signOut = action
+        } catch { failure = error.localizedDescription }
+    }
+
     private func date(_ milliseconds: UInt64) -> String {
         Date(timeIntervalSince1970: Double(milliseconds) / 1000).formatted()
     }
 
-    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
-        busy = true
+    private func perform(_ action: WorkspaceStore.AccountAction) {
+        guard let task = store.accountAction(action) else { return }
         failure = nil
         Task {
-            defer { busy = false; store.refresh() }
             do {
-                try await action()
-                if !store.closed { devices = try await store.api.devices() }
+                let result = try await task.value
+                guard !store.closed, let state = store.snapshot else { return }
+                if case .profile(let saved) = action { name = saved }
+                if let current = result.devices { devices = current }
+                if let link = result.link { issued = IssuedLink(link: link, target: state.name) }
+                failure = result.warning
             } catch { failure = error.localizedDescription }
         }
     }
@@ -197,8 +198,9 @@ struct JoinWorkspace: View {
                     open(result)
                 }
             } catch ClientError.expired {
-                store.refresh()
-                failure = "The session expired. Ask for a new link."
+                if accepting { store.refresh() }
+                failure = accepting ? ClientError.expired.localizedDescription :
+                    "This sign-in link is no longer usable. Ask for a new link."
             } catch { failure = error.localizedDescription }
         }
     }

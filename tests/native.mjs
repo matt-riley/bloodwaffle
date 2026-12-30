@@ -2,19 +2,33 @@ import test from "node:test";
 import { sampleWidget } from "../web/widgets.js";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
 import { setup, repository } from "./fixture.mjs";
+import { contracts } from "./request-contract.mjs";
 
 // Deliberately lose replies *after* the real server commits input. Never
 // log the forwarded bearer token or any prompt or shell data.
 async function unreliableLink(t, base) {
+  let suggestions = 0;
+  let profile = Promise.withResolvers();
+  const revoke = Promise.withResolvers();
+  let heldDevice = null;
+  let profileStarted = Promise.withResolvers();
+  const revokeStarted = Promise.withResolvers();
   const dropped = new Map(),
     recovered = new Set();
   const wire = new Map();
+  const idle = { foreground: [], hidden: [] },
+    echo = [];
+  let disconnected,
+    offlineReads = 0;
+  let phase, phaseStart, echoStart, echoIndex, drainRetry;
   let appended = false,
+    documentDelta = false,
+    recoveredDocument = false,
     checklist,
     raced = false,
     conflict = false;
@@ -23,10 +37,77 @@ async function unreliableLink(t, base) {
       let raw = "";
       for await (const part of req) raw += part;
       const body = JSON.parse(raw);
+      if (body.op === "suggestions") suggestions++;
+      if (body.op === "count-suggestions") {
+        res.end(JSON.stringify({ id: suggestions, token: "" }));
+        return;
+      }
+      if (body.op === "release-profile" || body.op === "release-revoke") {
+        if (body.op === "release-profile") {
+          await profileStarted.promise;
+          profile.resolve();
+        } else {
+          await revokeStarted.promise;
+          revoke.resolve();
+        }
+        res.end(JSON.stringify({ id: 1, token: "" }));
+        return;
+      }
+      if (
+        body.op === "profile" &&
+        ["Reject profile", "Renamed again"].includes(body.name)
+      ) {
+        profileStarted.resolve();
+        await profile.promise;
+        profileStarted = Promise.withResolvers();
+        profile = Promise.withResolvers();
+        if (body.name === "Reject profile") {
+          res.writeHead(400);
+          res.end(JSON.stringify({ error: "Profile rejected" }));
+          return;
+        }
+      }
+      if (body.op === "hold-revoke") {
+        heldDevice = body.id;
+        res.end(JSON.stringify({ id: 1, token: "" }));
+        return;
+      }
+      if (body.op === "revoke" && body.id === heldDevice) {
+        revokeStarted.resolve();
+        await revoke.promise;
+      }
       if (body.op === "state" && body.id === 99116) {
         res.writeHead(503, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "Recovery destination unavailable" }));
         return;
+      }
+      if (body.op === "state") {
+        if (body.name === "disconnected") disconnected = body.id;
+        else if (body.name === "reconnected") disconnected = null;
+        else if (disconnected && body.id === disconnected) {
+          offlineReads++;
+          res.writeHead(503, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "Connection unavailable" }));
+        }
+      }
+      if (body.op === "term") {
+        const label = body.text.match(/'idle=%s\\n' (foreground|hidden)/)?.[1];
+        if (label) {
+          phase = label;
+          phaseStart = performance.now();
+        } else if (phase && performance.now() - phaseStart < 1700) {
+          idle[phase].push(body.kind);
+        }
+        const marker = body.text.match(/'latency=%s\\n' (\d+)/)?.[1];
+        if (marker) {
+          echoStart = performance.now();
+          echoIndex = marker;
+        }
+        if (drainRetry && body.serial === drainRetry.serial) {
+          if (JSON.stringify(body) !== JSON.stringify(drainRetry))
+            return res.destroy();
+          drainRetry = null;
+        }
       }
       if (
         !raced &&
@@ -71,6 +152,22 @@ async function unreliableLink(t, base) {
         const payload = JSON.parse(bytes);
         if (body.op === "state") {
           if (body.cursor && payload.append) appended = true;
+          if (body.name === "projection-mismatch") {
+            if (body.after && payload.partialRows && payload.unchangedContent) {
+              documentDelta =
+                !payload.text && !payload.html && body.kind === "native-delta";
+              payload.cursor = "inconsistent";
+              bytes = JSON.stringify(payload);
+            } else if (documentDelta && !body.after && !payload.partialRows) {
+              recoveredDocument =
+                payload.text === "Native body" && payload.html === "";
+            }
+          }
+          if (body.name === "large-response") {
+            // A correctly shaped snapshot that exceeds the API request limit.
+            payload.text = "x".repeat(9 * 1024 * 1024);
+            bytes = JSON.stringify(payload);
+          }
           if (body.name === "missing-default") {
             payload.missingDefault = true;
             payload.model = "";
@@ -106,6 +203,20 @@ async function unreliableLink(t, base) {
           checklist = body.text;
         let target;
         if (body.op === "term") {
+          const output = Buffer.from(payload.data, "base64").toString();
+          if (echoIndex && output.includes("latency=" + echoIndex)) {
+            echo.push(performance.now() - echoStart);
+            echoIndex = null;
+          }
+          if (
+            body.kind === "drain" &&
+            output.includes("xxxx") &&
+            drainRetry === undefined
+          ) {
+            drainRetry = body;
+            res.writeHead(200, { "Content-Type": "application/json" });
+            return res.end("{");
+          }
           if (body.text?.includes("terminal-proof")) target = "input";
           else if (body.text?.includes("sleep 30")) target = "resize";
           else if (
@@ -147,6 +258,25 @@ async function unreliableLink(t, base) {
   return {
     url: "http://127.0.0.1:" + proxy.address().port,
     verify() {
+      console.log("Native offline state requests over 7s", offlineReads);
+      assert.equal(offlineReads, 2);
+      console.log(
+        "Native idle exchanges in 1.7s foreground/hidden",
+        idle.foreground.length,
+        idle.hidden.length,
+        "echo ms",
+        echo.map((n) => n.toFixed(2)),
+      );
+      assert.equal(echo.length, 3);
+      assert(
+        idle.hidden.length > 0 && idle.hidden.length < idle.foreground.length,
+      );
+      assert(idle.hidden.some((kind) => kind === "drain"));
+      assert.equal(drainRetry, null);
+      assert(
+        documentDelta && recoveredDocument,
+        "Native document deltas recover with a full read",
+      );
       assert.ok(
         conflict,
         "The native client must retry a conflicting checklist change",
@@ -176,12 +306,214 @@ async function unreliableLink(t, base) {
   };
 }
 
+async function integrationBinary() {
+  if (!process.env.BW_NATIVE_EXECUTABLE) await import("./native-build.mjs");
+  return process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
+}
+
+test("native request contract matches shared fixtures and the live API", async (t) => {
+  const binary = await integrationBinary();
+  await contracts(
+    t,
+    (inputs) =>
+      JSON.parse(
+        execFileSync(binary, ["--request-contract"], {
+          input: JSON.stringify(inputs),
+          encoding: "utf8",
+          timeout: 15000,
+        }),
+      ),
+    process.env.BW_NATIVE_SERVER,
+  );
+});
+
+// Keep the one-use owner credential on stdin, never in argv or test output.
+async function runNative(
+  { base, link, folder },
+  args,
+  input,
+  timeout = 180000,
+) {
+  const binary = await integrationBinary();
+  await new Promise((resolve, reject) => {
+    const child = execFile(
+      binary,
+      args,
+      {
+        timeout,
+        env: {
+          ...process.env,
+          HOME: join(folder, ".."),
+          XDG_CONFIG_HOME: join(folder, "..", "config"),
+        },
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const reason = err.killed
+            ? `Native test stopped after ${timeout / 1000}s (${err.signal})`
+            : stderr || stdout || err.message;
+          return reject(new Error(reason));
+        }
+        resolve();
+      },
+    );
+    child.stdin.end([base + "/#owner=" + link, input, ""].join("\n"));
+  });
+}
+
+test("native suggestions stay scoped to the current source", async (t) => {
+  const { base, link, folder } = await setup(t, {
+    executable: process.env.BW_NATIVE_SERVER,
+  });
+  const proxy = await unreliableLink(t, base);
+  await runNative(
+    { base: proxy.url, link, folder },
+    ["--suggestions"],
+    folder,
+    30000,
+  );
+});
+
+// These exercise independent repositories and many real Git processes. Give
+// each its own workspace and deadline. The agent edit and its commit still
+// run together in the streaming model test below.
+for (const operation of ["changes", "sync"]) {
+  test("native Git " + operation + " in disposable repositories", async (t) => {
+    const fixture = await setup(t, {
+      blank: true,
+      executable: process.env.BW_NATIVE_SERVER,
+    });
+    await runNative(
+      fixture,
+      ["--git-" + operation],
+      await realpath(fixture.folder),
+    );
+    assert.equal(fixture.requests.length, 0);
+  });
+}
+
+test("native connection lifetime and bounded responses", async (t) => {
+  const binary = await integrationBinary();
+  const cancelled = new Set();
+  const polls = [];
+  const waiting = Promise.withResolvers();
+  const proxy = createServer(async (req, res) => {
+    let raw = "";
+    for await (const part of req) raw += part;
+    const body = JSON.parse(raw);
+    const page = body.after ?? 0;
+    res.setHeader("Content-Type", "application/json");
+    if (body.op === "join") {
+      if (body.token === "unusable") {
+        res.writeHead(401);
+        return res.end("{}");
+      }
+      if (body.token === "invalid") {
+        res.writeHead(410);
+        return res.end("{}");
+      }
+      return res.end(JSON.stringify({ id: 1, token: "b".repeat(64) }));
+    }
+    if (body.op === "devices") return res.end("[]");
+    if (body.op === "barrier") {
+      await waiting.promise;
+      return res.end(JSON.stringify({ id: 1, token: "" }));
+    }
+    if (body.id === 3 || body.id === 4) {
+      if (body.kind === "cancel" && body.token === "ticket" + body.id) {
+        cancelled.add(body.id);
+        res.writeHead(204);
+        return res.end();
+      }
+      if (body.id === 4 && body.token) {
+        waiting.resolve();
+        return;
+      }
+      if (body.id === 3) polls.push(performance.now());
+      res.writeHead(202);
+      return res.end(JSON.stringify({ pending: "ticket" + body.id }));
+    }
+    if (body.id === 5) {
+      res.writeHead(200);
+      res.write("{");
+      return;
+    }
+    if (body.id === 6) {
+      res.writeHead(200, { "Content-Length": 1025 });
+      res.write(" ".repeat(512));
+      return;
+    }
+    if (body.id === 7) {
+      res.writeHead(200);
+      res.write(" ".repeat(512));
+      return res.end(" ".repeat(513));
+    }
+    res.end(
+      JSON.stringify({
+        history: [],
+        files: [],
+        patch: body.id === 8 ? "abc" : "x",
+        patchTruncated: page < 2,
+        patchCursor: body.id === 1 && page ? "different" : "first",
+        nextOffset: body.id === 2 ? 0 : page + (body.id === 8 ? 3 : 1),
+        repository: {
+          root: "/",
+          gitDir: "/.git",
+          branch: "main",
+          head: "h",
+          index: "i",
+          operation: "",
+          partial: false,
+        },
+      }),
+    );
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => {
+    proxy.closeAllConnections();
+    proxy.close();
+  });
+  await new Promise((resolve, reject) => {
+    const child = execFile(
+      binary,
+      ["--connections"],
+      { timeout: 30000 },
+      (err, stdout, stderr) => {
+        if (err) return reject(new Error(stderr || stdout || err.message));
+        resolve();
+      },
+    );
+    child.stdin.end(
+      "http://127.0.0.1:" +
+        proxy.address().port +
+        "/#owner=" +
+        "a".repeat(64) +
+        "\n",
+    );
+  });
+  assert.deepEqual(cancelled, new Set([3, 4]));
+  assert.ok(
+    polls.length >= 2 && polls.length <= 7,
+    "Poll with backoff and a total deadline",
+  );
+});
+
 test("native store drives an isolated Blood server and streaming model", async (t) => {
   const turns = [];
+  const checks = [];
   const { link, base, providerBase, requests, folder } = await setup(t, {
     blank: true,
     executable: process.env.BW_NATIVE_SERVER,
     respond(body, _n, req) {
+      if (body.messages[0]?.content === "Reply OK.") {
+        checks.push({
+          body,
+          authorized:
+            req.headers.authorization === "Bearer disposable-server-only",
+        });
+        return body.model === "reject" ? { status: 401 } : { text: "OK" };
+      }
       turns.push({
         authorized:
           req.headers.authorization === "Bearer disposable-server-only",
@@ -254,29 +586,7 @@ test("native store drives an isolated Blood server and streaming model", async (
   await writeFile(join(folder, "recovery.swift"), "let original = true\r\n");
   await writeFile(join(folder, "watch.swift"), "original\r\n");
   const proxy = await unreliableLink(t, base);
-  const binary = process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
-  if (!process.env.BW_NATIVE_EXECUTABLE) await import("./native-build.mjs");
-  await new Promise((resolve, reject) => {
-    // Pass the one-use credential over stdin, never in argv or test output.
-    const child = execFile(
-      binary,
-      {
-        timeout: 180000,
-        env: {
-          ...process.env,
-          HOME: join(folder, ".."),
-          XDG_CONFIG_HOME: join(folder, "..", "config"),
-        },
-      },
-      (err, stdout, stderr) => {
-        if (err) return reject(new Error(stderr || stdout || err.message));
-        resolve();
-      },
-    );
-    child.stdin.end(
-      [proxy.url + "/#owner=" + link, providerBase, ""].join("\n"),
-    );
-  });
+  await runNative({ base: proxy.url, link, folder }, [], providerBase);
   proxy.verify();
   assert.equal(
     await readFile(join(folder, "terminal-proof"), "utf8"),
@@ -322,7 +632,21 @@ test("native store drives an isolated Blood server and streaming model", async (
       .length,
     1,
   );
-  const prompts = requests.map((messages) => messages.at(-1).content);
+  assert.deepEqual(
+    checks,
+    ["fast", "reject"].map((model) => ({
+      authorized: true,
+      body: {
+        model,
+        stream: true,
+        max_completion_tokens: 16,
+        messages: [{ role: "user", content: "Reply OK." }],
+      },
+    })),
+  );
+  const prompts = requests
+    .filter((messages) => messages[0]?.content !== "Reply OK.")
+    .map((messages) => messages.at(-1).content);
   assert.equal(
     prompts[0],
     "wait here",

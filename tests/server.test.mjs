@@ -1,5 +1,6 @@
 import test from "node:test";
 import { createServer } from "node:net";
+import { request } from "node:http";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -17,6 +18,198 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { agent, setup, until, repository } from "./fixture.mjs";
+import { contracts } from "./request-contract.mjs";
+
+test("the server ships the reviewed request builders as an explicit script", async (t) => {
+  const { base } = await setup(t);
+  const response = await fetch(base + "/requests.js");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /^text\/javascript/);
+  assert.equal(
+    await response.text(),
+    await readFile(new URL("../web/requests.js", import.meta.url), "utf8"),
+  );
+  assert.equal((await fetch(base + "/request-contract.json")).status, 404);
+});
+
+test("browser request contract matches shared fixtures and the live API", async (t) => {
+  const { promptRequest, approvalRequest, turnRequest, accessRequest } =
+    await import("../web/requests.js");
+  await contracts(t, (inputs) =>
+    inputs.map(({ op, stamp, ...body }) => {
+      try {
+        if (op === "prompt" || op === "plan") return promptRequest(op, body);
+        if (op === "approve" || op === "approve-plan")
+          return approvalRequest(body.approval, body.subject);
+        if (["abort", "dialog", "follow_up", "steer"].includes(op))
+          return turnRequest(op, body);
+        return accessRequest(op, body, stamp);
+      } catch (error) {
+        if (error instanceof RangeError) return null;
+        throw error;
+      }
+    }),
+  );
+});
+
+test("operational events are opt-in", async (t) => {
+  const { dir, call, stop } = await agent(t);
+  await call("logoutAll");
+  await stop();
+  await assert.rejects(stat(join(dir, "operations.json")), { code: "ENOENT" });
+});
+
+test("operational events keep private access changes, approval decisions and failed saves across restart", async (t) => {
+  const started = Date.now();
+  const { dir, folder, token, link, call, api, stop, start, done } =
+    await agent(t, {
+      operationalEvents: true,
+      respond: ({ messages }) =>
+        messages.at(-1).role === "user"
+          ? {
+              calls: [
+                {
+                  name: "write",
+                  args: {
+                    path: "sensitive.txt",
+                    content: "private file contents",
+                  },
+                },
+              ],
+            }
+          : { text: "Complete." },
+    });
+  const path = join(dir, "operations.json");
+  const invitation = await call("invite", { id: 2, role: 1 });
+  const guest = await api("", {
+    op: "join",
+    token: invitation.token,
+    name: "Sensitive person",
+  });
+  await call("grant", { id: 2, subject: guest.id, role: 3 });
+  await call("work", { subject: guest.id, flag: true });
+  await call("work", { subject: guest.id, flag: false });
+  const pair = await call("pair", { subject: 1 });
+  const phone = await api("", { op: "join", token: pair.token, kind: "login" });
+  const device = (await call("devices")).find((d) => !d.current);
+  await call("revoke", { id: device.id });
+  await api(phone.token, { op: "state" }, 401);
+  await call("coding", { id: 1, coding: { own: true, confirm: true } });
+  for (const flag of [false, true]) {
+    const { id } = await call("prompt", {
+      id: 2,
+      text: "private prompt and command: echo sensitive",
+    });
+    const dialog = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: dialog.id, flag });
+    await done(id);
+  }
+  assert.equal(
+    await readFile(join(folder, "sensitive.txt"), "utf8"),
+    "private file contents",
+  );
+  const site = join(dir, "site.json");
+  await rename(site, site + ".saved");
+  await mkdir(site);
+  await api(token, { op: "grant", id: 2, subject: guest.id, role: 0 }, 503);
+  await rename(site, site + ".blocked");
+  await rename(site + ".saved", site);
+  await stop();
+  await start();
+  assert.equal((await api(guest.token, { op: "state", id: 2 })).selected, 2);
+  const raw = await readFile(path, "utf8");
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  const entries = JSON.parse(raw);
+  assert.deepEqual(
+    entries.map(({ actor, operation, outcome }) => [actor, operation, outcome]),
+    [
+      [0, "startup", "ready"],
+      [1, "join", "committed"],
+      [1, "invite", "committed"],
+      [guest.id, "join", "committed"],
+      [1, "grant", "committed"],
+      [1, "enable-work", "committed"],
+      [1, "disable-work", "committed"],
+      [1, "pair", "committed"],
+      [1, "join", "committed"],
+      [1, "revoke", "committed"],
+      [1, "coding", "committed"],
+      [1, "tool-approval", "declined"],
+      [1, "tool-approval", "approved"],
+      [1, "save", "failed"],
+      [0, "startup", "ready"],
+    ],
+  );
+  assert.equal(entries[4].subject, guest.id);
+  assert.equal(entries[4].target, 2);
+  assert.equal(entries[9].target, device.id);
+  for (const item of entries) {
+    assert.ok(item.time >= started - 1000 && item.time <= Date.now() + 1000);
+    assert.deepEqual(Object.keys(item).sort(), [
+      "actor",
+      "operation",
+      "outcome",
+      "subject",
+      "target",
+      "time",
+    ]);
+  }
+  for (const secret of [
+    dir,
+    folder,
+    token,
+    link,
+    invitation.token,
+    guest.token,
+    pair.token,
+    phone.token,
+    "local-only",
+    "Sensitive person",
+    "private prompt",
+    "echo sensitive",
+    "sensitive.txt",
+    "private file contents",
+  ]) {
+    assert(!raw.includes(secret));
+  }
+});
+
+test("operational event failures cannot block a commit or shutdown cleanup", async (t) => {
+  const { dir, folder, call, stop, start, api, token } = await agent(t, {
+    operationalEvents: true,
+  });
+  const path = join(dir, "operations.json");
+  const original = join(folder, "unrelated");
+  await rename(path, original);
+  const initial = await readFile(original);
+  await symlink(original, path);
+  await call("logoutAll");
+  await stop();
+  await assert.rejects(stat(join(dir, "server.json")), { code: "ENOENT" });
+  await start();
+  await api(token, { op: "state" }, 401);
+  assert.deepEqual(await readFile(original), initial);
+});
+
+test("operational events report a failed snapshot load without copying diagnostics", async (t) => {
+  const { dir, stop, probeStartup } = await setup(t, {
+    operationalEvents: true,
+  });
+  await stop();
+  await writeFile(join(dir, "site.json"), "invalid private site body");
+  await assert.rejects(probeStartup(), /site|snapshot/i);
+  const raw = await readFile(join(dir, "operations.json"), "utf8");
+  assert.deepEqual(
+    JSON.parse(raw).map(({ operation, outcome }) => [operation, outcome]),
+    [
+      ["startup", "ready"],
+      ["startup", "failed"],
+    ],
+  );
+  assert(!raw.includes("private site body") && !raw.includes(dir));
+});
 
 test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
   const { link, api, folder } = await setup(t);
@@ -890,6 +1083,32 @@ test("PTY is scoped to a person and closes on machine revocation", async (t) => 
   await api(guest, read, 403);
 });
 
+test("unchanged widget data retains its version only after source, instance and data checks", async (t) => {
+  const { call, api, token } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    kind: "widget",
+    name: "Updates",
+  });
+  const edit = {
+    op: "widget-state",
+    id,
+    subject: 1,
+    version: 1,
+    text: '{"n":1}',
+  };
+  assert.equal((await api(token, edit)).version, 2);
+  const before = await call("state", { id });
+  const same = { ...edit, version: 2 };
+  assert.equal((await api(token, same)).version, 2);
+  const after = await call("state", { id });
+  assert.equal(after.revision, before.revision);
+  await api(token, edit, 409);
+  await api(token, { ...same, subject: 2 }, 409);
+  await api(token, { ...same, root: "previous" }, 409);
+  assert.equal((await api(token, { ...same, text: '{"n":2}' })).version, 3);
+});
+
 test("a queued native checklist edit cannot cross a server restart", async (t) => {
   const { api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
@@ -899,7 +1118,13 @@ test("a queued native checklist edit cannot cross a server restart", async (t) =
     kind: "widget",
     name: "Checklist",
   });
-  const edit = { op: "widget-state", id, subject: 1, version: 1, text: "{}" };
+  const edit = {
+    op: "widget-state",
+    id,
+    subject: 1,
+    version: 1,
+    text: '{"checked":true}',
+  };
   await api(token, { ...edit, root: "previous-server" }, 409);
   assert.equal((await api(token, edit)).version, 2);
 });
@@ -1353,6 +1578,57 @@ async function pendingWrite(t) {
   return { ...fixture, id, dialog };
 }
 
+test("the latest run exposes only successful direct edits to reviewers in the same folder", async (t) => {
+  const { call, api, folder, id, dialog, done, stop, start } =
+    await pendingWrite(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const state = () => call("state", { id });
+  const visitor = () => api(guest.token, { op: "state", id });
+  assert.ok(!(await state()).lastRun);
+  await writeFile(join(folder, "elsewhere.txt"), "Other work");
+  await call("dialog", { id, name: dialog.id, flag: true });
+  assert.deepEqual((await done(id)).lastRun.paths, ["proof.txt"]);
+  assert.ok(!(await visitor()).lastRun);
+  await call("work", { subject: guest.id, flag: true });
+  assert.deepEqual((await visitor()).lastRun.paths, ["proof.txt"]);
+  await call("grant", { id, subject: guest.id, role: 1 });
+  assert.ok(!(await visitor()).lastRun);
+  await stop();
+  await start();
+  assert.deepEqual((await state()).lastRun.paths, ["proof.txt"]);
+  await call("archive", { id, flag: true });
+  assert.ok(!(await state()).lastRun);
+  await call("archive", { id, flag: false });
+  const other = join(folder, "other");
+  await mkdir(other);
+  await call("defaults", { id: 2, folder: other });
+  assert.ok(!(await state()).lastRun);
+  await call("prompt", { id, text: "No file edits this time" });
+  assert.deepEqual((await done(id)).lastRun.paths, []);
+});
+
+test("a shell marks the last run incomplete without claiming the checkout", async (t) => {
+  const { call, done, folder } = await agent(t, {
+    respond: (_, round) =>
+      round === 1
+        ? { calls: [{ name: "bash", args: { command: "pwd" } }] }
+        : { text: "Done" },
+  });
+  await writeFile(join(folder, "local.txt"), "Other work");
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Check current directory",
+  });
+  const result = await done(id);
+  assert.ok(result.events.some((e) => e.kind === "tool" && e.name === "bash"));
+  assert.equal(result.lastRun.partial, true);
+  assert.deepEqual(result.lastRun.paths, []);
+});
+
 test("tool approval rows are actionable only for current machine reviewers", async (t) => {
   const { call, api, base, token, id, dialog, done } = await pendingWrite(t);
   const guest = await api("", {
@@ -1707,6 +1983,45 @@ test("project trust loads only that folder's instructions, skills and parameteri
   assert.deepEqual(options.map((s) => s.name).sort(), ["check", "review"]);
   assert(!JSON.stringify(options).includes("Run the regression suite."));
   await api(guest, { op: "suggestions", id: trusted }, 403);
+});
+
+test("commented and ambiguous manual skills expand only as leading commands", async (t) => {
+  const { call, done, folder, requests } = await agent(t);
+  for (const [name, flag] of [
+    ["manual", "true # manual only"],
+    ["quoted", "'true' # manual only"],
+    ["broken", '"false" trailing'],
+    ["duplicate", "false\ndisable-model-invocation: true"],
+    ["public", "false"],
+    ["available", '"false" # automatic'],
+  ]) {
+    const path = join(folder, ".agents/skills", name);
+    await mkdir(path, { recursive: true });
+    await writeFile(
+      join(path, "SKILL.md"),
+      `---\ndescription: "${name} C# notes #1" # metadata\ndisable-model-invocation: ${flag}\n---\nBody of ${name}.`,
+    );
+  }
+  await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
+  await writeFile(join(folder, ".bloodwaffle/prompts/show.md"), "Explain $@.");
+  await call("defaults", { id: 2, folder, flag: true });
+  const send = async (text) => {
+    await done((await call("prompt", { id: 2, text })).id);
+    return requests.at(-1).map((message) => message.content);
+  };
+  const [system, input] = await send(
+    "/show @manual @quoted @broken @duplicate @public @available",
+  );
+  assert.doesNotMatch(
+    system,
+    /Available skill (manual|quoted|broken|duplicate) /,
+  );
+  assert.doesNotMatch(input, /Body of (manual|quoted|broken|duplicate)\./);
+  assert.match(system, /public C# notes #1/);
+  assert.doesNotMatch(system, /# metadata/);
+  assert.match(input, /Body of public\./);
+  assert.match(input, /Body of available\./);
+  assert.match((await send("@manual now"))[1], /Body of manual\./);
 });
 
 test("skill descriptions are metadata, manual invocations are explicit and attachment text stays data", async (t) => {
@@ -2154,6 +2469,7 @@ test("an approval is not permission to overwrite a file created during review", 
   await call("dialog", { id, name: dialog.id, flag: true });
   const result = await done(id);
   assert.equal(await readFile(path, "utf8"), "another editor");
+  assert.deepEqual(result.lastRun.paths, []);
   assert(
     result.events.some((e) => e.kind === "tool-error" && /read/i.test(e.text)),
   );
@@ -2765,7 +3081,9 @@ test("verification suggests scoped checks without enabling Bash or running them"
 
 test("drift detects a checkout and unobserved project edits once, keeping filenames private", async (t) => {
   const { call, api, done, folder, requests } = await agent(t);
-  await repository(folder);
+  const git = await repository(folder);
+  await writeFile(join(folder, "asset.bin"), Buffer.from([255, 0]));
+  git("add", "asset.bin");
   await writeFile(join(folder, ".gitignore"), "ignore.go\n");
   const { id } = await call("prompt", { id: 2, text: "First turn" });
   await done(id);
@@ -2798,7 +3116,7 @@ test("drift detects a checkout and unobserved project edits once, keeping filena
   const note = s.events.find((e) => e.kind === "drift")?.text || "";
   assert.match(note, /HEAD moved/);
   assert.match(note, /another\.go/);
-  assert.doesNotMatch(note, /ignore\.go|\.env/);
+  assert.doesNotMatch(note, /ignore\.go|\.env|partial/);
   assert.match(requests[1][0].content, /another\.go/);
   const ticket = await call("invite", { id, role: 2 });
   const guest = await api("", {
@@ -2917,6 +3235,10 @@ test("auth source stays readable, paging withholds multiline values and only vis
     "    first-line",
     "  " + withheld,
     "Cookie: session=" + withheld + "; other=one",
+    "Authorization: Bearer",
+    "  " + withheld,
+    "token: first",
+    "  " + withheld,
     "visible-title",
   ].join("\n");
   const edit = (oldText, newText) => ({
@@ -2930,6 +3252,8 @@ test("auth source stays readable, paging withholds multiline values and only vis
             calls: [
               { name: "read", args: { path } },
               { name: "read", args: { path, offset: 4, limit: 1 } },
+              { name: "read", args: { path, offset: 7, limit: 1 } },
+              { name: "read", args: { path, offset: 9, limit: 1 } },
               edit("[redacted]", "guess"),
               edit("visible-title", "[redacted]"),
               edit("visible-title", "new-title"),
@@ -2949,12 +3273,14 @@ test("auth source stays readable, paging withholds multiline values and only vis
   await call("dialog", { id, name: review.id, flag: false });
   const state = await done(id);
   const tools = state.events.filter((e) => e.kind.startsWith("tool"));
-  assert.equal(tools.length, 6);
+  assert.equal(tools.length, 8);
   assert(tools[0].text.includes(source));
   assert.equal(tools[1].text, "[redacted]");
-  assert.match(tools[2].text, /placeholder/);
-  assert.equal(tools[2].text, tools[3].text);
-  assert.equal(tools[4].kind, "tool");
+  assert.equal(tools[2].text, "[redacted]");
+  assert.equal(tools[3].text, "[redacted]");
+  assert.match(tools[4].text, /placeholder/);
+  assert.equal(tools[4].text, tools[5].text);
+  assert.equal(tools[6].kind, "tool");
   assert.equal(
     await readFile(join(folder, path), "utf8"),
     original.replace("visible-title", "new-title"),
@@ -3238,6 +3564,131 @@ test("a participant can request read-only planning but cannot queue approval or 
   assert.equal(requests.length, 2);
 });
 
+test("the documented role examples match Share and the member's visible tree", async (t) => {
+  const { call, api } = await agent(t);
+  const { id: child } = await call("create", {
+    id: 2,
+    kind: "project",
+    name: "Child",
+  });
+  const { id: member, token } = await api("", {
+    op: "join",
+    name: "Casey",
+    token: (await call("invite", { id: 2, role: 1 })).token,
+  });
+  const { id: build } = await call("group", { name: "Build" });
+  const { id: docs } = await call("group", { name: "Docs" });
+  for (const id of [build, docs])
+    await call("member", { id, subject: member, flag: true });
+  const set = (id, subject, role) =>
+    call(role === null ? "inherit" : "grant", { id, subject, role: role ?? 0 });
+  await set(2, member, null);
+  await set(2, build, 3);
+  await set(2, docs, 1);
+  // Each line starts from Build Editor and Docs Viewer on the parent.
+  for (const [
+    label,
+    parentPersonal,
+    childBuild,
+    childDocs,
+    childPersonal,
+    isolated,
+    expected,
+  ] of [
+    ["strongest at same level", null, null, null, null, false, 3],
+    ["nearer group", null, null, 2, null, false, 2],
+    ["group None", null, 0, null, null, false, 1],
+    ["direct Viewer", null, 3, null, 1, false, 1],
+    ["distant personal Editor", 3, null, 2, null, false, 3],
+    ["distant personal None", 0, 3, null, null, false, 0],
+    ["nearer personal role", 0, null, null, 1, false, 1],
+    ["private child", null, null, null, null, true, 0],
+    ["grant on private child", null, null, 2, null, true, 2],
+  ]) {
+    await set(2, member, parentPersonal);
+    await set(child, build, childBuild);
+    await set(child, docs, childDocs);
+    await set(child, member, childPersonal);
+    await call("privacy", { id: child, flag: isolated });
+    const shared = (await call("share", { id: child })).rows.find(
+      (r) => r.id === member,
+    );
+    const tree = (await api(token, { op: "state", id: child })).rows;
+    assert.equal(shared.role, expected, label);
+    assert.equal(shared.direct, childPersonal !== null, label);
+    assert.equal(shared.assigned, childPersonal ?? 0, label);
+    assert.equal(tree.find((r) => r.id === child)?.role ?? 0, expected, label);
+  }
+  await set(2, build, 4);
+  await set(child, member, 0);
+  await set(child, build, 0);
+  await set(child, docs, null);
+  const row = (await call("share", { id: child })).rows.find(
+    (r) => r.id === member,
+  );
+  assert.deepEqual(
+    [row.assigned, row.role],
+    [0, 4],
+    "ancestor Admin through privacy and None",
+  );
+  const tree = (await api(token, { op: "state", id: child })).rows;
+  assert.equal(tree.find((r) => r.id === child).role, 4);
+});
+
+test("creator access survives membership removal and machine access gates direct file edits", async (t) => {
+  const { call, api, folder } = await agent(t);
+  const { id: member, token } = await api("", {
+    op: "join",
+    name: "Casey",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const { id: group } = await call("group", { name: "Build" });
+  await call("member", { id: group, subject: member, flag: true });
+  await call("grant", { id: 2, subject: group, role: 3 });
+  const create = (name) =>
+    api(token, { op: "create", id: 2, kind: "session", name });
+  const assignment = async (id) => {
+    const row = (await call("share", { id })).rows.find((r) => r.id === member);
+    return [row.direct, row.assigned, row.role, row.work];
+  };
+  const ordinary = await create("Participant session");
+  assert.deepEqual(await assignment(ordinary.id), [false, 0, 2, false]);
+  await call("inherit", { id: 2, subject: member });
+  const { id } = await create("Editor session");
+  assert.deepEqual(await assignment(id), [true, 4, 4, false]);
+  await call("member", { id: group, subject: member, flag: false });
+  assert.deepEqual(await assignment(ordinary.id), [false, 0, 0, false]);
+  assert.deepEqual(await assignment(id), [true, 4, 4, false]);
+  const name = "draft.txt";
+  await writeFile(join(folder, name), "original");
+  const file = { op: "files", id, text: name };
+  await api(token, file, 403);
+  await call("work", { subject: member, flag: true });
+  await call("grant", { id, subject: member, role: 1 });
+  await api(token, file, 403);
+  await call("grant", { id, subject: member, role: 2 });
+  const { editToken } = await api(token, file);
+  const project = (await api(token, { op: "state", id })).folder;
+  const edit = {
+    op: "save-file",
+    id,
+    name,
+    folder: project,
+    text: "saved",
+    token: editToken,
+  };
+  const before = (await call("share", { id })).capacity.grants;
+  const { token: next } = await api(token, edit);
+  assert.equal((await call("share", { id })).capacity.grants, before);
+  assert.deepEqual(await assignment(id), [true, 2, 2, true]);
+  await call("work", { subject: member, flag: false });
+  await api(token, { ...edit, text: "blocked", token: next }, 403);
+  assert.equal(await readFile(join(folder, name), "utf8"), "saved");
+  assert.deepEqual(await assignment(id), [true, 2, 2, false]);
+  await call("inherit", { id, subject: member });
+  assert.deepEqual(await assignment(id), [false, 0, 0, false]);
+});
+
 test("project file edits require access, the same file and current text", async (t) => {
   const { link, api, folder, dir } = await setup(t);
   const { token: owner } = await api("", {
@@ -3329,8 +3780,9 @@ test("native project navigation respects scope, ignores and exact match position
   const paths = (await api(token, index)).files;
   assert.ok(paths.includes(name));
   assert.ok(!paths.some((path) => /vendor|\.env|outside|alias/.test(path)));
-  const { hits, partial } = await api(token, search);
+  const { hits, partial, skipped } = await api(token, search);
   assert.equal(partial, false);
+  assert.match(skipped, /1 binary/);
   assert.deepEqual(
     hits.map((h) => [h.path, h.line, h.start, h.end]),
     [
@@ -3366,6 +3818,18 @@ test("native project navigation respects scope, ignores and exact match position
   const many = await api(token, search);
   assert.equal(many.hits.length, 300);
   assert.equal(many.partial, true);
+  await writeFile(file, "Needle\n");
+  await writeFile(join(folder, "too-big.ts"), "Needle".repeat(90000));
+  await writeFile(join(folder, "bad.ts"), Buffer.from([255]));
+  const limited = await api(token, search);
+  assert.deepEqual(
+    limited.hits.map((hit) => hit.path),
+    [name],
+  );
+  assert.equal(limited.partial, true);
+  assert.match(limited.skipped, /1 binary/);
+  assert.match(limited.skipped, /1 oversized/);
+  assert.match(limited.skipped, /1 unsupported encoding/);
 });
 
 test("shell changes are known to this session but do not authorise a stale file write", async (t) => {
@@ -3527,6 +3991,32 @@ test("closing a PTY ends job-control groups that keep running after a hangup", a
   await assert.rejects(stat(join(folder, "orphan")), { code: "ENOENT" });
 });
 
+test("backpressured terminal input survives a retry exactly once through EOF", async (t) => {
+  const { call, api, token, folder } = await agent(t);
+  const key = await call("term-open", { id: 2 });
+  const request = { id: 2, token: key.token, subject: 80, version: 24 };
+  const text = "abcdefghijklmnop".repeat(2048);
+  const suffix = "end";
+  await call("term", {
+    ...request,
+    serial: 1,
+    text: `stty raw -echo; echo ready > raw; sleep 1; dd bs=1 count=${text.length + suffix.length} > typed 2>/dev/null; exit\r`,
+  });
+  await until(() => stat(join(folder, "raw")).catch(() => false));
+  const packet = { ...request, serial: 2, text };
+  const ack = await call("term", packet);
+  assert.equal(ack.serial, 2);
+  assert.deepEqual(await call("term", packet), ack);
+  await call("term", { ...request, serial: 3, text: suffix });
+  let serial = 3;
+  await until(
+    async () => (await call("term", { ...request, serial: ++serial })).ended,
+  );
+  assert.equal(await readFile(join(folder, "typed"), "utf8"), text + suffix);
+  await api(token, { ...packet, op: "term" }, 404);
+  await api(token, { ...request, op: "term-close" }, 404);
+});
+
 test("terminal retries return the last reply without duplicating accepted input", async (t) => {
   const { call, api, token, folder } = await agent(t);
   const key = await call("term-open", { id: 2 });
@@ -3674,6 +4164,240 @@ test("send and create are one transaction and retries survive restart without du
   await done(answer.id);
   assert.deepEqual(await api(token, prompt), answer);
   assert.equal(requests.length, 1);
+});
+
+test("managed aliases resolve file defaults only after validation and retain explicit thinking and limits", async (t) => {
+  const seen = [];
+  const { dir, call, done, providerBase, start, stop } = await agent(t, {
+    onModel({ body, res }) {
+      seen.push(body);
+      stream(
+        res,
+        blockStart(0, { type: "text", text: "OK" }),
+        blockStop(0),
+        { type: "message_delta", delta: { stop_reason: "end_turn" } },
+        { type: "message_stop" },
+      );
+    },
+  });
+  const path = join(dir, "models.json");
+  const config = JSON.parse(await readFile(path, "utf8"));
+  config.defaultModel = "custom/alias";
+  await writeFile(path, JSON.stringify(config));
+  await call("models");
+  assert.equal((await call("state")).missingDefault, true);
+  const provider = {
+    name: "custom",
+    model: "alias",
+    folder: providerBase,
+    kind: "anthropic-messages",
+    text: "$BW_TEST_PROVIDER_KEY",
+    flag: true,
+    thinking: "manual",
+    maxTokens: 4096,
+    contextWindow: 16384,
+  };
+  await call("add-provider", provider);
+  const state = await call("state");
+  assert.equal(state.missingDefault, false);
+  assert.deepEqual(state.models, ["custom/alias", "localtest/test-model"]);
+  assert.equal(state.modelOptions[0].contextWindow, 16384);
+  assert.equal(state.modelOptions[0].maxTokens, 4096);
+  assert(state.modelOptions[0].levels.includes("off"));
+  await assert.rejects(call("add-provider", provider), /different provider/);
+  await assert.rejects(
+    call("add-provider", {
+      ...provider,
+      name: "duplicate",
+      model: "same,same",
+    }),
+    /unique model IDs/,
+  );
+  for (const change of [
+    { kind: "openai-responses" },
+    { flag: false },
+    { thinking: "auto" },
+  ])
+    await assert.rejects(
+      call("add-provider", { ...provider, name: "unsupported", ...change }),
+      /thinking/,
+    );
+  await call("provider-limits", {
+    name: "custom",
+    contextWindow: 8192,
+    maxTokens: 2048,
+  });
+  await stop();
+  await start();
+  const [card] = await call("providers");
+  assert.equal(card.thinkingMode, "manual");
+  assert.equal(card.reasoning, true);
+  assert.equal(card.contextWindow, 8192);
+  const { id } = await call("prompt", {
+    id: 2,
+    thinking: "high",
+    text: "Manual",
+  });
+  await done(id);
+  assert.equal(seen[0].max_tokens, 2048);
+  assert.deepEqual(seen[0].thinking, { type: "enabled", budget_tokens: 1024 });
+  await call("provider-limits", {
+    name: "custom",
+    contextWindow: 16384,
+    maxTokens: 4096,
+    thinking: "adaptive",
+  });
+  const updated = await call("state");
+  assert(!updated.modelOptions[0].levels.includes("off"));
+  await call("prompt", { id, thinking: "high", text: "Adaptive" });
+  await done(id);
+  assert.equal(seen[1].max_tokens, 4096);
+  assert.deepEqual(seen[1].thinking, { type: "adaptive" });
+  assert.deepEqual(seen[1].output_config, { effort: "high" });
+  await call("remove-provider", { name: "custom" });
+  assert.equal((await call("state")).missingDefault, true);
+  assert.equal(seen.length, 2);
+});
+
+test("owner connection checks are explicit, destination-bound and free of workspace content", async (t) => {
+  const calls = [];
+  const { dir, call, api, providerBase, token } = await agent(t, {
+    blank: true,
+    onModel({ body, req, res }) {
+      calls.push({
+        body,
+        path: req.url,
+        authenticated:
+          req.headers.authorization === "Bearer disposable-server-only" ||
+          req.headers["x-api-key"] === "disposable-server-only",
+      });
+      if (body.model === "reject")
+        return httpFailure(res, 401, "disposable-server-only");
+      if (body.model === "malformed") return res.end("OK");
+      if (body.model === "unexpected-tools") return stream(res, readAndWrite());
+      if (req.url.endsWith("/responses"))
+        return stream(res, {
+          type: "response.completed",
+          response: {
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                content: [{ type: "output_text", text: "OK" }],
+              },
+            ],
+          },
+        });
+      if (req.url.endsWith("/messages"))
+        return stream(
+          res,
+          blockStart(0, { type: "text", text: "OK" }),
+          blockStop(0),
+          { type: "message_delta", delta: { stop_reason: "end_turn" } },
+          { type: "message_stop" },
+        );
+      stream(res, chatEvent({ content: "OK" }, "stop"));
+    },
+  });
+  const invite = await call("invite", { id: 2, role: 4 });
+  const { token: guest } = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Guest",
+  });
+  await call("defaults", { id: 2, text: "Private workspace instructions." });
+  const formats = [
+    ["openai-completions", "chat/completions", "max_completion_tokens"],
+    ["openai-responses", "responses", "max_output_tokens"],
+    ["anthropic-messages", "messages", "max_tokens"],
+  ];
+  for (const [kind] of formats)
+    await call("add-provider", {
+      name: kind,
+      model:
+        kind === "openai-completions"
+          ? "alias,reject,malformed,unexpected-tools"
+          : "alias",
+      kind,
+      folder: providerBase,
+      text: "$BW_TEST_PROVIDER_KEY",
+    });
+  await api(guest, { op: "provider-targets" }, 403);
+  const targets = await call("provider-targets");
+  assert(!JSON.stringify(targets).includes("disposable-server-only"));
+  const command = ({ name, endpoint, catalog }) => ({
+    op: "check-provider",
+    kind: "start",
+    name,
+    folder: endpoint,
+    token: catalog,
+  });
+  await api(guest, command(targets[0]), 403);
+  await api(
+    token,
+    { ...command(targets[0]), folder: providerBase + "/changed" },
+    409,
+  );
+  await api(token, { ...command(targets[0]), token: "old" }, 409);
+  assert.equal(calls.length, 0);
+  async function check(target) {
+    const { pending } = await api(token, command(target));
+    assert.ok(pending);
+    const poll = { op: "check-provider", kind: "status", token: pending };
+    await api(guest, poll, 403);
+    await until(async () => !(await api(token, poll)).pending);
+  }
+  for (const [kind, path, limit] of formats) {
+    const target = targets.find((t) => t.name === kind + "/alias");
+    assert.equal(target.endpoint, providerBase + "/" + path);
+    await check(target);
+    const entry = calls.at(-1);
+    assert.equal(entry.path, "/v1/" + path);
+    assert(entry.authenticated);
+    assert.deepEqual(entry.body, {
+      stream: true,
+      model: "alias",
+      [limit]: 16,
+      [kind === "openai-responses" ? "input" : "messages"]: [
+        { role: "user", content: "Reply OK." },
+      ],
+    });
+  }
+  for (const [name, pattern] of [
+    ["reject", /HTTP 401/],
+    ["malformed", /valid model response/],
+    ["unexpected-tools", /valid model response/],
+  ]) {
+    await assert.rejects(
+      check(targets.find((t) => t.name.endsWith("/" + name))),
+      (e) =>
+        pattern.test(e.message) &&
+        !e.message.includes("disposable-server-only"),
+    );
+  }
+  assert.equal(calls.length, 6);
+  assert(
+    (await readFile(join(dir, "providers.json"), "utf8")).includes(
+      "$BW_TEST_PROVIDER_KEY",
+    ),
+  );
+  const listener = createServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const unavailable = "http://127.0.0.1:" + listener.address().port;
+  await new Promise((resolve) => listener.close(resolve));
+  await call("add-provider", {
+    name: "unreachable",
+    model: "alias",
+    kind: "openai-completions",
+    folder: unavailable,
+  });
+  await api(token, command(targets[0]), 409);
+  await assert.rejects(
+    check((await call("provider-targets")).at(-1)),
+    /Could not connect/,
+  );
+  assert.equal(calls.length, 6);
 });
 
 test("provider configuration failures stay isolated and never silently reroute an explicit default", async (t) => {
@@ -4338,12 +5062,22 @@ test("authentication headers stay private from live output through provider diag
   const headers = [
     "begin sample",
     'Authorization: Digest username="fixture-alpha", signature="fixture-beta"',
+    '  {"example":"fixture-in-scalar"}',
+    "  fixture-last",
+    "additional headers:",
     '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
     "Authorization: |2-",
     "    fixture-indented",
     "  fixture-continuation",
     "Cookie: >",
     "  fixture-cookie",
+    "headers:",
+    "  Authorization: Bearer",
+    "    fixture-folded",
+    "requests:",
+    '  - Proxy-Authorization: "Bearer',
+    '      fixture-quoted"',
+    "    next: visible sibling",
     "end sample",
   ].join("\n");
   const checkPrivate = (value) => {
@@ -4360,7 +5094,7 @@ test("authentication headers stay private from live output through provider diag
       {
         path: "preview.txt",
         content:
-          "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nX-Api-Key: >-\n  fixture-preview\nsafe tail",
+          "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nX-Api-Key: >-\n  fixture-preview\nCookie: id=sample;\n  fixture-folded-preview\nsafe tail",
       },
     ],
     [
@@ -4377,7 +5111,7 @@ test("authentication headers stay private from live output through provider diag
         return httpFailure(
           res,
           401,
-          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nAuthorization: |+\n  fixture-error\nContact support",
+          "  Proxy-Authorization: Custom fixture-iota fixture-kappa\n  Unknown account\n  Authorization: |+\n    fixture-error\n  Authorization: Bearer\n    fixture-folded-error\n  Contact support",
         );
       const [name, args] = calls[turn - 1];
       stream(
@@ -4427,7 +5161,7 @@ test("authentication headers stay private from live output through provider diag
   for (const n of [1, 2]) {
     assert.match(
       requests[n].at(-1).content,
-      /begin sample.*\[redacted\].*visible.*end sample/s,
+      /begin sample.*\[redacted\].*visible.*next: visible sibling.*end sample/s,
     );
   }
   assert.match(requests[4].at(-1).content, /blocked/i);
@@ -4480,6 +5214,38 @@ test("provider errors include redacted detail and never retry a permanent HTTP r
     await readFile(join(dir, "site.json"), "utf8"),
     /local-only|abcdefghijklmnopqrs|private-fixture/,
   );
+});
+
+test("provider redirects do not replay a model request", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn > 1)
+        return stream(res, chatEvent({ content: "Unexpected replay" }, "stop"));
+      httpFailure(res, 307, "Redirect", { Location: "/other-endpoint" });
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Try once" });
+  assert.match((await done(id)).events.at(-1).text, /HTTP 307/);
+  assert.equal(requests.length, 1);
+});
+
+test("fragmented model replies count framing across reads up to exactly 16 MiB", async (t) => {
+  const reply =
+    "data: " + JSON.stringify(chatEvent({ content: "OK" }, "stop")) + "\n\n";
+  const comment = ":" + " ".repeat(65534) + "\n";
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      for (let i = 0; i < 255; ++i) res.write(comment);
+      res.write(comment.slice(0, -reply.length - 1) + "\n");
+      res.end(reply + (turn === 1 ? "" : "\n"));
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "At the limit" });
+  assert.equal((await done(id)).events.at(-1).text, "OK");
+  await call("prompt", { id, text: "One extra byte" });
+  assert.match((await done(id)).events.at(-1).text, /16 MiB/);
+  assert.equal(requests.length, 2);
 });
 
 test("transient HTTP failures respect Retry-After and stop retrying after two attempts", async (t) => {
@@ -4581,18 +5347,31 @@ const readAndWrite = () =>
   );
 
 test("later overload and context rejections retry one request without replaying tools", async (t) => {
-  const { call, done, folder, requests, stop, start } = await agent(t, {
+  const { call, done, dir, folder, requests, stop, start } = await agent(t, {
     onModel({ res, turn }) {
       if (turn === 1)
-        return stream(res, chatEvent({ content: "Before" }, "stop"));
-      if (turn === 2) return stream(res, readAndWrite());
+        return stream(res, chatEvent({ content: "Before" }, "stop"), {
+          choices: [],
+          usage: { prompt_tokens: 20, completion_tokens: 3 },
+        });
+      if (turn === 2)
+        return stream(
+          res,
+          readAndWrite(),
+          { choices: [], usage: { prompt_tokens: 41, completion_tokens: 4 } },
+          {
+            choices: [],
+            usage: { prompt_tokens_details: { cached_tokens: 7 } },
+          },
+        );
       if (turn === 3) return httpFailure(res, 502, "After tool");
       if (turn === 4)
         return httpFailure(res, 400, "maximum context length exceeded");
-      stream(res, chatEvent({ content: "Recovered" }, "stop"), {
+      const final = {
         choices: [],
         usage: { prompt_tokens: 100, completion_tokens: 11 },
-      });
+      };
+      stream(res, chatEvent({ content: "Recovered" }, "stop"), final, final);
     },
   });
   await writeFile(join(folder, "input.txt"), "a read");
@@ -4614,8 +5393,43 @@ test("later overload and context rejections retry one request without replaying 
   assert.equal(result.usage.inputTokens, 100);
   assert.equal(result.usage.outputTokens, 11);
   assert(result.usage.omitted > 0);
+  const turn = {
+    requests: 4,
+    inputReports: 2,
+    outputReports: 2,
+    cachedReports: 1,
+    creationReports: 0,
+    inputTokens: 141,
+    outputTokens: 15,
+    cachedTokens: 7,
+    creationTokens: 0,
+  };
+  assert.deepEqual(result.usage.turn, turn);
+  assert.deepEqual(result.usage.session, {
+    ...turn,
+    requests: 5,
+    inputReports: 3,
+    outputReports: 3,
+    inputTokens: 161,
+    outputTokens: 18,
+  });
   await stop();
+  const site = join(dir, "site.json");
+  const db = JSON.parse(await readFile(site, "utf8"));
+  const room = db.places.find((p) => p.id === id);
+  for (let n = 0; n < 260; n++)
+    room.conversation.push(
+      { role: "user", text: "Query " + n },
+      { role: "assistant", text: "Reply " + n },
+    );
+  await writeFile(site, JSON.stringify(db));
   await start();
+  await call("message", { id, text: "Trigger retention" });
+  const saved = JSON.parse(await readFile(site, "utf8")).places.find(
+    (p) => p.id === id,
+  );
+  assert.equal(saved.conversation.length, 384);
+  assert.deepEqual((await call("state", { id })).usage, result.usage);
   assert.equal(await readFile(join(folder, "once.txt"), "utf8"), "once");
   assert.equal(
     (await call("state", { id })).events.filter((e) => e.kind === "tool")
@@ -4933,7 +5747,7 @@ test("Responses and Messages track reported usage without exposing it to ordinar
         {
           type: "message_delta",
           delta: { stop_reason: "end_turn" },
-          usage: { output_tokens: 9 },
+          usage: { input_tokens: 90, output_tokens: 9 },
         },
         { type: "message_stop" },
       );
@@ -4965,8 +5779,17 @@ test("Responses and Messages track reported usage without exposing it to ordinar
       [usage.inputTokens, usage.outputTokens, usage.cachedTokens],
       [input, output, cached],
     );
+    assert.equal(usage.turn.inputTokens, input);
+    assert.equal(usage.session.outputTokens, output);
+    assert.equal(usage.turn.cachedTokens, cached);
+    assert.equal(
+      usage.turn.creationTokens,
+      kind === "anthropic-messages" ? 7 : 0,
+    );
     const shared = await api(guest.token, { op: "state", id });
     assert(!shared.usage?.inputTokens);
+    assert(!shared.usage?.session?.requests);
+    assert(!shared.usage?.turn?.requests);
   }
 });
 
@@ -5234,10 +6057,18 @@ test("pending links and requests have limits and release capacity when used or d
   }
 });
 
-test("project scans yield to other clients and discard results when reads are disabled", async (t) => {
+test("a pending search respects a change in read policy and a fresh search can proceed", async (t) => {
+  // Hold the tool request at the model boundary. The companion Blood test
+  // holds an actual search result after the worker finishes, before delivery.
+  const release = Promise.withResolvers();
+  let pending = false;
   const { call, base, folder, requests, done } = await agent(t, {
-    respond: ({ messages }) =>
-      messages.at(-1).role === "user"
+    respond: async ({ messages }, round) => {
+      if (round === 1) {
+        pending = true;
+        await release.promise;
+      }
+      return messages.at(-1).role === "user"
         ? {
             calls: [
               {
@@ -5246,36 +6077,25 @@ test("project scans yield to other clients and discard results when reads are di
               },
             ],
           }
-        : { text: "Finished" },
+        : { text: "Finished" };
+    },
   });
-  // Force a full traversal with only one match. Assert ordering, not a
-  // machine-dependent time limit, by changing policy before delivery.
-  const source = "const value = 'A normal line of project source';\n".repeat(
-    10000,
-  );
-  for (let i = 0; i < 8; i++)
-    await writeFile(
-      join(folder, i + ".ts"),
-      source + (i ? "" : "// SearchTerm private result\n"),
-    );
+  await writeFile(join(folder, "note.ts"), "// SearchTerm private result\n");
   const { id } = await call("prompt", { id: 2, text: "Inspect project" });
-  const deadline = Date.now() + 10000;
-  while (true) {
-    assert(Date.now() < deadline, "search never started");
+  try {
+    await until(() => pending);
     const s = await call("state", { id });
-    assert(
-      !s.events.some((e) => e.kind === "tool" || e.kind === "tool-error"),
-      "scan completed synchronously",
-    );
-    if (s.live.tool === "code_search" && s.live.progress.includes("Searching"))
-      break;
     assert(s.rows.find((p) => p.id === id).running);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert(!s.events.some((e) => e.kind === "tool" || e.kind === "tool-error"));
+    await call("coding", { id: 2, coding: { own: true, read: false } });
+    const health = await fetch(base + "/health", {
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(health.status, 200);
+    await health.text();
+  } finally {
+    release.resolve();
   }
-  await call("coding", { id: 2, coding: { own: true, read: false } });
-  const health = await fetch(base + "/health");
-  assert.equal(health.status, 200);
-  await health.text();
   const result = await done(id);
   assert(
     result.events.some(
@@ -5882,6 +6702,32 @@ test("uploads and agent creation pin the selected directory and preserve competi
   assert.deepEqual(await readFile(join(folder, "real/file.bin")), binary);
 });
 
+test("a full directory is incomplete only when another visible entry exists", async (t) => {
+  const { call, folder } = await agent(t);
+  const path = join(folder, "directory");
+  await mkdir(path);
+  // Keep the worker pool bounded. Private paths never count toward the limit.
+  await writeFile(join(path, ".env"), "");
+  for (let i = 0; i < 4999; i += 100) {
+    await Promise.all(
+      Array.from({ length: Math.min(100, 4999 - i) }, (_, n) =>
+        writeFile(join(path, "entry" + (i + n)), ""),
+      ),
+    );
+  }
+  const browse = () => call("files", { id: 2, text: "directory" });
+  for (const count of [4999, 5000, 5001]) {
+    if (count > 4999) await mkdir(join(path, "folder" + count));
+    const listing = await browse();
+    assert.equal(listing.files.length, Math.min(5000, count));
+    assert.equal(
+      listing.files.some((f) => f.name === ".env"),
+      false,
+    );
+    assert.equal(listing.truncated, count > 5000);
+  }
+});
+
 test("uploads, downloads and file attachments require the root that the person reviewed", async (t) => {
   const { folder, call, api, token, done, requests, stop, start } =
     await agent(t);
@@ -6136,6 +6982,70 @@ test("optional provider limits default only when absent and reject malformed val
 const chatTool = (name, args, id = "map") => ({
   tool_calls: [{ index: 0, id, function: { name, arguments: args } }],
 });
+const chatMessage = (message, finish_reason = "stop") => ({
+  choices: [{ message, finish_reason }],
+});
+
+test("chat reconciles streamed text, tool arguments and refusals with a final message", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1)
+        return stream(
+          res,
+          chatEvent({ content: "Hel", ...chatTool("repo_", "{") }),
+          chatMessage(
+            { content: "Hello", ...chatTool("repo_map", "{}") },
+            "tool_calls",
+          ),
+        );
+      stream(
+        res,
+        chatEvent({ refusal: "Not" }),
+        chatMessage({ content: null, refusal: "Not today." }),
+      );
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Read the map" });
+  const state = await done(id);
+  assert.equal(state.events.at(-1).text, "Not today.");
+  assert.equal(state.events.filter((e) => e.kind === "tool").length, 1);
+  assert.equal(requests.length, 2);
+  const previous = requests[1].find((m) => m.tool_calls);
+  assert.equal(previous.content, "Hello");
+  assert.equal(previous.tool_calls[0].function.arguments, "{}");
+});
+
+test("chat refuses to write when a final message contradicts a delta", async (t) => {
+  let reply;
+  const { call, done, requests, folder } = await agent(t, {
+    onModel({ res }) {
+      const events = reply;
+      reply = [chatEvent({ content: "Executed" }, "stop")];
+      stream(res, ...events);
+    },
+  });
+  const path = "chat-final.txt";
+  const args = JSON.stringify({ path, content: "unexpected" });
+  const write = chatTool("write", args, "final");
+  const complete = chatMessage({ content: "Yes", ...write }, "tool_calls");
+  for (const delta of [
+    { content: "No" },
+    { refusal: "Yes" },
+    chatTool("write", "", "changed"),
+    chatTool("read", "", "final"),
+    chatTool("write", '{"path":"other', "final"),
+  ]) {
+    reply = [chatEvent(delta), complete];
+    const before = requests.length;
+    const { id } = await call("prompt", { id: 2, text: "Check the message" });
+    const state = await done(id);
+    await assert.rejects(readFile(join(folder, path)), { code: "ENOENT" });
+    assert.equal(state.events.at(-1).kind, "error");
+    assert(!state.events.some((e) => e.kind === "tool"));
+    assert.equal(requests.length, before + 1);
+  }
+});
+
 test("chat rejects contradictory and late choices before dispatch and accepts usage trailers", async (t) => {
   let reply;
   const { call, done, requests } = await agent(t, {
@@ -6783,8 +7693,170 @@ test("supported thinking options distinguish explicit off, provider defaults and
   assert.equal(seen[6].reasoning_effort, undefined);
 });
 
+// Use the pinned server and Node's HTTP client. Host and Origin are test
+// inputs only. Every connection goes directly to this fixture's loopback port.
+function admissionRequest(
+  base,
+  token,
+  headers,
+  body,
+  length = Buffer.byteLength(body),
+) {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        hostname: "127.0.0.1",
+        port: new URL(base).port,
+        path: "/api",
+        method: "POST",
+        agent: false,
+        setHost: false,
+        signal: AbortSignal.timeout(10000),
+        headers: [
+          ...headers,
+          "Authorization",
+          "Bearer " + token,
+          "Content-Length",
+          String(length),
+        ],
+      },
+      (res) => {
+        res.resume();
+        res.once("end", () =>
+          resolve({
+            status: res.statusCode,
+            application: Boolean(res.headers["content-security-policy"]),
+          }),
+        );
+        res.once("error", reject);
+      },
+    );
+    req.once("error", reject);
+    req.end(body);
+  });
+}
+
+test("HTTP admission accepts exact browser and native origins and refuses invalid headers without saving", async (t) => {
+  const proxy = "workspace.invalid:8443";
+  const { base, token, dir } = await agent(t, { host: proxy });
+  const { host, port } = new URL(base);
+  const local = "localhost:" + port;
+  const origin = "https://" + proxy;
+  const json = ["Content-Type", "application/json"];
+  const state = JSON.stringify({ op: "state" });
+  const edit = JSON.stringify({
+    op: "edit",
+    id: 3,
+    version: 1,
+    text: "Rejected",
+  });
+  for (const headers of [
+    ["Host", host, "Origin", base],
+    ["Host", local, "Origin", "http://" + local],
+    ["Host", proxy, "Origin", origin],
+    ["Host", host],
+    ["Host", local],
+    ["Host", proxy],
+  ])
+    assert.deepEqual(
+      await admissionRequest(base, token, [...headers, ...json], state),
+      { status: 200, application: true },
+    );
+
+  const path = join(dir, "site.json");
+  const original = await readFile(path);
+  for (const [label, headers, status, application] of [
+    ["missing host", json, 400, false],
+    ["empty host", ["Host", "", ...json], 400, false],
+    ["two hosts", ["Host", host, "Host", proxy, ...json], 400, false],
+    ["invalid port", ["Host", "localhost:0", ...json], 400, false],
+    ["wrong port", ["Host", "localhost:1", ...json], 403, true],
+    ["unconfigured host", ["Host", "other.invalid", ...json], 403, true],
+    ["host case", ["Host", proxy.toUpperCase(), ...json], 403, true],
+    ["local alias", ["Host", local, "Origin", base, ...json], 403, true],
+    [
+      "proxy scheme",
+      ["Host", proxy, "Origin", "http://" + proxy, ...json],
+      403,
+      true,
+    ],
+    [
+      "proxy port",
+      ["Host", proxy, "Origin", "https://workspace.invalid", ...json],
+      403,
+      true,
+    ],
+    ["path", ["Host", proxy, "Origin", origin + "/", ...json], 403, true],
+    ["opaque", ["Host", host, "Origin", "null", ...json], 403, true],
+    ["empty", ["Host", host, "Origin", "", ...json], 403, true],
+    ["blank", ["Host", host, "Origin", " \t ", ...json], 403, true],
+    ["invalid bytes", ["Host", host, "Origin", "\xff", ...json], 403, true],
+    [
+      "two origins",
+      ["Host", host, "Origin", base, "origin", "null", ...json],
+      403,
+      true,
+    ],
+    ["missing media type", ["Host", host], 400, true],
+    ["empty media type", ["Host", host, "Content-Type", ""], 400, true],
+    [
+      "two media types",
+      ["Host", host, ...json, "Content-Type", "text/plain"],
+      400,
+      true,
+    ],
+  ]) {
+    const reply = await admissionRequest(base, token, headers, edit);
+    assert.deepEqual(reply, { status, application }, label);
+    assert((await readFile(path)).equals(original), label);
+  }
+});
+
+test("HTTP body limit distinguishes parser rejection from application validation", async (t) => {
+  const { base, dir, token } = await agent(t);
+  const path = join(dir, "site.json");
+  const original = await readFile(path);
+  const headers = [
+    "Host",
+    new URL(base).host,
+    "Content-Type",
+    "application/json",
+  ];
+  const limit = 6 * 1024 * 1024;
+  assert.deepEqual(
+    await admissionRequest(
+      base,
+      token,
+      headers,
+      '{"op":"state"}'.padEnd(limit - 1),
+    ),
+    { status: 200, application: true },
+  );
+  // An oversized declaration is rejected before the server reads a body.
+  assert.deepEqual(
+    await admissionRequest(base, token, headers, "", limit + 1),
+    { status: 413, application: false },
+  );
+  assert.deepEqual(
+    await admissionRequest(base, token, headers, "{".padEnd(limit)),
+    { status: 400, application: true },
+  );
+  assert((await readFile(path)).equals(original));
+  const edit = JSON.stringify({
+    op: "edit",
+    id: 3,
+    version: 1,
+    text: "At the limit",
+  });
+  assert.deepEqual(
+    await admissionRequest(base, token, headers, edit.padEnd(limit)),
+    { status: 200, application: true },
+  );
+  assert.equal(JSON.parse(await readFile(path)).places[2].text, "At the limit");
+});
+
 test("API JSON media types accept explicit UTF-8 while rejecting unsupported payloads", async (t) => {
-  const { api, token } = await agent(t);
+  const { api, token, dir } = await agent(t);
   for (const type of [
     "application/json",
     "application/json; charset=utf-8",
@@ -6795,6 +7867,8 @@ test("API JSON media types accept explicit UTF-8 while rejecting unsupported pay
       1,
     );
   }
+  const path = join(dir, "site.json");
+  const original = await readFile(path);
   for (const type of [
     "text/plain",
     "application/jsonp",
@@ -6802,7 +7876,10 @@ test("API JSON media types accept explicit UTF-8 while rejecting unsupported pay
     "application/json; charset=utf-8; charset=ascii",
     "application/json; json",
   ]) {
-    await api(token, { op: "state" }, 400, { "Content-Type": type });
+    await api(token, { op: "edit", id: 3, version: 1, text: "Rejected" }, 400, {
+      "Content-Type": type,
+    });
+    assert((await readFile(path)).equals(original));
   }
 });
 
@@ -6967,6 +8044,72 @@ test("zero and skipped-only test runs stay unverified and unknown output is labe
       assert.match(report, /Unverified/);
       assert.equal(requests.length, before + 3);
     }
+  }
+});
+
+test("Go verification credits the changed package only after a nonempty run at its current revision", async (t) => {
+  let name;
+  const { call, dir, done, folder, requests } = await agent(t, {
+    toolPath: true,
+    respond: ({ messages }) => {
+      if (messages.at(-1).content === "Check " + name)
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "pkg/" + name + ".go", content: "package pkg\n" },
+            },
+            { name: "bash", args: { command: "go test -count=1 ./..." } },
+          ],
+        };
+      return { text: "Explained." };
+    },
+  });
+  await writeFile(join(folder, "go.mod"), "module example.test/demo\n");
+  await mkdir(join(dir, "../tools"));
+  for (const [label, script, expected] of [
+    [
+      "passing",
+      "echo 'ok example.test/demo/pkg 0.003s'",
+      /Passed · project tests/,
+    ],
+    ["unrelated", "echo 'ok example.test/demo/other 0.003s'", /Unverified/],
+    [
+      "empty",
+      "echo '? example.test/demo/pkg [no test files]'\necho 'ok example.test/demo/other 0.003s'",
+      /No tests ran/,
+    ],
+    [
+      "changed",
+      "echo '// edited by test' >> pkg/changed.go\necho 'ok example.test/demo/pkg 0.003s'",
+      /Unverified/,
+    ],
+    [
+      "failed",
+      "echo 'FAIL example.test/demo/pkg 0.001s'\nexit 1",
+      /Failed · project tests/,
+    ],
+  ]) {
+    name = label;
+    await writeFile(join(dir, "../tools/go"), "#!/bin/sh\n" + script + "\n", {
+      mode: 0o700,
+    });
+    const before = requests.length;
+    const { id } = await call("prompt", { id: 2, text: "Check " + label });
+    const approval = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: approval.id, flag: true });
+    const result = await done(id);
+    const report = result.events.find((e) => e.kind === "verification").text;
+    assert.match(report, expected);
+    if (label !== "passing")
+      assert.doesNotMatch(report, /Passed · project tests/);
+    const reminders = requests
+      .slice(before)
+      .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
+    assert.equal(reminders.length, label === "passing" ? 0 : 1);
+    assert.equal(result.events.at(-1).text, "Explained.");
   }
 });
 
@@ -7234,9 +8377,12 @@ test("Git review binds results to the requesting device and current file revisio
   const request = { op: "changes", id: 2, text: "note.txt" };
   const { pending } = await api(token, request, 202);
   await api(other, { ...request, token: pending }, 403);
-  await new Promise((resolve) => setTimeout(resolve, 450));
-  await writeFile(join(folder, "note.txt"), "This changed after the review\n");
+  // A completed HTTP fetch consumes the ticket. The worker barrier test
+  // additionally edits between completion and collection of an unused ticket.
+  const first = await api(token, { ...request, token: pending });
+  assert.match(first.patch, /\+Another/);
   await api(token, { ...request, token: pending }, 409);
+  await writeFile(join(folder, "note.txt"), "This changed after the review\n");
   assert.match((await call("changes", request)).patch, /\+This changed/);
 });
 
@@ -7261,7 +8407,7 @@ test("Git review keeps status when a non-shallow parent object is unavailable", 
   await api(token, { op: "changes", id: 2, name: head }, 400);
 });
 
-async function workspaceUpdate(base, key, id, previous) {
+async function workspaceUpdate(base, key, id, previous, options = {}) {
   const r = await fetch(base + "/api", {
     method: "POST",
     headers: {
@@ -7277,11 +8423,87 @@ async function workspaceUpdate(base, key, id, previous) {
       token: previous?.instance,
       after: previous?.revision,
       cursor: previous?.cursor,
+      ...options,
     }),
   });
   assert.equal(r.status, 200);
   return { ...(await r.json()), instance: r.headers.get("x-instance") };
 }
+
+test("unchanged documents require the same viewer, instance, item, version and cursor", async (t) => {
+  const { base, token, call, api, stop, start } = await agent(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id: 2, role: 1 })).token,
+  });
+  const text = "# Shared document\n\n" + "fixture-101 ".repeat(12000);
+  await call("edit", { id: 3, version: 1, text });
+  const read = (key, previous, options) =>
+    workspaceUpdate(base, key, 3, previous, options);
+  const first = await read(guest.token);
+  assert.equal(first.text, text);
+  assert.match(first.html, /Shared document/);
+  const initialNative = await read(guest.token, undefined, {
+    kind: "native-delta",
+  });
+  assert.equal(initialNative.text, text);
+  assert.equal(initialNative.html, "");
+  const id = (await call("create", { kind: "session", id: 2, name: "Updates" }))
+    .id;
+  const before = await read(guest.token);
+  await call("message", { id, text: "One" });
+  await call("state", { id: 3, name: "second-client" });
+  for (const kind of ["delta", "native-delta"]) {
+    const next = await read(guest.token, before, { kind, version: 2 });
+    assert.equal(next.unchangedContent, true);
+    assert.equal(next.partialRows, true);
+    assert.deepEqual(
+      next.rows.map((r) => r.id),
+      [id],
+    );
+    assert.equal(next.text, "");
+    assert.equal(next.html, "");
+    assert(next.online.some((p) => p.frame === "second-client"));
+  }
+  const legacy = await read(guest.token, before);
+  assert.equal(legacy.text, text);
+  assert.equal(legacy.html, first.html);
+  for (const change of [
+    { cursor: "wrong" },
+    { subject: 1 },
+    { token: "prior-server" },
+    { version: 1 },
+  ]) {
+    const fresh = await read(guest.token, legacy, { version: 2, ...change });
+    assert.equal(fresh.unchangedContent, false);
+    assert.equal(fresh.partialRows, false);
+    assert.equal(fresh.text, text);
+  }
+  const other = await read(token, before, { version: 2 });
+  assert.equal(other.who, 1);
+  assert.equal(other.partialRows, false);
+  assert.equal(other.unchangedContent, false);
+  await call("edit", { id: 3, version: 2, text: "" });
+  const empty = await read(guest.token, legacy, { version: 2 });
+  assert.equal(empty.unchangedContent, false);
+  assert.equal(empty.text, "");
+  await stop();
+  await start();
+  const restarted = await read(guest.token, empty, { version: 3 });
+  assert.equal(restarted.unchangedContent, false);
+  assert.equal(restarted.partialRows, false);
+  await call("grant", { id: 2, subject: guest.id, role: 0 });
+  const revoked = await read(guest.token, restarted, {
+    version: 3,
+    kind: "native-delta",
+  });
+  assert.equal(revoked.unchangedContent, false);
+  assert.equal(revoked.partialRows, false);
+  assert.equal(revoked.selected, 0);
+  assert.equal(revoked.text, "");
+  assert.deepEqual(revoked.rows, []);
+});
 
 test("workspace polls return changed rows, count requests and refresh the tree on ACL changes", async (t) => {
   const { base, token, api, call, stop, start, dir } = await agent(t);
@@ -7612,8 +8834,10 @@ test("another user's traffic cannot evict a valid send receipt", async (t) => {
 });
 
 test("unknown site metadata blocks startup and backup without changing the snapshots", async (t) => {
-  const { dir, start, stop, cli } = await setup(t);
+  const { dir, probeStartup, stop, cli } = await setup(t);
   await stop();
+  // Reproduce another fixture taking the port before validation begins.
+  const occupied = (await reservePort(t)).address().port;
   const source = join(dir, "site.json");
   const history = join(dir, "history-1.json");
   const original = JSON.parse(await readFile(source, "utf8"));
@@ -7628,7 +8852,7 @@ test("unknown site metadata blocks startup and backup without changing the snaps
     change(db);
     const bytes = JSON.stringify(db, null, 2);
     await writeFile(source, bytes);
-    await assert.rejects(start(), /site|snapshot/i);
+    await assert.rejects(probeStartup(occupied), /site|snapshot/i);
     assert.throws(() => cli("backup"), /site|snapshot/i);
     assert.equal(await readFile(source, "utf8"), bytes);
     assert.equal(await readFile(history, "utf8"), "original history");

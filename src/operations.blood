@@ -1,0 +1,84 @@
+namespace bloodwaffle
+
+// Host-only diagnostics. Use only fixed categories and numeric installation
+// IDs. Never serialize a request, a tool call, an error or a workspace item.
+@derive(std.Json)
+struct OperationalEvent {
+    time: u64, actor: u64, operation: str, outcome: str, target: u64, subject: u64
+}
+
+// Called under the workspace mutex or the startup directory lock. This
+// independent, best-effort file must never affect a transaction result.
+fn operation(cfg: Config, now: u64, actor: u64, category: str, outcome: str,
+    target: u64 = 0, subject: u64 = 0) needs { std.sys.Fs } {
+    if !cfg.operationalEvents { return }
+    let path = "${cfg.dir}/operations.json"
+    let log: Vec<OperationalEvent> = []
+    match try std.sys.Fs.read_regular_bounded_nofollow(path, 65536) {
+        .Ok(bytes) => {
+            let text = bytes.to_str() ?? return
+            log = std.json.decode<Vec<OperationalEvent>>(text) ?? return
+        }
+        .Err(e) => if !(e.kind is .NotFound) { return }
+    }
+    if log.len() >= 256 { log.drop_front(log.len() - 255) }
+    log.push(OperationalEvent { time: now, actor, operation: category.clone(), outcome: outcome.clone(), target, subject })
+    let text = std.json.encode(log)
+    if text.len() > 65536 { return }
+    let .Ok(file) = try std.sys.AtomicFile.create(path, 384) else { return }
+    if (try file.write_all(text)).is_err() {
+        std.sys.AtomicFile.abort(move file)
+        return
+    }
+    std.sys.AtomicFile.commit(move file) ?? ()
+}
+
+fn note_save(cfg: Config, now: u64, actor: u64, state: Publication, target: u64 = 0) needs { std.sys.Fs } {
+    if state == .Durable { return }
+    operation(cfg, now, actor, "save", if state == .Pending { "sync-pending" } else { "failed" }, target)
+}
+
+fn checked_save(cfg: Config, now: u64, actor: u64, db: Site) -> Publication needs { std.sys.Fs } fails { Problem } {
+    let saved = checkpoint(db, cfg.dir)
+    note_save(cfg, now, actor, saved)
+    published(saved)?
+}
+
+// Allowlist operations and select only the IDs meaningful for each one.
+fn note_change(cfg: Config, now: u64, who: u64, a: Action, result: Answer, state: Publication) needs { std.sys.Fs } {
+    if !cfg.operationalEvents || state == .Unpublished { return }
+    let status = if state == .Durable { "committed" } else { "sync-pending" }
+    let actor = if a.op == "join" && who == 0 { result.id } else { who }
+    let (category, target, subject) = match a.op {
+        "grant" => (if a.role == 0 { "remove-grant" } else { "grant" }, a.id, a.subject)
+        "inherit" | "withdraw" | "dismiss" | "approve" | "approve-plan" => (a.op.clone(), a.id, a.subject)
+        "work" => (if a.flag { "enable-work" } else { "disable-work" }, 0u64, a.subject)
+        "block" => (if a.flag { "block" } else { "unblock" }, 0u64, a.subject)
+        "member" => (if a.flag { "add-member" } else { "remove-member" }, a.id, a.subject)
+        "privacy" => (if a.flag { "isolate" } else { "share-inherited" }, a.id, 0u64)
+        "retire" => ("retire", 0u64, a.subject)
+        "logout" | "logoutAll" => (a.op.clone(), 0u64, 0u64)
+        "pair" | "group" | "join" | "accept-invitation" => (a.op.clone(), result.id, 0u64)
+        "invite" | "coding" | "revoke" => (a.op.clone(), a.id, 0u64)
+        _ => return
+    }
+    operation(cfg, now, actor, category, status, target, subject)
+}
+
+test "operational events keep only the latest 256 records and skip unsafe destinations" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site")?
+        let cfg = Config { dir: "/site", folder: "/project", operationalEvents: true }
+        for n in 1..261 { operation(cfg, n, OWNER, "grant", "committed", 2, 4) }
+        let path = "/site/operations.json"
+        let contents = std.sys.Fs.read_text(path)?
+        let log = std.json.decode<Vec<OperationalEvent>>(contents)?
+        assert log.len() == 256 && log[0].time == 5 && log[255].time == 260
+        assert contents.len() <= 65536
+        for bad in ["invalid", std.text.repeat("x", 65537)] {
+            std.sys.write_text(path, bad)?
+            operation(cfg, 261, OWNER, "grant", "committed", 2, 4)
+            assert std.sys.Fs.read_text(path)? == bad
+        }
+    }
+}

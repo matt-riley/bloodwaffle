@@ -6,9 +6,16 @@ Bloodwaffle is a self-hosted coding workspace for small, trusted teams. Ask the 
 
 One executable bundles the **[Blood](https://github.com/anomalyco/blood)** server, coding agent and browser client. Bring a local or hosted model for coding. Chat, shared documents and live HTML widgets work without one.
 
-![Bloodwaffle workspace with a session composer and shared spaces](docs/workspace.png)
+## Start working
 
-> **Early software.** Start with a disposable project in a container or under a dedicated account. Granting **machine access** lets someone run commands with the server account’s full permissions, including outside the project folder. Read [permissions and hosting](docs/hosting.md) before sharing.
+1. **Choose a server.** Run the [Mac app or CLI](#install-with-homebrew) locally, or [host your own with Compose](#run-with-docker-compose). The server stores workspace data in `~/.bloodwaffle` by default. Project edits go to the selected folder, initially `~/Bloodwaffle` for the Mac app or `/workspace` in Compose. This is early software. Start with a disposable project under a dedicated account or in a container.
+2. **Choose who can run commands.** Invite a Participant to chat and request runs. Grant [machine access](docs/hosting.md#access-and-sharing) only to people you trust with the entire server account. The shell can reach outside the project.
+3. **Connect a model.** As owner, open Settings and choose **Providers** on Mac or **Model providers** in the browser. Add the [endpoint, model ID and optional server key reference](docs/hosting.md#model-providers). Pick a model with streaming and tools. Prompts and tool results go to that provider.
+4. **Review a turn.** Under **Coding tools**, enable **Review every write, edit and Bash command**. Choose **Plan** and ask “How could we improve the setup instructions?” Open **Review plan**. Approve only the revision and tool previews you understand. Check **Changes** and **Verification** afterward.
+
+Lost the owner link? Run `bloodwaffle login` on the host or repeat the Compose login command below. After an interrupted run, [inspect the project before retrying](docs/hosting.md#interrupted-turns). [Back up the site, provider settings and project separately](docs/hosting.md#back-up-and-restore).
+
+![Bloodwaffle workspace with a session composer and shared spaces](docs/workspace.png)
 
 ## Run with Docker Compose
 
@@ -19,7 +26,7 @@ docker compose up -d --build --wait
 docker compose exec bloodwaffle bloodwaffle login
 ```
 
-Open the one-use link in the same machine’s browser within 15 minutes. The Compose service publishes only `127.0.0.1:8798`. It keeps application data and `/workspace` in separate named volumes. Use `docker compose stop` to stop it. [Hosting instructions](docs/hosting.md) cover mounting a repository, remote HTTPS access and backups.
+Open the one-use link in the same machine’s browser within 15 minutes. The Compose service publishes only `127.0.0.1:8798`. The `home` volume holds `/home/waffle/.bloodwaffle` and the separate `workspace` volume holds `/workspace`. Use `docker compose stop` to stop it. [Hosting instructions](docs/hosting.md) cover mounting a repository, remote HTTPS access and backups.
 
 ## Install with Homebrew
 
@@ -40,11 +47,11 @@ The app includes its own server. You can install both packages and use them toge
 
 Each CLI keg includes `NOTICE.txt` alongside `LICENSE`. The app carries the same notices in `Contents/Resources/NOTICE.txt`.
 
-When the cask displays a **Gatekeeper warning**, the Mac app is ad-hoc signed and has no Apple notarization. This includes v0.1.1. [Gatekeeper](https://support.apple.com/en-us/102445) may block it. You can [build the app locally](#build-from-source) or use the CLI with a browser.
+Check the cask caveats for the version you install. The cask warns when its app is ad-hoc signed without Apple notarization. [Gatekeeper](https://support.apple.com/en-us/102445) may block it. You can [build locally](#build-from-source) or use the CLI with a browser. Releases with Developer ID signing require Apple notarization and Gatekeeper checks on both Mac architectures. See the [signing policy](docs/mac-releases.md).
 
 ## Run a binary
 
-Choose the matching archive from [Releases](https://github.com/matt-riley/bloodwaffle/releases) when available, or download a successful build from [Actions](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml). Extract the tarball and run the command from the extracted directory.
+Choose the matching archive from [Releases](https://github.com/matt-riley/bloodwaffle/releases) and verify it against the release's `checksums.txt`. [Actions](https://github.com/matt-riley/bloodwaffle/actions/workflows/release.yml) keeps successful build archives for seven days. Extract the tarball and run the command from the extracted directory.
 
 **Linux** builds target Ubuntu 24.04 on ARM64 and x86-64. CI builds on this baseline and runs the extracted CLI in a clean Ubuntu 24.04 image for each architecture. Install `ca-certificates`, `bash`, [libcurl4t64](https://packages.ubuntu.com/noble/libcurl4t64) and [libssl3t64](https://packages.ubuntu.com/noble/libssl3t64). For other distributions, check for glibc with `GLIBC_ABI_DT_RELR`, the OpenSSL variant of libcurl with `CURL_OPENSSL_4`, and libcrypto with `OPENSSL_3.0.0`. The Ubuntu 22.04 loader lacks the required RELR support. On older systems use the container or build from source.
 
@@ -58,100 +65,13 @@ Bloodwaffle backs up the site before trimming history or upgrading its stored fo
 
 The macOS archives also include **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. When you quit the app that started the server, choose whether to keep it running for other clients and active turns. A client that attached to a running server exits without stopping it. The release archive and cask contain the same app. Ordinary CI builds are always ad-hoc signed.
 
-### Native Mac workspace
+## Native Mac workspace
 
-The native SwiftUI app shows the workspace tree, selected conversation and a collapsible details pane. Select a space and send a prompt or team message to create a session. Use **⇧⌘N** to name a session first. **⌘Return** sends, **⌘R** refreshes and **⌥⌘I** toggles details. By default unsent messages stay in memory per window and session. Turn on **Settings → Drafts → Restore conversation drafts on this Mac** to recover text and audience on this Mac. Review restored messages and reselect any planning action before sending. Attachments stay in memory. If the app closes, review the recovered text and reattach any missing files.
-
-Open the selected item’s actions with **⇧⌘.** or right-click it. Choose **New Space** to create a child, optionally choosing a project folder as owner. You can rename, pin or archive items here. Pins are personal. Archiving hides a branch and stops its active turns. In **Archive**, restore the parent before an archived child.
-
-Press **⌘K** to search the workspace. Use ↑ and ↓ and press Return to reveal a matching item or message. Press Escape to return to your draft. In **View**, **⌘[** goes back, **⌘]** goes forward, **⌘0** opens Home and **⌃⌘S** toggles the sidebar. Each window has its own history. In the file editor, Back and Forward move between file locations.
-
-Blood starts or attaches to the local server and passes a one-use owner sign-in to Swift. Use **File → Open Workspace Link** (⌘O) to paste an invitation or a device sign-in link. Check the destination before continuing. Choose a display name to join in a separate window, or accept an invitation into the current account on the same server. **⌘N** opens another window for the active account. The app restores only local owner windows after a restart.
-
-Choose **Share** in an item’s actions to see who can read it. An Admin can invite someone to a single item without sharing its parent. Choose a role and copy the one-use link. It expires in 24 hours. An Admin can also create a private item or change inheritance. Review the [access rules](docs/hosting.md#access-and-sharing) before changing roles.
-
-Open **Settings → Account** to edit your name, check devices, revoke access or create a one-use 15-minute sign-in link. Anyone with that link can sign in as you. In **Settings → People**, the owner can manage groups, block accounts and grant machine access. Machine access lets people use the agent and a shell under the server account wherever they have Participant rights. Invitations never grant it.
-
-To set up the agent on macOS, choose **Set up provider** or press **⌘,** and select **Providers → Add provider**. Enter the [base URL, model IDs and optional server key reference](docs/hosting.md#model-providers). **Use local server** fills in an example loopback address. Adjust its port before saving. Saving checks the configuration. Sending the first prompt contacts the provider.
-
-In **Settings → Agent**, choose a space, session or Global under **Applies to**. Set the default model, thinking level and instructions, then save. Choose a folder for a space and review its files before enabling project instructions. **Coding tools** controls file access, Bash, confirmations and output limits. A session inherits its parent’s tools until you override them.
-
-The model menu shows the effective model and thinking level. Choose **Inherit** to follow the parent or **Provider default** to send no explicit effort. Switching providers may share earlier messages and tool results with the new provider. Open Details to see context limits and the last request’s usage. Under **Providers → Limits**, adjust limits for a managed provider.
-
-Choose a starter in an empty agent composer, type `@` for documents and trusted project skills, or type `/` at the start for templates. Use the arrow keys to select, Return or Tab to insert and Escape to dismiss. Edit the text before sending.
-
-Use the paperclip, drag files or paste files from Finder to attach local copies to a prompt. In **Files**, select **Attach to prompt** for a project file. A local attachment never creates a project file. Choose up to eight items totalling 4 MiB. UTF-8 text is limited to 256 KiB per item. Images can be PNG, JPEG, GIF or WebP. The model receives attachments and everyone in the session can read the prompt and replies.
-
-Select **Ask agent** in the composer and press **⌘Return** to send. If the reply is lost, retry the unchanged draft to recover the original submission. Editing the message or switching its audience starts a new submission. In a long conversation, scroll up to read older messages and choose **Latest** to follow the live turn again. Expand a tool call to inspect its arguments, result or error. In **Settings → Coding tools**, enable **Review every write, edit and Bash command** to check each operation. Turning it off leaves mandatory reviews and server blocks in place.
-
-During a turn, choose **Steer agent** to guide the next step and skip pending calls, **Queue follow-up** to wait for the turn to finish, or **Message team** to chat. These choices send text only. Attachments stay in your draft. After an interruption, check the delivery label. With an idle session and an empty composer, **Edit and resend** restores your unsent text for review. A message marked **Delivery unconfirmed** may already have reached the provider.
-
-When the agent pauses, choose **Review** above the composer. Check the project folder, any warning and the proposed action. Edits show each requested replacement. Writes show the full proposed file, which can replace existing contents. **Approve once** allows just that call, **Decline** refuses it and **Later** leaves the agent waiting. Participants without machine access can choose **Request a run** or **Request a plan** in a session. Everyone in the session can read the request. A reviewer with machine access opens **Awaiting approval** in the sidebar, selects a session and chooses **Run request** or **Decline**. A plan uses read-only tools. The model receives nothing until a reviewer approves.
-
-Open **Changes** (⇧⌘G) from the workspace or project editor. In **Local changes**, select an **Unstaged** file to compare the saved copy with the index. **Stage File** stages the whole saved file, including any edits that were already on disk. Unsaved editor drafts stay out. Select a **Staged** file to see what would go into the commit relative to HEAD. **Unstage File** leaves the copy on disk alone. Confirm the repository and file for each index change. Local Git settings and filters can run commands. Incomplete reviews stay read-only. A file with both kinds of edits appears in both lists.
-
-Enter a commit message and choose **Review Commit** (⌘Return). Check the project, branch and every staged path, including anything staged outside the app. Choose **Commit** to create a local commit, then **View commit** to inspect the result. Committing leaves remotes unchanged. Use the comparison menu for the whole working tree against HEAD or a recent commit. See [Git review and commits](docs/features.md#git-review-and-commits) for prerequisites and limits.
-
-In **Changes → Local changes**, open **Branches & Sync** (⇧⌘B) to create, switch, rename and delete merged local branches or check out a remote branch. Choose **Add Remote** if you need to connect an existing repository. **Fetch** updates the branch list. **Pull** fetches the upstream and lets you review incoming commits before a fast-forward. **Push** or **Publish** shows the exact destination before sending commits. See [Branches and sync](docs/features.md#branches-and-sync) for tracking, authentication and safeguards.
-
-Choose **Files** or press **⇧⌘E** to switch between the conversation and project files. Open a folder, filter its entries and select a file to preview it. The folder menu jumps to any parent. Use **Refresh files** after editing from the terminal. Each directory lists up to 5,000 entries. The app previews UTF-8 text up to 512 KiB and common raster images up to 4 MiB.
-
-Quick Open and project search require a server that advertises project search. Older running servers still support the sidebar filter. From a workspace or the project editor, press **⌘P** for **Quick Open**. Type a file name, part of a path or an abbreviation. Add a line and optional column to jump directly, for example `src/main.blood:42:8`. Use ↑ and ↓ to choose a result, Return to open it or Escape to cancel.
-
-Press **⇧⌘F** to search text across the project. Toggle **Aa** for case sensitivity, **Word** for whole words or `.*` for regular expressions. Opening a match selects it in the file. Search reads saved files, so save changes first if you want them included. Refresh with **⌘R** if a file changes. The [feature guide](docs/features.md#coding) describes search limits and exclusions.
-
-In a project text preview or editor, press **⌃G** and enter a line or `line:column`. Both numbers start at 1. The editor’s line and column readout also opens this control.
-
-Select a writable project text file and choose **Edit** (⌘E). **Vim** shares the document editor’s motions and preference. The preview and editor highlight common languages including Blood, Swift, JavaScript, TypeScript, Python, shell and JSON. Other files open as plain text. Quick Open and project search open files in tabs. A dot marks an unsaved draft.
-
-- Use **⇧⌘[** and **⇧⌘]** to switch tabs, or choose a path from the open tabs menu. **⌘W** closes the active tab. **Close Editor** returns to the workspace.
-- Press `⌘\` to split or join the editor. With one tab open, use **⌘P** to choose the second file. You can also right-click a different tab and choose **Open Beside**. Drag the divider to resize the panes. Click a pane or press `⇧⌘\` to switch focus.
-- Use **⌘[** and **⌘]** to go back and forward between locations in open tabs, including search matches and line jumps.
-- Press **⌘S** to save the active file or **⌥⌘S** to save all edited tabs. Save All stops at the first file that needs attention. Earlier saves remain on disk.
-
-To pick up where you left off, quit with **⌘Q** while the editor is open. On launch, each window returns to its selected space or session. The editor reopens the tabs in order, restores the split and focused pane, and remembers selections, scroll positions and Back and Forward history. Closing a tab or choosing **Close Editor** removes it from the next launch.
-
-Each edit to a project file updates a [private recovery copy](docs/hosting.md#native-mac-recovery). After a crash, or when you choose **Keep Draft** while quitting, the editor reopens unsaved tabs marked **Recovered**. The project files stay untouched until you save. If the original is missing or no longer editable, use **Copy Draft** to take the text elsewhere.
-
-If a session was archived in another window, restore it, select it and choose **Recover Files** in the original project.
-
-On close or quit, review each unsaved document and file. **Save** writes your changes. A conflict keeps the editor open. **Cancel** prevents pending discards in all windows. The app asks before discarding unsent messages and never sends them during quit. Saving a tab, undoing back to the saved text or confirming a discard clears that tab’s recovery copy.
-
-The Mac app watches the open folder, selected preview and every editor tab, including hidden tabs. When the agent or another tool changes a file with no unsaved edits, the editor reloads it. Choose **Review Changes** to compare the previous and current versions. Press **⌘R** in the editor to recheck all open files. To follow edits across the project, open **Changes** and select **Working tree**. The **Live** indicator means the file list and selected patch refresh automatically.
-
-If you have unsaved edits, the editor keeps your draft and blocks saving that file. Choose **Review Merge** to compare the original, your draft and the file on disk. Separate line changes combine automatically in the preview. For each conflict, choose **Use Mine**, **Use Disk**, **Keep Both** or **Use Original**. **Apply Merge** updates your draft. You can undo it with **⌘Z**, make further edits or press **⌘S** to write the result.
-
-If the file changes again during review, choose **Refresh Review**. Choices for unchanged sections carry over. For a manual merge, use **Show First Difference**, edit your draft and choose **Keep My Draft**. This keeps the entire draft for your next save, including any changes you made by hand. Older recovery copies without the original text require this manual path.
-
-Project files use the filesystem and Git for history. The editor requires machine access and an updated server, and supports existing regular files owned by the server user. Linked files, binary files and images are read-only.
-
-Choose **Terminal** or press **Control + backtick** to open or close a shell beneath the conversation or file browser. Drag the divider to resize it. Switching between Files and the conversation keeps the shell running. Switching sessions or spaces, changing the project folder or closing the window ends it. Lost terminal replies retry up to three times on the same shell. **Restart** opens a fresh shell after exit and clears any pending input. The shell starts in the project root and runs with the server user's permissions. It can access files outside the project. Agent tool approvals do not apply to commands you type.
-
-Choose **New document** (⇧⌘D) in a space or session to create a shared Markdown document. For an existing document, choose **Edit** (⌘E), then **Preview** to check the formatting and **Save** (⌘S) to publish a revision. **Source** shows the raw text and **History** opens saved versions. Select an earlier version and choose **Restore as New Revision** to copy it to the end of the history. Restoring a plan requires a fresh approval before implementation. If a teammate saves first, compare their text with your draft, merge the changes you want and choose the newer version as your base before saving. The limit is 256 KiB per document.
-
-Turn on **Vim** in the document editor for inline motions. The app remembers your preference. Press `i` to insert text, Escape for Normal mode, `v` for Visual or `V` for whole lines. Try `3w`, `gg`, `G`, `%`, `ciw`, `dd`, `yy`, `p` and `u`. These are native key bindings with a local yank register. Use ⌘S to save. Vim configuration files, plugins and Ex commands are unsupported.
-
-Choose **Plan** in the composer, describe the task and press ⌘Return. The agent can use read and search tools while planning. Use **Review plan** to edit the draft, **Revise plan** to ask the agent for changes or **Exit plan** to leave it unimplemented. Include a Verification heading with at least one check. Choose **Approve v… and implement** and confirm the displayed source. If the plan changes, review the latest revision before approving it. Implementation returns to the session and uses its normal tool permissions.
-
-In **Files**, choose **Upload Here** to copy Finder files to the displayed project folder. Select a file and choose **Download** to save a local copy. Each file can be up to 4 MiB. Both actions require a new destination name. If the project changes or the server restarts, select the folder again.
-
-Select a space or session and choose **New Widget → Shared Checklist** or **Custom HTML**. Name the widget and save. Everyone with access can add and check off tasks. Use **Source**, **Edit** and **History** to inspect, edit or restore HTML. A source change preserves the current shared data.
-
-The Mac app recognizes the [unmodified checklist](docs/features.md#widgets) and displays native controls. It treats all HTML and JavaScript as text. For other widgets, choose **Open web client** to use the browser sandbox. Confirm the one-use sign-in link in the browser. Keep the app running while using its bundled server. The steps below describe the web client.
-
-## Start working
-
-1. **Connect a model.** As the owner, choose **Add provider** in a new workspace or open **Settings → Model providers**. Choose OpenAI-compatible chat, OpenAI Responses or Anthropic Messages. Enter the base URL and model IDs. If a key is required, use a variable set on the server, such as `$MODEL_API_KEY`. See [model setup](docs/hosting.md#model-providers) for a local example.
-2. **Choose what the agent can do.** File access and Bash are on by default. In **Settings → Coding tools**, enable **Review every write, edit and Bash command** to check each proposed operation. Even when off, you must still approve changes to control files and dependency manifests, along with commands the server flags as risky. Each approval applies once. Decline if you cannot verify a preview. Server blocks always apply. You can disable Bash and still search the code.
-3. **Start with a plan.** In **Workspace**, choose **Plan** and ask “How could we make this project easier to set up?” Use the paperclip to attach notes, files or images. The agent drafts a plan without changing files.
-4. **Invite a teammate.** Open **Share** in the session to share just that conversation. A Participant can chat, edit the plan and request an agent run. Review the prompt before approving it. Everyone with access to the session can read prompts and replies.
-5. **Review and implement.** Choose **Review plan**, edit the draft together and approve the revision you want the agent to implement. During a run, you can steer the agent, queue a follow-up or stop it. Afterwards, open **Files → Changes** to inspect the Git diff and check **Verification** for test results and gaps.
-
-Use the **…** menu to add a space, document or widget. Press `⌘K` or `Ctrl+K` to find a message or document. The [feature guide](docs/features.md#coding) covers code search, tool approvals, interrupted runs and verification limits.
+Press **⌘N** for another window, **⌘K** to search and **⌘Return** to send. The [Mac guide](docs/mac-workspace.md) covers accounts, keyboard shortcuts, the project editor, recovery, Git, the terminal and shared documents. See the [feature guide](docs/features.md) for tool limits, permissions and collaboration in both clients.
 
 ## Build from source
 
-Use Blood **0.0.23** (pinned in `mise.toml`), Node.js 22 or newer, npm and Git. For the native Mac app use Xcode with Swift 6.2 or newer. The app targets macOS 15 and later. The first build uses SwiftPM to download the pinned [GhosttyTerminal package](https://github.com/Lakr233/libghostty-spm/tree/2.2.2026122402), its checksum-verified libghostty XCFramework and DisplayLink. The app embeds the terminal and does not require Ghostty to be installed. On Ubuntu 24.04 install `build-essential clang libcurl4-openssl-dev libssl-dev`. The compiler and Node.js are build and test dependencies.
+Use Git, npm, Node.js 22 or newer (24 in CI) and Blood **0.0.23**. With [mise](https://mise.jdx.dev/) active, run these commands from the repository root. Skip `mise install` if [the pinned compiler](mise.toml) is already on `PATH`. Check [platform prerequisites](CONTRIBUTING.md#build-the-server) first, especially for Ubuntu and Intel Macs.
 
 ```sh
 mise install
@@ -161,32 +81,13 @@ npm run build
 ./bloodwaffle --version
 ```
 
-These examples assume mise is activated in your shell. If the pinned Blood binary is already on `PATH`, skip `mise install`. For the native Mac app, run `npm run build:mac` to create `build/Bloodwaffle.app` or `./script/build_and_run.sh` to build and launch it. The default target matches the Mac running the build. Blood 0.0.23 publishes its macOS compiler for Apple silicon only. For local builds on Intel, use an x86-64 compiler and its matching standard library as built by the [Mac host check](.github/workflows/mac-host.yml). Set `TARGET=darwin_amd64` or `TARGET=darwin_arm64` for a specific architecture. The development launcher gives each checkout a separate site and sample project under `~/Library/Application Support/Bloodwaffle Development/` and uses port 18798. Override `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` or `BLOODWAFFLE_PORT` explicitly when needed. For fast development, use `npm run assets` and `blood build --dev -o bloodwaffle`. Development builds load `web/` next to the executable. Release builds use an isolated copy of the sources and embed the same assets.
+For the app, use Xcode 26 or 27 with Swift 6.2 or newer in the Swift 6 series. Follow the [Mac build instructions](CONTRIBUTING.md#build-the-mac-app) to create `build/Bloodwaffle.app`.
 
 ## Verify
 
-```sh
-blood check && blood lint && blood test && blood test --release
-npm test
-npm run format:check
-npx playwright install chromium webkit
-npm run test:browser
-BW_BROWSER=webkit npm run test:browser
-```
+Compare the reported version with [version.txt](version.txt). Run `blood check && blood lint && blood test` and `npm test`. The [contributor guide](CONTRIBUTING.md#verify) includes browser, native and Compose checks, the [Blood scan](CONTRIBUTING.md#blood-scan) and the [toolchain upgrade rehearsal](CONTRIBUTING.md#rehearse-a-toolchain-upgrade).
 
-The integration tests start the real server in disposable directories. A loopback model fixture exercises streaming and tool calls without cloud credentials or paid requests. On macOS also run `(cd mac && blood check && blood lint && blood test)`, `sh tests/mac.sh` and `node --test tests/native.mjs` after building the app. `sh tests/compose.sh` checks the disposable service’s published port (default 8798, configurable through `.env` or `BLOODWAFFLE_PORT`) and removes its own temporary volumes on exit.
-
-[CI and release](https://github.com/matt-riley/bloodwaffle/blob/main/.github/workflows/release.yml) tests Linux and macOS on x86-64 and ARM64. Chromium and WebKit run independently against the packaged Linux server. Each Mac architecture runs its packaged app and server on matching hardware. Run `node --test tests/ci-server.mjs tests/sampling.test.mjs` to exercise the server as in CI. The sampling test has its own process so other fixtures cannot interrupt its progress checks. Use `node --test --test-concurrency=1 tests/server.test.mjs tests/sampling.test.mjs` for serial debugging.
-
-[Blood scan](https://github.com/matt-riley/bloodwaffle/blob/main/.github/workflows/blood-scan.yml) runs the [HOL Blood Scanner](https://github.com/hashgraph-online/blood-scanner) once on each pull request and push to `main`. Its job summary shows the gate, score and findings. The job fails on a high or critical finding, a blocked gate, or a scan that is incomplete or cannot run. Medium and low findings are reported only. They include the intentional native code, process launches and use of `std.crypto`. There are no accepted exceptions. To add one, list the rule, file, reason, owner and expiry date in a [baseline file](https://github.com/hashgraph-online/blood-scanner#accepting-a-finding) and have it reviewed. The optional HOL Guard check of workflow and script commands never changes the result.
-
-The scanner is pinned to a full commit, which also fixes the digests of the files it downloads. When updating it, check that the commit is an `action-v…` release tag and review the changes to `action.yml`, `scanner-release.json` and `hol-guard-release.json`. The scanner’s own Blood version is independent of the compiler in `mise.toml`.
-
-Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and four complete archives, with SHA-256 checksums. The Intel Mac archive runs on an Intel runner before publication. The release check reports unresolved drafts, checks all uploaded digests and waits for any exact-commit rebuild or tap update. See [release recovery](docs/mac-releases.md#verify-or-retry-a-release).
-
-Maintainers can [enable Developer ID signing and Apple notarization](docs/mac-releases.md) for both Mac architectures. When enabled, a failed signing or Gatekeeper check keeps the entire release in draft.
-
-After publication, the [Homebrew workflow](https://github.com/matt-riley/bloodwaffle/actions/workflows/homebrew.yml) runs on the release tag. It checks the public downloads against `checksums.txt`, then updates the [formula and cask](https://github.com/matt-riley/homebrew-tools) with a short-lived tap token. To retry a failed tap update, rerun the Homebrew workflow on the latest published tag. An unchanged formula or cask is skipped.
+See the [source map](docs/features.md#source-map-and-limits) to find the code behind each feature. [Report a vulnerability privately](SECURITY.md).
 
 ## License
 

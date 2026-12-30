@@ -1,0 +1,276 @@
+import AppKit
+import SwiftUI
+
+// In a hidden fixture, mark the bounds of real SwiftUI controls. Events
+// stay inside this process. No screen coordinates or Accessibility access.
+private final class FixtureMarker: NSView {
+    var name = ""
+    var enabled = false
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct FixtureTarget: NSViewRepresentable {
+    let name: String
+    @Environment(\.isEnabled) var enabled
+    func makeNSView(context: Context) -> FixtureMarker { FixtureMarker() }
+    func updateNSView(_ view: FixtureMarker, context: Context) {
+        view.name = name
+        view.enabled = enabled
+    }
+}
+
+extension View {
+    @ViewBuilder func fixtureTarget(_ name: String) -> some View {
+        if BundleInteraction.enabled {
+            background { FixtureTarget(name: name).allowsHitTesting(false) }
+        } else { self }
+    }
+}
+
+@MainActor
+struct BundleInteraction {
+    static let enabled = CommandLine.arguments.contains("--smoke-test") &&
+        ProcessInfo.processInfo.environment["BLOODWAFFLE_SMOKE_INTERACTION"] != nil
+
+    let window: NSWindow
+    let store: WorkspaceStore
+
+    private func wait(_ message: String, until condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw ClientError.rejected(message)
+    }
+
+    private func find(_ name: String, in view: NSView?) -> FixtureMarker? {
+        guard let view, !view.isHidden else { return nil }
+        if let marker = view as? FixtureMarker, marker.name == name, marker.enabled,
+           !marker.visibleRect.isEmpty { return marker }
+        for child in view.subviews {
+            if let found = find(name, in: child) { return found }
+        }
+        return nil
+    }
+
+    private func host(_ view: some View, width: CGFloat = 940, height: CGFloat = 680) {
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = NSHostingView(rootView: view.frame(width: width, height: height))
+        window.orderBack(nil)
+        window.display()
+    }
+
+    private func press(_ name: String) async throws {
+        try await wait("Control unavailable: " + name) { find(name, in: window.contentView) != nil }
+        // SwiftUI publishes a marker while it is still installing the
+        // enclosing button's event handlers. Wait for the next display pass.
+        try await Task.sleep(for: .milliseconds(100))
+        window.displayIfNeeded()
+        guard let marker = find(name, in: window.contentView) else { throw ClientError.malformed }
+        let point = marker.convert(NSPoint(x: marker.bounds.midX, y: marker.bounds.midY), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { throw ClientError.malformed }
+            return event
+        }
+        // Some controls track the mouse synchronously until the button comes up.
+        NSApp.postEvent(try event(.leftMouseUp), atStart: true)
+        window.sendEvent(try event(.leftMouseDown))
+        if let up = NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true) {
+            window.sendEvent(up)
+        }
+    }
+
+    func run(_ scenario: String, cancelClose: () -> Bool) async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard Self.enabled, let folder = env["BLOODWAFFLE_FOLDER"],
+              let id = UInt64(env["BLOODWAFFLE_SMOKE_SELECTION"] ?? ""),
+              let dir = env["BLOODWAFFLE_DIR"], store.api.localOwner else { throw ClientError.malformed }
+        let root = URL(fileURLWithPath: dir).deletingLastPathComponent()
+        guard root.lastPathComponent.hasPrefix("bloodwaffle-integration-"),
+              dir == root.appendingPathComponent("data").path,
+              folder == root.appendingPathComponent("project").path else { throw ClientError.malformed }
+        store.select(id)
+        try await wait("Fixture selection did not load.") {
+            store.detail?.selected == id && store.detail?.folder.utf8.elementsEqual(folder.utf8) == true
+        }
+        guard let state = store.detail else { throw ClientError.malformed }
+        defer { window.orderOut(nil) }
+        switch scenario {
+        case "document": try await verifyDocument(id: id)
+        case "split": try await verifySplit(id: id, folder: folder)
+        case "approval":
+            // Never approve an arbitrary tool, even inside a fixture.
+            guard let decision = state.pendingDecision, decision.method == "confirm", state.live.tool == "bash",
+                  let args = try? JSONDecoder().decode([String: String].self, from: Data(decision.message.utf8)),
+                  args == ["command": "printf interaction-fixture"] else {
+                throw ClientError.rejected("The pending command was missing.")
+            }
+            // ApprovalView dismisses its host after the decision. Keep the
+            // workspace alive to observe the server acknowledgement.
+            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 660, height: 490),
+                                styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            defer { panel.orderOut(nil) }
+            let sheet = BundleInteraction(window: panel, store: store)
+            sheet.host(ApprovalView(store: store, session: id, folder: folder,
+                                    tool: state.live.tool, decision: decision, turn: state.live.turn),
+                       width: 660, height: 490)
+            try await sheet.press("approve")
+            try await wait("The approval did not resolve the decision.") {
+                store.detail?.selected == id && store.detail?.pendingDecision == nil && !store.busy
+            }
+        case "staging":
+            var cancellations = 0
+            store.stagingPrompt = { alert in
+                if alert.messageText == "Stage this file?", alert.informativeText.hasPrefix("note.txt\n"),
+                   alert.buttons.first?.title == "Cancel" { cancellations += 1 }
+                return .alertFirstButtonReturn
+            }
+            host(ChangesView(store: store, id: id, folder: folder))
+            for expected in 1...2 {
+                try await press("stage")
+                try await wait("Stage cancellation lost the reviewed path.") { cancellations == expected }
+            }
+        case "close":
+            store.draft?.text = "Unsent"
+            store.editor = DocumentDraft(id: id, name: "Unsaved")
+            guard cancelClose(), store.draft?.text == "Unsent", store.editor?.dirty == true else {
+                throw ClientError.rejected("Cancelling close lost an edit.")
+            }
+        case "account":
+            store.draft?.text = "Unsent"
+            host(AccountView(store: store))
+            try await press("signOut")
+            try await wait("The blocked sign-out did not show an explanation.") {
+                find("accountError", in: window.contentView) != nil
+            }
+            guard !store.expired, store.draft?.text == "Unsent" else { throw ClientError.malformed }
+        default: throw ClientError.malformed
+        }
+    }
+}
+
+private extension BundleInteraction {
+    func control<T: NSView>(_ type: T.Type, in root: NSView?) -> T? {
+        guard let root, !root.isHidden else { return nil }
+        if let match = root as? T, (match as? NSTextField)?.isEditable != false { return match }
+        for child in root.subviews {
+            if let match = control(type, in: child) { return match }
+        }
+        return nil
+    }
+
+    func edit(_ key: String, in target: WorkspaceTextView) throws {
+        guard let menu = NSApp.mainMenu?.item(withTitle: "Edit")?.submenu,
+              let item = menu.items.first(where: { $0.keyEquivalent == key }),
+              item.keyEquivalentModifierMask == .command, item.target == nil,
+              let action = item.action, window.firstResponder === target, target.validateMenuItem(item) else {
+            throw ClientError.rejected("Edit menu unavailable for ⌘\(key).")
+        }
+        // An accessory app in a hidden fixture may have no key window.
+        // AppKit still has a first responder inside our fixture window.
+        let recipient = NSApp.keyWindow === window ? nil : window.firstResponder
+        guard NSApp.sendAction(action, to: recipient, from: item) else {
+            throw ClientError.rejected("The focused editor could not perform ⌘\(key).")
+        }
+    }
+
+    func verifyDocument(id: UInt64) async throws {
+        let draft = DocumentDraft(id: id, name: "Original", text: "Body")
+        store.editor = draft
+        host(DocumentEditor(store: store, initial: draft))
+        try await wait("Document fields did not load.") {
+            control(NSTextField.self, in: window.contentView) != nil &&
+                control(WorkspaceTextView.self, in: window.contentView)?.window === window
+        }
+        guard let title = control(NSTextField.self, in: window.contentView),
+              let body = control(WorkspaceTextView.self, in: window.contentView),
+              let scroll = body.enclosingScrollView, window.makeFirstResponder(body) else {
+            throw ClientError.rejected("Could not focus the document.")
+        }
+        body.insertText("Edited ", replacementRange: NSRange(location: 0, length: 0))
+        body.breakUndoCoalescing()
+        try await wait("Document edit did not reach the draft.") { store.editor?.text == "Edited Body" }
+        guard window.makeFirstResponder(title), let field = title.currentEditor() as? NSTextView,
+              field.undoManager !== body.undoManager, field.string == draft.name else {
+            throw ClientError.rejected("The title and document share undo state.")
+        }
+        field.setSelectedRange(NSRange(location: 0, length: 0))
+        guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                        context: nil, characters: "x", charactersIgnoringModifiers: "x",
+                                        isARepeat: false, keyCode: 7) else { throw ClientError.malformed }
+        field.keyDown(with: key)
+        field.breakUndoCoalescing()
+        try await wait("The title edit did not reach the draft.") { store.editor?.name == "xOriginal" }
+        for (key, expected) in [("z", draft.name), ("Z", "xOriginal"), ("z", draft.name), ("Z", "xOriginal")] {
+            guard let menu = NSApp.mainMenu?.item(withTitle: "Edit")?.submenu,
+                  let item = menu.items.first(where: { $0.keyEquivalent == key }),
+                  item.target == nil, let action = item.action, window.firstResponder === field else {
+                throw ClientError.rejected("Title undo or redo unavailable.")
+            }
+            let recipient: AnyObject? = NSApp.keyWindow === window ? nil : (field.responds(to: action) ? field : window)
+            guard NSApp.sendAction(action, to: recipient, from: item) else {
+                throw ClientError.rejected("Title undo or redo action failed.")
+            }
+            try await wait("Title undo or redo did not preserve the document.") {
+                store.editor?.name == expected && store.editor?.text == "Edited Body" &&
+                    field.string == expected && body.string == "Edited Body"
+            }
+        }
+        guard window.makeFirstResponder(body) else { throw ClientError.malformed }
+        try edit("z", in: body)
+        try await wait("Body undo changed the title.") {
+            store.editor?.name == "xOriginal" && store.editor?.text == draft.text && title.stringValue == "xOriginal"
+        }
+        try edit("f", in: body)
+        try await wait("Find did not open in the document.") { scroll.isFindBarVisible }
+    }
+
+    func verifySplit(id: UInt64, folder: String) async throws {
+        func draft(_ path: String) async throws -> ProjectDraft {
+            let file = try await store.api.files(id: id, path: path, folder: folder)
+            guard let draft = ProjectDraft(id: id, folder: folder, path: path, file: file) else {
+                throw ClientError.rejected("Could not open split fixture.")
+            }
+            return draft
+        }
+        let editor = EditorTabs(try await draft("left.swift"))
+        editor.toggleSplit()
+        editor.open(try await draft("right.swift"))
+        guard let right = editor.right else { throw ClientError.rejected("No second editor pane.") }
+        let left = editor.left
+        store.fileEditor = editor
+        host(ProjectFileEditor(store: store, editor: editor))
+        try await wait("Split panes did not attach with distinct labels.") {
+            left.surface.view.window === window && right.surface.view.window === window &&
+                left.surface.view.accessibilityLabel() == "Left pane, File contents, left.swift" &&
+                right.surface.view.accessibilityLabel() == "Right pane, File contents, right.swift"
+        }
+        for tab in [left, right] {
+            let view = tab.surface.view
+            guard window.makeFirstResponder(view) else { throw ClientError.malformed }
+            try await wait("Focus did not select the active pane.") { editor.active === tab && window.firstResponder === view }
+            view.insertText("// draft\n", replacementRange: NSRange(location: 0, length: 0))
+            view.breakUndoCoalescing()
+            try await wait("The file draft did not change.") { tab.dirty }
+        }
+        for (tab, other) in [(left, right), (right, left)] {
+            let view = tab.surface.view
+            let untouched = other.text
+            guard window.makeFirstResponder(view) else { throw ClientError.malformed }
+            try await wait("Focus did not return to the correct pane.") { editor.active === tab && window.firstResponder === view }
+            try edit("z", in: view)
+            try await wait("Undo affected the other pane.") { !tab.dirty && other.text == untouched }
+            try edit("f", in: view)
+            try await wait("Find opened outside the active pane.") {
+                tab.surface.scroll.isFindBarVisible && !other.surface.scroll.isFindBarVisible
+            }
+            tab.surface.scroll.isFindBarVisible = false
+        }
+    }
+}

@@ -6,6 +6,11 @@ struct Conversation: View {
     let place: Place
     @State private var follow = true
     @State private var scrolling = false
+    @State private var review: ProjectReview?
+    private struct ProjectReview: Identifiable {
+        let id: UInt64
+        let folder: String
+    }
 
     var body: some View {
         if place.kind == "document" || place.kind == "widget" {
@@ -49,6 +54,11 @@ struct Conversation: View {
                                     }
                                 }
                             }
+                            if !place.running, state.canReview, state.lastRun != nil {
+                                Button("Review project changes", systemImage: "arrow.triangle.branch") {
+                                    review = ProjectReview(id: place.id, folder: state.folder)
+                                }.disabled(store.offline != nil || store.gitBusy)
+                            }
                             Color.clear.frame(height: 1).id("latest")
                         }.padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 8)
                     }
@@ -83,6 +93,11 @@ struct Conversation: View {
                             }.padding(12)
                         }
                     }
+                }
+                // Starting another turn removes the button, but an open
+                // review and its commit draft must survive that change.
+                .sheet(item: $review) { target in
+                    ChangesView(store: store, id: target.id, folder: target.folder)
                 }
             }
             if let decision = state.pendingDecision {

@@ -4,12 +4,13 @@ struct ProjectFiles: Decodable {
     struct Item: Decodable, Identifiable {
         let name: String
         let directory: Bool
-        var id: String { name }
+        var id: Data { name.pathBytes }
     }
     let directory: Bool
     let files: [Item]
     let text, preview: String
     let root: String?
+    var truncated: Bool?
     var size: UInt64?
     var editToken: String? // Older servers can still display read-only previews.
 

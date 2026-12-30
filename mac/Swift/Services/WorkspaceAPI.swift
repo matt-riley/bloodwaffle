@@ -26,6 +26,14 @@ struct Command: Encodable, Sendable {
     var files: [PromptFile]?
     var contextWindow: Int?
     var maxTokens: Int?
+
+    static func encoder() -> JSONEncoder {
+        // Keep retries byte-identical and avoid doubling slash-heavy base64
+        // in a 4 MiB transfer past the server’s 6 MiB HTTP limit.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+        return encoder
+    }
 }
 
 struct Answer: Decodable {
@@ -36,10 +44,14 @@ struct Answer: Decodable {
 }
 
 enum ClientError: LocalizedError {
+    case timeout, responseTooLarge, patchTooLarge
     case expired, malformed, fileChanged, widgetChanged, rejected(String)
 
     var errorDescription: String? {
         switch self {
+        case .timeout: "The server took too long to respond. Check the connection and review the current state before retrying."
+        case .responseTooLarge: "The response is too large to open safely. Narrow the selection or open a smaller item."
+        case .patchTooLarge: "The patch is too large to review here. Review the file locally."
         case .expired: "Sign-in expired. Quit and reopen Bloodwaffle to sign in again."
         case .widgetChanged: "The shared widget changed. Review the latest version."
         case .fileChanged: "The file changed on disk. Review the latest contents before saving."
@@ -49,50 +61,45 @@ enum ClientError: LocalizedError {
     }
 }
 
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
-// One ephemeral connection per app. Only the launch exchange uses the owner link.
+// Each signed-in identity owns one ephemeral session. Sibling windows
+// share this actor. A failed join releases its independent session too.
 actor WorkspaceAPI {
     private let url: URL
     nonisolated let localOwner: Bool
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCredentialStorage = nil
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCache = nil
-        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
-    }()
-    private var token = ""
+    private let session: URLSession
+    private let responses: WorkspaceResponses
+    private var token: String
 
-    init?(link: String) {
+    init?(link: String, policy: ConnectionPolicy = .init()) {
         guard let parts = URLComponents(string: link), let port = parts.port,
               (1...65535).contains(port),
               let fragment = parts.fragment, fragment.hasPrefix("owner="),
               link == "http://127.0.0.1:\(port)/#\(fragment)",
               fragment.dropFirst(6).wholeMatch(of: /[a-f0-9]{64}/) != nil,
               let endpoint = URL(string: "http://127.0.0.1:\(port)/api") else { return nil }
-        url = endpoint
-        localOwner = true
-        token = String(fragment.dropFirst(6))
+        self.init(endpoint: endpoint, owner: String(fragment.dropFirst(6)), policy: policy)
     }
 
-    private init(endpoint: URL) {
+    private init(endpoint: URL, owner: String? = nil, policy: ConnectionPolicy = .init()) {
         url = endpoint
-        localOwner = false
+        localOwner = owner != nil
+        token = owner ?? ""
+        responses = WorkspaceResponses(policy)
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 45
+        session = URLSession(configuration: config, delegate: responses, delegateQueue: nil)
     }
+
+    deinit { session.invalidateAndCancel() }
 
     // Joining creates an independent device without sending the owner's
     // bearer credential or inheriting the launcher's local permissions.
     func joinInvitation(_ invitation: String, name: String) async throws -> WorkspaceAPI {
-        let guest = WorkspaceAPI(endpoint: url)
+        let guest = WorkspaceAPI(endpoint: url, policy: responses.policy)
         try await guest.redeem(invitation, name: name)
         return guest
     }
@@ -119,15 +126,15 @@ actor WorkspaceAPI {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-        // Keep retries byte-identical, including nested attachment fields.
-        // Escaping slash-heavy base64 can double a 4 MiB transfer past the
-        // server’s 6 MiB HTTP limit.
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
-        req.httpBody = try encoder.encode(command)
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse else { throw ClientError.malformed }
-        if http.statusCode == 401 { throw ClientError.expired }
+        req.httpBody = try Command.encoder().encode(command)
+        let (data, http) = try await responses.read(req, using: session)
+        try Task.checkCancellation()
+        if http.statusCode == 401 {
+            if command.op == "join" {
+                throw ClientError.rejected("This sign-in link is no longer usable. Ask for a new link.")
+            }
+            throw ClientError.expired
+        }
         if command.op == "join" || command.op == "accept-invitation" {
             if http.statusCode == 410 {
                 throw ClientError.rejected("The link expired, was already used or was withdrawn. Ask for a new link.")
@@ -168,11 +175,14 @@ actor WorkspaceAPI {
     }
 
     func searchProject(id: UInt64, folder: String, query: ProjectQuery, panel: String = "",
-                       instance: String? = nil) async throws -> ProjectResults {
-        let data = try await projectResult(Command(op: "project-search", id: id, name: panel, kind: query.mode.rawValue,
+                       instance: String? = nil, activity: WindowActivity? = nil) async throws -> ProjectResults {
+        let command = Command(op: "project-search", id: id, name: panel, kind: query.mode.rawValue,
             text: query.text, folder: folder, root: instance, caseSensitive: query.caseSensitive,
-            wholeWord: query.wholeWord, useRegex: query.useRegex))
-        return try JSONDecoder().decode(ProjectResults.self, from: data)
+            wholeWord: query.wholeWord, useRegex: query.useRegex)
+        return try await within(responses.policy.reviewTime) {
+            let data = try await self.projectResult(command, activity: activity)
+            return try JSONDecoder().decode(ProjectResults.self, from: data)
+        }
     }
 
     func files(id: UInt64, path: String, folder: String? = nil, token: String? = nil) async throws -> ProjectFiles {
@@ -204,17 +214,40 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(ShellOutput.self, from: data)
     }
 
-    private func projectResult(_ command: Command) async throws -> Data {
+    // One deadline covers queueing, every poll and every subsequent page.
+    // Cancelling the group also interrupts an outstanding URLSession task.
+    private func within<T: Sendable>(_ duration: Duration,
+                                     perform: @escaping @Sendable () async throws -> T) async throws -> T {
+        let deadline = ContinuousClock.now.advanced(by: duration)
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            defer { group.cancelAll() }
+            group.addTask { try await perform() }
+            group.addTask {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                throw ClientError.timeout
+            }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
+        }
+    }
+
+    private func projectResult(_ command: Command, activity: WindowActivity?) async throws -> Data {
         struct Ticket: Decodable { let pending: String }
         var (data, response) = try await request(command)
         if response.statusCode == 202 {
             let ticket = try JSONDecoder().decode(Ticket.self, from: data).pending
-            guard !ticket.isEmpty else { throw ClientError.malformed }
+            guard !ticket.isEmpty, ticket.utf8.count <= 128 else { throw ClientError.malformed }
             let poll = Command(op: command.op, id: command.id, token: ticket)
             do {
+                var delay = 50
                 repeat {
-                    try await Task.sleep(for: .milliseconds(50))
+                    let hidden = await activity?.visible == false
+                    try await Task.sleep(for: .milliseconds(hidden ? 1000 : delay))
+                    delay = min(delay * 2, 400)
                     (data, response) = try await request(poll)
+                    if response.statusCode == 202, try JSONDecoder().decode(Ticket.self, from: data).pending != ticket {
+                        throw ClientError.malformed
+                    }
                 } while response.statusCode == 202
             } catch {
                 // A cancelled selection must release its slot in the review queue.
@@ -226,26 +259,38 @@ actor WorkspaceAPI {
         return data
     }
 
-    private func reviewPage(_ command: Command) async throws -> RepositoryReview {
-        let data = try await projectResult(command)
+    private func reviewPage(_ command: Command, activity: WindowActivity?) async throws -> RepositoryReview {
+        let data = try await projectResult(command, activity: activity)
         return try JSONDecoder().decode(RepositoryReview.self, from: data)
     }
 
     func changes(id: UInt64, commit: String = "", path: String = "",
-                 folder: String? = nil, kind: String? = nil) async throws -> RepositoryReview {
-        var query = Command(op: "changes", id: id, name: commit, kind: kind, text: path, folder: folder)
-        var page = try await reviewPage(query)
+                 folder: String? = nil, kind: String? = nil, activity: WindowActivity? = nil) async throws -> RepositoryReview {
+        let query = Command(op: "changes", id: id, name: commit, kind: kind, text: path, folder: folder)
+        return try await within(responses.policy.reviewTime) {
+            try await self.review(query, activity: activity)
+        }
+    }
+
+    private func review(_ initial: Command, activity: WindowActivity?) async throws -> RepositoryReview {
+        var query = initial
+        var page = try await reviewPage(query, activity: activity)
         var patch = page.patch
+        let limit = responses.policy.patchBytes
+        guard patch.utf8.count <= limit else { throw ClientError.patchTooLarge }
         while page.patchTruncated == true {
-            guard let cursor = page.patchCursor, !cursor.isEmpty,
+            try Task.checkCancellation()
+            guard let cursor = page.patchCursor, !cursor.isEmpty, cursor.utf8.count <= 64,
+                  query.cursor == nil || cursor == query.cursor,
                   let offset = page.nextOffset, offset == patch.utf8.count,
                   offset > (query.after ?? 0) else { throw ClientError.malformed }
             query.cursor = cursor
             query.after = offset
-            let next = try await reviewPage(query)
+            let next = try await reviewPage(query, activity: activity)
             guard !next.patch.isEmpty, let current = next.repository,
                   page.repository?.matches(current) == true
             else { throw GitRequest.stale }
+            guard next.patch.utf8.count <= limit - patch.utf8.count else { throw ClientError.patchTooLarge }
             patch += next.patch
             page = next
         }
@@ -256,6 +301,28 @@ actor WorkspaceAPI {
     func providers() async throws -> [ProviderCard] {
         let (data, _) = try await request(Command(op: "providers"))
         return try JSONDecoder().decode([ProviderCard].self, from: data)
+    }
+
+    func providerTargets() async throws -> [ProviderTarget] {
+        let (data, _) = try await request(Command(op: "provider-targets"))
+        return try JSONDecoder().decode([ProviderTarget].self, from: data)
+    }
+
+    func checkProvider(_ target: ProviderTarget) async throws {
+        try await within(.seconds(25)) { try await self.pollProvider(target) }
+    }
+
+    private func pollProvider(_ target: ProviderTarget) async throws {
+        struct Status: Decodable { let pending: String }
+        var command = Command(op: "check-provider", name: target.name, kind: "start",
+                              token: target.catalog, folder: target.endpoint)
+        while true {
+            let (data, _) = try await request(command)
+            let result = try JSONDecoder().decode(Status.self, from: data)
+            if result.pending.isEmpty { return }
+            command = Command(op: "check-provider", kind: "status", token: result.pending)
+            try await Task.sleep(for: .milliseconds(125))
+        }
     }
 
     func settings(for place: Place) async throws -> AgentSettings {
@@ -270,14 +337,21 @@ actor WorkspaceAPI {
 
     func read(id: UInt64, frame: String, revision: UInt64, instance: String,
               previous: Snapshot? = nil) async throws -> (Snapshot, String)? {
-        let matching = previous?.selected == id && !instance.isEmpty
-        let cursor = matching ? previous?.cursor : nil
-        let (data, response) = try await request(Command(op: "state", id: id, name: frame,
-            token: instance, after: revision, cursor: cursor))
+        let prior = previous?.selected == id && !instance.isEmpty ? previous : nil
+        let after = prior?.revision == revision ? revision : 0
+        let doc = after == 0 ? nil : prior?.current
+        let (data, response) = try await request(Command(op: "state", id: id, subject: prior?.who,
+            version: doc?.kind == "document" ? doc?.version : nil, name: frame, kind: "native-delta",
+            token: instance, after: after, cursor: prior?.cursor))
         guard response.statusCode != 204 else { return nil }
         let server = response.value(forHTTPHeaderField: "X-Instance") ?? ""
         var snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-        try snapshot.applyTranscript(previous: previous, instanceMatches: matching && instance == server)
+        do {
+            try snapshot.applyProjection(previous: prior, instanceMatches: instance == server)
+        } catch ClientError.malformed where prior != nil {
+            // Retry once without any cached item, cursor or row journal.
+            return try await read(id: id, frame: frame, revision: 0, instance: "")
+        }
         return (snapshot, server)
     }
 
@@ -305,7 +379,7 @@ struct WorkspaceLink: Sendable, CustomStringConvertible, CustomDebugStringConver
     init(_ raw: String) throws {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 512,
-              let match = text.wholeMatch(of: #/(https?://[^#/]+)/?#(invite|login)=([a-f0-9]{64})/#),
+              let match = text.wholeMatch(of: #/([A-Za-z]+://[^#/]+)/?#(invite|login)=([a-f0-9]{64})/#),
               let kind = Kind(rawValue: String(match.2)) else {
             throw ClientError.rejected("Paste a complete Bloodwaffle invitation or sign-in link.")
         }
@@ -318,17 +392,18 @@ struct WorkspaceLink: Sendable, CustomStringConvertible, CustomDebugStringConver
 
     static func destination(_ base: String) throws -> (origin: String, local: Bool) {
         guard base.utf8.count <= 430,
-              let match = base.wholeMatch(of: #/(https?)://([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?/#),
+              let match = base.wholeMatch(of: #/([A-Za-z]+)://([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?/#),
               let components = URLComponents(string: base), let host = components.host?.lowercased(),
               host == match.2.lowercased(), !host.contains(".."), !host.hasPrefix("."), !host.hasSuffix("."),
               components.port.map({ (1...65535).contains($0) }) ?? true else {
             throw ClientError.rejected("Check the server address and port.")
         }
         let local = host == "127.0.0.1" || host == "localhost"
-        guard components.scheme == "https" || (local && components.port != nil) else {
+        let scheme = match.1.lowercased()
+        guard scheme == "https" || (scheme == "http" && local && components.port != nil) else {
             throw ClientError.rejected("Use HTTPS for another computer. HTTP links only work on this Mac.")
         }
-        return (String(match.1) + "://" + host + (components.port.map { ":" + String($0) } ?? ""), local)
+        return (scheme + "://" + host + (components.port.map { ":" + String($0) } ?? ""), local)
     }
 }
 
@@ -370,9 +445,9 @@ extension WorkspaceAPI {
     func issueLink(_ kind: WorkspaceLink.Kind, id: UInt64, role: UInt64 = 0,
                    stamp: String?, host: String) async throws -> WorkspaceLink {
         let base = try WorkspaceLink.destination(host.isEmpty ? origin : "https://" + host).origin
-        let request = kind == .invite ? Command(op: "invite", id: id, token: stamp, role: role) :
-            Command(op: "pair", subject: id, token: stamp)
-        let result = try await perform(request)
+        let request = kind == .invite ? Command(op: "invite", id: id, role: role) :
+            Command(op: "pair", subject: id)
+        let result = try await perform(stamp == nil ? request : request.reviewedAccess(stamp))
         return try WorkspaceLink(base + "/#" + kind.rawValue + "=" + result.token)
     }
 }

@@ -11,6 +11,7 @@ struct Inspection {
     baseline: Sample = Sample {}
     gate: Verification = Verification {}
     note: str = ""
+    partial: bool = false
     verdict: Verdict = Verdict {}
 }
 
@@ -18,32 +19,34 @@ struct InspectionTask {
     state: Inspection, dir: str, coding: Coding, call: Call = Call {}, output: str = "", failed: bool = false
 }
 
-fn inspect_project(move task: InspectionTask) -> Inspection needs { Native, std.sys.Fs } {
-    let InspectionTask { state, dir, coding, call, output, failed } = move task
-    let opts = Settings { folder: state.root.clone(), coding }
-    match state.kind {
-        .Drift => state.note = drift_note(mut state.observed, state.baseline, opts, dir)
-        .BeforeShell => state.baseline = sample_project(opts, dir, true, state.observed)
-        .AfterShell => shell_evidence(mut state.gate, state.baseline, failed, opts, dir, call, output, mut state.observed)
+fn inspect_project(mut task: InspectionTask, cancelled: std.sync.Atomic<bool>) needs { Native, std.sys.Fs } {
+    let opts = Settings { folder: task.state.root.clone(), coding: task.coding }
+    match task.state.kind {
+        .Drift => task.state.note = drift_note(mut task.state.observed, task.state.baseline, opts, task.dir,
+            mut task.state.partial, cancelled)
+        .BeforeShell => task.state.baseline = sample_project(opts, task.dir, true, task.state.observed, cancelled)
+        .AfterShell => shell_evidence(mut task.state.gate, task.state.baseline, task.failed, opts, task.dir,
+            task.call, task.output, mut task.state.observed, cancelled)
         .Settle => {
-            state.verdict = conclude(mut state.gate, opts, dir)
-            if state.verdict.reminder.is_empty() { state.baseline = sample_project(opts, dir, false) }
+            task.state.verdict = conclude(mut task.state.gate, opts, task.dir, cancelled)
+            if task.state.verdict.reminder.is_empty() { task.state.baseline = sample_project(opts, task.dir, false, [], cancelled) }
         }
         .Idle => ()
     }
-    state
 }
 
 fn collect_inspections(mut rt: Runtime) {
     let n = rt.scans.inspections.len()
     while n > 0 {
         n -= 1
-        if !std.sys.Thread.is_finished(rt.scans.inspections.view_linear()[n]) { continue }
-        let .Ok(thread) = try rt.scans.inspections.swap_remove(n) else { continue }
-        let result = std.sys.Thread.join(move thread)
+        let current = current_worker(rt.scans.inspections.view_linear()[n], rt)
+        if !std.sys.Thread.is_finished(rt.scans.inspections.view_linear()[n].thread) { continue }
+        let .Ok(worker) = try rt.scans.inspections.swap_remove(n) else { continue }
+        let result = join_worker(move worker)
         for job in mut rt.jobs {
             if job.inspectionId == result.serial {
-                job.inspected = .Some(result)
+                if current { job.inspected = .Some(result) }
+                else { job.inspectionId = 0 }
                 break
             }
         }
@@ -67,11 +70,15 @@ fn start_inspection(mut scans: Scans, job: Job, place: Place, opts: Settings, di
         .Settle => input.state.gate = job.gate.clone()
         _ => ()
     }
-    let spawned = std.sys.Thread.spawn(move input, { move work => inspect_project(move work) })
-    match spawned {
-        .Ok(thread) => { scans.inspections.push_linear(move thread); scans.serial }
-        .Err(_) => 0
-    }
+    let flag = std.sync.Shared.new_atomic(false)
+    let work = ProjectWork { input: move input, flag: flag.share() }
+    let spawned = std.sys.Thread.spawn(move work, { move item =>
+        let ProjectWork { input: task, flag: signal } = move item
+        signal.with { cell => inspect_project(mut task, cell) }
+        std.sync.Shared.release_atomic(move signal)
+        task.state
+    })
+    register_worker(mut scans.inspections, scans.serial, scans.epoch, move flag, move spawned)
 }
 
 // pump rechecks machine access and queued instructions on every tick.
@@ -112,6 +119,8 @@ fn inspection_step(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: S
             if !job.drift.is_empty() {
                 let _ = append_event(mut db, i, "drift", 0, "File changes", job.drift, now)
                 job.unsaved = true
+            } else if result.partial && note_scan_limit(mut db, i, now) {
+                job.unsaved = true
             }
         }
         .BeforeShell => {
@@ -128,6 +137,12 @@ fn inspection_step(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: S
         .Settle => {
             job.baseline = result.baseline
             job.gate = result.gate
+            // The final sample runs after the check verdict. Its limits can
+            // qualify that report without changing any reminder decision.
+            if job.gate.partial || job.baseline.partial {
+                if result.verdict.report.is_empty() { let _ = note_scan_limit(mut db, i, now) }
+                else if !result.verdict.report.ends_with(SCAN_LIMIT_NOTICE) { result.verdict.report.push("\n$SCAN_LIMIT_NOTICE") }
+            }
             return complete_response(mut db, i, mut job, cfg, now, result.verdict)
         }
         .Idle => ()

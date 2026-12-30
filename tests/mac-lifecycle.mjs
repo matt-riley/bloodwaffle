@@ -2,13 +2,99 @@
 // chooses Keep Server Running while the model is mid-stream.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { until } from "./fixture.mjs";
+import { setup, until } from "./fixture.mjs";
+import { withDesktopPort } from "./fixture-port.mjs";
+
+// Both archive jobs run this suite. The separate system-quit pass is only
+// for the launcher and must not drive the window interactions a second time.
+if (!process.env.BW_SYSTEM_QUIT) await import("./mac-interactions.mjs");
+
+test("a server with a vanished launcher refuses to start before opening a site", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "bw-owner-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = resolve("bloodwaffle");
+  for (const pid of ["1", "2147483647", "0", "not-a-number"]) {
+    const result = spawnSync(
+      cli,
+      [
+        "server",
+        "--dir",
+        join(root, "data"),
+        "--parent-pid",
+        pid,
+        "--no-login-link",
+      ],
+      { encoding: "utf8", timeout: 4000 },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /owning launcher/);
+    await assert.rejects(readFile(join(root, "data", "site.json")), {
+      code: "ENOENT",
+    });
+  }
+});
+
+test(
+  "repeated quit during a delayed login leaves an attached server running",
+  { timeout: 30000 },
+  async (t) => {
+    if (process.env.BW_SYSTEM_QUIT)
+      return t.skip("Uses targeted smoke commands");
+    const { dir, folder, base } = await setup(t, { blank: true });
+    const metadata = join(dir, "server.json");
+    const original = await readFile(metadata, "utf8");
+    let arrived = false;
+    const delayed = createServer(async (req) => {
+      for await (const part of req) void part;
+      arrived = true;
+      // Keep the sign-in outstanding until the app cancels it.
+    });
+    delayed.listen(0, "127.0.0.1");
+    await once(delayed, "listening");
+    const info = {
+      ...JSON.parse(original),
+      base: "http://127.0.0.1:" + delayed.address().port,
+    };
+    await writeFile(metadata, JSON.stringify(info));
+    const app = spawn(
+      resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
+      ["--smoke-test", "--wait-for-quit"],
+      {
+        env: {
+          ...process.env,
+          BLOODWAFFLE_DIR: dir,
+          BLOODWAFFLE_FOLDER: folder,
+        },
+      },
+    );
+    const exited = once(app, "close");
+    let log = "";
+    app.stdout.on("data", (chunk) => (log += chunk));
+    app.stderr.on("data", (chunk) => (log += chunk));
+    t.after(async () => {
+      if (app.exitCode === null && !app.signalCode) app.kill("SIGTERM");
+      delayed.closeAllConnections();
+      delayed.close();
+    });
+    await until(() => arrived);
+    await writeFile(metadata, original);
+    app.stdin.end("quit\nquit\n");
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(log.match(/Desktop requesting server cleanup/g)?.length, 1);
+    assert.equal(log.match(/Desktop server cleanup complete/g)?.length, 1);
+    assert.doesNotMatch(
+      log,
+      /Desktop signed in|Desktop ready|Keep Server Running|#owner=|cancelled|timed out/i,
+    );
+    assert.equal((await fetch(base + "/health")).status, 200);
+  },
+);
 
 test(
   "quitting the owning Mac app can keep a second desktop and an active turn running",
@@ -61,12 +147,6 @@ test(
     await mkdir(dir, { mode: 0o700 });
     model.listen(0, "127.0.0.1");
     await once(model, "listening");
-    const portProbe = createServer();
-    portProbe.listen(0, "127.0.0.1");
-    await once(portProbe, "listening");
-    env.BLOODWAFFLE_PORT = String(portProbe.address().port);
-    const base = "http://127.0.0.1:" + env.BLOODWAFFLE_PORT;
-    await new Promise((resolve) => portProbe.close(resolve));
     await writeFile(
       join(dir, "models.json"),
       JSON.stringify({
@@ -112,6 +192,11 @@ test(
           null,
           "desktop exited before sign-in completed",
         );
+        assert.equal(
+          proc.signalCode,
+          null,
+          "desktop stopped before sign-in completed",
+        );
         return log.includes("Desktop ready");
       }, 20000);
       assert.doesNotMatch(diagnostics, /#owner=/);
@@ -137,7 +222,11 @@ test(
         return log;
       };
     };
-    const quitOwner = await launch("owner");
+    const quitOwner = await withDesktopPort(env, (selected) => {
+      Object.assign(env, selected);
+      return launch("owner");
+    });
+    const base = "http://127.0.0.1:" + env.BLOODWAFFLE_PORT;
     const before = cli("status");
     const metadata = join(dir, "server.json");
     const raw = await readFile(metadata, "utf8");
@@ -238,27 +327,9 @@ test(
       return t.skip("Covered by the last-window launch");
     const root = await mkdtemp(join(tmpdir(), "bw-close-"));
     const dir = join(root, "data");
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1");
-    await once(probe, "listening");
-    const port = String(probe.address().port);
-    await new Promise((resolve) => probe.close(resolve));
-    const app = spawn(
-      resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
-      ["--smoke-test", "--wait-for-quit"],
-      {
-        env: {
-          ...process.env,
-          BLOODWAFFLE_DIR: dir,
-          BLOODWAFFLE_PORT: port,
-          BLOODWAFFLE_FOLDER: join(root, "project"),
-          BLOODWAFFLE_SMOKE_CHOICES: "cancel,keep,retry,stop",
-        },
-      },
-    );
-    const exit = once(app, "close");
+    let app, exit;
     t.after(async () => {
-      if (app.exitCode === null && !app.signalCode) app.kill("SIGTERM");
+      if (app && app.exitCode === null && !app.signalCode) app.kill("SIGTERM");
       try {
         execFileSync(resolve("bloodwaffle"), ["stop", "--dir", dir], {
           stdio: "ignore",
@@ -268,14 +339,32 @@ test(
       await rm(root, { force: true, recursive: true });
     });
     let log = "";
-    app.stdout.on("data", (chunk) => (log += chunk));
     const wait = (line) =>
       until(() => {
         if (log.includes(line)) return true;
         assert.equal(app.exitCode, null, "Desktop ended before " + line);
+        assert.equal(app.signalCode, null, "Desktop stopped before " + line);
         return false;
       }, 20000);
-    await wait("Desktop ready");
+    await withDesktopPort(
+      {
+        ...process.env,
+        BLOODWAFFLE_DIR: dir,
+        BLOODWAFFLE_FOLDER: join(root, "project"),
+        BLOODWAFFLE_SMOKE_CHOICES: "cancel,keep,retry,stop",
+      },
+      async (env) => {
+        log = "";
+        app = spawn(
+          resolve("build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle"),
+          ["--smoke-test", "--wait-for-quit"],
+          { env },
+        );
+        exit = once(app, "close");
+        app.stdout.on("data", (chunk) => (log += chunk));
+        await wait("Desktop ready");
+      },
+    );
     const metadata = join(dir, "server.json");
     const before = await readFile(metadata, "utf8");
     app.stdin.write("close\n");

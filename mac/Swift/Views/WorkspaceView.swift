@@ -82,10 +82,10 @@ struct WorkspaceView: View {
                             .help("Settings (⌘,)").accessibilityLabel("Settings")
                             .disabled(store.busy || store.offline != nil)
                             Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                                .help("Reload (⌘R)")
+                                .help("Reload (⌘R)").accessibilityLabel("Reload workspace")
                             Button { inspector.toggle() } label: { Image(systemName: "sidebar.right") }
                                 .keyboardShortcut("i", modifiers: [.command, .option])
-                                .help("Toggle inspector")
+                                .help("Toggle inspector").accessibilityLabel(inspector ? "Hide inspector" : "Show inspector")
                         }
                         .buttonStyle(.borderless).padding(.horizontal, 18).frame(height: 48)
                         Divider()
@@ -94,7 +94,7 @@ struct WorkspaceView: View {
                                 VStack(spacing: 0) {
                                     if showingFiles && detail.canReview {
                                         ProjectBrowser(store: store, id: detail.selected, folder: detail.folder)
-                                            .id(detail.folder)
+                                            .id(detail.folder.pathBytes)
                                         if let decision = detail.pendingDecision {
                                             ApprovalPrompt(store: store, state: detail, decision: decision).id(decision.id)
                                         }
@@ -203,7 +203,7 @@ private struct Inspector: View {
                                 field("Model limits", limits, "gauge.with.dots.needle.67percent")
                             }
                             if let usage = detail.usage, usage.contextWindow > 0 {
-                                field("Last request", usage.summary, "chart.bar")
+                                field("Token usage", usage.summary, "chart.bar")
                             }
                             if state.who == 1 {
                                 Button("Agent settings…") { store.settingsPage = .defaults }

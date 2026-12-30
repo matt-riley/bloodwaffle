@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { waitForFixtureServer, withFixturePort } from "./fixture-port.mjs";
 
 export async function repository(folder) {
   const git = (...args) =>
@@ -51,6 +52,7 @@ export async function setup(
   {
     firstPort,
     quiet = false,
+    operationalEvents = false,
     host = "",
     respond,
     blank = false,
@@ -198,7 +200,6 @@ export async function setup(
         },
       }),
     );
-  let port, base;
   const exe = resolve(executable || "bloodwaffle");
   const env = {
     HOME: root,
@@ -213,8 +214,8 @@ export async function setup(
       encoding: "utf8",
       stdio: "pipe",
     }).trim();
-  const start = async (server = exe) => {
-    proc = spawn(
+  const launch = async (server, port) => {
+    const child = spawn(
       server,
       [
         "--dir",
@@ -227,28 +228,19 @@ export async function setup(
         String(port),
         ...(process.env.BW_WEB ? ["--web", resolve(process.env.BW_WEB)] : []),
         ...(quiet ? ["--no-login-link"] : []),
+        ...(operationalEvents ? ["--operational-events"] : []),
         ...(host ? ["--public-host", host] : []),
       ],
-      { cwd: folder, env },
+      { cwd: folder, env, stdio: ["ignore", "pipe", "pipe"] },
     );
-    let buf = "",
-      errors = "";
-    proc.stderr.on("data", (chunk) => {
-      errors += chunk;
-    });
-    proc.stdout.on("data", (chunk) => {
-      buf += chunk;
-    });
-    for (let i = 0; i < 100 && proc.exitCode === null; i++) {
-      if (quiet && buf.includes("Bloodwaffle at")) {
-        assert(!buf.includes("#owner="));
-        return cli("login").split("#owner=")[1];
-      }
-      const match = buf.match(/#owner=([a-f0-9]{64})/);
-      if (match) return match[1];
-      await delay(40);
+    const ready = await waitForFixtureServer(child, dir, port, quiet);
+    proc = ready.proc;
+    if (!quiet) return ready.link;
+    try {
+      return cli("login").split("#owner=")[1];
+    } catch {
+      throw new Error("Could not issue a fixture login link");
     }
-    throw new Error("server startup: " + errors);
   };
   async function api(token, body, status = 200, extra = {}, polls = 0) {
     const r = await fetch(base + "/api", {
@@ -286,34 +278,18 @@ export async function setup(
     );
     return r.ok && text ? JSON.parse(text) : null;
   }
-  // The CLI needs a concrete port. Probe immediately before spawning,
-  // but a sibling fixture (or any process) can still bind it first.
-  // Change ports only on that exact failure during initial startup.
-  // Restarts keep their original address and every other error propagates.
-  let link;
-  for (let attempt = 0; ; attempt++) {
-    if (attempt === 0 && firstPort) port = firstPort;
-    else {
-      const probe = createServer();
-      port = await listen(probe);
-      await new Promise((resolve) => probe.close(resolve));
-    }
-    base = "http://127.0.0.1:" + port;
-    try {
-      link = await start();
-      break;
-    } catch (error) {
-      if (
-        attempt >= 3 ||
-        proc.exitCode === null ||
-        error.message.trim() !==
-          "server startup: bloodwaffle: Cannot listen on " +
-            base +
-            ". Check the port."
-      )
-        throw error;
-    }
-  }
+  // Only initial launch and explicit startup probes may choose another
+  // free port. Ordinary restarts must retain their exact URL.
+  const available = (firstPort) =>
+    withFixturePort(
+      async (port) => ({
+        port,
+        base: "http://127.0.0.1:" + port,
+        link: await launch(exe, port),
+      }),
+      firstPort,
+    );
+  const { port, base, link } = await available(firstPort);
   return {
     async crash() {
       const exited = once(proc, "exit");
@@ -326,7 +302,8 @@ export async function setup(
     base,
     link,
     api,
-    start,
+    start: (server = exe) => launch(server, port),
+    probeStartup: available,
     stop,
     cli,
     providerBase,

@@ -2,11 +2,14 @@ import CryptoKit
 import Foundation
 
 // Git may echo a credential-bearing URL or arbitrary output from a hook or
-// server. Never forward raw transfer diagnostics to the UI or the workspace.
+// server. Never forward raw diagnostics to the UI or the workspace.
 enum GitSyncError {
     static func diagnostic(_ output: String, network: Bool) -> ClientError {
         let text = output.lowercased()
         func mentions(_ strings: String...) -> Bool { strings.contains { text.contains($0) } }
+        if !network && mentions("not allowed", "promisor remote", "lazy fetch") {
+            return .rejected("Local Git could not read the required objects. Fetch missing history explicitly, then refresh.")
+        }
         if mentions("authentication", "permission denied", "username", "access denied", "403", "publickey", "terminal prompts disabled") {
             return .rejected("Git could not authenticate. Check access, your Git credential helper or your SSH agent, then retry.")
         }
@@ -35,10 +38,10 @@ struct GitSyncRepository: Sendable {
     let project: UInt64
     let folder: String
     let api: WorkspaceAPI
-    var git: GitProcess { GitProcess(root: folder, sync: true) }
+    var git: GitProcess { GitProcess(root: folder) }
 
-    func text(_ arguments: [String], allowAbsent: Bool = false) throws -> String {
-        let bytes = try git.run(arguments, allowAbsent: allowAbsent)
+    func text(_ arguments: [String], allowAbsent: Bool = false) async throws -> String {
+        let bytes = try await git.run(arguments, allowAbsent: allowAbsent)
         guard var result = String(data: bytes, encoding: .utf8) else {
             throw ClientError.rejected("Git returned a name that cannot be displayed as UTF-8.")
         }
@@ -80,22 +83,25 @@ struct GitSyncRepository: Sendable {
         return address.wholeMatch(of: /(?:[\w.-]+@)?[\w.-]+:.+/) != nil
     }
 
-    private func remotes() throws -> [GitRemote] {
-        let names = try text(["remote"]).split(separator: "\n").map(String.init)
-        return try names.compactMap { name in
-            guard !name.hasPrefix("-"), !name.hasPrefix("/"), !name.contains(".."), !name.contains(":"),
-                  !name.contains("*"), !name.contains("@{"), name != "." else { return nil }
-            let fetch = try text(["remote", "get-url", "--all", "--", name])
-            let push = try text(["remote", "get-url", "--push", "--all", "--", name])
-            let mirror = try text(["config", "--type=bool", "--default=false", "--get", "remote.\(name).mirror"])
-            return GitRemote(name: name, fetch: Self.endpoint(fetch), push: mirror == "true" ? nil : Self.endpoint(push))
-        }
+    func remote(named name: String) async throws -> GitRemote {
+        guard GitRemote.validName(name) else { throw GitSyncRequest.stale }
+        let fetch = try await text(["remote", "get-url", "--all", "--", name])
+        let push = try await text(["remote", "get-url", "--push", "--all", "--", name])
+        let mirror = try await text(["config", "--type=bool", "--default=false", "--get", "remote.\(name).mirror"])
+        return GitRemote(name: name, fetch: Self.endpoint(fetch), push: mirror == "true" ? nil : Self.endpoint(push))
     }
 
-    private func branches(_ remotes: [GitRemote]) throws -> [GitBranch] {
+    private func remotes() async throws -> [GitRemote] {
+        let names = try await text(["remote"]).split(separator: "\n").map(String.init)
+        var result = [GitRemote]()
+        for name in names where GitRemote.validName(name) { result.append(try await remote(named: name)) }
+        return result
+    }
+
+    private func branches(_ remotes: [GitRemote]) async throws -> [GitBranch] {
         let format = "%(refname)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(symref)%00" +
                      "%(if)%(worktreepath)%(then)1%(else)0%(end)"
-        let refs = try text(["for-each-ref", "--sort=refname", "--format=" + format, "refs/heads", "refs/remotes"])
+        let refs = try await text(["for-each-ref", "--sort=refname", "--format=" + format, "refs/heads", "refs/remotes"])
         let names = remotes.map(\.name).sorted { $0.utf8.count > $1.utf8.count }
         return try refs.split(separator: "\n").compactMap { line in
             let fields = line.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
@@ -116,17 +122,17 @@ struct GitSyncRepository: Sendable {
         }
     }
 
-    func distance(_ from: String, _ to: String) throws -> GitDistance {
-        let counts = try text(["rev-list", "--left-right", "--count", "\(from)...\(to)", "--"])
+    func distance(_ from: String, _ to: String) async throws -> GitDistance {
+        let counts = try await text(["rev-list", "--left-right", "--count", "\(from)...\(to)", "--"])
             .split(whereSeparator: \.isWhitespace)
         guard counts.count == 2, let ahead = Int(counts[0]), let behind = Int(counts[1]) else { throw ClientError.malformed }
         return GitDistance(ahead: ahead, behind: behind)
     }
 
-    func verify(_ state: GitSnapshot) throws {
-        let root = try text(["rev-parse", "--show-toplevel", "--absolute-git-dir"])
-        let branch = try text(["symbolic-ref", "-q", "HEAD"], allowAbsent: true)
-        let head = try text(["rev-parse", "--verify", "--quiet", "HEAD"], allowAbsent: true)
+    func verify(_ state: GitSnapshot) async throws {
+        let root = try await text(["rev-parse", "--show-toplevel", "--absolute-git-dir"])
+        let branch = try await text(["symbolic-ref", "-q", "HEAD"], allowAbsent: true)
+        let head = try await text(["rev-parse", "--verify", "--quiet", "HEAD"], allowAbsent: true)
         guard root.utf8.elementsEqual("\(folder)\n\(state.gitDir)".utf8),
               branch.utf8.elementsEqual((state.branch.isEmpty ? "" : "refs/heads/" + state.branch).utf8),
               head == state.head else { throw GitSyncRequest.stale }
@@ -138,14 +144,14 @@ struct GitSyncRepository: Sendable {
               state.gitDir.hasPrefix("/") else {
             throw ClientError.rejected("Open the repository root as your project and use the updated local server.")
         }
-        try verify(state)
-        let remotes = try remotes()
-        let branches = try branches(remotes)
+        try await verify(state)
+        let remotes = try await remotes()
+        let branches = try await branches(remotes)
         let current = branches.first { $0.remote == nil && $0.name.utf8.elementsEqual(state.branch.utf8) }
         var counts: GitDistance?
         if let local = current, let target = local.upstream,
            let remote = branches.first(where: { $0.target == target }) {
-            counts = try distance(local.oid, remote.oid)
+            counts = try await distance(local.oid, remote.oid)
         }
         guard state.branch.isEmpty || state.head.isEmpty || current?.oid == state.head else { throw GitSyncRequest.stale }
         return GitSyncState(project: project, snapshot: state, branches: branches, remotes: remotes,

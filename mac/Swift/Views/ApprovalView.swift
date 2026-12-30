@@ -1,5 +1,34 @@
 import SwiftUI
 
+struct PendingToolReview: View {
+    let store: WorkspaceStore
+
+    var body: some View {
+        let pending = store.snapshot?.awaitingReview.filter(\.needsToolReview) ?? []
+        if let first = pending.first {
+            HStack {
+                Label("Tool approval", systemImage: "hand.raised.fill").foregroundStyle(.orange)
+                if pending.count == 1 {
+                    Text(verbatim: first.name).lineLimit(1)
+                    Spacer()
+                    Button("Review in New Window", systemImage: "arrow.up.right.square") {
+                        store.openToolReview(first.id)
+                    }
+                } else {
+                    Spacer()
+                    Menu("Review in New Window") {
+                        ForEach(pending) { item in
+                            Button(store.snapshot?.path(to: item) ?? item.name) { store.openToolReview(item.id) }
+                        }
+                    }.fixedSize()
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8).background(.orange.opacity(0.10))
+            .disabled(store.offline != nil || store.reviewingClose || store.openConnection == nil)
+        }
+    }
+}
+
 // Keep the invitation visible even when the transcript is scrolled back.
 // Opening and closing a preview never answers the server.
 struct ApprovalPrompt: View {
@@ -37,7 +66,7 @@ private struct ApprovalTime: View {
     }
 }
 
-private struct ApprovalView: View {
+struct ApprovalView: View {
     let store: WorkspaceStore
     let session: UInt64
     let folder, tool: String
@@ -87,6 +116,7 @@ private struct ApprovalView: View {
                 Group {
                     Button("Decline", role: .destructive) { submit(false) }
                     Button(decision.method == "confirm" ? "Approve once" : "Submit") { submit(true) }
+                        .fixtureTarget("approve")
                         .buttonStyle(.borderedProminent)
                         .disabled(decision.method == "select" && response.isEmpty)
                 }.disabled(!current || store.busy || store.offline != nil)

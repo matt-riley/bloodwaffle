@@ -22,7 +22,8 @@ COPY scripts/assets.mjs scripts/build.mjs ./scripts/
 RUN BLOOD_CPU=generic node scripts/build.mjs
 COPY LICENSE ./
 COPY notices ./notices
-RUN cp /opt/blood/LICENSE notices/Blood-LICENSE && cp /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt web/vendor/LICENSE-* notices/
+COPY scripts/notices.sh ./scripts/
+RUN sh scripts/notices.sh /build/legal
 COPY tests ./tests
 RUN --network=none node --test tests/ci-server.mjs tests/sampling.test.mjs
 
@@ -33,11 +34,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 ENV HOME=/home/waffle PATH=/opt/bloodwaffle:$PATH
 RUN install -d -m 0700 -o waffle -g waffle /workspace /home/waffle/.bloodwaffle
 COPY --from=builder /build/bloodwaffle /opt/bloodwaffle/bloodwaffle
-COPY --from=builder /build/LICENSE /opt/bloodwaffle/LICENSE
-COPY --from=builder /build/notices /opt/bloodwaffle/notices
+COPY --from=builder /build/legal/ /opt/bloodwaffle/
+COPY --chmod=755 scripts/image-health.sh /opt/bloodwaffle/image-health
 USER waffle
 WORKDIR /workspace
 EXPOSE 8798
-HEALTHCHECK --interval=30s --timeout=4s --start-period=5s --retries=3 CMD curl -fsS http://127.0.0.1:8798/health || exit 1
+HEALTHCHECK --interval=30s --timeout=4s --start-period=5s --retries=3 CMD ["/opt/bloodwaffle/image-health"]
 ENTRYPOINT ["bloodwaffle"]
 CMD ["server","--host","0.0.0.0","--no-login-link","--folder","/workspace"]

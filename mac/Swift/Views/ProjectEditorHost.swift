@@ -12,7 +12,6 @@ final class ProjectEditorSurface {
         coordinator.report = { [weak tab] in tab?.position = $0 }
         (scroll, view) = EditorTextView.makeBuffer(text: tab.text, path: tab.path,
                                                  editable: !tab.base.readOnly, delegate: coordinator)
-        view.tabUndo = UndoManager()
         view.changed = { [weak tab] in tab?.text = $0 }
         view.status = { [weak tab] in tab?.mode = $0 }
     }
@@ -20,9 +19,10 @@ final class ProjectEditorSurface {
     func reload(_ text: String, selection: NSRange) {
         let clip = scroll.contentView
         let y = clip.bounds.minY
+        view.finishVimEdit()
         view.breakUndoCoalescing()
         view.string = text
-        view.tabUndo?.removeAllActions()
+        view.tabUndo.removeAllActions()
         view.applyJump(SourceJump(range: selection), focus: false)
         view.highlight()
         let limit = max(0, view.bounds.height - clip.bounds.height)
@@ -33,13 +33,14 @@ final class ProjectEditorSurface {
     // Register the buffer and its matching merge state as one undo step.
     // Do not let NSTextView also register a whole-file text replacement.
     func merge(_ text: String, selection: NSRange, undo: @escaping @MainActor () -> Void) {
+        view.finishVimEdit()
         view.breakUndoCoalescing()
         let manager = view.tabUndo
-        manager?.disableUndoRegistration()
+        manager.disableUndoRegistration()
         view.textStorage?.replaceCharacters(in: NSRange(location: 0, length: (view.string as NSString).length), with: text)
-        manager?.enableUndoRegistration()
-        manager?.registerUndo(withTarget: view) { _ in MainActor.assumeIsolated { undo() } }
-        manager?.setActionName("Apply Merge")
+        manager.enableUndoRegistration()
+        manager.registerUndo(withTarget: view) { _ in MainActor.assumeIsolated { undo() } }
+        manager.setActionName("Apply Merge")
         view.applyJump(SourceJump(range: selection), focus: false)
         view.highlight()
     }
@@ -65,6 +66,7 @@ struct ProjectEditorHost: NSViewRepresentable {
         let surface = tab.surface
         let view = surface.view
         let scroll = surface.scroll
+        view.labelBuffer(path: tab.path, pane: editor.split ? (isRight ? "Right pane" : "Left pane") : nil)
         if scroll.superview !== host {
             host.subviews.forEach { $0.removeFromSuperview() }
             scroll.removeFromSuperview()

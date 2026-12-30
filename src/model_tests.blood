@@ -270,3 +270,19 @@ test "search options do not change the v0.1.5 send wire format" {
         assert !matches_receipt(attached, prompt)
     }
 }
+
+test "direct edit labels stay bounded and omit private or foreign paths" {
+    let run = RunFiles { folder: "/project" }
+    note_run_file(mut run, "/project", "a.txt")
+    note_run_file(mut run, "/project", "a.txt")
+    assert run.paths.len() == 1 && !run.partial
+    note_run_file(mut run, "/other", "other.txt")
+    note_run_file(mut run, "/project", ".env")
+    note_run_file(mut run, "/project", "/outside")
+    assert run.partial && run.paths.len() == 1
+    run.partial = false
+    for i in 1..16 { note_run_file(mut run, "/project", "$i.txt") }
+    assert run.paths.len() == 16 && !run.partial
+    note_run_file(mut run, "/project", "extra")
+    assert run.partial && run.paths.len() == 16
+}

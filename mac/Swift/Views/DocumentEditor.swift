@@ -31,7 +31,7 @@ struct DocumentEditor: View {
             HStack {
                 if draft.isNew {
                     Text(draft.isWidget ? "New widget" : "New document").font(.headline)
-                    TextField(draft.isWidget ? "Widget name" : "Document name", text: $draft.name)
+                    DocumentNameField(label: draft.isWidget ? "Widget name" : "Document name", text: $draft.name)
                 } else {
                     Text(verbatim: draft.name).font(.headline).lineLimit(1)
                     Text("v\(draft.version)").foregroundStyle(.secondary)
@@ -42,6 +42,7 @@ struct DocumentEditor: View {
                     .disabled(preview)
                 if !draft.isWidget { Toggle("Preview", isOn: $preview).toggleStyle(.button) }
             }
+            PendingToolReview(store: store)
             if draft.isWidget {
                 Label("HTML is shown as text. Saving publishes the code to browser participants and keeps the current shared data.",
                       systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
@@ -138,6 +139,69 @@ struct DocumentEditor: View {
                 try await store.saveDocument(draft)
                 store.editor = nil
             } catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+// The shared AppKit field editor can replay a title edit without publishing
+// the restored string through SwiftUI. Keep the saved draft in sync with
+// exactly the field editor that owns this control while it is editing.
+private struct DocumentNameField: NSViewRepresentable {
+    let label: String
+    @Binding var text: String
+    @Environment(\.isEnabled) private var enabled
+
+    func makeCoordinator() -> Coordinator { Coordinator($text) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: text)
+        context.coordinator.observe(field)
+        field.placeholderString = label
+        field.setAccessibilityLabel(label)
+        field.usesSingleLineMode = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.text = $text
+        field.isEnabled = enabled
+        if field.currentEditor() == nil && !field.stringValue.utf8.elementsEqual(text.utf8) {
+            field.stringValue = text
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var text: Binding<String>
+        private weak var field: NSTextField?
+        init(_ text: Binding<String>) { self.text = text }
+
+        func observe(_ field: NSTextField) {
+            self.field = field
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(started(_:)),
+                               name: NSControl.textDidBeginEditingNotification, object: field)
+            center.addObserver(self, selector: #selector(edited(_:)),
+                               name: NSControl.textDidChangeNotification, object: field)
+            center.addObserver(self, selector: #selector(stopped(_:)),
+                               name: NSControl.textDidEndEditingNotification, object: field)
+        }
+
+        @objc private func started(_ note: Notification) {
+            guard let manager = field?.currentEditor()?.undoManager else { return }
+            for name: Notification.Name in [.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(self, selector: #selector(edited(_:)), name: name, object: manager)
+            }
+        }
+
+        @objc private func edited(_ note: Notification) {
+            if let editor = field?.currentEditor() { text.wrappedValue = editor.string }
+        }
+
+        @objc private func stopped(_ note: Notification) {
+            for name: Notification.Name in [.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.removeObserver(self, name: name, object: nil)
+            }
         }
     }
 }
