@@ -60,12 +60,12 @@ fn check_revision(seen: Vec<Observation>, path: str, hash: str, replace: bool = 
     if hash != "missing" { fail conflict("Read the existing file before editing or overwriting it.") }
 }
 
-fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, dir: str, cancelled: std.sync.Atomic<bool>) -> str needs { Native, std.sys.Fs } {
+fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, dir: str,
+    mut partial: bool, cancelled: std.sync.Atomic<bool>) -> str needs { Native, std.sys.Fs } {
     if !opts.coding.read { return "" }
     let changed: Vec<str> = []
     let more: u64 = 0
     let moved = false
-    let partial = false
     let known: Vec<str> = []
     for obs in mut observed {
         if cancelled.load(.Relaxed) { return "" }
@@ -91,7 +91,7 @@ fn drift_note(mut observed: Vec<Observation>, baseline: Sample, opts: Settings, 
     let text = if moved { "Git HEAD moved. " } else { "" }
     if !changed.is_empty() { text.push("Files changed outside this session: ${std.text.join(changed, ", ")}.") }
     if more != 0 { text.push(" Plus $more others.") }
-    if partial { text.push(" The scan was partial.") }
+    if partial { text.push(" $SCAN_LIMIT_NOTICE") }
     text.push(" Read the current files before relying on earlier content.")
     text
 }

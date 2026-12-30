@@ -1985,6 +1985,45 @@ test("project trust loads only that folder's instructions, skills and parameteri
   await api(guest, { op: "suggestions", id: trusted }, 403);
 });
 
+test("commented and ambiguous manual skills expand only as leading commands", async (t) => {
+  const { call, done, folder, requests } = await agent(t);
+  for (const [name, flag] of [
+    ["manual", "true # manual only"],
+    ["quoted", "'true' # manual only"],
+    ["broken", '"false" trailing'],
+    ["duplicate", "false\ndisable-model-invocation: true"],
+    ["public", "false"],
+    ["available", '"false" # automatic'],
+  ]) {
+    const path = join(folder, ".agents/skills", name);
+    await mkdir(path, { recursive: true });
+    await writeFile(
+      join(path, "SKILL.md"),
+      `---\ndescription: "${name} C# notes #1" # metadata\ndisable-model-invocation: ${flag}\n---\nBody of ${name}.`,
+    );
+  }
+  await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
+  await writeFile(join(folder, ".bloodwaffle/prompts/show.md"), "Explain $@.");
+  await call("defaults", { id: 2, folder, flag: true });
+  const send = async (text) => {
+    await done((await call("prompt", { id: 2, text })).id);
+    return requests.at(-1).map((message) => message.content);
+  };
+  const [system, input] = await send(
+    "/show @manual @quoted @broken @duplicate @public @available",
+  );
+  assert.doesNotMatch(
+    system,
+    /Available skill (manual|quoted|broken|duplicate) /,
+  );
+  assert.doesNotMatch(input, /Body of (manual|quoted|broken|duplicate)\./);
+  assert.match(system, /public C# notes #1/);
+  assert.doesNotMatch(system, /# metadata/);
+  assert.match(input, /Body of public\./);
+  assert.match(input, /Body of available\./);
+  assert.match((await send("@manual now"))[1], /Body of manual\./);
+});
+
 test("skill descriptions are metadata, manual invocations are explicit and attachment text stays data", async (t) => {
   const { call, done, folder, requests } = await agent(t);
   const skill = async (dir, header, body) => {
@@ -6925,6 +6964,70 @@ test("optional provider limits default only when absent and reject malformed val
 const chatTool = (name, args, id = "map") => ({
   tool_calls: [{ index: 0, id, function: { name, arguments: args } }],
 });
+const chatMessage = (message, finish_reason = "stop") => ({
+  choices: [{ message, finish_reason }],
+});
+
+test("chat reconciles streamed text, tool arguments and refusals with a final message", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, turn }) {
+      if (turn === 1)
+        return stream(
+          res,
+          chatEvent({ content: "Hel", ...chatTool("repo_", "{") }),
+          chatMessage(
+            { content: "Hello", ...chatTool("repo_map", "{}") },
+            "tool_calls",
+          ),
+        );
+      stream(
+        res,
+        chatEvent({ refusal: "Not" }),
+        chatMessage({ content: null, refusal: "Not today." }),
+      );
+    },
+  });
+  const { id } = await call("prompt", { id: 2, text: "Read the map" });
+  const state = await done(id);
+  assert.equal(state.events.at(-1).text, "Not today.");
+  assert.equal(state.events.filter((e) => e.kind === "tool").length, 1);
+  assert.equal(requests.length, 2);
+  const previous = requests[1].find((m) => m.tool_calls);
+  assert.equal(previous.content, "Hello");
+  assert.equal(previous.tool_calls[0].function.arguments, "{}");
+});
+
+test("chat refuses to write when a final message contradicts a delta", async (t) => {
+  let reply;
+  const { call, done, requests, folder } = await agent(t, {
+    onModel({ res }) {
+      const events = reply;
+      reply = [chatEvent({ content: "Executed" }, "stop")];
+      stream(res, ...events);
+    },
+  });
+  const path = "chat-final.txt";
+  const args = JSON.stringify({ path, content: "unexpected" });
+  const write = chatTool("write", args, "final");
+  const complete = chatMessage({ content: "Yes", ...write }, "tool_calls");
+  for (const delta of [
+    { content: "No" },
+    { refusal: "Yes" },
+    chatTool("write", "", "changed"),
+    chatTool("read", "", "final"),
+    chatTool("write", '{"path":"other', "final"),
+  ]) {
+    reply = [chatEvent(delta), complete];
+    const before = requests.length;
+    const { id } = await call("prompt", { id: 2, text: "Check the message" });
+    const state = await done(id);
+    await assert.rejects(readFile(join(folder, path)), { code: "ENOENT" });
+    assert.equal(state.events.at(-1).kind, "error");
+    assert(!state.events.some((e) => e.kind === "tool"));
+    assert.equal(requests.length, before + 1);
+  }
+});
+
 test("chat rejects contradictory and late choices before dispatch and accepts usage trailers", async (t) => {
   let reply;
   const { call, done, requests } = await agent(t, {

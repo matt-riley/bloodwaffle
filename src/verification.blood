@@ -23,6 +23,23 @@ struct Verification {
 
 struct Verdict { report: str = "", reminder: str = "", revision: str = "" }
 
+const SCAN_LIMIT_NOTICE: str = "Partial scan. Some changes or checks may be missing."
+
+// Coverage alone is private review evidence, never a file-change claim or
+// an instruction to the model. Coalesce consecutive stand-alone warnings.
+fn note_scan_limit(mut db: Site, i: u64, now: u64) -> bool {
+    let n = db.places[i].events.len()
+    while n > 0 {
+        n -= 1
+        let prior = db.places[i].events[n]
+        if prior.kind != "verification" && prior.kind != "drift" { continue }
+        if prior.text.contains(SCAN_LIMIT_NOTICE) { return false }
+        break
+    }
+    let _ = append_event(mut db, i, "verification", 0, "Project scan", SCAN_LIMIT_NOTICE, now)
+    true
+}
+
 // Compare a bounded multiset of line hashes, so moved lines do not
 // trigger reminders and no source text is retained for comparison.
 fn debug_lines(body: str, cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> Vec<str> needs { Native } {
@@ -199,7 +216,7 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
     }
     if !debug.is_empty() { report.push("\nReview debug markers · ${std.text.join(debug, ", ")}") }
     if report.is_empty() { return Verdict {} }
-    if gate.partial || (catalog.partial && opts.coding.read) { report.push("\nPartial scan. Some changes or checks may be missing.") }
+    if gate.partial || (catalog.partial && opts.coding.read) { report.push("\n$SCAN_LIMIT_NOTICE") }
     let revision = fingerprint(revisions)
     if (pending.is_empty() && debug.is_empty()) || gate.reminders >= 3 ||
         (gate.lastRevision == revision && gate.warned == gate.failures) { return Verdict { report } }

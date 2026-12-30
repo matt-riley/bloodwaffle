@@ -131,6 +131,8 @@ The agent cannot write a redaction placeholder. Both the editor and agent replac
 
 With read access, the next prompt can report changed files and Git HEAD movement. The session tracks up to 256 directly observed files and samples up to 512 project files at a Git root between successful turns. The notice names up to 12 changed paths. Reverted changes and files outside the sample may go unnoticed.
 
+When a project or shell scan is incomplete, reviewers with machine access can see **Partial scan** even if no specific change could be identified. Repeated warnings are grouped together. A coverage warning alone never triggers an extra model request.
+
 ### Interrupted work and verification
 
 After a restart, inspect **Recovery** in the session. It lists completed tools and any tool whose outcome is uncertain. The server does not replay the batch. Check the files and any remote side effects before approving another change. See [storage and recovery](hosting.md#storage-and-recovery).
@@ -150,6 +152,7 @@ This setting only controls what the agent reads as project guidance. Agent Git c
 - Instructions use the first non-empty file, starting with `AGENTS.override.md`, `AGENTS.md`, then the supported casing variants and `CLAUDE.md`. A higher-priority file that cannot be read as UTF-8 within 64 KiB stops the run and names the file. Fix it or remove it before retrying.
 - `.bloodwaffle/prompts/review.md` defines `/review`. Templates accept `$1`, `$2`, `$@` and `$ARGUMENTS`. Expansion treats the arguments as text.
 - `.bloodwaffle/skills/check/SKILL.md` or `.agents/skills/check/SKILL.md` defines `@check`. Include a front matter `description` and optionally `name`. Use up to 120 ASCII letters, digits, dots, underscores or hyphens for identifiers, starting with a letter or digit. The model sees single-line descriptions of available skills. Use `disable-model-invocation: true` to keep a skill out of that catalogue.
+- The invocation flag accepts `true` or `false`, optionally quoted and followed by a comment such as `true # manual only`. Omit the flag or set it to `false` for catalogue access. Empty, unrecognised or repeated flags require manual invocation.
 - Start the message with `@check` to include the skill body. A mention in prose or the name of an attached document stays text. Templates such as `/review plan @check` also accept skills from the model catalogue. Manual skills always require a leading command. Shared requests and approved plan drafts go through as reviewed.
 - Queued commands expand at delivery if the folder is still trusted. The transcript identifies expansions to the sender and owner. Attachments are labelled as data in both coding and chat-only prompts. These labels help the model interpret text. Review what you attach and limit tools and machine access separately.
 - Use `@` in the composer to find a document you can read. Attach at most eight items totaling 4 MiB per prompt. Each text attachment is limited to 256 KiB. The client also accepts PNG, JPEG, GIF and WebP.

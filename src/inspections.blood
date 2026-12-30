@@ -11,6 +11,7 @@ struct Inspection {
     baseline: Sample = Sample {}
     gate: Verification = Verification {}
     note: str = ""
+    partial: bool = false
     verdict: Verdict = Verdict {}
 }
 
@@ -21,7 +22,8 @@ struct InspectionTask {
 fn inspect_project(mut task: InspectionTask, cancelled: std.sync.Atomic<bool>) needs { Native, std.sys.Fs } {
     let opts = Settings { folder: task.state.root.clone(), coding: task.coding }
     match task.state.kind {
-        .Drift => task.state.note = drift_note(mut task.state.observed, task.state.baseline, opts, task.dir, cancelled)
+        .Drift => task.state.note = drift_note(mut task.state.observed, task.state.baseline, opts, task.dir,
+            mut task.state.partial, cancelled)
         .BeforeShell => task.state.baseline = sample_project(opts, task.dir, true, task.state.observed, cancelled)
         .AfterShell => shell_evidence(mut task.state.gate, task.state.baseline, task.failed, opts, task.dir,
             task.call, task.output, mut task.state.observed, cancelled)
@@ -117,6 +119,8 @@ fn inspection_step(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: S
             if !job.drift.is_empty() {
                 let _ = append_event(mut db, i, "drift", 0, "File changes", job.drift, now)
                 job.unsaved = true
+            } else if result.partial && note_scan_limit(mut db, i, now) {
+                job.unsaved = true
             }
         }
         .BeforeShell => {
@@ -133,6 +137,12 @@ fn inspection_step(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: S
         .Settle => {
             job.baseline = result.baseline
             job.gate = result.gate
+            // The final sample runs after the check verdict. Its limits can
+            // qualify that report without changing any reminder decision.
+            if job.gate.partial || job.baseline.partial {
+                if result.verdict.report.is_empty() { let _ = note_scan_limit(mut db, i, now) }
+                else if !result.verdict.report.ends_with(SCAN_LIMIT_NOTICE) { result.verdict.report.push("\n$SCAN_LIMIT_NOTICE") }
+            }
             return complete_response(mut db, i, mut job, cfg, now, result.verdict)
         }
         .Idle => ()
