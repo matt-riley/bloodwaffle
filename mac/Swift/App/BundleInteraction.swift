@@ -157,9 +157,14 @@ struct BundleInteraction {
                     geometry = "No visible result in \(window.frame.size)."
                     guard store.revealedEvent == hit,
                           let row = find("revealedEntry", in: window.contentView),
+                          let latest = find("latest", in: window.contentView),
                           let clip = row.enclosingScrollView?.contentView else { return false }
                     let frame = row.convert(row.bounds, to: clip)
                     geometry = "Window \(window.frame.size), row \(frame), viewport \(clip.bounds)."
+                    if latest.convert(latest.bounds, to: clip).intersects(clip.bounds) {
+                        geometry += " Latest overlaps the transcript."
+                        return false
+                    }
                     // AppKit can constrain the height to fit a short display.
                     // Require the new viewport and a settled, fully visible hit.
                     guard window.frame.width == size.width, clip.bounds.size != previousViewport,
@@ -196,6 +201,7 @@ struct BundleInteraction {
                     find(result, in: window.contentView) != nil
             }
         case "code": try await verifyCode()
+        case "stream": try await verifyStream(state)
         case "document": try await verifyDocument(id: id)
         case "split": try await verifySplit(id: id, folder: folder)
         case "approval":
@@ -341,6 +347,77 @@ private extension BundleInteraction {
         try await wait("Escape did not return to the original insertion point.") {
             !store.showSearch && window.attachedSheet == nil && window.firstResponder === prompt &&
                 prompt.selectedRange() == selection && prompt.string == "Review the examples."
+        }
+    }
+
+    private func verifyStream(_ state: Snapshot) async throws {
+        let prompts = state.events.filter(\.isPrompt)
+        guard prompts.count == 2, state.current?.running == true else { throw ClientError.malformed }
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+        func row(_ id: UInt64) -> FixtureMarker? { find("event-\(id)", in: window.contentView) }
+        try await wait("The initial response was not in view.") {
+            find("liveResponse", in: window.contentView) != nil
+        }
+        try await press("previousPrompt")
+        try await press("previousPrompt")
+        try await wait("Previous prompt did not reach the long question.") {
+            row(prompts[0].id) != nil && find("foldPrompt", in: window.contentView) != nil
+        }
+        guard let height = row(prompts[0].id)?.bounds.height else { throw ClientError.malformed }
+        try await press("foldPrompt")
+        try await wait("The prompt did not fold.") {
+            guard let folded = row(prompts[0].id) else { return false }
+            return folded.bounds.height < height
+        }
+        try await press("nextPrompt")
+        try await wait("Next prompt did not reach the current question.") { row(prompts[1].id) != nil }
+        guard let scroll = row(prompts[1].id)?.enclosingScrollView else { throw ClientError.malformed }
+        // Feed only this window's scroll view, without moving the system pointer.
+        for (phase, distance) in [(1, 0), (2, 160), (2, 160), (2, 160), (4, 0)] {
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                   wheel1: Int32(distance), wheel2: 0, wheel3: 0)
+            else { throw ClientError.malformed }
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase))
+            guard let event = NSEvent(cgEvent: cg) else { throw ClientError.malformed }
+            scroll.scrollWheel(with: event)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let clip = scroll.contentView
+        func offset(_ id: UInt64) -> CGFloat? {
+            guard let view = row(id) else { return nil }
+            let frame = view.convert(view.bounds, to: clip)
+            return clip.bounds.intersects(frame) ? frame.minY - clip.bounds.minY : nil
+        }
+        guard let first = state.events.first(where: { offset($0.id) != nil }), first.kind == "message",
+              let before = offset(first.id) else {
+            throw ClientError.rejected("The reader did not move to an earlier message.")
+        }
+        _ = try await store.api.perform(Command(op: "message", id: state.selected, text: "Begin stream"))
+        store.refresh()
+        try await wait("The midway update did not arrive.") {
+            store.detail?.events.last?.text == "New team message"
+        }
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+        try await wait("The response did not reach the last fragment.") {
+            store.detail?.live.partial.hasSuffix("Final fragment") == true
+        }
+        guard let after = offset(first.id), abs(after - before) <= 1 else {
+            throw ClientError.rejected("The reader lost its place after streaming and resizing.")
+        }
+        try await press("latest")
+        try await wait("Latest did not return to the streamed response.") {
+            guard let response = find("liveResponse", in: window.contentView) else { return false }
+            return response.convert(response.bounds, to: clip).maxY <= clip.bounds.maxY + 1
+        }
+        _ = try await store.api.perform(Command(op: "message", id: state.selected, text: "Interrupt now"))
+        store.refresh()
+        try await wait("The interrupted response was missing.") {
+            guard let last = store.detail?.events.last, last.text == "Stopped." else { return false }
+            return row(last.id) != nil && find("liveResponse", in: window.contentView) == nil
         }
     }
 

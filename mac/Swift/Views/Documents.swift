@@ -6,7 +6,7 @@ struct PlanControls: View {
     @State private var review: RunApproval?
 
     var body: some View {
-        if !state.status.isEmpty {
+        if !state.status.isEmpty && !(state.current?.running == true && state.status == "Planning · Read-only tools") {
             Label(state.status, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
         }
         if state.actions.contains(where: { $0.op != "compose" }) {

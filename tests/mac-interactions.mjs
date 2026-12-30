@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { agent, repository, until } from "./fixture.mjs";
 
 const mac = resolve("build/Bloodwaffle.app/Contents/MacOS");
@@ -119,6 +120,80 @@ test("twenty reads disclose distinct outputs across a conversation refresh", asy
 
 test("code wraps locally and copies the original source through a private pasteboard", async (t) => {
   await interact(await agent(t, { executable }), "code");
+});
+
+test("reading a previous prompt survives a streamed fence, another message and interruption", async (t) => {
+  const site = await agent(t, {
+    executable,
+    async onModel({ res, turn }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      function send(content, reason = null) {
+        res.write(
+          "data: " +
+            JSON.stringify({
+              id: "stream",
+              object: "chat.completion.chunk",
+              created: 1,
+              model: "test-model",
+              choices: [
+                { index: 0, delta: { content }, finish_reason: reason },
+              ],
+            }) +
+            "\n\n",
+        );
+      }
+      if (turn === 1) {
+        send("First answer", "stop");
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      send("# Result\n\n```swift\nlet value = ");
+      await until(async () =>
+        (await site.call("state", { id })).events.some(
+          (event) => event.text === "Begin stream",
+        ),
+      );
+      for (let i = 1; i <= 20; ++i) {
+        send("\n// Update " + i + " " + "sample ".repeat(6));
+        if (i === 10) {
+          await site.call("message", { id, text: "New team message" });
+        }
+        await delay(310);
+      }
+      send("\n```\n\nFinal fragment");
+    },
+  });
+  const { id } = await site.call("prompt", {
+    id: 2,
+    text: "Review these changes.\n".repeat(12),
+  });
+  await site.done(id);
+  for (let i = 1; i <= 24; ++i) {
+    await site.call("message", {
+      id,
+      text: "Sample " + i + " " + "Check the changes. ".repeat(6),
+    });
+  }
+  await site.call("prompt", { id, text: "Continue the review" });
+  const active = await until(async () => {
+    const state = await site.call("state", { id });
+    return state.live.partial && state;
+  });
+  const interruption = (async () => {
+    await until(async () =>
+      (await site.call("state", { id })).events.some(
+        (event) => event.text === "Interrupt now",
+      ),
+    );
+    await site.call("abort", { id, token: active.live.turn });
+  })();
+  await Promise.all([interact(site, "stream", id), interruption]);
+  const state = await site.done(id);
+  const answer = state.events.find((event) =>
+    event.text.startsWith("[Interrupted response]"),
+  );
+  assert.ok(answer.text.includes("Final fragment"));
+  assert.equal(state.events.at(-1).text, "Stopped.");
 });
 
 test("ApprovalView approves exactly one harmless fixture command", async (t) => {

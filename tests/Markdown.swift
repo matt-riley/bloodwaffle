@@ -141,5 +141,24 @@ c ![waffle](https://bad.invalid/pixel)
         precondition(String(inline.text.characters) == "Use value, link.")
         precondition(inline.text.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
         precondition(inline.text.runs.compactMap { $0.link?.absoluteString } == ["https://example.com"])
+
+        let unfinished = "```swift\nlet name = \"λ"
+        let prefix = "# Result\n\n```swift\nprint(1)\n```\n\n"
+        let streaming = NativeMarkdown(prefix + unfinished, streaming: true).blocks
+        guard streaming.count == 3, case .paragraph(let heading) = streaming[0],
+              case .paragraph(let complete) = streaming[1], case .plain(let text) = streaming[2] else {
+            preconditionFailure("An open fence should stay literal after complete blocks")
+        }
+        precondition(heading.heading == 1 && complete.codeText == "print(1)" && text == unfinished)
+        let pending = "[Partial link](https://example.com"
+        guard case .plain(let link) = NativeMarkdown(pending, streaming: true).blocks.first else {
+            preconditionFailure("The unfinished paragraph must be selectable source")
+        }
+        precondition(link == pending)
+        let settled = NativeMarkdown(prefix + unfinished + "\"\n```", streaming: true).blocks
+        guard settled.count == 3, case .paragraph(let closed) = settled[2] else {
+            preconditionFailure("The final fence was not recognized")
+        }
+        precondition(closed.codeText == "let name = \"λ\"")
     }
 }

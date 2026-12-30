@@ -68,6 +68,7 @@ struct NativeMarkdown {
     enum Block {
         case paragraph(Paragraph)
         case table(Table)
+        case plain(String)
     }
     let blocks: [Block]
 
@@ -102,7 +103,35 @@ struct NativeMarkdown {
         }
     }
 
-    init(_ source: String) {
+    // Keep an unfinished paragraph or fence literal. Blank lines inside a
+    // fence do not close it, and an opening marker is part of the live text.
+    private static func completedPrefix(_ source: String) -> String.Index {
+        var boundary = source.startIndex
+        var opening: Fence?
+        for line in source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            if let current = opening {
+                if Fence(line)?.closes(current) == true {
+                    opening = nil
+                    boundary = line.endIndex < source.endIndex ? source.index(after: line.endIndex) : line.endIndex
+                }
+            } else if let fence = Fence(line) {
+                opening = fence
+            } else if line.allSatisfy(\.isWhitespace), line.endIndex < source.endIndex {
+                boundary = source.index(after: line.endIndex)
+            }
+        }
+        return boundary
+    }
+
+    init(_ source: String, streaming: Bool = false) {
+        if streaming {
+            let boundary = Self.completedPrefix(source)
+            var completed = NativeMarkdown(String(source[..<boundary])).blocks
+            let tail = source[boundary...]
+            if !tail.isEmpty { completed.append(.plain(String(tail))) }
+            blocks = completed
+            return
+        }
         let fenced = source.contains("```") || source.contains("~~~")
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full,
                                                              appliesSourcePositionAttributes: fenced)

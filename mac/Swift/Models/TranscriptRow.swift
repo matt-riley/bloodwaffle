@@ -52,6 +52,12 @@ struct TranscriptRow: Identifiable {
 
 extension Entry {
     var isTool: Bool { kind == "tool" || kind == "tool-error" }
+    var isPrompt: Bool { ["prompt", "steer", "follow_up"].contains(kind) && author != 0 }
+
+    var canFold: Bool {
+        isPrompt && (text.count > 600 || text.split(maxSplits: 8, omittingEmptySubsequences: false,
+                                                  whereSeparator: \.isNewline).count > 8)
+    }
 
     fileprivate var startsTurn: Bool {
         guard author != 0 else { return false }

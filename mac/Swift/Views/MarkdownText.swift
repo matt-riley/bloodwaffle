@@ -3,15 +3,17 @@ import SwiftUI
 struct MarkdownText: View {
     @Environment(\.conversationTextSize) private var textSize
     let source: String
+    var streaming = false
     private typealias Paragraph = NativeMarkdown.Paragraph
 
     var body: some View {
-        let blocks = NativeMarkdown(source).blocks
+        let blocks = NativeMarkdown(source, streaming: streaming).blocks
         VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
                 switch blocks[index] {
                 case .paragraph(let value): paragraph(value)
                 case .table(let grid): table(grid)
+                case .plain(let text): Text(verbatim: text).readingProse()
                 }
             }
         }
