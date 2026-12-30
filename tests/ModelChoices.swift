@@ -43,6 +43,21 @@ extension NativeIntegration {
         store.select(session.id)
         try await eventually("inherited settings") { store.detail?.selected == session.id }
         let state = store.detail!
+        var restored = Draft(state)
+        restored.text = "Review this plan"
+        restored.needsPlanReview = true
+        precondition(restored.deliveryProblem(in: state) != nil)
+        restored.needsPlanReview = false
+        restored.attachments = [PromptAttachment(name: "report.md", size: 12, source: .pending)]
+        precondition(restored.deliveryProblem(in: state) != nil)
+        restored.audience = .team
+        precondition(restored.deliveryProblem(in: state) == nil)
+        restored.attachments = []
+        restored.audience = .agent
+        restored.model = "removed/unavailable"
+        precondition(restored.deliveryProblem(in: state) != nil && restored.text == "Review this plan")
+        restored.model = "localtest/test-model"
+        precondition(restored.deliveryProblem(in: state) == nil)
         precondition(state.effectiveModel("") == "localtest/alternate")
         precondition(state.levels(model: "plain/fast") == ["", "default"])
         precondition(state.levels(model: "").contains("medium"))

@@ -21,8 +21,13 @@ extension WorkspaceStore {
             outgoing.plan == nil && !outgoing.needsPlanReview
     }
 
+    var canStartPrompt: Bool {
+        canSuggest && detail?.events.isEmpty == true && detail?.current?.pending == 0 &&
+            draft?.hasContent == false && draft?.needsAttachmentReview == false
+    }
+
     func insertStarter(_ starter: PromptStarter) {
-        guard canSuggest, draft?.hasContent == false else { return }
+        guard canStartPrompt else { return }
         draft?.text = starter.prompt
         focusComposer += 1
     }
@@ -92,7 +97,7 @@ final class PromptSuggestions {
     private(set) var index = 0
     private(set) var query: PromptQuery?
     private var generation = UUID()
-    private var choosing = false
+    private(set) var choosing = false
 
     func cancel() {
         query = nil
@@ -127,12 +132,12 @@ final class PromptSuggestions {
     }
 
     func key(_ key: UInt16, selected: (Int) -> Void) -> Bool {
+        if key == 53 && query != nil { cancel(); return true }
         guard !items.isEmpty else { return false }
         switch key {
         case 125: return move(1)
         case 126: return move(-1)
         case 36, 76, 48: if !choosing { selected(index) }; return true
-        case 53: cancel(); return true
         default: return false
         }
     }

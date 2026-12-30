@@ -6,6 +6,7 @@ struct WorkspaceWork: View {
     let place: Place
     let layout: WorkspacePlacement
     @FocusState private var switchFocused: Bool
+    @State private var conversationHeight: CGFloat = 520
 
     private var files: Bool { store.showFiles && state.canReview }
     private var switching: Bool { files && layout.review == 0 }
@@ -30,11 +31,13 @@ struct WorkspaceWork: View {
                     VStack(spacing: 0) {
                         Conversation(store: store, state: state, place: place)
                             .environment(\.conversationTextSize, store.conversationTextSize)
+                            .environment(\.conversationHeight, conversationHeight)
                             .foregroundStyle(Reading.text)
                             .background(Reading.canvas)
                     }
                     .frame(width: layout.conversation)
                     .frame(maxHeight: .infinity)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { conversationHeight = $0 }
                     .opacity(showingConversation ? 1 : 0)
                     .allowsHitTesting(showingConversation)
                     .disabled(!showingConversation)

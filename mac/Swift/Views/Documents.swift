@@ -3,14 +3,13 @@ import SwiftUI
 struct PlanControls: View {
     let store: WorkspaceStore
     let state: Snapshot
-    var focus: () -> Void = {}
     @State private var review: RunApproval?
 
     var body: some View {
         if !state.status.isEmpty {
             Label(state.status, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
         }
-        if !state.actions.isEmpty {
+        if state.actions.contains(where: { $0.op != "compose" }) {
             ViewThatFits {
                 HStack { controls }
                 VStack(alignment: .leading) { controls }
@@ -26,13 +25,6 @@ struct PlanControls: View {
     @ViewBuilder private var controls: some View {
         ForEach(state.actions, id: \.op) { action in
             switch action.op {
-            case "compose":
-                if store.draft?.plan != action || store.draft?.audience != .agent {
-                    Button(action.label, systemImage: "list.bullet.clipboard") {
-                        store.composePlan(action)
-                        focus()
-                    }.disabled(state.models.isEmpty)
-                }
             case "approve-plan":
                 Button(action.label) { review = state.approving(action) }
                     .buttonStyle(.borderedProminent)

@@ -106,6 +106,28 @@ extension NativeIntegration {
         precondition(menu.items.isEmpty)
         await show("@check")
         precondition(!menu.items.contains { $0.kind == "skill" })
+        await show("/unavailable")
+        precondition(menu.items.isEmpty && menu.query?.term == "unavailable")
+        precondition(menu.key(53) { _ in preconditionFailure("An empty result was selected.") })
+        precondition(menu.query == nil && store.draft?.text == "/unavailable")
         precondition(store.detail?.events.isEmpty == true)
+
+        let session = try await api.perform(Command(op: "create", id: made.id, name: "Discussion", kind: "session"))
+        store.select(session.id)
+        try await eventually("empty discussion") { store.detail?.selected == session.id }
+        store.insertStarter(.tests)
+        precondition(store.draft?.text == PromptStarter.tests.prompt)
+        store.discardComposer()
+        for n in 1...32 {
+            _ = try await api.perform(Command(op: "message", id: session.id, text: "Message \(n)"))
+        }
+        store.refresh()
+        try await eventually("established discussion") { store.detail?.events.count == 32 }
+        store.draft?.text = "Changed my mind"
+        store.draft?.text = ""
+        store.insertStarter(.review)
+        precondition(store.draft?.text == "")
+        await show("@Des")
+        precondition(menu.items.first?.document == page.id)
     }
 }

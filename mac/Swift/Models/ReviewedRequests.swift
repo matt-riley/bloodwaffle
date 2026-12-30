@@ -32,12 +32,6 @@ extension Draft {
             return try Command.turn(audience == .steer ? "steer" : "follow_up", id: item.id,
                                     turn: targetTurn, text: text, requestId: requestId)
         case .agent:
-            guard !needsPlanReview else {
-                throw ClientError.rejected("Choose a planning action or explicitly switch message mode first.")
-            }
-            if let plan, !state.actions.contains(plan) {
-                throw ClientError.rejected("This planning action is no longer available. Review the session first.")
-            }
             if !attachments.isEmpty && ["/plan","/plan edit","/plan approve","/plan off","/plan exit","/plan cancel"].contains(text) {
                 throw ClientError.rejected("Remove attachments before using this plan control.")
             }

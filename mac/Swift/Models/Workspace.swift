@@ -269,8 +269,23 @@ struct Draft: Equatable {
         savedThinking = thinking
     }
 
+    // Machine access can change while the author still has permission to
+    // write here. Retain the text and audience, discard machine-only data.
+    func withoutMachineAccess(_ state: Snapshot) -> Draft {
+        var retained = Draft(state)
+        retained.audience = audience
+        retained.text = text
+        retained.needsPlanReview = needsPlanReview || plan != nil
+        retained.needsAttachmentReview = needsAttachmentReview || !attachments.isEmpty
+        return retained
+    }
+
     func deliveryProblem(in state: Snapshot) -> String? {
         if audience.isRequest && !state.canRequest { return "Your access changed. Review the destination before sending." }
+        if audience.isRequest && !attachments.isEmpty { return "Remove attachments before requesting a run." }
+        if (audience == .agent || audience.duringTurn) && !state.canReview {
+            return "Agent access changed. Choose a destination for this draft."
+        }
         if audience.duringTurn && (state.current?.running != true || targetTurn != state.live.turn || targetTurn == nil) {
             return "That turn ended. Choose where to send this text."
         }
@@ -279,6 +294,11 @@ struct Draft: Equatable {
                 return "Wait for the turn to finish, or choose Steer agent or Queue follow-up for text only."
             }
             if needsAttachmentReview { return "Review the recovered text. Attachments were kept in memory only." }
+            if needsPlanReview { return "Choose a planning action or explicitly switch message mode first." }
+            if let plan, !state.actions.contains(plan) {
+                return "This planning action is no longer available. Review the session first."
+            }
+            if attachments.contains(where: \.pending) { return "Wait for the attachments to finish loading." }
             return problem(in: state)
         }
         return nil
