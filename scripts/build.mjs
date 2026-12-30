@@ -39,6 +39,7 @@ const files = [
   "panes.js",
   "search.js",
   "transcript.js",
+  "prose.js",
 ];
 const source = [
   "namespace bloodwaffle",

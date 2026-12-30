@@ -1836,6 +1836,143 @@ test("tool history separates edits, errors, withheld inputs, team messages and u
   assert.ok(await log.evaluate((el) => el.scrollWidth <= el.clientWidth));
 });
 
+test("technical replies keep table alignment and exact code while only the chosen block wraps", async (t) => {
+  const source =
+    '\n{\n\t"label": "λ <svg onload=alert(1)>",  \n  "index": 12, "ok": true,\n  "long": "' +
+    "a".repeat(500) +
+    '"\n}\n';
+  const literal = '  <iframe src="/not-a-frame"></iframe>\n\tα & β';
+  const reply = [
+    "Check `one`.",
+    "| Left | Middle | Right | Extra | More | Last |\n|:--|:--:|--:|---|---|---|\n| `a|b` | | 四 | x | y | z |",
+    "```json\n" + source + "\n```",
+    "```not-a-language\n" + literal + "\n```",
+  ].join("\n\n");
+  const { page, update, original } = await readingPage(t, undefined, reply);
+  await page.setViewportSize({ width: 320, height: 568 });
+  const body = page.locator(".assistant .prose");
+  const fences = body.locator(".fence");
+  assert.equal(await fences.count(), 2);
+  const a = fences.first(),
+    b = fences.last();
+  const code = a.getByRole("region", { name: "JSON code" });
+  assert.equal(await code.textContent(), source);
+  assert.ok((await code.locator("span").count()) > 0);
+  assert.equal(
+    await b.getByRole("region", { name: "Plain text code" }).textContent(),
+    literal,
+  );
+  assert.equal(await b.locator("pre span,iframe").count(), 0);
+  assert.equal(await code.locator("svg").count(), 0);
+  const table = body.getByRole("region", { name: "Table" });
+  assert.deepEqual(
+    await table
+      .getByRole("columnheader")
+      .evaluateAll((cells) =>
+        cells.slice(0, 3).map((c) => getComputedStyle(c).textAlign),
+      ),
+    ["left", "center", "right"],
+  );
+  assert.deepEqual(
+    (await table.getByRole("cell").allTextContents()).slice(0, 3),
+    ["a|b", "", "四"],
+  );
+  for (const block of [code, table]) {
+    assert.equal(await block.getAttribute("tabindex"), "0");
+    assert.ok(
+      await block.evaluate((el) => {
+        el.scrollLeft = el.scrollWidth;
+        return (
+          el.scrollLeft > 0 &&
+          el.scrollLeft + el.clientWidth >= el.scrollWidth - 1
+        );
+      }),
+    );
+  }
+  await btn(a, "Wrap").press("Enter");
+  await update({
+    events: [
+      ...original.events,
+      {
+        id: original.events.at(-1).id + 1,
+        kind: "message",
+        author: 2,
+        name: "Jamie",
+        time: 1000,
+        text: "One more thing.",
+      },
+    ],
+  });
+  assert.equal(await btn(a, "Wrap").getAttribute("aria-pressed"), "true");
+  assert.equal(await btn(b, "Wrap").getAttribute("aria-pressed"), "false");
+  assert.ok(await code.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await btn(a, "Copy code").press("Enter");
+  await page.waitForFunction((text) => window.copied === text, source);
+  await page.addStyleTag({ content: ":root {font-size:200%}" });
+  assert.ok(
+    await page
+      .locator("#transcript")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  );
+  assert.equal(
+    await table
+      .getByRole("cell")
+      .nth(2)
+      .evaluate((el) => getComputedStyle(el).textAlign),
+    "right",
+  );
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => {
+      throw new Error("Denied");
+    };
+  });
+  const copy = btn(a, "Copy code");
+  await copy.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/clipboard/i).waitFor();
+  const text = dialog.getByRole("textbox");
+  assert.equal(await text.inputValue(), source);
+  assert.ok(
+    await text.evaluate(
+      (el) =>
+        el.readOnly &&
+        el.selectionStart === 0 &&
+        el.selectionEnd === el.value.length,
+    ),
+  );
+  await page.keyboard.press("Escape");
+  assert.ok(await copy.evaluate((el) => document.activeElement === el));
+});
+
+test("unparsed code stays literal and a CRLF source copies without its fences", async (t) => {
+  const source = '\t{"name":\r\n   "<img src=x>"}\r\n  // incomplete JSON';
+  const { page } = await readingPage(
+    t,
+    undefined,
+    "~~~json\r\n" + source + "\r\n~~~",
+  );
+  const block = page.locator(".assistant .fence");
+  assert.equal(await block.locator("pre span,pre img").count(), 0);
+  assert.equal(
+    await block.locator("code").textContent(),
+    source.replaceAll("\r\n", "\n"),
+  );
+  const message = page.locator(".assistant [data-act=copy-event]");
+  await message.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.ok(
+    await btn(block, "Wrap").evaluate((el) => document.activeElement === el),
+  );
+  await page.keyboard.press("ArrowRight");
+  assert.ok(
+    await btn(block, "Copy code").evaluate(
+      (el) => document.activeElement === el,
+    ),
+  );
+  await page.keyboard.press("Enter");
+  await page.waitForFunction((text) => window.copied === text, source);
+});
+
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
     respond: () => ({

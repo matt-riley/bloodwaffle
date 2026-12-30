@@ -2,6 +2,7 @@ import { activity, activityMarks, replyAnnouncement } from "./activity.js";
 import { setupPanes } from "./panes.js";
 import { workspaceSearch } from "./search.js";
 import { toolRecord, reconcileTranscript } from "./transcript.js";
+import { markdown } from "./prose.js";
 import {
   downloadName,
   saveDownload,
@@ -313,45 +314,6 @@ function setHTML(el, markup) {
     el.innerHTML = markup;
     el._markup = markup;
   }
-}
-function markdown(html) {
-  // Blood's md escapes raw HTML. Limit the fragment to presentation tags too.
-  const t = document.createElement("template");
-  t.innerHTML = html;
-  const allowed = new Set(
-    "A H1 H2 H3 H4 H5 H6 P BR STRONG EM DEL S OL UL LI CODE PRE BLOCKQUOTE HR TABLE TH TD TR THEAD TBODY".split(
-      " ",
-    ),
-  );
-  for (const el of t.content.querySelectorAll("*")) {
-    if (!allowed.has(el.tagName)) {
-      if (el.tagName === "IMG") el.replaceWith(el.getAttribute("alt") || "");
-      else if (el.matches('input[type="checkbox"][disabled]'))
-        el.replaceWith(el.checked ? "☑" : "☐");
-      else el.replaceWith(el.textContent);
-      continue;
-    }
-    const href = el.getAttribute("href") || "",
-      start = el.getAttribute("start") || "";
-    for (const attr of [...el.attributes]) el.removeAttribute(attr.name);
-    // The workspace title owns level one. Retain the document hierarchy
-    // beneath it, including inline links and formatting in each heading.
-    if (/^H[1-6]$/.test(el.tagName)) {
-      const heading = document.createElement(
-        "h" + Math.min(6, Number(el.tagName[1]) + 1),
-      );
-      heading.append(...el.childNodes);
-      el.replaceWith(heading);
-    }
-    if (el.tagName === "OL" && /^\d{1,9}$/.test(start))
-      el.start = Number(start);
-    if (el.tagName === "A" && /^(https?:\/\/|mailto:)/i.test(href)) {
-      el.href = href;
-      el.target = "_blank";
-      el.rel = "noopener noreferrer";
-    }
-  }
-  return t.innerHTML;
 }
 function toast(message, error = false) {
   let el = $("#toast");
@@ -2073,7 +2035,7 @@ function eventHTML(e, p) {
     ib("copy-event", "Copy message", "copy", e.id, "end") +
     "</div>" +
     (e.kind === "assistant"
-      ? '<div class="prose">' + markdown(e.detail) + "</div>"
+      ? '<div class="prose">' + markdown(e.detail, e.text) + "</div>"
       : '<div class="body">' + esc(e.text) + "</div>") +
     (canResend(e, p)
       ? '<div class="resend">' +
@@ -2293,7 +2255,7 @@ function renderDocument(p) {
       (edit
         ? '<textarea id="editor" class="mono" aria-label="Edit document"></textarea>'
         : '<article class="prose">' +
-          (markdown(state.html) ||
+          (markdown(state.html, state.text) ||
             '<p class="dim">This document is empty.</p>') +
           "</article>"),
   );
@@ -3080,16 +3042,19 @@ async function update(op, data) {
   await refresh(true);
   return r;
 }
-async function copy(text) {
+async function copy(text, source) {
   try {
     await navigator.clipboard.writeText(text);
     toast("Copied");
   } catch {
+    if (source && !source.isConnected) return;
     dialog(
       "Copy text",
-      '<textarea readonly rows="6">' + esc(text) + "</textarea>",
+      '<p>Clipboard access was denied. Copy the selected text manually.</p><textarea aria-label="Text to copy" readonly rows="6"></textarea>',
     );
-    $("#modal textarea").select();
+    const field = $("#modal textarea");
+    field.value = text;
+    field.select();
   }
 }
 function inviteLink(key, kind = "invite") {
@@ -4388,7 +4353,7 @@ async function showPlan() {
     el.innerHTML =
       button("open", "Open plan document", "file", plan.id, "outline") +
       '<article class="prose">' +
-      markdown(snapshot.html) +
+      markdown(snapshot.html, snapshot.text) +
       "</article>";
   } catch (error) {
     await panelError(el, error);
@@ -5282,6 +5247,24 @@ async function act(key, value, size, trigger) {
       sizePrompt();
       renderComposer(p);
       prompt.focus();
+      break;
+    }
+    case "wrap-code": {
+      const block = trigger.closest(".fence");
+      trigger.setAttribute(
+        "aria-pressed",
+        String(block.classList.toggle("wrap")),
+      );
+      break;
+    }
+    case "copy-code": {
+      const pre = trigger.closest(".fence").querySelector("pre");
+      await copy(
+        pre.hasAttribute("data-crlf")
+          ? pre.textContent.replaceAll("\n", "\r\n")
+          : pre.textContent,
+        trigger,
+      );
       break;
     }
     case "copy-event": {
