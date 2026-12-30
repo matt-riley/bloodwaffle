@@ -69,6 +69,9 @@ export function setupReader(log, navigation) {
   function restore(saved) {
     if (log.hidden) return;
     controls();
+    align(saved);
+  }
+  function align(saved) {
     if (following) log.scrollTop = log.scrollHeight;
     else if (saved?.entry.isConnected && !saved.entry.hidden) {
       log.scrollTop +=
@@ -111,7 +114,11 @@ export function setupReader(log, navigation) {
   new ResizeObserver(() => {
     width = log.clientWidth;
     height = log.clientHeight;
-    if (height) restore(anchor);
+    if (!height) return;
+    // Keep the text anchored now. Revealing Latest takes space from the
+    // observed transcript, so change the navigation on the next frame.
+    align(anchor);
+    requestAnimationFrame(controls);
   }).observe(log);
 
   function rendered(saved, changed) {

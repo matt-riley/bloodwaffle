@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as pw from "playwright";
 import { join } from "node:path";
-import { readFile } from "node:fs/promises";
+import { readFile, mkdir, writeFile, unlink } from "node:fs/promises";
 import { agent, setup, repository, until } from "../fixture.mjs";
 import {
   browserName,
@@ -579,4 +579,307 @@ test("review leaves the same message in view and ignores late file reads after s
     Math.abs(restored - start) <= 1,
     "Back moved message from " + start + " to " + restored,
   );
+});
+
+test("Changes carries line references across hunks without sending the draft", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  const git = await repository(folder);
+  const file = join(folder, "note.txt");
+  const lines = Array.from({ length: 24 }, (_, i) => "Line " + (i + 1));
+  await writeFile(file, lines.join("\n") + "\n");
+  git("add", "note.txt");
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-qm",
+    "Initial",
+  );
+  lines.splice(2, 1, "First", "Second");
+  await writeFile(file, lines.join("\n") + "\n");
+  git("add", "note.txt");
+  lines[19] = "Changed";
+  await writeFile(file, lines.join("\n") + "\n");
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Review this");
+  const mutations = [];
+  page.on("request", (r) => {
+    if (!r.url().endsWith("/api")) return;
+    const { op } = r.postDataJSON();
+    if (!["state", "changes", "files"].includes(op)) mutations.push(op);
+  });
+  await click(page, "Files");
+  await click(page, "Changes");
+  const panel = page.locator("#panel");
+  const patch = panel.locator('[data-act="patch"][data-id="note.txt"]');
+  assert.match(await patch.innerText(), /Staged.*Unstaged/i);
+  await patch.click();
+  await panel.getByText("Working tree vs. HEAD").waitFor();
+  assert.equal(await panel.getByText("Reading repository…").count(), 0);
+  const old = panel.getByRole("button", { name: "Old line 3 · -Line 3" });
+  await old.waitFor();
+  await panel
+    .getByRole("button", { name: "Old line 4, new line 5 ·  Line 4" })
+    .waitFor();
+  await click(panel, "Next hunk");
+  const changed = panel.getByRole("button", { name: "New line 20 · +Changed" });
+  await changed.waitFor();
+  const hunk = panel.locator(".hunk").last();
+  assert.ok(
+    await hunk.evaluate(
+      (el) =>
+        el.getBoundingClientRect().top >=
+        el.closest("#panelbody").getBoundingClientRect().top,
+    ),
+  );
+  await changed.press("Enter");
+  await click(panel, "Insert reference");
+  await until(async () => (await prompt.inputValue()).includes("note.txt"));
+  assert.equal(
+    await prompt.inputValue(),
+    "Review this\nnote.txt · new line 20",
+  );
+  await btn(page, "Ask agent").waitFor();
+  assert.deepEqual(mutations, []);
+  await click(panel, "Previous hunk");
+  await old.click();
+  await click(panel, "Back");
+  await click(panel, "Browse files");
+  await panel.getByText("Staged · Unstaged").waitFor();
+});
+
+test("Changes distinguishes binary, empty, incomplete and replaced patches", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await repository(folder);
+  const panel = page.locator("#panel");
+  const open = async () => {
+    await click(panel, "Changes");
+    await panel.locator('[data-act="patch"][data-id="note.txt"]').click();
+  };
+  const first =
+    "diff --git a/note.txt b/note.txt\r\n@@ -4,3 +4,4 @@\r\n context\r\n-old\r\n+new\r\n";
+  const tail = "+é\r\n next\r\n";
+  let patch = "Binary files a/note.txt and b/note.txt differ\n";
+  let replace = false;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "changes" || !body.text) return route.continue();
+    if (body.after) {
+      assert.equal(body.after, Buffer.byteLength(first));
+      assert.equal(body.cursor, "version");
+      if (replace)
+        return route.fulfill({
+          status: 409,
+          json: { error: "Patch replaced" },
+        });
+      return route.fulfill({ json: { patch: tail } });
+    }
+    await route.fulfill({
+      json: {
+        patch,
+        files: [{ path: "note.txt", status: "MM" }],
+        ...(patch === first
+          ? {
+              patchTruncated: true,
+              patchCursor: "version",
+              nextOffset: Buffer.byteLength(first),
+            }
+          : {}),
+      },
+    });
+  });
+  await click(page, "Files");
+  await open();
+  await panel.getByText("Binary file · No text comparison.").waitFor();
+  await panel.getByText("Raw patch and metadata").click();
+  assert.equal(await panel.locator("pre").textContent(), patch);
+  assert.equal(await btn(panel, "Insert reference").count(), 0);
+  patch = "";
+  await open();
+  await panel.getByText("This file no longer has changes.").waitFor();
+  patch = "@@ malformed @@\n+unproved\n";
+  await open();
+  await panel.getByText(/Unknown line numbers/).waitFor();
+  assert.equal(
+    await panel.getByRole("button", { name: /unproved/ }).count(),
+    0,
+  );
+  patch = first;
+  await open();
+  await page.setViewportSize({ width: 320, height: 568 });
+  await click(panel, "Next page");
+  await panel.getByRole("button", { name: "New line 6 · +é" }).waitFor();
+  await panel
+    .getByRole("button", { name: "Old line 6, new line 7 ·  next" })
+    .click();
+  await panel.getByLabel("Reference side").selectOption("old");
+  assert.equal(
+    await panel.getByText("Old line 6", { exact: true }).isVisible(),
+    true,
+  );
+  assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open();
+  replace = true;
+  allowApiFailure(page, "changes", 409);
+  await click(panel, "Next page");
+  await panel.getByText(/patch changed or is unavailable/).waitFor();
+  await panel.getByRole("button", { name: "Old line 5 · -old" }).click();
+  assert.equal(await btn(panel, "Insert reference").count(), 0);
+  await panel.getByText("Raw patch and metadata").click();
+  assert.equal(await panel.locator(".rawPatch pre").textContent(), first);
+});
+
+test("Changes limits references to local copy in a team draft", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await repository(folder);
+  await click(page, "Ask agent");
+  await click(page, "Message team");
+  await page.locator("#prompt").fill("For the team");
+  await click(page, "Files");
+  await click(page, "Changes");
+  const panel = page.locator("#panel");
+  await panel.locator('[data-act="patch"][data-id="note.txt"]').click();
+  await panel.getByRole("button", { name: "Old line 1 · -Old line" }).click();
+  await btn(panel, "Copy reference").waitFor();
+  assert.equal(await btn(panel, "Insert reference").count(), 0);
+  assert.equal(await page.locator("#prompt").inputValue(), "For the team");
+});
+
+test("Files keeps the loaded tree, filter and draft across a source preview", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await repository(folder);
+  await mkdir(join(folder, "src", "utils"), { recursive: true });
+  const source = '{"value":"<img src=x>' + "あ".repeat(900) + '"}\r\n';
+  await writeFile(join(folder, "src", "utils", "note.json"), source);
+  await writeFile(join(folder, "note.json"), "{}");
+  await writeFile(join(folder, "data.bin"), Buffer.from([0]));
+  const calls = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "files")
+      calls.push(r.postDataJSON().text);
+  });
+  const panel = page.locator("#panel");
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Review the release");
+  await click(page, "Files");
+  await page.setViewportSize({ width: 320, height: 568 });
+  const tree = panel.getByRole("tree");
+  const src = tree.getByRole("treeitem", { name: "src" });
+  await src.press("ArrowRight");
+  await tree.getByRole("treeitem", { name: "utils" }).press("ArrowRight");
+  const filter = panel.getByLabel("Filter loaded names");
+  await filter.fill("note.json");
+  const matches = tree.getByRole("treeitem", { name: "note.json" });
+  await matches.nth(1).waitFor();
+  assert.equal(await matches.count(), 2);
+  assert.equal(await tree.getByText(".git").count(), 0);
+  await matches.first().press("Enter");
+  await panel.getByText("src / utils / note.json", { exact: true }).waitFor();
+  const code = panel.locator("pre");
+  assert.equal(await code.textContent(), source);
+  assert.equal(await code.locator("img").count(), 0);
+  assert.ok(await code.evaluate((el) => el.scrollWidth > el.clientWidth));
+  assert.ok(await panel.evaluate((el) => el.scrollWidth === el.clientWidth));
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (s) => (window.copied = s) },
+    });
+  });
+  await click(panel, "Copy code");
+  assert.equal(await page.evaluate(() => window.copied), source);
+  await click(panel, "Back");
+  assert.equal(await filter.inputValue(), "note.json");
+  assert.equal(await matches.first().getAttribute("aria-current"), "true");
+  assert.ok(
+    await matches.first().evaluate((el) => el === document.activeElement),
+  );
+  assert.deepEqual(calls, ["", "src", "src/utils", "src/utils/note.json"]);
+  await filter.fill("missing");
+  await panel.getByText(/No matching loaded names/).waitFor();
+  await filter.fill("");
+  await click(panel, "data.bin");
+  await panel.getByText("Binary file").waitFor();
+  await click(panel, "Back");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await click(panel, "note.txt");
+  await panel.locator("pre").waitFor();
+  assert.ok(await tree.isVisible());
+  const browserBox = await panel.locator(".fileBrowser").boundingBox();
+  const previewBox = await panel.locator(".filePreview").boundingBox();
+  assert.equal(browserBox.y, previewBox.y);
+  assert.ok(browserBox.x + browserBox.width <= previewBox.x);
+  await click(panel, "Close panel");
+  assert.equal(await prompt.inputValue(), "Review the release");
+});
+
+test("Files distinguishes unavailable folders, hidden entries and unsupported previews", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await mkdir(join(folder, "empty"));
+  await mkdir(join(folder, "gone"));
+  await writeFile(join(folder, "large.txt"), "a".repeat(512 * 1024 + 1));
+  await writeFile(join(folder, "missing.txt"), "Will disappear");
+  const panel = page.locator("#panel");
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "files") return route.continue();
+    if (body.text === "gone") {
+      allowApiFailure(page, "files", 404);
+      return route.fulfill({
+        status: 404,
+        json: { error: "Folder disappeared" },
+      });
+    }
+    if (body.text) return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.files.push({ name: ".git", directory: true });
+    await route.fulfill({ response, json });
+  });
+  await click(page, "Files");
+  await panel.getByText("Git internals hidden.").waitFor();
+  assert.equal(await panel.getByText(".git", { exact: true }).count(), 0);
+  await click(panel, "empty");
+  await panel.getByText("Empty folder").waitFor();
+  assert.equal(
+    await panel
+      .getByRole("treeitem", { name: "empty" })
+      .getAttribute("aria-expanded"),
+    null,
+  );
+  await click(panel, "gone");
+  await panel.getByText(/Cannot list this folder/).waitFor();
+  await panel.getByText("Details", { exact: true }).click();
+  await panel.getByText("Folder disappeared").waitFor();
+  await click(panel, "large.txt");
+  await panel.getByText(/preview limit is 512 KiB/).waitFor();
+  await click(panel, "Back");
+  await unlink(join(folder, "missing.txt"));
+  allowApiFailure(page, "files", 400);
+  await click(panel, "missing.txt");
+  await panel.getByText(/Cannot open this file/).waitFor();
+  assert.equal(await btn(panel, "Download").count(), 0);
+});
+
+test("Files discards a delayed preview after a project switch", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page, folder } = fixture;
+  const { change } = await prepareProjectChange(t, fixture);
+  await writeFile(join(folder, "secret.txt"), "Old project contents");
+  const { promise, resolve } = Promise.withResolvers();
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "files" || !body.text) return route.continue();
+    const response = await route.fetch();
+    resolve();
+    await change();
+    await route.fulfill({ response });
+  });
+  await click(page, "Files");
+  await click(page, "secret.txt");
+  await promise;
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#panel").textContent(), "");
 });

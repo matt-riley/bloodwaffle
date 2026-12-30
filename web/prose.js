@@ -98,6 +98,21 @@ function codeBlock(pre, language, crlf) {
   pre.replaceWith(block);
   block.append(header, pre);
 }
+export function sourceBlock(pre, name) {
+  const language = languages.get(name.split(".").at(-1).toLowerCase());
+  const text = pre.textContent;
+  codeBlock(pre, language || "Plain text", false);
+  pre.setAttribute("aria-label", name);
+  const numbers = document.createElement("span");
+  numbers.className = "lineNumbers";
+  numbers.setAttribute("aria-hidden", "true");
+  const count = text.split("\n").length - Number(text.endsWith("\n"));
+  numbers.textContent = Array.from({ length: count }, (_, i) => i + 1).join(
+    "\n",
+  );
+  pre.before(numbers);
+}
+
 export function markdown(html, source = "") {
   // Blood's md escapes raw HTML. Limit the fragment to presentation tags too.
   const t = document.createElement("template");

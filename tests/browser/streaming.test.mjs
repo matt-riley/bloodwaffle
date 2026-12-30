@@ -560,6 +560,39 @@ test("the prompt reflows without losing text or selection as review changes its 
   });
 });
 
+test("a shrinking transcript reveals Latest without a second resize in the same frame", async (t) => {
+  const { page } = await ownerPage(t);
+  const position = await page.evaluate(async () => {
+    const { setupReader } = await import("/reading.js");
+    const room = document.createElement("section");
+    room.style.cssText =
+      "position:fixed;inset:0 auto auto 0;height:300px;width:340px;display:flex;flex-direction:column";
+    room.innerHTML =
+      '<div style="overflow:auto;flex:1"><div><p style="height:600px">Earlier</p></div></div>' +
+      "<nav hidden><button>Previous</button><button>Next</button><button>Latest</button></nav>";
+    document.body.append(room);
+    const [transcript, navigation] = room.children;
+    const reader = setupReader(transcript, navigation);
+    reader.rendered(undefined, true);
+    const frame = () => new Promise(requestAnimationFrame);
+    await frame();
+    await frame();
+    // A scroll and a new notice can land before the scroll event runs.
+    transcript.scrollTop = 42;
+    reader.capture();
+    room.style.height = "260px";
+    await frame();
+    await frame();
+    await frame();
+    return [
+      transcript.scrollTop,
+      navigation.hidden,
+      navigation.lastElementChild.hidden,
+    ];
+  });
+  assert.deepEqual(position, [42, false, false]);
+});
+
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
     respond: () => ({
@@ -862,6 +895,7 @@ test("Changes keeps metadata separate from repeated signs in a hunk", async (t) 
   assert.deepEqual(await page.locator(".diff .added").allTextContents(), [
     "++++ new",
   ]);
+  await page.getByText("Raw patch and metadata").click();
   const text = await page.locator(".diff").innerText();
   assert.match(text, /^--- .*note\.txt$/m);
   assert.match(text, /^\+\+\+ .*note\.txt$/m);
@@ -926,6 +960,9 @@ test("Changes labels a partial patch and navigates to its tail and back", async 
   assert.match(await page.locator(".diff").innerText(), /First paragraph/);
   await click(page, "Next page");
   await page.locator(".added").filter({ hasText: "+Last paragraph" }).waitFor();
+  await page
+    .getByRole("button", { name: "New line 502 · +Last paragraph" })
+    .waitFor();
   assert.equal(await btn(page, "Next page").isVisible(), false);
   await click(page, "Previous page");
   assert.match(await page.locator(".diff").innerText(), /First paragraph/);
