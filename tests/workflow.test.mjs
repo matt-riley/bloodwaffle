@@ -478,6 +478,19 @@ test("Linux amd64 seeds upgrade binaries on main and rehearses recovery even on 
     }
 });
 
+test("Mac builds verify locked Blood packages even after restoring the package store", () => {
+  const { steps } = jobs.mac;
+  const cache = steps.find(
+    (step) => step.with?.path === "~/.cache/blood/v1/pkgs",
+  );
+  const fetch = steps.find((step) => step.run?.includes("blood pkg fetch"));
+  assert.match(cache.uses, /^actions\/cache@/);
+  assert.match(cache.with.key, /hashFiles\('mise.toml', 'package.lock'\)/);
+  assert.equal(cache.if, "github.event_name != 'workflow_dispatch'");
+  assert(steps.indexOf(cache) < steps.indexOf(fetch));
+  assert.equal(fetch.if, undefined);
+});
+
 test("Mac verification stages the packaged archive in a clean worktree before upload", () => {
   const { steps } = jobs.mac;
   const prepare = steps.findIndex((step) =>
