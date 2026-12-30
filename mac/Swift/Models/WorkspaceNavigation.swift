@@ -205,7 +205,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .sidebar: ("Toggle Sidebar", "s")
         case .details: ("Toggle Details", "i")
         case .files: ("Toggle Files", "e")
-        case .changes: ("Changes…", "g")
+        case .changes: ("Changes", "g")
         case .share: ("Share…", "")
         case .requests: ("Needs you…", "")
         case .quickOpen: ("Quick Open…", "p")
@@ -249,7 +249,7 @@ enum WorkspaceCommand: Int, CaseIterable {
     }
 
     @MainActor func enabled(in store: WorkspaceStore, fromSearch: Bool = false) -> Bool {
-        guard store.canNavigate, !store.showSearch || fromSearch, !store.showRequests, !store.showChanges,
+        guard store.canNavigate, !store.showSearch || fromSearch, !store.showRequests,
               store.projectSearch == nil, store.newSessionParent == nil, store.error == nil else { return false }
         switch self {
         case .back: return store.canGoBack
@@ -281,7 +281,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .sidebar: store.sidebarVisible.toggle()
         case .details: store.toggleDetails()
         case .files: store.toggleFiles()
-        case .changes: store.showChanges = true
+        case .changes: store.openChanges()
         case .share: store.shareItem = store.detail?.current
         case .requests: store.showRequests = true
         case .quickOpen: store.projectSearch = .files

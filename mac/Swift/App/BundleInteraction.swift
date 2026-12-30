@@ -244,10 +244,40 @@ struct BundleInteraction {
                    alert.buttons.first?.title == "Cancel" { cancellations += 1 }
                 return .alertFirstButtonReturn
             }
-            host(ChangesView(store: store, id: id, folder: folder))
-            for expected in 1...2 {
-                try await press("stage")
-                try await wait("Stage cancellation lost the reviewed path.") { cancellations == expected }
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            window.contentView = NSHostingView(rootView: WorkspaceView(store: store).environment(\.codePasteboard, board.name))
+            store.draft?.text = "Discuss this change"
+            store.commitMessage = "Keep this message"
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            window.setContentSize(NSSize(width: 810, height: 520))
+            WorkspaceCommand.changes.perform(in: store)
+            try await wait("Changes did not open in the compact workspace.") {
+                find("changes", in: window.contentView) != nil && window.attachedSheet == nil
+            }
+            try await press("viewPatch")
+            try await press("copyPatchLine")
+            guard board.string(forType: .string) == "Old line" else {
+                throw ClientError.rejected("The copied line included a gutter, sign or unrelated source.")
+            }
+            try await press("stage")
+            try await wait("Stage cancellation lost the reviewed path.") { cancellations == 1 }
+            try await press("branches")
+            try await wait("Local inspection was not requested in Changes.") {
+                find("inspectLocal", in: window.contentView) != nil && window.attachedSheet == nil
+            }
+            try await press("backToChanges")
+            try await press("stage")
+            try await wait("Returning from Branches lost the reviewed path.") { cancellations == 2 }
+            try await press("prepareCommit")
+            try await press("backToFiles")
+            store.closeChanges()
+            WorkspaceCommand.changes.perform(in: store)
+            try await wait("Reopening Changes lost work.") {
+                find("viewPatch", in: window.contentView) != nil && store.commitMessage == "Keep this message" &&
+                    store.draft?.text == "Discuss this change"
             }
         case "close":
             store.draft?.text = "Unsent"

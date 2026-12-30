@@ -8,8 +8,8 @@ struct WorkspaceWork: View {
     @FocusState private var switchFocused: Bool
     @State private var conversationHeight: CGFloat = 520
 
-    private var hasPane: Bool { store.planPane != nil || (store.showFiles && state.canReview) }
-    private var paneName: String { store.planPane == nil ? "Files" : "Plan" }
+    private var hasPane: Bool { store.planPane != nil || ((store.showFiles || store.showChanges) && state.canReview) }
+    private var paneName: String { store.showChanges ? "Changes" : store.planPane == nil ? "Files" : "Plan" }
     private var switching: Bool { hasPane && layout.review == 0 }
     private var showingConversation: Bool { !switching || !store.reviewSelected }
     private var showingReview: Bool { hasPane && (!switching || store.reviewSelected) }
@@ -55,6 +55,11 @@ struct WorkspaceWork: View {
                                         .id(plan.id)
                                         .environment(\.conversationTextSize, store.conversationTextSize)
                                         .fixtureTarget(showingReview ? "plan" : "hiddenPlan")
+                                } else if store.showChanges {
+                                    ChangesView(store: store, id: state.selected, folder: state.folder)
+                                        .id(state.folder.pathBytes)
+                                        .environment(\.conversationTextSize, store.conversationTextSize)
+                                        .fixtureTarget(showingReview ? "changes" : "hiddenChanges")
                                 } else {
                                     ProjectBrowser(store: store, id: state.selected, folder: state.folder)
                                         .id(state.folder.pathBytes)

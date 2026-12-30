@@ -62,6 +62,28 @@ final class WorkspaceStore {
     @ObservationIgnored let detailsFocus = WorkspaceFocus()
     var projectSearch: ProjectSearchMode?
     var showChanges = false
+
+    // The same space can contain several conversations. Keep the draft in
+    // this window, bound to the exact project and checkout, never on disk.
+    struct CommitProject: Hashable {
+        let space: UInt64
+        let folder: Data
+        let instance: String
+    }
+    private(set) var commitMessages: [CommitProject: String] = [:]
+    private var commitProject: CommitProject? {
+        guard canUseLocalFiles, let state = detail, state.canReview, !state.folder.isEmpty else { return nil }
+        return CommitProject(space: state.space?.id ?? state.selected, folder: state.folder.pathBytes, instance: instance)
+    }
+    var commitMessage: String {
+        get { commitProject.flatMap { commitMessages[$0] } ?? "" }
+        set {
+            guard let project = commitProject, !gitBusy, !reviewingClose else { return }
+            commitMessages[project] = newValue.isEmpty ? nil : newValue
+        }
+    }
+
+    func discardCommitMessages() { commitMessages.removeAll() }
     var newSessionParent: Place?
     @ObservationIgnored weak var window: NSWindow?
     var sidebarFolded: Set<UInt64> = []
@@ -381,6 +403,7 @@ final class WorkspaceStore {
                        review: ReviewRoute? = nil) {
         guard !expired, !closed, !gitBusy else { return }
         error = nil
+        showChanges = false
         showFiles = false
         planPane = nil
         reviewSelected = false
@@ -667,7 +690,7 @@ final class WorkspaceStore {
     }
 
     private var readyForSignOut: Bool {
-        !hasUnsent && !editing && !gitBusy && !reviewingClose && !restoring && !navigating &&
+        !hasUnsent && commitMessages.isEmpty && !editing && !gitBusy && !reviewingClose && !restoring && !navigating &&
             shareItem == nil && !showJoin && messages?.hasCopies != true
     }
 
@@ -750,6 +773,7 @@ final class WorkspaceStore {
 
     private func clearAccount() {
         discardMessages()
+        discardCommitMessages()
         if messages?.enabled == true { messages?.setEnabled(false) }
         pendingDrafts.removeAll()
         pendingLayout = nil
@@ -799,6 +823,24 @@ final class WorkspaceStore {
     // owns the on-disk locks for operations from other clients.
     private static var gitProjects = Set<Data>()
     @ObservationIgnored var otherGitDrafts: ((String) -> Bool)?
+
+    var canInsertReference: Bool {
+        guard canUseLocalFiles, !closed, !busy, !reviewingClose, !retryingSend, offline == nil, showChanges,
+              let state = detail, state.canReview, state.current?.kind == "session", state.current?.running == false,
+              let draft, draft.audience == .agent else { return false }
+        return draft.text.utf8.count < 65536
+    }
+
+    @discardableResult
+    func insertReference(_ reference: GitReference) -> Bool {
+        guard canInsertReference, reference.visit == navigation, var value = draft else { return false }
+        if !value.text.isEmpty && !value.text.hasSuffix("\n") { value.text += "\n" }
+        value.text += reference.text
+        guard value.text.utf8.count <= 65536 else { return false }
+        draft = value
+        focusComposer += 1
+        return true
+    }
 
     func hasGitDrafts(_ folder: String) -> Bool {
         fileEditor?.tabs.contains { $0.base.folder.utf8.elementsEqual(folder.utf8) && $0.dirty } == true ||
@@ -855,14 +897,23 @@ final class WorkspaceStore {
 
     func applyGit(_ request: GitRequest) async throws -> GitApplyResult {
         let folder = request.snapshot.root
+        let project = commitProject
         try authorizeGit(request.project, folder)
         if case .toggle(let file) = request.action, !confirmStaging(file, in: request.snapshot) { return .cancelled }
-        return try await withGit(request.project, folder) {
+        let result = try await withGit(request.project, folder) {
             let review = try await api.changes(id: request.project, folder: folder, kind: "local")
             try request.validate(review)
             try authorizeGit(request.project, folder)
+            guard !hasGitDrafts(folder) else {
+                throw ClientError.rejected("Save or close unsaved project drafts in all windows first.")
+            }
             return try await GitRepository(request: request, api: api).apply()
         }
+        if case .committed = result, case .commit(let text) = request.action, let project,
+           commitMessages[project]?.utf8.elementsEqual(text.utf8) == true {
+            commitMessages[project] = nil
+        }
+        return result
     }
 
     func gitBranches(project: UInt64, folder: String) async throws -> GitSyncState {
@@ -992,6 +1043,7 @@ final class WorkspaceStore {
         guard canNavigate, !busy, offline == nil, action.op == "open",
               detail?.actions.contains(action) == true, detail?.planDocument?.id == action.id else { return }
         conversationFocus.capture(selection, window: window)
+        showChanges = false
         showFiles = false
         planPane = PlanPane(document: action.id)
         reviewSelected = true

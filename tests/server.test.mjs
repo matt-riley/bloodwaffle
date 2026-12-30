@@ -1412,7 +1412,7 @@ test("project transfers never overwrite, and the agent gets authorized documents
 });
 
 test("CLI finds trusted assets from another working directory, serializes starts, issues proxy links and stops", async (t) => {
-  const { base, cli, link, start, api } = await setup(t, {
+  const { base, cli, link, start, api, waitForExit } = await setup(t, {
     quiet: true,
     host: "workspace.example.org",
   });
@@ -1438,14 +1438,10 @@ test("CLI finds trusted assets from another working directory, serializes starts
   assert.equal((await api(token, { op: "state" })).publicHost, external.host);
   const stale = cli("login").split("#owner=")[1];
   cli("stop");
-  await until(() => {
-    try {
-      cli("status");
-      return false;
-    } catch {
-      return true;
-    }
-  });
+  // server.json disappears before the process releases its directory lock.
+  // Wait for this exact server to exit before reusing its directory and URL.
+  await waitForExit();
+  assert.throws(() => cli("status"), /No server is running/);
   await start();
   await api("", { op: "join", kind: "owner", token: stale }, 410);
 });

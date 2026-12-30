@@ -7,6 +7,7 @@ struct GitSyncReview: View {
     @State private var name = ""
     @State private var address = ""
     @FocusState private var editingName: Bool
+    @FocusState private var cancelFocused: Bool
 
     private var plan: GitSyncRequest {
         var updated = request
@@ -39,12 +40,12 @@ struct GitSyncReview: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).focused($cancelFocused)
                 if destructive {
                     Button(request.action.title, role: .destructive) { submit(plan) }
                 } else {
                     Button(request.action.title) { submit(plan) }
-                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
                         .disabled(plan.nameIssue != nil)
                 }
             }
@@ -53,6 +54,7 @@ struct GitSyncReview: View {
         .onAppear {
             name = request.name
             editingName = request.action.needsName || adding
+            cancelFocused = !editingName
         }
     }
 

@@ -4,7 +4,7 @@ import Foundation
 // run until every window, every requested save and the server prompt agree.
 @MainActor final class CloseReview {
     enum Choice { case cancel, save, keep, discard }
-    enum Kind { case document, widget, file, messages }
+    enum Kind { case document, widget, file, messages, commit }
     struct Question {
         let window: Int
         let workspace: String
@@ -27,10 +27,12 @@ import Foundation
         let unsent: [UInt64: Draft]
         let copies: [UInt64: ConversationCopy]
         var discardMessages = false
+        let commits: [WorkspaceStore.CommitProject: String]
 
         init(_ store: WorkspaceStore) {
             self.store = store
             unsent = store.unsentDrafts
+            commits = store.commitMessages
             copies = store.messages?.copies(for: store.windowID) ?? [:]
         }
 
@@ -38,6 +40,9 @@ import Foundation
             let current = store.unsentDrafts
             guard !store.closeBlocked, document == store.editor,
                   document?.text.utf8.elementsEqual(store.editor?.text.utf8 ?? "".utf8) != false,
+                  commits == store.commitMessages, commits.allSatisfy({ key, text in
+                      store.commitMessages[key]?.utf8.elementsEqual(text.utf8) == true
+                  }),
                   current == unsent, current.allSatisfy({ id, draft in
                       unsent[id]?.text.utf8.elementsEqual(draft.text.utf8) == true
                   }), copies == store.messages?.copies(for: store.windowID) ?? [:],
@@ -74,6 +79,9 @@ import Foundation
                 let choice = ask(.messages, "Unsent messages", keep: protected)
                 guard choice == .discard || choice == .keep && protected else { return nil }
                 window.discardMessages = choice == .discard
+            }
+            if !window.commits.isEmpty {
+                guard ask(.commit, "Commit messages") == .discard else { return nil }
             }
             windows.append(window)
         }
@@ -139,6 +147,7 @@ import Foundation
                 throw ClientError.rejected("Couldn’t remove the saved messages. Check recovery settings and try again.")
             }
             discards.forEach { $0.discardMessages() }
+            windows.forEach { $0.store.discardCommitMessages() }
         } catch {
             for window in windows {
                 for file in window.files where file.tab.dirty { file.tab.checkpoint() }

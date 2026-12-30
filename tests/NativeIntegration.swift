@@ -483,7 +483,7 @@ struct NativeIntegration {
         precondition(blocks.contains { $0.style == .removed && $0.text == "-Old line" })
         precondition(blocks.contains { $0.style == .added && $0.text == "+Approved\n+Second" })
         other.close()
-        try await verifyAgentCommit(store: store, project: project)
+        try await verifyAgentCommit(store: store, project: project, otherSession: session)
 
         await store.create(name: "Session by name", in: 2)
         try await wait("named session") { store.detail?.current?.name == "Session by name" }
