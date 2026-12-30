@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.2.1](https://github.com/matt-riley/bloodwaffle/compare/v0.2.0...v0.2.1) (2026-12-30)
+
+
+### Features
+
+* distinguish in-app waffle marks from the Mac app icon ([e5dff98](https://github.com/matt-riley/bloodwaffle/commit/e5dff98363f944c2e12ecaeb070ebff55d5601f8))
+* **mac:** adapt reading colours and type to the active appearance ([73e1003](https://github.com/matt-riley/bloodwaffle/commit/73e1003df8abc0ceabafae4a3b718fadfa0458e5))
+* **mac:** enlarge conversation text from the active window’s View menu ([50e5dea](https://github.com/matt-riley/bloodwaffle/commit/50e5deab3fee869d6f0f5754c4209eb8f74633e2))
+* pair session activity with accessible nine-cell marks ([7be3bfc](https://github.com/matt-riley/bloodwaffle/commit/7be3bfcda4ea3c3d3dea9da28c8e23f992e8fd25))
+* **web:** apply System, Light or Dark before the first workspace paint ([5fa36ee](https://github.com/matt-riley/bloodwaffle/commit/5fa36ee7bfd1985ba396902c44cfe3d5f97da70d))
+
+
+### Bug Fixes
+
+* **mac:** centre the waffle and expose the full reading order ([797a82d](https://github.com/matt-riley/bloodwaffle/commit/797a82dd551c7287fb616029694e87f74fade09a))
+* **mac:** keep mixed replies and activity visible in a narrow workspace ([45d4027](https://github.com/matt-riley/bloodwaffle/commit/45d4027e7395c730005ffb8b15a093e308bb0816))
+* **mac:** separate mixed Markdown blocks and preserve table columns ([59620bc](https://github.com/matt-riley/bloodwaffle/commit/59620bc7ae75f9294baa3a5827ed284d398bd6b9))
+* **web:** keep invalid link feedback and focus in reach at large text sizes ([0f97462](https://github.com/matt-riley/bloodwaffle/commit/0f97462a45149b30c7a07fcc32237a1d1c1247a4))
+* **web:** keep invalid link feedback and focus in reach at large text sizes ([a62fdde](https://github.com/matt-riley/bloodwaffle/commit/a62fddebde7d2264d811abe0b0f900f743db4a3b))
+* **web:** keep workspace scale and reading edges stable ([2b00949](https://github.com/matt-riley/bloodwaffle/commit/2b00949230809ce2a2cab8ad23c81360ccb00a12))
+* **web:** preserve native popup size and interrupted reply announcements ([df7ca07](https://github.com/matt-riley/bloodwaffle/commit/df7ca07d70407dfb4dab8786f795ea979520e2ab))
+
 ## [0.2.0](https://github.com/matt-riley/bloodwaffle/compare/v0.1.9...v0.2.0) (2026-12-30)
 
 
