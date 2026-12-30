@@ -12,7 +12,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { releaseIdentity, verifyArchives } from "./publish.mjs";
+import {
+  releaseIdentity,
+  verifyArchives,
+  verifyArm64Archive,
+} from "./publish.mjs";
 
 const targets = ["arm64", "amd64"];
 const bundle = "Bloodwaffle.app";
@@ -73,7 +77,19 @@ function run(program, ...args) {
 
 export function stageArchives(dir, root, sha, version) {
   const { digests } = verifyArchives(dir, sha, version, ["darwin"]);
-  for (const arch of targets) {
+  extractArchives(dir, root, version, targets, run);
+  return digests;
+}
+
+// This explicit PR command cannot change the targets used for signing,
+// distribution checks or publication.
+export function stageArm64Archive(dir, root, sha, version, native = run) {
+  verifyArm64Archive(dir, sha, version);
+  extractArchives(dir, root, version, ["arm64"], native);
+}
+
+function extractArchives(dir, root, version, architectures, native) {
+  for (const arch of architectures) {
     const input = join(dir, archive(arch));
     const dest = join(root, arch);
     mkdirSync(dest);
@@ -91,7 +107,13 @@ export function stageArchives(dir, root, sha, version) {
     run("tar", "-xzf", input, "-C", dest);
     const { app, server, cli } = files(dest);
     const field = (name) =>
-      run("plutil", "-extract", name, "raw", join(app, "Contents/Info.plist"));
+      native(
+        "plutil",
+        "-extract",
+        name,
+        "raw",
+        join(app, "Contents/Info.plist"),
+      );
     if (
       field("CFBundleIdentifier") !== identifier ||
       field("CFBundleExecutable") !== "Bloodwaffle" ||
@@ -100,10 +122,14 @@ export function stageArchives(dir, root, sha, version) {
     )
       throw new Error("Unexpected Mac bundle identity or version");
     for (const binary of [cli, server, join(app, "Contents/MacOS/Bloodwaffle")])
-      run("lipo", binary, "-verify_arch", arch === "amd64" ? "x86_64" : arch);
-    run("codesign", "--verify", "--deep", "--strict", app);
+      native(
+        "lipo",
+        binary,
+        "-verify_arch",
+        arch === "amd64" ? "x86_64" : arch,
+      );
+    native("codesign", "--verify", "--deep", "--strict", app);
   }
-  return digests;
 }
 
 function withIdentity(dir, credentials, execute, sign) {
@@ -318,6 +344,10 @@ if (
   const { RELEASE_SHA, TAG, APPLE_TEAM_ID, GITHUB_OUTPUT } = process.env;
   const version = releaseIdentity(RELEASE_SHA, TAG);
   switch (process.argv[2]) {
+    case "stage-arm64":
+      mkdirSync("staged");
+      stageArm64Archive("dist", "staged", RELEASE_SHA, version);
+      break;
     case "stage":
       mkdirSync("staged");
       stageArchives("dist", "staged", RELEASE_SHA, version);
@@ -363,6 +393,6 @@ if (
       break;
     }
     default:
-      throw new Error("Expected stage, sign or package");
+      throw new Error("Expected stage, stage-arm64, sign or package");
   }
 }

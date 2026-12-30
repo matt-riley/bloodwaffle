@@ -57,28 +57,42 @@ jobs:
         run: node scripts/publish.mjs --prepare
 
   changes:
-    name: Decide whether the pull request needs Mac runners
+    name: Select Mac targets for this pull request
     if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       mac: ${{ steps.files.outputs.mac }}
     steps:
-      - id: files
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: scripts/mac-ci.mjs
+      - *node
+      - name: List changed files and their previous names
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          # Include the old name so moving code into docs still counts as code.
-          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
-            --jq '.[] | .filename, (.previous_filename // empty)')
-          mac=true
-          if [ -n "$files" ] && ! grep -qvE '^(docs/.*|README\.md|CHANGELOG\.md)$' <<< "$files"; then
-            mac=false
-          fi
-          echo "mac=$mac" | tee -a "$GITHUB_OUTPUT"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            > "$RUNNER_TEMP/mac-ci-files.json"
+      - id: files
+        env:
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: node scripts/mac-ci.mjs < "$RUNNER_TEMP/mac-ci-files.json" >> "$GITHUB_OUTPUT"
+
+  mac-host:
+    needs: changes
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      (needs.changes.result != 'success' ||
+       (needs.changes.outputs.mac != 'none' && needs.changes.outputs.mac != 'arm64'))
+    uses: ./.github/workflows/mac-host.yml
 
   linux:
     needs: request
@@ -187,7 +201,7 @@ jobs:
       - &upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: bloodwaffle-${{ matrix.platform }}
+          name: bloodwaffle-${{ env.TARGET }}
           path: dist/bloodwaffle_*.tar.gz
           retention-days: 7
           if-no-files-found: error
@@ -226,25 +240,25 @@ jobs:
 
   mac:
     needs: [request, changes]
-    # GitHub runs few Mac jobs at once, so drafts and documentation changes
-    # only use Linux, which packages the same documents. If the file check
-    # fails, its output is empty and the Mac jobs still run.
+    # Only a successfully classified PR can trim the matrix. Every main
+    # build and every tagged rebuild must produce both Mac archives.
     if: >-
       !cancelled() && (!inputs.release_sha ||
       (needs.request.result == 'success' && needs.request.outputs.mode == 'publish')) &&
       (github.event_name != 'pull_request' ||
-      (!github.event.pull_request.draft && needs.changes.outputs.mac != 'false'))
-    name: Build and test ${{ matrix.platform }}
+      (!github.event.pull_request.draft &&
+       (needs.changes.result != 'success' || needs.changes.outputs.mac != 'none')))
+    name: Build and test darwin_${{ matrix.arch }}
     runs-on: macos-latest
     timeout-minutes: 30
-    strategy:
+    strategy: &mac-targets
       fail-fast: false
       matrix:
-        include:
-          - platform: darwin_arm64
-          - platform: darwin_amd64
+        arch: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && needs.changes.result == 'success' &&
+              needs.changes.outputs.mac == 'arm64' && '["arm64"]' || '["arm64","amd64"]') }}
     env:
-      TARGET: ${{ matrix.platform }}
+      TARGET: darwin_${{ matrix.arch }}
       BLOOD_CPU: generic
     steps:
       - *checkout-target
@@ -257,23 +271,23 @@ jobs:
           echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
       - *mise
       - name: Test native error paths
-        if: matrix.platform == 'darwin_arm64'
+        if: matrix.arch == 'arm64'
         run: *native-errors
       - *dependencies
       - name: Check and test Blood
-        if: matrix.platform == 'darwin_arm64'
+        if: matrix.arch == 'arm64'
         run: *blood-tests
       - name: Build the standalone CLI and Mac app
         run: npm run build:mac
       - name: Check the Mac launcher
-        if: matrix.platform == 'darwin_arm64'
+        if: matrix.arch == 'arm64'
         working-directory: mac
         run: |
           blood check
           blood lint
           blood test
       - name: Verify the Mac bundle is rebuilt cleanly
-        if: matrix.platform == 'darwin_arm64'
+        if: matrix.arch == 'arm64'
         run: |
           touch build/Bloodwaffle.app/Contents/Resources/stale-test-file
           env -u TARGET sh scripts/mac.sh
@@ -282,7 +296,7 @@ jobs:
       - name: Package the Mac build
         run: sh scripts/package.sh
       - name: Verify the notices in a disposable Homebrew keg and app
-        if: matrix.platform == 'darwin_arm64'
+        if: matrix.arch == 'arm64'
         run: sh tests/homebrew.sh
       # Cross-compile the test with the app so the Intel runner only has
       # to execute it. Older tagged builds used an Objective-C test instead.
@@ -296,15 +310,15 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: hashFiles('tests/mac-window.swift') != ''
         with:
-          name: mac-window-${{ matrix.platform }}
+          name: mac-window-darwin_${{ matrix.arch }}
           path: build/mac-window
           retention-days: 1
           if-no-files-found: error
       - name: Cross-compile the Intel native integration tests
-        if: matrix.platform == 'darwin_amd64' && hashFiles('tests/native-build.mjs') != ''
+        if: matrix.arch == 'amd64' && hashFiles('tests/native-build.mjs') != ''
         run: node tests/native-build.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: matrix.platform == 'darwin_amd64' && hashFiles('tests/native-build.mjs') != ''
+        if: matrix.arch == 'amd64' && hashFiles('tests/native-build.mjs') != ''
         with:
           name: mac-integration-intel
           path: build/native-integration
@@ -313,25 +327,19 @@ jobs:
       - *upload
 
   mac-test:
-    name: Verify the ${{ matrix.cpu }} Mac archive
-    needs: mac
+    name: Verify the ${{ matrix.arch == 'amd64' && 'Intel' || 'Apple silicon' }} Mac archive
+    needs: [mac, changes]
     if: "!cancelled() && needs.mac.result == 'success'"
-    runs-on: ${{ matrix.runner }}
+    # Use the minimum supported OS for Intel. SwiftUI stalls on macOS 26
+    # Intel runners. See https://github.com/actions/runner-images/issues/14751
+    runs-on: ${{ matrix.arch == 'amd64' && 'macos-15-intel' || 'macos-latest' }}
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            cpu: Intel
-            # Test our minimum macOS version. SwiftUI stalls on the macOS 26
-            # Intel runner. See https://github.com/actions/runner-images/issues/14751
-            runner: &intel-runner macos-15-intel
-          - arch: arm64
-            cpu: Apple silicon
-            runner: macos-latest
+    strategy: *mac-targets
     env:
       TARGET: darwin_${{ matrix.arch }}
+      STAGE_MODE: >-
+        ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' &&
+            needs.changes.outputs.mac == 'arm64' && 'stage-arm64' || 'stage' }}
     steps:
       - *checkout-target
       - *node
@@ -344,9 +352,9 @@ jobs:
           pattern: bloodwaffle-darwin_*
           merge-multiple: true
           path: dist
-      - name: Check both archives with the release staging tools
+      - name: Check the selected archives with the release staging tools
         run: |
-          RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs stage
+          RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs "$STAGE_MODE"
           mv "staged/${{ matrix.arch }}" build
           cp build/bloodwaffle .
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -519,7 +527,7 @@ jobs:
           - arch: arm64
             runner: macos-latest
           - arch: amd64
-            runner: *intel-runner
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
