@@ -2,6 +2,16 @@ import SwiftUI
 
 extension NativeIntegration {
     static func verifyReadingStyle() {
+        func height(_ view: some View, at size: ConversationTextSize) -> CGFloat {
+            NSHostingView(rootView: view.environment(\.conversationTextSize, size)).fittingSize.height
+        }
+        for sample in [AnyView(Text("Example").readingProse()), AnyView(Text("let i = 1").readingCode())] {
+            let normal = height(sample, at: .standard)
+            let large = height(sample, at: .large)
+            let extraLarge = height(sample, at: .extraLarge)
+            precondition(normal > 0 && normal < large && large < extraLarge)
+        }
+
         func luminance(_ color: Color) -> CGFloat {
             let rgb = NSColor(color).usingColorSpace(.sRGB)!
             precondition(rgb.alphaComponent == 1)

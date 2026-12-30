@@ -87,7 +87,9 @@ struct PromptEditor: NSViewRepresentable {
     let files: ([URL]) -> Void
     let command: (UInt16) -> Bool
     @Environment(\.isEnabled) private var enabled
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 14
+    @Environment(\.conversationTextSize) private var textSize
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 14
+    private var size: CGFloat { bodySize * textSize.scale }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 

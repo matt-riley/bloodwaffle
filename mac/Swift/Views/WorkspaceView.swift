@@ -125,6 +125,7 @@ struct WorkspaceView: View {
                                         }
                                     } else {
                                         Conversation(store: store, state: detail, place: place)
+                                            .environment(\.conversationTextSize, store.conversationTextSize)
                                             .foregroundStyle(Reading.text)
                                             .background(Reading.canvas)
                                     }

@@ -12,6 +12,8 @@ Press `⌘K` or `Ctrl+K` to search the spaces, sessions, messages and documents 
 
 Documents keep a version history. If someone changes a document while you’re editing, saving opens a comparison and keeps your draft so you can merge the changes.
 
+On Mac, choose **View → Conversation Text Size** to enlarge messages, code blocks and your prompt in the current window. Choose **Default** to return to the original size. New windows start at the default size. The project editor and terminal keep their own fonts.
+
 ## Coding
 
 With a model configured and machine access, choose **Explore code**, **Review changes** or **Find tests** to draft a prompt. Edit it before sending. Use the paperclip to attach files or switch to a team message. During a run, open the menu beside the prompt to steer the agent or queue a follow-up. Stopping a run leaves completed changes in place.

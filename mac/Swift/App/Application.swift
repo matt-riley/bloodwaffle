@@ -482,6 +482,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             return !savingToQuit && !stopping && !windows.keys.contains { blocksClose($0) }
         }
         guard ready, !savingToQuit, !stopping else { return false }
+        if item.action == #selector(setConversationTextSize(_:)) {
+            let store = commandTarget
+            item.state = store?.conversationTextSize.rawValue == item.tag ? .on : .off
+            return store?.closed == false && store?.reviewingClose == false
+        }
         if item.action == #selector(showSettings) || item.action == #selector(joinWorkspace) {
             guard let store = commandTarget else { return false }
             return !store.busy && !store.closed && !store.reviewingClose
@@ -493,6 +498,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func command(_ item: NSMenuItem) {
         if let store = commandTarget { WorkspaceCommand(rawValue: item.tag)?.perform(in: store) }
+    }
+
+    @objc private func setConversationTextSize(_ item: NSMenuItem) {
+        guard let store = commandTarget, !store.closed, !store.reviewingClose,
+              let size = ConversationTextSize(rawValue: item.tag) else { return }
+        store.conversationTextSize = size
     }
 
     // Exercise the real AppKit menu targets in the extracted application.
@@ -595,6 +606,15 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             item.tag = action.rawValue
             item.target = self
             if action == .sidebar { item.keyEquivalentModifierMask = [.control, .command] }
+        }
+        view.addItem(.separator())
+        let sizes = NSMenu(title: "Conversation Text Size")
+        view.addItem(withTitle: sizes.title, action: nil, keyEquivalent: "").submenu = sizes
+        for size in ConversationTextSize.allCases {
+            let item = sizes.addItem(withTitle: size.title, action: #selector(setConversationTextSize(_:)),
+                                     keyEquivalent: "")
+            item.tag = size.rawValue
+            item.target = self
         }
         let window = menu("Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

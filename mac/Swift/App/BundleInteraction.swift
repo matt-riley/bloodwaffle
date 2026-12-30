@@ -117,6 +117,7 @@ struct BundleInteraction {
                     return title.visibleRect.width >= 60 && activity.visibleRect.width >= 40
                 }
                 guard store.draft?.text == "Review the examples." else { throw ClientError.malformed }
+                try await verifyReadingSize()
             }
             guard let first = state.events.first else { throw ClientError.malformed }
             store.go(to: WorkspaceHit(id: id, event: first.id, name: "", kind: "session", snippet: ""))
@@ -181,6 +182,33 @@ struct BundleInteraction {
 }
 
 private extension BundleInteraction {
+    func verifyReadingSize() async throws {
+        guard let menu = NSApp.mainMenu?.item(withTitle: "View")?.submenu?
+                .item(withTitle: "Conversation Text Size")?.submenu,
+              let prompt = control(PromptText.self, in: window.contentView),
+              window.makeFirstResponder(prompt) else {
+            throw ClientError.rejected("The conversation size menu or prompt was missing.")
+        }
+        let selection = NSRange(location: 7, length: 3)
+        prompt.setSelectedRange(selection)
+        for (name, points) in [("Large", 17.0), ("Extra Large", 20.0), ("Default", 14.0)] {
+            menu.update()
+            guard let item = menu.item(withTitle: name), item.isEnabled, let action = item.action,
+                  NSApp.sendAction(action, to: item.target, from: item) else {
+                throw ClientError.rejected("Couldn’t change the conversation text size.")
+            }
+            try await wait("Text size did not reach the active prompt.") {
+                prompt.font?.pointSize == CGFloat(points) && find("transcriptEntry", in: window.contentView) != nil
+            }
+            menu.update()
+            guard item.state == .on, menu.items.filter({ $0.state == .on }).count == 1,
+                  window.firstResponder === prompt, prompt.selectedRange() == selection,
+                  prompt.string == "Review the examples.", store.draft?.text == prompt.string else {
+                throw ClientError.rejected("Changing text size disturbed the prompt or the selected size.")
+            }
+        }
+    }
+
     func control<T: NSView>(_ type: T.Type, in root: NSView?) -> T? {
         guard let root, !root.isHidden else { return nil }
         if let match = root as? T, (match as? NSTextField)?.isEditable != false { return match }

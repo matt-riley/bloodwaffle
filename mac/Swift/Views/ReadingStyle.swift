@@ -33,12 +33,20 @@ enum Reading {
                            blue: CGFloat(value & 255) / 255, alpha: 1)
         })
     }
+}
 
-    static let label = Font.body.weight(.semibold)
-    static let metadata = Font.callout.monospacedDigit()
+extension EnvironmentValues {
+    @Entry var conversationTextSize = ConversationTextSize.standard
+}
+
+extension ConversationTextSize {
+    var scale: CGFloat { CGFloat(rawValue) / CGFloat(Self.standard.rawValue) }
+    var label: Font { .body.weight(.semibold).scaled(by: scale) }
+    var metadata: Font { .callout.monospacedDigit().scaled(by: scale) }
 }
 
 private struct ReadingText: ViewModifier {
+    @Environment(\.conversationTextSize) private var textSize
     @ScaledMetric(relativeTo: .body) private var proseSize: CGFloat = 14
     @ScaledMetric(relativeTo: .body) private var proseSpacing: CGFloat = 5
     @ScaledMetric(relativeTo: .callout) private var codeSize: CGFloat = 13
@@ -47,17 +55,19 @@ private struct ReadingText: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .font(code ? .system(size: codeSize, design: .monospaced) : .system(size: proseSize))
-            .lineSpacing(code ? codeSpacing : proseSpacing)
+            .font(code ? .system(size: codeSize * textSize.scale, design: .monospaced)
+                       : .system(size: proseSize * textSize.scale))
+            .lineSpacing((code ? codeSpacing : proseSpacing) * textSize.scale)
     }
 }
 
 private struct ReadingColumn: ViewModifier {
+    @Environment(\.conversationTextSize) private var textSize
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 14
     let inset: CGFloat
 
     func body(content: Content) -> some View {
-        let font = NSFont.systemFont(ofSize: size)
+        let font = NSFont.systemFont(ofSize: size * textSize.scale)
         let digit = ("0" as NSString).size(withAttributes: [.font: font]).width
         content
             .frame(maxWidth: min(720, digit * 72) + inset * 2, alignment: .leading)

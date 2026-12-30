@@ -36,7 +36,7 @@ async function interact({ dir, folder, base }, scenario, id = 2) {
   );
 }
 
-test("Workspace shows a mixed reply and session activity at minimum and regular sizes", async (t) => {
+test("Workspace shows a mixed reply and keeps the selected draft through conversation text size changes", async (t) => {
   const site = await agent(t, {
     executable,
     respond: () => ({
