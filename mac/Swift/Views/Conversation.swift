@@ -12,6 +12,23 @@ struct Conversation: View {
         let folder: String
     }
 
+    // One tall Markdown reply between short rows can leave the bottom of
+    // a lazy stack a full viewport beyond its last row. Measure a small
+    // group together, keeping old history lazy and IDs stable on append.
+    private struct ReadingGroup: Identifiable {
+        let entries: ArraySlice<Entry>
+        var id: UInt64 { entries[entries.startIndex].id }
+        var anchor: String { "reading-\(id)" }
+    }
+
+    private var groups: [ReadingGroup] {
+        let events = state.events
+        let size = 6
+        return stride(from: 0, to: events.count, by: size).map { start in
+            ReadingGroup(entries: events[start..<min(start + size, events.count)])
+        }
+    }
+
     var body: some View {
         if place.kind == "document" || place.kind == "widget" {
             DocumentView(store: store, state: state, place: place)
@@ -29,11 +46,16 @@ struct Conversation: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 24) {
-                            ForEach(state.events) { entry in
-                                EntryView(store: store, state: state, entry: entry)
-                                    .background(store.revealedEvent == entry.id ? Reading.subtle : .clear,
-                                                in: RoundedRectangle(cornerRadius: 8))
-                                    .id(entry.id)
+                            ForEach(groups) { group in
+                                VStack(alignment: .leading, spacing: 24) {
+                                    ForEach(group.entries) { entry in
+                                        EntryView(store: store, state: state, entry: entry)
+                                            .fixtureTarget("transcriptEntry")
+                                            .background(store.revealedEvent == entry.id ? Reading.subtle : .clear,
+                                                        in: RoundedRectangle(cornerRadius: 8))
+                                            .id(entry.id)
+                                    }
+                                }.id(group.anchor)
                             }
                             if place.running {
                                 VStack(alignment: .leading, spacing: 12) {
@@ -71,8 +93,11 @@ struct Conversation: View {
                         }
                     }
                     .task(id: store.revealedEvent) {
-                        guard let event = store.revealedEvent, state.events.contains(where: { $0.id == event }) else { return }
+                        guard let event = store.revealedEvent,
+                              let group = groups.first(where: { $0.entries.contains { $0.id == event } }) else { return }
                         follow = false
+                        // Materialise the target group before resolving an individual row.
+                        proxy.scrollTo(group.anchor, anchor: .center)
                         await Task.yield()
                         guard !Task.isCancelled, store.revealedEvent == event else { return }
                         proxy.scrollTo(event, anchor: .center)

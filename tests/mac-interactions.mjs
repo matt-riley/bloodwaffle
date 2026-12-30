@@ -36,6 +36,27 @@ async function interact({ dir, folder, base }, scenario, id = 2) {
   );
 }
 
+test("Workspace shows a mixed reply and session activity at minimum and regular sizes", async (t) => {
+  const site = await agent(t, {
+    executable,
+    respond: () => ({
+      text: [
+        "> Keep the release notes while checking the archive.",
+        "- [x] Read the samples\n- [ ] Rebuild the test project",
+        "Check each example in the same project before publishing. Retain the original until the replacement opens successfully.",
+        "| Language | Result | Count | Notes |\n|---|---|---:|---|\n| Swift | Passed | 32 | Checked the whole workspace |\n| Blood || 4 | New tests |\n| Short |",
+        '```swift\nlet name = "Scratch"\nprint(name)\n```',
+      ].join("\n\n"),
+    }),
+  });
+  const { id } = await site.call("prompt", {
+    id: 2,
+    text: "Which checks passed?",
+  });
+  await site.done(id);
+  await interact(site, "reading", id);
+});
+
 test("ApprovalView approves exactly one harmless fixture command", async (t) => {
   const site = await agent(t, {
     executable,
