@@ -1339,15 +1339,41 @@ function decisions() {
   return result;
 }
 function decisionButton({ p, tool }) {
-  const label = tool
-    ? "Tool approval · " + p.name
-    : p.name + " · " + p.pending + (p.pending === 1 ? " request" : " requests");
+  const kind = tool
+    ? "Tool approval"
+    : p.pending + (p.pending === 1 ? " request" : " requests");
+  const label = tool ? kind + " · " + p.name : p.name + " · " + kind;
+  const where = row(p.parent)?.name || "Direct access";
+  const detail = where + " · #" + p.id;
   return button(
     tool ? "review-tool" : "hit",
     label,
     tool ? "inbox" : itemIcon(p),
     tool ? p.id : p.id + "-" + p.pendingEvent,
-  ).replace("<button ", '<button title="' + esc(placePath(p)) + '" ');
+    "row decision",
+  )
+    .replace(
+      "<button ",
+      () =>
+        '<button aria-label="' +
+        esc(label) +
+        '" aria-description="' +
+        esc(detail) +
+        '" title="' +
+        esc(placePath(p)) +
+        '" ',
+    )
+    .replace(
+      ell(label),
+      () =>
+        '<span class="location">' +
+        ell(p.name) +
+        "<small>" +
+        esc(kind) +
+        " · " +
+        esc(detail) +
+        "</small></span>",
+    );
 }
 function approvalItems() {
   return (
@@ -1381,19 +1407,18 @@ function branch(p, depth, canonical) {
     undefined,
     labels,
   )
-    .replace(' title="' + esc(p.name) + '"', ' title="' + esc(path) + '"')
+    .replace(' title="' + esc(p.name) + '"', () => ' title="' + esc(path) + '"')
     .replace(
       "<button ",
       '<button aria-roledescription="' + placeTypes[p.kind] + '" ',
     )
-    .replace(
-      ell(p.name),
+    .replace(ell(p.name), () =>
       !canonical && where
         ? '<span class="location">' +
-            ell(p.name) +
-            '<small class="ellipsis">' +
-            esc(where) +
-            "</small></span>"
+          ell(p.name) +
+          '<small class="ellipsis">' +
+          esc(where) +
+          "</small></span>"
         : ell(p.name),
     );
   return (
