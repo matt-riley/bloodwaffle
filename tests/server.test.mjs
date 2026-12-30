@@ -2841,8 +2841,8 @@ test("auth source stays readable, paging withholds multiline values and only vis
   const withheld = "synthetic-block-value";
   const original = [
     source,
-    "password: |",
-    "  first-line",
+    "password: |2-",
+    "    first-line",
     "  " + withheld,
     "Cookie: session=" + withheld + "; other=one",
     "visible-title",
@@ -4267,6 +4267,11 @@ test("authentication headers stay private from live output through provider diag
     "begin sample",
     'Authorization: Digest username="fixture-alpha", signature="fixture-beta"',
     '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
+    "Authorization: |2-",
+    "    fixture-indented",
+    "  fixture-continuation",
+    "Cookie: >",
+    "  fixture-cookie",
     "end sample",
   ].join("\n");
   const checkPrivate = (value) => {
@@ -4282,7 +4287,8 @@ test("authentication headers stay private from live output through provider diag
       "write",
       {
         path: "preview.txt",
-        content: "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nsafe tail",
+        content:
+          "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nX-Api-Key: >-\n  fixture-preview\nsafe tail",
       },
     ],
     [
@@ -4299,7 +4305,7 @@ test("authentication headers stay private from live output through provider diag
         return httpFailure(
           res,
           401,
-          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nContact support",
+          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nAuthorization: |+\n  fixture-error\nContact support",
         );
       const [name, args] = calls[turn - 1];
       stream(

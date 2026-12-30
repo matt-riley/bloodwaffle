@@ -1657,7 +1657,8 @@ test("tool previews preserve multiline commands, literal writes, separate edits 
               name: "write",
               args: {
                 path: "config.txt",
-                content: "password='synthetic-value-only'",
+                content:
+                  "password='synthetic-value-only'\nX-Api-Key: >2-\n    fixture-first\n  fixture-last\nvisible: yes",
               },
             },
           ],
@@ -1731,6 +1732,8 @@ test("tool previews preserve multiline commands, literal writes, separate edits 
   await decline();
   await click(page, "Allow write?");
   assert.match(await block("File contents").textContent(), /\[redacted\]/);
+  assert.match(await block("File contents").textContent(), /visible: yes/);
+  assert.doesNotMatch(await review.innerText(), /fixture-(first|last)/);
   assert.ok(!(await review.innerText()).includes("synthetic-value-only"));
   await decline();
   await page.getByText("Reviews complete", { exact: true }).waitFor();
