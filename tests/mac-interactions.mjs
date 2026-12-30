@@ -116,6 +116,7 @@ test("twenty reads disclose distinct outputs across a conversation refresh", asy
   const state = await site.done(id);
   assert.equal(state.events.filter((e) => e.kind === "tool").length, 20);
   await interact(site, "grouping", id);
+  await interact(site, "groupingCompact", id);
 });
 
 test("code wraps locally and copies the original source through a private pasteboard", async (t) => {

@@ -174,21 +174,29 @@ struct BundleInteraction {
                     return true
                 }
             }
-        case "grouping":
+        case "grouping", "groupingCompact":
             let reads = state.events.filter { $0.kind == "tool" && $0.name == "read" }
             guard reads.count == 20, let first = reads.first else { throw ClientError.malformed }
             window.alphaValue = 0
             window.ignoresMouseEvents = true
             window.orderBack(nil)
             let tool = "tool-\(first.id)", result = "result-\(first.id)"
-            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+            let size = scenario == "groupingCompact" ? NSSize(width: 810, height: 520) : NSSize(width: 1190, height: 780)
+            window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
             try await wait("Expected a single read disclosure.") {
                 find("toolGroup", in: window.contentView) != nil && find(tool, in: window.contentView) == nil
             }
             try await press("toolGroup")
-            try await wait("The first read was not reachable.") {
-                guard let marker = find(tool, in: window.contentView) else { return false }
-                return marker.visibleRect.contains(marker.bounds)
+            var geometry = ""
+            try await wait("The first read was not reachable. " + geometry) {
+                guard let marker = find(tool, in: window.contentView),
+                      let clip = marker.enclosingScrollView?.contentView else {
+                    geometry = "The first read is missing from the \(window.frame.size) window."
+                    return false
+                }
+                let frame = marker.convert(marker.bounds, to: clip)
+                geometry = "Read \(frame), visible \(marker.visibleRect), viewport \(clip.bounds)."
+                return marker.visibleRect.contains(marker.bounds) && clip.bounds.contains(frame)
             }
             try await press(tool)
             try await wait("A read did not disclose its own result.") {
@@ -197,8 +205,9 @@ struct BundleInteraction {
             _ = try await store.api.perform(Command(op: "message", id: id, text: "One more comment"))
             store.refresh()
             try await wait("The refreshed transcript lost the disclosed result.") {
-                store.detail?.events.last?.text == "One more comment" &&
-                    find(result, in: window.contentView) != nil
+                guard let last = store.detail?.events.last, last.text == "One more comment",
+                      last.id != state.events.last?.id else { return false }
+                return find(result, in: window.contentView) != nil
             }
         case "code": try await verifyCode()
         case "stream": try await verifyStream(state)

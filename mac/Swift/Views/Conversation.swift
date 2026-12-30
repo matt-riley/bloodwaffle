@@ -215,7 +215,17 @@ struct Conversation: View {
                                     .accessibilityLabel("Agent response")
                                     .fixtureTarget("liveResponse")
                                 }
-                                if !place.running, state.canReview, state.lastRun != nil {
+                                let result = state.turnReview
+                                if let result {
+                                    TurnReviewView(result: result, onDisclosure: pauseFollowing)
+                                        .id("review-\(result.id)")
+                                }
+                                if state.reviewRun != nil {
+                                    if result == nil {
+                                        Text("Turn linkage unknown").font(textSize.metadata)
+                                            .foregroundStyle(Reading.secondary)
+                                            .accessibilityElement(children: .contain).accessibilityLabel("Turn evidence")
+                                    }
                                     Button("Review project changes", systemImage: "arrow.triangle.branch") {
                                         review = ProjectReview(id: place.id, folder: state.folder)
                                     }.disabled(store.offline != nil || store.gitBusy)
@@ -235,6 +245,10 @@ struct Conversation: View {
                     .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, rect in
                         viewport = rect
                         if scrolling { captureAnchor() }
+                        // SwiftUI can apply a new bottom offset after the row
+                        // frames arrive, especially when a disclosure was short
+                        // enough to fit before opening. Reconcile both orders.
+                        else { restoreAnchor(proxy) }
                     }
                     .onScrollPhaseChange { previous, phase, context in
                         scrolling = phase != .idle && phase != .animating

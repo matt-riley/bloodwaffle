@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import { activity, activityMarks, replyAnnouncement } from "../web/activity.js";
+import { turnReview } from "../web/transcript.js";
 import assert from "node:assert/strict";
 import * as pw from "playwright";
 import { join } from "node:path";
@@ -4386,6 +4387,210 @@ test("tool previews with malformed, withheld or unknown data support only declin
     await review.waitFor({ state: "hidden" });
   }
   await page.getByText("Declined all", { exact: true }).waitFor();
+});
+
+test("turn review uses only the latest authorised records", async () => {
+  const fixtures = JSON.parse(await readFile("tests/turn-review.json", "utf8"));
+  for (const fixture of fixtures) {
+    const row = {
+      id: 3,
+      role: fixture.role ?? 4,
+      active: true,
+      running: false,
+      kind: "session",
+    };
+    const events = fixture.events.map((event, index) => ({
+      id: index * 2 + 1,
+      author: 0,
+      name: "",
+      text: "",
+      ...event,
+    }));
+    const review = turnReview(
+      {
+        work: fixture.work ?? true,
+        selected: 3,
+        events,
+        folder: fixture.folder,
+        lastRun: fixture.lastRun,
+      },
+      row,
+    );
+    assert.equal(review?.outcome, fixture.outcome, fixture.name);
+    assert.deepEqual(
+      review?.reports ?? [],
+      fixture.reports ?? [],
+      fixture.name,
+    );
+    assert.deepEqual(
+      review?.run?.paths ?? [],
+      fixture.paths ?? [],
+      fixture.name,
+    );
+    assert.equal(
+      review?.incomplete ?? false,
+      fixture.incomplete ?? false,
+      fixture.name,
+    );
+    assert.equal(
+      review?.failed ?? false,
+      fixture.failed ?? false,
+      fixture.name,
+    );
+  }
+});
+
+test("incomplete verification stays visible before selectable records and clears on a new turn", async (t) => {
+  const source =
+    "Passed · syntax · bash -n ok.sh\nFailed · syntax · bash -n bad.sh\nUnverified · <bad.sh>";
+  const entry = (id, kind, text, author = 0) => ({
+    id,
+    kind,
+    text,
+    author,
+    name: author ? "Alex" : "Agent",
+    time: 1000,
+    detail: kind === "assistant" ? "<p>" + text + "</p>" : "",
+  });
+  const events = [
+    entry(1, "prompt", "Check scripts", 1),
+    entry(2, "verification", source),
+    entry(3, "assistant", "Completed anyway"),
+  ];
+  const { page, update, original } = await readingPage(t, events);
+  const evidence = page.getByRole("group", { name: "Turn evidence" });
+  assert.match(
+    await evidence.innerText(),
+    /Verification incomplete.*Check failed/,
+  );
+  await evidence.getByText("Evidence", { exact: true }).press("Enter");
+  assert.match(
+    await evidence.innerText(),
+    /Verification incomplete.*Check failed.*Passed/s,
+  );
+  const report = evidence.getByText(/Passed · syntax/);
+  assert.equal(await report.textContent(), source);
+  await report.evaluate((el) => getSelection().selectAllChildren(el));
+  await update({ events: [...events, entry(4, "message", "Thanks", 2)] });
+  assert.equal(await page.evaluate(() => getSelection().toString()), source);
+  const rows = original.rows.map((row) =>
+    row.id === original.selected ? { ...row, running: true } : row,
+  );
+  await update({ rows, lastRun: null });
+  assert.equal(await evidence.count(), 0);
+  await update({
+    rows: original.rows,
+    events: [
+      ...events,
+      entry(5, "prompt", "Retry", 1),
+      entry(6, "assistant", "Last complete answer"),
+      entry(
+        7,
+        "notice",
+        "Verification was interrupted. This is the last complete answer.",
+      ),
+      entry(8, "notice", "Stopped."),
+    ],
+  });
+  assert.equal(
+    await page.getByRole("group", { name: "Turn outcome" }).innerText(),
+    "Stopped",
+  );
+  assert.match(
+    await evidence.innerText(),
+    /Verification incomplete.*No recorded checks/,
+  );
+  assert.equal(
+    await page.getByText("Last complete answer", { exact: true }).count(),
+    1,
+  );
+});
+
+test("the turn outcome and recorded evidence stay separate from the current checkout", async (t) => {
+  const { base, folder, token, call, done, api } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? { text: "**All checks passed.**" }
+        : turn === 2
+          ? {
+              calls: [
+                {
+                  name: "write",
+                  args: { path: "proof.sh", content: "echo OK\n" },
+                },
+                { name: "bash", args: { command: "bash -n proof.sh" } },
+              ],
+            }
+          : { text: "Done." },
+  });
+  await repository(folder);
+  const { id } = await call("prompt", { id: 2, text: "Report progress" });
+  await done(id);
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const open = async (credential) => {
+    const page = await newPage(t, browser, {
+      viewport: { width: 320, height: 568 },
+      reducedMotion: "reduce",
+    });
+    page.setDefaultTimeout(5000);
+    await page.addInitScript(
+      (key) => localStorage.setItem("bloodwaffle.auth", key),
+      credential,
+    );
+    await page.goto(base + "/#" + id);
+    return page;
+  };
+  const page = await open(token);
+  const outcome = page.getByRole("group", { name: "Turn outcome" });
+  const evidence = page.getByRole("group", { name: "Turn evidence" });
+  await outcome.getByText("Finished", { exact: true }).waitFor();
+  assert.match(await evidence.innerText(), /No recorded checks/);
+  assert.doesNotMatch(await evidence.innerText(), /passed/i);
+  await call("prompt", { id, text: "Check the script" });
+  const state = await done(id);
+  const source = state.events.find(
+    (event) => event.kind === "verification",
+  ).text;
+  await writeFile(join(folder, "proof.sh"), "if then\n");
+  await evidence.getByText("Current status unknown", { exact: true }).waitFor();
+  assert.match(await evidence.innerText(), /Current status unknown/);
+  assert.doesNotMatch(await evidence.innerText(), /Verification incomplete/);
+  const disclosure = evidence.getByText("Evidence", { exact: true });
+  await disclosure.focus();
+  await page.keyboard.press("Enter");
+  await evidence.getByText("Recorded checks", { exact: true }).waitFor();
+  assert.ok((await evidence.innerText()).includes(source));
+  assert.match(await evidence.innerText(), /Observed activity.*proof\.sh/s);
+  assert.match(await evidence.innerText(), /Some paths may be missing/);
+  assert.ok(await evidence.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.keyboard.press(
+    browserName === "webkit" && process.platform === "darwin"
+      ? "Alt+Tab"
+      : "Tab",
+  );
+  const review = btn(page, "Review project changes");
+  assert.ok(await review.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Enter");
+  await page.getByText("Current project changes", { exact: true }).waitFor();
+  await page.locator('[data-act="patch"][data-id="note.txt"]').waitFor();
+  await page.locator('[data-act="patch"][data-id="proof.sh"]').waitFor();
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id, role: 1 })).token,
+  });
+  const viewer = await open(guest.token);
+  await viewer.locator(".entry.assistant").last().waitFor();
+  assert.equal(
+    await viewer.getByRole("group", { name: "Turn evidence" }).count(),
+    0,
+  );
+  assert.equal(await btn(viewer, "Review project changes").count(), 0);
+  assert.doesNotMatch(
+    await viewer.locator("#transcript").innerText(),
+    /proof\.sh|bash -n/,
+  );
 });
 
 test("editor review leaves the draft and Changes panel open and separates recorded writes from the checkout", async (t) => {

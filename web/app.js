@@ -1,7 +1,7 @@
 import { activity, activityMarks, replyAnnouncement } from "./activity.js";
 import { setupPanes } from "./panes.js";
 import { workspaceSearch } from "./search.js";
-import { toolRecord, reconcileTranscript } from "./transcript.js";
+import { toolRecord, reconcileTranscript, turnReview } from "./transcript.js";
 import { markdown } from "./prose.js";
 import { setupReader, liveClock } from "./reading.js";
 import {
@@ -2495,6 +2495,70 @@ function streamText(el, text) {
     el.firstChild.appendData(text.slice(old.length));
   else el.textContent = text;
 }
+function reviewHTML(p) {
+  const review = turnReview(state, p);
+  const changes =
+    worker(p) &&
+    !p.running &&
+    state.lastRun &&
+    state.lastRun.folder === state.folder
+      ? button(
+          "review-project",
+          "Review project changes",
+          "git",
+          p.id,
+          "outline",
+        )
+      : "";
+  if (!review)
+    return changes
+      ? '<div role="group" aria-label="Turn evidence">Turn linkage unknown</div>' +
+          changes
+      : "";
+  const { outcome, failed, incomplete, reports, drift, run } = review;
+  const observed = run?.paths.length || run?.partial || drift.length;
+  const details =
+    reports.length || observed
+      ? "<details><summary>Evidence</summary>" +
+        (reports.length
+          ? "<strong>Recorded checks</strong>" +
+            reports
+              .map((text) => '<div class="record">' + esc(text) + "</div>")
+              .join("")
+          : "") +
+        (observed
+          ? "<strong>Observed activity</strong>" +
+            drift
+              .map((text) => '<div class="record">' + esc(text) + "</div>")
+              .join("") +
+            (run?.paths.length
+              ? '<div>Direct writes and edits</div><div class="record">' +
+                esc(run.paths.join("\n")) +
+                "</div>"
+              : "") +
+            (run?.partial
+              ? '<div class="attention">Some paths may be missing.</div>'
+              : "")
+          : "") +
+        "</details>"
+      : "";
+  return (
+    '<div class="outcome" role="group" aria-label="Turn outcome"><strong>' +
+    outcome +
+    "</strong></div>" +
+    '<div role="group" aria-label="Turn evidence">' +
+    (incomplete
+      ? '<span class="attention">Verification incomplete</span> · '
+      : "") +
+    (failed ? '<span class="failure">Check failed</span> · ' : "") +
+    (reports.length
+      ? "<span>Current status unknown</span>"
+      : "<span>No recorded checks</span>") +
+    details +
+    "</div>" +
+    changes
+  );
+}
 function renderChat(p, saved) {
   const el = transcript,
     live = state.live;
@@ -2509,18 +2573,7 @@ function renderChat(p, saved) {
     '<div class="body"></div><details><summary>Progress</summary><pre></pre></details></article>';
   setHTML(el, layout);
   const changed = renderEvents(el.firstElementChild, p);
-  setHTML(
-    el.querySelector(".runReview"),
-    worker(p) && !p.running && state.lastRun
-      ? button(
-          "review-project",
-          "Review project changes",
-          "git",
-          p.id,
-          "outline",
-        )
-      : "",
-  );
+  setHTML(el.querySelector(".runReview"), reviewHTML(p));
   el.querySelector(".blank").hidden = p.running || !!state.events.length;
   const tail = el.lastElementChild;
   tail.hidden = !p.running;
@@ -5915,7 +5968,14 @@ async function act(key, value, size, trigger) {
       await files(folderPath);
       break;
     case "review-project":
-      if (selected !== id || !worker(p) || p.running || !state.lastRun) return;
+      if (
+        selected !== id ||
+        !worker(p) ||
+        p.running ||
+        !state.lastRun ||
+        state.lastRun.folder !== state.folder
+      )
+        return;
       reviewFolder = state.folder;
       await changes();
       break;

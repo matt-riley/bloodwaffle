@@ -59,7 +59,7 @@ extension Entry {
                                                   whereSeparator: \.isNewline).count > 8)
     }
 
-    fileprivate var startsTurn: Bool {
+    var startsTurn: Bool {
         guard author != 0 else { return false }
         if kind == "prompt" { return true }
         guard kind == "notice" else { return false }

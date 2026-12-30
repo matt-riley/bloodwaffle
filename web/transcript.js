@@ -1,3 +1,5 @@
+import { activity } from "./activity.js";
+
 // A tool record is already the server's per-reader, scrubbed projection.
 // Never look up extra inputs or correlate an approval from nearby text.
 const verbs = new Map([
@@ -37,6 +39,16 @@ function toolFields(event) {
     // The projected detail can end mid-JSON at the server's byte cap.
     return { incomplete: true };
   }
+}
+
+function startsTurn(event) {
+  return (
+    event.author > 0 &&
+    (event.kind === "prompt" ||
+      (event.kind === "notice" &&
+        (event.text === "Approved the request to run the agent." ||
+          /^Approved plan version \d+ for implementation\.$/.test(event.text))))
+  );
 }
 
 // Each new job records a prompt or a human approval notice. An event ID
@@ -96,6 +108,62 @@ export function transcriptGroups(events) {
     else groups.push({ category, records: [event] });
   }
   return groups;
+}
+
+// The server records checks as text. Keep the report intact and surface
+// its warnings ahead of it. Neither the report nor the write list binds
+// a check to the checkout as it exists now.
+export function turnReview(snapshot, row) {
+  if (
+    snapshot.work !== true ||
+    row.kind !== "session" ||
+    row.id !== snapshot.selected ||
+    row.active !== true ||
+    !(row.role >= 2) ||
+    row.running !== false
+  )
+    return;
+  const start = snapshot.events.findLastIndex(startsTurn);
+  if (start < 0) return;
+  const events = snapshot.events.slice(start);
+  if (
+    events.some(
+      (e, i) => !Number.isSafeInteger(e.id) || e.id <= (events[i - 1]?.id ?? 0),
+    )
+  )
+    return;
+  const machine = events.filter((e) => e.author === 0);
+  const [outcome] = activity(row, { selected: row.id, events });
+  if (!["Finished", "Stopped", "Failed"].includes(outcome)) return;
+  const reports = machine
+    .filter((e) => e.kind === "verification")
+    .map((e) => e.text);
+  const drift = machine.filter((e) => e.kind === "drift").map((e) => e.text);
+  const run =
+    snapshot.lastRun?.folder === snapshot.folder ? snapshot.lastRun : undefined;
+  const failed = reports.some((text) => /^Failed · /m.test(text));
+  const lastReport = machine.findLastIndex((e) => e.kind === "verification");
+  const laterActivity =
+    lastReport >= 0 &&
+    machine
+      .slice(lastReport + 1)
+      .some((e) => ["tool", "tool-error", "drift"].includes(e.kind));
+  const incomplete =
+    outcome !== "Finished" ||
+    failed ||
+    reports.some((text) =>
+      /^(Unverified · |No tests ran · |Exited successfully, test count unknown · |No recognised check · |Review debug markers · |Partial scan\.)/m.test(
+        text,
+      ),
+    ) ||
+    machine.some(
+      (e) =>
+        e.kind === "notice" &&
+        e.text ===
+          "Verification was interrupted. This is the last complete answer.",
+    ) ||
+    laterActivity;
+  return { outcome, failed, incomplete, reports, drift, run };
 }
 
 function textPart(tag, value, cls) {
