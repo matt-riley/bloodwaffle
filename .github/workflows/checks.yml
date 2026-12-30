@@ -380,16 +380,80 @@ jobs:
     name: Verify Docker Compose
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - *checkout-target
-      - name: Check the image and the default, .env and shell-selected Compose ports
+      - name: Select build test and cache policy
+        id: build-meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REF: ${{ github.ref }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          NO_CACHE: ${{ inputs.no_cache }}
         run: |
+          set -eu
+          run_tests=1
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR" ]; then
+            if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
+              if ! printf '%s\n' "$files" | grep -qx 'Dockerfile'; then
+                run_tests=0
+              fi
+            fi
+          fi
+          cache_from="type=gha,scope=docker"
+          cache_to=""
+          if [ -n "$RELEASE_SHA" ]; then
+            if [ "$NO_CACHE" = "true" ]; then
+              cache_from=""
+            fi
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            cache_to="type=gha,scope=docker,mode=min"
+          elif [ "$REF" = "refs/heads/main" ]; then
+            cache_to="type=gha,scope=docker,mode=max"
+          fi
+          {
+            echo "run_tests=$run_tests"
+            echo "cache_from=$cache_from"
+            echo "cache_to=$cache_to"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the container image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: bloodwaffle:ci
+          build-args: RUN_TESTS=${{ steps.build-meta.outputs.run_tests }}
+          cache-from: ${{ steps.build-meta.outputs.cache_from }}
+          cache-to: ${{ steps.build-meta.outputs.cache_to }}
+      - name: Check the image and the default, .env and shell-selected Compose ports
+        env:
+          BW_IMAGE: bloodwaffle:ci
+        run: |
+          set -eu
           test ! -e .env
           unset BLOODWAFFLE_PORT
-          if [ -f tests/direct-image.sh ]; then
-            sh tests/direct-image.sh
-            sh tests/compose.sh 8798
-          fi
-          echo BLOODWAFFLE_PORT=18798 > .env
-          sh tests/compose.sh 18798
-          BLOODWAFFLE_PORT=18799 sh tests/compose.sh 18799
+          repo_dir=$(pwd)
+          sh tests/direct-image.sh "$BW_IMAGE" &
+          pid_direct=$!
+          (
+            env_dir=$(mktemp -d)
+            trap 'rm -rf "$env_dir"' EXIT
+            cp compose.yaml "$env_dir/compose.yaml"
+            echo "BLOODWAFFLE_PORT=18798" > "$env_dir/.env"
+            cd "$env_dir"
+            sh "$repo_dir/tests/compose.sh" 18798
+          ) &
+          pid_env=$!
+          BLOODWAFFLE_PORT=18799 sh tests/compose.sh 18799 &
+          pid_shell=$!
+          status=0
+          wait "$pid_direct" || status=1
+          sh tests/compose.sh 8798 || status=1
+          wait "$pid_env" || status=1
+          wait "$pid_shell" || status=1
+          exit "$status"

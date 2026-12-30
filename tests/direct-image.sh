@@ -66,5 +66,11 @@ exercise() {
   echo "Image listener, health and restart passed on loopback port $port"
 }
 
-exercise 8798
-exercise 18797 server --host 0.0.0.0 --no-login-link --folder /workspace --port 18797
+exercise 8798 &
+pid1=$!
+exercise 18797 server --host 0.0.0.0 --no-login-link --folder /workspace --port 18797 &
+pid2=$!
+status=0
+wait "$pid1" || status=1
+wait "$pid2" || status=1
+exit "$status"
