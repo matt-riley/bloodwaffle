@@ -6,7 +6,7 @@ namespace bloodwaffle
 struct Suggestion { name: str, description: str, kind: str, path: str, manual: bool = false }
 
 fn local_text(opts: Settings, dir: str, relative: str) -> str needs { Native, std.sys.Fs } {
-    let .Ok(path) = try tool_path(opts, dir, relative, false) else { return "" }
+    let .Ok(path) = try tool_path(opts, dir, relative) else { return "" }
     let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 65536) else { return "" }
     (bytes.to_str() ?? "").replace("\r\n", "\n")
 }
@@ -46,7 +46,7 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
     let out: Vec<Suggestion> = []
     if !opts.trusted { return out }
     for base in [".bloodwaffle/prompts", ".bloodwaffle/skills", ".agents/skills"] {
-        let .Ok(path) = try tool_path(opts, dir, base, false) else { continue }
+        let .Ok(path) = try tool_path(opts, dir, base) else { continue }
         let .Ok(list) = try std.sys.Fs.list(path) else { continue }
         let template = base == ".bloodwaffle/prompts"
         for row in list {
@@ -92,7 +92,7 @@ fn priority_text(opts: Settings, dir: str, name: str) -> str needs { Native, std
         if err.kind is .NotFound { return "" }
         fail message
     }
-    let path = tool_path(opts, dir, name, false) ?? fail message
+    let path = tool_path(opts, dir, name) ?? fail message
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) ?? fail message
     let text = bytes.to_str() ?? fail message
     if text.contains("\u{0}") { fail message }

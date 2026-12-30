@@ -4649,18 +4649,20 @@ test("project writes share only within group writable folders and preserve exist
   const { dir, folder, call, done } = await agent(t, {
     respond: (_, turn) =>
       turn === 1
-        ? {
-            calls: [
-              "shared/new.txt",
-              "private.txt",
-              "shared/exec.sh",
-              "newdir/",
-            ].map((path) => ({
-              name: "write",
-              args: { path, content: "echo changed" },
-            })),
-          }
-        : { text: "done" },
+        ? { calls: [{ name: "read", args: { path: "shared/exec.sh" } }] }
+        : turn === 2
+          ? {
+              calls: [
+                "shared/new.txt",
+                "private.txt",
+                "shared/exec.sh",
+                "newdir/",
+              ].map((path) => ({
+                name: "write",
+                args: { path, content: "echo changed" },
+              })),
+            }
+          : { text: "done" },
   });
   await mkdir(join(folder, "shared"));
   await chmod(join(folder, "shared"), 0o770);
@@ -4680,6 +4682,10 @@ test("project writes share only within group writable folders and preserve exist
   });
   assert.equal(await mode(join(folder, "shared/note.txt")), 0o660);
   assert.equal(await mode(join(folder, "shared/exec.sh")), 0o750);
+  assert.equal(
+    await readFile(join(folder, "shared/exec.sh"), "utf8"),
+    "echo changed",
+  );
   assert.equal(await mode(join(folder, "private.txt")), 0o600);
   assert.equal(await mode(join(dir, "site.json")), 0o600);
   await assert.rejects(stat(join(folder, "newdir")), { code: "ENOENT" });
@@ -5168,6 +5174,52 @@ test("redaction precedes paging and incomplete reads never authorise whole-file 
   await assert.rejects(readFile(join(folder, "copy.txt")), { code: "ENOENT" });
 });
 
+test("uploads and agent creation pin the selected directory and preserve competing files", async (t) => {
+  const { folder, call, api, token, done } = await agent(t, {
+    respond: (_, n) =>
+      n === 1
+        ? {
+            calls: [
+              "alias/child/wrong.txt",
+              "new/child/ok.txt",
+              "new/child/ok.txt",
+            ].map((path, i) => ({
+              name: "write",
+              args: { path, content: i === 1 ? "intended" : "wrong" },
+            })),
+          }
+        : { text: "Finished." },
+  });
+  const root = (await call("files", { id: 2 })).root;
+  await mkdir(join(folder, "real"));
+  await symlink("real", join(folder, "alias"));
+  const binary = Buffer.from([0, 255, 1, 2, 3]);
+  const upload = {
+    op: "upload",
+    id: 2,
+    root,
+    folder: "alias",
+    name: "file.bin",
+    text: binary.toString("base64"),
+  };
+  await api(token, upload, 403);
+  await assert.rejects(stat(join(folder, "real/file.bin")), { code: "ENOENT" });
+  const { id } = await call("prompt", { id: 2, text: "Create files" });
+  const state = await done(id);
+  assert.deepEqual(
+    state.events.filter((e) => e.name === "write").map((e) => e.kind),
+    ["tool-error", "tool", "tool-error"],
+  );
+  await assert.rejects(stat(join(folder, "real/child")), { code: "ENOENT" });
+  await api(token, { ...upload, folder: "new/child", name: "ok.txt" }, 409);
+  assert.equal(
+    await readFile(join(folder, "new/child/ok.txt"), "utf8"),
+    "intended",
+  );
+  await api(token, { ...upload, folder: "real" });
+  assert.deepEqual(await readFile(join(folder, "real/file.bin")), binary);
+});
+
 test("uploads, downloads and file attachments require the root that the person reviewed", async (t) => {
   const { folder, call, api, token, done, requests, stop, start } =
     await agent(t);
@@ -5279,6 +5331,76 @@ test("directory operands accept trailing separators without accepting invalid fi
     assert.equal(e.text.trim(), "example.txt");
   assert.equal(events.at(-1).kind, "tool-error");
   await assert.rejects(stat(join(folder, "newdir")), { code: "ENOENT" });
+});
+
+test("the editor and agent refuse linked, read-only and special-mode files", async (t) => {
+  const paths = [
+    "hard.txt",
+    "alias.txt",
+    "via/f.txt",
+    "readonly.txt",
+    "special.txt",
+  ];
+  const { folder, call, api, token, done } = await agent(t, {
+    respond: (_, n) => {
+      if (n === 1)
+        return {
+          calls: paths.map((path) => ({ name: "read", args: { path } })),
+        };
+      if (n === 2)
+        return {
+          calls: paths.flatMap((path) => [
+            { name: "write", args: { path, content: "wrong" } },
+            {
+              name: "edit",
+              args: { path, edits: [{ oldText: "old", newText: "wrong" }] },
+            },
+          ]),
+        };
+      return { text: "Done." };
+    },
+  });
+  await mkdir(join(folder, "sub"));
+  for (const name of [
+    "hard.txt",
+    "real.txt",
+    "sub/f.txt",
+    "readonly.txt",
+    "special.txt",
+  ])
+    await writeFile(join(folder, name), "old");
+  await hardlink(join(folder, "hard.txt"), join(folder, "other.txt"));
+  await symlink("real.txt", join(folder, "alias.txt"));
+  await symlink("sub", join(folder, "via"));
+  await chmod(join(folder, "readonly.txt"), 0o444);
+  await chmod(join(folder, "special.txt"), 0o4755);
+  const project = (await call("state", { id: 2 })).folder;
+  for (const name of paths) {
+    const preview = await call("files", { id: 2, text: name });
+    assert.equal(preview.editToken, "", name);
+    await api(
+      token,
+      { op: "save-file", id: 2, folder: project, name, text: "wrong" },
+      400,
+    );
+  }
+  const { id } = await call("prompt", { id: 2, text: "Check write policy" });
+  const events = (await done(id)).events.filter((e) =>
+    e.kind.startsWith("tool"),
+  );
+  assert.equal(events.length, paths.length * 3);
+  for (const op of ["read", "write", "edit"]) {
+    const results = events.filter((e) => e.name === op);
+    assert.equal(results.length, paths.length);
+    for (const result of results)
+      assert.equal(
+        result.kind,
+        op === "read" ? "tool" : "tool-error",
+        result.detail,
+      );
+  }
+  for (const file of paths)
+    assert.equal(await readFile(join(folder, file), "utf8"), "old", file);
 });
 
 test("atomic edits preserve the existing owner and group, including a different authorised group", async (t) => {
