@@ -1,4 +1,4 @@
-import { activity, activityMarks } from "./activity.js";
+import { activity, activityMarks, replyAnnouncement } from "./activity.js";
 import {
   downloadName,
   saveDownload,
@@ -965,7 +965,8 @@ async function refresh(force = false, route = null) {
     if (!previous) loadTabDrafts();
     if (previous?.selected === state.selected) {
       const earlier = activity(old, previous).join(", ");
-      const current = activity(item(), state).join(", ");
+      const labels = activity(item(), state);
+      const current = labels.join(", ");
       const dialog = state.live?.dialogs?.find(
         (d) => !previous.live?.dialogs?.some((old) => old.id === d.id),
       );
@@ -979,9 +980,7 @@ async function refresh(force = false, route = null) {
             dialog
               ? "Approval required. " + dialog.title
               : reply
-                ? current === "Stopped" || current === "Failed"
-                  ? current + ". " + reply.text.slice(0, 240)
-                  : "Reply complete. " + reply.text.slice(0, 240)
+                ? replyAnnouncement(labels, reply)
                 : current,
           ),
         );
@@ -1166,7 +1165,7 @@ function branch(p, depth = 0) {
     depth +
     '">' +
     button("open", p.name, itemIcon(p), p.id, "item", undefined, labels) +
-    (p.awaitingTool && worker(p) && labels[0] === "Needs you"
+    (p.awaitingTool && worker(p)
       ? ib(
           "review-tool",
           "Review tool in " + p.name,

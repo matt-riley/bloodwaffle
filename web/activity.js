@@ -42,6 +42,19 @@ export function activity(row, snapshot, now = performance.now()) {
   return request && !waiting ? [label, "Needs you"] : [label];
 }
 
+// A request can accompany a failed or stopped turn. Never treat a second
+// label as evidence of completion, or read an interrupted reply as complete.
+export function replyAnnouncement(labels, reply) {
+  const [primary, ...other] = labels;
+  const result =
+    reply.kind === "error"
+      ? "Failed"
+      : primary === "Finished"
+        ? "Reply complete"
+        : primary || "New response";
+  return [result, ...other, reply.text.slice(0, 240)].join(". ");
+}
+
 const patterns = {
   Ready: "ooooooooo",
   Planning: "xxx...xxx",

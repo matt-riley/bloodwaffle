@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { activity, activityMarks } from "../web/activity.js";
+import { activity, activityMarks, replyAnnouncement } from "../web/activity.js";
 import assert from "node:assert/strict";
 import * as pw from "playwright";
 import { join } from "node:path";
@@ -2856,6 +2856,17 @@ test("the session list and Inbox lead to live tool approvals from another space"
   const { page, base, id, snapshot } = await pairedTurn(t, true);
   const row = (await snapshot()).rows.find((p) => p.id === id);
   assert.equal(row.pending, 0);
+  assert.equal(
+    await page.locator("#bar .activity-list").innerText(),
+    "Needs you",
+  );
+  assert.equal(
+    await page
+      .locator(".branch.selected .item")
+      .first()
+      .getAttribute("aria-description"),
+    "Needs you",
+  );
   await page.goto(base + "/#2");
   await btn(page, "Review tool in " + row.name)
     .first()
@@ -5053,6 +5064,7 @@ test("appearance resolves before the app loads and follows only the selected sou
   await click(page, "Settings");
   const field = page.getByRole("combobox", { name: "Appearance", exact: true });
   assert.equal(await field.inputValue(), "system");
+  assert((await field.boundingBox()).height >= 36);
   await page.emulateMedia({ colorScheme: "light" });
   await theme(false);
   await checkPalette();
@@ -5098,7 +5110,10 @@ test("denied local storage leaves appearance usable in memory", async (t) => {
   const browser = await pw[browserName].launch();
   t.after(() => browser.close());
   const { base, link } = await setup(t);
-  const page = await newPage(t, browser, { colorScheme: "dark" });
+  const page = await newPage(t, browser, {
+    colorScheme: "dark",
+    hasTouch: true,
+  });
   page.setDefaultTimeout(7500);
   await page.addInitScript(() =>
     Object.defineProperty(window, "localStorage", {
@@ -5111,9 +5126,9 @@ test("denied local storage leaves appearance usable in memory", async (t) => {
   await page.locator("#prompt").waitFor();
   assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
   await click(page, "Settings");
-  await page
-    .getByRole("combobox", { name: "Appearance", exact: true })
-    .selectOption("light");
+  const field = page.getByRole("combobox", { name: "Appearance", exact: true });
+  assert((await field.boundingBox()).height >= 44);
+  await field.selectOption("light");
   await click(page, "Close");
   await click(page, "Settings");
   assert.equal(
@@ -5159,3 +5174,22 @@ for (const fixture of activityFixtures) {
     assert.doesNotMatch(markup, /animation|title=|aria-live/);
   });
 }
+
+test("an outstanding request never converts failure or interruption into a completed reply", () => {
+  for (const [kind, label] of [
+    ["error", "Failed"],
+    ["assistant", "Stopped"],
+    ["assistant", "Failed"],
+    ["assistant", "Finished"],
+  ]) {
+    const message = replyAnnouncement([label, "Needs you"], {
+      kind,
+      text: "Details",
+    });
+    assert.equal(
+      message,
+      (label === "Finished" ? "Reply complete" : label) +
+        ". Needs you. Details",
+    );
+  }
+});
