@@ -10,11 +10,11 @@ cp -R notices/. "$dest/notices/"
 # silently combine its notices with an unrelated installed toolchain.
 toolchain=${BLOOD_TOOLCHAIN_DIR:-}
 if [ -z "$toolchain" ]; then
-  compiler=$(command -v blood)
-  if command -v mise >/dev/null 2>&1 && [ "$compiler" -ef "$(command -v mise)" ]; then
-    compiler=$(mise which blood)
+  compiler=$(realpath "$(command -v blood)")
+  if command -v mise >/dev/null 2>&1 && [ "$compiler" = "$(realpath "$(command -v mise)")" ]; then
+    compiler=$(realpath "$(mise which blood)")
   fi
-  toolchain=$(dirname "$(realpath "$compiler")")
+  toolchain=$(dirname "$compiler")
 fi
 for name in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
   if [ ! -s "$toolchain/$name" ]; then
