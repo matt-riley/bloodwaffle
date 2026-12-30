@@ -327,22 +327,38 @@ function showError(error) {
 function run(task) {
   Promise.resolve().then(task).catch(showError);
 }
-function dialog(title, html, onSubmit = null, wide = false) {
+function focusHeading(heading) {
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+}
+function dialog(title, html, onSubmit = null, wide = false, alertMessage = "") {
   widgetDraft = null;
   approvalIsCurrent = null;
   modalSubmit = onSubmit;
   modal.className = wide ? "wide" : "";
+  if (alertMessage) {
+    modal.setAttribute("role", "alertdialog");
+    modal.setAttribute("aria-describedby", "dialogMessage");
+  } else {
+    modal.removeAttribute("role");
+    modal.removeAttribute("aria-describedby");
+  }
   modal.innerHTML =
     '<div class="dialogTitle"><h2 id="dialogTitle">' +
     esc(title) +
     "</h2>" +
     ib("close", "Close", "close", "", "end") +
-    '</div><form id="dialogForm">' +
+    "</div>" +
+    (alertMessage
+      ? '<p hidden id="dialogMessage">' + esc(alertMessage) + "</p>"
+      : "") +
+    '<form id="dialogForm">' +
     html +
     '<p id="modalStatus" role="status" hidden></p>' +
     '<p id="modalError" role="alert" class="error" hidden></p></form>';
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
+  if (alertMessage) return focusHeading(modal.querySelector("h2"));
   (
     modal.querySelector(
       "input:not([type=checkbox]):enabled,textarea,select:enabled",
@@ -4431,7 +4447,13 @@ function stopWidget() {
 // Widget messages can arrive while a person is already typing or clicking.
 // Only a fresh interaction with the visible decision button can accept one.
 function askWidget(title, text, accept) {
-  const result = ask(title, text, accept);
+  // VoiceOver can retain its cursor in the frame even after DOM focus moves.
+  const result = ask(
+    title,
+    text,
+    accept,
+    "A widget needs your approval. Press Escape to cancel.",
+  );
   const control = modal.querySelector('[type="submit"]');
   const form = control.form;
   form.dataset.widgetProposal = "";
@@ -4491,7 +4513,7 @@ function askWidget(title, text, accept) {
   });
   return result;
 }
-function ask(title, text, accept) {
+function ask(title, text, accept, alertMessage = "") {
   return new Promise((resolve) => {
     dialog(
       title,
@@ -4505,6 +4527,8 @@ function ask(title, text, accept) {
         resolve(true);
         modal.close();
       },
+      false,
+      alertMessage,
     );
     modal.addEventListener("close", () => resolve(false), { once: true });
   });
@@ -4555,7 +4579,13 @@ function renderWidget(p) {
     widget.update(state);
     return;
   }
+  // The pending question and the frame that opened it are both going away.
+  const replacingProposal =
+    widget?.id === p.id &&
+    modal.open &&
+    modal.querySelector("[data-widget-proposal]");
   stopWidget();
+  if (replacingProposal) focusHeading($("#bar h2"));
   const section = $("#widget");
   section.innerHTML =
     '<div class="line"><strong>Widget</strong><small>Revision ' +
