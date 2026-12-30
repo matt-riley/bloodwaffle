@@ -3,6 +3,7 @@ import { setupPanes } from "./panes.js";
 import { workspaceSearch } from "./search.js";
 import { toolRecord, reconcileTranscript, turnReview } from "./transcript.js";
 import { markdown } from "./prose.js";
+import { fileTree, gitStatus, patchReview } from "./review.js";
 import { setupReader, liveClock } from "./reading.js";
 import { planSources } from "./plan.js";
 import {
@@ -1066,6 +1067,8 @@ async function refresh(force = false, route = null) {
         : state.events;
     const old = row(state?.selected);
     const lost = purgeRevoked(next);
+    if (route || selected !== next.selected || state?.folder !== next.folder)
+      knownChanges.clear();
     if (route || selected !== next.selected) {
       if (selected && !lost) {
         if (
@@ -2082,6 +2085,7 @@ function renderComposer(p) {
     follow_up: "Queue a follow-up…",
     choose: "Choose an audience before sending…",
   }[mode];
+  updateReference?.();
   const label = audienceLabel(p);
   const problem = modelProblem(p);
   const loading = mode === "prompt" && pendingFiles.get(attachments)?.size;
@@ -2120,14 +2124,18 @@ function renderComposer(p) {
     actions +=
       '<button class="primary" type="submit" aria-label="' +
       (p.running && mode === "prompt" ? "Queue text" : "Send") +
-      '" ' +
-      (busy || blockedQueue(p) || mode === "choose" || problem || loading
-        ? "disabled"
-        : "") +
-      ">" +
+      '">' +
       icon("up") +
       "</button>";
-  setHTML($("#sendActions"), actions);
+  const sendActions = $("#sendActions");
+  setHTML(sendActions, actions);
+  // Replacing Send just to toggle disabled can briefly collapse this row.
+  // WebKit then clamps the transcript and treats it as a scroll away.
+  const submit = sendActions.querySelector("button[type=submit]");
+  if (submit)
+    submit.disabled = Boolean(
+      busy || blockedQueue(p) || mode === "choose" || problem || loading,
+    );
   $("#attachment").hidden = !attachments.length || mode !== "prompt";
   setHTML($("#attachment"), attachments.map(attachmentChip).join(""));
   const settings = canRun && mode === "prompt" && !p.running && !setup;
@@ -4771,8 +4779,7 @@ function agentDialog(turn, review = null) {
 
 const terminals = new Map();
 let shell,
-  folderRoot = "",
-  folderPath = "";
+  folderRoot = "";
 const syncPanel = setupPanes(app, readLocal, writeLocal);
 
 // Keep the room in the URL. The opaque history handle resolves only during
@@ -4857,7 +4864,6 @@ async function revisit() {
   }
   history.replaceState({ review: key }, "", routeUrl());
   reviewFolder = state.folder;
-  folderPath = "";
   if (target.kind === "files") await files();
   else if (target.kind === "changes") await changes();
   else if (target.kind === "plan") await showPlan();
@@ -4917,8 +4923,10 @@ function closePanel(transition = false) {
     history.replaceState(null, "", routeUrl());
   activeReview = null;
   if (!transition) reviewFolder = "";
+  filesView = updateReference = null;
+  if (!transition || reviewFolder !== state?.folder) knownChanges.clear();
   panel = "";
-  folderPath = folderRoot = reviewPath = reviewCommit = "";
+  folderRoot = reviewPath = reviewCommit = "";
   $("#panel").hidden = true;
   syncPanel();
   restoreReading(anchor);
@@ -5129,7 +5137,10 @@ async function panelError(el, error) {
   }
   if (id === selected && credential === auth) toast(error.message);
 }
-let reviewFolder = "",
+const knownChanges = new Map();
+let filesView,
+  updateReference,
+  reviewFolder = "",
   reviewCommit = "",
   reviewPath = "";
 async function changes(commit = "", path = "") {
@@ -5146,7 +5157,7 @@ async function changes(commit = "", path = "") {
   );
   el.innerHTML = '<p class="blank">Reading repository…</p>';
   try {
-    const current = () => el.isConnected && selected === id;
+    const current = () => el.isConnected && selected === id && worker(item());
     async function read(after = 0, cursor = "") {
       let r = await api("changes", {
         id,
@@ -5175,67 +5186,64 @@ async function changes(commit = "", path = "") {
         }
         r = await api("changes", { id, token: r.pending });
       }
+      if (current() && folder !== state.folder)
+        throw Object.assign(
+          new Error("The project folder changed. Reopen review."),
+          { status: 409 },
+        );
       return current() ? r : null;
     }
     const r = await read();
     if (!r) return;
+    if (!commit) {
+      knownChanges.clear();
+      for (const f of r.files) knownChanges.set(f.path, gitStatus(f.status));
+    }
+    const comparison = commit
+      ? "Commit " + commit.slice(0, 8)
+      : "Working tree vs. HEAD";
     if (path) {
-      const pages = [r];
-      function display(index) {
-        const r = pages[index];
-        let inHunk = index > 0 && pages[index - 1].inHunk;
-        const lines = r.patch.split("\n").map((line) => {
-          if (line.startsWith("@@")) inHunk = true;
-          const style = line.startsWith("@@")
-            ? "hunk"
-            : inHunk && line.startsWith("+")
-              ? "added"
-              : inHunk && line.startsWith("-")
-                ? "removed"
-                : "";
-          return '<span class="' + style + '">' + esc(line) + "</span>";
-        });
-        r.inHunk = inHunk;
-
-        const controls =
-          r.patchTruncated || index > 0
-            ? '<div class="file-actions"><span>Page ' +
-              (index + 1) +
-              "</span>" +
-              (index > 0
-                ? '<button class="small outline" data-prev>Previous page</button>'
-                : "") +
-              (r.patchTruncated
-                ? '<button class="small outline" data-next>Next page</button>'
-                : "") +
-              "</div>" +
-              (r.patchTruncated
-                ? '<p role="status">More of this patch is available.</p>'
-                : "")
-            : "";
-        el.innerHTML = r.patch
-          ? controls + '<pre class="diff">' + lines.join("\n") + "</pre>"
-          : '<p class="blank">This file no longer has changes.</p>';
-        el.scrollTop = 0;
-        const prev = el.querySelector("[data-prev]");
-        const next = el.querySelector("[data-next]");
-        if (prev) prev.onclick = () => display(index - 1);
-        if (next)
-          next.onclick = async () => {
-            if (pages[index + 1]) return display(index + 1);
-            next.disabled = true;
-            if (prev) prev.disabled = true;
-            try {
-              const page = await read(r.nextOffset, r.patchCursor);
-              if (!page) return;
-              pages.push(page);
-              display(index + 1);
-            } catch (e) {
-              await panelError(el, e);
-            }
-          };
-      }
-      display(0);
+      const canInsert = () =>
+        current() &&
+        folder === state.folder &&
+        connected &&
+        !navigation &&
+        !busy &&
+        !pendingSend &&
+        !$("#composer").hidden &&
+        !item().running &&
+        mode === "prompt" &&
+        !modeTurn;
+      updateReference = patchReview(el, r, {
+        read,
+        path,
+        comparison,
+        canInsert,
+        copy,
+        async insert(reference) {
+          try {
+            await refresh(true);
+            if (!canInsert())
+              return toast(
+                "Check the project and audience before inserting a reference.",
+                true,
+              );
+            const suffix =
+              (prompt.value && !prompt.value.endsWith("\n") ? "\n" : "") +
+              reference;
+            prompt.setRangeText(
+              suffix,
+              prompt.value.length,
+              prompt.value.length,
+              "end",
+            );
+            prompt.dispatchEvent(new Event("input", { bubbles: true }));
+            toast("Reference added to the draft.");
+          } catch (e) {
+            showError(e);
+          }
+        },
+      });
       return;
     }
     const title = commit ? r.history.at(-1).subject : "Current project changes";
@@ -5257,7 +5265,9 @@ async function changes(commit = "", path = "") {
     el.innerHTML =
       "<h3>" +
       esc(title) +
-      "</h3>" +
+      '</h3><p class="dim comparison">' +
+      esc(comparison) +
+      "</p>" +
       (commit
         ? ""
         : '<p class="dim checkoutNote">This checkout can include earlier work and edits by others, even in files the agent touched.</p>' +
@@ -5267,10 +5277,11 @@ async function changes(commit = "", path = "") {
           (f) =>
             '<button class="row" data-act="patch" data-id="' +
             esc(f.path) +
-            '"><code>' +
-            esc(f.status) +
-            "</code>" +
+            '">' +
             ell(f.path) +
+            "<small>" +
+            esc(gitStatus(f.status)) +
+            "</small>" +
             "</button>",
         )
         .join("") || '<p class="blank">No changes</p>') +
@@ -5296,54 +5307,53 @@ async function changes(commit = "", path = "") {
             )
             .join(""));
   } catch (e) {
-    await panelError(el, e);
+    if (e.status === 409 || !el.isConnected) return panelError(el, e);
+    el.innerHTML =
+      '<p class="error">Changes unavailable. Refresh to try again.</p><details><summary>Details</summary><pre>' +
+      esc(e.message) +
+      "</pre></details>";
   }
 }
-async function files(path = "") {
+function files() {
   const id = selected;
-  // Carry the folder shown in Files through all subsequent Changes views.
-  // Use the separate folderRoot token for file transfers.
   if (!activeReview) reviewFolder = state.folder;
+  const folder = reviewFolder;
   closePanel(true);
-  const el = panelBase("files", path || "Files", !!path);
-  folderPath = path;
-  try {
-    const r = await api("files", { id, text: path, folder: reviewFolder });
-    if (!el.isConnected || id !== selected) return;
-    folderRoot = r.root;
-    if (r.directory) {
-      const upload = button("upload", "Upload here", "up", "", "outline");
-      const ordered = r.files.sort(
-        (a, b) =>
-          Number(b.directory) - Number(a.directory) ||
-          a.name.localeCompare(b.name),
-      );
-      el.innerHTML =
-        '<div class="file-actions">' +
-        upload +
-        "</div>" +
-        (r.truncated
-          ? '<p role="status">Showing only the first 5,000 entries. This folder has more items.</p>'
-          : "") +
-        (ordered
-          .map((f) =>
-            button(
-              "path",
-              f.name,
-              f.directory ? "folder" : "file",
-              (path ? path + "/" : "") + f.name,
-            ),
-          )
-          .join("") || '<p class="blank">Empty folder</p>');
-    } else {
-      el.innerHTML =
-        '<div class="file-actions">' +
+  const el = panelBase("files", "Files", true);
+  const back = $("#panel [data-act=parent]");
+  back.hidden = true;
+  filesView = fileTree(el, {
+    root: folder.split("/").at(-1) || "Project",
+    icon,
+    back,
+    upload: button("upload", "Upload here", "up", "", "outline"),
+    statuses: knownChanges,
+    async read(path) {
+      try {
+        const r = await api("files", { id, text: path, folder });
+        if (!el.isConnected || id !== selected || !worker(item())) return;
+        if (state.folder !== folder || (folderRoot && r.root !== folderRoot))
+          throw Object.assign(
+            new Error("The project folder changed. Reopen Files."),
+            { status: 409 },
+          );
+        folderRoot = r.root;
+        return r;
+      } catch (e) {
+        if (e.status === 409) return panelError(el, e);
+        throw e;
+      }
+    },
+    actions(preview, path, r) {
+      const controls = document.createElement("div");
+      controls.className = "file-actions";
+      controls.innerHTML =
         button("download", "Download", "down", path, "outline") +
         (!$("#composer").hidden && !item()?.running && mode === "prompt"
           ? button("attach-path", "Attach to prompt", "plus", path, "outline")
-          : "") +
-        "</div>";
-      const attachButton = el.querySelector('[data-act="attach-path"]');
+          : "");
+      preview.append(controls);
+      const attachButton = controls.querySelector('[data-act="attach-path"]');
       if (attachButton) {
         attachButton.dataset.size = r.size;
         if (!r.preview && r.size > textLimit) {
@@ -5351,16 +5361,11 @@ async function files(path = "") {
           const note = document.createElement("p");
           note.setAttribute("role", "status");
           note.textContent = textLimitMessage;
-          el.append(note);
+          preview.append(note);
         }
       }
-      const pre = document.createElement("pre");
-      pre.textContent = r.preview || r.text;
-      el.append(pre);
-    }
-  } catch (e) {
-    await panelError(el, e);
-  }
+    },
+  });
 }
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -5926,6 +5931,8 @@ async function act(key, value, size, trigger) {
       selectSuggestion(id);
       break;
     case "attach-path":
+      if (!trigger.isConnected || reviewFolder !== state.folder)
+        return toast("The project folder changed. Reopen Files.", true);
       attach([{ path: value, size, root: folderRoot }]);
       break;
     case "attach-device":
@@ -5945,6 +5952,8 @@ async function act(key, value, size, trigger) {
       chooseFiles(true);
       break;
     case "download":
+      if (!trigger.isConnected || reviewFolder !== state.folder)
+        return toast("The project folder changed. Reopen Files.", true);
       await downloadFile(value);
       break;
     case "model":
@@ -6099,13 +6108,13 @@ async function act(key, value, size, trigger) {
     case "reload-panel":
       if (panel === "changes") await changes(reviewCommit, reviewPath);
       else if (panel === "plan") await showPlan();
-      else await files(folderPath);
+      else await filesView?.refresh();
       break;
     case "show-plan":
       await showPlan();
       break;
     case "browse":
-      await files(folderPath);
+      await files();
       break;
     case "review-project":
       if (
@@ -6142,10 +6151,12 @@ async function act(key, value, size, trigger) {
       dismissPanel();
       break;
     case "parent":
-      await files(folderPath.split("/").slice(0, -1).join("/"));
+      filesView?.back();
       break;
+    case "folder":
     case "path":
-      await files(value);
+      if (trigger.isConnected)
+        await filesView?.activate(trigger.closest('[role="treeitem"]'));
       break;
   }
 }
@@ -6591,7 +6602,7 @@ function chooseFiles(upload) {
   const picker = document.createElement("input"),
     id = selected,
     root = folderRoot,
-    folder = folderPath;
+    folder = filesView?.folder();
   picker.type = "file";
   picker.multiple = !upload;
   picker.onchange = () =>
@@ -6599,7 +6610,11 @@ function chooseFiles(upload) {
       if (!picker.files.length || selected !== id) return;
       if (upload) {
         const file = await loadFile(picker.files[0]);
-        if (selected !== id || panel !== "files" || folderPath !== folder)
+        if (
+          selected !== id ||
+          panel !== "files" ||
+          filesView?.folder() !== folder
+        )
           return;
         if (
           !(await ask(
@@ -6618,8 +6633,12 @@ function chooseFiles(upload) {
           name: file.name,
           text: file.data,
         });
-        if (selected === id && panel === "files" && folderPath === folder)
-          await files(folder);
+        if (
+          selected === id &&
+          panel === "files" &&
+          filesView?.folder() === folder
+        )
+          await filesView.refresh();
       } else await attachLocal([...picker.files], id);
     });
   picker.click();
@@ -6665,9 +6684,16 @@ async function attachLocal(files, id) {
   }
 }
 async function downloadFile(path) {
-  const id = selected;
-  const r = await api("download", { id, root: folderRoot, folder: path });
-  if (id !== selected || !worker(item())) return;
+  const id = selected,
+    root = folderRoot;
+  const r = await api("download", { id, root, folder: path });
+  if (
+    id !== selected ||
+    !worker(item()) ||
+    root !== folderRoot ||
+    reviewFolder !== state.folder
+  )
+    return;
   const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
   saveDownload(bytes, downloadName(path.split("/").at(-1)));
 }

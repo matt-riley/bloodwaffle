@@ -32,6 +32,17 @@ test("the server ships the reviewed request builders as an explicit script", asy
   assert.equal((await fetch(base + "/request-contract.json")).status, 404);
 });
 
+test("the server ships the browser review module", async (t) => {
+  const { base } = await setup(t);
+  const response = await fetch(base + "/review.js");
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /^text\/javascript/);
+  assert.equal(
+    await response.text(),
+    await readFile(new URL("../web/review.js", import.meta.url), "utf8"),
+  );
+});
+
 test("the web app serves each hinted icon at its intended size", async (t) => {
   const { base } = await setup(t);
   const manifest = await (await fetch(base + "/manifest.webmanifest")).json();
