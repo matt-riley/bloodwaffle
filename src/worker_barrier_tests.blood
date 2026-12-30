@@ -215,7 +215,13 @@ test "cancelled and superseded panels let a queued project search progress" {
         }
         let .Some(done) = rt.reviews.queue[0].done else { assert false; return }
         assert done.token == rt.reviews.queue[0].token && done.encoded.contains("source/file.ts")
-        assert rt.reviews.workers.is_empty() && std.sys.Fs.exists("$root/visited-0")?
+        // The replacement can finish in the first free slot while the other
+        // cancelled worker is still yielding. Join both before counting visits.
+        while !rt.reviews.workers.is_empty() {
+            assert monotonic_ms() < deadline
+            poll_reviews(mut rt.reviews, rt.uptime)
+        }
+        assert std.sys.Fs.exists("$root/visited-0")?
         assert !std.sys.Fs.exists("$root/visited-1")?
     }
 }
