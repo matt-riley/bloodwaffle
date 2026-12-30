@@ -118,6 +118,11 @@ struct Snapshot: Decodable {
     }
     let name, model, thinking, folder, text, status, modelError: String
     let work, failed, loading: Bool
+    let syncPending: Bool?
+    var storageWarning: String? {
+        if syncPending == true { return "Waiting for disk sync. Changes are visible. Do not repeat them." }
+        return failed ? "Changes could not be saved to disk." : nil
+    }
     let rows: [Place]
     let actions: [PlanAction]
     var events: [Entry]

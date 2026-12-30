@@ -7,6 +7,22 @@ fn fixture() -> Site {
     db
 }
 
+// Fixture setup uses the same validation and mutation steps as HTTP requests.
+fn set_grant(mut db: Site, id: u64, subject: u64, role: u64, remove: bool) fails { Problem } {
+    check_grant(db, id, subject, role, remove)?
+    apply_grant(mut db, id, subject, role, remove)
+}
+
+fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fails { Problem } {
+    let ticket = prepare_ticket(db, who, a, now)?
+    insert_ticket(mut db, move ticket, digest, now)
+}
+
+fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 fails { Problem } {
+    let plan = prepare_redemption(db, ticket, current, name, now)?
+    apply_redemption(mut db, move plan)?.id
+}
+
 test "a sparse command round trips" {
     let a = std.json.decode<Action>(r#"{"op":"read"}"#)?
     assert a.id == 0 && a.op == "read"
@@ -215,6 +231,9 @@ test "accepted v0.1.4 sends still replay after upgrade without accepting changed
         db.sends.push(SendReceipt { who: OWNER, key: "upgrade-prompt", expires: 100, answer: Answer { id: 2 },
             hash: "699b3bb361b6d2ac4baab1923410fab074bf66acb4f900e389a4fbe5d6221cc4" })
         assert replay_send(db, OWNER, prompt, 3)?.is_some()
+        prompt.files[0].version = 1
+        assert (try replay_send(db, OWNER, prompt, 3)).is_err()
+        prompt.files[0].version = 0
         prompt.files[0].root = "another"
         assert (try replay_send(db, OWNER, prompt, 3)).is_err()
         prompt.files[0].root = ""
@@ -239,5 +258,15 @@ test "search options do not change the v0.1.5 send wire format" {
         assert matches_receipt(preview, message)
         message.text = "Changed"
         assert !matches_receipt(prior, message)
+
+        let prompt = Action { op: "prompt", id: 2, requestId: "upgrade-prompt", text: "Please review",
+            files: [Attachment { name: "notes.txt", data: "U2Vlbg==" }] }
+        let attached = "v2:9e9fc4c94cd41373ed588233c2c8857463bbd8262d86cbd3457da6dacf61556a"
+        assert matches_receipt(attached, prompt)
+        prompt.files[0].version = 1
+        assert !matches_receipt(attached, prompt)
+        prompt.files[0].version = 0
+        prompt.files[0].data = "Tk8="
+        assert !matches_receipt(attached, prompt)
     }
 }

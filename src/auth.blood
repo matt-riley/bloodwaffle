@@ -53,7 +53,7 @@ fn check_browser_widget(db: Site, who: u64, id: u64, version: u64) fails { Probl
     }
 }
 
-fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fails { Problem } {
+fn prepare_ticket(db: Site, who: u64, a: Action, now: u64) -> Ticket fails { Problem } {
     let place = a.id
     let expires = now + DAY
     let widget: u64 = 0
@@ -74,18 +74,24 @@ fn issue(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer fai
         let _ = check(db, who, place, ADMIN)?
         if a.role < VIEW || a.role > ADMIN { fail invalid("Choose an invitation role.") }
     }
-    prune(mut db, now)
     let pending: u64 = 0
     for t in db.tickets {
+        if t.expires <= now { continue }
         if (place == 0 && t.person == a.subject) || (place != 0 && t.place == place) { pending += 1 }
     }
     if pending >= 32 {
         if place != 0 { fail conflict("This item has 32 pending invitations. Ask the owner or an issuer to revoke a link, or wait for one to expire.") }
         fail conflict("Revoke or use a pending device link first. The limit is 32 per person.")
     }
+    Ticket { id: 0, place, widget, widgetVersion, role: a.role, person: a.subject, digest: "", expires, issuedBy: who }
+}
+
+fn insert_ticket(mut db: Site, move ticket: Ticket, digest: str, now: u64) -> Answer {
+    prune(mut db, now)
     let id = mint(mut db)
-    db.tickets.push(Ticket { id, place, widget, widgetVersion, role: a.role, person: a.subject,
-        digest: digest.clone(), expires, issuedBy: who })
+    ticket.id = id
+    ticket.digest = digest.clone()
+    db.tickets.push(ticket)
     Answer { id }
 }
 
@@ -93,33 +99,43 @@ fn visible_invite(t: Ticket, who: u64, place: u64, now: u64) -> bool {
     place != 0 && t.place == place && t.expires > now && (who == OWNER || t.issuedBy == who)
 }
 
-fn redeem(mut db: Site, ticket: str, current: u64, name: str, now: u64) -> u64 fails { Problem } {
+struct Redemption { index: u64, who: u64, label: str = "", grant: bool = false }
+
+fn prepare_redemption(db: Site, ticket: str, current: u64, name: str, now: u64) -> Redemption fails { Problem } {
     for i in 0..db.tickets.len() {
-        let t = db.tickets[i].clone()
+        let t = db.tickets[i]
         if t.digest != ticket || t.expires <= now { continue }
-        let who = current
         if t.person != 0 {
-            who = t.person
+            let who = t.person
             let u = person(db, who)?
             if (t.issuedBy != OWNER && t.issuedBy != who) || db.people[u].blocked { fail denied() }
             if t.widget != 0 { check_browser_widget(db, who, t.widget, t.widgetVersion)? }
-        } else {
-            if access(db, t.issuedBy, t.place) < ADMIN { fail denied() }
-            if who == 0 {
-                if db.people.len() >= MAX_PEOPLE { fail conflict("The site has reached its account limit. Ask the owner to free a place.") }
-                grant_space(db)?
-                let label = clean_name(name)?
-                who = mint(mut db)
-                db.people.push(Person { id: who, name: label })
-            }
-            if access(db, who, t.place) < t.role {
-                set_grant(mut db, t.place, who, t.role, false)?
-            }
+            return Redemption { index: i, who }
         }
-        let _ = db.tickets.remove(i) ?? fail missing()
-        return who
+        if access(db, t.issuedBy, t.place) < ADMIN { fail denied() }
+        if current == 0 {
+            if db.people.len() >= MAX_PEOPLE { fail conflict("The site has reached its account limit. Ask the owner to free a place.") }
+            grant_space(db)?
+            let label = clean_name(name)?
+            if t.role > ADMIN { fail invalid("Invalid grant.") }
+            return Redemption { index: i, who: 0, label, grant: t.role != 0 }
+        }
+        let grant = access(db, current, t.place) < t.role
+        if grant { check_grant(db, t.place, current, t.role, false)? }
+        return Redemption { index: i, who: current, grant }
     }
     fail Problem { status: 410, error: "This link has expired, was used or was revoked." }
+}
+
+fn apply_redemption(mut db: Site, move plan: Redemption) -> Answer fails { Problem } {
+    let t = db.tickets.remove(plan.index) ?? fail missing()
+    let who = plan.who
+    if who == 0 {
+        who = mint(mut db)
+        db.people.push(Person { id: who, name: plan.label })
+    }
+    if plan.grant { apply_grant(mut db, t.place, who, t.role, false) }
+    Answer { id: who, destination: if t.person == 0 { t.place } else { t.widget } }
 }
 
 fn begin_login(mut db: Site, who: u64, digest: str, now: u64, device: str = "") {
@@ -160,48 +176,92 @@ fn devices(db: Site, who: u64, digest: str, now: u64) -> Vec<Device> {
     result
 }
 
-fn account(mut db: Site, who: u64, a: Action, digest: str, now: u64) -> Answer needs { Native, std.sys.Random } fails { Problem } {
+enum AccountChange {
+    Owner(str)
+    Redeem(Redemption)
+    Issue(Ticket)
+    Logout
+    LogoutAll(Option<LocalLink>)
+    Revoke
+    Withdraw
+}
+
+// Resolving a link does not consume it. A validated redemption and any
+// replacement login are committed together on the staged copy.
+fn prepare_account(db: Site, who: u64, a: Action, now: u64, dir: str) -> AccountChange
+    needs { Native, std.sys.Fs } fails { Problem } {
     match a.op {
-        "logout" => db.logins.retain { l => l.digest != digest }
-        "logoutAll" => {
+        "join" | "accept-invitation" => {
+            let accept = a.op == "accept-invitation"
+            if a.token.len() != 64 { fail invalid(if accept { "Invalid invitation." } else { "Invalid link." }) }
+            let ticket = fingerprint(a.token)
+            if !accept && a.kind == "owner" {
+                check_owner_link(db, dir, ticket, now)?
+                return .Owner(ticket)
+            }
+            for t in db.tickets {
+                if t.digest != ticket { continue }
+                if accept {
+                    if t.person != 0 { fail invalid("Use an invitation, not a sign-in link.") }
+                } else if (t.person != 0) != (a.kind == "login") { fail invalid("Use the link exactly as issued.") }
+            }
+            .Redeem(prepare_redemption(db, ticket, who, if accept { "" } else { a.name.clone() }, now)?)
+        }
+        "logout" => .Logout
+        "logoutAll" => .LogoutAll(if who == OWNER { current_owner_link(dir)? } else { .None })
+        "revoke" => {
+            if a.id == 0 { fail missing() }
+            .Revoke
+        }
+        "pair" | "invite" => .Issue(prepare_ticket(db, who, a, now)?)
+        "withdraw" => {
+            let _ = check(db, who, a.id, ADMIN)?
+            for t in db.tickets {
+                if t.id == a.subject && visible_invite(t, who, a.id, now) { return .Withdraw }
+            }
+            fail missing()
+        }
+        _ => fail invalid("Unknown action.")
+    }
+}
+
+fn account(mut db: Site, who: u64, a: Action, digest: str, now: u64, move change: AccountChange) -> Answer
+    needs { Native, std.sys.Random } fails { Problem } {
+    let result = Answer {}
+    match move change {
+        .Owner(hash) => {
+            // A concurrently issued CLI link must never be removed by this request.
+            db.ownerClaim = hash
+            result.id = OWNER
+        }
+        .Redeem(plan) => result = apply_redemption(mut db, move plan)?
+        .Logout => db.logins.retain { l => l.digest != digest }
+        .LogoutAll(current) => {
+            // Revoke only the host link observed in preflight. A concurrent
+            // CLI login can replace login.json while the site is published.
+            if current is .Some(link) { db.ownerClaim = link.digest }
             db.logins.retain { l => l.person != who }
             db.tickets.retain { t => t.person != who && (t.person == 0 || t.issuedBy != who) }
         }
-        "revoke" => {
-            if a.id == 0 { fail missing() }
+        .Revoke => {
             db.logins.retain { l => l.person != who || l.id != a.id }
             db.tickets.retain { t => t.person == 0 || (t.person != who && t.issuedBy != who) || t.id != a.id }
         }
-        // Accepting another shared item does not rotate a live device
-        // credential. Losing the response must leave that device usable.
-        "accept-invitation" => {
-            if a.token.len() != 64 { fail invalid("Invalid invitation.") }
-            let ticket = fingerprint(a.token)
-            let place: u64 = 0
-            for t in db.tickets {
-                if t.digest == ticket {
-                    if t.person != 0 { fail invalid("Use an invitation, not a sign-in link.") }
-                    place = t.place
-                }
-            }
-            let recipient = redeem(mut db, ticket, who, "", now)?
-            return Answer { id: recipient, destination: place }
-        }
-        "pair" | "invite" => {
+        .Issue(ticket) => {
             let token = secret()?
-            let ans = issue(mut db, who, a, fingerprint(token), now)?
-            ans.token = token
-            return ans
+            result = insert_ticket(mut db, move ticket, fingerprint(token), now)
+            result.token = token
         }
-        "withdraw" => {
-            let _ = check(db, who, a.id, ADMIN)?
-            let count = db.tickets.len()
-            db.tickets.retain { t => t.id != a.subject || !visible_invite(t, who, a.id, now) }
-            if db.tickets.len() == count { fail missing() }
-        }
-        _ => return change(mut db, who, a, now)?
+        .Withdraw => db.tickets.retain { t => t.id != a.subject || !visible_invite(t, who, a.id, now) }
     }
-    Answer {}
+    // Accepting another shared item must leave the presenting login usable.
+    if a.op == "join" {
+        let token = secret()?
+        if who != 0 { db.logins.retain { l => l.digest != digest } }
+        begin_login(mut db, result.id, fingerprint(token), now, a.text)
+        result.token = token
+    }
+    result
 }
 
 // Process-local deadlines must not move with calendar corrections.

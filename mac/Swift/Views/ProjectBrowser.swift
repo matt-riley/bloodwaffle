@@ -298,17 +298,15 @@ struct FilePreview: View {
     }
 
     private func download(_ file: ProjectSelection) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = (path as NSString).lastPathComponent
-        panel.message = "Download \(file.displayPath) to a new file. Existing files are protected."
-        panel.prompt = "Download"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
         downloading = true
         Task {
             defer { downloading = false }
             do {
-                try await file.download(to: url, in: store)
-                transferNote = "Downloaded to \(url.path)"
+                let saved = try await file.download(in: store) { conflict in
+                    let panel = file.downloadPanel(after: conflict)
+                    return panel.runModal() == .OK ? panel.url : nil
+                }
+                if let saved { transferNote = "Downloaded to \(saved.path)" }
             } catch {
                 if case ClientError.expired = error { store.refresh() }
                 transferNote = error.localizedDescription

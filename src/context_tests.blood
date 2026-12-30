@@ -1,0 +1,61 @@
+namespace bloodwaffle
+
+priv fn budget_batch(text: str) -> Vec<Message> {
+    [
+        Message { role: "assistant", calls: [Call { id: "big", name: "read", args: "{}" }, Call { id: "short", name: "read", args: "{}" }] },
+        Message { role: "tool", text: text.clone(), ref: "big", readId: 7 },
+        Message { role: "tool", text: "ok", ref: "short", readId: 8 },
+    ]
+}
+
+test "batch clipping uses estimated cost, redistributes spare room and keeps UTF-8 boundaries" {
+    let model = Model { name: "test", id: "test", url: "", api: "openai-completions" }
+    let marker = "\n[Tool result shortened for context. Reread if needed.]"
+    let fixed = history_cost(budget_batch(""), 0, 3, model).tokens - text_cost("ok")
+    for seed in ["a", "\"\n\\", "漢🙂"] {
+        let text = seed.clone()
+        for _ in 0..12 { text = "$text$text" }
+        let batch = budget_batch(text)
+        let room = Cost { tokens: fixed + 600 }
+        let usage = Usage {}
+        fit_latest(mut batch, mut room, model, mut usage)?
+        assert batch[2].text == "ok" && batch[2].readId == 8
+        assert usage.shortened == 1 && batch[1].readId == 0 && batch[1].text.ends_with(marker)
+        let useful = batch[1].text.len() - marker.len()
+        assert text.starts_with(batch[1].text[0..useful])
+        // The former byte cap retained 244 bytes (600 / 2 - 56), or
+        // 241 at the last boundary of the multilingual fixture.
+        let expected = match seed { "a" => 1142u64, "漢🙂" => 570u64, _ => 571u64 }
+        assert useful == expected
+        let actual = history_cost(batch, 0, batch.len(), model).tokens
+        assert actual == fixed + (if seed == "漢🙂" { 599u64 } else { 600u64 })
+        assert room.tokens == fixed + 600 - actual
+    }
+}
+
+test "context counts every image, active input and the actual shortening notice" {
+    let text = "payload "
+    for _ in 0..11 { text = "$text$text" }
+    let model = Model { name: "test", id: "test", url: "", api: "openai-completions", context: 11264, maxTokens: 1024 }
+    let user = Message { role: "user", text: "Inspect all three images." }
+    for _ in 0..3 { user.images.push(Picture { mime: "image/png", data: "AAAA" }) }
+    let history: Vec<Message> = [user]
+    for m in budget_batch(text) { history.push(m.clone()) }
+    history.push(Message { role: "user", text: "Keep both results." })
+    let opts = Settings {}
+    let usage = Usage {}
+    let result = request_history(model, mut opts, history, 0, false, mut usage)?
+    assert result.len() == 5 && result[0].images.len() == 3 && result[4].text == "Keep both results."
+    assert result[1].calls[0].id == result[2].ref && result[1].calls[1].id == result[3].ref
+    assert usage.shortened == 1 && history[2].text == text && history[2].readId == 7
+    let final = history_cost(result, 0, result.len(), model)
+    assert final.images == 12 && fixed_cost(opts) + final.tokens == usage.estimatedInput
+    assert usage.estimatedInput + model.maxTokens <= model.context
+    // Neither a tool call nor an active image can be dropped to make room.
+    let tight = Cost { tokens: history_cost(budget_batch(""), 0, 3, model).tokens + 2 }
+    let batch = budget_batch(text)
+    assert (try fit_latest(mut batch, mut tight, model, mut usage)).is_err()
+    let few = Settings {}
+    model.context = 6144
+    assert (try request_history(model, mut few, history, 0, false, mut usage)).is_err()
+}

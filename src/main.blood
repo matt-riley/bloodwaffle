@@ -85,7 +85,7 @@ fn store_info(info: Info, dir: str) needs { std.sys.Fs } fails { Problem } {
     std.sys.Fs.write_atomic("$dir/server.json", std.json.encode(info)) ?? fail unavailable("Cannot write the server status.")
 }
 
-fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random } {
     let now = timestamp()
     rt.uptime = monotonic_ms()
     if rt.lastCheck + 500 <= rt.uptime {
@@ -105,15 +105,17 @@ fn pulse(mut rt: Runtime) -> http.TickAction needs { Native, HostControl, std.sy
     if !rt.reviews.queue.is_empty() || !rt.reviews.workers.is_empty() {
         provide { std.sys.SystemFs } { poll_reviews(mut rt.reviews, rt.uptime) }
     }
-    if !rt.jobs.is_empty() || !rt.scans.threads.is_empty() || !rt.scans.inspections.is_empty() || rt.dirty || !rt.online.is_empty() { tick(mut rt, now) }
+    if !rt.jobs.is_empty() || !rt.scans.threads.is_empty() || !rt.scans.inspections.is_empty() || rt.dirty || rt.syncPending || !rt.online.is_empty() { tick(mut rt, now) }
     .Continue
 }
 
 fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
+    if !confirm_site(mut rt) { fail sync_warning() }
     for _ in 0..rt.jobs.len() {
         let .Ok(job) = try rt.jobs.pop_linear() else { break }
         job.stopping = true
         finish(mut rt, move job, timestamp())
+        if !confirm_site(mut rt) { fail sync_warning() }
     }
     save(rt.db, rt.cfg.dir)?
 }
@@ -121,11 +123,13 @@ fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock
 fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Threads } fails { Problem } {
     let now = timestamp()
     let web = assets(cfg.web)?
-    let db = load_site(cfg.dir, cfg.owner, cfg.folder, now)?
     let addr = "http://127.0.0.1:${cfg.port}"
     let bind = if cfg.network { http.ANY_ADDR } else { http.LOOPBACK }
     let listener = http.listen_on(bind, cfg.port) ?? fail unavailable("Cannot listen on $addr. Check the port.")
     defer { std.sys.Net.close(move listener) ?? () }
+    // Loading can create the workspace or reconcile an interrupted turn.
+    // Reserve the port first, while still holding the data directory lock.
+    let db = load_site(cfg.dir, cfg.owner, cfg.folder, now)?
     let signals = std.sys.Signals.open([.Int, .Term]) ?? fail unavailable("Cannot receive process signals.")
     defer signals.close() ?? ()
     let info = Info { pid: HostControl.pid(), base: addr.clone(), publicHost: cfg.host.clone(), started: now, instance: secret()?, version: VERSION, compatibility: 1 }

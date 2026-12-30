@@ -12,7 +12,7 @@ bloodwaffle server --folder "$HOME/project" --no-login-link
 
 In another terminal use `bloodwaffle login`. Keep the resulting link private. It signs in as owner, works once and expires after 15 minutes. Issuing another owner link replaces the previous one. The server consumes the credential from the URL fragment. Use `--no-login-link` when a supervisor collects stdout.
 
-The browser keeps a 30-day bearer credential in local storage. Under **Settings → Devices and links**, pair an additional device with a one-use 15-minute link, check sessions, revoke a device or sign out everywhere. If the owner has lost browser access, issue a fresh link on the host.
+The browser keeps a 30-day bearer credential in local storage. Under **Settings → Devices and links**, pair an additional device with a one-use 15-minute link, check sessions, revoke a device or sign out everywhere. When the owner signs out everywhere, the server also invalidates the current owner link from the host. A new `bloodwaffle login` link still works once, so the owner can regain access from the host.
 
 Ordinary sign-out keeps already started agent runs going. Signing out another device from the device list stops the runs it started. **Sign out on all devices** stops every run started by that account, including runs left in the background. Every sign-out ends the affected terminals, discards instructions still queued on those devices and invalidates their unused tool approvals. Requests already sent to a provider and tools already started cannot be recalled. Use **Stop agent** to cancel a particular run.
 
@@ -31,6 +31,8 @@ Quitting or closing the last window of the app that started the server asks how 
 ## Native Mac recovery
 
 The Mac app stores navigation details, project folders and relative filenames in `native-workspace-v1.json` under the private data directory (`~/.bloodwaffle` by default). Automatic restoration opens up to 24 windows, matching the server’s presence limit.
+
+The layout and both kinds of drafts are plaintext. Keep their backups private too. Recovery requires owner-only directories (0700) and regular, individually owned files (0600) without links. On a warning, close the app and check the owner and permissions before restoring a trusted copy. The app writes a private temporary file, syncs it, replaces the record and syncs its directory. A failed final sync can leave the new copy visible. Keep the editor open and retry until it confirms the checkpoint. Removing a local record leaves any copies in backups.
 
 In **Settings → Drafts**, the local owner can enable recovery of unsent conversation text. The app saves the text, audience and whether a plan action or missing attachments need review in plain text under `native-conversations-v1/owner.json`, grouped by window and item. Treat the directory and backups as sensitive. The app excludes attachment data, sign-in links, model settings and approval decisions. A draft can contain up to 64 KiB of text and the archive can occupy up to 8 MiB. Keep a window open if a warning says the latest text could not be saved.
 
@@ -76,7 +78,7 @@ Use distinct provider names in the two files. After editing the file, choose **S
 
 Under **Settings → Providers → Limits** on macOS or **Settings → Model providers → Limits** in the browser, set the context window and maximum output tokens for all models on a managed provider. Defaults are 32,768 and 8,192. For per-model limits, use `models.json`. Supply `contextWindow` and `maxTokens` as positive JSON integers. Missing values use defaults. An invalid limit disables that provider and leaves its siblings available. The server sends the output limit as [`max_completion_tokens` for Chat](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [`max_output_tokens` for Responses](https://developers.openai.com/api/docs/guides/reasoning) or `max_tokens` for Messages. If a reply hits the limit, review the marked partial answer before asking the agent to continue. Unfinished tools never run.
 
-Open the model picker in a session to see the last request's reported token counts or an input estimate. The server reserves the output limit, counts the system instructions and tool definitions, and budgets 2,048 tokens per image. Estimates depend on the tokenizer and image dimensions. Bloodwaffle preserves current instructions and the latest tool batch, shortens long tool results when necessary and omits older turns as units. This affects only the outgoing request. If the current instructions cannot fit, the request stops locally. If the provider rejects the estimated context size on an opening request, Bloodwaffle can retry once without earlier turns. Later requests in that turn retain every recent tool batch that still fits.
+Open the model picker in a session to see the last request's reported token counts or an input estimate. The server reserves the output limit, counts the system instructions and tool definitions, and budgets 2,048 tokens per image. Estimates depend on the tokenizer and image dimensions. Bloodwaffle preserves current instructions and the latest tool batch, shortens long tool results when necessary and omits older turns as units. This affects only the outgoing request. If the current instructions cannot fit, the request stops locally. Once per turn, a provider rejection explicitly identifying the context limit can trigger a smaller request without earlier turns. This counts towards the retry limit. The current instructions and every recent tool batch that still fits stay together.
 
 Enable thinking levels only on models that support them. In `models.json`, set `"reasoning": true` on the model. For Messages, Bloodwaffle selects [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/adaptive) by default and uses [manual budgets](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) for older Claude 3.7 and 4.0–4.5 IDs. Set `thinkingMode` to `manual` or `adaptive` to override detection for an alias. Manual thinking needs more than 1,024 output tokens.
 
@@ -90,7 +92,11 @@ The transport honours libcurl’s proxy settings and `NO_PROXY` or `no_proxy` ex
 
 A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget. Invalid streams and responses over 16 MiB are closed as soon as the parser detects the error.
 
-Bloodwaffle retries the opening request at most twice for connection failures before headers and HTTP 408, 429, 500, 502, 503, 504 or 529. Delays start at 0.5 and 1 second. It honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user. Output, pending instructions, or a completed model round disable automatic retries. Cancelling the turn cancels the wait. Structured provider errors include a short explanation with the configured key and recognised credentials redacted.
+Bloodwaffle allows two automatic retries across the entire turn, within the 80-request and one-hour limits. Delays start at 0.5 and 1 second. The server honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user.
+
+The opening request can retry selected connection failures before headers and HTTP 408, 429, 500, 502, 503, 504 or 529. Later rounds require a complete HTTP 429, 502, 503 or 529 rejection or an explicit context-limit rejection before model output. A later timeout (including HTTP 408 or 504), a broken connection or an empty stream ends the turn. Connection and stream inactivity timeouts also end the opening request. Structured errors include a short explanation with the configured key and recognised credentials redacted.
+
+Retries reuse saved tool results and the same provider. They never run a tool again automatically. New queued input, a pending delivery, changed access, provider settings or project instructions prevent a retry. You can cancel during the wait. After a restart, inspect the recovery note before repeating any action.
 
 ### Try a local model on Apple silicon
 
@@ -165,11 +171,17 @@ Send retries use a request ID scoped to the account. Bloodwaffle keeps the most 
 
 Each durable save replaces the complete `site.json` atomically. Document edits and widget updates keep a rollback copy of the affected item. Consecutive saves to the same item on an idle site can reuse the unchanged JSON around it. The server keeps this cache for one item and only builds it for snapshots between 128 KiB and 32 MiB. A different site revision invalidates it. Allow disk space and write time for a complete snapshot even on a small edit.
 
+If a save fails before the rename, the previous snapshot remains in place. If **Waiting for disk sync** appears, the new snapshot is already visible and its access changes apply immediately. The server cannot yet confirm that the rename will survive a crash. It pauses further changes, checks the visible snapshot against memory and retries the directory sync. Stop and terminal close remain available. Do not repeat the action. Refresh and check the item or transcript when the warning clears.
+
+If the warning persists, check the storage device, permissions and available space. The server leaves a missing, unreadable or divergent snapshot untouched. Keep a protected copy of the data directory before investigating. A sign-in link may already have been used. Issue a new one after recovery. An interrupted tool or prompt is never replayed automatically.
+
 The Mac app checks the selected folder and the server’s opaque `root` from the file listing for each project transfer. Downloads and uploads create new files only. A document attachment includes the version you selected. The server checks its current visibility and version again when it prepares the prompt.
 
 When the Mac client starts a prompt, it supplies the model catalogue revision, effective model, thinking level and project folder it displayed. A changed destination requires another review. The server also checks the active turn identifier on steering, follow-ups, approvals and Stop. Retrying an unchanged submission after a lost response keeps the original request ID.
 
 The browser asks for changed rows between polls. The server remembers the last 64 row changes in memory and checks current access before returning each item. It sends a replacement tree after a restart, a permission change or a missed change outside that window. Clients that omit the `delta` option still receive complete rows.
+
+For repeatable measurements of workspace size, save costs and interactive latency, see the [storage benchmark](storage-benchmark.md).
 
 ### Back up and restore
 
@@ -186,6 +198,26 @@ bloodwaffle server --dir "$HOME/bloodwaffle-restored" --port 8799
 Restore refuses existing directories. It preserves people, spaces and grants, clears logins, pending links and send receipts, and issues a fresh owner link on normal startup. Turns in progress appear as interrupted. Inspect the project before continuing because commands or writes may already have completed.
 
 Back up `models.json`, `providers.json`, environment secrets and project folders separately. For a consistent copy across files, stop the server with `bloodwaffle stop` and wait for exit, or run `docker compose stop`. Back up both Compose volumes. For an online site snapshot in Compose, run `docker compose exec bloodwaffle bloodwaffle backup` and copy the printed path out of the data volume. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind.
+
+### Recover after an upgrade
+
+On startup, if the current format adds fields to an existing site, Bloodwaffle first saves the original bytes in a private `pre-upgrade-<digest>.json` alongside `site.json`. This happens before expired links are removed or interrupted turns are reconciled. The same original always uses the same filename. A compatible restart or patch release with no format changes creates no extra copy. A failed backup or unsupported newer field stops startup with the original intact.
+
+These copies are separate from rotating history. They contain private data and can include credentials in hashed form. Allow room for the original, backup and replacement. Keep an independent protected copy of the site, provider settings, secrets and project files before upgrading. Keep the matching earlier binary.
+
+To recover, stop the upgraded server, wait for it to exit and keep its directory intact. Select the matching pre-upgrade file and a **new** directory. Run the earlier release’s restore command under the same account. For example, replace the binary path and digest below with the actual values.
+
+```sh
+old="$HOME/releases/bloodwaffle-0.1.6/bloodwaffle"
+snapshot="$HOME/.bloodwaffle/pre-upgrade-<digest>.json"
+target="$HOME/bloodwaffle-recovered"
+"$old" restore --from "$snapshot" --dir "$target"
+"$old" server --dir "$target" --port 8799 --no-login-link
+```
+
+In another terminal run `"$HOME/releases/bloodwaffle-0.1.6/bloodwaffle" login --dir "$HOME/bloodwaffle-recovered"`. Check the workspace, grants, plans, attachments and interrupted turns. Restore clears logins, sign-in links, invitations and send receipts. No tool resumes automatically. Inspect the project separately for work already performed. Keep the earlier binary away from the upgraded directory.
+
+Restore `models.json`, `providers.json` and environment secrets separately if needed, using versions compatible with the earlier server. Recheck project paths before enabling tools. Browser session drafts, Mac drafts and unsent attachments live on the client and are outside the site snapshot.
 
 ### Automatic retention
 
@@ -212,6 +244,8 @@ Stopping a response before tools start does not trigger recovery. Bloodwaffle ma
 The journal stores call names, identifiers and completion status. The site also holds the separate model conversation with tool arguments and results, plan state, file paths and content fingerprints. Only people with machine access and Participant rights in a session can view its detailed recovery, file change and verification entries. Back up the site before upgrading. Existing sites acquire the new fields when loaded.
 
 ## Project files and drafts
+
+Uploads and new agent files are written and synced in the destination directory before appearing under their final name. This requires hard-link support. A competing file keeps its contents, and a symlink in the destination path is refused. If the server reports that the new file is visible but folder sync or cleanup failed, inspect the destination before taking any further action.
 
 Agent writes and browser uploads create files with mode `0600`. In a group-writable parent directory they use `0660` when the new file belongs to the directory’s group. Set the setgid bit on shared directories where needed for group inheritance. Edits preserve existing file modes. Server data stays private. Shell commands and terminals inherit the restrictive `0077` umask because they can change directories.
 

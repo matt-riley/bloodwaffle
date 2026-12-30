@@ -1,6 +1,10 @@
 import Darwin
 import Foundation
 
+struct DownloadCollision: LocalizedError {
+    var errorDescription: String? { "This file already exists. Choose a different name to download a new file." }
+}
+
 // Only URLs chosen explicitly by the user go through this loader. Never
 // turn a folder from a remote server into a path to read on this Mac.
 enum LocalImport {
@@ -36,7 +40,8 @@ enum LocalImport {
         try Task.checkCancellation()
         // The panel may have been open for a while. Never truncate a file
         // or follow a link that appeared at the chosen path in the meantime.
-        try data.write(to: url, options: [.withoutOverwriting])
+        do { try data.write(to: url, options: [.withoutOverwriting]) }
+        catch CocoaError.fileWriteFileExists { throw DownloadCollision() }
     }
 }
 
@@ -101,5 +106,21 @@ struct ProjectSelection: Equatable, Sendable {
     @MainActor func download(to url: URL, in store: WorkspaceStore) async throws {
         let data = try await bytes(in: store)
         try await LocalImport.save(data, to: url)
+    }
+
+    @MainActor func download(in store: WorkspaceStore, choosing: (URL?) -> URL?) async throws -> URL? {
+        var collision: URL?
+        try check(store)
+        while let url = choosing(collision) {
+            try check(store)
+            do {
+                try await download(to: url, in: store)
+                return url
+            } catch is DownloadCollision {
+                try check(store)
+                collision = url
+            }
+        }
+        return nil
     }
 }

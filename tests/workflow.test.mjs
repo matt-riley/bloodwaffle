@@ -251,7 +251,7 @@ test("the browser and Mac checks depend only on their own builds", () => {
     "test published downloads on the same hardware and OS as the Mac archives",
   );
   for (const name of ["mac", "linux"]) {
-    assert.equal(jobs[name].needs, "request");
+    assert([jobs[name].needs].flat().includes("request"));
     assert.deepEqual(
       jobs[name].strategy.matrix.include.map((row) => row.platform).sort(),
       ["amd64", "arm64"].map(
@@ -284,6 +284,23 @@ test("the browser and Mac checks depend only on their own builds", () => {
     assert(allows(job, pr, false, false));
     assert(!allows(job, pr, true, false));
   }
+});
+
+test("only Linux amd64 pull requests fetch history for release recovery", () => {
+  const steps = jobs.linux.steps;
+  const checkout = steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  const upgrade = steps.find((step) => step.run === "sh tests/upgrade.sh");
+  assert.equal(checkout.with["persist-credentials"], false);
+  const depth = checkout.with["fetch-depth"].match(/^\$\{\{(.*)\}\}$/)[1];
+  for (const event_name of ["pull_request", "push", "workflow_dispatch"])
+    for (const platform of ["linux_amd64", "linux_arm64", "darwin_arm64"]) {
+      const context = { github: { event_name }, matrix: { platform } };
+      const runs = platform === "linux_amd64" && event_name === "pull_request";
+      assert.equal(evaluate(depth, context), runs ? "0" : "1");
+      assert.equal(evaluate(upgrade.if, context), String(runs));
+    }
 });
 
 test("Mac archive jobs run the matching prebuilt quit test without publishing it", () => {
@@ -347,4 +364,64 @@ test("the third-party Blood scan is pinned, read-only and separate from releases
     readFileSync(".github/workflows/release.yml", "utf8"),
     /blood-scanner/,
   );
+});
+
+test("draft and documentation pull requests skip only the Mac jobs", () => {
+  const pr = (draft, mac) => {
+    const context = release(false, false);
+    context.github.event_name = "pull_request";
+    context.github.event = { pull_request: { draft } };
+    context.needs.changes = { result: "success", outputs: { mac } };
+    return context;
+  };
+  assert(workflow.on.pull_request.types.includes("ready_for_review"));
+  assert(jobs.mac.needs.includes("changes"));
+  // An empty output means that the file check itself failed.
+  for (const [draft, mac, runs] of [
+    [false, "true", true],
+    [false, "", true],
+    [false, "false", false],
+    [true, "", false],
+  ]) {
+    const context = pr(draft, mac);
+    assert.equal(allows("changes", context), !draft);
+    assert.equal(allows("mac", context, false, false), runs);
+    for (const job of ["linux", "container"])
+      assert(allows(job, context, false, false), job);
+  }
+  for (const retry of [true, false]) {
+    const context = release(retry, false);
+    context.needs.changes = { result: "skipped", outputs: {} };
+    assert(!allows("changes", context));
+    assert(allows("mac", context, false, false));
+  }
+});
+
+test("documentation detection treats any other or renamed file as code", () => {
+  const { run } = jobs.changes.steps[0];
+  const pattern = new RegExp(run.match(/grep -qvE '([^']+)'/)[1]);
+  assert.match(run, /previous_filename/);
+  for (const path of ["docs/hosting.md", "docs/planning.png", "README.md"])
+    assert.match(path, pattern);
+  for (const path of [
+    "mac/docs/a.md",
+    "README.md.sh",
+    "notices/LICENSE",
+    "src",
+  ])
+    assert.doesNotMatch(path, pattern);
+});
+
+test("every Mac host job uses the same cache identity", () => {
+  const host = parse(
+    readFileSync(".github/workflows/mac-host.yml", "utf8"),
+  ).jobs;
+  const steps = Object.values(host).flatMap((job) =>
+    job.steps.filter((step) => step.uses?.startsWith("actions/cache/")),
+  );
+  assert.equal(steps.length, 3);
+  // GitHub hashes the literal path with the key, so a different path misses.
+  assert.equal(new Set(steps.map((step) => step.with.path)).size, 1);
+  for (const step of steps.slice(1))
+    assert.equal(step.with.key, "${{ needs.cache.outputs.key }}");
 });

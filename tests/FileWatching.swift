@@ -48,6 +48,16 @@ extension NativeIntegration {
                mine.replacingOccurrences(of: "line 2222\n", with: "middle\n"))
         let both = ThreeWayMerge(base: "base\r\n", mine: "local\r\n", disk: "external\r\n")
         precondition(both.result([0: .both]) == "local\r\nexternal\r\n")
+        for separator in ["\r\n", "\n"] {
+            let prefix = "first" + separator
+            let noEnd = ThreeWayMerge(base: prefix + "base", mine: prefix + "mine", disk: prefix + "disk")
+            precondition(noEnd.result([0: .both]) == prefix + "mine" + separator + "disk")
+        }
+        let mixed = "a\nb\r\n"
+        let mixedEnd = ThreeWayMerge(base: mixed + "base", mine: mixed + "mine", disk: mixed + "disk")
+        precondition(mixedEnd.result([0: .both]) == mixed + "mine\r\ndisk")
+        let onlyLine = ThreeWayMerge(base: "base\r\n", mine: "mine", disk: "disk")
+        precondition(onlyLine.result([0: .both]) == "mine\r\ndisk")
         let plan = ThreeWayMerge(base: "1\n2\n3", mine: "L\n2\nX", disk: "R\n2\nY")
         precondition(plan.unresolved([:]) == [0, 1] && plan.result([0: .disk]) == nil)
         precondition(plan.result([0: .mine, 1: .both]) == "L\n2\nX\nY")
@@ -59,6 +69,22 @@ extension NativeIntegration {
         precondition(retained == [1: .both] && after.unresolved(retained) == [2])
         let preview = plan.preview([0: .both], at: 1)
         precondition(preview.text == "L\nR\n2\nX" && preview.range == NSRange(location: 6, length: 1))
+
+        let coordinator = EditorTextView.Coordinator()
+        let (scroll, view) = EditorTextView.makeBuffer(text: long, path: nil, editable: false, delegate: coordinator)
+        scroll.frame = NSRect(x: 0, y: 0, width: 420, height: 240)
+        scroll.layoutSubtreeIfNeeded()
+        view.frame.size.width = scroll.contentSize.width
+        view.layoutManager?.ensureLayout(for: view.textContainer!)
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 850))
+        let position = clip.bounds.origin
+        precondition(position.y > 0)
+        for choice in [ThreeWayMerge.Choice.both, .mine, .disk] {
+            let result = long + plan.preview([0: .disk, 1: choice], at: 1).text
+            view.updatePreview(result, in: scroll)
+            precondition(view.string.utf8.elementsEqual(result.utf8) && clip.bounds.origin == position)
+        }
     }
 
     static func verifyWatching(api: WorkspaceAPI, code: ProjectDraft) async throws {
@@ -167,6 +193,9 @@ extension NativeIntegration {
         try await wait("restored comparison") { reopened.fileEditor?.active.latest != nil }
         guard let editor = reopened.fileEditor, let next = editor.active.review else { preconditionFailure() }
         let current = editor.active
+        // The watcher starts with its own authenticated read. Isolate the
+        // successful Apply here from the superseded-read case tested above.
+        current.watch(nil)
         let buffer = current.surface.view
         precondition(next.current && next.original == updated && next.mine == draft)
         let conflict = ThreeWayMerge(base: next.original, mine: next.mine, disk: next.disk.text)
@@ -191,6 +220,7 @@ extension NativeIntegration {
         precondition(!current.dirty && current.latest == nil && archive.restore([]).windows.isEmpty)
         let afterSave = try String(contentsOf: disk, encoding: .utf8)
         precondition(afterSave == source.encoded(merged))
+        precondition(afterSave.utf8.elementsEqual("local\r\nmiddle\r\nexternal\r\n".utf8))
 
         // A successful merge save establishes a new local base. Its undo
         // changes the text, not the version the server last acknowledged.
@@ -207,6 +237,7 @@ extension NativeIntegration {
         precondition(current.canSave(reopened) && current.text == merged)
         await current.save(reopened)
         buffer.undo(nil)
+        current.watch(reopened)
         try write("concurrent edit\n")
         try await wait("new edit after undo") { current.latest?.text == "concurrent edit\n" }
         precondition(!current.canSave(reopened) && current.text == draft && current.review?.original == merged)

@@ -4,8 +4,7 @@ namespace bloodwaffle
 // terminal reaper takes exclusive ownership of the closed handle and PID.
 shareable extern service Native {
     fn term_close(pid: i32, fd: i32) = "bw_term_close"
-    fn preserve_group(original: [u8], staged: [u8], mode: u32) -> i32 = "bw_preserve_group"
-    fn project_group(parent: [u8], path: [u8]) -> i32 = "bw_project_group"
+    fn create_file(root: [u8], path: [u8], data: [u8], temp: [u8]) -> i32 = "bw_create_file"
     fn real(path: [u8], mut buf: [u8]) -> i32 = "bw_real"
     fn file_writable(path: [u8]) -> i32 = "bw_file_writable"
     fn replace_file(path: [u8], prior: [u8], text: [u8], temp: [u8]) -> i32 = "bw_replace_file"
@@ -53,9 +52,11 @@ fn folder_path(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } 
 }
 
 fn save(db: Site, dir: str) needs { std.sys.Fs } fails { Problem } {
-    // Other requests may save the site while a tool is pending. They must
-    // preserve the same durability as the original journal checkpoint.
-    if !checkpoint(db, dir) { fail unavailable("Cannot save the site. Check disk space and permissions.") }
+    // Startup, restore and orderly shutdown all require a durable save.
+    // Live requests instead install any published generation in Runtime.
+    if published(checkpoint(db, dir))? == .Pending {
+        fail unavailable("The snapshot is visible, but disk sync failed. Check storage before continuing.")
+    }
 }
 
 fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys.Fs } fails { Problem } {
@@ -66,7 +67,7 @@ fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys
         save(db, dir)?
         return db
     }
-    let db = read_snapshot(path)?
+    let db = read_snapshot(path, dir)?
     for i in 0..db.places.len() {
         if db.places[i].running {
             db.places[i].running = false
@@ -89,44 +90,48 @@ fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys
 // The decoder accepts missing defaults and ignores extra keys. Allow
 // additive migrations, but never let an older writer erase newer fields,
 // even if they are nested inside a conversation or a receipt.
-fn representable(source: std.json.DocNode, saved: std.json.DocNode) -> bool {
+fn representable(source: std.json.DocNode, saved: std.json.DocNode, mut added: bool) -> bool {
     if source.is_object() {
         if !saved.is_object() { return false }
+        if source.len() < saved.len() { added = true }
         let fields = source.fields()
         while fields.next(source) is .Some(entry) {
             let .Some(child) = saved.get(entry.key_str()) else { return false }
-            if !representable(entry.value, child) { return false }
+            if !representable(entry.value, child, mut added) { return false }
         }
         return true
     }
     if source.is_array() {
         if !saved.is_array() || source.len() != saved.len() { return false }
-        for i in 0..source.len() {
-            let .Some(input) = source.at(i) else { return false }
-            let .Some(output) = saved.at(i) else { return false }
-            if !representable(input, output) { return false }
+        // Walk both arrays once, including large grant and message lists.
+        let inputs = source.elems()
+        let outputs = saved.elems()
+        while inputs.next(source) is .Some(input) {
+            let .Some(output) = outputs.next(saved) else { return false }
+            if !representable(input, output, mut added) { return false }
         }
         return true
     }
     source.encode() == saved.encode()
 }
 
-fn safe_snapshot(text: str, db: Site) -> bool {
+fn safe_snapshot(text: str, db: Site, mut added: bool) -> bool {
     let encoded = std.json.encode(db)
     if text == encoded { return true }
     let .Ok(source) = try std.json.Doc.parse(text) else { return false }
     let .Ok(saved) = try std.json.Doc.parse(encoded) else { return false }
-    source.root().get("schema").is_some() && representable(source.root(), saved.root())
+    source.root().get("schema").is_some() && representable(source.root(), saved.root(), mut added)
 }
 
-fn read_snapshot(path: str) -> Site needs { std.sys.Fs } fails { Problem } {
+fn read_snapshot(path: str, upgrade_dir: str = "") -> Site needs { std.sys.Fs } fails { Problem } {
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, std.sys.MAX_FILE_LEN) ?? fail unavailable("Cannot read the site snapshot.")
     let text = bytes.to_str() ?? fail unavailable("Invalid site encoding.")
     let db = std.json.decode<Site>(text) ?? fail unavailable("Invalid site.json. Restore a backup before starting.")
     if db.schema != 1 || db.people.is_empty() || db.places.is_empty() || db.people[0].id != OWNER || db.places[0].id != ROOT {
         fail unavailable("Unexpected site format.")
     }
-    if !safe_snapshot(text, db) {
+    let added = false
+    if !safe_snapshot(text, db, mut added) {
         fail unavailable("This site contains unsupported data. Open it with a compatible Bloodwaffle version.")
     }
     let prior: u64 = 0
@@ -139,6 +144,15 @@ fn read_snapshot(path: str) -> Site needs { std.sys.Fs } fails { Problem } {
         for e in db.places[i].events { if e.kind == "request" { pending += 1 } }
         db.places[i].pending = pending
     }
+    // Only startup rewrites its input. Preserve the earlier writer's exact
+    // bytes before recovery, pruning or any format-changing save. A retry
+    // of the same original uses the same private path, outside retention.
+    if added && !upgrade_dir.is_empty() {
+        let digest = std.enc.hex_str(std.crypto.sha256(text))
+        if write_parts("$upgrade_dir/pre-upgrade-$digest.json", text) != .Durable {
+            fail unavailable("Cannot confirm the pre-upgrade backup. The original site is unchanged. Check storage and permissions.")
+        }
+    }
     db
 }
 
@@ -148,7 +162,11 @@ fn backup_site(dir: str) -> str needs { Native, HostControl, std.sys.Fs, std.sys
     let db = read_snapshot("$dir/site.json")?
     let suffix = secret()?
     let path = "${canonical(dir)?}/backup-${timestamp()}-${suffix[0..16]}.json"
-    if !write_snapshot(db, path) { fail unavailable("Cannot write the backup.") }
+    match write_snapshot(db, path) {
+        .Unpublished => fail unavailable("Cannot write the backup.")
+        .Pending => fail unavailable("The backup was written, but its disk sync failed. Check storage before relying on it.")
+        .Durable => ()
+    }
     path
 }
 
@@ -178,14 +196,25 @@ fn owner_link(dir: str, base: str, now: u64) -> str needs { std.sys.Fs, std.sys.
     "$base/#owner=$key"
 }
 
-fn claim_owner(mut db: Site, dir: str, digest: str, now: u64) needs { std.sys.Fs } fails { Problem } {
+fn current_owner_link(dir: str) -> Option<LocalLink> needs { std.sys.Fs } fails { Problem } {
+    let problem = unavailable("Cannot check the owner sign-in link. Issue a new link on the host and try again.")
+    match try std.sys.Fs.read_regular_bounded_nofollow("$dir/login.json", 4096) {
+        .Err(e) => {
+            if e.kind is .NotFound { return .None }
+            fail problem
+        }
+        .Ok(bytes) => {
+            let text = bytes.to_str() ?? fail problem
+            let link = std.json.decode<LocalLink>(text) ?? fail problem
+            .Some(link)
+        }
+    }
+}
+
+fn check_owner_link(db: Site, dir: str, digest: str, now: u64) needs { std.sys.Fs } fails { Problem } {
     let bad = Problem { status: 410, error: "Owner link is invalid or expired. Run bloodwaffle login for a new one." }
-    let text = std.sys.Fs.read_text("$dir/login.json") ?? fail bad
-    let link = std.json.decode<LocalLink>(text) ?? fail bad
+    let .Some(link) = current_owner_link(dir) ?? fail bad else { fail bad }
     if now >= link.expires || digest != link.digest || db.ownerClaim == digest { fail bad }
-    // Commit the receipt and the session in the same atomic site update.
-    // A concurrently issued CLI link must never be removed by this request.
-    db.ownerClaim = digest.clone()
 }
 
 test "private storage loads and interrupted runs are reconciled" {
