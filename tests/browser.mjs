@@ -3870,6 +3870,255 @@ test("touch and keyboard menus expose actions and omit folds for archived childr
   assert(await toggle.evaluate((el) => document.activeElement === el));
 });
 
+test("review sizing keeps both columns usable and offers non-drag controls", async (t) => {
+  const { page } = await ownerPage(t);
+  const width = async (selector) =>
+    Math.round((await page.locator(selector).boundingBox()).width);
+  const rail = page.getByRole("separator", { name: "Navigation width" });
+  const review = page.getByRole("separator", { name: "Review width" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await click(page, "Files");
+  assert.equal(await width("#rail"), 248);
+  assert.equal(await width("#panel"), 524);
+  assert.equal(await width("#room"), 667);
+  await rail.press("End");
+  assert.equal(await width("#rail"), 320);
+  await review.press("End");
+  assert.equal(await width("#room"), 448);
+  await review.press("ArrowRight");
+  assert.equal(await width("#panel"), 655);
+  await page.reload();
+  await click(page, "Files");
+  assert.equal(await width("#panel"), 655);
+  await page.setViewportSize({ width: 1200, height: 680 });
+  await page.waitForFunction(
+    () => document.querySelector("#room").clientWidth === 448,
+  );
+  assert.equal(await width("#panel"), 431);
+  await review.press("Enter");
+  await click(page, "Smaller");
+  assert.equal(await width("#panel"), 415);
+  await click(page, "Larger");
+  assert.equal(await width("#panel"), 431);
+  await click(page, "Reset width");
+  assert.equal(await width("#panel"), 387);
+  await rail.press("Home");
+  assert.equal(await width("#rail"), 208);
+  const grip = await rail.boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(350, grip.y + 100);
+  await page.mouse.up();
+  assert.equal(await width("#rail"), 320);
+  await rail.dblclick();
+  assert.equal(await width("#rail"), 248);
+  await review.press("Home");
+  assert.equal(await width("#panel"), 360);
+  assert.equal(await review.getAttribute("aria-valuenow"), "360");
+});
+
+test("review history returns to the draft and only restores a safe root in the current project", async (t) => {
+  const fixture = await ownerPage(t);
+  const { page, folder } = fixture;
+  await repository(folder);
+  const { change } = await prepareProjectChange(t, fixture);
+  const url = page.url();
+  await page.locator("#prompt").fill("Private prompt");
+  await click(page, "Files");
+  await click(page, "note.txt");
+  await btn(page, "Download").waitFor();
+  assert.equal(page.url(), url);
+  assert.doesNotMatch(
+    await page.evaluate(() => JSON.stringify(history.state)),
+    /note\.txt|Private prompt|project/,
+  );
+  await page.goBack();
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.equal(page.url(), url);
+  assert.equal(await page.locator("#prompt").inputValue(), "Private prompt");
+  await page.goForward();
+  await btn(page, "Upload here").waitFor();
+  assert.equal(await btn(page, "Download").count(), 0);
+  await click(page, "Changes");
+  await page.locator("#panelbody .checkoutNote").waitFor();
+  await page.goBack();
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  await change();
+  await page.goForward();
+  await page.getByText(/Review unavailable/).waitFor();
+  assert.equal(await page.locator("#panel").isVisible(), false);
+  assert.equal(await page.locator("#prompt").inputValue(), "Private prompt");
+});
+
+test("the review overlay leaves one active reading surface and preserves a dirty document", async (t) => {
+  const { page } = await ownerPage(t);
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  await page.locator("#editor").fill("Keep this edit");
+  await click(page, "Files");
+  for (const width of [320, 760, 1024, 1199, 1200]) {
+    await page.setViewportSize({ width, height: 568 });
+    await page.waitForFunction(
+      (width) =>
+        document.querySelector("#room").inert === width < 1200 &&
+        !!document.querySelector("#rail").clientWidth === width >= 1024,
+      width,
+    );
+    const box = await btn(page, "Close panel").boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= width);
+  }
+  await page.goBack();
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#editor").inputValue(), "Keep this edit");
+  await page.goForward();
+  await btn(page, "Close panel").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#editor").inputValue(), "Keep this edit");
+  assert.equal(
+    await btn(page, "Files").evaluate((el) => el === document.activeElement),
+    true,
+  );
+});
+
+test("review width controls support a coarse pointer with storage blocked", async (t) => {
+  const { base, link } = await setup(t);
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, {
+    hasTouch: true,
+    viewport: { width: 1280, height: 800 },
+  });
+  page.setDefaultTimeout(6500);
+  await page.addInitScript(() =>
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    }),
+  );
+  await page.goto(base + "/#owner=" + link);
+  await btn(page, "Files").tap();
+  const grip = page.getByRole("separator", { name: "Review width" });
+  const value = async () => Number(await grip.getAttribute("aria-valuenow"));
+  const before = await value();
+  await grip.tap();
+  await btn(page, "Larger").tap();
+  assert.equal(await value(), before + 16);
+  await btn(page, "Reset width").tap();
+  assert.equal(await value(), before);
+  await page.setViewportSize({ width: 820, height: 1024 });
+  await btn(page, "Show sidebar").tap();
+  await btn(page, "Hide sidebar").tap();
+  await btn(page, "Close panel").tap();
+  await page.locator("#panel").waitFor({ state: "hidden" });
+});
+
+test("review history drops machine access even when Forward precedes the next poll", async (t) => {
+  const { page, api, base, folder } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const { token } = await api(owner, { op: "invite", id: 2, role: 2 });
+  const guest = await api("", { op: "join", token, name: "Reviewer" });
+  await api(owner, { op: "work", subject: guest.id, flag: true });
+  await writeFile(join(folder, "owner-notes.txt"), "Private context");
+  const peer = await anotherDevice(t, page, base + "/#2", guest.token);
+  let requests = 0;
+  peer.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON()?.op === "files")
+      requests++;
+  });
+  await click(peer, "Files");
+  await btn(peer, "owner-notes.txt").waitFor();
+  await peer.goBack();
+  await peer.locator("#panel").waitFor({ state: "hidden" });
+  await api(owner, { op: "work", subject: guest.id, flag: false });
+  await peer.goForward();
+  await peer.getByText(/Review unavailable/).waitFor();
+  assert.equal(await btn(peer, "Files").count(), 0);
+  assert.equal(await peer.locator("#panel").textContent(), "");
+  assert.equal(requests, 1);
+});
+
+test("review destinations keep the session draft while reading the current plan", async (t) => {
+  const { page, api, requests } = await ownerPage(t, {
+    respond: () => ({
+      text: "# Release\n\nRead the new guide.\n\n## Verification\nCheck it.",
+    }),
+  });
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "plan",
+    id: 2,
+    text: "Prepare release",
+  });
+  await click(page, "Prepare release");
+  await btn(page, "Review plan").waitFor();
+  await page.locator("#prompt").fill("My feedback");
+  await click(page, "Files");
+  await click(page.locator("#panel"), "Plan");
+  await page.locator("#panel").getByText("Read the new guide.").waitFor();
+  assert.equal(
+    await page.locator(".destinations [aria-current]").textContent(),
+    "Plan",
+  );
+  await page.goBack();
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#prompt").inputValue(), "My feedback");
+  assert.equal(new URL(page.url()).hash, "#" + id);
+  await page.goForward();
+  await page.locator("#panel").getByText("Read the new guide.").waitFor();
+  assert.equal(requests.length, 1);
+});
+
+test("review leaves the same message in view and ignores late file reads after switching", async (t) => {
+  const { page, api, folder } = await ownerPage(t);
+  const token = await browserToken(page);
+  await repository(folder);
+  const { destination: id } = await api(token, {
+    op: "message",
+    id: 2,
+    kind: "session",
+    requestId: "start",
+    text: "Read from here",
+  });
+  for (let i = 0; i < 20; i++)
+    await api(token, {
+      op: "message",
+      id,
+      requestId: "note" + i,
+      text:
+        "Message " +
+        i +
+        " · " +
+        "The release checklist will need a second look. ".repeat(6),
+    });
+  await page.setViewportSize({ width: 1280, height: 768 });
+  await click(page, "Read from here");
+  const message = page.locator("[data-event]").nth(6);
+  await message.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  const y = async () => Math.round((await message.boundingBox()).y);
+  const start = await y();
+  const { promise, resolve } = Promise.withResolvers();
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op === "files") await promise;
+    await route.continue();
+  });
+  const loaded = apiResponse(page, "files");
+  await click(page, "Files");
+  try {
+    await click(page, "Changes");
+    await page.locator("#panelbody .checkoutNote").waitFor();
+    assert.ok(Math.abs((await y()) - start) <= 1);
+  } finally {
+    resolve();
+  }
+  await loaded;
+  assert.equal(await btn(page, "Upload here").count(), 0);
+  await page.goBack();
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.ok(Math.abs((await y()) - start) <= 1);
+});
+
 test("panel toggles and prompt combobox follow keyboard selection and dismissal", async (t) => {
   const { page, api } = await ownerPage(t);
   await api(await browserToken(page), {

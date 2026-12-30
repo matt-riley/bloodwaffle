@@ -1,4 +1,5 @@
 import { activity, activityMarks, replyAnnouncement } from "./activity.js";
+import { setupPanes } from "./panes.js";
 import {
   downloadName,
   saveDownload,
@@ -19,6 +20,7 @@ const gate = $("#gate"),
   modal = $("#modal"),
   prompt = $("#prompt");
 const small = matchMedia("(max-width: 760px)");
+const drawer = matchMedia("(width < 1024px)");
 const names = ["None", "Viewer", "Participant", "Editor", "Admin"];
 const thinkingLabel = (t) =>
   t === "default" ? "Provider default" : t || "Inherit";
@@ -600,6 +602,7 @@ function signOut(message = "", remove = true) {
   sequence++;
   endNavigation();
   closePanel();
+  reviews.clear();
   for (const session of terminals.values()) disposeTerminal(session);
   stopWidget();
   auth = "";
@@ -803,7 +806,7 @@ async function boot(hash = location.hash) {
     else login("", link);
   } else if (auth) {
     const id = /^#[1-9]\d*$/.test(hash) ? Number(hash.slice(1)) : 0;
-    await navigate(Number.isSafeInteger(id) && id ? id : selected || 2, true);
+    return navigate(Number.isSafeInteger(id) && id ? id : selected || 2, true);
   } else login();
 }
 function purgeRevoked(next) {
@@ -825,6 +828,9 @@ function purgeRevoked(next) {
       disposeTerminal(session);
   }
   if (!reduced.size && !machine) return false;
+  for (const [key, review] of reviews)
+    if (machine || reduced.has(review.id) || reduced.has(review.document))
+      reviews.delete(key);
   const lost = (id) => (roles.get(id)?.role || 0) < 2;
   const inaccessible = (file) => file.document && !roles.has(file.document);
   // Keep the opaque document reference so a later send cannot silently
@@ -968,7 +974,7 @@ async function refresh(force = false, route = null) {
           });
         else drafts.delete(selected);
       }
-      closePanel();
+      closePanel(true);
       stopWidget();
       clearSuggestions();
       edit = null;
@@ -1033,6 +1039,8 @@ async function refresh(force = false, route = null) {
     model = overrides.model ?? state.model;
     level = overrides.thinking ?? state.thinking;
     if (!worker(p) && panel) closePanel();
+    if (panel === "plan" && planDocument()?.id !== activeReview?.document)
+      closePanel();
     saveTabDrafts();
     if (
       edit &&
@@ -1101,6 +1109,7 @@ async function navigate(id, replace = false, attempt = 0) {
     if (navigation === route) {
       sizePrompt();
       scrollToLatest();
+      return true;
     }
   } catch (error) {
     if (navigation !== route || !auth || !app.hidden) throw error;
@@ -1116,7 +1125,7 @@ async function navigate(id, replace = false, attempt = 0) {
     }
   }
 }
-window.addEventListener("popstate", () => run(boot));
+window.addEventListener("popstate", () => run(revisit));
 let pollTimer,
   pollGeneration = 0,
   offlineDelay = 0;
@@ -1153,7 +1162,7 @@ function sizePrompt() {
 }
 prompt.addEventListener("input", sizePrompt);
 function syncRail() {
-  const visible = small.matches
+  const visible = drawer.matches
     ? app.classList.contains("open")
     : !app.classList.contains("collapsed");
   for (const toggle of [
@@ -1171,10 +1180,10 @@ function setDrawer(open) {
   syncRail();
   $("#work").inert = open;
   if (open) $("#rail [data-act=rail]").focus();
-  else if (small.matches && $("#rail").contains(document.activeElement))
+  else if (drawer.matches && $("#rail").contains(document.activeElement))
     $("#bar .collapse")?.focus();
 }
-small.addEventListener("change", () => setDrawer(false));
+drawer.addEventListener("change", () => setDrawer(false));
 
 function branch(p, depth = 0) {
   const labels = activity(p, state);
@@ -1348,7 +1357,7 @@ function renderBar(p) {
         "Files",
         "file",
         "",
-        ["files", "changes"].includes(panel) ? "on" : "",
+        ["files", "changes", "plan"].includes(panel) ? "on" : "",
       ) +
       ib(
         "terminal",
@@ -3453,14 +3462,109 @@ const terminals = new Map();
 let shell,
   folderRoot = "",
   folderPath = "";
-function syncPanel() {
-  const overlay =
-    !!panel && getComputedStyle($("#panel")).position === "absolute";
-  $("#room").inert = overlay;
-  if (overlay && $("#room").contains(document.activeElement))
-    $("#panel [data-act=panel-close]")?.focus();
+const syncPanel = setupPanes(app, readLocal, writeLocal);
+
+// Keep the room in the URL. The opaque history handle resolves only during
+// this login in this tab, and only to a freshly authorised review root.
+const reviews = new Map();
+let activeReview,
+  restoringReview,
+  traversal = 0;
+function planDocument() {
+  const action = state.actions.find(
+    (a) => a.op === "open" && row(a.id)?.kind === "document",
+  );
+  return action && row(action.id);
 }
-new ResizeObserver(syncPanel).observe($("#work"));
+function rememberReview(kind) {
+  const current = reviews.get(history.state?.review);
+  const replace = current?.id === selected;
+  const key = replace ? history.state.review : crypto.randomUUID();
+  activeReview = {
+    id: selected,
+    instance,
+    folder: reviewFolder,
+    kind,
+    document: kind === "plan" ? planDocument()?.id : null,
+  };
+  reviews.set(key, activeReview);
+  if (reviews.size > 80) reviews.delete(reviews.keys().next().value);
+  if (!replace) history.pushState({ review: key }, "", routeUrl());
+}
+function dismissPanel() {
+  if (activeReview && activeReview === reviews.get(history.state?.review))
+    history.back();
+  else closePanel();
+}
+async function revisit() {
+  const visit = ++traversal;
+  const key = history.state?.review;
+  const target = reviews.get(key);
+  const same =
+    auth && !app.hidden && !navigation && location.hash === "#" + selected;
+  if (same && (key || activeReview || restoringReview) && !widgetDraft) {
+    // The dirty editor and conversation stay mounted across a pane change.
+    setDrawer(false);
+    modal.close();
+    closePanel(true);
+    if (!key) return;
+    restoringReview = visit;
+    try {
+      await refresh(true);
+    } finally {
+      if (restoringReview === visit) restoringReview = undefined;
+    }
+    if (visit !== traversal || history.state?.review !== key || navigation)
+      return;
+  } else {
+    if (
+      !(await boot()) ||
+      !key ||
+      visit !== traversal ||
+      navigation ||
+      !auth ||
+      app.hidden
+    )
+      return;
+  }
+  if (
+    !target ||
+    reviews.get(key) !== target ||
+    selected !== target.id ||
+    instance !== target.instance ||
+    state.folder !== target.folder ||
+    !worker(item()) ||
+    (target.kind === "plan" && target.document !== planDocument()?.id)
+  ) {
+    history.replaceState(null, "", routeUrl());
+    toast(
+      "Review unavailable. Check the current space and reopen review.",
+      true,
+    );
+    return;
+  }
+  history.replaceState({ review: key }, "", routeUrl());
+  reviewFolder = state.folder;
+  folderPath = "";
+  if (target.kind === "files") await files();
+  else if (target.kind === "changes") await changes();
+  else if (target.kind === "plan") await showPlan();
+}
+function readingAnchor() {
+  if (transcript.hidden || followTail) return;
+  const top = transcript.getBoundingClientRect().top;
+  for (const entry of transcript.querySelectorAll("[data-event]")) {
+    const box = entry.getBoundingClientRect();
+    if (box.bottom > top) return { entry, offset: box.top - top };
+  }
+}
+function restoreReading(anchor) {
+  if (anchor?.entry.isConnected)
+    transcript.scrollTop +=
+      anchor.entry.getBoundingClientRect().top -
+      transcript.getBoundingClientRect().top -
+      anchor.offset;
+}
 function disposeTerminal(session) {
   if (terminals.get(session.id) !== session) return;
   terminals.delete(session.id);
@@ -3494,7 +3598,9 @@ async function endTerminal() {
   if (shell === session) closePanel();
   disposeTerminal(session);
 }
-function closePanel() {
+function closePanel(transition = false) {
+  if (!panel) return;
+  const anchor = readingAnchor();
   const restore = panel === "terminal" ? "terminal" : "files";
   const returnFocus = $("#panel").contains(document.activeElement);
   if (shell) {
@@ -3503,38 +3609,111 @@ function closePanel() {
     s.resize.disconnect();
     if (s.ended) disposeTerminal(s);
   }
+  if (!transition && activeReview && history.state?.review)
+    history.replaceState(null, "", routeUrl());
+  activeReview = null;
+  if (!transition) reviewFolder = "";
   panel = "";
+  folderPath = folderRoot = reviewPath = reviewCommit = "";
   $("#panel").hidden = true;
   syncPanel();
+  restoreReading(anchor);
   $("#panel").replaceChildren();
   if (state) renderBar(item());
-  if (returnFocus) $('#bar [data-act="' + restore + '"]')?.focus();
+  if (returnFocus)
+    $('#bar [data-act="' + restore + '"]')?.focus({ preventScroll: true });
 }
 function panelBase(kind, title, back = false) {
+  const anchor = readingAnchor();
+  if (kind !== "terminal") rememberReview(kind);
   panel = kind;
   renderBar(item());
   $("#panel").hidden = false;
   const filesTab = kind === "files";
+  const pane =
+    kind === "changes"
+      ? "Changes"
+      : kind === "plan"
+        ? "Plan"
+        : filesTab
+          ? "Files"
+          : "Terminal";
+  const destinations = [
+    ["files", "browse", "Browse files"],
+    ["changes", "changes", "Changes"],
+    ...(planDocument() ? [["plan", "show-plan", "Plan"]] : []),
+  ];
+  $("#panel").setAttribute("aria-label", pane);
   $("#panel").innerHTML =
+    (kind !== "terminal"
+      ? '<nav class="destinations" aria-label="Review">' +
+        destinations
+          .map(
+            ([name, act, label]) =>
+              '<button data-act="' +
+              act +
+              '"' +
+              (kind === name ? ' aria-current="true"' : "") +
+              ">" +
+              label +
+              "</button>",
+          )
+          .join("") +
+        "</nav>"
+      : "") +
     '<div class="panelbar line">' +
     (back ? ib(filesTab ? "parent" : "review-back", "Back", "back") : "") +
-    icon(filesTab ? "file" : kind === "changes" ? "git" : "terminal") +
-    '<strong class="ellipsis">' +
+    icon(
+      filesTab
+        ? "file"
+        : kind === "changes"
+          ? "git"
+          : kind === "plan"
+            ? "list"
+            : "terminal",
+    ) +
+    '<strong class="ellipsis" title="' +
+    esc(title) +
+    '">' +
     esc(title) +
     '</strong><span class="end"></span>' +
-    (filesTab
-      ? button("changes", "Changes", "git", "", "small")
-      : kind === "changes"
-        ? button("browse", "Browse", "file", "", "small")
-        : "") +
     (kind === "terminal"
       ? button("term-end", "End terminal", "stop", "", "small danger")
       : ib("reload-panel", "Refresh", "refresh")) +
     ib("panel-close", "Close panel", "close") +
     '</div><div id="panelbody"></div>';
   syncPanel();
+  restoreReading(anchor);
   $("#panel [data-act=panel-close]").focus();
   return $("#panelbody");
+}
+async function showPlan() {
+  const plan = planDocument();
+  if (!plan || !worker(item())) return;
+  closePanel(true);
+  const el = panelBase("plan", "Plan · v" + plan.version);
+  el.textContent = "Reading plan…";
+  try {
+    const snapshot = await api("state", { id: plan.id });
+    if (!el.isConnected) return;
+    if (
+      snapshot.selected !== plan.id ||
+      snapshot.instance !== instance ||
+      planDocument()?.version !== plan.version ||
+      snapshot.rows.find((r) => r.id === plan.id)?.version !== plan.version
+    ) {
+      el.textContent =
+        "This plan changed. Refresh to see the current revision.";
+      return;
+    }
+    el.innerHTML =
+      button("open", "Open plan document", "file", plan.id, "outline") +
+      '<article class="prose">' +
+      markdown(snapshot.html) +
+      "</article>";
+  } catch (error) {
+    await panelError(el, error);
+  }
 }
 async function panelError(el, error) {
   if (!el.isConnected) return;
@@ -3559,7 +3738,7 @@ async function changes(commit = "", path = "") {
   const id = selected,
     folder = reviewFolder,
     run = state.lastRun;
-  closePanel();
+  closePanel(true);
   reviewCommit = commit;
   reviewPath = path;
   const el = panelBase(
@@ -3726,12 +3905,12 @@ async function files(path = "") {
   const id = selected;
   // Carry the folder shown in Files through all subsequent Changes views.
   // Use the separate folderRoot token for file transfers.
-  reviewFolder = state.folder;
-  closePanel();
+  if (!activeReview) reviewFolder = state.folder;
+  closePanel(true);
   const el = panelBase("files", path || "Files", !!path);
   folderPath = path;
   try {
-    const r = await api("files", { id, text: path });
+    const r = await api("files", { id, text: path, folder: reviewFolder });
     if (!el.isConnected || id !== selected) return;
     folderRoot = r.root;
     if (r.directory) {
@@ -3782,7 +3961,7 @@ async function files(path = "") {
       el.append(pre);
     }
   } catch (e) {
-    el.textContent = e.message;
+    await panelError(el, e);
   }
 }
 function loadScript(src) {
@@ -3982,7 +4161,7 @@ async function act(key, value, size) {
       if (canLeaveWidget()) modal.close();
       break;
     case "rail":
-      if (small.matches) setDrawer(!app.classList.contains("open"));
+      if (drawer.matches) setDrawer(!app.classList.contains("open"));
       else {
         app.classList.toggle("collapsed");
         syncRail();
@@ -4412,12 +4591,16 @@ async function act(key, value, size) {
       await copy(edit.text);
       break;
     case "files":
-      if (panel === "files" || panel === "changes") closePanel();
+      if (activeReview) dismissPanel();
       else await files();
       break;
     case "reload-panel":
       if (panel === "changes") await changes(reviewCommit, reviewPath);
+      else if (panel === "plan") await showPlan();
       else await files(folderPath);
+      break;
+    case "show-plan":
+      await showPlan();
       break;
     case "browse":
       await files(folderPath);
@@ -4447,7 +4630,7 @@ async function act(key, value, size) {
       else await terminal();
       break;
     case "panel-close":
-      closePanel();
+      dismissPanel();
       break;
     case "parent":
       await files(folderPath.split("/").slice(0, -1).join("/"));
@@ -4487,7 +4670,7 @@ document.addEventListener("keydown", (e) => {
     if (app.classList.contains("open")) {
       setDrawer(false);
       $("#bar .collapse").focus();
-    } else if (panel) closePanel();
+    } else if (panel) dismissPanel();
   }
 });
 for (const elem of document.querySelectorAll("[data-icon]"))
