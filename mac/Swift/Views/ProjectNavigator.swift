@@ -71,6 +71,11 @@ private struct ProjectNavigator: View {
     private struct Row {
         let path: String
         var hit: ProjectResults.Hit?
+
+        var label: String {
+            guard let hit else { return path }
+            return "\(path), line \(hit.line), \(hit.snippet)"
+        }
     }
 
     private var active: Bool {
@@ -97,7 +102,7 @@ private struct ProjectNavigator: View {
                     .frame(height: 26).id(query.mode)
                 if query.mode == .text {
                     Toggle("Aa", isOn: $query.caseSensitive).help("Match case").accessibilityLabel("Match case")
-                    Toggle("Word", isOn: $query.wholeWord).help("Whole word")
+                    Toggle("Word", isOn: $query.wholeWord).help("Whole word").accessibilityLabel("Whole word")
                     Toggle(".*", isOn: $query.useRegex).help("Regular expression").accessibilityLabel("Regular expression")
                 }
             }.toggleStyle(.button)
@@ -169,6 +174,9 @@ private struct ProjectNavigator: View {
                             .background(selection == index ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                         }.buttonStyle(.plain).id(index).help(row.path)
+                            .accessibilityLabel(Text(verbatim: row.label))
+                            .accessibilityValue("\(index + 1) of \(rows.count)")
+                            .accessibilityAddTraits(selection == index ? .isSelected : [])
                     }
                 }
             }
@@ -217,8 +225,10 @@ private struct ProjectNavigator: View {
     }
 
     private func move(_ delta: Int) {
-        guard !rows.isEmpty else { return }
+        guard active, loaded == query, !rows.isEmpty else { return }
         selection = min(rows.count - 1, max(0, selection + delta))
+        // The text field keeps keyboard focus during arrow-key navigation.
+        AccessibilityNotification.Announcement("\(selection + 1) of \(rows.count), \(rows[selection].label)").post()
     }
 
     private func choose() {

@@ -62,7 +62,7 @@ struct EditorTextView: NSViewRepresentable {
         view.textContainerInset = NSSize(width: 8, height: 10)
         view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         view.isEditable = editable
-        view.setAccessibilityLabel(path == nil ? "Document text" : "File contents")
+        view.labelBuffer(path: path)
         view.delegate = delegate
         view.string = text
         view.setSelectedRange(NSRange(location: 0, length: 0))
@@ -197,6 +197,23 @@ private struct Buffer {
 final class WorkspaceTextView: NSTextView {
     private var lastJump: UUID?
 
+    // Let AppKit route ⌘F to the focused editor. Search fields, the
+    // composer and other responders do not implement this action.
+    static func findMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Find…", action: #selector(findInBuffer(_:)), keyEquivalent: "f")
+        item.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
+        return item
+    }
+
+    @objc private func findInBuffer(_ sender: NSMenuItem) {
+        performTextFinderAction(sender)
+    }
+
+    func labelBuffer(path: String?, pane: String? = nil) {
+        let contents = path.map { "File contents, " + $0 } ?? "Document text"
+        setAccessibilityLabel([pane, contents].compactMap { $0 }.joined(separator: ", "))
+    }
+
     // Keep the user's viewport while changing a resolution. Navigating to
     // a different hunk still selects and centres it via its own jump ID.
     func updatePreview(_ text: String, in scroll: NSScrollView) {
@@ -254,22 +271,56 @@ final class WorkspaceTextView: NSTextView {
         return success
     }
 
-    var syntax: SourceSyntax?
+    var syntax: SourceSyntax? { didSet { invalidateHighlight() } }
     private var coloring: Task<Void, Never>?
+    private var generation: UInt64 = 0
+    private weak var observedStorage: NSTextStorage?
+
+    private func invalidateHighlight() {
+        generation &+= 1
+        coloring?.cancel()
+        coloring = nil
+    }
+
+    // TextKit also receives direct replacements and undo edits that bypass
+    // didChangeText. Even replacing A with B and back to A invalidates A.
+    @objc private func storageEdited(_ note: Notification) {
+        if let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) {
+            invalidateHighlight()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { invalidateHighlight() }
+        else { highlight() }
+    }
 
     // Temporary attributes never touch the draft, selection or undo stack.
-    func highlight(debounce: Bool = false) {
-        guard let syntax else { return }
-        coloring?.cancel()
+    @discardableResult
+    func highlight(debounce: Bool = false) -> Task<Void, Never>? {
+        invalidateHighlight()
+        guard let syntax, let storage = textStorage else { return nil }
+        if observedStorage !== storage {
+            let name = NSTextStorage.didProcessEditingNotification
+            NotificationCenter.default.removeObserver(self, name: name, object: observedStorage)
+            observedStorage = storage
+            NotificationCenter.default.addObserver(self, selector: #selector(storageEdited(_:)), name: name, object: storage)
+        }
+        let revision = generation
         let source = string
-        coloring = Task { [weak self] in
+        coloring = Task { [weak self, weak storage] in
             if debounce {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             }
+            guard !Task.isCancelled else { return }
             let spans = await Task.detached(priority: .userInitiated) { syntax.spans(source) }.value
-            guard !Task.isCancelled, let self, let layout = layoutManager else { return }
-            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: source.utf16.count))
+            guard !Task.isCancelled, let self, revision == generation, let storage,
+                  let layout = layoutManager, layout.textStorage === storage, textStorage === storage,
+                  source.utf16.count == storage.length, source.utf16.elementsEqual(storage.string.utf16) else { return }
+            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: storage.length))
             for span in spans {
+                guard NSMaxRange(span.range) <= storage.length else { continue }
                 let color: NSColor = switch span.style {
                 case .comment: .secondaryLabelColor
                 case .keyword: .systemPurple
@@ -282,6 +333,7 @@ final class WorkspaceTextView: NSTextView {
                 layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: span.range)
             }
         }
+        return coloring
     }
 
     var changed: ((String) -> Void)?

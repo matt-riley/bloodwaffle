@@ -65,6 +65,7 @@ struct ProjectEditorHost: NSViewRepresentable {
         let surface = tab.surface
         let view = surface.view
         let scroll = surface.scroll
+        view.labelBuffer(path: tab.path, pane: editor.split ? (isRight ? "Right pane" : "Left pane") : nil)
         if scroll.superview !== host {
             host.subviews.forEach { $0.removeFromSuperview() }
             scroll.removeFromSuperview()

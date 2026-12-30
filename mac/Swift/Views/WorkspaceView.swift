@@ -82,10 +82,10 @@ struct WorkspaceView: View {
                             .help("Settings (⌘,)").accessibilityLabel("Settings")
                             .disabled(store.busy || store.offline != nil)
                             Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                                .help("Reload (⌘R)")
+                                .help("Reload (⌘R)").accessibilityLabel("Reload workspace")
                             Button { inspector.toggle() } label: { Image(systemName: "sidebar.right") }
                                 .keyboardShortcut("i", modifiers: [.command, .option])
-                                .help("Toggle inspector")
+                                .help("Toggle inspector").accessibilityLabel(inspector ? "Hide inspector" : "Show inspector")
                         }
                         .buttonStyle(.borderless).padding(.horizontal, 18).frame(height: 48)
                         Divider()
