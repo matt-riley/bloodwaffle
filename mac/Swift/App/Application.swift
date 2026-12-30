@@ -502,6 +502,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         guard item.action == #selector(command(_:)) else { return true }
         guard let store = commandTarget, let action = WorkspaceCommand(rawValue: item.tag) else { return false }
+        if action == .terminal { item.title = action.label(in: store) }
         return action.enabled(in: store)
     }
 

@@ -64,6 +64,7 @@ struct ProjectEditorHost: NSViewRepresentable {
 
     final class Host: NSView {
         var focusID: UUID?
+        var acceptsFocus = false
     }
 
     func makeNSView(context: Context) -> Host { Host() }
@@ -85,6 +86,7 @@ struct ProjectEditorHost: NSViewRepresentable {
             host.focusID = nil
         }
         host.isHidden = !visible
+        host.acceptsFocus = visible && enabled
         if !visible {
             if let responder = host.window?.firstResponder as? NSView, responder.isDescendant(of: host) {
                 host.window?.makeFirstResponder(nil)
@@ -93,6 +95,9 @@ struct ProjectEditorHost: NSViewRepresentable {
             return
         }
         view.isEditable = enabled && !tab.base.readOnly
+        // The maximised terminal disables its sibling without unmounting it.
+        // A pending editor jump must not take keyboard input from the shell.
+        guard enabled else { return }
         view.focused = { [weak editor, weak tab] in
             // AppKit may initially propose the first text view. A pending
             // jump takes precedence and must not clear the forward history.
@@ -106,7 +111,7 @@ struct ProjectEditorHost: NSViewRepresentable {
         host.focusID = request
         DispatchQueue.main.async { [weak host, weak tab, weak editor] in
             guard let host, let tab, let editor, editor.focusID == request,
-                  host.focusID == request, !host.isHiddenOrHasHiddenAncestor,
+                  host.focusID == request, host.acceptsFocus, !host.isHiddenOrHasHiddenAncestor,
                   scroll.superview === host, let window = host.window, window.attachedSheet == nil else { return }
             let active = editor.active === tab
             if let jump = tab.pendingJump {

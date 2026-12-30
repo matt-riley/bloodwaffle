@@ -151,3 +151,166 @@ export function setupPanes(app, read, write) {
   sync();
   return sync;
 }
+
+// The dock stays in the work column. Keep one preference through temporary
+// constraints (the visual keyboard, zoom, sidebars and maximise).
+export function terminalDock(read, write) {
+  const dock = document.getElementById("terminalDock"),
+    work = document.getElementById("work"),
+    panes = document.getElementById("panes"),
+    bar = dock.querySelector(".terminalBar"),
+    grip = document.getElementById("terminalGrip"),
+    size = dock.querySelector("[data-act=term-size]"),
+    hide = dock.querySelector("[data-act=term-hide]"),
+    key = "bloodwaffle.terminalHeight";
+  const clamp = (v, max) => Math.min(max, Math.max(140, Math.round(v)));
+  let preferred = Number(read(key)) || 220,
+    maximised = false,
+    current,
+    limit,
+    drag,
+    frame;
+  function fit() {
+    const room =
+      work.clientHeight - document.getElementById("bar").offsetHeight;
+    limit = Math.max(140, room - 236);
+    current = clamp(preferred, limit);
+    const narrow =
+      work.clientWidth < 760 || room < 376 || bar.offsetHeight + 60 > current;
+    const full = !dock.hidden && (maximised || narrow);
+    panes.inert = full;
+    work.classList.toggle("terminalFull", full);
+    if (dock.hidden) return;
+    grip.hidden = full;
+    size.hidden = narrow;
+    size.textContent = maximised ? "Restore" : "Maximise";
+    size.setAttribute("aria-label", size.textContent + " terminal");
+    hide.textContent = narrow ? "Return" : "Hide";
+    hide.setAttribute(
+      "aria-label",
+      narrow ? "Return to work" : "Hide terminal",
+    );
+    hide.title = "Return to work (F6 from shell). Hidden shells can expire.";
+    dock.style.height = current + "px";
+    grip.setAttribute("aria-valuemin", 140);
+    grip.setAttribute("aria-valuemax", limit);
+    grip.setAttribute("aria-valuenow", current);
+    grip.setAttribute("aria-valuetext", current + " pixels");
+  }
+  function resize(value, persist = true) {
+    preferred = clamp(value, limit);
+    if (persist) write(key, String(preferred));
+    fit();
+  }
+  grip.onkeydown = (e) => {
+    const value = {
+      ArrowUp: current + 16,
+      ArrowDown: current - 16,
+      Home: 140,
+      End: limit,
+      Enter: 220,
+    }[e.key];
+    if (typeof value !== "number") return;
+    e.preventDefault();
+    resize(value);
+  };
+  grip.onpointerdown = (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    grip.setPointerCapture(e.pointerId);
+    drag = e.clientY + current;
+  };
+  grip.onpointermove = (e) => {
+    if (grip.hasPointerCapture(e.pointerId)) resize(drag - e.clientY, false);
+  };
+  grip.onpointerup = (e) => {
+    if (grip.hasPointerCapture(e.pointerId)) resize(drag - e.clientY);
+  };
+  grip.ondblclick = () => resize(220);
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(fit);
+  });
+  observer.observe(work);
+  observer.observe(bar);
+  return {
+    show(visible) {
+      dock.hidden = !visible;
+      if (!visible) maximised = false;
+      fit();
+    },
+    toggle() {
+      maximised = !maximised;
+      fit();
+    },
+  };
+}
+
+export function terminalColors() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  const background = dark ? "#1b161b" : "#fcf9f5";
+  const foreground = dark ? "#faf3ef" : "#271a21";
+  const ansi = dark
+    ? [
+        "#8e828d",
+        "#ff8797",
+        "#78d5a3",
+        "#efc36c",
+        "#8bbdff",
+        "#d2a4ed",
+        "#71d6db",
+        "#e5dce1",
+        "#a99fa9",
+        "#ffadbc",
+        "#a1efbf",
+        "#ffe199",
+        "#b0d1ff",
+        "#ecc2ff",
+        "#a3f4f4",
+        "#ffffff",
+      ]
+    : [
+        "#211a20",
+        "#a4213b",
+        "#14603a",
+        "#79510b",
+        "#23558c",
+        "#734089",
+        "#026166",
+        "#776c74",
+        "#534651",
+        "#c02844",
+        "#00744c",
+        "#925e00",
+        "#1867b1",
+        "#9244a4",
+        "#00767a",
+        "#62585d",
+      ];
+  const names = [
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "white",
+  ];
+  return {
+    background,
+    foreground,
+    cursor: foreground,
+    cursorAccent: background,
+    selectionBackground: dark ? "#543755" : "#f8d9cb",
+    selectionForeground: foreground,
+    ...Object.fromEntries(
+      ansi.map((value, i) => {
+        const name = names[i % 8];
+        return [
+          i < 8 ? name : "bright" + name[0].toUpperCase() + name.slice(1),
+          value,
+        ];
+      }),
+    ),
+  };
+}

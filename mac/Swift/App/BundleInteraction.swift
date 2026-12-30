@@ -100,6 +100,42 @@ struct BundleInteraction {
         guard let state = store.detail else { throw ClientError.malformed }
         defer { window.orderOut(nil) }
         switch scenario {
+        case "terminal":
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+            WorkspaceCommand.terminal.perform(in: store)
+            guard let shell = store.terminal else { throw ClientError.malformed }
+            try await wait("Terminal did not connect.") { shell.connected && find("terminalSurface", in: window.contentView) != nil }
+            shell.send("export BW_PROOF=kept\r")
+            try await press("terminalLarger")
+            try await wait("Terminal zoom did not reach Ghostty.") { find("terminalSize-14", in: window.contentView) != nil }
+            try await press("terminalMaximise")
+            try await wait("Terminal did not maximise.") {
+                shell.maximised && (find("terminalSurface", in: window.contentView)?.bounds.height ?? 0) > 400
+            }
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+            try await wait("The maximised terminal did not fit the smaller window.") {
+                guard shell === store.terminal, shell.maximised, window.frame.width == 810,
+                      let surface = find("terminalSurface", in: window.contentView) else { return false }
+                let area = surface.convert(surface.bounds, to: nil)
+                return area.height > 300 && window.contentLayoutRect.contains(area)
+            }
+            try await press("terminalSize-14")
+            try await wait("Terminal zoom did not reset.") { find("terminalSize-13", in: window.contentView) != nil }
+            try await press("terminalMaximise")
+            try await wait("Terminal did not restore.") {
+                !shell.maximised && (find("terminalSurface", in: window.contentView)?.bounds.height ?? 500) < 220
+            }
+            try await press("terminalEnd")
+            try await wait("End shell omitted review.") { shell.confirmEnd }
+            shell.confirmEnd = false
+            try await wait("Terminal did not cancel End shell.") { window.attachedSheet == nil && !shell.confirmEnd }
+            guard shell === store.terminal, !shell.ended else { throw ClientError.malformed }
+            shell.send("echo $BW_PROOF >> terminal-session; exit\r")
+            try await wait("Terminal did not exit.") { shell.ended && shell.failure == nil }
+            store.closeTerminal()
         case "reading":
             guard state.current?.kind == "session", state.events.contains(where: { $0.kind == "assistant" }) else {
                 throw ClientError.rejected("The mixed reply was missing.")
@@ -146,7 +182,7 @@ struct BundleInteraction {
             window.ignoresMouseEvents = true
             window.orderBack(nil)
             var previousViewport: NSSize?
-            for (width, height) in [(1440, 900), (810, 520), (1190, 700)] {
+            for (width, height) in [(1440, 900), (810, 520), (1190, 700), (810, 520), (1190, 780)] {
                 let size = NSSize(width: width, height: height)
                 window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
                 if width == 1440 {

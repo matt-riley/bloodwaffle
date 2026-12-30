@@ -119,7 +119,7 @@ test("a hidden tab drains a busy PTY without keeping it active and resumes foreg
     assert(packet && packet.kind !== "drain");
     timings.push((packet.echoAt - start).toFixed(2));
   }
-  await click(page, "End terminal");
+  await endShell(page);
   t.diagnostic(
     "Idle exchanges in 1.7s foreground/hidden " +
       foreground.length +
@@ -194,7 +194,7 @@ test("terminal retries a lost acknowledgement in the same shell exactly once", a
     await page.keyboard.press("Enter");
     await page.waitForTimeout(350);
     assert.equal(exchanges, count);
-    await click(page, "Close panel");
+    await click(page, "Hide terminal");
   } finally {
     await browser.close();
   }
@@ -296,7 +296,7 @@ test("terminal opening keeps the original folder while loading scripts across a 
   await click(page, "Terminal");
   await page.locator(".xterm-screen").waitFor();
   assert.equal((await opened).request().postDataJSON().folder, other);
-  await click(page, "End terminal");
+  await endShell(page);
 });
 
 test("terminal opening cannot start a shell on a replacement server", async (t) => {
@@ -316,7 +316,7 @@ test("terminal opening cannot start a shell on a replacement server", async (t) 
   await click(page, "Terminal");
   await page.locator(".xterm-screen").waitFor();
   assert.ok(posts[1].root && posts[1].root !== original);
-  await click(page, "End terminal");
+  await endShell(page);
 });
 
 test(
@@ -351,8 +351,8 @@ test(
     try {
       await click(page, "Terminal");
       await packet;
-      await click(page, "End terminal");
-      const end = btn(page, "End terminal");
+      await endShell(page);
+      const end = btn(page, "End shell…");
       const disabled = await end.isDisabled();
       releasePacket();
       await close;
@@ -363,7 +363,7 @@ test(
       );
       await end.evaluate((button) => button.click());
       releaseClose();
-      await page.locator("#panel").waitFor({ state: "hidden" });
+      await page.locator("#terminalDock").waitFor({ state: "hidden" });
       assert.deepEqual(order, ["packet 200", "close"]);
       assert.ok(disabled);
     } finally {
@@ -391,12 +391,12 @@ test("a failed terminal close resumes the same shell and permits a retry", async
   });
   await click(page, "Terminal");
   await page.locator(".xterm-screen").waitFor();
-  await click(page, "End terminal");
+  await endShell(page);
   await page
     .locator("#toast")
     .filter({ hasText: "Close unavailable" })
     .waitFor();
-  assert.ok(await btn(page, "End terminal").isEnabled());
+  assert.ok(await btn(page, "End shell…").isEnabled());
   await page.locator(".xterm-helper-textarea").focus();
   await page.keyboard.type("printf ready > resumed");
   await page.keyboard.press("Enter");
@@ -405,8 +405,8 @@ test("a failed terminal close resumes the same shell and permits a retry", async
       (await readFile(join(folder, "resumed"), "utf8").catch(() => "")) ===
       "ready",
   );
-  await click(page, "End terminal");
-  await page.locator("#panel").waitFor({ state: "hidden" });
+  await endShell(page);
+  await page.locator("#terminalDock").waitFor({ state: "hidden" });
   assert.deepEqual([opens, closes], [1, 2]);
 });
 
@@ -425,15 +425,16 @@ test("hiding a terminal keeps its shell through Escape, a file attachment and na
   await page.locator(".xterm-screen").waitFor();
   await page.keyboard.type("export BW_TEST=retained");
   await page.keyboard.press("Enter");
-  await btn(page, "Close panel").focus();
+  await btn(page, "Hide terminal").focus();
   await page.keyboard.press("Escape");
-  await page.locator("#panel").waitFor({ state: "hidden" });
+  await page.locator("#terminalDock").waitFor({ state: "hidden" });
   await click(page, "Terminal");
   await page.locator(".xterm-screen").waitFor();
   await click(page, "Attach files");
   await click(page, "Browse project files");
   await click(page, "note.txt");
   await click(page, "Attach to prompt");
+  await click(page, "Hide terminal");
   await click(page, "Terminal");
   await page.locator(".xterm-screen").waitFor();
   await click(page, "Welcome");
@@ -456,8 +457,8 @@ test("hiding a terminal keeps its shell through Escape, a file attachment and na
     (await readFile(join(folder, "shell-state"), "utf8")).trim(),
     "retained",
   );
-  await click(page, "End terminal");
-  await page.locator("#panel").waitFor({ state: "hidden" });
+  await endShell(page);
+  await page.locator("#terminalDock").waitFor({ state: "hidden" });
   assert.deepEqual(actions, ["term-open", "term-close"]);
 });
 
@@ -494,4 +495,198 @@ test("owner sees capacity, cancels removal and then frees a blocked account and 
   await page.getByText("Remove group Team?", { exact: true }).waitFor();
   await click(page, "Remove group");
   await page.getByText(/0 of 128 groups/).waitFor();
+});
+
+async function endShell(page) {
+  await click(page, "End shell…");
+  await click(page, "End shell");
+}
+
+test("terminal dock refits one shell and gives Escape to the foreground program", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const actions = [],
+    sizes = new Set();
+  page.on("request", (r) => {
+    if (!r.url().endsWith("/api")) return;
+    const body = r.postDataJSON();
+    if (body.op === "term") sizes.add(body.subject + "x" + body.version);
+    if (["term-open", "term-close"].includes(body.op)) actions.push(body.op);
+  });
+  await click(page, "Terminal");
+  const dock = page.locator("#terminalDock");
+  const input = page.locator(".xterm-helper-textarea");
+  await input.waitFor();
+  const toggle = btn(page, "Terminal");
+  assert.equal(await toggle.getAttribute("aria-controls"), "terminalDock");
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  await input.evaluate((x) => (x.dataset.original = "yes"));
+  assert.equal((await dock.boundingBox()).height, 220);
+  await page.keyboard.type(
+    "stty -icanon min 1 -echo; printf ready > waiting; dd bs=1 count=1 of=escape 2>/dev/null; stty sane",
+  );
+  await page.keyboard.press("Enter");
+  await until(() => readFile(join(folder, "waiting"), "utf8").catch(() => ""));
+  await page.keyboard.press("Escape");
+  await until(
+    async () =>
+      (await readFile(join(folder, "escape"), "utf8").catch(() => "")) ===
+      "\u001b",
+  );
+  await page.keyboard.press("F6");
+  assert.equal(
+    await btn(page, "Hide terminal").evaluate(
+      (b) => b === document.activeElement,
+    ),
+    true,
+  );
+  await click(page, "End shell…");
+  await click(page, "Cancel");
+  await page.waitForFunction(() =>
+    document.activeElement.matches(".xterm-helper-textarea"),
+  );
+  // The dialog's close event can arrive after focus has moved to the grip.
+  await click(page, "End shell…");
+  await page.locator("#modal").evaluate((dialog) => {
+    const observer = new MutationObserver(() => {
+      if (dialog.open) return;
+      observer.disconnect();
+      document.querySelector("#terminalGrip").focus();
+    });
+    observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    dialog.addEventListener("close", () => (dialog.dataset.closed = "yes"), {
+      once: true,
+    });
+  });
+  await click(page, "Cancel");
+  await page
+    .locator('#modal[data-closed="yes"]')
+    .waitFor({ state: "attached" });
+  assert.equal(
+    await page.evaluate(() => document.activeElement.id),
+    "terminalGrip",
+  );
+  await page.keyboard.press("Home");
+  await until(async () => (await dock.boundingBox()).height === 140);
+  await until(() => sizes.size > 1);
+  await click(page, "Increase terminal text");
+  await click(page, "Maximise terminal");
+  await until(async () => (await dock.boundingBox()).height > 700);
+  await until(() => sizes.size > 2);
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await until(
+    async () =>
+      await page
+        .locator(".shell")
+        .evaluate(
+          (x) => getComputedStyle(x).backgroundColor === "rgb(27, 22, 27)",
+        ),
+  );
+  await page.waitForFunction(() =>
+    [".xterm-viewport", ".xterm-screen"].every(
+      (s) =>
+        getComputedStyle(document.querySelector(s)).backgroundColor ===
+        "rgb(27, 22, 27)",
+    ),
+  );
+  await click(page, "Screen reader output");
+  await page
+    .locator(".xterm-accessibility-tree")
+    .waitFor({ state: "attached" });
+  await input.focus();
+  await page.keyboard.type("printf 'read=%s\\n' active");
+  await page.keyboard.press("Enter");
+  await until(async () =>
+    (await page.locator(".xterm-accessibility-tree").textContent()).includes(
+      "read=active",
+    ),
+  );
+  await click(page, "Restore terminal");
+  await page.setViewportSize({ width: 320, height: 560 });
+  await btn(page, "Return to work").waitFor();
+  assert.ok(await dock.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.waitForFunction(
+    () => {
+      const shell = document.querySelector(".shell").getBoundingClientRect();
+      const screen = document
+        .querySelector(".xterm-screen")
+        .getBoundingClientRect();
+      return screen.bottom <= shell.bottom && screen.right <= shell.right;
+    },
+    null,
+    { timeout: 3500 },
+  );
+  await click(page, "Return to work");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await click(page, "Terminal");
+  await input.waitFor();
+  assert.equal(await input.getAttribute("data-original"), "yes");
+  await page.keyboard.type("printf x >> typed");
+  await page.keyboard.press("Enter");
+  await until(() => readFile(join(folder, "typed"), "utf8").catch(() => ""));
+  assert.equal(await readFile(join(folder, "typed"), "utf8"), "x");
+  await endShell(page);
+  await dock.waitFor({ state: "hidden" });
+  assert.deepEqual(actions, ["term-open", "term-close"]);
+});
+
+test("terminal input failure stays visible and does not replay the failed command", async (t) => {
+  const { page } = await ownerPage(t);
+  let writes = 0;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "term" && body.text) {
+      writes++;
+      allowApiFailure(page, "term", 409);
+      return route.fulfill({
+        status: 409,
+        json: {
+          error:
+            "Terminal input failed. Some input may have reached the shell.",
+        },
+      });
+    }
+    await route.continue();
+  });
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await page.keyboard.type("x");
+  await page.getByText(/Terminal input failed/).waitFor();
+  await btn(page, "Restart shell").waitFor();
+  await page.keyboard.type("y");
+  await page.keyboard.press("Enter");
+  await click(page, "Hide terminal");
+  await click(page, "Terminal");
+  await page.getByText(/Input delivery is uncertain/).waitFor();
+  assert.equal(writes, 1);
+});
+
+test("hidden terminal expiry needs a deliberate restart and never sends input to a new shell", async (t) => {
+  const { page } = await ownerPage(t);
+  let expire = false,
+    opens = 0,
+    expired = false;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "term-open") opens++;
+    if (body.op === "term" && expire && !expired) {
+      expired = true;
+      allowApiFailure(page, "term", 404);
+      return route.fulfill({ status: 404, json: { error: "Shell expired" } });
+    }
+    await route.continue();
+  });
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await click(page, "Hide terminal");
+  expire = true;
+  await until(() => expired);
+  await click(page, "Terminal");
+  await btn(page, "Restart shell").waitFor();
+  assert.equal(opens, 1);
+  await click(page, "Restart shell");
+  await page.locator(".xterm-screen").waitFor();
+  assert.equal(opens, 2);
+  await endShell(page);
 });

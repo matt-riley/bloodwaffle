@@ -176,6 +176,7 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await a.keyboard.press("Enter");
     await a.waitForTimeout(350);
     await snap(a, "terminal");
+    await click(a, "Hide terminal");
     await click(a, "Close panel");
     await click(a, "Welcome");
     await click(a, "Edit");

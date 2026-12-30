@@ -284,9 +284,26 @@ final class WorkspaceStore {
 
     func openTerminal() {
         guard let state = detail, state.canReview, !closed, offline == nil else { return }
+        if let terminal, !terminal.ended {
+            terminal.focusRequest += 1
+            return
+        }
         closeTerminal()
         terminal = TerminalSession(api: api, id: state.selected, folder: state.folder, instance: instance)
+        terminal?.workFocus.capture(selection, window: window)
         terminal?.setVisible(activity.visible)
+    }
+
+    func returnFromTerminal() {
+        guard let session = terminal else { return }
+        session.maximised = false
+        Task { @MainActor in
+            await Task.yield()
+            guard terminal === session, !closed, window?.attachedSheet == nil else { return }
+            window?.makeFirstResponder(nil)
+            session.workFocus.restore(selection)
+            if window?.firstResponder === window { focusComposer += 1 }
+        }
     }
 
     func closeTerminal() {

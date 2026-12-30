@@ -373,4 +373,13 @@ describe("mac interactions", { concurrency: 3 }, () => {
         "// " + path + "\n",
       );
   });
+
+  test("Terminal keeps the live shell across zoom, maximise, restore and a cancelled End", async (t) => {
+    const site = await agent(t, { executable });
+    await interact(site, "terminal");
+    assert.equal(
+      await readFile(join(site.folder, "terminal-session"), "utf8"),
+      "kept\n",
+    );
+  });
 });

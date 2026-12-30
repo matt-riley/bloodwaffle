@@ -211,7 +211,7 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .quickOpen: ("Quick Open…", "p")
         case .projectSearch: ("Search Project…", "f")
         case .focusEditor: ("Focus Editor", "e")
-        case .terminal: ("Toggle Terminal", "`")
+        case .terminal: ("Open Terminal", "`")
         case .newSession: ("New Session…", "n")
         case .newDocument: ("New Document…", "d")
         case .checklist: ("Shared Checklist…", "")
@@ -243,7 +243,10 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .files:
             !store.showingEditor && store.showFiles && (store.reviewSelected || store.placement.review > 0)
                 ? "Return to Conversation" : "Show Files"
-        case .terminal: store.terminal == nil ? "Open Terminal" : "Close Terminal"
+        case .terminal:
+            if let session = store.terminal {
+                session.focused || session.maximised ? "Return to Work" : "Focus Terminal"
+            } else { "Open Terminal" }
         case .sidebar: store.sidebarVisible ? "Hide Sidebar" : "Show Sidebar"
         default: shortcut.title
         }
@@ -283,6 +286,12 @@ enum WorkspaceCommand: Int, CaseIterable {
 
     @MainActor func perform(in store: WorkspaceStore) {
         guard enabled(in: store) else { return }
+        // A work command must never focus a pane behind the full terminal.
+        switch self {
+        case .focusEditor, .files, .changes, .quickOpen, .projectSearch:
+            store.terminal?.maximised = false
+        default: break
+        }
         if let editor = store.fileEditor, store.editorFocused {
             switch self {
             case .back, .forward: editor.travel(backwards: self == .back); return
@@ -306,8 +315,13 @@ enum WorkspaceCommand: Int, CaseIterable {
         case .quickOpen: store.projectSearch = .files
         case .projectSearch: store.projectSearch = .text
         case .terminal:
-            if store.terminal == nil { store.openTerminal() }
-            else { store.closeTerminal() }
+            if let session = store.terminal {
+                if session.focused || session.maximised { store.returnFromTerminal() }
+                else {
+                    session.workFocus.capture(store.selection, window: store.window)
+                    session.focusRequest += 1
+                }
+            } else { store.openTerminal() }
         case .newSession: store.newSessionParent = store.detail?.space
         case .newDocument: store.editor = DocumentDraft(id: store.selection)
         case .checklist, .widget:
