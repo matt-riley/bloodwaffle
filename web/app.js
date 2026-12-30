@@ -6639,9 +6639,11 @@ async function attachLocal(files, id) {
     pending.add(files);
     attachmentStatus("");
     renderComposer(item());
+    // WebKit can finish reading during the resize caused by the Reading
+    // notice. Update the composer in a new task, after resize delivery.
     const contents = await Promise.all(
       files.map((file) => loadFile(file, true)),
-    );
+    ).finally(() => new Promise((resolve) => setTimeout(resolve, 0)));
     pending.delete(files);
     if (selected === id && target === attachments) {
       if (mode === "prompt" && !item().running) {
