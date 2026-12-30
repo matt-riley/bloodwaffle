@@ -17,7 +17,6 @@ extension NativeIntegration {
 
         let coordinator = EditorTextView.Coordinator()
         let (scroll, view) = EditorTextView.makeBuffer(text: "let a = 1", path: "A.swift", editable: true, delegate: coordinator)
-        view.tabUndo = UndoManager()
         let pending = view.highlight()
         view.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 9), with: "plainword")
         await pending?.value
@@ -39,7 +38,7 @@ extension NativeIntegration {
         view.string = code
         let selection = (code as NSString).range(of: "🧇")
         view.setSelectedRange(selection)
-        view.tabUndo?.removeAllActions()
+        view.tabUndo.removeAllActions()
         await view.highlight()?.value
         precondition(color() != nil && view.string.utf16.elementsEqual(code.utf16))
         precondition(view.selectedRange() == selection && view.undoManager?.canUndo == false)

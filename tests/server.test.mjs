@@ -3517,6 +3517,131 @@ test("a participant can request read-only planning but cannot queue approval or 
   assert.equal(requests.length, 2);
 });
 
+test("the documented role examples match Share and the member's visible tree", async (t) => {
+  const { call, api } = await agent(t);
+  const { id: child } = await call("create", {
+    id: 2,
+    kind: "project",
+    name: "Child",
+  });
+  const { id: member, token } = await api("", {
+    op: "join",
+    name: "Casey",
+    token: (await call("invite", { id: 2, role: 1 })).token,
+  });
+  const { id: build } = await call("group", { name: "Build" });
+  const { id: docs } = await call("group", { name: "Docs" });
+  for (const id of [build, docs])
+    await call("member", { id, subject: member, flag: true });
+  const set = (id, subject, role) =>
+    call(role === null ? "inherit" : "grant", { id, subject, role: role ?? 0 });
+  await set(2, member, null);
+  await set(2, build, 3);
+  await set(2, docs, 1);
+  // Each line starts from Build Editor and Docs Viewer on the parent.
+  for (const [
+    label,
+    parentPersonal,
+    childBuild,
+    childDocs,
+    childPersonal,
+    isolated,
+    expected,
+  ] of [
+    ["strongest at same level", null, null, null, null, false, 3],
+    ["nearer group", null, null, 2, null, false, 2],
+    ["group None", null, 0, null, null, false, 1],
+    ["direct Viewer", null, 3, null, 1, false, 1],
+    ["distant personal Editor", 3, null, 2, null, false, 3],
+    ["distant personal None", 0, 3, null, null, false, 0],
+    ["nearer personal role", 0, null, null, 1, false, 1],
+    ["private child", null, null, null, null, true, 0],
+    ["grant on private child", null, null, 2, null, true, 2],
+  ]) {
+    await set(2, member, parentPersonal);
+    await set(child, build, childBuild);
+    await set(child, docs, childDocs);
+    await set(child, member, childPersonal);
+    await call("privacy", { id: child, flag: isolated });
+    const shared = (await call("share", { id: child })).rows.find(
+      (r) => r.id === member,
+    );
+    const tree = (await api(token, { op: "state", id: child })).rows;
+    assert.equal(shared.role, expected, label);
+    assert.equal(shared.direct, childPersonal !== null, label);
+    assert.equal(shared.assigned, childPersonal ?? 0, label);
+    assert.equal(tree.find((r) => r.id === child)?.role ?? 0, expected, label);
+  }
+  await set(2, build, 4);
+  await set(child, member, 0);
+  await set(child, build, 0);
+  await set(child, docs, null);
+  const row = (await call("share", { id: child })).rows.find(
+    (r) => r.id === member,
+  );
+  assert.deepEqual(
+    [row.assigned, row.role],
+    [0, 4],
+    "ancestor Admin through privacy and None",
+  );
+  const tree = (await api(token, { op: "state", id: child })).rows;
+  assert.equal(tree.find((r) => r.id === child).role, 4);
+});
+
+test("creator access survives membership removal and machine access gates direct file edits", async (t) => {
+  const { call, api, folder } = await agent(t);
+  const { id: member, token } = await api("", {
+    op: "join",
+    name: "Casey",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const { id: group } = await call("group", { name: "Build" });
+  await call("member", { id: group, subject: member, flag: true });
+  await call("grant", { id: 2, subject: group, role: 3 });
+  const create = (name) =>
+    api(token, { op: "create", id: 2, kind: "session", name });
+  const assignment = async (id) => {
+    const row = (await call("share", { id })).rows.find((r) => r.id === member);
+    return [row.direct, row.assigned, row.role, row.work];
+  };
+  const ordinary = await create("Participant session");
+  assert.deepEqual(await assignment(ordinary.id), [false, 0, 2, false]);
+  await call("inherit", { id: 2, subject: member });
+  const { id } = await create("Editor session");
+  assert.deepEqual(await assignment(id), [true, 4, 4, false]);
+  await call("member", { id: group, subject: member, flag: false });
+  assert.deepEqual(await assignment(ordinary.id), [false, 0, 0, false]);
+  assert.deepEqual(await assignment(id), [true, 4, 4, false]);
+  const name = "draft.txt";
+  await writeFile(join(folder, name), "original");
+  const file = { op: "files", id, text: name };
+  await api(token, file, 403);
+  await call("work", { subject: member, flag: true });
+  await call("grant", { id, subject: member, role: 1 });
+  await api(token, file, 403);
+  await call("grant", { id, subject: member, role: 2 });
+  const { editToken } = await api(token, file);
+  const project = (await api(token, { op: "state", id })).folder;
+  const edit = {
+    op: "save-file",
+    id,
+    name,
+    folder: project,
+    text: "saved",
+    token: editToken,
+  };
+  const before = (await call("share", { id })).capacity.grants;
+  const { token: next } = await api(token, edit);
+  assert.equal((await call("share", { id })).capacity.grants, before);
+  assert.deepEqual(await assignment(id), [true, 2, 2, true]);
+  await call("work", { subject: member, flag: false });
+  await api(token, { ...edit, text: "blocked", token: next }, 403);
+  assert.equal(await readFile(join(folder, name), "utf8"), "saved");
+  assert.deepEqual(await assignment(id), [true, 2, 2, false]);
+  await call("inherit", { id, subject: member });
+  assert.deepEqual(await assignment(id), [false, 0, 0, false]);
+});
+
 test("project file edits require access, the same file and current text", async (t) => {
   const { link, api, folder, dir } = await setup(t);
   const { token: owner } = await api("", {

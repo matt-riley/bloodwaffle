@@ -1,0 +1,104 @@
+// Each case gets its own extracted app process, actual local Blood server,
+// empty home and synthetic provider. An app failure only ends that case.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { agent, repository, until } from "./fixture.mjs";
+
+const mac = resolve("build/Bloodwaffle.app/Contents/MacOS");
+const executable = join(mac, "bloodwaffle-server");
+
+async function interact({ dir, folder, base }, scenario, id = 2) {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ["tests/mac-smoke.mjs", join(mac, "Bloodwaffle"), "--interaction"],
+    {
+      timeout: 75000,
+      killSignal: "SIGKILL",
+      env: {
+        HOME: dirname(dir),
+        TMPDIR: dirname(dir),
+        PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        BLOODWAFFLE_DIR: await realpath(dir),
+        BLOODWAFFLE_FOLDER: await realpath(folder),
+        BLOODWAFFLE_PORT: new URL(base).port,
+        BLOODWAFFLE_SMOKE_INTERACTION: scenario,
+        BLOODWAFFLE_SMOKE_SELECTION: String(id),
+      },
+    },
+  );
+  assert(
+    stdout.includes("Desktop interaction passed " + scenario),
+    scenario + " never reached the expected result",
+  );
+}
+
+test("ApprovalView approves exactly one harmless fixture command", async (t) => {
+  const site = await agent(t, {
+    executable,
+    respond: (_body, n) =>
+      n === 1
+        ? {
+            calls: [
+              { name: "bash", args: { command: "printf interaction-fixture" } },
+            ],
+          }
+        : { text: "Finished" },
+  });
+  await site.call("coding", { id: 2, coding: { own: true, confirm: true } });
+  const { id } = await site.call("prompt", {
+    id: 2,
+    text: "Ask before printing",
+  });
+  await until(async () => (await site.call("state", { id })).live.dialogs[0]);
+  await interact(site, "approval", id);
+  const state = await site.done(id);
+  const tools = state.events.filter(
+    (event) => event.kind === "tool" || event.kind === "tool-error",
+  );
+  assert.equal(tools.length, 1);
+  assert.equal(tools[0].kind, "tool");
+  assert.equal(tools[0].text.trim(), "interaction-fixture");
+});
+
+test("ChangesView cancels staging with the same selection and index", async (t) => {
+  const site = await agent(t, { executable });
+  const git = await repository(site.folder);
+  await unlink(join(site.folder, "extra.txt"));
+  git("reset", "--quiet", "HEAD", "--", "note.txt");
+  const index = join(site.folder, ".git", "index");
+  const before = await readFile(index);
+  await interact(site, "staging");
+  assert.deepEqual(await readFile(index), before);
+  assert.match(git("diff", "--", "note.txt").toString(), /\+Another/);
+});
+
+test("WorkspaceWindow cancels close with both drafts intact", async (t) => {
+  await interact(await agent(t, { executable }), "close");
+});
+
+test("AccountView blocks sign-out while a draft is open", async (t) => {
+  const site = await agent(t, { executable });
+  await interact(site, "account");
+  assert.equal((await site.call("state", { id: 2 })).who, 1);
+});
+
+test("DocumentEditor isolates title and body undo and opens Find", async (t) => {
+  await interact(await agent(t, { executable }), "document");
+});
+
+test("ProjectFileEditor routes Find and Undo to the active split pane", async (t) => {
+  const site = await agent(t, { executable });
+  const paths = ["left.swift", "right.swift"];
+  for (const path of paths)
+    await writeFile(join(site.folder, path), "// " + path + "\n");
+  await interact(site, "split");
+  for (const path of paths)
+    assert.equal(
+      await readFile(join(site.folder, path), "utf8"),
+      "// " + path + "\n",
+    );
+});

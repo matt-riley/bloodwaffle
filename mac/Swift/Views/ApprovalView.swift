@@ -66,7 +66,7 @@ private struct ApprovalTime: View {
     }
 }
 
-private struct ApprovalView: View {
+struct ApprovalView: View {
     let store: WorkspaceStore
     let session: UInt64
     let folder, tool: String
@@ -116,6 +116,7 @@ private struct ApprovalView: View {
                 Group {
                     Button("Decline", role: .destructive) { submit(false) }
                     Button(decision.method == "confirm" ? "Approve once" : "Submit") { submit(true) }
+                        .fixtureTarget("approve")
                         .buttonStyle(.borderedProminent)
                         .disabled(decision.method == "select" && response.isEmpty)
                 }.disabled(!current || store.busy || store.offline != nil)

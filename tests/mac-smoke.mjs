@@ -50,7 +50,12 @@ async function smoke(env) {
   }
 }
 
-if (process.argv[3] === "--attached") {
+if (process.argv[3] === "--interaction") {
+  assert(
+    process.env.BLOODWAFFLE_SMOKE_INTERACTION && process.env.BLOODWAFFLE_PORT,
+  );
+  await smoke(process.env);
+} else if (process.argv[3] === "--attached") {
   const env = process.env;
   const { proc, port, exited } = await launchFixtureServer(
     resolve("bloodwaffle"),

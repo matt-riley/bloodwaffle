@@ -68,7 +68,7 @@ struct NativeIntegration {
         } catch ClientError.rejected {}
 
         _ = NSApplication.shared
-        verifyVimOperators()
+        await verifyVimOperators()
         try await verifyEditorNavigation()
         verifyRichMarkdown()
         let sourcePath = "Samples/edit.swift"

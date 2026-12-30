@@ -15,7 +15,8 @@ final class GitChild: @unchecked Sendable {
     private var pid: pid_t = 0
     private var ownsGroup = false
     private var stop: Stop?
-    private var forced = false
+    private enum Phase { case running, terminating, forced }
+    private var phase: Phase = .running
     private let timeout, grace: DispatchTimeInterval
 
     init(timeout: DispatchTimeInterval, grace: DispatchTimeInterval) {
@@ -108,8 +109,9 @@ final class GitChild: @unchecked Sendable {
         reap()
     }
 
-    private func interrupt(_ reason: Stop) {
-        guard pid > 1, completion != nil, stop == nil else { return }
+    private func interrupt(_ reason: Stop?) {
+        guard pid > 1, completion != nil, phase == .running else { return }
+        phase = .terminating
         stop = reason
         // Do not reap the leader during the grace period. Keeping ownership
         // of its PID prevents reuse even when a helper outlives the leader.
@@ -117,14 +119,30 @@ final class GitChild: @unchecked Sendable {
         timer?.setEventHandler { [self] in
             guard pid > 1, completion != nil else { return }
             kill(ownsGroup ? -pid : pid, SIGKILL)
-            forced = true
+            phase = .forced
             reap()
         }
         timer?.schedule(deadline: .now() + grace)
     }
 
     private func reap() {
-        guard completion != nil, pid > 1, stop == nil || forced else { return }
+        guard completion != nil, pid > 1, phase != .terminating else { return }
+        if phase == .running && ownsGroup {
+            // A successful hook can leave a helper behind. Observe the exit
+            // without releasing the PID of the group verified at launch.
+            // A normal exit still returns Git's original status after cleanup.
+            var info = siginfo_t()
+            var observed: Int32
+            repeat { observed = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) }
+            while observed == -1 && errno == EINTR
+            if observed == 0 {
+                guard info.si_pid == pid else { return }
+                if kill(-pid, 0) == 0 {
+                    interrupt(nil)
+                    return
+                }
+            }
+        }
         var status: Int32 = 0
         var result: pid_t
         repeat { result = waitpid(pid, &status, WNOHANG) } while result == -1 && errno == EINTR

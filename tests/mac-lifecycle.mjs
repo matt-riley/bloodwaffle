@@ -11,6 +11,10 @@ import { join, resolve } from "node:path";
 import { setup, until } from "./fixture.mjs";
 import { withDesktopPort } from "./fixture-port.mjs";
 
+// Both archive jobs run this suite. The separate system-quit pass is only
+// for the launcher and must not drive the window interactions a second time.
+if (!process.env.BW_SYSTEM_QUIT) await import("./mac-interactions.mjs");
+
 test("a server with a vanished launcher refuses to start before opening a site", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "bw-owner-"));
   t.after(() => rm(root, { recursive: true, force: true }));
