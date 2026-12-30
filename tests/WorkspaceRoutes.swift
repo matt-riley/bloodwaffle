@@ -152,11 +152,23 @@ extension NativeIntegration {
         try await eventually("external archival") { owner.detail?.current?.active == true && owner.selection != session.id }
         precondition(owner.detail?.canRestore(item(owner, nested.id)!) == false)
         precondition(owner.detail?.canRestore(item(owner, space.id)!) == true)
+        // The guests poll independently. Both can lose their only visible
+        // workspace before the owner restores it.
+        viewer.refresh()
+        editor.refresh()
+        try await eventually("guests observed archive") {
+            viewer.selection == 0 && editor.selection == 0
+        }
         try await owner.organize(.restore, item: item(owner, space.id)!)
         try await eventually("restored parent") { owner.detail?.selected == space.id }
         owner.select(session.id)
         try await eventually("preserved archived message") { owner.detail?.selected == session.id }
         precondition(owner.draft?.text == "archived draft")
+        viewer.refresh()
+        editor.refresh()
+        try await eventually("guests observed restore") {
+            viewer.detail?.current?.active == true && editor.detail?.current?.active == true
+        }
         precondition(viewer.selection == nested.id && editor.selection != session.id)
         // Archiving on another window must not associate an orphaned file
         // with the replacement selection or lose its later recovery route.
