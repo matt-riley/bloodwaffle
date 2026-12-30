@@ -489,6 +489,31 @@ test("Mac archive jobs run the matching prebuilt quit test without publishing it
   );
 });
 
+test("Mac archive tests reuse only the exact Swift harness and still run integration", () => {
+  const { steps } = jobs["mac-test"];
+  const key = steps.find((step) => step.id === "harness");
+  const cache = steps.find((step) => step.id === "native-cache");
+  const reuse = steps.find((step) =>
+    step.run?.includes("BW_NATIVE_EXECUTABLE="),
+  );
+  const integration = steps.find((step) =>
+    step.run?.includes("BW_NATIVE_SERVER="),
+  );
+  assert.equal(key.if, "github.event_name != 'workflow_dispatch'");
+  assert.match(key.run, /node tests\/native-build\.mjs --cache-key/);
+  assert.equal(cache.with.path, "build/native-integration");
+  assert.equal(
+    cache.with.key,
+    "native-integration-${{ runner.arch }}-${{ steps.harness.outputs.key }}",
+  );
+  assert.equal(cache.with["restore-keys"], undefined);
+  assert.equal(reuse.if, "steps.native-cache.outputs.cache-hit == 'true'");
+  assert(steps.indexOf(key) < steps.indexOf(cache));
+  assert(steps.indexOf(cache) < steps.indexOf(reuse));
+  assert(steps.indexOf(reuse) < steps.indexOf(integration));
+  assert.equal(integration.if, undefined);
+});
+
 test("the archive job exercises the bundled server and signed download", () => {
   const integration = jobs["mac-test"].steps.find((step) =>
     step.run?.includes("BW_NATIVE_SERVER"),

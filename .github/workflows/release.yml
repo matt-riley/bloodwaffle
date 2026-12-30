@@ -312,6 +312,25 @@ jobs:
           RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs stage
           mv "staged/${{ matrix.arch }}" build
           cp build/bloodwaffle .
+      - name: Identify the Swift integration harness
+        if: github.event_name != 'workflow_dispatch'
+        id: harness
+        run: |
+          key=$(node tests/native-build.mjs --cache-key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Cache the Swift integration harness
+        id: native-cache
+        if: steps.harness.outputs.key != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build/native-integration
+          key: native-integration-${{ runner.arch }}-${{ steps.harness.outputs.key }}
+      - name: Reuse the restored harness when available
+        if: steps.native-cache.outputs.cache-hit == 'true'
+        run: |
+          if [ -x build/native-integration ]; then
+            echo "BW_NATIVE_EXECUTABLE=build/native-integration" >> "$GITHUB_ENV"
+          fi
       - *integration
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: hashFiles('tests/mac-window.swift') != ''
