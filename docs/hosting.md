@@ -122,7 +122,7 @@ HF_HUB_OFFLINE=1 python3 -m mlx_lm.server \
 
 1. Add an OpenAI-compatible chat provider named `local` with base URL `http://127.0.0.1:1234/v1`, model ID `default_model` and an empty key. Choose `local/default_model` in the composer.
 2. In a disposable project, create `input.txt` with a phrase of your choice. Enable only `read` and ask “Read ./input.txt and tell me the phrase.” Check the tool result against the file.
-3. Enable only `write` and **Ask before writes, edits and commands**. In a new session ask “Use the write tool to create hello.txt with the exact text WAFFLE_OK.” Check the path and contents before approving, then verify the file.
+3. Enable only `write` and **Review every write, edit and Bash command**. In a new session ask “Use the write tool to create hello.txt with the exact text WAFFLE_OK.” Check the path and contents before approving, then verify the file.
 
 This is a connectivity and tool check. Small models can skip tools, give an incorrect path or claim success in prose. Bloodwaffle executes structured tool calls only. Check the transcript and the actual changes. Use a larger tool-capable model and a higher output limit for substantial coding work.
 
