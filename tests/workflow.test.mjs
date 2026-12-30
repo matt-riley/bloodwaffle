@@ -18,25 +18,24 @@ const { jobs } = workflow;
 const branch = "refs/heads/main";
 const repo = "matt-riley/bloodwaffle";
 const homebrew = parse(readFileSync(".github/workflows/homebrew.yml", "utf8"));
-test("the tap publishes one Mac archive and both Linux architectures", () => {
-  const inputs = homebrew.jobs.formula.with;
-  assert.equal(inputs["archive-x86_64-macos"], undefined);
-  assert.equal(
-    inputs["archive-aarch64-macos"],
-    "bloodwaffle_darwin_arm64.tar.gz",
+test("the tap publishes only the verified formula and cask", () => {
+  const { verify, publish } = homebrew.jobs;
+  assert.equal(publish.needs, "verify");
+  assert.deepEqual(
+    publish.steps.slice(1).map(({ env }) => [env.TAP_PATH, env.CONTENT]),
+    [
+      ["Formula/bloodwaffle.rb", "${{ needs.verify.outputs.formula }}"],
+      ["Casks/bloodwaffle-app.rb", "${{ needs.verify.outputs.cask }}"],
+    ],
   );
-  assert.equal(
-    inputs["archive-x86_64-linux"],
-    "bloodwaffle_linux_amd64.tar.gz",
-  );
-  assert.equal(
-    inputs["archive-aarch64-linux"],
-    "bloodwaffle_linux_arm64.tar.gz",
-  );
+  assert.equal(publish.steps[1].run, publish.steps[2].run);
+  for (const name of ["formula", "cask"])
+    assert.equal(
+      verify.outputs[name],
+      "${{ steps.prepare.outputs." + name + " }}",
+    );
   assert.deepEqual(Object.keys(homebrew.on), ["workflow_dispatch"]);
   assert.deepEqual(homebrew.permissions, { contents: "read" });
-  assert.equal(homebrew.jobs.formula.needs, "verify");
-  assert.deepEqual(homebrew.jobs.cask.needs, ["verify", "formula"]);
   for (const wf of [homebrew, workflow]) {
     for (const job of Object.values(wf.jobs))
       for (const step of [job, ...(job.steps || [])]) {
@@ -84,7 +83,7 @@ test("a bad tap dispatch fails before checkout or credentials", () => {
 test("the tap compares the exact cask blob and cannot overwrite a concurrent edit", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "bw-cask-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const update = homebrew.jobs.cask.steps.at(-1).run;
+  const update = homebrew.jobs.publish.steps.at(-1).run;
   const path = "Casks/bloodwaffle-app.rb";
   const blob = "fixture\n";
   const current = execFileSync("git", ["hash-object", "--stdin"], {
@@ -118,7 +117,8 @@ test("the tap compares the exact cask blob and cannot overwrite a concurrent edi
         RESPONSE: JSON.stringify(item),
         GET_RESULT: String(get),
         PUT_RESULT: String(put),
-        CASK: Buffer.from(blob).toString("base64"),
+        TAP_PATH: path,
+        CONTENT: Buffer.from(blob).toString("base64"),
         GITHUB_REF_NAME: "v1.2.3",
       },
     });

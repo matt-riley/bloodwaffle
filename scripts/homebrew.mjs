@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { canBeLatest, verifyArchives } from "./publish.mjs";
 import { inspectArchives } from "./sign-macos.mjs";
 
-export function renderCask(
+export function renderTap(
   env,
   latest,
   dir = "dist",
@@ -43,7 +43,44 @@ export function renderCask(
   EOS
 `;
 
-  return `cask "bloodwaffle-app" do
+  // Give Intel Macs a valid formula so Homebrew reports the architecture
+  // requirement before installation instead of failing to load the formula.
+  const base =
+    "https://github.com/matt-riley/bloodwaffle/releases/download/v" + version;
+  const formula = `class Bloodwaffle < Formula
+  desc "Self-hosted coding workspace with a built-in agent"
+  homepage "https://github.com/matt-riley/bloodwaffle"
+  version "${version}"
+  license "MIT"
+
+  on_macos do
+    depends_on arch: :arm64
+    depends_on macos: :tahoe
+    url "${base}/bloodwaffle_darwin_arm64.tar.gz"
+    sha256 "${digests.get("bloodwaffle_darwin_arm64.tar.gz")}"
+  end
+
+  on_linux do
+    on_intel do
+      url "${base}/bloodwaffle_linux_amd64.tar.gz"
+      sha256 "${digests.get("bloodwaffle_linux_amd64.tar.gz")}"
+    end
+    on_arm do
+      url "${base}/bloodwaffle_linux_arm64.tar.gz"
+      sha256 "${digests.get("bloodwaffle_linux_arm64.tar.gz")}"
+    end
+  end
+
+  def install
+    bin.install "bloodwaffle"
+  end
+
+  test do
+    system bin/"bloodwaffle", "--version"
+  end
+end
+`;
+  const cask = `cask "bloodwaffle-app" do
   version "${version}"
   sha256 "${digests.get("bloodwaffle_darwin_arm64.tar.gz")}"
 
@@ -54,26 +91,27 @@ export function renderCask(
   homepage "https://github.com/matt-riley/bloodwaffle"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :tahoe"
+  depends_on macos: :tahoe
 
   app "Bloodwaffle.app"
 
   uninstall quit: "me.mattriley.bloodwaffle"
 ${warning}end
 `;
+  return { formula, cask };
 }
 
 if (
   process.argv[1] &&
   pathToFileURL(process.argv[1]).href === import.meta.url
 ) {
-  process.stdout.write(
-    renderCask(
-      process.env,
-      JSON.parse(readFileSync(0, "utf8")),
-      "dist",
-      inspectArchives,
-      JSON.parse(readFileSync(process.argv[2], "utf8")).flat(),
-    ),
+  const { formula, cask } = renderTap(
+    process.env,
+    JSON.parse(readFileSync(0, "utf8")),
+    "dist",
+    inspectArchives,
+    JSON.parse(readFileSync(process.argv[2], "utf8")).flat(),
   );
+  writeFileSync("bloodwaffle.rb", formula);
+  writeFileSync("bloodwaffle-app.rb", cask);
 }

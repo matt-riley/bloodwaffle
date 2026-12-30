@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as releases from "../scripts/publish.mjs";
 import { publish, releaseTarget, verifyArchives } from "../scripts/publish.mjs";
-import { renderCask } from "../scripts/homebrew.mjs";
+import { renderTap } from "../scripts/homebrew.mjs";
 import * as mac from "../scripts/sign-macos.mjs";
 
 const commit = "a".repeat(40);
@@ -652,12 +652,14 @@ test("only an explicit disabled setting permits publishing ad-hoc archives", (t)
     calls.map((c) => c[1]),
     ["upload", "edit", "dispatch"],
   );
-  const cask = renderCask(tagged, release, dir, () => ({ notarised: false }));
+  const { cask } = renderTap(tagged, release, dir, () => ({
+    notarised: false,
+  }));
   assert.match(cask, /ad-hoc signed/);
   assert.match(cask, /Gatekeeper may block it/);
   assert.throws(
     () =>
-      renderCask(tagged, release, dir, () => {
+      renderTap(tagged, release, dir, () => {
         throw new Error("invalid ticket");
       }),
     /invalid ticket/,
@@ -710,14 +712,48 @@ const release = {
   prerelease: false,
 };
 
+test("the CLI formula declares Mac requirements and selects both Linux archives", (t) => {
+  const { dir, gh, bundle, signed } = fixture(t);
+  bundle();
+  publish(signed(env), gh, dir);
+  const { formula } = renderTap(tagged, release, dir, () => ({
+    notarised: true,
+  }));
+  assert.match(
+    formula,
+    /on_macos do\n    depends_on arch: :arm64\n    depends_on macos: :tahoe\n    url /,
+  );
+  assert.doesNotMatch(formula.split("on_linux do")[1], /depends_on/);
+  const downloads = [
+    ...formula.matchAll(
+      /url "https:\/\/github\.com\/matt-riley\/bloodwaffle\/releases\/download\/v0\.1\.0\/(bloodwaffle_\w+\.tar\.gz)"\n +sha256 "([a-f0-9]{64})"/g,
+    ),
+  ];
+  assert.deepEqual(
+    downloads.map(([, file]) => file),
+    [
+      "bloodwaffle_darwin_arm64.tar.gz",
+      "bloodwaffle_linux_amd64.tar.gz",
+      "bloodwaffle_linux_arm64.tar.gz",
+    ],
+  );
+  for (const [, file, digest] of downloads)
+    assert.equal(
+      digest,
+      createHash("sha256")
+        .update(readFileSync(join(dir, file)))
+        .digest("hex"),
+    );
+});
+
 test("the Mac cask selects the Apple silicon archive on Tahoe or newer", (t) => {
   const { dir, gh, bundle, signed } = fixture(t);
   bundle();
   publish(signed(env), gh, dir);
-  const cask = renderCask(tagged, release, dir, () => ({ notarised: true }));
+  const { cask } = renderTap(tagged, release, dir, () => ({ notarised: true }));
   assert.match(cask, /^cask "bloodwaffle-app" do$/m);
   assert.match(cask, /version "0\.1\.0"/);
-  assert.match(cask, /depends_on macos: ">= :tahoe"/);
+  assert.match(cask, /depends_on macos: :tahoe/);
   assert.match(cask, /depends_on arch: :arm64/);
   assert.doesNotMatch(cask, /intel|amd64/);
   assert.match(cask, /^  app "Bloodwaffle\.app"$/m);
@@ -748,22 +784,22 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
     { target_commitish: other },
   ]) {
     assert.throws(
-      () => renderCask(tagged, { ...release, ...change }, dir),
+      () => renderTap(tagged, { ...release, ...change }, dir),
       /release/i,
     );
   }
   assert.throws(
     () =>
-      renderCask(tagged, release, dir, () => ({ notarised: false }), [
+      renderTap(tagged, release, dir, () => ({ notarised: false }), [
         release,
         { ...release, tag_name: "v0.1.1", target_commitish: other },
       ]),
     /newer stable release/,
   );
-  assert.throws(() => renderCask(env, release, dir), /tag/i);
+  assert.throws(() => renderTap(env, release, dir), /tag/i);
   assert.throws(
     () =>
-      renderCask(
+      renderTap(
         { ...tagged, GITHUB_REF: "refs/tags/v0.1.0-rc" },
         { ...release, tag_name: "v0.1.0-rc" },
         dir,
@@ -773,12 +809,12 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
   const manifest = join(dir, "checksums.txt");
   const hashes = readFileSync(manifest, "utf8");
   writeFileSync(manifest, hashes.replace(/[a-f0-9]{64}/, "0".repeat(64)));
-  assert.throws(() => renderCask(tagged, release, dir), /checksum/i);
+  assert.throws(() => renderTap(tagged, release, dir), /checksum/i);
   writeFileSync(manifest, hashes);
   bundle(other);
-  assert.throws(() => renderCask(tagged, release, dir), /commit/i);
+  assert.throws(() => renderTap(tagged, release, dir), /commit/i);
   bundle(commit, false);
-  assert.throws(() => renderCask(tagged, release, dir), /Bloodwaffle.app/);
+  assert.throws(() => renderTap(tagged, release, dir), /Bloodwaffle.app/);
 });
 
 test("Release Please tracks every version marker in the server and app", () => {
