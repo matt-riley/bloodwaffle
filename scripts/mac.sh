@@ -37,9 +37,25 @@ stage_server() {
   cp "$stage/bloodwaffle" "$contents/MacOS/bloodwaffle-server"
 }
 # Archive the Swift targets and link the macOS slice of the pinned XCFramework.
+swift_package() {
+  subcommand=$1
+  shift
+  xcrun swift "$subcommand" --package-path mac/Swift --scratch-path build/ghostty \
+    --disable-automatic-resolution "$@"
+}
+products=
+if [ -n "${BW_SWIFT_CACHE:-}" ] && [ -f "$BW_SWIFT_CACHE/libWaffleUI.a" ] &&
+    [ -d "$BW_SWIFT_CACHE/GhosttyKit_GhosttyTerminal.bundle" ]; then
+  products=$BW_SWIFT_CACHE
+fi
 build_ui() {
-  xcrun swift build --package-path mac/Swift --scratch-path build/ghostty \
-    --disable-automatic-resolution -c release --arch "$arch" --product WaffleUI "$@"
+  if [ -n "$products" ]; then
+    # Always resolve the pinned sources, licences and XCFramework for verification.
+    swift_package package resolve
+    echo "Reusing compiled WaffleUI"
+  else
+    swift_package build -c release --arch "$arch" --product WaffleUI
+  fi
 }
 # The CLI embeds the web assets independently of the Swift build. Wait for
 # both compilers to succeed before staging anything from either one.
@@ -55,8 +71,15 @@ else
   stage_server
   build_ui
 fi
-products="$(build_ui --show-bin-path)"
 node scripts/verify-terminal.mjs
+if [ -z "$products" ]; then
+  products="$(swift_package build -c release --arch "$arch" --product WaffleUI --show-bin-path)"
+  if [ -n "${BW_SWIFT_CACHE:-}" ]; then
+    mkdir -p "$BW_SWIFT_CACHE"
+    cp "$products/libWaffleUI.a" "$BW_SWIFT_CACHE/"
+    ditto "$products/GhosttyKit_GhosttyTerminal.bundle" "$BW_SWIFT_CACHE/GhosttyKit_GhosttyTerminal.bundle"
+  fi
+fi
 ghostty=build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64
 cp "$products/libWaffleUI.a" mac/build/libWaffleUI.a
 install -m 644 "$ghostty/libghostty.a" mac/build/libghostty.a

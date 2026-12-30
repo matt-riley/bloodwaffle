@@ -286,6 +286,25 @@ jobs:
       - *dependencies
       - name: Check and test Blood
         run: *blood-tests
+      - name: Identify Swift UI sources and toolchain
+        id: swift-ui
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          {
+            git rev-parse HEAD:mac/Swift HEAD:scripts/mac.sh HEAD:scripts/verify-terminal.mjs
+            xcodebuild -version
+            xcrun swiftc --version
+            xcrun --sdk macosx --show-sdk-build-version
+          } > "$RUNNER_TEMP/swift-inputs"
+          digest=$(shasum -a 256 "$RUNNER_TEMP/swift-inputs")
+          echo "key=${digest%% *}" >> "$GITHUB_OUTPUT"
+          echo "BW_SWIFT_CACHE=$RUNNER_TEMP/waffle-ui" >> "$GITHUB_ENV"
+      - name: Cache compiled Swift UI and runtime resources
+        if: steps.swift-ui.outputs.key != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/waffle-ui
+          key: waffle-ui-${{ runner.arch }}-${{ steps.swift-ui.outputs.key }}
       - name: Build the standalone CLI and Mac app
         run: npm run build:mac
       - name: Check the Mac launcher

@@ -491,6 +491,36 @@ test("Mac builds verify locked Blood packages even after restoring the package s
   assert.equal(fetch.if, undefined);
 });
 
+test("Mac UI reuse pins Swift sources and tools while dispatched builds compile fresh", () => {
+  const { steps } = jobs.mac;
+  const inputs = steps.find((step) => step.id === "swift-ui");
+  const cache = steps.find(
+    (step) => step.with?.path === "${{ runner.temp }}/waffle-ui",
+  );
+  assert.equal(inputs.if, "github.event_name != 'workflow_dispatch'");
+  for (const input of [
+    "HEAD:mac/Swift",
+    "HEAD:scripts/mac.sh",
+    "HEAD:scripts/verify-terminal.mjs",
+    "xcodebuild -version",
+    "swiftc --version",
+    "--show-sdk-build-version",
+  ])
+    assert(inputs.run.includes(input), input);
+  assert(inputs.run.includes("BW_SWIFT_CACHE=$RUNNER_TEMP/waffle-ui"));
+  assert.equal(cache.if, "steps.swift-ui.outputs.key != ''");
+  assert.equal(
+    cache.with.key,
+    "waffle-ui-${{ runner.arch }}-${{ steps.swift-ui.outputs.key }}",
+  );
+  assert.equal(cache.with["restore-keys"], undefined);
+  assert(steps.indexOf(inputs) < steps.indexOf(cache));
+  assert(
+    steps.indexOf(cache) <
+      steps.findIndex((step) => step.run?.includes("npm run build:mac")),
+  );
+});
+
 test("Mac verification stages the packaged archive in a clean worktree before upload", () => {
   const { steps } = jobs.mac;
   const prepare = steps.findIndex((step) =>
