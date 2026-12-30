@@ -56,6 +56,17 @@ test("notices follow the selected standalone Blood compiler without mise", (t) =
   );
   build("explicit", { BLOOD_TOOLCHAIN_DIR: join(root, "compiler") });
   assert.equal(readFileSync(join(root, "explicit/NOTICE.txt"), "utf8"), notice);
+  const mise = join(root, "bin", "mise");
+  writeFileSync(
+    mise,
+    '#!/bin/sh\n[ "$*" = "which blood" ] || exit 1\nprintf "%s\\n" "$PWD/compiler/blood"\n',
+    { mode: 0o755 },
+  );
+  const shims = join(root, "shims");
+  mkdirSync(shims);
+  symlinkSync(mise, join(shims, "blood"));
+  build("shim", { PATH: shims + ":" + join(root, "bin") + ":/usr/bin:/bin" });
+  assert.equal(readFileSync(join(root, "shim/NOTICE.txt"), "utf8"), notice);
 });
 test("terminal package and transitive lock match the reviewed input exactly", () => {
   verifyPins(resolved);

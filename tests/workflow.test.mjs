@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { spawnSync, execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -505,6 +511,53 @@ test("both archive jobs exercise the bundled server and Intel downloads its nati
   assert.equal(sparse.with["persist-credentials"], false);
   assert.match(sparse.with["sparse-checkout"], /tests\/fixture-port.mjs/);
   const launch = signed.steps.find((step) => step.id === "smoke").run;
-  assert.match(launch, /tests\/mac-smoke.mjs/);
+  for (const file of ["mac-smoke.mjs", "mac-release-smoke.mjs"])
+    assert(sparse.with["sparse-checkout"].includes("tests/" + file));
+  assert.equal(signed.environment, undefined);
+  const gate = launch.indexOf("spctl --assess");
+  const probe = launch.indexOf("tests/mac-release-smoke.mjs");
+  assert(launch.indexOf("shasum -a 256") >= 0);
+  assert(launch.indexOf("shasum -a 256") < gate && gate < probe);
+  assert(probe < launch.indexOf('"$ARCH=$EXPECTED"'));
+  assert.match(launch, /env -i /);
+  assert.equal(
+    signed.steps.find((step) => step.id === "smoke").env.TAG,
+    "${{ needs.prepare.outputs.tag }}",
+  );
+  assert(
+    steps.some((step) => step.run?.includes("tests/mac-release-smoke.mjs")),
+  );
   assert.doesNotMatch(launch, /BLOODWAFFLE_PORT=\d/);
+});
+
+test("the download smoke rejects missing and mismatched binaries before startup", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "bw-release-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cli = join(root, "bloodwaffle");
+  const mac = join(root, "Bloodwaffle.app/Contents/MacOS");
+  mkdirSync(mac, { recursive: true });
+  const binary = (file, version) =>
+    writeFileSync(
+      file,
+      '#!/bin/sh\n[ "$1" = --version ] || exit 2\necho bloodwaffle ' +
+        version +
+        "\n",
+      { mode: 0o755 },
+    );
+  const fails = (pattern) => {
+    const result = spawnSync(
+      process.execPath,
+      ["tests/mac-release-smoke.mjs", root, "v1.2.3"],
+      { encoding: "utf8", timeout: 5000 },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, pattern);
+  };
+  fails(/standalone CLI is missing/);
+  binary(cli, "1.2.4");
+  fails(/standalone CLI version mismatch/);
+  binary(cli, "1.2.3");
+  fails(/bundled server is missing/);
+  binary(join(mac, "bloodwaffle-server"), "1.2.4");
+  fails(/bundled server version mismatch/);
 });
