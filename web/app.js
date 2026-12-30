@@ -149,7 +149,47 @@ const input = (label, name = "name", value = "", required = true) =>
 const roleSelect = (current, extra = false) =>
   names.map((name, i) => (i || extra ? opt(i, name, current) : "")).join("");
 const storageKey = "bloodwaffle.auth";
-let auth = localStorage.getItem(storageKey) || "";
+// An inaccessible storage area is different from an empty one.
+function readLocal(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return undefined;
+  }
+}
+function writeLocal(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function removeLogin(credential) {
+  if (!credential) return true;
+  const saved = readLocal(storageKey);
+  if (saved === undefined) return false;
+  if (saved !== credential) return true;
+  try {
+    localStorage.removeItem(storageKey);
+    return true;
+  } catch {
+    if (readLocal(storageKey) === credential) writeLocal(storageKey, "");
+    return false;
+  }
+}
+let auth = readLocal(storageKey) || "",
+  memoryOnly = false,
+  joining = null;
+function currentCredential(credential) {
+  if (credential !== auth) return false;
+  if (!auth || memoryOnly) return true;
+  const saved = readLocal(storageKey);
+  if (saved !== undefined) return saved === credential;
+  memoryOnly = true;
+  renderWarning();
+  return true;
+}
 const frame = crypto.randomUUID();
 let widget,
   reads = 0;
@@ -163,9 +203,13 @@ let state,
   busy = false;
 let model = "",
   level = "",
+  overrides = {},
+  promptReview = null,
+  restored = null,
   mode = "prompt",
   modeTurn = "",
   modalSubmit,
+  approvalIsCurrent,
   sequence = 0,
   toastTimer,
   connected = true;
@@ -173,6 +217,7 @@ const drafts = new Map(),
   revisions = new Map(),
   folded = new Set();
 let pendingSend = null,
+  startupRetry = null,
   navigation = null;
 const row = (id) => state?.byId.get(Number(id));
 
@@ -266,6 +311,7 @@ function run(task) {
 }
 function dialog(title, html, onSubmit = null, wide = false) {
   widgetDraft = null;
+  approvalIsCurrent = null;
   modalSubmit = onSubmit;
   modal.className = wide ? "wide" : "";
   modal.innerHTML =
@@ -323,28 +369,29 @@ modal.addEventListener("click", (e) => {
   }
 });
 
-async function api(op, body = {}) {
-  const credential = auth;
-  const r = await fetch("/api", {
+function post(op, body, credential) {
+  return fetch("/api", {
     method: "POST",
+    keepalive: op === "logout" || op === "logoutAll",
     headers: {
       "Content-Type": "application/json",
-      ...(auth ? { Authorization: "Bearer " + auth } : {}),
+      ...(credential ? { Authorization: "Bearer " + credential } : {}),
     },
     body: JSON.stringify({ ...body, op }),
     signal: AbortSignal.timeout(
       op === "upload" || body.files?.length ? 60000 : 12000,
     ),
   });
+}
+async function api(op, body = {}) {
+  const credential = auth;
+  const r = await post(op, body, credential);
   if (r.status === 204) return null;
   const data = await r.json().catch((error) => {
     if (r.ok) throw error;
     return { error: "Server returned " + r.status };
   });
-  if (
-    credential !== auth ||
-    (credential && credential !== localStorage.getItem(storageKey))
-  ) {
+  if (!currentCredential(credential)) {
     throw new DOMException("Account changed.", "AbortError");
   }
   if (!r.ok) {
@@ -361,23 +408,52 @@ async function api(op, body = {}) {
 }
 const draftKey = "bloodwaffle.tabDrafts";
 let restoreDrafts = false,
+  recoverDrafts = !!auth,
   draftOwner = 0;
 function clearTabDrafts() {
   restoreDrafts = false;
+  recoverDrafts = false;
   draftOwner = 0;
   try {
     sessionStorage.removeItem(draftKey);
-  } catch {}
+    return true;
+  } catch {
+    try {
+      sessionStorage.setItem(draftKey, "");
+    } catch {}
+    return false;
+  }
 }
 function saveTabDrafts() {
   if (!restoreDrafts || !state || state.who !== draftOwner) return;
   const texts = new Map();
-  for (const [id, d] of drafts)
-    if (d.text && row(id)?.role >= 2) texts.set(id, [d.text, d.mode]);
+  // Persist only text, audience and review flags. Files, document IDs,
+  // project paths and turn tokens stay in memory.
+  function remember(id, { text, mode, modeTurn, restored, attachments }) {
+    if (!text || !(row(id)?.role >= 2)) return;
+    texts.set(id, [
+      text,
+      mode,
+      {
+        files: !!(
+          restored?.files ||
+          attachments?.length ||
+          pendingFiles.get(attachments)?.size
+        ),
+        turn: !!(restored?.turn || modeTurn || queuedMode(mode)),
+      },
+    ]);
+  }
+  for (const [id, draft] of drafts) remember(id, draft);
   if (selected) {
     texts.delete(selected);
-    if (prompt.value && item()?.role >= 2)
-      texts.set(selected, [prompt.value, mode]);
+    remember(selected, {
+      text: prompt.value,
+      mode,
+      modeTurn,
+      restored,
+      attachments,
+    });
   }
   try {
     sessionStorage.setItem(
@@ -390,44 +466,75 @@ function saveTabDrafts() {
   }
 }
 function loadTabDrafts() {
-  if (draftOwner) return;
+  if (!recoverDrafts || draftOwner) return;
   try {
     const value = JSON.parse(sessionStorage.getItem(draftKey));
     if (!value) return;
     if (value.who !== state.who) return clearTabDrafts();
     draftOwner = state.who;
     restoreDrafts = true;
-    for (const [id, [text, mode]] of value.texts)
-      if (row(id)?.role >= 2 && typeof text === "string")
-        drafts.set(id, { text, mode });
+    for (const [id, [text, mode, flags]] of value.texts)
+      if (
+        row(id)?.role >= 2 &&
+        typeof text === "string" &&
+        ["prompt", "message", "request", "steer", "follow_up"].includes(mode)
+      )
+        drafts.set(id, {
+          text,
+          mode,
+          restored: {
+            plan: /^\s*\/plan(?:\s|$)/.test(text),
+            files: !!flags?.files,
+            turn: !!flags?.turn || queuedMode(mode),
+          },
+        });
     if (!prompt.value) prompt.value = drafts.get(selected)?.text || "";
   } catch {
     clearTabDrafts();
   }
 }
 prompt.addEventListener("input", () => {
+  if (!prompt.value) restored = null;
   if (mode === "prompt") {
     if (!prompt.value) modeTurn = "";
     else if (item()?.running) modeTurn ||= state.live.turn;
   }
-  if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) revisions.delete(selected);
+  if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) {
+    revisions.delete(selected);
+    if (restored) restored.plan = false;
+  }
   saveTabDrafts();
 });
 window.addEventListener("pagehide", saveTabDrafts);
 window.addEventListener("storage", (e) => {
-  if (
-    (e.key === storageKey || e.key === null) &&
-    (localStorage.getItem(storageKey) || "") !== auth
-  ) {
+  if (e.key === storageKey || e.key === null) {
+    const saved = readLocal(storageKey);
+    if ((saved ?? e.newValue ?? "") === auth) return;
     signOut("This browser signed out. Local drafts have been cleared.", false);
-    if (localStorage.getItem(storageKey)) location.replace("/");
+    if (saved) location.replace("/");
   }
 });
+function unsavedWork() {
+  return (
+    edit?.dirty ||
+    widgetDraft?.dirty ||
+    prompt.value ||
+    attachments.length ||
+    drafts.size ||
+    pendingSend
+  );
+}
+const lossWarning =
+  "You will lose unsaved edits, messages and attachments in this browser.";
 function signOut(message = "", remove = true) {
+  cancelStartupRetry();
   const credential = auth;
-  clearTabDrafts();
+  const clearedDrafts = clearTabDrafts();
   $("#updates").textContent = "";
   pendingSend = null;
+  overrides = {};
+  promptReview = null;
+  restored = null;
   modeTurn = "";
   widgetDraft = null;
   clearSuggestions();
@@ -437,6 +544,7 @@ function signOut(message = "", remove = true) {
   for (const session of terminals.values()) disposeTerminal(session);
   stopWidget();
   auth = "";
+  memoryOnly = false;
   state = null;
   selected = 0;
   edit = null;
@@ -453,6 +561,9 @@ function signOut(message = "", remove = true) {
     "#document",
     "#tree",
     "#account",
+    "#contextActions",
+    "#warning",
+    "#toast",
     "#actions",
     "#where",
     "#attachment",
@@ -462,11 +573,33 @@ function signOut(message = "", remove = true) {
     setHTML($(selector), "");
   modal.replaceChildren();
   modalSubmit = null;
-  if (remove && credential && credential === localStorage.getItem(storageKey))
-    localStorage.removeItem(storageKey);
+  approvalIsCurrent = null;
+  const cleanup =
+    (remove && !removeLogin(credential)) || !clearedDrafts
+      ? " Could not verify browser storage cleanup. Clear site data before sharing this device."
+      : "";
   history.replaceState(null, "", "/");
   modal.close();
-  login(message);
+  login(message + cleanup);
+  return cleanup;
+}
+async function logout(op, credential) {
+  // Start revocation with the old token but clear local access immediately.
+  // A delayed response may update only this sign-out notice.
+  const pending = post(op, {}, credential);
+  const cleanup = signOut("Signed out locally. Checking server sign-out…");
+  const notice = $("#gate .error");
+  const confirmed = await pending
+    .then(async (r) => r.ok && typeof (await r.json()).id === "number")
+    .catch(() => false);
+  if (!auth && notice?.isConnected)
+    notice.textContent =
+      (confirmed
+        ? op === "logoutAll"
+          ? "Signed out on all devices."
+          : "Signed out on this device."
+        : "Signed out locally. Could not confirm sign-out on the server. Review your devices from another session.") +
+      cleanup;
 }
 function login(message = "", link = null) {
   app.hidden = true;
@@ -515,7 +648,17 @@ function parseLink(hash) {
   return m && { kind: m[1], token: m[2] };
 }
 async function join(link, name = "") {
+  if (joining === link) return;
+  const prior = auth;
+  joining = link;
   try {
+    if (
+      auth &&
+      unsavedWork() &&
+      !(await ask("Discard unsaved work?", lossWarning, "Discard and continue"))
+    )
+      return;
+    if (!currentCredential(prior) || joining !== link) return;
     const browser = /Firefox/.test(navigator.userAgent)
       ? "Firefox"
       : /Edg/.test(navigator.userAgent)
@@ -530,18 +673,24 @@ async function join(link, name = "") {
       name,
       text: browser + " · " + navigator.platform,
     });
-    if (auth) signOut();
+    if (joining !== link) return;
+    if (auth) signOut("", false);
     else clearTabDrafts();
     auth = r.token;
-    localStorage.setItem(storageKey, auth);
+    // Replace the token in one write so other tabs never see a spurious logout.
+    memoryOnly =
+      readLocal(storageKey) === undefined || !writeLocal(storageKey, auth);
+    if (memoryOnly && prior) removeLogin(prior);
     history.replaceState(null, "", "/");
     await navigate(r.destination || 2, true);
   } catch (e) {
-    if (e.name === "AbortError") return;
+    if (e.name === "AbortError" || joining !== link || prior !== auth) return;
     if (e.status === 401 && link.kind === "invite") {
       signOut();
       login(e.message, link);
     } else login(e.message);
+  } finally {
+    if (joining === link) joining = null;
   }
 }
 function routeUrl() {
@@ -560,6 +709,7 @@ function leaveEditor() {
   return true;
 }
 async function boot(hash = location.hash) {
+  cancelStartupRetry();
   const link = parseLink(hash);
   if (link) {
     history.replaceState(null, "", "/");
@@ -596,13 +746,8 @@ function purgeRevoked(next) {
   if (!reduced.size && !machine) return false;
   const lost = (id) => (roles.get(id)?.role || 0) < 2;
   const inaccessible = (file) => file.document && !roles.has(file.document);
-  const prune = (list) => {
-    if (machine) return [];
-    if (!list) return list;
-    for (let i = list.length - 1; i >= 0; i--)
-      if (inaccessible(list[i])) list.splice(i, 1);
-    return list;
-  };
+  // Keep the opaque document reference so a later send cannot silently
+  // omit it. Labels are resolved only against the current visible rows.
   for (const [id, revision] of revisions) {
     if (machine || lost(id) || lost(revision.subject)) revisions.delete(id);
   }
@@ -612,7 +757,11 @@ function purgeRevoked(next) {
       (machine && draft.mode !== "message" && draft.mode !== "request")
     )
       drafts.delete(id);
-    else draft.attachments = prune(draft.attachments);
+    else if (machine) {
+      draft.attachments = [];
+      draft.overrides = {};
+      draft.promptReview = null;
+    }
   }
   if (
     pendingSend &&
@@ -629,6 +778,7 @@ function purgeRevoked(next) {
     modal.close();
     modal.replaceChildren();
     modalSubmit = null;
+    approvalIsCurrent = null;
   }
   const revoked = lost(selected);
   if (machine || revoked) {
@@ -641,17 +791,24 @@ function purgeRevoked(next) {
     setHTML($("#transcript"), "");
     $("#updates").textContent = "";
     model = level = "";
+    overrides = {};
+    promptReview = null;
   }
   if (revoked || (machine && mode !== "message" && mode !== "request")) {
     prompt.value = "";
+    restored = null;
     attachments = [];
     setHTML($("#attachment"), "");
-  } else attachments = prune(attachments);
+  } else if (machine) attachments = [];
   return revoked;
 }
 function renderWarning() {
   const warning = $("#warning");
   const messages = [];
+  if (memoryOnly)
+    messages.push(
+      "Browser storage unavailable. This sign-in is in memory only. Reloading will require a new link.",
+    );
   if (!connected) messages.push("Connection interrupted. Retrying…");
   if (state?.syncPending)
     messages.push(
@@ -685,6 +842,8 @@ async function refresh(force = false, route = null) {
       renderWarning();
     }
     if (!next) return;
+    if (next.live?.approvalMs)
+      next.live.approvalDeadline = performance.now() + next.live.approvalMs;
     indexRows(next);
     if (next.append)
       next.events = next.events.length
@@ -700,6 +859,9 @@ async function refresh(force = false, route = null) {
             attachments,
             mode,
             modeTurn,
+            overrides,
+            promptReview,
+            restored,
           });
         else drafts.delete(selected);
       }
@@ -749,15 +911,20 @@ async function refresh(force = false, route = null) {
     }
     if (!state.selected) selected = 0;
     const p = item();
+    // A background poll cannot count as opening a changed draft for review.
+    if (p?.kind === "document" && route) {
+      const recovery = drafts.get(p.parent)?.restored;
+      if (recovery?.plan) recovery.viewed = { id: p.id, version: p.version };
+    }
     if (route || !old || old.id !== p?.id) {
-      model = state.model;
-      level = state.thinking;
+      overrides = drafts.get(selected)?.overrides || {};
+      promptReview = drafts.get(selected)?.promptReview || null;
+      restored = drafts.get(selected)?.restored || null;
       mode = drafts.get(selected)?.mode || (worker(p) ? "prompt" : "message");
       modeTurn = drafts.get(selected)?.modeTurn || "";
-    } else {
-      if (model === previous.model) model = state.model;
-      if (level === previous.thinking) level = state.thinking;
     }
+    model = overrides.model ?? state.model;
+    level = overrides.thinking ?? state.thinking;
     if (!worker(p) && panel) closePanel();
     saveTabDrafts();
     if (
@@ -777,8 +944,7 @@ async function refresh(force = false, route = null) {
     if (seq !== sequence || !auth) return;
     connected = false;
     app.classList.add("offline");
-    if (app.hidden) login(e.message);
-    else renderWarning();
+    if (!app.hidden) renderWarning();
     if (force) throw e;
   } finally {
     reads--;
@@ -789,11 +955,36 @@ function endNavigation() {
   app.inert = false;
   app.removeAttribute("aria-busy");
 }
-async function navigate(id, replace = false) {
+function cancelStartupRetry() {
+  clearTimeout(startupRetry?.timer);
+  startupRetry = null;
+}
+// Only retry the numeric workspace route, never the one-use link exchange.
+function retryStartup(route, error) {
+  const delay = [500, 1500][route.attempt];
+  startupRetry = route;
+  gate.hidden = false;
+  gate.innerHTML =
+    '<section class="login"><h1>Workspace unavailable</h1><p role="alert">' +
+    esc(error.message) +
+    "</p><p>" +
+    (delay ? "Retrying…" : "Automatic retries paused.") +
+    "</p>" +
+    button("retry-route", "Retry now", "refresh") +
+    button("logout", "Sign out", "logout") +
+    "</section>";
+  if (delay)
+    route.timer = setTimeout(() => {
+      if (startupRetry === route && auth)
+        run(() => navigate(route.id, true, route.attempt + 1));
+    }, delay);
+}
+async function navigate(id, replace = false, attempt = 0) {
   if (!leaveEditor()) return;
+  cancelStartupRetry();
   modal.close();
   setDrawer(false);
-  const route = { id: Number(id), replace };
+  const route = { id: Number(id), replace, attempt };
   navigation = route;
   app.inert = true;
   app.setAttribute("aria-busy", "true");
@@ -803,10 +994,17 @@ async function navigate(id, replace = false) {
       sizePrompt();
       scrollToLatest();
     }
+  } catch (error) {
+    if (navigation !== route || !auth || !app.hidden) throw error;
+    retryStartup(route, error);
   } finally {
     if (navigation === route) {
       endNavigation();
-      history.replaceState(null, "", routeUrl());
+      history.replaceState(
+        null,
+        "",
+        startupRetry === route ? "/#" + route.id : routeUrl(),
+      );
     }
   }
 }
@@ -823,6 +1021,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state) run(() => refresh(true));
 });
 function sizePrompt() {
+  trackPrompt();
   if (!prompt.value) {
     prompt.style.height = "";
     return;
@@ -850,11 +1049,19 @@ function branch(p, depth = 0) {
     depth +
     '">' +
     button("open", p.name, itemIcon(p), p.id, "item") +
-    (p.running
-      ? '<span class="status busy" title="Running"></span>'
-      : p.pending
-        ? "<small>" + p.pending + "</small>"
-        : "") +
+    (p.awaitingTool && worker(p)
+      ? ib(
+          "review-tool",
+          "Review tool in " + p.name,
+          "inbox",
+          p.id,
+          "reviewTool",
+        )
+      : p.running
+        ? '<span class="status busy" title="Running"></span>'
+        : p.pending
+          ? "<small>" + p.pending + "</small>"
+          : "") +
     ib("menu", p.name + " options", "more", p.id, "more") +
     "</div>"
   );
@@ -875,11 +1082,40 @@ function tree(parent) {
   }
   return html.join("");
 }
+function approvalItems() {
+  const rows = state.rows.filter(worker);
+  return (
+    rows
+      .filter((r) => r.awaitingTool)
+      .map((r) =>
+        button("review-tool", "Tool approval · " + r.name, "inbox", r.id),
+      )
+      .join("") +
+      rows
+        .filter((r) => r.pending)
+        .map((r) =>
+          button(
+            "open",
+            r.name +
+              " · " +
+              r.pending +
+              (r.pending === 1 ? " request" : " requests"),
+            itemIcon(r),
+            r.id,
+          ),
+        )
+        .join("") || "<p>No outstanding approvals.</p>"
+  );
+}
 function renderRail() {
   const root = row(1),
     p = space();
   const pins = state.rows.filter((p) => p.pinned && p.active);
-  const pending = state.rows.some((p) => p.pending && worker(p));
+  const pending = state.rows.some(
+    (p) => (p.pending || p.awaitingTool) && worker(p),
+  );
+  const inbox = $("#approvalItems");
+  if (inbox && modal.open) setHTML(inbox, approvalItems());
   setHTML(
     $("#shortcuts"),
     (state.rows.some(
@@ -988,6 +1224,12 @@ const actionButton = (a) =>
     a.version ? "primary small" : "outline small",
   );
 function render(unchangedRows = false) {
+  if (modal.open && approvalIsCurrent && !approvalIsCurrent()) {
+    modal.querySelector('[type="submit"]').disabled = true;
+    toast(
+      "The request, draft or session settings changed. Close this dialog and review again.",
+    );
+  }
   const p = item(),
     start = p?.kind === "global" || p?.kind === "project",
     doc = p?.kind === "document",
@@ -1080,6 +1322,7 @@ function renderWelcome(canRun, setup) {
   hint.hidden = !hint.textContent;
 }
 function composerStatus(p) {
+  if (p.awaitingTool && worker(p)) return "Tool approval needed";
   if (p.running) return '<span class="status busy"></span>Working…';
   if (!worker(p)) return names[p.role];
   if (mode === "message") return "Team chat";
@@ -1103,6 +1346,8 @@ const currentTurn = ({ id, token }) =>
   worker(item()) &&
   token === state.live.turn;
 const queuedMode = (mode) => mode === "steer" || mode === "follow_up";
+const attachmentLabel = (file) =>
+  file.path || file.name || row(file.document)?.name || "Unavailable document";
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
@@ -1110,6 +1355,7 @@ function renderComposer(p) {
   if (!isRoom && mode === "request") mode = "message";
   if (!p.running && queuedMode(mode) && !prompt.value) mode = "prompt";
   if (!prompt.value && mode === "prompt") modeTurn = "";
+  trackPrompt();
   const setup = mode === "prompt" && !p.running && !state.models.length;
   if (!isRoom) renderWelcome(canRun, setup);
   const ideas = $("#starters");
@@ -1191,15 +1437,7 @@ function renderComposer(p) {
   setHTML(
     $("#attachment"),
     attachments
-      .map((f, i) =>
-        button(
-          "detach",
-          f.path || f.name || row(f.document)?.name || "Document",
-          "close",
-          i,
-          "",
-        ),
-      )
+      .map((f, i) => button("detach", attachmentLabel(f), "close", i, ""))
       .join(""),
   );
   const folder = space()?.name || p.name;
@@ -1276,7 +1514,9 @@ function eventHTML(e, p) {
   const meta =
     (tag ? " · " + tag : "") +
     (e.delivery ? " · " + deliveryLabels[e.delivery] : "") +
-    (e.kind === "prompt" && e.detail ? " · " + e.detail : "");
+    (["prompt", "steer", "follow_up"].includes(e.kind) && e.detail
+      ? " · " + e.detail
+      : "");
   return (
     '<article class="entry ' +
     esc(e.kind) +
@@ -1421,6 +1661,7 @@ function renderDocument(p) {
   if (edit && edit.id === p.id && el.querySelector("#editor")) {
     $("#editor").readOnly = !p.active;
     $('[data-act="save-doc"]').disabled = !p.active || !!edit.saving;
+    $('[data-act="cancel-edit"]').disabled = !!edit.saving;
     $("#docState").textContent = !p.active
       ? "Archived · Copy your draft or restore to save"
       : edit.version !== p.version
@@ -1477,9 +1718,7 @@ async function saveDoc() {
     return;
   const current = edit;
   current.saving = true;
-  const save = $('[data-act="save-doc"]');
-  save.disabled = true;
-  $("#docState").textContent = "Saving…";
+  renderDocument(item());
   const draft = { ...edit };
   try {
     const r = await api("edit", {
@@ -1496,6 +1735,7 @@ async function saveDoc() {
       toast("Document saved");
     }
   } catch (e) {
+    if (edit !== current) return;
     if (e.status !== 409) throw e;
     await refresh(true);
     if (edit !== current) return;
@@ -1529,6 +1769,191 @@ function blockedQueue(p) {
     (attachments.length || pendingFiles.get(attachments)?.size)
   );
 }
+// A new session inherits the settings of the space in which it is created.
+// On an existing session, an explicit empty choice falls back to its parent.
+function destination(snapshot, choices = {}) {
+  const space = snapshot.byId.get(snapshot.selected)?.kind !== "session";
+  return {
+    kind: "reviewed-model",
+    token: snapshot.modelCatalog,
+    folder: snapshot.folder,
+    name:
+      (choices.model ?? snapshot.model) ||
+      (space && snapshot.model) ||
+      snapshot.inheritedModel ||
+      (snapshot.missingDefault ? "" : snapshot.models[0]),
+    cursor:
+      (choices.thinking ?? snapshot.thinking) ||
+      (space && snapshot.thinking) ||
+      snapshot.inheritedThinking ||
+      "",
+  };
+}
+function trackPrompt() {
+  if (!prompt.value && !attachments.length) promptReview = null;
+  else if (
+    state &&
+    !promptReview &&
+    mode === "prompt" &&
+    worker(item()) &&
+    !item().running &&
+    state.models.length
+  )
+    promptReview = destination(state, overrides);
+}
+// A draft composed while idle may have its own model override. A follow-up
+// goes to the running job instead, even if saved defaults have changed again.
+function changedQueueDestination() {
+  if (!promptReview || !prompt.value.trim() || !item()?.running) return null;
+  const active = destination(state, { model: state.live.model });
+  return JSON.stringify(active) === JSON.stringify(promptReview)
+    ? null
+    : active;
+}
+function destinationText(target) {
+  return [
+    "Model · " + (target.name || "Unavailable"),
+    "Thinking · " +
+      (target.cursor ? thinkingLabel(target.cursor) : "Provider default"),
+    "Project · " + target.folder,
+  ].join("\n");
+}
+function reviewApproval(action, request) {
+  const target = state.approval;
+  if (
+    !target ||
+    target.id !== action.id ||
+    (!request &&
+      (target.document !== action.subject ||
+        target.version !== action.version)) ||
+    !state.models.includes(target.model)
+  )
+    return toast(
+      "Check the session, plan and available models before approving.",
+    );
+  const id = selected,
+    credential = auth;
+  const body = {
+    id: target.id,
+    subject: action.subject,
+    version: target.version,
+    flag: target.planning,
+    serial: target.document,
+    kind: "reviewed-model",
+    token: target.catalog,
+    name: target.model,
+    cursor: target.thinking,
+    folder: target.folder,
+  };
+  const current = () =>
+    id === selected &&
+    credential === auth &&
+    !navigation &&
+    JSON.stringify(target) === JSON.stringify(state.approval) &&
+    (request
+      ? state.events.some(
+          (e) =>
+            e.id === request.id &&
+            e.kind === "request" &&
+            e.text === request.text,
+        )
+      : state.actions.some(
+          (a) =>
+            a.op === action.op &&
+            a.subject === action.subject &&
+            a.version === action.version,
+        ));
+  const planning = request && /^\/plan(?:\s|$)/.test(request.text.trim());
+  const access = planning
+    ? "Read-only planning. Implementation needs separate approval."
+    : request && target.planning
+      ? "Read-only discussion. The draft stays unchanged."
+      : "This run uses the session’s normal tool permissions.";
+  const preview = (label, text) =>
+    "<strong>" +
+    esc(label) +
+    '</strong><pre class="review" tabindex="0">' +
+    esc(text) +
+    "</pre>";
+  dialog(
+    request ? "Run shared request?" : action.label + "?",
+    preview(row(target.id).name, destinationText(body)) +
+      "<p>" +
+      access +
+      "</p>" +
+      (request
+        ? preview("Shared input from " + request.name, request.text)
+        : "") +
+      (target.document
+        ? preview(
+            "Shared draft v" + target.version,
+            request ? target.draft : state.text,
+          )
+        : "") +
+      '<div class="line">' +
+      button("close", "Cancel", "", "", "outline") +
+      submit(request ? "Run once" : action.label) +
+      "</div>",
+    async () => {
+      if (!current())
+        return toast("The review changed. Close this dialog and review again.");
+      modal.close();
+      try {
+        const result = await api(action.op, body);
+        if (selected === id && result.id !== selected)
+          await navigate(result.id);
+        else await refresh(true);
+      } catch (error) {
+        if (error.status === 409) await refresh(true);
+        throw error;
+      }
+    },
+    true,
+  );
+  approvalIsCurrent = current;
+}
+function reviewPrompt() {
+  const current = destination(state, overrides);
+  if (!current.token || !current.name || !state.models.includes(current.name))
+    throw new Error("Choose an available model before sending.");
+  if (!promptReview || JSON.stringify(promptReview) === JSON.stringify(current))
+    return current;
+  const id = selected,
+    credential = auth;
+  dialog(
+    "Review changed destination",
+    "<p>The provider, thinking level or project changed. Review these settings before sending your draft.</p>" +
+      '<pre class="review">' +
+      esc(destinationText(current)) +
+      "</pre>" +
+      submit("Use current settings"),
+    () => {
+      if (selected !== id || credential !== auth) return;
+      modal.close();
+      if (
+        JSON.stringify(current) !==
+        JSON.stringify(destination(state, overrides))
+      )
+        return reviewPrompt();
+      promptReview = current;
+      prompt.focus();
+    },
+  );
+  return null;
+}
+// A transport or gateway failure may hide a committed send. Retry the
+// original envelope once, while this sender still owns it.
+const definitive = (error) =>
+  error.status >= 400 && error.status < 500 && error.status !== 408;
+async function deliver({ op, body }, current) {
+  const ownerToken = auth;
+  try {
+    return await api(op, body);
+  } catch (error) {
+    if (definitive(error) || auth !== ownerToken || !current()) throw error;
+    return api(op, body);
+  }
+}
 async function sendOnce(p, text) {
   const op = p.running && mode === "prompt" ? "follow_up" : mode;
   const revision =
@@ -1537,8 +1962,7 @@ async function sendOnce(p, text) {
     p.id,
     mode,
     text,
-    model,
-    level,
+    overrides,
     attachments,
     revision,
   ]);
@@ -1550,6 +1974,7 @@ async function sendOnce(p, text) {
     pendingSend.body.id === p.id &&
     pendingSend.body.text === text;
   if (!retryQueue && pendingSend?.key !== key) {
+    if (op === "prompt") checkAttachments([]);
     const token = mode === "prompt" ? modeTurn || state.live.turn : modeTurn;
     if (
       (queuedMode(op) || (mode === "prompt" && modeTurn)) &&
@@ -1558,6 +1983,12 @@ async function sendOnce(p, text) {
       throw new Error(
         "This turn has finished. Choose a message mode for your draft.",
       );
+    if (mode === "prompt" && queuedMode(op) && changedQueueDestination()) {
+      choices();
+      return null;
+    }
+    const target = op === "prompt" ? reviewPrompt() : null;
+    if (op === "prompt" && !target) return null;
     pendingSend = {
       key,
       op,
@@ -1567,9 +1998,9 @@ async function sendOnce(p, text) {
         text,
         ...(queuedMode(op) && { token }),
         ...revision,
-        ...(model !== state.model && { model }),
-        ...(level !== state.thinking && { thinking: level }),
         kind: op === "message" && p.kind !== "session" ? "session" : "",
+        ...target,
+        ...(target && overrides),
         requestId: crypto.randomUUID(),
         files:
           op === "prompt" ? attachments.map(({ size, ...file }) => file) : [],
@@ -1577,23 +2008,65 @@ async function sendOnce(p, text) {
     };
   }
   const request = pendingSend;
-  const ownerToken = auth;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const result = await api(request.op, request.body);
+  try {
+    const result = await deliver(request, () => request === pendingSend);
+    if (request === pendingSend) pendingSend = null;
+    return request.op === "prompt" ? result.id : result.destination || p.id;
+  } catch (error) {
+    if (definitive(error)) {
       if (request === pendingSend) pendingSend = null;
-      return request.op === "prompt" ? result.id : result.destination || p.id;
-    } catch (error) {
-      // Only a definitive rejection lets the next submit resolve a new
-      // operation. A gateway or transport failure may hide a committed send.
-      if (error.status >= 400 && error.status < 500 && error.status !== 408) {
-        if (request === pendingSend) pendingSend = null;
-        throw error;
+      if (
+        error.status === 409 &&
+        request.op === "prompt" &&
+        p.id === selected
+      ) {
+        await refresh(true);
+        if (p.id === selected && !modal.open && !reviewPrompt()) return null;
       }
-      if (attempt || auth !== ownerToken || pendingSend !== request)
-        throw error;
     }
+    throw error;
   }
+}
+function needsDraftReview() {
+  if (!restored || mode === "message" || mode === "request") return false;
+  if (restored.turn) {
+    toast("Choose a message mode for your restored draft before sending.");
+    return true;
+  }
+  if (restored.plan) {
+    const action = state.actions.find((a) => a.op === "compose");
+    toast(
+      "Review the current plan and choose " +
+        (action?.label || "a planning action") +
+        " again before sending.",
+    );
+    return true;
+  }
+  if (!restored.files) return false;
+  const review = restored;
+  dialog(
+    "Review restored draft",
+    "<p>Attachments were not restored. Add the files again or explicitly choose what to send with this draft.</p>" +
+      (attachments.length
+        ? "<strong>Current attachments</strong><ul>" +
+          attachments
+            .map((file) => "<li>" + esc(attachmentLabel(file)) + "</li>")
+            .join("") +
+          "</ul>"
+        : "") +
+      '<div class="line">' +
+      button("close", "Back to draft", "", "", "outline") +
+      submit(attachments.length ? "Use these attachments" : "Use text only") +
+      "</div>",
+    () => {
+      if (restored !== review) return;
+      restored.files = false;
+      saveTabDrafts();
+      modal.close();
+      prompt.focus();
+    },
+  );
+  return true;
 }
 async function send() {
   const p = item(),
@@ -1605,6 +2078,7 @@ async function send() {
     );
   if (mode === "prompt" && pendingFiles.get(attachments)?.size)
     return toast("Wait for your files to finish loading.");
+  if (needsDraftReview()) return;
   if (mode === "prompt" && !p.running && !state.models.length) {
     if (owner()) addProvider();
     else toast("Ask the owner to configure a model provider.");
@@ -1615,6 +2089,7 @@ async function send() {
   try {
     const sentMode = mode;
     const id = await sendOnce(p, text);
+    if (id === null) return;
     revisions.delete(p.id);
     if (p.id !== selected || navigation) {
       const draft = drafts.get(p.id);
@@ -1630,7 +2105,10 @@ async function send() {
       return;
     }
     drafts.delete(selected);
-    if (prompt.value.trim() === text) prompt.value = "";
+    if (prompt.value.trim() === text) {
+      prompt.value = "";
+      restored = null;
+    }
     saveTabDrafts();
     sizePrompt();
     if (sentMode === "prompt" && !p.running) attachments = [];
@@ -1716,6 +2194,7 @@ function newPlace(parent, kind) {
   );
 }
 function beginEditing() {
+  if (edit?.saving) return;
   const p = item();
   edit = { id: p.id, text: state.text, version: p.version, dirty: false };
   render();
@@ -2437,9 +2916,20 @@ function choices() {
     if (docs.length)
       list +=
         '<hr><p class="dim">Attach a document</p>' +
-        docs.map((d) => button("attach", d.name, "file", d.id)).join("");
+        docs
+          .map((d) =>
+            button("attach", d.name, "file", JSON.stringify(documentFile(d))),
+          )
+          .join("");
   }
-  dialog("Compose", '<div class="menu">' + list + "</div>");
+  const active = changedQueueDestination();
+  const review = active
+    ? "<p>The running agent uses different settings. Review this destination before queuing your draft.</p>" +
+      '<pre class="review" tabindex="0">' +
+      esc(destinationText(active)) +
+      "</pre>"
+    : "";
+  dialog("Compose", review + '<div class="menu">' + list + "</div>");
 }
 function usageNote() {
   const u = state.usage;
@@ -2504,11 +2994,73 @@ async function models() {
   );
 }
 function chooseModel(value) {
-  model = value;
-  if (!thinkingLevels(model).includes(level)) level = "default";
+  model = overrides.model = value;
+  if (!thinkingLevels(model).includes(level))
+    level = overrides.thinking = "default";
+  if (promptReview) {
+    const choice = destination(state, overrides);
+    promptReview.name = choice.name;
+    if (overrides.thinking !== undefined) promptReview.cursor = choice.cursor;
+  }
   modal.close();
   renderComposer(item());
   prompt.focus();
+}
+// Display only the server's scrubbed strings. A malformed or withheld
+// preview must never fall back to raw arguments or a local file.
+function toolPreview(d) {
+  let args;
+  try {
+    args = JSON.parse(d.message);
+  } catch {
+    return null;
+  }
+  const text = (value) => typeof value === "string";
+  if (!args || typeof args !== "object" || "withheld" in args) return null;
+  if (d.title === "Allow bash?" && text(args.command) && args.command.trim()) {
+    const blocks = [["Command", args.command]];
+    if (args.timeout !== undefined) {
+      if (!Number.isSafeInteger(args.timeout)) return null;
+      blocks.push(["Timeout", args.timeout + " seconds"]);
+    }
+    return blocks;
+  }
+  if (!text(args.path) || !args.path) return null;
+  const blocks = [["Path", args.path]];
+  if (d.title === "Allow write?" && text(args.content))
+    return [...blocks, ["File contents", args.content]];
+  if (d.title !== "Allow edit?") return null;
+  const edits = args.edits === undefined ? [args] : args.edits;
+  if (!Array.isArray(edits) || !edits.length) return null;
+  for (const [index, edit] of edits.entries()) {
+    if (!text(edit?.oldText) || !text(edit?.newText)) return null;
+    const label = "Replacement " + (index + 1);
+    blocks.push(
+      [label + " · Old text", edit.oldText],
+      [label + " · New text", edit.newText],
+    );
+  }
+  return blocks;
+}
+function showToolPreview(container, blocks) {
+  if (!blocks) {
+    container.textContent =
+      "No safe preview is available. Decline this operation and ask for a new proposal.";
+    return;
+  }
+  for (const [label, text] of blocks) {
+    const title = document.createElement("strong");
+    title.textContent = label + (text ? "" : " (empty)");
+    const block = document.createElement("pre");
+    block.className = "review";
+    block.tabIndex = 0;
+    block.setAttribute("role", "region");
+    block.setAttribute("aria-label", label);
+    if (!text) block.setAttribute("aria-description", "Empty");
+    // Keep literal markup, CRLF and even a leading newline intact.
+    block.textContent = text;
+    container.append(title, block);
+  }
 }
 function agentDialog(turn) {
   const credential = auth;
@@ -2522,24 +3074,46 @@ function agentDialog(turn) {
       : d.method === "confirm"
         ? ""
         : '<textarea name="text" rows="4" aria-label="Response"></textarea>';
-  let message = d.message;
-  try {
-    message = JSON.stringify(JSON.parse(d.message), null, 2);
-  } catch {}
+  const confirm = d.method === "confirm";
+  const preview = confirm ? toolPreview(d) : [["Message", d.message]];
   dialog(
     d.title || "Approval required",
-    (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
-      '<pre class="review">' +
-      esc(message) +
-      "</pre>" +
+    '<p class="approvalTime" role="timer"></p>' +
+      (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
+      '<div class="toolPreview"></div>' +
       control +
       '<div class="line">' +
       button("agent-dialog-cancel", "Decline", "close", "", "outline") +
-      submit(d.method === "confirm" ? "Confirm" : "Submit") +
+      (preview ? submit(confirm ? "Allow once" : "Submit") : "") +
       "</div>",
-    (data) => respond(true, data.text || ""),
+    preview ? (data) => respond(true, data.text || "") : null,
+    true,
   );
   const form = $("#dialogForm");
+  showToolPreview(form.querySelector(".toolPreview"), preview);
+  function showTime() {
+    if (!form.isConnected || !modal.open) return;
+    const timer = form.querySelector(".approvalTime");
+    if (
+      !currentTurn(turn) ||
+      !state.live.dialogs.some((entry) => entry.id === turn.name)
+    ) {
+      timer.textContent = "Review closed";
+      return;
+    }
+    const deadline = state.live.approvalDeadline;
+    if (!deadline) return;
+    const left = Math.ceil((deadline - performance.now()) / 1000);
+    timer.textContent =
+      left > 0
+        ? Math.floor(left / 60) +
+          ":" +
+          String(left % 60).padStart(2, "0") +
+          " left"
+        : "Expired";
+    if (left > 0) setTimeout(showTime, 1000);
+  }
+  showTime();
   form.querySelector("[data-act=agent-dialog-cancel]").onclick = (e) => {
     e.stopPropagation();
     run(() => respond(false));
@@ -2593,12 +3167,24 @@ function disposeTerminal(session) {
 }
 async function endTerminal() {
   const session = shell;
-  if (!session) return;
+  if (!session || session.closing) return;
+  session.closing = true;
+  $("#panel [data-act=term-end]").disabled = true;
+  session.cancel();
+  // The server removes the handle on close. Let the current packet finish
+  // first, including its normal error handling, and don't start a new one.
+  await session.pending?.catch(() => {});
+  if (terminals.get(session.id) !== session) return;
   if (!session.ended) {
     try {
       await api("term-close", { id: session.id, token: session.token });
     } catch (e) {
-      if (e.status !== 404) throw e;
+      if (e.status !== 404) {
+        session.closing = false;
+        if (shell === session) $("#panel [data-act=term-end]").disabled = false;
+        session.wake();
+        throw e;
+      }
     }
   }
   if (shell === session) closePanel();
@@ -2646,10 +3232,28 @@ function panelBase(kind, title, back = false) {
   $("#panel [data-act=panel-close]").focus();
   return $("#panelbody");
 }
-let reviewCommit = "",
+async function panelError(el, error) {
+  if (!el.isConnected) return;
+  if (error.status !== 409) {
+    el.textContent = error.message;
+    return;
+  }
+  const id = selected,
+    credential = auth;
+  closePanel();
+  try {
+    await refresh(true);
+  } catch (e) {
+    return showError(e);
+  }
+  if (id === selected && credential === auth) toast(error.message);
+}
+let reviewFolder = "",
+  reviewCommit = "",
   reviewPath = "";
 async function changes(commit = "", path = "") {
-  const id = selected;
+  const id = selected,
+    folder = reviewFolder;
   closePanel();
   reviewCommit = commit;
   reviewPath = path;
@@ -2664,6 +3268,7 @@ async function changes(commit = "", path = "") {
     async function read(after = 0, cursor = "") {
       let r = await api("changes", {
         id,
+        folder,
         name: commit,
         text: path,
         after,
@@ -2732,7 +3337,7 @@ async function changes(commit = "", path = "") {
               pages.push(page);
               display(index + 1);
             } catch (e) {
-              el.textContent = e.message;
+              await panelError(el, e);
             }
           };
       }
@@ -2778,11 +3383,14 @@ async function changes(commit = "", path = "") {
             )
             .join(""));
   } catch (e) {
-    el.textContent = e.message;
+    await panelError(el, e);
   }
 }
 async function files(path = "") {
   const id = selected;
+  // Carry the folder shown in Files through all subsequent Changes views.
+  // Use the separate folderRoot token for file transfers.
+  reviewFolder = state.folder;
   closePanel();
   const el = panelBase("files", path || "Files", !!path);
   folderPath = path;
@@ -2841,12 +3449,15 @@ function loadScript(src) {
 async function terminal() {
   closePanel();
   const id = selected,
+    folder = state.folder,
+    root = instance,
     el = panelBase("terminal", "Terminal");
   const previous = terminals.get(id);
   if (previous) {
     shell = previous;
     el.replaceWith(previous.el);
     previous.heading = $("#panel .panelbar strong");
+    $("#panel [data-act=term-end]").disabled = previous.closing;
     previous.resize.observe(previous.el);
     previous.fit.fit();
     previous.term.focus();
@@ -2855,7 +3466,12 @@ async function terminal() {
   if (!window.Terminal) await loadScript("/xterm.js");
   if (!window.FitAddon) await loadScript("/fit.js");
   if (!el.isConnected) return;
-  const { token } = await api("term-open", { id });
+  let token;
+  try {
+    ({ token } = await api("term-open", { id, folder, root }));
+  } catch (e) {
+    return panelError(el, e);
+  }
   if (!el.isConnected) {
     await api("term-close", { id, token });
     return;
@@ -2882,18 +3498,23 @@ async function terminal() {
     el,
     fit,
     ended: false,
+    closing: false,
+    pending: null,
     heading: $("#panel .panelbar strong"),
     cancel: () => clearTimeout(timer),
+    wake: () => {
+      clearTimeout(timer);
+      run(exchange);
+    },
   });
   terminals.set(id, s);
   let input = "",
-    active = false,
     packet = null,
     serial = 0,
     delay = 0,
     timer;
   term.onData((d) => {
-    if (s.ended || s !== shell) return;
+    if (s.ended || s.closing || s !== shell) return;
     if (input.length + d.length > 65536) {
       toast("Terminal input is full. Wait for the connection to catch up.");
       return;
@@ -2904,8 +3525,7 @@ async function terminal() {
     run(exchange);
   });
   async function exchange() {
-    if (terminals.get(id) !== s || active || s.ended) return;
-    active = true;
+    if (terminals.get(id) !== s || s.pending || s.ended || s.closing) return;
     try {
       if (!packet) {
         packet = {
@@ -2919,7 +3539,8 @@ async function terminal() {
         };
         input = "";
       }
-      const r = await api("term", packet);
+      s.pending = api("term", packet);
+      const r = await s.pending;
       if (terminals.get(id) !== s) return;
       delay = 0;
       s.heading.textContent = "Terminal";
@@ -2963,7 +3584,7 @@ async function terminal() {
       disposeTerminal(s);
       if (visible) throw e;
     } finally {
-      active = false;
+      s.pending = null;
     }
   }
   await exchange();
@@ -2981,6 +3602,9 @@ async function act(key, value, size) {
   const id = Number(value),
     p = row(id) || item();
   switch (key) {
+    case "retry-route":
+      if (startupRetry && auth) await navigate(startupRetry.id, true);
+      break;
     case "close":
       if (canLeaveWidget()) modal.close();
       break;
@@ -2993,7 +3617,7 @@ async function act(key, value, size) {
             ? "#bar .collapse"
             : "#rail [data-act=rail]",
         ).focus();
-        localStorage.setItem(
+        writeLocal(
           "collapsed",
           app.classList.contains("collapsed") ? "1" : "0",
         );
@@ -3006,21 +3630,32 @@ async function act(key, value, size) {
       const a = state.actions.find((x) => JSON.stringify(x) === value);
       if (!a || edit) return;
       if (a.op === "compose") {
+        if (
+          a.version &&
+          restored?.plan &&
+          (restored.viewed?.id !== a.subject ||
+            restored.viewed.version !== a.version)
+        )
+          return toast(
+            "Open the plan and review its latest version before revising.",
+          );
         if (a.version)
           revisions.set(a.id, { subject: a.subject, version: a.version });
         else revisions.delete(a.id);
         mode = "prompt";
+        if (restored) restored.plan = false;
         if (!prompt.value.startsWith(a.text))
           prompt.value = a.text + prompt.value;
+        saveTabDrafts();
         sizePrompt();
         renderComposer(item());
         prompt.focus();
       } else if (a.op === "open") {
         await navigate(a.id);
+      } else if (a.op === "approve-plan") {
+        reviewApproval(a);
       } else {
         const current = selected;
-        if (a.version && !(await ask(a.label + "?", state.text, a.label)))
-          return;
         const result = await api(a.op, {
           id: a.id,
           subject: a.subject,
@@ -3079,11 +3714,22 @@ async function act(key, value, size) {
       );
       break;
     case "inbox":
-      selectList(
+      dialog(
         "Awaiting approval",
-        state.rows.filter((r) => r.pending && worker(r)),
-        "open",
+        '<div class="menu" id="approvalItems">' + approvalItems() + "</div>",
       );
+      break;
+    case "review-tool":
+      if (!p?.awaitingTool || !worker(p)) return;
+      await navigate(id);
+      if (selected !== id) return;
+      if (!state.live.dialogs.length)
+        return toast("This approval is no longer active.");
+      agentDialog({
+        id,
+        token: state.live.turn,
+        name: state.live.dialogs[0].id,
+      });
       break;
     case "rename":
       dialog("Rename", input("Name", "name", p.name) + submit("Save"), (d) =>
@@ -3198,21 +3844,14 @@ async function act(key, value, size) {
       break;
     case "logout":
     case "logoutAll": {
-      const unsaved =
-        edit?.dirty ||
-        widgetDraft?.dirty ||
-        prompt.value ||
-        attachments.length ||
-        drafts.size ||
-        pendingSend;
-      const warning =
-        " You will lose unsaved edits, messages and attachments in this browser.";
+      const credential = auth;
+      const unsaved = unsavedWork();
       if (
         key === "logout" &&
         unsaved &&
         !(await ask(
           "Discard unsaved work?",
-          warning.trim(),
+          lossWarning,
           "Discard and sign out",
         ))
       )
@@ -3222,13 +3861,12 @@ async function act(key, value, size) {
         !(await ask(
           "Sign out on all devices?",
           "This includes this device. All your agent runs and terminals will stop, and unused device links will stop working." +
-            (unsaved ? warning : ""),
+            (unsaved ? " " + lossWarning : ""),
           "Sign out everywhere",
         ))
       )
         return;
-      await api(key);
-      signOut();
+      if (currentCredential(credential)) await logout(key, credential);
       break;
     }
     case "compose-menu":
@@ -3251,12 +3889,14 @@ async function act(key, value, size) {
         return toast("This turn has finished. Review the current turn.");
       mode = target?.name || value;
       modeTurn = target?.token || "";
+      if (restored) restored.turn = false;
+      saveTabDrafts();
       renderComposer(item());
       prompt.focus();
       break;
     }
     case "attach":
-      attach([{ document: id }]);
+      attach([JSON.parse(value)]);
       break;
     case "suggestion":
       selectSuggestion(id);
@@ -3273,6 +3913,7 @@ async function act(key, value, size) {
       break;
     case "detach":
       attachments.splice(id, 1);
+      saveTabDrafts();
       renderComposer(item());
       break;
     case "upload":
@@ -3306,12 +3947,21 @@ async function act(key, value, size) {
       );
       break;
     case "level":
-      level = value;
+      level = overrides.thinking = value;
+      if (promptReview)
+        promptReview.cursor = destination(state, overrides).cursor;
       modal.close();
       renderComposer(item());
       prompt.focus();
       break;
-    case "approve":
+    case "approve": {
+      const request = state.events.find(
+        (e) => e.id === id && e.kind === "request",
+      );
+      if (request)
+        reviewApproval({ op: key, id: selected, subject: id }, request);
+      break;
+    }
     case "dismiss":
       await update(key, { id: selected, subject: id });
       break;
@@ -3335,6 +3985,7 @@ async function act(key, value, size) {
       }
       mode = "prompt";
       prompt.value = entry.text;
+      saveTabDrafts();
       clearSuggestions();
       sizePrompt();
       renderComposer(p);
@@ -3352,12 +4003,14 @@ async function act(key, value, size) {
       break;
     case "cancel-edit":
     case "reload-doc":
+      if (!edit || edit.saving) return;
       if (edit?.dirty && !confirm("Discard your unsaved changes?")) return;
       edit = null;
       modal.close();
       render();
       break;
     case "merge-doc":
+      if (!edit || edit.saving) return;
       edit.version = edit.compared;
       modal.close();
       $("#docState").textContent = "Unsaved";
@@ -3441,7 +4094,7 @@ document.addEventListener("keydown", (e) => {
 });
 for (const elem of document.querySelectorAll("[data-icon]"))
   elem.innerHTML = icon(elem.dataset.icon);
-app.classList.toggle("collapsed", localStorage.getItem("collapsed") === "1");
+app.classList.toggle("collapsed", readLocal("collapsed") === "1");
 run(boot);
 poll();
 
@@ -3519,26 +4172,37 @@ async function widgetSend(p, text, alive) {
   if (!chat || chat.kind !== "session" || chat.role < 2 || !chat.active)
     throw new Error("This widget needs a writable session.");
   const op = worker(chat) ? "prompt" : "request";
+  // The target is the parent session. Ignore settings on the widget itself.
+  const target =
+    op === "prompt" ? destination({ ...state, model: "", thinking: "" }) : null;
   const message = "From " + p.name + " · Revision " + p.version + "\n" + text;
   if (
     !(await askWidget(
       (op === "prompt" ? "Run the agent in " : "Request a run in ") +
         chat.name +
         "?",
-      message,
+      target ? destinationText(target) + "\n\n" + message : message,
       op === "prompt" ? "Run request" : "Request",
     )) ||
     !alive()
   )
     return false;
-  await api(op, { id: chat.id, text: message });
+  const body = {
+    id: chat.id,
+    text: message,
+    ...target,
+    requestId: crypto.randomUUID(),
+  };
+  await deliver({ op, body }, alive);
   toast(op === "prompt" ? "Sent to the agent" : "Sent for approval");
   await refresh(true);
   return true;
 }
 function renderWidget(p) {
+  const restarted = widget?.id === p.id && widget.instance !== state.instance;
   if (
     widget?.id === p.id &&
+    !restarted &&
     widget.version === p.version &&
     widget.active === p.active &&
     widget.role === p.role
@@ -3571,6 +4235,8 @@ function renderWidget(p) {
   });
   widget.active = p.active;
   widget.role = p.role;
+  if (restarted && !modal.open)
+    toast("Server restarted. The widget has been reloaded.");
 }
 function widgetEditor(p, source) {
   const creating = p.kind !== "widget",
@@ -3703,10 +4369,19 @@ async function versions(p, version = 0) {
 }
 
 const pendingFiles = new WeakMap();
+const documentFile = (doc) => ({ document: doc.id, version: doc.version });
 function checkAttachments(files) {
   const all = [...attachments, ...files];
   for (const batch of pendingFiles.get(attachments) || []) all.push(...batch);
   if (all.length > 8) throw new Error("Attach up to eight items.");
+  for (const file of all) {
+    if (!file.document) continue;
+    const doc = row(file.document);
+    if (!doc?.active || !file.version || doc.version !== file.version)
+      throw new Error(
+        "An attached document changed or is unavailable. Remove it and review the current version.",
+      );
+  }
   const bytes = all.reduce(
     (n, f) => n + (f.document ? row(f.document)?.documentBytes || 0 : f.size),
     0,
@@ -3719,6 +4394,7 @@ function attach(files) {
   checkAttachments(files);
   attachments.push(...files);
   mode = "prompt";
+  saveTabDrafts();
   modal.close();
   closePanel();
   renderComposer(p);
@@ -3827,7 +4503,7 @@ async function codingTools(p) {
     ["write", "Write files"],
     ["edit", "Edit files"],
     ["bash", "Run Bash commands"],
-    ["confirm", "Ask before writes, edits and commands"],
+    ["confirm", "Review every write, edit and Bash command"],
   ];
   const toggle = (key, label, on) =>
     '<label class="line"><input type="checkbox" name="' +
@@ -3846,7 +4522,8 @@ async function codingTools(p) {
       fields
         .map(([key, label]) => toggle(key, label, effective[key]))
         .join("") +
-      "<p>These settings apply only to the agent. Bash and the interactive terminal can reach files outside the project. Some agent actions always need approval or are blocked.</p>" +
+      "<p>Even when off, you must still approve changes to control files and dependency manifests, along with commands the server flags as risky. Approval applies once. You cannot override a server block.</p>" +
+      "<p>These settings apply only to the agent. Bash and the interactive terminal can reach files outside the project.</p>" +
       '<label>Maximum output lines<input name="maxLines" type="number" min="100" max="100000" value="' +
       effective.maxLines +
       '" required></label>' +
@@ -4009,13 +4686,14 @@ function highlight(step) {
 function selectSuggestion(index) {
   const pick = choicesAtCursor[index];
   if (!pick) return;
-  if (pick.kind === "document") checkAttachments([{ document: pick.id }]);
+  const file = pick.kind === "document" && documentFile(pick);
+  if (file) checkAttachments([file]);
   const inserted = (pick.kind === "template" ? "/" : "@") + pick.name + " ";
   prompt.setRangeText(inserted, mentionStart, prompt.selectionStart, "end");
   saveTabDrafts();
   clearSuggestions();
   sizePrompt();
-  if (pick.kind === "document") attach([{ document: pick.id }]);
+  if (file) attach([file]);
   prompt.focus();
 }
 prompt.addEventListener("blur", clearSuggestions);
@@ -4045,6 +4723,7 @@ prompt.addEventListener("input", () => {
           .filter(
             (c) =>
               (c.kind === "template") === (prefix === "/") &&
+              (c.kind !== "skill" || pos === 0) &&
               c.name.toLowerCase().includes(term),
           )
           .slice(0, 12);

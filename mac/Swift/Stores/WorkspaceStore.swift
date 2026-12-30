@@ -109,7 +109,8 @@ final class WorkspaceStore {
 
     func openRequest(_ item: Place) {
         guard canNavigate, let current = snapshot?.awaitingReview.first(where: { $0.id == item.id }) else { return }
-        visit(.init(id: current.id, event: current.pendingEvent.flatMap { $0 == 0 ? nil : $0 }), direction: .visit)
+        let event = current.needsToolReview ? nil : current.pendingEvent.flatMap { $0 == 0 ? nil : $0 }
+        visit(.init(id: current.id, event: event), direction: .visit)
     }
 
     var hasUnsent: Bool {
@@ -803,25 +804,16 @@ final class WorkspaceStore {
         draft = outgoing
     }
 
-    func planAction(_ action: PlanAction, reviewedText: String? = nil) async {
+    func planAction(_ action: PlanAction) async {
         guard let state = detail, state.actions.contains(action), !editing, !waitingForRevision else {
             error = "The plan changed. Review its latest version."
             return
         }
         switch action.op {
         case "open": select(action.id)
-        case "cancel-plan", "approve-plan":
+        case "cancel-plan":
             await write {
-                var command = Command(op: action.op, id: action.id)
-                if action.op == "approve-plan" {
-                    guard action.subject == selection, action.version == state.current?.version,
-                          let reviewedText, state.text.utf8.elementsEqual(reviewedText.utf8) else {
-                        throw ClientError.rejected("Review the current plan before approving it.")
-                    }
-                    command.subject = action.subject
-                    command.version = action.version
-                }
-                let result = try await api.perform(command)
+                let result = try await api.perform(Command(op: action.op, id: action.id))
                 if selection == state.selected { select(result.id) }
             }
         default: break
@@ -973,11 +965,22 @@ final class WorkspaceStore {
         }
     }
 
-    func reviewRequest(in id: UInt64, event: UInt64, run: Bool) async {
+    func approve(_ review: RunApproval) async {
+        guard !editing, !waitingForRevision, review.matches(detail), selection == detail?.selected else {
+            error = "The request, draft or session settings changed. Review again."
+            return
+        }
+        let original = selection
+        await write {
+            let result = try await api.perform(review.command)
+            if selection == original && result.id != selection { select(result.id) }
+        }
+    }
+
+    func declineRequest(in id: UInt64, event: UInt64) async {
         guard selection == id, let state = detail, state.canReview,
-              state.events.contains(where: { $0.id == event && $0.kind == "request" }),
-              !run || state.current?.running == false else { return }
-        await control(Command(op: run ? "approve" : "dismiss", id: id, subject: event))
+              state.events.contains(where: { $0.id == event && $0.kind == "request" }) else { return }
+        await control(Command(op: "dismiss", id: id, subject: event))
     }
 
     func control(_ request: Command) async {

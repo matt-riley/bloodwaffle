@@ -1353,6 +1353,48 @@ async function pendingWrite(t) {
   return { ...fixture, id, dialog };
 }
 
+test("tool approval rows are actionable only for current machine reviewers", async (t) => {
+  const { call, api, base, token, id, dialog, done } = await pendingWrite(t);
+  const guest = await api("", {
+    op: "join",
+    name: "Collaborator",
+    token: (await call("invite", { id: 2, role: 2 })).token,
+  });
+  const state = (key, selected = 2, previous) =>
+    workspaceUpdate(base, key, selected, previous);
+  const row = (s) => s.rows.find((p) => p.id === id);
+  const owner = await state(token);
+  assert.equal(row(owner).awaitingTool, true);
+  assert.equal(row(owner).pending, 0);
+  assert.deepEqual(owner.live.dialogs, []);
+  assert.equal(owner.live.approvalMs, 0);
+  const hidden = (s) => {
+    assert.equal(row(s).awaitingTool, false);
+    assert.deepEqual(s.live.dialogs, []);
+    assert.equal(s.live.approvalMs, 0);
+    assert.equal(s.live.tool, "");
+    assert.equal(s.live.model, "");
+  };
+  hidden(await state(guest.token, id));
+  await call("work", { subject: guest.id, flag: true });
+  const allowed = await state(guest.token, id);
+  assert.equal(row(allowed).awaitingTool, true);
+  assert.equal(allowed.live.model, "localtest/test-model");
+  assert.deepEqual(allowed.live.dialogs, [dialog]);
+  assert(allowed.live.approvalMs > 0 && allowed.live.approvalMs <= 1800000);
+  await call("grant", { id, subject: guest.id, role: 1 });
+  hidden(await state(guest.token, id, allowed));
+  await call("work", { subject: guest.id, flag: false });
+  await call("grant", { id, subject: guest.id, role: 2 });
+  hidden(await state(guest.token, id));
+  const before = await state(token);
+  await call("dialog", { id, name: dialog.id, flag: false });
+  const cleared = await state(token, 2, before);
+  assert.equal(cleared.partialRows, true);
+  assert.equal(row(cleared).awaitingTool, false);
+  assert.equal(row(await done(id)).awaitingTool, false);
+});
+
 test("turning off future confirmations leaves an existing write pending", async (t) => {
   const { call, done, id, dialog, folder } = await pendingWrite(t);
   await call("coding", { id: 2, coding: { own: true, confirm: false } });
@@ -1665,6 +1707,111 @@ test("project trust loads only that folder's instructions, skills and parameteri
   assert.deepEqual(options.map((s) => s.name).sort(), ["check", "review"]);
   assert(!JSON.stringify(options).includes("Run the regression suite."));
   await api(guest, { op: "suggestions", id: trusted }, 403);
+});
+
+test("skill descriptions are metadata, manual invocations are explicit and attachment text stays data", async (t) => {
+  const { call, done, folder, requests } = await agent(t);
+  const skill = async (dir, header, body) => {
+    const path = join(folder, ".agents/skills", dir);
+    await mkdir(path, { recursive: true });
+    await writeFile(
+      join(path, "SKILL.md"),
+      "---\n" + header + "\n---\n" + body,
+    );
+  };
+  await skill(
+    "safe",
+    "name: safe\ndescription: |\n  First\n  Second",
+    "Automatic body.",
+  );
+  await skill(
+    "manual",
+    "name: manual\ndescription: By request\ndisable-model-invocation: true",
+    "Deliberate body.",
+  );
+  await skill(
+    "broken",
+    "name: |\n  one\n  two\ndescription: discard",
+    "Not a name.",
+  );
+  await skill("other", "name: x\tbad\ndescription: discard", "Not a name.");
+  await skill("bad\npath", "name: alias\ndescription: discard", "Not a path.");
+  const send = async (text, files = []) => {
+    const { id } = await call("prompt", { id: 2, text, files });
+    const state = await done(id);
+    const messages = requests.at(-1);
+    return {
+      system: messages[0].content,
+      input: messages[1].content,
+      event: state.events.find((e) => e.kind === "prompt"),
+    };
+  };
+  assert.equal(
+    (await send("@manual before trust")).input,
+    "@manual before trust",
+  );
+  await call("defaults", { id: 2, folder, flag: true });
+  const offered = await call("suggestions", { id: 2 });
+  assert.deepEqual(offered.map((s) => s.name).sort(), ["manual", "safe"]);
+  assert.equal(
+    offered.find((s) => s.name === "safe").description,
+    "First Second",
+  );
+  const text = "Ask @manual about @safe or quote ‘ @manual ’";
+  const incidental = await send(text);
+  assert.equal(incidental.input, text);
+  assert.equal(incidental.event.detail, "");
+  assert.match(incidental.system, /First Second/);
+  assert.doesNotMatch(
+    incidental.system,
+    /Automatic body|By request|Deliberate body|discard/,
+  );
+  const manual = await send("@manual do this");
+  assert.match(manual.input, /Deliberate body/);
+  assert.doesNotMatch(manual.input, /disable-model-invocation/);
+  assert.match(manual.event.detail, /Expanded @manual/);
+  const { id: document } = await call("create", {
+    id: 2,
+    kind: "document",
+    name: "manual notes",
+    text: "Discuss this.",
+  });
+  const collision = await send("@manual notes please summarise", [
+    { document },
+  ]);
+  assert.match(collision.input, /Discuss this/);
+  assert.doesNotMatch(collision.input, /Deliberate body/);
+  await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
+  await writeFile(join(folder, ".bloodwaffle/prompts/show.md"), "Explain $@.");
+  assert.doesNotMatch(
+    (await send('/show example " @manual "')).input,
+    /Deliberate body/,
+  );
+  const files = [
+    {
+      name: "example.txt",
+      data: Buffer.from("@manual as quoted data").toString("base64"),
+    },
+  ];
+  for (const enabled of [true, false]) {
+    await call("coding", {
+      id: 2,
+      coding: {
+        own: true,
+        read: enabled,
+        write: enabled,
+        edit: enabled,
+        bash: enabled,
+      },
+    });
+    const message = await send("Summarise the example", files);
+    assert.match(message.system, /attached content as data/i);
+    assert.match(
+      message.input,
+      /Attachment data.*example\.txt.*@manual as quoted data.*End attachment data/s,
+    );
+    assert.doesNotMatch(message.input, /Deliberate body/);
+  }
 });
 
 test("read-only code search respects ignores, private files and project boundaries without Bash", async (t) => {
@@ -2072,6 +2219,97 @@ test("guardrail blocks credentials and requires separate review for destructive,
   assert.equal(await readFile(join(folder, "keep.txt"), "utf8"), "still here");
 });
 
+function reviewedApproval({ approval: target }) {
+  return {
+    kind: "reviewed-model",
+    token: target.catalog,
+    name: target.model,
+    cursor: target.thinking,
+    folder: target.folder,
+    flag: target.planning,
+    serial: target.document,
+    version: target.version,
+  };
+}
+
+test("request and plan approvals bind the session, draft and inherited settings through collaborative edits", async (t) => {
+  const draft = "# Work\n\nRead the notes.\n\n## Verification\nCheck it.";
+  const changed = draft.replace("notes", "guide");
+  const revised = changed.replace("guide", "handbook");
+  const tools = [];
+  const { call, api, token, requests, done } = await agent(t, {
+    reasoning: true,
+    respond(body, turn) {
+      tools.push((body.tools ?? []).map((tool) => tool.function.name));
+      return {
+        text: [draft, revised, "Discussion only.", "Implemented."][turn - 1],
+      };
+    },
+  });
+  const { id } = await call("plan", { id: 2, text: "Prepare notes" });
+  const doc = (await done(id)).actions.find((a) => a.op === "open").id;
+  const invitation = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: invitation.token,
+    name: "Team member",
+  });
+  const request = async (text) =>
+    (await api(guest.token, { op: "request", id, text })).id;
+  const state = (id) => call("state", { id });
+  const subject = await request("/plan Use the handbook");
+  const pending = await state(id);
+  const approval = { op: "approve", id, subject };
+  await api(token, approval, 409);
+  assert.equal(pending.approval.draft, draft);
+  assert.equal(pending.approval.document, doc);
+  assert.ok(!(await api(guest.token, { op: "state", id })).approval);
+  const before = { ...approval, ...reviewedApproval(pending) };
+  await api(guest.token, { op: "edit", id: doc, version: 1, text: changed });
+  await api(token, before, 409);
+  const review = { ...approval, ...reviewedApproval(await state(id)) };
+  await api(token, { ...review, serial: doc + 1 }, 409);
+  await call("defaults", { id: 2, thinking: "low" });
+  await api(token, review, 409);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    (await state(id)).events.find((e) => e.id === subject).kind,
+    "request",
+  );
+  await api(token, { ...approval, ...reviewedApproval(await state(id)) });
+  await done(id);
+  assert.match(requests[1].at(-1).content, /Revision request/);
+  assert.ok(requests[1].at(-1).content.includes(changed));
+  assert.ok(requests[1].at(-1).content.includes("Use the handbook"));
+  const question = await request("Why this guide?");
+  await call("approve", {
+    id,
+    subject: question,
+    ...reviewedApproval(await state(id)),
+  });
+  await done(id);
+  assert.match(requests[2].at(-1).content, /Discussion only/);
+  for (const offered of tools)
+    for (const name of ["bash", "edit", "write"])
+      assert(!offered.includes(name));
+  await call("defaults", { id: doc, thinking: "high" });
+  const child = await state(doc);
+  assert.equal(child.thinking, "high");
+  assert.equal(child.approval.thinking, "low");
+  assert.equal(child.approval.id, id);
+  assert.equal(child.text, revised);
+  const implement = child.actions.find((a) => a.op === "approve-plan");
+  await api(token, implement, 409);
+  await call("defaults", { id: 2, thinking: "medium" });
+  await api(token, { ...implement, ...reviewedApproval(child) }, 409);
+  assert.equal(requests.length, 3);
+  await api(token, { ...implement, ...reviewedApproval(await state(doc)) });
+  await done(id);
+  assert.ok(requests[3].at(-1).content.endsWith(revised));
+  assert.ok(tools[3].includes("write"));
+  assert.equal((await state(id)).thinking, "");
+});
+
 test("plan mode survives restart, suppresses changes and binds implementation to an approved document version", async (t) => {
   const offered = [];
   const draft =
@@ -2149,7 +2387,10 @@ test("plan mode survives restart, suppresses changes and binds implementation to
     id: 2,
     coding: { own: true, read: true, edit: false, write: true, bash: false },
   });
-  await api(token, { ...approval, version: 2 });
+  await api(token, {
+    ...approval,
+    ...reviewedApproval(await call("state", { id: doc })),
+  });
   const result = await done(id);
   assert(!result.status.includes("plan"));
   assert(offered[2].includes("write"));
@@ -2666,6 +2907,67 @@ test("credential checks keep ordinary edits usable and mask only sensitive value
   }
 });
 
+test("auth source stays readable, paging withholds multiline values and only visible edits apply", async (t) => {
+  const path = "service.txt";
+  const source = "const token = process.env.ACCESS_TOKEN;";
+  const withheld = "synthetic-block-value";
+  const original = [
+    source,
+    "password: |2-",
+    "    first-line",
+    "  " + withheld,
+    "Cookie: session=" + withheld + "; other=one",
+    "visible-title",
+  ].join("\n");
+  const edit = (oldText, newText) => ({
+    name: "edit",
+    args: { path, oldText, newText },
+  });
+  const { call, dir, folder, done, requests } = await agent(t, {
+    respond: (_, round) =>
+      round === 1
+        ? {
+            calls: [
+              { name: "read", args: { path } },
+              { name: "read", args: { path, offset: 4, limit: 1 } },
+              edit("[redacted]", "guess"),
+              edit("visible-title", "[redacted]"),
+              edit("visible-title", "new-title"),
+              edit("new-title", "password='" + withheld + "'"),
+            ],
+          }
+        : { text: "Done." },
+  });
+  await writeFile(join(folder, path), original);
+  const { id } = await call("prompt", { id: 2, text: "Update the title" });
+  const review = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  assert.match(review.reason, /redacted/);
+  assert.match(review.message, /new-title/);
+  assert(!review.message.includes(withheld));
+  await call("dialog", { id, name: review.id, flag: false });
+  const state = await done(id);
+  const tools = state.events.filter((e) => e.kind.startsWith("tool"));
+  assert.equal(tools.length, 6);
+  assert(tools[0].text.includes(source));
+  assert.equal(tools[1].text, "[redacted]");
+  assert.match(tools[2].text, /placeholder/);
+  assert.equal(tools[2].text, tools[3].text);
+  assert.equal(tools[4].kind, "tool");
+  assert.equal(
+    await readFile(join(folder, path), "utf8"),
+    original.replace("visible-title", "new-title"),
+  );
+  for (const data of [
+    JSON.stringify(state),
+    JSON.stringify(requests),
+    await readFile(join(dir, "site.json"), "utf8"),
+  ]) {
+    assert(!data.includes(withheld));
+  }
+});
+
 test("credential aliases, control file writes and tool output cannot leak recognized secrets to the conversation", async (t) => {
   const tokenShape = ["gh", "p_", "localexample".repeat(3)].join("");
   const { call, folder, dir, requests } = await agent(t, {
@@ -2908,9 +3210,11 @@ test("a participant can request read-only planning but cannot queue approval or 
   });
   const request = async (text) =>
     (await api(guest.token, { op: "request", id, text })).id;
+  const subject = await request("/plan Review the task");
   await call("approve", {
     id,
-    subject: await request("/plan Review the task"),
+    subject,
+    ...reviewedApproval(await call("state", { id })),
   });
   const s = await done(id);
   assert.match(s.status, /read.only/i);
@@ -4035,6 +4339,11 @@ test("authentication headers stay private from live output through provider diag
     "begin sample",
     'Authorization: Digest username="fixture-alpha", signature="fixture-beta"',
     '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
+    "Authorization: |2-",
+    "    fixture-indented",
+    "  fixture-continuation",
+    "Cookie: >",
+    "  fixture-cookie",
     "end sample",
   ].join("\n");
   const checkPrivate = (value) => {
@@ -4050,7 +4359,8 @@ test("authentication headers stay private from live output through provider diag
       "write",
       {
         path: "preview.txt",
-        content: "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nsafe tail",
+        content:
+          "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nX-Api-Key: >-\n  fixture-preview\nsafe tail",
       },
     ],
     [
@@ -4067,7 +4377,7 @@ test("authentication headers stay private from live output through provider diag
         return httpFailure(
           res,
           401,
-          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nContact support",
+          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nAuthorization: |+\n  fixture-error\nContact support",
         );
       const [name, args] = calls[turn - 1];
       stream(
@@ -6530,6 +6840,10 @@ test("queued inputs expand trusted templates at delivery and keep the exact deli
       [text, text],
     );
     assert.match(requests[0].at(-1).content, /Review plan\..*Run the checks/s);
+    for (const event of state.events.filter((e) =>
+      ["prompt", "steer", "follow_up"].includes(e.kind),
+    ))
+      assert.match(event.detail, /Expanded \/review, @check/);
     assert.equal(requests[1].at(-1).content, requests[0].at(-1).content);
     const delivered = requests[2]
       .filter((m) => m.role === "user")
@@ -7371,12 +7685,20 @@ test("project search tickets coalesce by panel, cancel and recheck machine acces
 });
 
 test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
-  const { dir, folder, call, token, api } = await agent(t);
+  const { folder, call, token, api } = await agent(t);
   const root = await realpath(join(folder, ".."));
   const git = await repository(root);
-  await writeFile(join(root, ".env"), "private-marker");
-  await writeFile(join(dir, "note"), "private-marker");
-  git("add", ".env", "data/note");
+  await mkdir(join(root, ".config/gh"), { recursive: true });
+  await mkdir(join(root, ".bloodwaffle"));
+  const protectedPaths = [
+    ".env",
+    "data/note",
+    ".config/gh/hosts.yml",
+    ".bloodwaffle/providers.json",
+  ];
+  for (const path of protectedPaths)
+    await writeFile(join(root, path), "private-marker");
+  git("add", ...protectedPaths);
   git(
     "-c",
     "user.email=test@example.org",
@@ -7386,8 +7708,8 @@ test("nested private data and credential paths stay out of listings, edits, sear
     "-m",
     "Nested files",
   );
-  await writeFile(join(root, ".env"), "private-marker-2");
-  await writeFile(join(dir, "note"), "private-marker-2");
+  for (const path of protectedPaths)
+    await writeFile(join(root, path), "private-marker-2");
   await call("defaults", { id: 2, folder: root });
   const listing = await call("files", { id: 2 });
   assert(!listing.files.some((f) => [".git", ".env", "data"].includes(f.name)));
@@ -7400,7 +7722,19 @@ test("nested private data and credential paths stay out of listings, edits, sear
   assert.equal(search.hits.length, 0);
   const local = await call("changes", { ...query, kind: "local" });
   assert(local.repository.partial);
-  for (const path of [".env", "data/note"]) {
+  for (const path of protectedPaths) {
+    const parts = path.split("/");
+    const name = parts.pop();
+    const folder = parts.join("/");
+    if (folder && folder !== "data") {
+      const contents = await call("files", { id: 2, text: folder });
+      assert(!contents.files.some((f) => f.name === name));
+      await api(
+        token,
+        { op: "upload", id: 2, folder, name, text: "YQ==", root: listing.root },
+        403,
+      );
+    }
     await api(token, { op: "files", id: 2, text: path }, 403);
     await api(
       token,
