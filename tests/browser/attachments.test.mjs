@@ -126,8 +126,12 @@ test("attachment totals below, at and above 4 MiB include reads still in flight"
     };
   });
   const chips = page.locator("#attachment button");
+  const send = await btn(page, "Send").elementHandle();
   await dropAttachment(page, "waiting.txt", 256 * 1024);
   await page.waitForFunction(() => !!window.finishRead);
+  assert.ok(
+    await send.evaluate((button) => button.isConnected && button.disabled),
+  );
   await dropAttachment(page, "allowed.png", total - 256 * 1024 - 1, true);
   await chips.first().waitFor();
   await dropAttachment(page, "last.txt", 1);
@@ -138,6 +142,9 @@ test("attachment totals below, at and above 4 MiB include reads still in flight"
     .waitFor();
   await page.evaluate(() => window.finishRead());
   await chips.nth(2).waitFor();
+  assert.ok(
+    await send.evaluate((button) => button.isConnected && !button.disabled),
+  );
   assert.deepEqual(await chips.allTextContents(), [
     "allowed.png",
     "last.txt",

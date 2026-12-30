@@ -2124,14 +2124,18 @@ function renderComposer(p) {
     actions +=
       '<button class="primary" type="submit" aria-label="' +
       (p.running && mode === "prompt" ? "Queue text" : "Send") +
-      '" ' +
-      (busy || blockedQueue(p) || mode === "choose" || problem || loading
-        ? "disabled"
-        : "") +
-      ">" +
+      '">' +
       icon("up") +
       "</button>";
-  setHTML($("#sendActions"), actions);
+  const sendActions = $("#sendActions");
+  setHTML(sendActions, actions);
+  // Replacing Send just to toggle disabled can briefly collapse this row.
+  // WebKit then clamps the transcript and treats it as a scroll away.
+  const submit = sendActions.querySelector("button[type=submit]");
+  if (submit)
+    submit.disabled = Boolean(
+      busy || blockedQueue(p) || mode === "choose" || problem || loading,
+    );
   $("#attachment").hidden = !attachments.length || mode !== "prompt";
   setHTML($("#attachment"), attachments.map(attachmentChip).join(""));
   const settings = canRun && mode === "prompt" && !p.running && !setup;
