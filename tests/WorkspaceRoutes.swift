@@ -65,11 +65,14 @@ extension NativeIntegration {
         precondition(state.reviewRoutes.contains { $0.event == 42 })
         precondition(state.reviewRoutes.contains { $0.event == nil })
         let expired = try snapshot(seconds: 0)
+        let review = ToolDecisionReview(state)!
+        precondition(review.matches(state) && !review.matches(expired))
         precondition(expired.needsYouCount == 2 && expired.reviewRoutes.count == 1)
         let tool = state.reviewRoutes.first { $0.event == nil }!
         precondition(tool.matches(state) && !tool.matches(expired))
         let viewer = try snapshot(role: 1)
         let guest = try snapshot(work: false)
+        precondition(!review.matches(viewer) && !review.matches(guest))
         precondition(viewer.needsYouCount == 0 && guest.needsYouCount == 0)
         precondition(!tool.matches(viewer) && !tool.matches(guest))
     }

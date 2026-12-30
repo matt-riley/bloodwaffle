@@ -419,9 +419,13 @@ struct NativeIntegration {
         precondition(write.id != edit.id && write.message.contains("[redacted]") && !write.message.contains("fixture_value"))
         precondition(ToolInput.parse(write.message)?.path == "declined.txt")
         precondition(write.reason.contains("Possible credential assignment"))
+        let preview = ToolDecisionReview(store.detail!)!
+        precondition(!preview.canExpandInline && preview.input?.content?.contains("[redacted]") == true)
+        precondition(preview.input?.content?.contains("fixture_value") == false)
         await store.respond(in: reviewID, to: edit, allow: true)
         precondition(store.error == nil && store.detail?.pendingDecision == write)
         await store.respond(in: reviewID, to: write, allow: false)
+        precondition(!store.canAnswer(preview))
         await store.respond(in: reviewID, to: write, allow: true)
         try await wait("control file approval") {
             guard let next = store.detail?.pendingDecision else { return false }

@@ -29,39 +29,80 @@ struct PendingToolReview: View {
     }
 }
 
-// Keep the invitation visible even when the transcript is scrolled back.
-// Opening and closing a preview never answers the server.
+
+// Keep the invitation visible when reading an earlier turn. Only a deliberate
+// review opens the evidence. Neither arrival nor dismissal moves the draft.
 struct ApprovalPrompt: View {
     let store: WorkspaceStore
     let state: Snapshot
-    let decision: Decision
-    @State private var reviewing = false
-    @State private var reviewedTurn: String?
+    @Environment(\.conversationHeight) private var height
+    @State private var width: CGFloat = 0
+    @State private var inline: ToolDecisionReview?
+    @State private var sheet: ToolDecisionReview?
+    @State private var previousFocus = WorkspaceFocus()
+
+    private var fits: Bool { width >= 480 && height >= 620 }
 
     var body: some View {
-        HStack {
-            Label(decision.title.isEmpty ? "Approval required" : decision.title, systemImage: "hand.raised.fill")
-                .font(.headline)
-            Spacer()
-            ApprovalTime(live: state.live)
-            Button("Review…") { reviewedTurn = state.live.turn; reviewing = true }.buttonStyle(.borderedProminent)
+        if let review = ToolDecisionReview(state) {
+            VStack(spacing: 0) {
+                if let inline {
+                    ApprovalView(store: store, review: inline, collapse: closeInline)
+                        .frame(height: min(250, height / 3))
+                } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: "hand.raised.fill").accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(review.question).font(.headline).accessibilityAddTraits(.isHeader)
+                            Text(verbatim: review.summary).readingCode().lineLimit(1).truncationMode(.middle)
+                                .foregroundStyle(Reading.text)
+                        }
+                        Spacer(minLength: 0)
+                        ApprovalTime(live: state.live)
+                        Button("Review…") {
+                            guard store.canAnswer(review) else { return }
+                            previousFocus.capture(review.session, window: store.window)
+                            if fits && review.canExpandInline { inline = review }
+                            else { sheet = review }
+                        }
+                        .fixtureTarget("reviewDecision")
+                        .disabled(!store.canAnswer(review))
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                }
+            }
+            .foregroundStyle(Reading.attention)
+            .background(Reading.attentionBg, in: RoundedRectangle(cornerRadius: 10))
+            .readingColumn(inset: 12)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .sheet(item: $sheet, onDismiss: restoreFocus) { item in
+                ApprovalView(store: store, review: item)
+                    .frame(width: 600, height: 390)
+            }
+            .onChange(of: fits) { if !fits && inline != nil { closeInline() } }
+            .onDisappear { restoreFocus() }
         }
-        .padding(.horizontal, 18).padding(.vertical, 10).foregroundStyle(Reading.attention).background(Reading.attentionBg)
-        .sheet(isPresented: $reviewing) {
-            ApprovalView(store: store, session: state.selected, folder: state.folder,
-                         tool: state.live.tool, decision: decision, turn: reviewedTurn)
-        }
+    }
+
+    private func closeInline() {
+        inline = nil
+        restoreFocus()
+    }
+
+    private func restoreFocus() {
+        previousFocus.restore(store.selection)
+        previousFocus.reset()
     }
 }
 
 private struct ApprovalTime: View {
-    @Environment(\.conversationTextSize) private var textSize
     let live: Snapshot.Live
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let seconds = live.approvalSeconds {
                 Text(seconds == 0 ? "Expired" : String(format: "%d:%02d left", seconds / 60, seconds % 60))
-                    .font(textSize.metadata).foregroundStyle(Reading.secondary)
+                    .font(.callout.monospacedDigit()).foregroundStyle(Reading.secondary).fixedSize()
             }
         }
     }
@@ -69,68 +110,141 @@ private struct ApprovalTime: View {
 
 struct ApprovalView: View {
     let store: WorkspaceStore
-    let session: UInt64
-    let folder, tool: String
-    let decision: Decision
-    let turn: String?
+    let review: ToolDecisionReview
+    var collapse: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var response = ""
-
-    private var current: Bool {
-        store.selection == session && store.detail?.pendingDecision == decision && store.detail?.live.turn == turn
-    }
+    @FocusState private var laterFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Label(decision.title.isEmpty ? "Approval required" : decision.title, systemImage: "hand.raised")
-                    .font(.title2.bold())
-                Text(verbatim: folder).foregroundStyle(Reading.secondary).textSelection(.enabled)
-                if current, let live = store.detail?.live { ApprovalTime(live: live) }
-            }.padding(18)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if !decision.reason.isEmpty {
-                        Label(decision.reason, systemImage: "exclamationmark.triangle")
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if tool == "bash" {
-                        Text("Shell commands can access files outside this folder.").foregroundStyle(Reading.secondary)
-                    }
-                    ToolArguments(name: tool, raw: decision.message, input: ToolInput.parse(decision.message))
-                    if decision.method == "select" {
-                        Picker("Answer", selection: $response) {
-                            Text("Choose…").tag("")
-                            ForEach(decision.options, id: \.self) { Text($0).tag($0) }
-                        }
-                    } else if decision.method != "confirm" {
-                        TextField("Response", text: $response, axis: .vertical)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
-            }
-            Divider()
-            HStack {
-                Button("Later") { dismiss() }.keyboardShortcut(.cancelAction)
+            if review.matches(store.detail), let live = store.detail?.live {
+                HStack {
+                    Text(review.question).font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    ApprovalTime(live: live)
+                }
+                .foregroundStyle(Reading.attention).padding(12)
+                Divider()
+                ScrollView {
+                    evidence.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                }
+                Divider()
+                actions
+            } else {
+                Label(store.detail?.live.approvalSeconds == 0 ? "This decision expired." :
+                      "This decision changed or is no longer available.", systemImage: "exclamationmark.triangle")
+                    .padding(12)
                 Spacer()
-                if store.offline != nil { Text("Offline").foregroundStyle(Reading.secondary) }
-                Group {
-                    Button("Decline", role: .destructive) { submit(false) }
-                    Button(decision.method == "confirm" ? "Approve once" : "Submit") { submit(true) }
-                        .fixtureTarget("approve")
-                        .buttonStyle(.borderedProminent)
-                        .disabled(decision.method == "select" && response.isEmpty)
-                }.disabled(!current || store.busy || store.offline != nil)
-            }.padding(16)
+                later.padding(12)
+            }
         }
-        .frame(width: 660, height: 490)
-        .onChange(of: current) { if !current { dismiss() } }
+        .foregroundStyle(Reading.text)
+        .onAppear { if collapse == nil { laterFocused = true } }
+    }
+
+    private var evidence: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: review.folder).foregroundStyle(Reading.secondary).textSelection(.enabled)
+            if !review.decision.reason.isEmpty {
+                Label(review.decision.reason, systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if review.tool == "bash" {
+                Text("Shell commands can access files outside this folder.").foregroundStyle(Reading.secondary)
+            }
+            if review.decision.message.isEmpty || review.decision.message == #"{"withheld":true}"# {
+                Label("Arguments withheld", systemImage: "lock")
+            } else if review.tool == "edit", let input = review.input, !input.replacements.isEmpty {
+                if let path = input.path {
+                    Label(path, systemImage: "doc").readingCode().textSelection(.enabled)
+                }
+                ForEach(input.replacements.indices, id: \.self) { index in
+                    let change = input.replacements[index]
+                    CodeSection(title: "Old text", text: change.oldText)
+                    CodeSection(title: "New text", text: change.newText)
+                }
+                DisclosureGroup("Raw arguments") { CodeSection(title: "JSON", text: review.decision.message) }
+            } else {
+                ToolArguments(name: review.tool, raw: review.decision.message, input: review.input)
+            }
+            if review.decision.method == "select" {
+                Picker("Answer", selection: $response) {
+                    Text("Choose…").tag("")
+                    ForEach(review.decision.options, id: \.self) { Text(verbatim: $0).tag($0) }
+                }
+            } else if review.decision.method != "confirm" {
+                TextField("Response", text: $response, axis: .vertical)
+            }
+        }
+        .fixtureTarget("evidence")
+    }
+
+    private var later: some View {
+        Button("Review later", action: close).keyboardShortcut(.cancelAction).focused($laterFocused)
+    }
+
+    private var actions: some View {
+        HStack {
+            later
+            Spacer()
+            if store.offline != nil { Text("Offline").foregroundStyle(Reading.secondary) }
+            Group {
+                ReviewAction(title: "Decline", destructive: true) { submit(false) }.fixtureTarget("decline")
+                ReviewAction(title: review.decision.method == "confirm" ? "Allow once" : "Submit") { submit(true) }
+                    .fixtureTarget("approve")
+                    .disabled(review.decision.method == "select" && response.isEmpty)
+            }
+            .disabled(!store.canAnswer(review))
+        }
+        .accessibilityElement(children: .contain).accessibilityLabel("Decision actions").padding(12)
+    }
+
+    private func close() {
+        if let collapse { collapse() }
+        else { dismiss() }
     }
 
     private func submit(_ allow: Bool) {
         Task {
-            await store.respond(in: session, to: decision, allow: allow, text: response, turn: turn)
-            dismiss()
+            guard store.canAnswer(review) else { return }
+            await store.respond(in: review.session, to: review.decision, allow: allow, text: response, turn: review.turn)
+            close()
         }
+    }
+}
+
+// Keep review actions in the native responder chain beside the scrollable
+// evidence. Neither action takes the window's default Return key.
+private struct ReviewAction: NSViewRepresentable {
+    let title: String
+    var destructive = false
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    final class Coordinator: NSObject {
+        var action: () -> Void
+        init(_ action: @escaping () -> Void) { self.action = action }
+        @objc func submitAction() { action() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(action) }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: title, target: context.coordinator, action: #selector(Coordinator.submitAction))
+        button.bezelStyle = .rounded
+        button.hasDestructiveAction = destructive
+        button.keyEquivalent = ""
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.action = action
+        button.isEnabled = enabled
+        button.title = title
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
+        nsView.intrinsicContentSize
     }
 }

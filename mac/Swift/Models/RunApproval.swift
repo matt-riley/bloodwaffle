@@ -21,11 +21,12 @@ struct RunApproval: Identifiable {
     }
 
     func matches(_ state: Snapshot?) -> Bool {
-        guard let state, state.approval == target, state.models.contains(target.model) else { return false }
+        guard let state, state.approval == target, state.models.contains(target.model),
+              state.place(target.id)?.name.utf8.elementsEqual(session.utf8) == true,
+              state.approval?.draft.utf8.elementsEqual(target.draft.utf8) == true,
+              state.approval?.folder.utf8.elementsEqual(target.folder.utf8) == true else { return false }
         if let request {
-            return state.canReview && state.selected == target.id && state.events.contains {
-                $0.id == request.id && $0.kind == "request" && $0.text.utf8.elementsEqual(request.text.utf8)
-            }
+            return state.current?.running == false && state.matchesRequest(request, in: target.id)
         }
         guard let plan else { return false }
         return state.actions.contains(plan) && state.selected == target.document &&
@@ -34,6 +35,18 @@ struct RunApproval: Identifiable {
 }
 
 extension Snapshot {
+    func matchesRequest(_ request: Entry, in session: UInt64) -> Bool {
+        canReview && selected == session && events.contains {
+            $0.id == request.id && $0.author == request.author && $0.kind == "request" &&
+            $0.name.utf8.elementsEqual(request.name.utf8) && $0.text.utf8.elementsEqual(request.text.utf8)
+        }
+    }
+
+    var pendingRequest: Entry? {
+        guard canReview, let current, current.pending > 0 else { return nil }
+        return events.first { $0.id == current.pendingEvent && $0.kind == "request" }
+    }
+
     func approving(_ event: UInt64) -> RunApproval? {
         guard let approval, approval.id == selected, let current, canReview, !current.running,
               let request = events.first(where: { $0.id == event && $0.kind == "request" }) else { return nil }
