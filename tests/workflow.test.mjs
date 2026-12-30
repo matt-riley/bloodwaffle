@@ -324,3 +324,27 @@ test("both archive jobs exercise the bundled server and Intel downloads its nati
     /Bloodwaffle.app\/Contents\/MacOS\/bloodwaffle-server/,
   );
 });
+
+test("the third-party Blood scan is pinned, read-only and separate from releases", () => {
+  const text = readFileSync(".github/workflows/blood-scan.yml", "utf8");
+  const scan = parse(text);
+  assert.deepEqual(scan.on, {
+    push: { branches: ["main"] },
+    pull_request: { branches: ["main"] },
+  });
+  assert.deepEqual(scan.permissions, { contents: "read" });
+  assert.doesNotMatch(text, /secrets\.|github\.token/);
+  assert.deepEqual(Object.keys(scan.jobs), ["scan"]);
+  const { permissions, environment, steps } = scan.jobs.scan;
+  assert.equal(permissions, undefined);
+  assert.equal(environment, undefined);
+  const actions = steps.filter((step) => step.uses);
+  assert.equal(actions.length, 2);
+  for (const { uses } of actions) assert.match(uses, /@[0-9a-f]{40}$/);
+  assert.equal(actions[0].with["persist-credentials"], false);
+  assert.equal(actions[1].with.fail_on_severity, "high");
+  assert.doesNotMatch(
+    readFileSync(".github/workflows/release.yml", "utf8"),
+    /blood-scanner/,
+  );
+});
