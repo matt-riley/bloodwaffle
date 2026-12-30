@@ -18,6 +18,7 @@ const $ = (selector) => document.querySelector(selector);
 const gate = $("#gate"),
   app = $("#app"),
   modal = $("#modal"),
+  discard = $("#discard"),
   prompt = $("#prompt");
 const small = matchMedia("(max-width: 760px)");
 const drawer = matchMedia("(width < 1024px)");
@@ -154,7 +155,7 @@ const ib = (act, text, glyph, id = "", cls = "") =>
   icon(glyph) +
   "</button>";
 const avatar = (name) =>
-  '<span class="avatar">' +
+  '<span class="avatar" aria-hidden="true">' +
   esc(Array.from(name)[0]?.toUpperCase() || "?") +
   "</span>";
 const opt = (v, text, selected) =>
@@ -324,6 +325,15 @@ function markdown(html) {
     const href = el.getAttribute("href") || "",
       start = el.getAttribute("start") || "";
     for (const attr of [...el.attributes]) el.removeAttribute(attr.name);
+    // The workspace title owns level one. Retain the document hierarchy
+    // beneath it, including inline links and formatting in each heading.
+    if (/^H[1-6]$/.test(el.tagName)) {
+      const heading = document.createElement(
+        "h" + Math.min(6, Number(el.tagName[1]) + 1),
+      );
+      heading.append(...el.childNodes);
+      el.replaceWith(heading);
+    }
     if (el.tagName === "OL" && /^\d{1,9}$/.test(start))
       el.start = Number(start);
     if (el.tagName === "A" && /^(https?:\/\/|mailto:)/i.test(href)) {
@@ -354,10 +364,30 @@ function run(task) {
   Promise.resolve().then(task).catch(showError);
 }
 function focusHeading(heading) {
+  if (!heading) return;
   heading.tabIndex = -1;
   heading.focus({ preventScroll: true });
 }
+let returnTarget;
+modal.addEventListener("close", () => {
+  if (
+    modal.open ||
+    discard.open ||
+    app.hidden ||
+    navigation ||
+    document.activeElement !== document.body
+  )
+    return;
+  if (returnTarget?.isConnected && returnTarget !== document.body)
+    returnTarget.focus({ preventScroll: true });
+  if (document.activeElement === document.body)
+    (app.classList.contains("open")
+      ? $("#rail [data-act=rail]")
+      : $("#currentPlace")
+    )?.focus({ preventScroll: true });
+});
 function dialog(title, html, onSubmit = null, wide = false, alertMessage = "") {
+  if (!modal.open) returnTarget = document.activeElement;
   widgetDraft = null;
   approvalIsCurrent = null;
   modalSubmit = onSubmit;
@@ -407,15 +437,59 @@ modal.addEventListener("submit", (e) => {
     }
   });
 });
-function canLeaveWidget() {
+// A separate dialog keeps the editor, its undo history and the exact selection
+// intact. A delayed dismissal can only apply to the draft it described.
+async function mayDiscard(draft) {
+  if (!draft?.dirty) return !draft?.saving;
+  if (draft.saving || discard.open) return false;
+  const widget = draft === widgetDraft;
+  const field = widget ? $('#dialogForm [name="text"]') : $("#editor");
+  const name =
+    widget && draft.creating
+      ? $('#dialogForm [name="name"]').value.trim()
+      : row(draft.id)?.name;
+  const type = widget ? (draft.creating ? "new widget" : "widget") : "document";
+  $("#discardTitle").textContent =
+    "Discard changes to " + type + (name ? " “" + name + "”" : "") + "?";
+  $("#discardEffect").textContent =
+    "You’ll lose the unsaved changes in this browser.";
+  discard.returnValue = "";
+  const selection = field && [
+    field.selectionStart,
+    field.selectionEnd,
+    field.selectionDirection,
+  ];
+  const closed = new Promise((resolve) =>
+    discard.addEventListener("close", resolve, { once: true }),
+  );
+  discard.showModal();
+  discard.querySelector("[autofocus]").focus();
+  await closed;
+  $("#discardTitle").textContent = "";
+  if (draft !== (widget ? widgetDraft : edit) || draft.saving) return false;
+  if (discard.returnValue === "discard") return true;
+  if (!widget && !modal.open) setDrawer(false);
+  if (field?.isConnected && (widget || !modal.open)) {
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(...selection);
+  }
+  return false;
+}
+async function canLeaveWidget() {
   if (widgetDraft?.saving) return false;
-  if (widgetDraft?.dirty && !confirm("Discard your unsaved widget changes?"))
-    return false;
+  if (widgetDraft?.dirty && !(await mayDiscard(widgetDraft))) return false;
   widgetDraft = null;
   return true;
 }
+async function closeDialog() {
+  const form = $("#dialogForm");
+  if ((await canLeaveWidget()) && form?.isConnected) modal.close();
+}
 modal.addEventListener("cancel", (e) => {
-  if (!canLeaveWidget()) e.preventDefault();
+  if (widgetDraft) {
+    e.preventDefault();
+    run(closeDialog);
+  }
 });
 modal.addEventListener("click", (e) => {
   if (e.target === modal) {
@@ -426,7 +500,7 @@ modal.addEventListener("click", (e) => {
       e.clientY < b.top ||
       e.clientY > b.bottom
     )
-      if (canLeaveWidget()) modal.close();
+      run(closeDialog);
   }
 });
 
@@ -591,6 +665,8 @@ function unsavedWork() {
 const lossWarning =
   "You will lose unsaved edits, messages and attachments in this browser.";
 function signOut(message = "", remove = true) {
+  discard.close("keep");
+  returnTarget = null;
   cancelStartupRetry();
   const credential = auth;
   const clearedDrafts = clearTabDrafts();
@@ -669,13 +745,13 @@ async function logout(op, credential) {
         : "Signed out locally. Could not confirm sign-out on the server. Review your devices from another session.") +
       cleanup;
 }
-function login(message = "", link = null) {
+function login(message = "", link = null, failed = false) {
   app.hidden = true;
   gate.hidden = false;
   const invite = link?.kind === "invite";
   gate.innerHTML =
     '<section class="login"><img src="/waffle-24.svg" alt="" width="24" height="24"><h1>Bloodwaffle</h1>' +
-    (message ? '<p class="error">' + esc(message) + "</p>" : "") +
+    (message && !failed ? '<p class="error">' + esc(message) + "</p>" : "") +
     (link?.kind === "login"
       ? "<p>Only continue if you or the owner created this link for your account. It works once and expires after 15 minutes.</p><form>" +
         submit("Sign in on this device") +
@@ -693,6 +769,7 @@ function login(message = "", link = null) {
           "</form><p>Hosting Bloodwaffle? Run this on the server for a private owner link.</p><code>bloodwaffle login</code>") +
     (auth ? button("return", "Back to workspace", "back") : "") +
     "</section>";
+  if (failed) loginError($("#gate form input, #gate form button"), message);
   $("#gate form").onsubmit = (e) => {
     e.preventDefault();
     const data = new FormData(e.target);
@@ -706,31 +783,36 @@ function login(message = "", link = null) {
       } catch {
         const field = e.target.elements.namedItem("link");
         field.value = "";
-        gate.querySelector(".error")?.remove();
-        const error = document.createElement("p");
-        error.id = "linkError";
-        error.className = "error";
-        error.setAttribute("role", "alert");
-        error.textContent =
-          "Paste the full link for this server, including everything after #.";
-        field.closest("label").after(error);
-        field.setAttribute("aria-invalid", "true");
-        field.setAttribute("aria-describedby", error.id);
-        field.focus();
-        e.target.scrollIntoView({ block: "nearest" });
-        field.scrollIntoView({ block: "nearest" });
-        field.addEventListener(
-          "input",
-          () => {
-            field.removeAttribute("aria-invalid");
-            field.removeAttribute("aria-describedby");
-            error.remove();
-          },
-          { once: true },
+        loginError(
+          field,
+          "Paste the full link for this server, including everything after #.",
         );
       }
     }
   };
+}
+function loginError(field, message) {
+  gate.querySelector(".error")?.remove();
+  const error = document.createElement("p");
+  error.id = "linkError";
+  error.className = "error";
+  error.setAttribute("role", "alert");
+  error.textContent = message;
+  (field.closest("label") || field).after(error);
+  field.setAttribute("aria-invalid", "true");
+  field.setAttribute("aria-describedby", error.id);
+  field.focus();
+  field.form.scrollIntoView({ block: "nearest" });
+  field.scrollIntoView({ block: "nearest" });
+  field.addEventListener(
+    "input",
+    () => {
+      field.removeAttribute("aria-invalid");
+      field.removeAttribute("aria-describedby");
+      error.remove();
+    },
+    { once: true },
+  );
 }
 function parseLink(hash) {
   const m = /^#(owner|invite|login)=([a-f0-9]{64})$/.exec(hash);
@@ -776,8 +858,8 @@ async function join(link, name = "") {
     if (e.name === "AbortError" || joining !== link || prior !== auth) return;
     if (e.status === 401 && link.kind === "invite") {
       signOut();
-      login(e.message, link);
-    } else login(e.message);
+      login(e.message, link, true);
+    } else login(e.message, null, true);
   } finally {
     if (joining === link) joining = null;
   }
@@ -785,12 +867,12 @@ async function join(link, name = "") {
 function routeUrl() {
   return selected ? "/#" + selected : "/";
 }
-function leaveEditor() {
+async function leaveEditor() {
   if (
+    discard.open ||
     edit?.saving ||
-    (edit?.dirty &&
-      !confirm("Leave this document and discard your unsaved changes?")) ||
-    !canLeaveWidget()
+    (edit?.dirty && !(await mayDiscard(edit))) ||
+    (widgetDraft && !(await canLeaveWidget()))
   ) {
     history.replaceState(null, "", routeUrl());
     return false;
@@ -802,7 +884,7 @@ async function boot(hash = location.hash) {
   const link = parseLink(hash);
   if (link) {
     history.replaceState(null, "", "/");
-    if (!leaveEditor()) return;
+    if (!(await leaveEditor())) return;
     sequence++;
     endNavigation();
     modal.close();
@@ -833,6 +915,8 @@ function purgeRevoked(next) {
       disposeTerminal(session);
   }
   if (!reduced.size && !machine) return false;
+  if (discard.open && reduced.has((widgetDraft || edit)?.id))
+    discard.close("keep");
   for (const [key, review] of reviews)
     if (machine || reduced.has(review.id) || reduced.has(review.document))
       reviews.delete(key);
@@ -1106,7 +1190,7 @@ function retryStartup(route, error) {
     }, delay);
 }
 async function navigate(id, replace = false, attempt = 0) {
-  if (!leaveEditor()) return;
+  if ((edit || widgetDraft || discard.open) && !(await leaveEditor())) return;
   cancelStartupRetry();
   modal.close();
   setDrawer(false);
@@ -1745,7 +1829,7 @@ const starters = [
 ];
 function renderWelcome(canRun, setup) {
   const chat = mode === "message";
-  $("#welcome h1").textContent = chat
+  $("#welcome h2").textContent = chat
     ? "Start a conversation"
     : setup
       ? "Set up your workspace"
@@ -1986,6 +2070,68 @@ function eventHTML(e, p) {
 // Keep the newest reply visible across resizes without pulling readers
 // back to the bottom while they are reviewing an earlier message.
 const transcript = $("#transcript");
+// Rove over actions, leaving real links and disclosure summaries in their
+// ordinary reading order. Moving around a message never invokes its buttons.
+function messageStop(button, focus = false) {
+  const previous = transcript.querySelector(
+    '.committed .entry button[tabindex="0"]',
+  );
+  if (previous && previous !== button) previous.tabIndex = -1;
+  if (!button) return;
+  button.tabIndex = 0;
+  if (focus) {
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: "nearest" });
+  }
+}
+transcript.addEventListener("focusin", (e) => {
+  if (e.target.matches(".committed .entry button")) messageStop(e.target);
+});
+transcript.addEventListener("keydown", (e) => {
+  if (
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.metaKey ||
+    e.ctrlKey ||
+    e.altKey ||
+    e.shiftKey
+  )
+    return;
+  const control = e.target.closest(".committed .entry button");
+  if (e.key === "Escape" && e.target !== transcript) {
+    e.preventDefault();
+    transcript.focus({ preventScroll: true });
+    return;
+  }
+  if (!control && !(e.target === transcript && e.key === "Enter")) return;
+  const rows = [...transcript.querySelectorAll(".committed .entry")];
+  const entry = control?.closest(".entry");
+  const index = rows.indexOf(entry);
+  let next;
+  if (!control) {
+    const top = transcript.getBoundingClientRect().top;
+    next =
+      rows.find((row) => row.getBoundingClientRect().bottom > top) ||
+      rows.at(-1);
+  } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    const actions = [...entry.querySelectorAll("button:enabled")];
+    const delta = e.key === "ArrowLeft" ? -1 : 1;
+    e.preventDefault();
+    messageStop(
+      actions[
+        (actions.indexOf(control) + delta + actions.length) % actions.length
+      ],
+      true,
+    );
+    return;
+  } else if (e.key === "ArrowUp") next = rows[index - 1];
+  else if (e.key === "ArrowDown") next = rows[index + 1];
+  else if (e.key === "Home") next = rows[0];
+  else if (e.key === "End") next = rows.at(-1);
+  else return;
+  e.preventDefault();
+  if (next) messageStop(next.querySelector("button"), true);
+});
 let followTail = true;
 let transcriptWidth = 0;
 let transcriptHeight = 0;
@@ -2029,6 +2175,8 @@ function renderEvents(el, p) {
       const t = document.createElement("template");
       t.innerHTML = eventHTML(e, p);
       const next = t.content.firstElementChild;
+      for (const action of next.querySelectorAll("button"))
+        action.tabIndex = -1;
       next._controls = controls;
       if (node) {
         if (node.open && next.matches("details")) next.open = true;
@@ -2042,6 +2190,8 @@ function renderEvents(el, p) {
     cursor = node.nextElementSibling;
   }
   for (const stale of existing.values()) stale.remove();
+  if (!el.querySelector('.entry button[tabindex="0"]'))
+    messageStop(el.querySelector(".entry button"));
   el._events = state.events;
   el._actions = actions;
 }
@@ -3880,8 +4030,13 @@ function closePanel(transition = false) {
   restoreReading(anchor);
   $("#panel").replaceChildren();
   if (state) renderBar(item());
-  if (returnFocus)
-    $('#bar [data-act="' + restore + '"]')?.focus({ preventScroll: true });
+  if (returnFocus) {
+    const trigger = $('#bar [data-act="' + restore + '"]');
+    (trigger?.getClientRects().length
+      ? trigger
+      : $("#bar .item-options") || $("#currentPlace")
+    )?.focus({ preventScroll: true });
+  }
 }
 function panelBase(kind, title, back = false) {
   const anchor = readingAnchor();
@@ -3941,7 +4096,7 @@ function panelBase(kind, title, back = false) {
       ? button("term-end", "End terminal", "stop", "", "small danger")
       : ib("reload-panel", "Refresh", "refresh")) +
     ib("panel-close", "Close panel", "close") +
-    '</div><div id="panelbody"></div>';
+    '</div><div id="panelbody" tabindex="-1"></div>';
   syncPanel();
   restoreReading(anchor);
   $("#panel [data-act=panel-close]").focus();
@@ -4418,7 +4573,23 @@ async function act(key, value, size) {
       if (startupRetry && auth) await navigate(startupRetry.id, true);
       break;
     case "close":
-      if (canLeaveWidget()) modal.close();
+      await closeDialog();
+      break;
+    case "skip-nav":
+      if (drawerMode()) setDrawer(true);
+      else if (app.classList.contains("collapsed")) await act("rail");
+      else $("#rail [data-act=rail]").focus();
+      break;
+    case "skip-content":
+      ($("#room").inert
+        ? $("#panelbody")
+        : $("#editor") ||
+          $("#room > :is(#transcript,#document,#widget):not([hidden])") ||
+          $("#currentPlace")
+      )?.focus({ preventScroll: true });
+      break;
+    case "skip-prompt":
+      prompt.focus();
       break;
     case "rail":
       if (drawerMode()) setDrawer(!app.classList.contains("open"));
@@ -4855,10 +5026,11 @@ async function act(key, value, size) {
     case "cancel-edit":
     case "reload-doc":
       if (!edit || edit.saving) return;
-      if (edit?.dirty && !confirm("Discard your unsaved changes?")) return;
+      if (!(await mayDiscard(edit))) return;
       edit = null;
       modal.close();
       render();
+      ($('#document [data-act="edit"]') || $("#currentPlace"))?.focus();
       break;
     case "merge-doc":
       if (!edit || edit.saving) return;
@@ -4929,7 +5101,15 @@ document.addEventListener("click", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (navigation || !state || app.hidden || e.defaultPrevented || e.isComposing)
+  if (
+    navigation ||
+    !state ||
+    app.hidden ||
+    e.defaultPrevented ||
+    e.isComposing ||
+    discard.open ||
+    e.target.closest?.('[role="menu"]')
+  )
     return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
@@ -5137,6 +5317,7 @@ function widgetEditor(p, source) {
   const creating = p.kind !== "widget",
     write = creating || (p.role >= 2 && p.active);
   const draft = {
+    creating,
     id: p.id,
     version: p.version,
     dirty: false,
@@ -5189,9 +5370,9 @@ function widgetEditor(p, source) {
           '<button type="button" class="row" id="keepWidget">Continue editing my draft</button>' +
           '<button type="button" class="row" id="reloadWidget">Use the shared version</button>';
         compare.querySelector("textarea").value = shared.text;
-        const resume = (reload) => {
+        const resume = async (reload) => {
           if (reload) {
-            if (!confirm("Discard your unsaved widget changes?")) return;
+            if (!(await mayDiscard(draft))) return;
             editor.value = shared.text;
           }
           editor.defaultValue = shared.text;

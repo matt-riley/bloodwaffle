@@ -139,8 +139,8 @@ test("a streaming turn leaves another client's document intact without repeated 
     });
     await page.goto(base + "/#3");
     const doc = page.locator("#document article");
-    await doc.locator("h1").waitFor();
-    assert.equal(await doc.locator("h1").textContent(), "Poll fixture");
+    await doc.locator("h2").waitFor();
+    assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
     const { id } = await call("prompt", { id: 2, text: "Stream here" });
     await until(() => stream);
     await until(() => responses.length >= 2);
@@ -162,7 +162,7 @@ test("a streaming turn leaves another client's document intact without repeated 
         " bytes, total document renders " +
         renders,
     );
-    assert.equal(await doc.locator("h1").textContent(), "Poll fixture");
+    assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
     assert(responses[1].state.rows.some((row) => row.id === id && row.running));
     assert(
       responses
@@ -211,7 +211,7 @@ test("a presence update cannot swallow a mobile sidebar click", async (t) => {
   await owner.waitFor({ state: "detached" });
   await page.mouse.up();
   await click(page, "Welcome");
-  await page.locator("#document h1").waitFor();
+  await page.locator("#document h2").waitFor();
   await page.setViewportSize({ width: 1240, height: 844 });
   await owner.waitFor({ state: "visible" });
 });
@@ -482,7 +482,7 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
       .filter({ hasText: "Changed notes" })
       .first()
       .click();
-    await a.locator("#document h1").waitFor();
+    await a.locator("#document h2").waitFor();
     await click(a, "Version history");
     await a.getByRole("button", { name: /Revision 1 ·/ }).click();
     assert.match(
@@ -994,7 +994,7 @@ test("search keeps drafts safe and opens only the selected current result", asyn
     await p.getByText(/No results/).waitFor();
     await query.fill("Welcome");
     await query.press("Enter");
-    await p.locator("#document h1").waitFor();
+    await p.locator("#document h2").waitFor();
   } finally {
     await browser.close();
   }
@@ -1141,7 +1141,7 @@ test("mobile navigation, prompt ideas and draft audience survive resizing", asyn
     await draft.fill("A question for the team");
     await click(p, "Show sidebar");
     await click(p, "Welcome");
-    await p.locator("#document h1").waitFor();
+    await p.locator("#document h2").waitFor();
     await click(p, "Show sidebar");
     await click(p, "Workspace");
     await p.getByText("Start a conversation").waitFor();
@@ -1526,15 +1526,27 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   await click(page, "Edit HTML");
   const id = Number(new URL(page.url()).hash.slice(1));
   await editor.fill("<p>Mine</p>");
-  const prompts = [];
-  page.on("dialog", async (d) => {
-    prompts.push(d.message());
-    await d.dismiss();
-  });
+  await editor.evaluate((el) => el.setSelectionRange(3, 7));
   await page.keyboard.press("Escape");
-  assert.equal(prompts.length, 1);
+  const leave = page.getByRole("alertdialog", { name: /Discard.*Team status/ });
+  await leave.waitFor();
+  assert.ok(
+    await btn(leave, "Keep editing").evaluate(
+      (el) => el === document.activeElement,
+    ),
+  );
+  await page.keyboard.press("Escape");
+  await leave.waitFor({ state: "hidden" });
+  assert.deepEqual(
+    await editor.evaluate((el) => [
+      document.activeElement === el,
+      el.selectionStart,
+      el.selectionEnd,
+    ]),
+    [true, 3, 7],
+  );
   await click(page, "Close");
-  assert.equal(prompts.length, 2);
+  await click(leave, "Keep editing");
   assert.equal(await editor.inputValue(), "<p>Mine</p>");
   const edit = (version, text) => api(token, { op: "edit", id, version, text });
   await edit(1, "<p>Theirs</p>");
@@ -2145,7 +2157,7 @@ test("cold navigation retries the requested document, pauses and allows a manual
   assert.equal(page.url(), base + "/#3");
   online = true;
   await click(page, "Retry now");
-  await page.locator("#document h1").waitFor();
+  await page.locator("#document h2").waitFor();
   assert.equal(page.url(), base + "/#3");
   assert.equal(targets[3], 3);
 });
@@ -2497,12 +2509,28 @@ test("history restores the route on refused edits and strips one-use links", asy
   await click(page, "Edit");
   const url = page.url();
   await page.locator("#editor").fill("Keep this edit");
-  page.once("dialog", (d) => d.dismiss());
+  await page.locator("#editor").evaluate((el) => el.setSelectionRange(5, 9));
   await page.goBack();
+  const leave = page.getByRole("alertdialog", { name: /Discard.*Welcome/ });
+  await leave.waitFor();
+  await page.keyboard.press("Escape");
+  await leave.waitFor({ state: "hidden" });
   await page.waitForURL(url);
   assert.equal(await page.locator("#editor").inputValue(), "Keep this edit");
-  page.once("dialog", (d) => d.accept());
+  assert.deepEqual(
+    await page
+      .locator("#editor")
+      .evaluate((el) => [
+        document.activeElement === el,
+        el.selectionStart,
+        el.selectionEnd,
+      ]),
+    [true, 5, 9],
+  );
   await page.evaluate((hash) => (location.hash = hash), "invite=" + token);
+  await leave.waitFor();
+  assert.equal(page.url(), base + "/");
+  await click(leave, "Discard");
   await btn(page, "Accept invitation").waitFor();
   assert.equal(page.url(), base + "/");
   await click(page, "Back to workspace");
@@ -3271,7 +3299,13 @@ test("a stale invitation login can retry in place with a name", async (t) => {
   await page.goto(base + "/#invite=" + invitation.token);
   allowApiFailure(page, "join", 401);
   await click(page, "Accept invitation");
-  await page.getByLabel("Your name").fill("Visitor");
+  const field = page.getByLabel("Your name");
+  await field.waitFor();
+  assert.equal(await page.getByRole("alert").count(), 1);
+  assert.equal(await field.getAttribute("aria-describedby"), "linkError");
+  assert.ok(await field.evaluate((el) => el === document.activeElement));
+  await field.fill("Visitor");
+  assert.equal(await page.getByRole("alert").count(), 0);
   assert.equal(page.url(), base + "/");
   await click(page, "Accept invitation");
   await page.locator("#prompt").waitFor();
@@ -3590,8 +3624,11 @@ test("losing access elsewhere preserves this draft, widget and document attachme
   const saved = await page.evaluate(() => JSON.stringify(sessionStorage));
   assert.match(saved, /Keep this/);
   assert.doesNotMatch(saved, /Revoke this/);
-  page.once("dialog", (d) => d.accept());
   await click(page, "Close");
+  await click(
+    page.getByRole("alertdialog", { name: /Discard.*new widget/i }),
+    "Discard",
+  );
   assert.equal(await page.locator("#prompt").inputValue(), "Keep this");
   assert.equal(await page.locator("#attachment button").innerText(), "Welcome");
 });
@@ -4137,6 +4174,90 @@ test("review leaves the same message in view and ignores late file reads after s
     Math.abs(restored - start) <= 1,
     "Back moved message from " + start + " to " + restored,
   );
+});
+
+test("the keyboard skip path stays short with two or 200 messages and reaches links and message actions", async (t) => {
+  const { base, token, call, done } = await agent(t, {
+    respond: () => ({
+      text: "# Notes\n\n[Read more](https://example.org/notes)",
+    }),
+  });
+  const { id } = await call("prompt", { id: 2, text: "Collect the notes" });
+  const snapshot = await done(id);
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
+  for (const count of [2, 200]) {
+    const page = await newPage(t, browser);
+    page.setDefaultTimeout(6500);
+    await page.addInitScript(
+      (tok) => localStorage.setItem("bloodwaffle.auth", tok),
+      token,
+    );
+    await page.route("**/api", async (route) => {
+      const request = route.request().postDataJSON();
+      if (request.op !== "state") return route.continue();
+      if (request.after) return route.fulfill({ status: 204 });
+      const events = Array.from({ length: count }, (_, i) => ({
+        ...snapshot.events[i % 2],
+        id: i + 1,
+      }));
+      return route.fulfill({ json: { ...snapshot, events } });
+    });
+    await page.goto(base + "/#" + id);
+    const transcript = page.locator("#transcript");
+    await transcript
+      .locator("[data-event]")
+      .nth(count - 1)
+      .waitFor();
+    assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1);
+    const skip = btn(page, "Skip to navigation");
+    await skip.focus();
+    const tab =
+      browserName === "webkit" && process.platform === "darwin"
+        ? "Alt+Tab"
+        : "Tab";
+    await page.keyboard.press(tab);
+    assert.ok(
+      await btn(page, "Skip to content").evaluate(
+        (el) => el === document.activeElement,
+      ),
+    );
+    await page.keyboard.press(tab);
+    await page.keyboard.press("Enter");
+    assert.ok(
+      await page
+        .locator("#prompt")
+        .evaluate((el) => el === document.activeElement),
+    );
+    await btn(page, "Skip to content").press("Enter");
+    assert.ok(await transcript.evaluate((el) => el === document.activeElement));
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Home");
+    const copy = transcript.locator("[data-act=copy-event]");
+    assert.ok(
+      await copy.first().evaluate((el) => el === document.activeElement),
+    );
+    await page.keyboard.press("ArrowDown");
+    assert.ok(
+      await copy.nth(1).evaluate((el) => el === document.activeElement),
+    );
+    await page.keyboard.press(tab);
+    assert.ok(
+      await transcript
+        .locator("a")
+        .first()
+        .evaluate((el) => el === document.activeElement),
+    );
+    await page.keyboard.press("Escape");
+    assert.ok(await transcript.evaluate((el) => el === document.activeElement));
+    assert.equal(
+      await copy.evaluateAll(
+        (rows) => rows.filter((el) => el.tabIndex === 0).length,
+      ),
+      1,
+    );
+    await page.close();
+  }
 });
 
 test("panel toggles and prompt combobox follow keyboard selection and dismissal", async (t) => {
