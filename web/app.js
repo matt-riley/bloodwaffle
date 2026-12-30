@@ -116,6 +116,7 @@ const button = (
   '" class="' +
   cls +
   '"' +
+  menuTrigger(act) +
   (pressed === undefined ? "" : ' aria-pressed="' + pressed + '"') +
   (act === "fold" ? ' aria-expanded="' + !folded.has(id) + '"' : "") +
   (act === "open"
@@ -140,6 +141,10 @@ const button = (
       "</span>"
     : "") +
   "</button>";
+const menuTrigger = (act) =>
+  ["menu", "create-menu", "compose-menu", "model", "thinking"].includes(act)
+    ? ' aria-haspopup="menu" aria-expanded="false"'
+    : "";
 const ib = (act, text, glyph, id = "", cls = "") =>
   '<button type="button" data-act="' +
   act +
@@ -147,7 +152,9 @@ const ib = (act, text, glyph, id = "", cls = "") =>
   esc(id) +
   '" class="icon ' +
   cls +
-  '" aria-label="' +
+  '"' +
+  menuTrigger(act) +
+  ' aria-label="' +
   esc(text) +
   '" title="' +
   esc(text) +
@@ -387,7 +394,8 @@ modal.addEventListener("close", () => {
     )?.focus({ preventScroll: true });
 });
 function dialog(title, html, onSubmit = null, wide = false, alertMessage = "") {
-  if (!modal.open) returnTarget = document.activeElement;
+  if (!modal.open) returnTarget = choiceMenu?.trigger || document.activeElement;
+  closeChooser(false);
   widgetDraft = null;
   approvalIsCurrent = null;
   modalSubmit = onSubmit;
@@ -686,6 +694,7 @@ function signOut(message = "", remove = true) {
   stopWidget();
   auth = "";
   memoryOnly = false;
+  closeChooser(false);
   state = null;
   selected = 0;
   edit = null;
@@ -1149,6 +1158,7 @@ async function refresh(force = false, route = null) {
         previous.work === state.work,
       next.unchangedContent && !edit && old?.active === p?.active,
     );
+    checkChooser();
     if (route) revealRow();
   } catch (e) {
     if (seq !== sequence || !auth) return;
@@ -1190,6 +1200,7 @@ function retryStartup(route, error) {
     }, delay);
 }
 async function navigate(id, replace = false, attempt = 0) {
+  closeChooser(false);
   if ((edit || widgetDraft || discard.open) && !(await leaveEditor())) return;
   cancelStartupRetry();
   modal.close();
@@ -2790,7 +2801,230 @@ function beginEditing() {
   edit = { id: p.id, text: state.text, version: p.version, dirty: false };
   render();
 }
-function itemMenu(p, creation = false) {
+const chooser = document.createElement("div");
+chooser.id = "chooser";
+chooser.hidden = true;
+chooser.setAttribute("role", "menu");
+chooser.tabIndex = -1;
+document.body.append(chooser);
+let choiceMenu;
+function closeChooser(restore = true) {
+  if (!choiceMenu) return;
+  const { trigger, fallback } = choiceMenu;
+  choiceMenu = null;
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.removeAttribute("aria-controls");
+  chooser.hidden = true;
+  chooser.replaceChildren();
+  if (restore) {
+    const target =
+      trigger.isConnected &&
+      trigger.getClientRects().length &&
+      !trigger.closest("[inert]")
+        ? trigger
+        : $(fallback);
+    const available =
+      target?.getClientRects().length && !target.closest("[inert]");
+    (available ? target : $("#bar .collapse") || $("#currentPlace"))?.focus({
+      preventScroll: true,
+    });
+  }
+}
+function placeChooser() {
+  if (!choiceMenu) return;
+  const { trigger } = choiceMenu;
+  if (
+    !trigger.isConnected ||
+    !trigger.getClientRects().length ||
+    trigger.closest("[inert]")
+  )
+    return closeChooser();
+  const box = trigger.getBoundingClientRect();
+  const view = window.visualViewport;
+  const left = (view?.offsetLeft || 0) + 8;
+  const top = (view?.offsetTop || 0) + 8;
+  const right = left + (view?.width || innerWidth) - 16;
+  const bottom = top + (view?.height || innerHeight) - 16;
+  const above = box.top - top - 4;
+  const below = bottom - box.bottom - 4;
+  const width = Math.min(
+    chooser.classList.contains("wide") ? 400 : 284,
+    right - left,
+  );
+  chooser.style.width = width + "px";
+  const height = chooser.scrollHeight + 2;
+  const flip = below < height && above > below;
+  const space = flip ? above : below;
+  const sheet =
+    space < Math.min(height, 144) || box.bottom < top || box.top > bottom;
+  chooser.classList.toggle("sheet", sheet);
+  const maxHeight = sheet ? bottom - top : space;
+  const x = sheet
+    ? (left + right - width) / 2
+    : Math.max(left, Math.min(box.left, right - width));
+  const y = sheet
+    ? bottom - Math.min(maxHeight, height)
+    : flip
+      ? box.top - 4 - Math.min(maxHeight, height)
+      : box.bottom + 4;
+  Object.assign(chooser.style, {
+    left: x + "px",
+    top: y + "px",
+    width: width + "px",
+    maxHeight: maxHeight + "px",
+  });
+}
+function menuItems() {
+  return [...chooser.querySelectorAll(".row:not(:disabled)")];
+}
+function chooseFrom(trigger, title, list, valid, wide = false) {
+  closeChooser(false);
+  if (!trigger?.isConnected || modal.open || $("#discard")?.open) return;
+  const fallback = trigger.closest("#rail")
+    ? "#rail [data-act=rail]"
+    : trigger.closest("#bar")
+      ? "#currentPlace"
+      : "#prompt";
+  choiceMenu = { trigger, valid, fallback };
+  trigger.setAttribute("aria-expanded", "true");
+  trigger.setAttribute("aria-controls", chooser.id);
+  chooser.className = wide ? "wide" : "";
+  chooser.style.maxHeight = "";
+  chooser.setAttribute("aria-label", title);
+  chooser.innerHTML =
+    '<div class="chooserTitle"><strong>' +
+    esc(title) +
+    "</strong>" +
+    ib("dismiss-chooser", "Close", "close") +
+    "</div>" +
+    list;
+  for (const option of chooser.querySelectorAll("button")) {
+    const radio = option.hasAttribute("aria-pressed");
+    option.setAttribute("role", radio ? "menuitemradio" : "menuitem");
+    if (radio) {
+      option.setAttribute("aria-checked", option.getAttribute("aria-pressed"));
+      option.removeAttribute("aria-pressed");
+    }
+    if (option.disabled) option.setAttribute("aria-disabled", "true");
+    option.tabIndex = -1;
+    if (option.classList.contains("row"))
+      option.insertAdjacentHTML(
+        "afterbegin",
+        '<span class="check" aria-hidden="true">' + icon("check") + "</span>",
+      );
+  }
+  chooser.hidden = false;
+  placeChooser();
+  (
+    chooser.querySelector('[aria-checked="true"]') ||
+    menuItems()[0] ||
+    chooser
+  ).focus();
+  return choiceMenu;
+}
+function checkChooser() {
+  if (!choiceMenu) return;
+  if (
+    choiceMenu.loading &&
+    !choiceMenu.trigger.isConnected &&
+    choiceMenu.valid()
+  )
+    return;
+  if (!choiceMenu.valid()) {
+    closeChooser();
+    toast("This item has changed. Reopen its options.");
+  } else placeChooser();
+}
+chooser.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  const items = menuItems();
+  const index = items.indexOf(document.activeElement);
+  let next;
+  switch (e.key) {
+    case "ArrowUp":
+      next = items[index - 1] || items.at(-1);
+      break;
+    case "ArrowDown":
+      next = items[index + 1] || items[0];
+      break;
+    case "Home":
+      next = items[0];
+      break;
+    case "End":
+      next = items.at(-1);
+      break;
+    case "Escape":
+      closeChooser();
+      break;
+    case "Tab":
+      closeChooser();
+      return;
+    default:
+      return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  next?.focus();
+});
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (choiceMenu && !chooser.contains(e.target) && e.button === 0)
+      e.preventDefault();
+  },
+  true,
+);
+document.addEventListener(
+  "click",
+  (e) => {
+    if (!choiceMenu) return;
+    const option = e.target.closest("button");
+    if (
+      option &&
+      chooser.contains(option) &&
+      option.dataset.act !== "dismiss-chooser" &&
+      choiceMenu.valid()
+    ) {
+      closeChooser();
+      return;
+    }
+    if (chooser.contains(e.target) && !option) return;
+    closeChooser();
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  },
+  true,
+);
+window.addEventListener("resize", placeChooser);
+window.addEventListener(
+  "scroll",
+  (e) => {
+    if (!chooser.contains(e.target)) placeChooser();
+  },
+  true,
+);
+window.visualViewport?.addEventListener("resize", placeChooser);
+window.visualViewport?.addEventListener("scroll", placeChooser);
+$("#tree").addEventListener("contextmenu", (e) => {
+  const more = e.target.closest(".branch")?.querySelector(".more");
+  if (!more || e.shiftKey) return;
+  e.preventDefault();
+  closeChooser(false);
+  more.click();
+});
+$("#tree").addEventListener("keydown", (e) => {
+  if (
+    e.isComposing ||
+    e.defaultPrevented ||
+    (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey))
+  )
+    return;
+  const more = e.target.closest(".branch")?.querySelector(".more");
+  if (!more) return;
+  e.preventDefault();
+  more.click();
+});
+function itemMenu(p, trigger, creation = false) {
   let list = "";
   const add = (act, text, glyph) => (list += button(act, text, glyph, p.id));
   if (p.active) {
@@ -2803,10 +3037,7 @@ function itemMenu(p, creation = false) {
       add("new-widget", "New widget", "widget");
     }
     if (creation)
-      return dialog(
-        "Create in " + p.name,
-        '<div class="menu">' + list + "</div>",
-      );
+      return chooseFrom(trigger, "Create in " + p.name, list, valid);
     if (state.children.has(p.id))
       add("fold", folded.has(p.id) ? "Expand" : "Collapse", "down");
     add("pin", p.pinned ? "Unpin" : "Pin", "pin");
@@ -2822,26 +3053,31 @@ function itemMenu(p, creation = false) {
     }
     if (p.role >= 3 && p.id !== 1) add("archive-item", "Archive", "archive");
   } else if (p.archived && p.role >= 3) add("restore", "Restore", "archive");
-  if (p.id === selected && worker(p)) {
+  if (
+    trigger.closest("#bar") &&
+    p.id === selected &&
+    worker(p) &&
+    $("#bar [data-act=files]")?.offsetWidth === 0
+  ) {
     add("files", "Files", "file");
     add("terminal", "Terminal", "terminal");
   }
-  dialog(p.name, '<div class="menu">' + list + "</div>");
-  $("#dialogForm").onclick = (event) => {
+  if (!list)
+    list =
+      '<button type="button" class="row" disabled>Restore the parent space to access this item.</button>';
+  chooseFrom(trigger, p.name, list, valid);
+  function valid() {
     const current = row(p.id);
-    if (
+    return (
       current &&
       current.active === p.active &&
       current.role === p.role &&
       current.name === p.name &&
       current.pinned === p.pinned &&
-      current.isolated === p.isolated
-    )
-      return;
-    event.stopPropagation();
-    modal.close();
-    toast("This item has changed. Reopen its options.");
-  };
+      current.isolated === p.isolated &&
+      current.archived === p.archived
+    );
+  }
 }
 async function update(op, data) {
   const r = await api(op, data);
@@ -3512,7 +3748,7 @@ function search() {
   };
   updateResults();
 }
-function choices() {
+function choices(trigger) {
   const p = item(),
     docs = state.rows.filter((r) => r.active && r.kind === "document");
   let list = button("mode", "Message people", "chat", "message");
@@ -3561,7 +3797,37 @@ function choices() {
       esc(destinationText(active)) +
       "</pre>"
     : "";
-  dialog("Compose", review + '<div class="menu">' + list + "</div>");
+  if (active)
+    return dialog("Compose", review + '<div class="menu">' + list + "</div>");
+  const turn = state.live.turn;
+  const canRun = worker(p);
+  const menu = chooseFrom(
+    trigger,
+    "Compose",
+    list,
+    () =>
+      item()?.id === p.id &&
+      item().role === p.role &&
+      item().running === p.running &&
+      state.live.turn === turn &&
+      worker(item()) === canRun &&
+      docs.every((d) => row(d.id)?.active && row(d.id).version === d.version),
+  );
+  if (!menu) return;
+  for (const option of chooser.querySelectorAll(
+    '[data-act="mode"],[data-act="queue-mode"]',
+  )) {
+    option.setAttribute("role", "menuitemradio");
+    option.setAttribute(
+      "aria-checked",
+      String(
+        (option.dataset.act === "mode"
+          ? option.dataset.id
+          : JSON.parse(option.dataset.id).name) === mode,
+      ),
+    );
+  }
+  chooser.querySelector('[aria-checked="true"]')?.focus();
 }
 function usageNote() {
   const u = state.usage;
@@ -3604,54 +3870,59 @@ function usageNote() {
   lines.push(budget.join(" · "));
   return lines.map((line) => '<p class="dim">' + esc(line) + "</p>").join("");
 }
-async function models() {
-  dialog("Choose a model", '<p class="dim">Reading configured models…</p>');
-  await api("models");
-  await refresh(true);
-  if (!modal.open || $("#dialogTitle").textContent !== "Choose a model") return;
-  dialog(
-    "Choose a model",
-    '<div class="menu">' +
-      usageNote() +
-      (state.models.length && !state.missingDefault
-        ? button(
-            "pick-model",
-            "Default model",
-            "terminal",
-            "",
-            "row " + (!model ? "chosen" : ""),
-            !model,
-          )
-        : "") +
-      state.models
-        .map((m) =>
-          button(
-            "pick-model",
-            m,
-            m === model ? "check" : "",
-            m,
-            "row " + (m === model ? "chosen" : ""),
-            m === model,
-          ),
-        )
-        .join("") +
-      (state.models.length && state.modelError && owner()
-        ? '<p class="error">' + esc(state.modelError) + "</p>"
-        : "") +
-      (!state.models.length
-        ? '<p class="dim">' +
-          esc(
-            owner()
-              ? state.modelError || "Add a provider to run the agent."
-              : "Ask the owner to connect a model. You can still message your team.",
-          ) +
-          "</p>"
-        : "") +
-      (owner()
-        ? "<hr>" + button("providers", "Model providers", "settings")
-        : "") +
-      "</div>",
-    null,
+async function models(trigger) {
+  const id = selected;
+  const title = "Choose a model";
+  const valid = () => selected === id && worker(item());
+  const container = trigger.parentNode;
+  const loading = chooseFrom(
+    trigger,
+    title,
+    '<p role="status">Reading configured models…</p>',
+    valid,
+    true,
+  );
+  if (!loading) return;
+  loading.loading = true;
+  try {
+    await api("models");
+    await refresh(true);
+  } catch (error) {
+    if (choiceMenu === loading) closeChooser();
+    throw error;
+  }
+  if (choiceMenu !== loading) return;
+  trigger = container.querySelector('[data-act="model"]');
+  if (!trigger) {
+    closeChooser();
+    if (!state.models.length)
+      toast("No models available. You can still message your team.");
+    return;
+  }
+  const catalog = state.modelCatalog;
+  let list = usageNote();
+  if (state.models.length && !state.missingDefault)
+    list += button("pick-model", "Default model", "", "", "row", !model);
+  for (const name of state.models)
+    list += button("pick-model", name, "", name, "row", name === model);
+  if (state.models.length && state.modelError && owner())
+    list += '<p class="error">' + esc(state.modelError) + "</p>";
+  if (!state.models.length)
+    list +=
+      '<p class="dim">' +
+      esc(
+        owner()
+          ? state.modelError || "Add a provider to run the agent."
+          : "Ask the owner to connect a model. You can still message your team.",
+      ) +
+      "</p>";
+  if (owner())
+    list += "<hr>" + button("providers", "Model providers", "settings");
+  chooseFrom(
+    trigger,
+    title,
+    list,
+    () => valid() && state.modelCatalog === catalog,
     true,
   );
 }
@@ -4562,7 +4833,7 @@ const placeActions = new Set([
   "privacy",
   "share",
 ]);
-async function act(key, value, size) {
+async function act(key, value, size, trigger) {
   if (navigation) return;
   const id = Number(value),
     p = placeActions.has(key) ? row(id) : item();
@@ -4679,11 +4950,11 @@ async function act(key, value, size) {
                 r.role >= 2 &&
                 ["global", "project"].includes(r.kind),
             );
-      if (parent) itemMenu(parent, true);
+      if (parent) itemMenu(parent, trigger, true);
       break;
     }
     case "menu":
-      itemMenu(p);
+      itemMenu(p, trigger);
       break;
     case "fold":
       if (!state.children.has(id)) return modal.close();
@@ -4888,7 +5159,7 @@ async function act(key, value, size) {
       break;
     }
     case "compose-menu":
-      choices();
+      choices(trigger);
       break;
     case "starter": {
       const starter = starters[id];
@@ -4941,30 +5212,31 @@ async function act(key, value, size) {
       await downloadFile(value);
       break;
     case "model":
-      await models();
+      await models(trigger);
       break;
     case "pick-model":
       chooseModel(value);
       break;
-    case "thinking":
-      dialog(
+    case "thinking": {
+      const current = model;
+      const id = selected;
+      const catalog = state.modelCatalog;
+      chooseFrom(
+        trigger,
         "Thinking",
-        '<div class="menu">' +
-          thinkingLevels(model)
-            .map((t) =>
-              button(
-                "level",
-                thinkingLabel(t),
-                t === level ? "check" : "",
-                t,
-                "row " + (t === level ? "chosen" : ""),
-                t === level,
-              ),
-            )
-            .join("") +
-          "</div>",
+        thinkingLevels(model)
+          .map((t) =>
+            button("level", thinkingLabel(t), "", t, "row", t === level),
+          )
+          .join(""),
+        () =>
+          selected === id &&
+          model === current &&
+          state.modelCatalog === catalog &&
+          worker(item()),
       );
       break;
+    }
     case "level":
       level = overrides.thinking = value;
       if (promptReview)
@@ -5096,7 +5368,7 @@ document.addEventListener("click", (e) => {
   if (b) {
     e.preventDefault();
     run(() =>
-      act(b.dataset.act, b.dataset.id || "", Number(b.dataset.size || 0)),
+      act(b.dataset.act, b.dataset.id || "", Number(b.dataset.size || 0), b),
     );
   }
 });
