@@ -3,11 +3,13 @@ import Foundation
 
 // The live Changes panel uses the server's read-only Git library. Branches
 // & Sync also queries local refs with Git. Only explicit transfers enable
-// network transports on the sync path.
+// Git transports, including local file transfers.
 struct GitProcess: Sendable {
+    enum Transport { case local, transfer }
     let root: String
     var index: String?
-    var sync = false
+    var timeout: DispatchTimeInterval = .seconds(120)
+    var grace: DispatchTimeInterval = .milliseconds(500)
 
     // Private, unlinked descriptors avoid both pipe deadlocks (including hooks
     // with verbose output) and putting a commit message in process arguments.
@@ -19,16 +21,22 @@ struct GitProcess: Sendable {
             close(fd)
             throw ClientError.rejected("Cannot prepare private Git input or output.")
         }
+        // A GUI launch can leave standard descriptors closed. Keep all
+        // sources distinct from the targets of the spawn file actions.
+        if fd <= STDERR_FILENO {
+            let copy = fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1)
+            close(fd)
+            guard copy >= 0 else { throw ClientError.rejected("Cannot prepare private Git input or output.") }
+            return FileHandle(fileDescriptor: copy, closeOnDealloc: true)
+        }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
     @discardableResult
     func run(_ args: [String], allowAbsent: Bool = false, message: String? = nil,
-             identity: GitIdentity? = nil, network: Bool = false) throws -> Data {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.currentDirectoryURL = URL(fileURLWithPath: root, isDirectory: true)
-        process.arguments = ["--no-pager", "-c", "core.fsmonitor=false"] + args
+             identity: GitIdentity? = nil, transport: Transport = .local) async throws -> Data {
+        try Task.checkCancellation()
+        let arguments = ["--no-pager", "-c", "core.fsmonitor=false"] + args
         // In particular, never inherit GIT_DIR, GIT_WORK_TREE, injected Git
         // configuration, server credentials or model API keys from the launcher.
         let keys = ["HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK", "GNUPGHOME"]
@@ -37,58 +45,52 @@ struct GitProcess: Sendable {
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_OPTIONAL_LOCKS"] = "0"
         env["GIT_INDEX_FILE"] = index
-        if sync {
-            // Refreshing local refs must never contact a remote, even in a
-            // partial clone. Only explicit transfers enable Git transports.
-            env["GIT_NO_LAZY_FETCH"] = "1"
-            env["GIT_NO_REPLACE_OBJECTS"] = "1"
-            env["GIT_ALLOW_PROTOCOL"] = network ? "file:https:http:ssh:git" : ""
-        }
+        // Local reads and writes must not fetch missing objects in a partial
+        // clone. Leave the user's configured signing, hooks and filters intact.
+        let network = transport == .transfer
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
+        env["GIT_ALLOW_PROTOCOL"] = network ? "file:https:http:ssh:git" : ""
         if let identity, message != nil {
             for role in ["AUTHOR", "COMMITTER"] {
                 env["GIT_\(role)_NAME"] = identity.name
                 env["GIT_\(role)_EMAIL"] = identity.email
             }
         }
-        process.environment = env
         let output = try temporaryFile()
         let errors = try temporaryFile()
-        process.standardOutput = output
-        process.standardError = errors
+        let input: FileHandle?
         if let message {
-            let input = try temporaryFile()
-            try input.write(contentsOf: Data(message.utf8))
-            try input.seek(toOffset: 0)
-            process.standardInput = input
+            let file = try temporaryFile()
+            try file.write(contentsOf: Data(message.utf8))
+            try file.seek(toOffset: 0)
+            input = file
         } else {
-            process.standardInput = FileHandle.nullDevice
+            input = nil
         }
-        let done = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in done.signal() }
-        do { try process.run() }
-        catch { throw ClientError.rejected("Cannot start /usr/bin/git. Check the installed Git command line tools.") }
-        if done.wait(timeout: .now() + 120) == .timedOut {
-            if process.isRunning { process.terminate() }
-            if done.wait(timeout: .now() + 3) == .timedOut && process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-                process.waitUntilExit()
-            }
-            if network { throw ClientError.rejected("Git timed out. The remote may have changed. Fetch and review its state before retrying.") }
-            throw ClientError.rejected("Git timed out. Check the current branch, hooks and signing settings before retrying.")
+        let status: Int32
+        do {
+            status = try await GitChild(timeout: timeout, grace: grace).run(root: root, arguments: arguments,
+                environment: env, input: input, output: output, errors: errors)
+        } catch let reason as GitChild.Stop {
+            if network { throw ClientError.rejected("Git transfer \(reason.rawValue). The remote may have changed. Fetch and review its state before retrying.") }
+            throw ClientError.rejected("Git \(reason.rawValue). Review the current branch and staged files before retrying.")
         }
-        if message != nil && process.terminationStatus == 0 { return Data() }
+        if message != nil && status == 0 { return Data() }
         try errors.seek(toOffset: 0)
         try output.seek(toOffset: 0)
-        guard process.terminationStatus == 0 else {
+        guard status == 0 else {
             let diagnostic = try errors.read(upToCount: 4096) ?? Data()
-            if allowAbsent && process.terminationStatus == 1 && diagnostic.isEmpty { return Data() }
+            if allowAbsent && status == 1 && diagnostic.isEmpty { return Data() }
             let text = try diagnostic.isEmpty ? output.read(upToCount: 4096) ?? Data() : diagnostic
             let detail = String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if sync { throw GitSyncError.diagnostic(detail, network: network) }
             if message != nil && (detail.contains("identity unknown") || detail.contains("empty ident name")) {
                 throw ClientError.rejected("Git needs your name and email. Choose Review Commit and set them for this commit.")
             }
-            throw ClientError.rejected(detail.isEmpty ? "Git stopped with status \(process.terminationStatus)." : detail)
+            if message != nil {
+                throw ClientError.rejected("Git could not create the commit. Check staged files, hooks and signing settings.")
+            }
+            throw GitSyncError.diagnostic(detail, network: network)
         }
         // Bound both the staged-path check and the branch inventory.
         let limit = 10 * 1024 * 1024

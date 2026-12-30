@@ -750,10 +750,10 @@ final class WorkspaceStore {
         return stagingPrompt(alert) == .alertSecondButtonReturn
     }
 
-    func applyGit(_ request: GitRequest) async throws -> String? {
+    func applyGit(_ request: GitRequest) async throws -> GitApplyResult {
         let folder = request.snapshot.root
         try authorizeGit(request.project, folder)
-        if case .toggle(let file) = request.action, !confirmStaging(file, in: request.snapshot) { return nil }
+        if case .toggle(let file) = request.action, !confirmStaging(file, in: request.snapshot) { return .cancelled }
         return try await withGit(request.project, folder) {
             let review = try await api.changes(id: request.project, folder: folder, kind: "local")
             try request.validate(review)

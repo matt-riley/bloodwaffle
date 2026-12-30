@@ -24,7 +24,7 @@ struct ChangesView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var comparison = Comparison.local
     @State private var selected: GitChange.ID?
-    @State private var preferred: GitChange?
+    @State private var preferred: GitChange.ID?
     @State private var review: RepositoryReview?
     @State private var history: [RepositoryReview.Commit] = []
     @State private var rows: [GitChange] = []
@@ -33,7 +33,8 @@ struct ChangesView: View {
     @State private var actionFailure: String?
     @State private var reload = 0
     @State private var watching = false
-    @State private var writing = false
+    @State private var operation: Task<Void, Never>?
+    private var writing: Bool { store.gitBusy }
     @State private var syncing = false
     @State private var message = ""
     @State private var confirmation: GitRequest?
@@ -77,7 +78,13 @@ struct ChangesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 16).frame(height: 56)
+            HStack {
+                header
+                if writing, let operation {
+                    Button("Cancel Git Operation") { operation.cancel() }
+                        .help("Stop Git and refresh the index. A commit may already exist.")
+                }
+            }.padding(.horizontal, 16).frame(height: 56)
             Divider()
             PendingToolReview(store: store)
             if !comparison.historical {
@@ -161,7 +168,13 @@ struct ChangesView: View {
             failure = nil
             loaded = nil
         }
-        .onChange(of: active) { if !active && !writing { dismiss() } }
+        .onChange(of: active) {
+            if !active {
+                operation?.cancel()
+                if !writing { dismiss() }
+            }
+        }
+        .onDisappear { operation?.cancel() }
         .task(id: query) {
             let request = query
             guard active, !request.paused else { return }
@@ -209,7 +222,7 @@ struct ChangesView: View {
                     Label("Branches & Sync", systemImage: "arrow.triangle.branch")
                 }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
-                .help("Manage branches, fetch, pull and push (⇧⌘B)")
+                .help("Inspect the local Git repository and manage branches, fetch, pull and push (⇧⌘B)")
                 .disabled(!store.canConfigure || !active || repository.root != folder)
                 Text(verbatim: repository.destination).lineLimit(1).truncationMode(.middle)
                     .help(repository.destination + " · " + repository.root)
@@ -357,23 +370,25 @@ struct ChangesView: View {
     }
 
     private func perform(_ request: GitRequest) {
-        guard active, !writing else { return }
-        writing = true
-        actionFailure = nil
-        receipt = nil
-        Task {
+        guard active, !writing, operation == nil else { return }
+        operation = Task {
+            defer { operation = nil }
             do {
-                let oid = try await store.applyGit(request)
-                switch request.action {
-                case .toggle(let file): preferred = file
-                case .commit:
+                switch try await store.applyGit(request) {
+                case .cancelled:
+                    return
+                case .toggled(let file):
+                    preferred = file
+                    receipt = nil
+                case .committed(let oid):
                     message = ""
                     receipt = oid
                 }
+                actionFailure = nil
             } catch {
-                actionFailure = error.localizedDescription
+                receipt = nil
+                actionFailure = error is CancellationError ? "Git cancelled. Review the refreshed changes." : error.localizedDescription
             }
-            writing = false
             if active { reload += 1 } else { dismiss() }
         }
     }
@@ -402,7 +417,7 @@ struct ChangesView: View {
             review = result
             rows = result.changes(split: split)
             if let preferred {
-                selected = rows.first { $0.id.path == preferred.id.path && $0.scope != preferred.scope }?.id
+                selected = rows.first { $0.id.path == preferred.path && $0.scope != preferred.scope }?.id
                 self.preferred = nil
             }
             if loaded == nil {
