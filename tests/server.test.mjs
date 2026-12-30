@@ -1649,11 +1649,13 @@ test("tool approval rows are actionable only for current machine reviewers", asy
     assert.deepEqual(s.live.dialogs, []);
     assert.equal(s.live.approvalMs, 0);
     assert.equal(s.live.tool, "");
+    assert.equal(s.live.model, "");
   };
   hidden(await state(guest.token, id));
   await call("work", { subject: guest.id, flag: true });
   const allowed = await state(guest.token, id);
   assert.equal(row(allowed).awaitingTool, true);
+  assert.equal(allowed.live.model, "localtest/test-model");
   assert.deepEqual(allowed.live.dialogs, [dialog]);
   assert(allowed.live.approvalMs > 0 && allowed.live.approvalMs <= 1800000);
   await call("grant", { id, subject: guest.id, role: 1 });
@@ -3190,8 +3192,8 @@ test("auth source stays readable, paging withholds multiline values and only vis
   const withheld = "synthetic-block-value";
   const original = [
     source,
-    "password: |",
-    "  first-line",
+    "password: |2-",
+    "    first-line",
     "  " + withheld,
     "Cookie: session=" + withheld + "; other=one",
     "visible-title",
@@ -5014,6 +5016,11 @@ test("authentication headers stay private from live output through provider diag
     "begin sample",
     'Authorization: Digest username="fixture-alpha", signature="fixture-beta"',
     '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
+    "Authorization: |2-",
+    "    fixture-indented",
+    "  fixture-continuation",
+    "Cookie: >",
+    "  fixture-cookie",
     "end sample",
   ].join("\n");
   const checkPrivate = (value) => {
@@ -5029,7 +5036,8 @@ test("authentication headers stay private from live output through provider diag
       "write",
       {
         path: "preview.txt",
-        content: "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nsafe tail",
+        content:
+          "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nX-Api-Key: >-\n  fixture-preview\nsafe tail",
       },
     ],
     [
@@ -5046,7 +5054,7 @@ test("authentication headers stay private from live output through provider diag
         return httpFailure(
           res,
           401,
-          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nContact support",
+          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nAuthorization: |+\n  fixture-error\nContact support",
         );
       const [name, args] = calls[turn - 1];
       stream(

@@ -4,11 +4,12 @@ import AppKit
 @main @MainActor
 struct NativeIntegration {
     static func main() async throws {
-        if CommandLine.arguments.dropFirst().first == "--request-contract" {
+        let scenario = CommandLine.arguments.dropFirst().first
+        if scenario == "--request-contract" {
             try encodeRequests()
             return
         }
-        if CommandLine.arguments.dropFirst().first == "--connections", let link = readLine() {
+        if scenario == "--connections", let link = readLine() {
             try await verifyConnections(link)
             return
         }
@@ -17,8 +18,20 @@ struct NativeIntegration {
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
-        if CommandLine.arguments.dropFirst().first == "--suggestions", let folder = readLine() {
-            try await verifySuggestions(api: api, project: folder)
+        if let scenario {
+            guard let folder = readLine() else { exit(1) }
+            switch scenario {
+            case "--suggestions":
+                try await verifySuggestions(api: api, project: folder)
+            case "--git-changes":
+                _ = NSApplication.shared
+                try await verifyGitChanges(api: api, project: folder)
+            case "--git-sync":
+                _ = NSApplication.shared
+                try await verifyGitSync(api: api, project: folder)
+            default:
+                exit(1)
+            }
             return
         }
         let store = WorkspaceStore(api: api)
@@ -615,8 +628,6 @@ struct NativeIntegration {
         try await wait("provider removal") { store.snapshot?.models.isEmpty == true }
         let remaining = try await api.providers()
         precondition(remaining.isEmpty)
-        try await verifyGitChanges(api: api, project: project)
-        try await verifyGitSync(api: api, project: project)
         try await verifyTransfers(api: api, project: project)
         try await verifyWorkspaceRoutes(api: api, project: project)
         try await verifyAccounts(api: api, project: project)

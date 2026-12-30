@@ -351,14 +351,22 @@ extension NativeIntegration {
         let binary = try Data(contentsOf: disk)
         precondition(binary == Data([0, 1, 2]))
         try write("another\nmiddle\nexternal\n")
-        try await wait("second conflict") { current.latest != nil }
+        try await wait("second conflict") {
+            current.latest?.text == "another\nmiddle\nexternal\n" && current.diskIssue == nil
+        }
+        // As with the first Apply, a duplicate filesystem notification
+        // must not supersede the authenticated read we expect to succeed.
+        current.watch(nil)
         let last = current.review!
         let entire = ThreeWayMerge(base: last.original, mine: last.mine, disk: last.disk.text)
         let diskChoices = Dictionary(uniqueKeysWithValues: entire.changes.map { ($0.id, ThreeWayMerge.Choice.disk) })
         let useDisk = await current.applyMerge(last, plan: entire, choices: diskChoices, store: reopened)
-        precondition(useDisk && !current.dirty && archive.restore([]).windows.isEmpty)
+        precondition(useDisk, "The current on-disk choice should be accepted")
+        precondition(!current.dirty && current.text == last.disk.text)
+        precondition(archive.restore([]).windows.isEmpty)
         buffer.undo(nil)
         precondition(current.text == "pre-" + merged && current.review?.original == merged)
+        current.watch(reopened)
         try write("late change\n")
         try await wait("disk changed before redo") { current.latest?.text == "late change\n" }
         buffer.redo(nil)

@@ -85,7 +85,7 @@ For the app, use Xcode 26 or 27 with Swift 6.2 or newer in the Swift 6 series. F
 
 ## Verify
 
-Compare the reported version with [version.txt](version.txt). Run `blood check && blood lint && blood test` and `npm test`. The [contributor guide](CONTRIBUTING.md#verify) includes browser, native and Compose checks and the [toolchain upgrade rehearsal](CONTRIBUTING.md#rehearse-a-toolchain-upgrade).
+Compare the reported version with [version.txt](version.txt). Run `blood check && blood lint && blood test` and `npm test`. The [contributor guide](CONTRIBUTING.md#verify) includes browser, native and Compose checks, the [Blood scan](CONTRIBUTING.md#blood-scan) and the [toolchain upgrade rehearsal](CONTRIBUTING.md#rehearse-a-toolchain-upgrade).
 
 See the [source map](docs/features.md#source-map-and-limits) to find the code behind each feature. [Report a vulnerability privately](SECURITY.md).
 
