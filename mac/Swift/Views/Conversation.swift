@@ -7,6 +7,7 @@ struct Conversation: View {
     let place: Place
     @State private var follow = true
     @State private var scrolling = false
+    @State private var pinnedHit: UInt64?
     @State private var review: ProjectReview?
     private struct ProjectReview: Identifiable {
         let id: UInt64
@@ -80,8 +81,16 @@ struct Conversation: View {
                     }
                     .onScrollPhaseChange { _, phase, context in
                         scrolling = phase != .idle && phase != .animating
+                        if scrolling { pinnedHit = nil }
                         if scrolling || phase == .idle {
                             follow = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 90
+                        }
+                    }
+                    .onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { _, _ in
+                        // Keep a search hit in view across pane and window changes
+                        // only until the reader chooses another position.
+                        if let pinnedHit, pinnedHit == store.revealedEvent, !scrolling {
+                            proxy.scrollTo(pinnedHit, anchor: .center)
                         }
                     }
                     .task {
@@ -90,10 +99,12 @@ struct Conversation: View {
                         proxy.scrollTo("latest", anchor: .bottom)
                     }
                     .task(id: store.revealedEvent) {
+                        pinnedHit = nil
                         guard let event = store.revealedEvent, state.events.contains(where: { $0.id == event }) else { return }
                         follow = false
+                        pinnedHit = event
                         await Task.yield()
-                        guard !Task.isCancelled, store.revealedEvent == event else { return }
+                        guard !Task.isCancelled, store.revealedEvent == event, pinnedHit == event else { return }
                         proxy.scrollTo(event, anchor: .center)
                     }
                     .onChange(of: state.revision) {

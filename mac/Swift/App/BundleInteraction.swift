@@ -35,13 +35,13 @@ struct BundleInteraction {
     let window: NSWindow
     let store: WorkspaceStore
 
-    private func wait(_ message: String, until condition: () -> Bool) async throws {
+    private func wait(_ message: @autoclosure () -> String, until condition: () -> Bool) async throws {
         for _ in 0..<200 {
             window.contentView?.layoutSubtreeIfNeeded()
             if condition() { return }
             try await Task.sleep(for: .milliseconds(50))
         }
-        throw ClientError.rejected(message)
+        throw ClientError.rejected(message())
     }
 
     private func find(_ name: String, in view: NSView?) -> FixtureMarker? {
@@ -137,6 +137,36 @@ struct BundleInteraction {
                       let row = find("revealedEntry", in: window.contentView),
                       let clip = row.enclosingScrollView?.contentView else { return false }
                 return row.convert(row.bounds, to: clip).intersects(clip.bounds)
+            }
+        case "readingAnchor":
+            guard state.events.count >= 32 else { throw ClientError.malformed }
+            let hit = state.events[state.events.count / 2].id
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            var previousViewport: NSSize?
+            for (width, height) in [(1440, 900), (810, 520), (1190, 700)] {
+                let size = NSSize(width: width, height: height)
+                window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+                if width == 1440 {
+                    store.go(to: WorkspaceHit(id: id, event: hit, name: "", kind: "session", snippet: ""))
+                }
+                var geometry = "No visible result."
+                try await wait("The selected search result left the reading area at \(width) pt. \(geometry)") {
+                    geometry = "No visible result in \(window.frame.size)."
+                    guard store.revealedEvent == hit,
+                          let row = find("revealedEntry", in: window.contentView),
+                          let clip = row.enclosingScrollView?.contentView else { return false }
+                    let frame = row.convert(row.bounds, to: clip)
+                    geometry = "Window \(window.frame.size), row \(frame), viewport \(clip.bounds)."
+                    // AppKit can constrain the height to fit a short display.
+                    // Require the new viewport and a settled, fully visible hit.
+                    guard window.frame.width == size.width, clip.bounds.size != previousViewport,
+                          clip.bounds.contains(frame),
+                          abs(frame.midY - clip.bounds.midY) < clip.bounds.height / 3 else { return false }
+                    previousViewport = clip.bounds.size
+                    return true
+                }
             }
         case "document": try await verifyDocument(id: id)
         case "split": try await verifySplit(id: id, folder: folder)
