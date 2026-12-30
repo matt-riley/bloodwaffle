@@ -23,6 +23,11 @@ async function unreliableLink(t, base) {
       let raw = "";
       for await (const part of req) raw += part;
       const body = JSON.parse(raw);
+      if (body.op === "state" && body.id === 99116) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Recovery destination unavailable" }));
+        return;
+      }
       if (
         !raced &&
         body.op === "widget-state" &&

@@ -25,13 +25,7 @@ struct SettingsView: View {
 
     private var scopes: [Place] {
         guard let state = store.snapshot else { return [] }
-        var scopes: [Place] = []
-        var id = store.selection
-        while let item = state.rows.first(where: { $0.id == id }) {
-            if item.canWrite { scopes.append(item) }
-            id = item.parent
-        }
-        return scopes
+        return Snapshot.writableScopes(state.rows, from: store.selection)
     }
 
     var body: some View {

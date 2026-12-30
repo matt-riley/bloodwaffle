@@ -98,7 +98,7 @@ struct ProjectFileEditor: View {
                     .accessibilityLabel("Go forward").help("Go forward (⌘])")
             }.buttonStyle(.borderless)
             ProjectNavigationButtons(store: store, id: tab.base.id, folder: tab.base.folder,
-                                     draftText: { path in editor.tabs.first { $0.path == path && $0.dirty }?.text },
+                                     draftText: { path in editor.tabs.first { $0.path.pathBytes == path.pathBytes && $0.dirty }?.text },
                                      open: editor.open)
             ChangesButton(store: store, id: tab.base.id, folder: tab.base.folder)
                 .labelStyle(.iconOnly)

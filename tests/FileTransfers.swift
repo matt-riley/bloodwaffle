@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 extension NativeIntegration {
     static func verifyTransfers(api: WorkspaceAPI, project: String) async throws {
@@ -36,9 +36,34 @@ extension NativeIntegration {
             do {
                 try await file.download(to: input, in: store)
                 preconditionFailure("A download overwrote an unrelated local file")
-            } catch {}
+            } catch {
+                precondition(error.localizedDescription.contains("Choose a different name"),
+                             "Explain how to recover from a name conflict")
+            }
             let unchanged = try Data(contentsOf: input)
             precondition(unchanged == Data("other".utf8))
+            let late = scratch.appendingPathComponent("late-" + name)
+            let retry = scratch.appendingPathComponent("retry-" + name)
+            var choices = 0
+            let saved = try await file.download(in: store) { collision in
+                choices += 1
+                let panel = file.downloadPanel(after: collision)
+                precondition(panel.prompt == "Save New File")
+                if choices == 1 {
+                    precondition(collision == nil && panel.message.contains("Choose an unused name"))
+                    precondition(!fm.fileExists(atPath: late.path))
+                    // Another writer wins after the destination has been chosen.
+                    precondition(fm.createFile(atPath: late.path, contents: unchanged))
+                    return late
+                }
+                precondition(choices == 2 && collision == late && panel.message.contains("Choose a different name"))
+                precondition(panel.nameFieldStringValue == late.lastPathComponent)
+                return retry
+            }
+            precondition(saved == retry && choices == 2)
+            precondition((try? Data(contentsOf: late)) == unchanged && (try? Data(contentsOf: retry)) == data)
+            let cancelled = try await file.download(in: store) { $0 == nil ? input : nil }
+            precondition(cancelled == nil && (try? Data(contentsOf: input)) == unchanged)
         }
         let maximum = Data(repeating: 255, count: LocalImport.limit)
         let full = scratch.appendingPathComponent("full.bin")
