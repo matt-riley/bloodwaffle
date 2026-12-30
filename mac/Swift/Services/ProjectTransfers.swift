@@ -88,10 +88,12 @@ struct ProjectSelection: Equatable, Sendable {
         }
     }
 
-    @MainActor func upload(_ url: URL, in store: WorkspaceStore) async throws {
+    @MainActor func upload(_ url: URL, in store: WorkspaceStore,
+                           stillSelected: () -> Bool = { true }) async throws {
         try check(store)
         let data = try await LocalImport.read(url)
         try check(store)
+        guard stillSelected() else { throw ClientError.rejected("The open folder changed.") }
         try await store.api.upload(id: id, directory: path, root: root, name: url.lastPathComponent, data: data)
     }
 
