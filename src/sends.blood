@@ -25,37 +25,51 @@ struct LegacySend {
     after: u64, cursor: str, serial: u64, requestId: str, maxTokens: u64, contextWindow: u64
 }
 
-// Keep the v0.1.5 wire shape stable as unrelated operations gain fields.
-// This type is also used to recognise receipts from the first native build.
+// v0.1.5 predates versioned document attachments. Preserve both wire
+// shapes without letting a changed version match an unversioned receipt.
 @derive(std.Json)
-struct SendPayload {
+struct UnversionedFile { name: str, data: str, path: str, root: str, document: u64 }
+
+@derive(std.Json)
+struct SendPayload<F> {
     op: str, coding: Coding, id: u64, subject: u64, role: u64, version: u64
     name: str, kind: str, text: str, folder: str, model: Option<str>, thinking: Option<str>
-    flag: bool, token: str, attachment: u64, files: Vec<Attachment>
+    flag: bool, token: str, attachment: u64, files: Vec<F>
     after: u64, cursor: str, serial: u64, requestId: str, root: str, maxTokens: u64, contextWindow: u64
 }
 
-fn receipt_hash(a: Action) -> str needs { Native } {
-    let payload = SendPayload {
+fn send_digest<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Native } {
+    let payload = SendPayload<F> {
         op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
         name: a.name.clone(), kind: a.kind.clone(), text: a.text.clone(), folder: a.folder.clone(),
         model: a.model.clone(), thinking: a.thinking.clone(), flag: a.flag, token: a.token.clone(),
-        attachment: a.attachment, files: a.files.clone(), after: a.after, cursor: a.cursor.clone(),
+        attachment: a.attachment, files, after: a.after, cursor: a.cursor.clone(),
         serial: a.serial, requestId: a.requestId.clone(), root: a.root.clone(), maxTokens: a.maxTokens, contextWindow: a.contextWindow,
     }
     let digest = fingerprint(std.json.encode(payload))
     "v2:$digest"
 }
 
+fn receipt_hash(a: Action) -> str needs { Native } {
+    send_digest(a, a.files.clone())
+}
+
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
     if hash.starts_with("v2:") {
         // The first native preview included three project search flags.
-        return hash == receipt_hash(a) || hash == "v2:${fingerprint(std.json.encode(a))}"
+        if hash == receipt_hash(a) || hash == "v2:${fingerprint(std.json.encode(a))}" { return true }
+        if a.files.is_empty() { return false }
+        let files: Vec<UnversionedFile> = []
+        for f in a.files {
+            if f.version != 0 { return false }
+            files.push(UnversionedFile { name: f.name.clone(), data: f.data.clone(), path: f.path.clone(), root: f.root.clone(), document: f.document })
+        }
+        return hash == send_digest(a, move files)
     }
     if hash.len() != 64 || !a.root.is_empty() { return false }
     let files: Vec<LegacySendFile> = []
     for f in a.files {
-        if !f.root.is_empty() { return false }
+        if !f.root.is_empty() || f.version != 0 { return false }
         files.push(LegacySendFile { name: f.name.clone(), data: f.data.clone(), path: f.path.clone(), document: f.document })
     }
     let prior = LegacySend {

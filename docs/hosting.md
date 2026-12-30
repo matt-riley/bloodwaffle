@@ -197,6 +197,26 @@ Restore refuses existing directories. It preserves people, spaces and grants, cl
 
 Back up `models.json`, `providers.json`, environment secrets and project folders separately. For a consistent copy across files, stop the server with `bloodwaffle stop` and wait for exit, or run `docker compose stop`. Back up both Compose volumes. For an online site snapshot in Compose, run `docker compose exec bloodwaffle bloodwaffle backup` and copy the printed path out of the data volume. Leave runtime files such as `server.lock`, `server.json`, `login.json` and `stop` behind.
 
+### Recover after an upgrade
+
+On startup, if the current format adds fields to an existing site, Bloodwaffle first saves the original bytes in a private `pre-upgrade-<digest>.json` alongside `site.json`. This happens before expired links are removed or interrupted turns are reconciled. The same original always uses the same filename. A compatible restart or patch release with no format changes creates no extra copy. A failed backup or unsupported newer field stops startup with the original intact.
+
+These copies are separate from rotating history. They contain private data and can include credentials in hashed form. Allow room for the original, backup and replacement. Keep an independent protected copy of the site, provider settings, secrets and project files before upgrading. Keep the matching earlier binary.
+
+To recover, stop the upgraded server, wait for it to exit and keep its directory intact. Select the matching pre-upgrade file and a **new** directory. Run the earlier release’s restore command under the same account. For example, replace the binary path and digest below with the actual values.
+
+```sh
+old="$HOME/releases/bloodwaffle-0.1.6/bloodwaffle"
+snapshot="$HOME/.bloodwaffle/pre-upgrade-<digest>.json"
+target="$HOME/bloodwaffle-recovered"
+"$old" restore --from "$snapshot" --dir "$target"
+"$old" server --dir "$target" --port 8799 --no-login-link
+```
+
+In another terminal run `"$HOME/releases/bloodwaffle-0.1.6/bloodwaffle" login --dir "$HOME/bloodwaffle-recovered"`. Check the workspace, grants, plans, attachments and interrupted turns. Restore clears logins, sign-in links, invitations and send receipts. No tool resumes automatically. Inspect the project separately for work already performed. Keep the earlier binary away from the upgraded directory.
+
+Restore `models.json`, `providers.json` and environment secrets separately if needed, using versions compatible with the earlier server. Recheck project paths before enabling tools. Browser session drafts, Mac drafts and unsent attachments live on the client and are outside the site snapshot.
+
 ### Automatic retention
 
 Before trimming, Bloodwaffle durably saves the complete site, including the latest change, in a private file. The three most recent automatic snapshots rotate through `history-0.json`, `history-1.json` and `history-2.json`. Check modification times for the newest one. Restore any of them with `--from`. These copies share the site's disk and can still contain removed text.
