@@ -1000,6 +1000,61 @@ test("search keeps drafts safe and opens only the selected current result", asyn
   }
 });
 
+test("a rejected link keeps the sign-in form readable and focused with large text", async (t) => {
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
+  const { base } = await setup(t);
+  const page = await newPage(t, browser, {
+    viewport: { width: 320, height: 568 },
+    hasTouch: true,
+    reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(5000);
+  const field = page.getByLabel("Sign-in or invitation link");
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto(base);
+    await page.addStyleTag({ content: ":root { font-size: 200% }" });
+    await field.fill("incomplete");
+    await field.press("Enter");
+    const error = page.getByText(/Paste the full link/);
+    await error.waitFor();
+    assert(
+      await page.locator("#gate").evaluate((gate) => {
+        const bounds = gate.getBoundingClientRect();
+        return (
+          gate.scrollWidth === gate.clientWidth &&
+          [...gate.querySelectorAll("h1, p, input, button, code")].every(
+            (el) => {
+              const box = el.getBoundingClientRect();
+              return box.left >= bounds.left && box.right <= bounds.right;
+            },
+          )
+        );
+      }),
+      "The login screen must reflow without horizontal scrolling",
+    );
+    assert.equal(await field.inputValue(), "");
+    assert(await field.evaluate((el) => document.activeElement === el));
+    for (const element of [field, error]) {
+      const box = await element.boundingBox();
+      assert(box.y >= 0 && box.y + box.height <= 568);
+    }
+    assert.equal(await field.getAttribute("aria-invalid"), "true");
+    assert.equal(await error.getAttribute("role"), "alert");
+    assert(await error.getAttribute("id"));
+    assert.equal(
+      await field.getAttribute("aria-describedby"),
+      await error.getAttribute("id"),
+    );
+    await field.press("a");
+    assert.equal(await field.getAttribute("aria-invalid"), null);
+    assert.equal(await field.getAttribute("aria-describedby"), null);
+    await error.waitFor({ state: "hidden" });
+    await btn(page, "Sign in").click({ trial: true });
+  }
+});
+
 test("mobile navigation, prompt ideas and draft audience survive resizing", async (t) => {
   const { base, link, requests } = await setup(t);
   const browser = await pw[browserName].launch({ headless: true });
