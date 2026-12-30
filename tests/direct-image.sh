@@ -5,6 +5,7 @@ root=$(mktemp -d)
 name="bw-image-$(basename "$root" | tr '[:upper:]' '[:lower:]')"
 network=
 tag=
+# shellcheck disable=SC2317,SC2329
 cleanup() {
   for file in "$root"/cid-*; do
     if [ -s "$file" ]; then docker rm -f "$(cat "$file")" >/dev/null; fi

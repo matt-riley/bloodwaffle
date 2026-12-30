@@ -52,6 +52,7 @@ if dc logs | grep -q '#owner='; then
   exit 1
 fi
 dc exec -T bloodwaffle bloodwaffle login | grep -Eq "^http://127[.]0[.]0[.]1:$port/#owner=[a-f0-9]{64}$"
+# shellcheck disable=SC2016
 dc exec -T bloodwaffle sh -ec '
   test "$(id -u)" = 1000
   test -w /workspace
