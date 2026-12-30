@@ -3,10 +3,32 @@ import SwiftUI
 struct WorkspaceView: View {
     @Bindable var store: WorkspaceStore
     @State private var inspector = true
+    @State private var compactHeader = false
     @State private var showingFiles = false
     @State private var creating = false
     @State private var parent: Place?
     @State private var searchFocus = WorkspaceFocus()
+
+    private func location(_ state: Snapshot) -> some View {
+        let layout = compactHeader ? AnyLayout(HStackLayout(spacing: 8)) :
+            AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+        return layout {
+            Text(state.rows.first { $0.id == store.selection }?.name ?? "Workspace")
+                .font(.headline).lineLimit(1)
+                .fixtureTarget("sessionTitle")
+            if let detail = store.detail, let place = detail.current, place.kind == "session" {
+                ActivityMarks(labels: detail.activity(for: place))
+                    .fixtureTarget("sessionActivity")
+                    .onChange(of: detail.activity(for: place)) { _, labels in
+                        AccessibilityNotification.Announcement(
+                            labels.map(\.rawValue).joined(separator: ", ")
+                        ).post()
+                    }
+                    .id(place.id)
+                    .layoutPriority(1)
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,22 +52,14 @@ struct WorkspaceView: View {
                         .frame(minWidth: 185, idealWidth: 236, maxWidth: 270)
                     }
                     VStack(spacing: 0) {
-                        HStack(spacing: 12) {
+                        if compactHeader {
+                            location(state).frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12).padding(.top, 8)
+                        }
+                        HStack(spacing: compactHeader ? 8 : 12) {
                             Button { store.sidebarVisible.toggle() } label: { Image(systemName: "sidebar.left") }
                                 .accessibilityLabel("Toggle Sidebar").help("Toggle Sidebar (⌃⌘S)")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(state.rows.first { $0.id == store.selection }?.name ?? "Workspace")
-                                    .font(.headline).lineLimit(1)
-                                if let detail = store.detail, let place = detail.current, place.kind == "session" {
-                                    ActivityMarks(labels: detail.activity(for: place))
-                                        .onChange(of: detail.activity(for: place)) { _, labels in
-                                            AccessibilityNotification.Announcement(
-                                                labels.map(\.rawValue).joined(separator: ", ")
-                                            ).post()
-                                        }
-                                        .id(place.id)
-                                }
-                            }
+                            if !compactHeader { location(state) }
                             Spacer()
                             if let place = store.detail?.current, place.canCreateDocument {
                                 Button { store.editor = DocumentDraft(id: place.id) } label: {
@@ -95,7 +109,10 @@ struct WorkspaceView: View {
                                 .keyboardShortcut("i", modifiers: [.command, .option])
                                 .help("Toggle inspector").accessibilityLabel(inspector ? "Hide inspector" : "Show inspector")
                         }
-                        .buttonStyle(.borderless).padding(.horizontal, 18).frame(height: 48)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless).padding(.horizontal, compactHeader ? 12 : 18)
+                        .frame(height: compactHeader ? 34 : 48)
+                        .onGeometryChange(for: Bool.self) { $0.size.width < 570 } action: { compactHeader = $0 }
                         Divider()
                         if let detail = store.detail, let place = detail.current {
                             VSplitView {

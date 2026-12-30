@@ -100,6 +100,32 @@ struct BundleInteraction {
         guard let state = store.detail else { throw ClientError.malformed }
         defer { window.orderOut(nil) }
         switch scenario {
+        case "reading":
+            guard state.current?.kind == "session", state.events.contains(where: { $0.kind == "assistant" }) else {
+                throw ClientError.rejected("The mixed reply was missing.")
+            }
+            store.draft?.text = "Review the examples."
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            for size in [NSSize(width: 810, height: 520), NSSize(width: 1190, height: 780)] {
+                window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+                try await wait("The session title, activity or transcript was clipped.") {
+                    guard let title = find("sessionTitle", in: window.contentView),
+                          let activity = find("sessionActivity", in: window.contentView),
+                          find("transcriptEntry", in: window.contentView) != nil else { return false }
+                    return title.visibleRect.width >= 60 && activity.visibleRect.width >= 40
+                }
+                guard store.draft?.text == "Review the examples." else { throw ClientError.malformed }
+            }
+            guard let first = state.events.first else { throw ClientError.malformed }
+            store.go(to: WorkspaceHit(id: id, event: first.id, name: "", kind: "session", snippet: ""))
+            try await wait("The first search hit was outside the transcript.") {
+                guard store.revealedEvent == first.id,
+                      let row = find("revealedEntry", in: window.contentView),
+                      let clip = row.enclosingScrollView?.contentView else { return false }
+                return row.convert(row.bounds, to: clip).intersects(clip.bounds)
+            }
         case "document": try await verifyDocument(id: id)
         case "split": try await verifySplit(id: id, folder: folder)
         case "approval":

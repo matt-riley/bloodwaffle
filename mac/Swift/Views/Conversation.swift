@@ -12,6 +12,21 @@ struct Conversation: View {
         let folder: String
     }
 
+    // A tall Markdown reply between short entries skews the lazy stack’s
+    // initial height estimate on narrow screens. Measure a bounded opening
+    // sequence together. Each subsequent row stays a direct scroll target.
+    private let openingCount = 4
+
+    private func entries(_ slice: ArraySlice<Entry>) -> some View {
+        ForEach(slice) { entry in
+            EntryView(store: store, state: state, entry: entry)
+                .fixtureTarget(store.revealedEvent == entry.id ? "revealedEntry" : "transcriptEntry")
+                .background(store.revealedEvent == entry.id ? Reading.subtle : .clear,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .id(entry.id)
+        }
+    }
+
     var body: some View {
         if place.kind == "document" || place.kind == "widget" {
             DocumentView(store: store, state: state, place: place)
@@ -28,32 +43,30 @@ struct Conversation: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 24) {
-                            ForEach(state.events) { entry in
-                                EntryView(store: store, state: state, entry: entry)
-                                    .background(store.revealedEvent == entry.id ? Reading.subtle : .clear,
-                                                in: RoundedRectangle(cornerRadius: 8))
-                                    .id(entry.id)
-                            }
-                            if place.running {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    if !state.live.tool.isEmpty {
-                                        Text(state.live.tool).font(Reading.label).foregroundStyle(Reading.running)
-                                    }
-                                    if !state.live.partial.isEmpty {
-                                        Text(verbatim: state.live.partial).readingProse().textSelection(.enabled)
-                                    }
-                                    if !state.live.progress.isEmpty {
-                                        CodeSection(title: "Live output", text: state.live.progress)
+                        VStack(alignment: .leading, spacing: 24) {
+                            entries(state.events.prefix(openingCount))
+                            LazyVStack(alignment: .leading, spacing: 24) {
+                                entries(state.events.dropFirst(openingCount))
+                                if place.running {
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        if !state.live.tool.isEmpty {
+                                            Text(state.live.tool).font(Reading.label).foregroundStyle(Reading.running)
+                                        }
+                                        if !state.live.partial.isEmpty {
+                                            Text(verbatim: state.live.partial).readingProse().textSelection(.enabled)
+                                        }
+                                        if !state.live.progress.isEmpty {
+                                            CodeSection(title: "Live output", text: state.live.progress)
+                                        }
                                     }
                                 }
+                                if !place.running, state.canReview, state.lastRun != nil {
+                                    Button("Review project changes", systemImage: "arrow.triangle.branch") {
+                                        review = ProjectReview(id: place.id, folder: state.folder)
+                                    }.disabled(store.offline != nil || store.gitBusy)
+                                }
+                                Color.clear.frame(height: 1).id("latest")
                             }
-                            if !place.running, state.canReview, state.lastRun != nil {
-                                Button("Review project changes", systemImage: "arrow.triangle.branch") {
-                                    review = ProjectReview(id: place.id, folder: state.folder)
-                                }.disabled(store.offline != nil || store.gitBusy)
-                            }
-                            Color.clear.frame(height: 1).id("latest")
                         }.readingColumn().padding(.top, 24).padding(.bottom, 8)
                     }
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -69,6 +82,11 @@ struct Conversation: View {
                         if scrolling || phase == .idle {
                             follow = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 90
                         }
+                    }
+                    .task {
+                        await Task.yield()
+                        guard !Task.isCancelled, store.revealedEvent == nil, !scrolling, follow else { return }
+                        proxy.scrollTo("latest", anchor: .bottom)
                     }
                     .task(id: store.revealedEvent) {
                         guard let event = store.revealedEvent, state.events.contains(where: { $0.id == event }) else { return }
