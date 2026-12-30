@@ -3428,6 +3428,7 @@ test("membership changes preserve keyboard focus, scroll and pending group text 
   const first = await api(token, { op: "group", name: "First" });
   const second = await api(token, { op: "group", name: "Second" });
   await page.setViewportSize({ width: 900, height: 480 });
+  await btn(page, "Show sidebar").press("Enter");
   await click(page, "Settings");
   await click(page, "People and groups");
   const name = page.getByLabel("New group");
@@ -4095,8 +4096,17 @@ test("review leaves the same message in view and ignores late file reads after s
   await page.setViewportSize({ width: 1280, height: 768 });
   await click(page, "Read from here");
   const message = page.locator("[data-event]").nth(6);
+  // Let the initial scroll to the latest message finish before choosing
+  // an earlier reading position.
+  await message.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      ),
+  );
   await message.evaluate((el) => el.scrollIntoView({ block: "start" }));
   const y = async () => Math.round((await message.boundingBox()).y);
+  await until(async () => (await y()) >= 0);
   const start = await y();
   const { promise, resolve } = Promise.withResolvers();
   await page.route("**/api", async (route) => {

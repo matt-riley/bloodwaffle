@@ -1183,7 +1183,11 @@ function setDrawer(open) {
   else if (drawer.matches && $("#rail").contains(document.activeElement))
     $("#bar .collapse")?.focus();
 }
-drawer.addEventListener("change", () => setDrawer(false));
+drawer.addEventListener("change", () => {
+  // The new toggle may already have been used before the media event arrives.
+  if (drawer.matches) syncRail();
+  else setDrawer(false);
+});
 
 function branch(p, depth = 0) {
   const labels = activity(p, state);
