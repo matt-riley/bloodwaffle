@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct Conversation: View {
+    @Environment(\.conversationTextSize) private var textSize
     let store: WorkspaceStore
     let state: Snapshot
     let place: Place
@@ -50,7 +51,7 @@ struct Conversation: View {
                                 if place.running {
                                     VStack(alignment: .leading, spacing: 12) {
                                         if !state.live.tool.isEmpty {
-                                            Text(state.live.tool).font(Reading.label).foregroundStyle(Reading.running)
+                                            Text(state.live.tool).font(textSize.label).foregroundStyle(Reading.running)
                                         }
                                         if !state.live.partial.isEmpty {
                                             Text(verbatim: state.live.partial).readingProse().textSelection(.enabled)
@@ -126,6 +127,7 @@ struct Conversation: View {
 }
 
 private struct EntryView: View {
+    @Environment(\.conversationTextSize) private var textSize
     let store: WorkspaceStore
     let state: Snapshot
     let entry: Entry
@@ -141,22 +143,22 @@ private struct EntryView: View {
                     if entry.author == 0 {
                         WaffleMark(size: .author).accessibilityHidden(true)
                     } else {
-                        Text(String(entry.name.prefix(1)).uppercased()).font(Reading.label)
+                        Text(String(entry.name.prefix(1)).uppercased()).font(textSize.label)
                             .frame(width: 20, height: 20).background(Reading.subtle, in: Circle())
                     }
-                    Text(entry.name).font(Reading.label)
+                    Text(entry.name).font(textSize.label)
                     if entry.kind != "assistant" && entry.kind != "message" {
                         Text(entry.kind == "follow_up" ? "Follow-up" :
                             entry.kind.replacingOccurrences(of: "_", with: " ").capitalized)
-                            .font(Reading.metadata).foregroundStyle(Reading.secondary)
+                            .font(textSize.metadata).foregroundStyle(Reading.secondary)
                     }
                     if let delivery = entry.deliveryTitle {
-                        Text(delivery).font(Reading.metadata.bold())
+                        Text(delivery).font(textSize.metadata.bold())
                             .foregroundStyle(entry.delivery == "unsent" || entry.delivery == "unconfirmed"
                                              ? Reading.attention : Reading.secondary)
                     }
                     Spacer()
-                    Text(entry.date, style: .time).font(Reading.metadata).foregroundStyle(Reading.muted)
+                    Text(entry.date, style: .time).font(textSize.metadata).foregroundStyle(Reading.muted)
                         .help(entry.date.formatted())
                 }
                 if entry.kind == "assistant" {
@@ -189,7 +191,7 @@ private struct EntryView: View {
                     }
                 }
                 if ["prompt", "steer", "follow_up"].contains(entry.kind) && !entry.detail.isEmpty {
-                    Text(entry.detail).font(Reading.metadata).foregroundStyle(Reading.secondary)
+                    Text(entry.detail).font(textSize.metadata).foregroundStyle(Reading.secondary)
                 }
             }
             .sheet(item: $review) { item in RunApprovalSheet(store: store, review: item) }

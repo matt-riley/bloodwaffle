@@ -36,6 +36,7 @@ final class WorkspaceStore {
     var showRequests = false
     var focusComposer = 0
     var sidebarVisible = true
+    var conversationTextSize = ConversationTextSize.standard
     var retryingSend: Bool { pendingSends[selection] != nil }
     @ObservationIgnored private var poll: Task<Void, Never>?
     var error: String?

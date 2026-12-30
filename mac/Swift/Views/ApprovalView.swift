@@ -55,12 +55,13 @@ struct ApprovalPrompt: View {
 }
 
 private struct ApprovalTime: View {
+    @Environment(\.conversationTextSize) private var textSize
     let live: Snapshot.Live
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let seconds = live.approvalSeconds {
                 Text(seconds == 0 ? "Expired" : String(format: "%d:%02d left", seconds / 60, seconds % 60))
-                    .font(Reading.metadata).foregroundStyle(Reading.secondary)
+                    .font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
         }
     }

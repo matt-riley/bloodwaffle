@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ToolCallView: View {
+    @Environment(\.conversationTextSize) private var textSize
     let entry: Entry
     @State private var expanded = false
 
@@ -20,14 +21,14 @@ struct ToolCallView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(Reading.metadata.bold()).foregroundStyle(Reading.secondary).frame(width: 10)
-                    Label(entry.name, systemImage: icon).font(Reading.label)
+                        .font(textSize.metadata.bold()).foregroundStyle(Reading.secondary).frame(width: 10)
+                    Label(entry.name, systemImage: icon).font(textSize.label)
                     if let summary {
                         Text(verbatim: summary).readingCode()
                             .foregroundStyle(Reading.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer(minLength: 0)
-                    Label(status.0, systemImage: status.1).font(Reading.metadata.weight(.medium))
+                    Label(status.0, systemImage: status.1).font(textSize.metadata.weight(.medium))
                         .foregroundStyle(status.2).fixedSize()
                 }
                 .contentShape(Rectangle())
@@ -41,7 +42,7 @@ struct ToolCallView: View {
                     if !entry.text.isEmpty {
                         CodeSection(title: entry.kind == "tool-error" ? "Error" : "Result", text: entry.text)
                         if entry.text.utf8.count >= 51197 {
-                            Text("The server may have shortened this result.").font(Reading.metadata)
+                            Text("The server may have shortened this result.").font(textSize.metadata)
                         }
                     }
                 }
@@ -64,6 +65,7 @@ struct ToolCallView: View {
 }
 
 struct ToolArguments: View {
+    @Environment(\.conversationTextSize) private var textSize
     let name, raw: String
     let input: ToolInput?
 
@@ -77,7 +79,7 @@ struct ToolArguments: View {
             } else if name == "write", let content = input?.content {
                 CodeSection(title: "Full file contents · creates or replaces the file", text: content)
                 if content.isEmpty { Text("Empty file").foregroundStyle(Reading.secondary) }
-                else if !content.hasSuffix("\n") { Text("No trailing newline").font(Reading.metadata) }
+                else if !content.hasSuffix("\n") { Text("No trailing newline").font(textSize.metadata) }
             } else if name == "bash", let command = input?.command {
                 CodeSection(title: "Shell command", text: command)
                 if let timeout = input?.timeout { Text("Timeout · \(timeout) seconds") }
@@ -107,11 +109,12 @@ struct CodeSection: View {
 }
 
 private struct CodeHeader: View {
+    @Environment(\.conversationTextSize) private var textSize
     let title, text: String
 
     var body: some View {
         HStack {
-            Text(title).font(Reading.label).foregroundStyle(Reading.secondary)
+            Text(title).font(textSize.label).foregroundStyle(Reading.secondary)
             Spacer()
             Button {
                 NSPasteboard.general.clearContents()

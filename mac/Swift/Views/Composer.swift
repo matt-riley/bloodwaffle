@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct Composer: View {
+    @Environment(\.conversationTextSize) private var textSize
     let store: WorkspaceStore
     let state: Snapshot
     let place: Place
@@ -88,14 +89,14 @@ struct Composer: View {
                 }.font(.body)
             }
             if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
-                Label(ModelMenu.warning, systemImage: "person.2").font(Reading.metadata).foregroundStyle(Reading.secondary)
+                Label(ModelMenu.warning, systemImage: "person.2").font(textSize.metadata).foregroundStyle(Reading.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 12) {
                 if let plan {
                     HStack {
                         Label(plan.label + " · Read-only tools", systemImage: "list.bullet.clipboard")
-                            .font(Reading.label).foregroundStyle(Reading.running)
+                            .font(textSize.label).foregroundStyle(Reading.running)
                         Spacer()
                         Button("Cancel request") { store.draft?.plan = nil }.controlSize(.small)
                     }
@@ -167,7 +168,7 @@ struct Composer: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Text("⌘ Return to send")
-            }.font(Reading.metadata).foregroundStyle(Reading.secondary)
+            }.font(textSize.metadata).foregroundStyle(Reading.secondary)
         }
         .task(id: query) { await suggestions.update(query, store: store) }
         .onChange(of: store.focusComposer) { focus.request(after: store.draft?.text) }
@@ -274,7 +275,7 @@ struct Composer: View {
             Text(draft.audience != .agent || place.running ?
                  "These files stay here for the next prompt. Steering, follow-ups and team messages send text only." :
                  "The model receives these files. Everyone with session access can see your prompt and replies. Attachments stay in memory until sent or removed.")
-                .font(Reading.metadata).foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(textSize.metadata).foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -289,7 +290,7 @@ struct Composer: View {
                                 Text(verbatim: item.name).bold()
                                 Text(verbatim: item.description).foregroundStyle(Reading.secondary).lineLimit(1)
                                 Spacer()
-                                Text(item.kind.capitalized).font(Reading.metadata)
+                                Text(item.kind.capitalized).font(textSize.metadata)
                             }
                             .padding(6).contentShape(Rectangle())
                             .background(i == suggestions.index ? Reading.subtle : Color.clear,

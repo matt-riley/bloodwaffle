@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MarkdownText: View {
+    @Environment(\.conversationTextSize) private var textSize
     let source: String
     private typealias Paragraph = NativeMarkdown.Paragraph
 
@@ -34,13 +35,16 @@ struct MarkdownText: View {
                 }
                 .background(Reading.subtle, in: RoundedRectangle(cornerRadius: 6))
             } else if let level = value.heading {
-                Text(value.text).font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
+                Text(value.text)
+                    .font((level == 1 ? Font.title2.bold() : level == 2 ? .title3.bold() : .headline)
+                        .scaled(by: textSize.scale))
                     .accessibilityAddTraits(.isHeader)
             } else {
                 Text(value.text).readingProse()
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .font(Font.body.scaled(by: textSize.scale))
         .padding(.leading, value.quoted ? 11 : 0)
         .overlay(alignment: .topLeading) {
             if value.quoted {
