@@ -322,6 +322,18 @@ struct Draft: Equatable {
     }
 }
 
+extension Entry {
+    var outcome: Activity? {
+        guard author == 0 else { return nil }
+        switch kind {
+        case "error", "recovery": return .failed
+        case "notice" where text == "Stopped.": return .stopped
+        case "assistant": return text.hasPrefix("[Interrupted response]") ? .failed : .finished
+        default: return nil
+        }
+    }
+}
+
 extension Snapshot {
     func activity(for place: Place) -> [Activity] {
         guard place.kind == "session" else { return [] }
@@ -330,15 +342,7 @@ extension Snapshot {
         let waiting = reviewer && place.needsToolReview &&
             (!selected || live.approvalSeconds.map { $0 > 0 } == true)
         let request = reviewer && place.pending > 0 && (place.pendingEvent ?? 0) > 0
-        let result = selected && !place.running ? events.reversed().lazy.compactMap { entry -> Activity? in
-            guard entry.author == 0 else { return nil }
-            switch entry.kind {
-            case "error", "recovery": return .failed
-            case "notice" where entry.text == "Stopped.": return .stopped
-            case "assistant": return entry.text.hasPrefix("[Interrupted response]") ? .failed : .finished
-            default: return nil
-            }
-        }.first : nil
+        let result = selected && !place.running ? events.reversed().lazy.compactMap(\.outcome).first : nil
         return Activity.labels(running: place.running, planning: selected && status == "Planning · Read-only tools",
                                waiting: waiting, request: request, result: result)
     }
