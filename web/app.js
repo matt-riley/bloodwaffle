@@ -5994,7 +5994,7 @@ function checkAttachments(files) {
   );
   if (bytes > 4194304) throw new Error("Attachments exceed 4 MiB in total.");
 }
-function attach(files) {
+function attach(files, announce = true) {
   const p = item();
   if (
     !worker(p) ||
@@ -6006,7 +6006,8 @@ function attach(files) {
     return;
   checkAttachments(files);
   attachments.push(...files);
-  attachmentStatus("Attached " + files.map(attachmentLabel).join(", "));
+  if (announce)
+    attachmentStatus("Attached " + files.map(attachmentLabel).join(", "));
   saveTabDrafts();
   modal.close();
   closePanel();
@@ -6099,8 +6100,11 @@ async function attachLocal(files, id) {
     );
     pending.delete(files);
     if (selected === id && target === attachments) {
-      if (mode === "prompt" && !item().running) attach(contents);
-      else
+      if (mode === "prompt" && !item().running) {
+        // A later drop can fail preflight while this batch is still reading.
+        // Keep its error visible when the earlier files finish.
+        attach(contents, !$("#attachmentStatus").classList.contains("error"));
+      } else
         attachmentStatus("Choose Ask agent and attach the files again.", true);
     } else if (drafts.get(id)?.attachments === target && worker(row(id))) {
       target.push(...contents);

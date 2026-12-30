@@ -602,7 +602,10 @@ test("blank server setup, project prompts, machine tool approval and device mana
     );
     await click(p, "Settings");
     await click(p, "Model providers");
-    await p.getByText("localtest/test-model", { exact: true }).waitFor();
+    await p
+      .getByRole("dialog")
+      .getByText("localtest/test-model", { exact: true })
+      .waitFor();
     await click(p, "Limits");
     assert.equal(
       await p.getByLabel("Maximum output tokens").inputValue(),
@@ -2656,10 +2659,21 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   await chips.nth(1).waitFor();
   await chips.first().click();
   await chips.first().click();
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      if (this.name === "third.png")
+        await new Promise((resolve) => (window.finishRead = resolve));
+      return read.call(this);
+    };
+  });
   await drop(["third.png", 2560], ["fourth.png", 2560]);
   await error.waitFor();
+  await page.evaluate(() => window.finishRead());
   await chips.first().waitFor();
   assert.equal(await chips.count(), 1);
+  assert.ok(await error.isVisible());
+  assert.deepEqual(await chips.allTextContents(), ["third.png"]);
   await chips.first().click();
   for (let i = 0; i < 8; i++) {
     await drop(["small" + i + ".png", 1]);
