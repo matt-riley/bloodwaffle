@@ -50,7 +50,7 @@ struct MarkdownText: View {
             }
         }
         .padding(.leading, CGFloat(min(value.depth, 20)) * 18)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: value.code ? .contain : .combine)
     }
 
     private func table(_ table: NativeMarkdown.Table) -> some View {
@@ -63,14 +63,21 @@ struct MarkdownText: View {
                             let columnAlignment = table.alignments[column]
                             let alignment: Alignment = columnAlignment == .right ? .trailing :
                                 columnAlignment == .center ? .center : .leading
-                            let header = String(table.cell(row: 0, column: column).characters)
-                            let content = text.characters.isEmpty ? "Empty" : String(text.characters)
-                            Text(text).readingProse().fontWeight(row == 0 ? .semibold : .regular)
-                                .padding(.horizontal, 10)
-                                .frame(maxWidth: .infinity, minHeight: 18, alignment: alignment)
-                                .padding(.vertical, 6)
-                                .accessibilityLabel(row == 0 || header.isEmpty ? content : "\(header), \(content)")
-                                .accessibilityAddTraits(row == 0 ? .isHeader : [])
+                            Group {
+                                if text.characters.isEmpty {
+                                    // Empty Text has no accessibility element. Keep its place in the row.
+                                    Color.clear.frame(height: 18)
+                                        .accessibilityElement(children: .ignore)
+                                        .accessibilityAddTraits(.isStaticText)
+                                } else {
+                                    Text(text).readingProse().fontWeight(row == 0 ? .semibold : .regular)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, minHeight: 18, alignment: alignment)
+                            .padding(.vertical, 6)
+                            .accessibilityLabel(table.cellLabel(row: row, column: column))
+                            .accessibilityAddTraits(row == 0 ? .isHeader : [])
                         }
                     }
                     .background(row == 0 ? Reading.subtle : row.isMultiple(of: 2) ? Reading.surface : Reading.canvas)

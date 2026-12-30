@@ -37,6 +37,8 @@ The same live run with a teammate request showed “Working” and “Needs you�
 
 The inactive Mac window kept its selected draft and first responder through light and dark changes at 810 and 1190 pt with graphite, pale highlight and increased contrast. The draft still measured 14 pt under an enlarged SwiftUI environment. That run does not demonstrate enlarged native text. A 1× pixel check also caught a one-point offset that joined the last pockets of the 20 pt author mark to the outline. Native integration now checks the rendered 20 and 24 pt grids at 1× and 2×.
 
+The macOS accessibility tree exposed missing cells and an unknown role on activity and fenced code. At both 810 and 1190 pt, a second inspection found all four empty cells in the correct column order with the matching header. Code was selectable text inside a scroll area. Activity was static text. The repeated waffle had no separate entry beside its author. The message field and send button were within the window. This used a local accessibility client with the synthetic workspace, without a spoken VoiceOver session.
+
 ### Supported Mac versions
 
 [The Mac support change](https://github.com/matt-riley/bloodwaffle/pull/291) landed during this review. From that merge onward, use Apple silicon on macOS 26 and the current system for the release checks. It supersedes the earlier macOS 15 target. The icon catalog follows the bundle deployment target. The app still includes the full legacy icon if catalog compilation is unavailable.

@@ -91,6 +91,14 @@ c ![waffle](https://bad.invalid/pixel)
         precondition(String(grid.cell(row: 1, column: 2).characters) == "three")
         precondition(grid.cell(row: 2, column: 2).characters.isEmpty)
         precondition(String(grid.cell(row: 3, column: 2).characters) == "six")
+        precondition(grid.cellLabel(row: 0, column: 1) == "B")
+        precondition(grid.cellLabel(row: 1, column: 1) == "B, Empty")
+        precondition(grid.cellLabel(row: 2, column: 2) == "C, Empty")
+        precondition(grid.cellLabel(row: 3, column: 2) == "C, six")
+        var noHeader = grid
+        noHeader.rows[0][1] = AttributedString()
+        precondition(noHeader.cellLabel(row: 0, column: 1) == "Column 2")
+        precondition(noHeader.cellLabel(row: 3, column: 1) == "Column 2, four")
         precondition(fence.code && String(fence.displayText.characters) == "line\n")
         for source in ["~~~\nline\n~~~", "~~~\nline", "~~~\nline\n"] {
             guard case .paragraph(let code) = NativeMarkdown(source).blocks.first else {

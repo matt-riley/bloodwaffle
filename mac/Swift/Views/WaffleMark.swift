@@ -31,6 +31,8 @@ struct WaffleMark: View {
             }.fill(ink)
         }
         .frame(width: side, height: side)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isImage)
         .accessibilityLabel("Bloodwaffle")
     }
 }
