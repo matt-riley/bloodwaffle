@@ -215,6 +215,123 @@ test("a presence update cannot swallow a mobile sidebar click", async (t) => {
   await owner.waitFor({ state: "visible" });
 });
 
+test("desktop workspace geometry stays stable across the former magnification threshold", async (t) => {
+  const { base, call, done, token } = await agent(t, {
+    respond: () => ({
+      text:
+        "Checks complete.\n\n| Check | Result |\n| --- | --- |\n| Build | Passed |\n\n```\ngit status\n```\n\n" +
+        "Details.\n\n".repeat(20),
+    }),
+  });
+  const { id } = await call("prompt", { id: 2, text: "Check the build" });
+  await done(id);
+  const title = "Build verification and release notes ".repeat(3).trim();
+  await call("rename", { id, name: title });
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, { reducedMotion: "reduce" });
+  page.setDefaultTimeout(6500);
+  await page.addInitScript(
+    (token) => localStorage.setItem("bloodwaffle.auth", token),
+    token,
+  );
+  await page.goto(base + "/#" + id);
+  await page.locator(".entry .prose table").waitFor();
+  const prompt = page.locator("#prompt");
+  assert.equal(await prompt.inputValue(), "");
+  const measure = async (width, height) => {
+    await page.setViewportSize({ width, height });
+    const result = await page.evaluate(() => {
+      const box = (selector) =>
+        document.querySelector(selector).getBoundingClientRect();
+      const type = (selector) => {
+        const { fontSize, lineHeight } = getComputedStyle(
+          document.querySelector(selector),
+        );
+        return [parseFloat(fontSize), Math.round(parseFloat(lineHeight))];
+      };
+      const transcript = document.querySelector("#transcript");
+      const field = getComputedStyle(document.querySelector("#prompt"));
+      return {
+        left: box(".prose").left,
+        promptLeft: box("#prompt").left + parseFloat(field.paddingLeft),
+        width: box(".prose").width,
+        height: transcript.clientHeight,
+        content: transcript.scrollHeight,
+        overflow: document.documentElement.scrollWidth > innerWidth,
+        sizes: {
+          bar: box("#bar").height,
+          title: type("#bar h2"),
+          control: box("#bar .outline").height,
+          row: box(".branch.selected .item").height,
+          send: box("#actions .primary").width,
+          composer: box("#composer").height,
+          prose: type(".prose"),
+          prompt: type("#prompt"),
+          code: type(".prose pre"),
+          metadata: type(".entry small"),
+        },
+      };
+    });
+    assert(!result.overflow);
+    assert(Math.abs(result.left - result.promptLeft) <= 1);
+    assert(result.width <= 720);
+    return result;
+  };
+  const empty = await measure(1419, 819);
+  assert.equal(empty.sizes.bar, 48);
+  assert.equal(empty.sizes.control, 32);
+  assert.equal(empty.sizes.row, 30);
+  assert.equal(empty.sizes.send, 36);
+  assert.deepEqual(empty.sizes.prose, [15, 24]);
+  assert.deepEqual(empty.sizes.prompt, [15, 24]);
+  assert.deepEqual(empty.sizes.code, [13, 20]);
+  assert.deepEqual(empty.sizes.metadata, [12, 16]);
+  await prompt.fill("First line\nSecond line\nThird line");
+  const draft = await measure(1419, 819);
+  assert(draft.height < empty.height);
+  assert(draft.content > draft.height);
+  for (const width of [1419, 1420, 1421, 2560]) {
+    for (const height of [819, 820, 821]) {
+      const current = await measure(width, height);
+      assert.deepEqual(current.sizes, draft.sizes);
+      assert.equal(current.height - draft.height, height - 819);
+      assert.equal(current.content, draft.content);
+    }
+  }
+  for (const width of [320, 390, 820, 1440]) {
+    const current = await measure(width, width < 500 ? 844 : 900);
+    assert.deepEqual(current.sizes.prose, width < 1000 ? [16, 25] : [15, 24]);
+    await capture(page, "geometry-" + width);
+  }
+  await page.keyboard.press("Tab");
+  // macOS WebKit can skip buttons in Tab order with keyboard navigation off.
+  await page.locator(".branch.selected .item").focus();
+  const focus = await page.locator(".branch.selected .item").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return [
+      el.matches(":focus-visible"),
+      style.outlineWidth,
+      style.outlineOffset,
+    ];
+  });
+  assert.deepEqual(focus, [true, "2px", "2px"]);
+  if (browserName === "chromium") {
+    await page.emulateMedia({ forcedColors: "active" });
+    assert.equal(
+      await page
+        .locator(".branch.selected .item")
+        .evaluate((el) => getComputedStyle(el).outlineStyle),
+      "solid",
+    );
+  }
+  await page.addStyleTag({ content: ":root { font-size: 200% }" });
+  assert.equal(
+    await prompt.evaluate((el) => getComputedStyle(el).fontSize),
+    "30px",
+  );
+});
+
 test("owner and mobile guest collaborate through the browser", async (t) => {
   const { base, link, folder, requests } = await setup(t);
   await repository(folder);
