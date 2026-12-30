@@ -71,6 +71,9 @@ const icons = {
   stop: "M5 5h14v14H5z",
   check: "M4 12l5 5L20 6",
   copy: "M8 8h13v13H8zM16 4V2H2v14h2",
+  history: "M3 12a9 9 0 1 1 2 6M3 5v7h7M12 7v5l4 2",
+  working: "M3 12h4l3-7 4 14 3-7h4",
+  sidebar: "M3 4h18v16H3zM9 4v16",
   inbox: "M3 13l4-9h10l4 9v7H3zM3 13h5l1 3h6l1-3h5",
   link: "M10 14l4-4M9 7l3-3a5.6 5.6 0 0 1 8 8l-3 3M15 17l-3 3a5.6 5.6 0 0 1-8-8l3-3",
   home: "M2 11l10-9 10 9M5 9v12h5v-7h4v7h5V9",
@@ -285,9 +288,7 @@ function indexRows(next) {
     group.sort(
       (a, b) =>
         order[a.kind] - order[b.kind] ||
-        (a.kind === "session"
-          ? b.updated - a.updated
-          : a.name.localeCompare(b.name)),
+        (a.kind === "session" ? a.id - b.id : a.name.localeCompare(b.name)),
     );
 }
 const item = () => row(selected);
@@ -616,6 +617,8 @@ function signOut(message = "", remove = true) {
   revisions.clear();
   prompt.value = "";
   folded.clear();
+  railFilter = "";
+  clearTimeout(railDeadline);
   model = level = instance = "";
   attachments = [];
   document.title = "Bloodwaffle";
@@ -1026,6 +1029,10 @@ async function refresh(force = false, route = null) {
     }
     if (!state.selected) selected = 0;
     const p = item();
+    if (route) {
+      railFilter = "";
+      for (const parent of ancestors(p)) folded.delete(parent.id);
+    }
     // A background poll cannot count as opening a changed draft for review.
     if (p?.kind === "document" && route) {
       const recovery = drafts.get(p.parent)?.restored;
@@ -1058,6 +1065,7 @@ async function refresh(force = false, route = null) {
         previous.work === state.work,
       next.unchangedContent && !edit && old?.active === p?.active,
     );
+    if (route) revealRow();
   } catch (e) {
     if (seq !== sequence || !auth) return;
     connected = false;
@@ -1181,8 +1189,10 @@ function setDrawer(open) {
   app.classList.toggle("open", open);
   syncRail();
   $("#work").inert = open;
-  if (open) $("#rail [data-act=rail]").focus();
-  else if (drawerMode() && $("#rail").contains(document.activeElement))
+  if (open) {
+    $("#rail [data-act=rail]").focus();
+    revealRow();
+  } else if (drawerMode() && $("#rail").contains(document.activeElement))
     $("#bar .collapse")?.focus();
 }
 drawer.addEventListener("change", () => {
@@ -1191,17 +1201,114 @@ drawer.addEventListener("change", () => {
   else setDrawer(false);
 });
 
-function branch(p, depth = 0) {
+let railFilter = "",
+  railDeadline;
+const railLabels = { needs: "Needs you", working: "Working", recent: "Recent" };
+const placeTypes = {
+  global: "Workspace",
+  project: "Space",
+  session: "Session",
+  document: "Document",
+  widget: "Widget",
+};
+function ancestors(p) {
+  const path = [];
+  for (let parent = row(p?.parent); parent; parent = row(parent.parent))
+    path.unshift(parent);
+  return path;
+}
+function placePath(p) {
+  return [...ancestors(p), p].map((r) => r.name).join(" / ");
+}
+function revealRow() {
+  $("#tree .canonical .branch.selected")?.scrollIntoView({ block: "nearest" });
+}
+function waitingTool(p) {
+  return (
+    worker(p) &&
+    p.awaitingTool &&
+    p.running &&
+    (p.id !== selected ||
+      (state.live?.dialogs?.length &&
+        state.live.approvalDeadline > performance.now()))
+  );
+}
+function decisions() {
+  const result = [];
+  for (const p of state.rows) {
+    if (!worker(p)) continue;
+    if (waitingTool(p)) result.push({ p, tool: true });
+    if (p.pendingEvent && p.pending) result.push({ p, tool: false });
+  }
+  return result;
+}
+function decisionButton({ p, tool }) {
+  const label = tool
+    ? "Tool approval · " + p.name
+    : p.name + " · " + p.pending + (p.pending === 1 ? " request" : " requests");
+  return button(
+    tool ? "review-tool" : "hit",
+    label,
+    tool ? "inbox" : itemIcon(p),
+    tool ? p.id : p.id + "-" + p.pendingEvent,
+  ).replace("<button ", '<button title="' + esc(placePath(p)) + '" ');
+}
+function approvalItems() {
+  return (
+    decisions().map(decisionButton).join("") ||
+    "<p>No outstanding approvals.</p>"
+  );
+}
+function branch(p, depth, canonical) {
   const labels = activity(p, state);
+  const path = placePath(p);
+  const disclosure =
+    canonical && state.children.has(p.id)
+      ? ib(
+          "fold",
+          (folded.has(p.id) ? "Expand " : "Collapse ") + p.name,
+          folded.has(p.id) ? "right" : "down",
+          p.id,
+          "disclosure",
+        ).replace(
+          "<button ",
+          '<button aria-expanded="' + !folded.has(p.id) + '" ',
+        )
+      : "";
+  const where = row(p.parent)?.name;
+  const title = button(
+    "open",
+    p.name,
+    itemIcon(p),
+    p.id,
+    "item",
+    undefined,
+    labels,
+  )
+    .replace(' title="' + esc(p.name) + '"', ' title="' + esc(path) + '"')
+    .replace(
+      "<button ",
+      '<button aria-roledescription="' + placeTypes[p.kind] + '" ',
+    )
+    .replace(
+      ell(p.name),
+      !canonical && where
+        ? '<span class="location">' +
+            ell(p.name) +
+            '<small class="ellipsis">' +
+            esc(where) +
+            "</small></span>"
+        : ell(p.name),
+    );
   return (
     '<div class="branch ' +
-    (depth ? "nested " : "") +
     (p.id === selected ? "selected" : "") +
     '" style="--level:' +
-    depth +
+    Math.min(depth, 3) +
     '">' +
-    button("open", p.name, itemIcon(p), p.id, "item", undefined, labels) +
-    (p.awaitingTool && worker(p)
+    disclosure +
+    title +
+    (waitingTool(p)
       ? ib(
           "review-tool",
           "Review tool in " + p.name,
@@ -1214,95 +1321,154 @@ function branch(p, depth = 0) {
     "</div>"
   );
 }
-function tree(parent) {
-  const stack = [{ rows: state.children.get(parent) || [], index: 0 }];
-  const html = [];
+function tree(rows, canonical = true) {
+  const stack = [{ rows, index: 0 }];
+  const html = ['<ul role="list">'];
   while (stack.length) {
     const frame = stack.at(-1);
     if (frame.index === frame.rows.length) {
       stack.pop();
+      html.push(stack.length ? "</ul></li>" : "</ul>");
       continue;
     }
     const p = frame.rows[frame.index++];
-    html.push(branch(p, stack.length - 1));
-    const children = state.children.get(p.id);
-    if (children && !folded.has(p.id)) stack.push({ rows: children, index: 0 });
+    html.push("<li>", branch(p, stack.length - 1, canonical));
+    const children = canonical && state.children.get(p.id);
+    if (children && !folded.has(p.id)) {
+      html.push('<ul role="list">');
+      stack.push({ rows: children, index: 0 });
+    } else html.push("</li>");
   }
   return html.join("");
 }
-function approvalItems() {
-  const rows = state.rows.filter(worker);
-  return (
-    rows
-      .filter((r) => r.awaitingTool)
-      .map((r) =>
-        button("review-tool", "Tool approval · " + r.name, "inbox", r.id),
-      )
-      .join("") +
-      rows
-        .filter((r) => r.pending)
-        .map((r) =>
-          button(
-            "open",
-            r.name +
-              " · " +
-              r.pending +
-              (r.pending === 1 ? " request" : " requests"),
-            itemIcon(r),
-            r.id,
-          ),
-        )
-        .join("") || "<p>No outstanding approvals.</p>"
+function filterResults(waiting) {
+  if (railFilter === "needs")
+    return waiting.length
+      ? '<ul role="list">' +
+          waiting
+            .map((entry) => "<li>" + decisionButton(entry) + "</li>")
+            .join("") +
+          "</ul>"
+      : "<p>No decisions waiting.</p>";
+  const sessions = state.rows.filter(
+    (p) =>
+      p.active &&
+      p.kind === "session" &&
+      (railFilter !== "working" || p.running),
   );
+  if (railFilter === "recent")
+    sessions.sort((a, b) => b.updated - a.updated || b.id - a.id);
+  return sessions.length ? tree(sessions, false) : "<p>No sessions.</p>";
 }
-function renderRail() {
-  const root = row(1),
-    p = space();
-  const pins = state.rows.filter((p) => p.pinned && p.active);
-  const pending = state.rows.some(
-    (p) => (p.pending || p.awaitingTool) && worker(p),
+function railShortcuts(waiting) {
+  const canCreate = state.rows.some(
+    (r) => r.active && r.role >= 2 && ["global", "project"].includes(r.kind),
   );
-  const inbox = $("#approvalItems");
-  if (inbox && modal.open) setHTML(inbox, approvalItems());
+  const shortcuts = $("#shortcuts");
   setHTML(
-    $("#shortcuts"),
-    (state.rows.some(
-      (r) => r.active && r.role >= 2 && ["global", "project"].includes(r.kind),
-    )
-      ? button("new", "New session", "plus", "", "row primary")
+    shortcuts,
+    (canCreate
+      ? '<div class="create">' +
+        button("new", "New session", "plus", "", "row primary") +
+        ib("create-menu", "Create in a space", "down") +
+        "</div>"
       : "") +
       '<button class="row" data-act="search" aria-label="Search" aria-keyshortcuts="Meta+k Control+k">' +
       icon("search") +
       'Search<kbd class="end">' +
       (/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K") +
       "</kbd></button>" +
-      (pending ? button("inbox", "Inbox", "inbox") : ""),
+      Object.entries(railLabels)
+        .map(
+          ([id, label]) =>
+            '<button class="row" data-act="filter" data-id="' +
+            id +
+            '" aria-label="' +
+            label +
+            '">' +
+            icon(
+              { needs: "inbox", working: "working", recent: "history" }[id],
+            ) +
+            label +
+            '<span class="end count"></span></button>',
+        )
+        .join(""),
   );
-  const nav =
-    (pins.length
-      ? '<div class="section">Pinned</div>' +
-        pins.map((p) => branch(p)).join("")
-      : "") +
-    '<div class="section">Spaces' +
-    (root?.role >= 3 || p?.role >= 3
-      ? ib("new-project", "New space", "plus", root?.role >= 3 ? 1 : p.id)
-      : "") +
-    "</div>" +
-    (root ? tree(1) : "") +
-    tree(0) +
-    (state.rows.some((p) => !p.active)
-      ? button("archive", "Archive", "archive", "", "row archive")
-      : "");
+  for (const filter of shortcuts.querySelectorAll("[data-act=filter]")) {
+    const id = filter.dataset.id;
+    filter.setAttribute("aria-pressed", String(railFilter === id));
+    const count =
+      id === "needs"
+        ? waiting.reduce(
+            (n, entry) => n + (entry.tool ? 1 : entry.p.pending),
+            0,
+          )
+        : id === "working"
+          ? state.rows.filter((r) => r.active && r.running).length
+          : 0;
+    filter.setAttribute("aria-description", count ? String(count) : "");
+    filter.querySelector(".count").textContent = count || "";
+  }
+}
+function renderRail() {
+  const root = row(1),
+    p = space(),
+    waiting = decisions();
+  const pins = state.rows.filter((r) => r.pinned && r.active);
+  const inbox = $("#approvalItems");
+  if (inbox && modal.open) setHTML(inbox, approvalItems());
+  railShortcuts(waiting);
+  const groups = [
+    ...(state.children.get(1) || []),
+    ...(state.children.get(0) || []),
+  ];
+  const showRoot =
+    root &&
+    (selected === 1 ||
+      root.pinned ||
+      groups.some((r) => r.parent === 1 && r.kind !== "project"));
+  const rows = showRoot ? [root, ...groups.filter((r) => !r.parent)] : groups;
+  const nav = railFilter
+    ? '<div class="section">' +
+      railLabels[railFilter] +
+      "</div>" +
+      '<div class="results">' +
+      filterResults(waiting) +
+      "</div>"
+    : (pins.length
+        ? '<div class="section">Pinned</div><div class="pins">' +
+          tree(pins, false) +
+          "</div>"
+        : "") +
+      '<div class="section">Spaces' +
+      (root?.role >= 3 || p?.role >= 3
+        ? ib("new-project", "New space", "plus", root?.role >= 3 ? 1 : p.id)
+        : "") +
+      '</div><div class="canonical">' +
+      tree(rows) +
+      "</div>" +
+      (state.rows.some((r) => !r.active)
+        ? button("archive", "Archive", "archive", "", "row archive")
+        : "");
   const treeElement = $("#tree");
   const focused = document.activeElement;
   const action = treeElement.contains(focused) && focused.dataset.act;
+  const scope = focused.closest(".pins,.results,.canonical")?.className;
+  const y = action && focused.getBoundingClientRect().top;
   setHTML(treeElement, nav);
   if (action && !focused.isConnected) {
-    Array.from(treeElement.querySelectorAll("[data-act]"))
-      .find(
-        (b) => b.dataset.act === action && b.dataset.id === focused.dataset.id,
-      )
-      ?.focus({ preventScroll: true });
+    const group = scope && treeElement.querySelector("." + scope);
+    const match = Array.from(
+      (group || treeElement).querySelectorAll("[data-act]"),
+    ).find(
+      (b) => b.dataset.act === action && b.dataset.id === focused.dataset.id,
+    );
+    if (match) treeElement.scrollTop += match.getBoundingClientRect().top - y;
+    (
+      match ||
+      $("#shortcuts [aria-pressed=true]") ||
+      $("#rail [data-act=rail]")
+    ).focus({ preventScroll: true });
   }
   setHTML(
     $("#account"),
@@ -1314,13 +1480,63 @@ function renderRail() {
       "</small></div>" +
       ib("settings", "Settings", "settings", "", "end"),
   );
+  clearTimeout(railDeadline);
+  const remaining = state.live?.approvalDeadline - performance.now();
+  if (remaining > 0)
+    railDeadline = setTimeout(() => {
+      renderRail();
+      renderBar(item());
+    }, remaining + 1);
 }
+$("#tree").addEventListener("keydown", (e) => {
+  const b = e.target.closest(".branch .item");
+  if (
+    !b ||
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey
+  )
+    return;
+  const rows = [...$("#tree").querySelectorAll(".item")];
+  const index = rows.indexOf(b);
+  const entry = b.closest("li");
+  const toggle = entry.querySelector(":scope > .branch .disclosure");
+  let next;
+  switch (e.key) {
+    case "ArrowUp":
+      next = rows[index - 1];
+      break;
+    case "ArrowDown":
+      next = rows[index + 1];
+      break;
+    case "Home":
+      next = rows[0];
+      break;
+    case "End":
+      next = rows.at(-1);
+      break;
+    case "ArrowRight":
+      if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
+      else next = entry.querySelector(":scope > ul > li > .branch .item");
+      break;
+    case "ArrowLeft":
+      if (toggle?.getAttribute("aria-expanded") === "true") toggle.click();
+      else next = entry.parentElement.closest("li")?.querySelector(".item");
+      break;
+    default:
+      return;
+  }
+  e.preventDefault();
+  next?.focus();
+});
 function ellAccount(name) {
   return '<strong class="ellipsis">' + esc(name) + "</strong>";
 }
 function renderBar(p) {
-  const pending =
-    edit || panel ? state.rows.filter((r) => r.awaitingTool && worker(r)) : [];
+  const pending = edit || panel ? state.rows.filter(waitingTool) : [];
   const toolsBanner = $("#waitingTools");
   toolsBanner.hidden = !pending.length;
   setHTML(
@@ -1375,16 +1591,39 @@ function renderBar(p) {
     : "";
   setHTML(
     $("#bar"),
-    ib("rail", "Show sidebar", "expand", "", "collapse") +
+    ib("rail", "Show sidebar", "sidebar", "", "collapse").replace(
+      "</button>",
+      '<span class="count"></span></button>',
+    ) +
       place +
-      '<div class="bar-title"><h2>' +
+      '<div class="bar-title">' +
+      '<h1 id="currentPlace" tabindex="-1" title="' +
+      esc(p ? placePath(p) : "Bloodwaffle") +
+      '">' +
       esc(p?.name || "Bloodwaffle") +
-      '</h2><div class="activity-list"></div></div>' +
-      (p ? ib("menu", "Item options", "more", p.id, "narrow-only") : "") +
+      '</h1><div class="details">' +
+      (p?.parent
+        ? '<small class="path ellipsis">' +
+          esc(
+            ancestors(p)
+              .map((r) => r.name)
+              .join(" / "),
+          ) +
+          "</small>"
+        : "") +
+      '<div class="activity-list"></div></div></div>' +
       '<span class="end"></span>' +
       '<small class="presence ellipsis" hidden></small>' +
       sharing +
-      tools,
+      tools +
+      (p ? ib("menu", "Item options", "more", p.id, "item-options") : ""),
+  );
+  const count = $("#shortcuts [data-id=needs] .count")?.textContent || "";
+  const toggle = $("#bar .collapse");
+  toggle.querySelector(".count").textContent = count;
+  toggle.setAttribute(
+    "aria-description",
+    count ? count + " awaiting review" : "",
   );
   // A peer can leave between pointer-down and pointer-up. Keep the
   // pressed controls mounted when only the presence label changes.
@@ -1426,7 +1665,7 @@ function render(unchangedRows = false, unchangedDocument = false) {
     doc = p?.kind === "document",
     applet = p?.kind === "widget";
   document.title = (p ? p.name + " · " : "") + "Bloodwaffle";
-  if (!unchangedRows) renderRail();
+  if (!unchangedRows || p?.awaitingTool) renderRail();
   else if (p?.kind === "session") {
     const labels = activity(p, state);
     for (const marks of $("#tree").querySelectorAll(
@@ -2401,7 +2640,7 @@ function beginEditing() {
   edit = { id: p.id, text: state.text, version: p.version, dirty: false };
   render();
 }
-function itemMenu(p) {
+function itemMenu(p, creation = false) {
   let list = "";
   const add = (act, text, glyph) => (list += button(act, text, glyph, p.id));
   if (p.active) {
@@ -2413,6 +2652,11 @@ function itemMenu(p) {
       add("new-doc", "New document", "file");
       add("new-widget", "New widget", "widget");
     }
+    if (creation)
+      return dialog(
+        "Create in " + p.name,
+        '<div class="menu">' + list + "</div>",
+      );
     if (state.children.has(p.id))
       add("fold", folded.has(p.id) ? "Expand" : "Collapse", "down");
     add("pin", p.pinned ? "Unpin" : "Pin", "pin");
@@ -2428,7 +2672,10 @@ function itemMenu(p) {
     }
     if (p.role >= 3 && p.id !== 1) add("archive-item", "Archive", "archive");
   } else if (p.archived && p.role >= 3) add("restore", "Restore", "archive");
-  else list = "<p>Restore the parent space to access this item.</p>";
+  if (p.id === selected && worker(p)) {
+    add("files", "Files", "file");
+    add("terminal", "Terminal", "terminal");
+  }
   dialog(p.name, '<div class="menu">' + list + "</div>");
   $("#dialogForm").onclick = (event) => {
     const current = row(p.id);
@@ -4245,6 +4492,25 @@ async function act(key, value, size) {
         });
       break;
     }
+    case "filter":
+      railFilter = railFilter === value ? "" : value;
+      renderRail();
+      $("#tree").scrollTop = 0;
+      break;
+    case "create-menu": {
+      const target = space();
+      const parent =
+        target?.role >= 2 && target.active
+          ? target
+          : state.rows.find(
+              (r) =>
+                r.active &&
+                r.role >= 2 &&
+                ["global", "project"].includes(r.kind),
+            );
+      if (parent) itemMenu(parent, true);
+      break;
+    }
     case "menu":
       itemMenu(p);
       break;
@@ -4287,7 +4553,7 @@ async function act(key, value, size) {
       );
       break;
     case "review-tool":
-      if (!p?.awaitingTool || !worker(p)) return;
+      if (!waitingTool(p)) return;
       if (edit || panel) return reviewInPlace(id);
       await navigate(id);
       if (selected !== id) return;
@@ -4839,7 +5105,7 @@ function renderWidget(p) {
     modal.open &&
     modal.querySelector("[data-widget-proposal]");
   stopWidget();
-  if (replacingProposal) focusHeading($("#bar h2"));
+  if (replacingProposal) focusHeading($("#currentPlace"));
   const section = $("#widget");
   section.innerHTML =
     '<div class="line"><strong>Widget</strong><small>Revision ' +
