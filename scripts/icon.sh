@@ -1,11 +1,22 @@
 #!/bin/sh
-# Optional regeneration from web/icon.svg with ImageMagick and macOS iconutil.
+# Regenerate the flat marks and macOS 15 fallback using ImageMagick and iconutil.
 set -eu
-icons=build/Bloodwaffle.iconset
-mkdir -p "$icons"
+node scripts/icons.mjs
+mkdir -p build
+stage="$(mktemp -d build/icon.XXXXXX)"
+trap 'rm -rf "$stage"' EXIT
+icons="$stage/Bloodwaffle.iconset"
+mkdir "$icons"
+magick -size 1024x1024 xc:none -fill '#281C27' \
+  -draw 'roundrectangle 100,100 923,923 185,185' \
+  -background none mac/Bloodwaffle.icon/Assets/Waffle.svg -composite "$stage/legacy.png"
 for size in 16 32 128 256 512; do
-  magick -background none web/icon.svg -resize "${size}x${size}" "PNG32:$icons/icon_${size}x${size}.png"
-  double=$((size * 2))
-  magick -background none web/icon.svg -resize "${double}x${double}" "PNG32:$icons/icon_${size}x${size}@2x.png"
+  for scale in 1 2; do
+    pixels=$((size * scale))
+    suffix=
+    if [ "$scale" = 2 ]; then suffix=@2x; fi
+    magick "$stage/legacy.png" -resize "${pixels}x${pixels}" -strip \
+      "PNG32:$icons/icon_${size}x${size}${suffix}.png"
+  done
 done
 iconutil -c icns "$icons" -o mac/Bloodwaffle.icns

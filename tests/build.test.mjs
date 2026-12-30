@@ -69,3 +69,59 @@ test("a failed standalone build and unsafe raw strings preserve a working binary
   assert.match(run("").stderr, /Cannot embed index\.html/);
   assert.equal(readFileSync(file, "utf8"), "known-good");
 });
+
+for (const [file, side] of [
+  ["icon.svg", 16],
+  ["waffle-20.svg", 20],
+  ["waffle-24.svg", 24],
+]) {
+  test(file + " has nine centred, whole-pixel pockets", () => {
+    const svg = readFileSync("web/" + file, "utf8");
+    assert.ok(svg.includes(`viewBox="0 0 ${side} ${side}"`));
+    assert.ok(svg.includes('fill="#F6B946"'));
+    assert.doesNotMatch(svg, /transform=|\d\.\d/);
+    const pockets = [
+      ...svg.matchAll(
+        /<rect x="(\d+)" y="(\d+)" width="(\d+)" height="\3" rx="0" fill="#271A21"/g,
+      ),
+    ].map(([, x, y, width]) => [Number(x), Number(y), Number(width)]);
+    assert.equal(pockets.length, 9);
+    const [start, , width] = pockets[0];
+    const step = pockets[1][0] - start;
+    assert.ok(start > 1 && step > width);
+    assert.equal(2 * start + 2 * step + width, side);
+    for (const [index, pocket] of pockets.entries()) {
+      assert.deepEqual(pocket, [
+        start + (index % 3) * step,
+        start + Math.floor(index / 3) * step,
+        width,
+      ]);
+    }
+  });
+}
+
+test("the legacy icon contains all Mac sizes", () => {
+  const icon = readFileSync("mac/Bloodwaffle.icns");
+  assert.equal(icon.toString("ascii", 0, 4), "icns");
+  assert.equal(icon.readUInt32BE(4), icon.length);
+  const types = new Set();
+  for (let offset = 8; offset < icon.length;) {
+    types.add(icon.toString("ascii", offset, offset + 4));
+    const length = icon.readUInt32BE(offset + 4);
+    assert.ok(length > 8 && offset + length <= icon.length);
+    offset += length;
+  }
+  for (const type of [
+    "ic04",
+    "ic05",
+    "ic07",
+    "ic08",
+    "ic09",
+    "ic10",
+    "ic11",
+    "ic12",
+    "ic13",
+    "ic14",
+  ])
+    assert.ok(types.has(type), type);
+});

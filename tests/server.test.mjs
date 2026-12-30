@@ -32,6 +32,27 @@ test("the server ships the reviewed request builders as an explicit script", asy
   assert.equal((await fetch(base + "/request-contract.json")).status, 404);
 });
 
+test("the web app serves each hinted icon at its intended size", async (t) => {
+  const { base } = await setup(t);
+  const manifest = await (await fetch(base + "/manifest.webmanifest")).json();
+  assert.deepEqual(
+    manifest.icons.map((icon) => icon.src),
+    ["/waffle-24.svg", "/icon.svg"],
+  );
+  for (const [file, side] of [
+    ["icon.svg", 16],
+    ["waffle-20.svg", 20],
+    ["waffle-24.svg", 24],
+  ]) {
+    const response = await fetch(base + "/" + file);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "image/svg+xml");
+    assert.ok(
+      (await response.text()).includes(`viewBox="0 0 ${side} ${side}"`),
+    );
+  }
+});
+
 test("browser request contract matches shared fixtures and the live API", async (t) => {
   const { promptRequest, approvalRequest, turnRequest, accessRequest } =
     await import("../web/requests.js");

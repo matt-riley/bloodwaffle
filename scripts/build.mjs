@@ -33,6 +33,8 @@ const files = [
   "widgets.js",
   "requests.js",
   "appearance.js",
+  "waffle-20.svg",
+  "waffle-24.svg",
 ];
 const source = [
   "namespace bloodwaffle",
