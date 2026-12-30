@@ -19,6 +19,8 @@ struct Conversation: View {
     @State private var expandedGroups: [UInt64: Bool] = [:]
     @State private var foldedPrompts = Set<UInt64>()
     @State private var promptHit: UInt64?
+    @State private var deliveryJump: UInt64?
+    @FocusState private var deliveryFocus: UInt64?
     @State private var position = ScrollPosition()
     @State private var frames: [UInt64: CGRect] = [:]
     @State private var viewport = CGRect.zero
@@ -70,6 +72,8 @@ struct Conversation: View {
                             }
                         }
                         .accessibilityElement(children: .contain)
+                        .focusable(promptHit == entry.id)
+                        .focused($deliveryFocus, equals: entry.id)
                         .fixtureTarget(hit ? "revealedEntry" : "transcriptEntry")
                         .fixtureTarget("event-\(entry.id)")
                         .background(hit ? Reading.subtle : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -275,6 +279,23 @@ struct Conversation: View {
                         guard !Task.isCancelled, store.revealedEvent == event, pinnedHit == event else { return }
                         proxy.scrollTo(event, anchor: .center)
                     }
+                    .task(id: deliveryJump) {
+                        guard let id = deliveryJump else { return }
+                        defer { if deliveryJump == id { deliveryJump = nil } }
+                        await Task.yield()
+                        guard !Task.isCancelled, store.detail?.selected == place.id,
+                              store.detail?.events.contains(where: { $0.id == id && $0.deliveryItem != nil }) == true
+                        else { return }
+                        store.followLatest()
+                        pauseFollowing()
+                        anchor = nil
+                        promptHit = id
+                        foldedPrompts.remove(id)
+                        proxy.scrollTo(id, anchor: .center)
+                        await Task.yield()
+                        guard !Task.isCancelled, promptHit == id else { return }
+                        deliveryFocus = id
+                    }
                     .onChange(of: state.events.first?.id) {
                         let ids = Set(state.events.map(\.id))
                         expandedTools.formIntersection(ids)
@@ -309,6 +330,11 @@ struct Conversation: View {
                 .readingColumn(inset: 12)
             }
             if place.canWrite {
+                if place.kind == "session" {
+                    DeliverySummary(store: store, items: state.events.compactMap(\.deliveryItem)) { id in
+                        deliveryJump = id
+                    }.id(DeliveryScope(role: place.role, work: state.work))
+                }
                 Composer(store: store, state: state, place: place)
             } else {
                 PlanControls(store: store, state: state)
@@ -360,6 +386,9 @@ private struct EntryView: View {
             }
             if entry.kind == "request" && state.canReview {
                 RequestReviewButton(store: store, state: state, request: entry)
+            }
+            if let warning = entry.deliveryWarning {
+                Text(warning).font(textSize.metadata).foregroundStyle(Reading.attention)
             }
             if entry.delivery != nil && store.canResend(entry) {
                 Button("Edit and resend") {

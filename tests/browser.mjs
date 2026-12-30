@@ -700,8 +700,132 @@ test("blank server setup, project prompts, machine tool approval and device mana
   }
 });
 
+test("delivery inspection follows the visible records through a lost reply and another turn", async (t) => {
+  const fixtures = JSON.parse(
+    await readFile(new URL("delivery.json", import.meta.url), "utf8"),
+  );
+  const { base, token, call, requests } = await agent(t);
+  const { id } = await call("create", {
+    id: 2,
+    name: "Delivery",
+    kind: "session",
+  });
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, {
+    viewport: { width: 320, height: 568 },
+    hasTouch: true,
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(7500);
+  await page.addInitScript(
+    (token) => localStorage.setItem("bloodwaffle.auth", token),
+    token,
+  );
+  let step = 0;
+  const sends = [];
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (["steer", "follow_up", "prompt"].includes(body.op)) sends.push(body.op);
+    if (body.op !== "state" || body.id !== id) return route.continue();
+    // Replace only the selected transcript. Preserve the server's actual
+    // selection and permissions, including its response to revocation.
+    const response = await route.fetch({
+      postData: { ...body, after: 0, cursor: "" },
+    });
+    const state = await response.json();
+    if (state.selected === id) {
+      state.events = fixtures[step].events.map((event) => ({
+        author: 1,
+        name: "Owner",
+        detail: "",
+        time: 0,
+        ...event,
+      }));
+      const current = state.rows.find((row) => row.id === id);
+      current.running = step < 3 || step === 4;
+      state.live.turn = current.running ? (step === 4 ? "later" : "first") : "";
+    }
+    return route.fulfill({ response, json: state });
+  });
+  await page.goto(base + "/#" + id);
+  const summary = page.getByRole("button", { name: /· \d+ in view/ });
+  const list = page.getByRole("dialog", { name: "Message delivery" });
+  const rows = list.getByRole("listitem");
+  const labels = () => rows.locator("strong").allTextContents();
+  const show = async (n) => {
+    step = n;
+    await until(
+      async () =>
+        JSON.stringify(await labels()) ===
+        JSON.stringify(fixtures[step].expected),
+    );
+    assert.deepEqual(
+      await rows
+        .locator("button")
+        .evaluateAll((buttons) => buttons.map((b) => Number(b.dataset.id))),
+      fixtures[step].ids,
+    );
+  };
+  await summary.waitFor();
+  assert.match(await summary.innerText(), /3 in view/);
+  assert((await summary.boundingBox()).height >= 44);
+  await summary.tap();
+  await show(0);
+  assert.match(await list.innerText(), /Next <step>/);
+  assert.equal(await list.locator("step").count(), 0);
+  const second = rows.nth(1).getByRole("button");
+  await second.focus();
+  await show(1);
+  await show(2);
+  assert(await second.evaluate((node) => node === document.activeElement));
+  await show(3);
+  assert.match(
+    await list.getByRole("status").innerText(),
+    /Delivery unconfirmed.*Unsent/,
+  );
+  assert.match(
+    await list.innerText(),
+    /Check the session before sending again/,
+  );
+  assert.equal(
+    await list.getByRole("button", { name: /retry|resend/i }).count(),
+    0,
+  );
+  await page.reload();
+  await summary.waitFor();
+  assert.match(await summary.innerText(), /2 in view/);
+  await click(page, "Attach files");
+  await click(page.getByRole("menu"), "Welcome");
+  const chip = page.locator("#attachment button");
+  await chip.waitFor();
+  await summary.click();
+  await until(async () => (await rows.count()) === 2);
+  assert.deepEqual(await labels(), fixtures[3].expected.slice(1));
+  await show(4);
+  await page.keyboard.press("Escape");
+  await list.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await summary.click();
+  await show(4);
+  await rows.first().getByRole("button").press("Enter");
+  assert.equal(
+    await page.evaluate(() => document.activeElement.dataset.event),
+    "12",
+  );
+  await summary.focus();
+  step = 5;
+  await summary.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => document.activeElement.id), "prompt");
+  assert.match(await chip.innerText(), /Welcome/);
+  assert.deepEqual(sends, []);
+  assert.equal(requests.length, 0);
+});
+
 test("resend restores unsent text for review without sending or losing a new draft", async (t) => {
-  const { base, link, requests } = await setup(t, {
+  const { base, link, requests, api } = await setup(t, {
     respond: (_, turn) =>
       turn === 1 ? { text: "Waiting", hold: true } : { text: "Received." },
   });
@@ -723,11 +847,46 @@ test("resend restores unsent text for review without sending or losing a new dra
     const entry = page.locator(".entry.follow_up");
     await entry.waitFor();
     assert.match(await entry.innerText(), /queued/i);
+    const delivery = page.getByRole("button", { name: /· 1 in view/ });
+    await delivery.waitFor({ timeout: 2000 });
+    const token = await browserToken(page);
+    const guest = await api("", {
+      op: "join",
+      name: "Guest",
+      token: (await api(token, { op: "invite", id: 2, role: 2 })).token,
+    });
+    const peer = await anotherDevice(t, page, page.url(), guest.token);
+    await peer.getByRole("button", { name: /· 1 in view/ }).click();
+    const peerList = peer.getByRole("dialog", { name: "Message delivery" });
+    assert.match(await peerList.innerText(), /Review the patch/);
+    await api(token, {
+      op: "privacy",
+      id: Number(new URL(page.url()).hash.slice(1)),
+      flag: true,
+    });
+    await peerList.waitFor({ state: "hidden" });
+    await peer.locator("#transcript").waitFor({ state: "hidden" });
+    assert.doesNotMatch(
+      await peer.locator("body").textContent(),
+      /Review the patch/,
+    );
+    await delivery.press("Enter");
+    const list = page.getByRole("dialog", { name: "Message delivery" });
+    await list.waitFor();
+    assert.match(await list.innerText(), /Follow-up · Queued/);
+    await page.keyboard.press("Escape");
+    await list.waitFor({ state: "hidden" });
+    assert(await delivery.evaluate((node) => node === document.activeElement));
     await click(page, "Stop agent");
     await btn(entry, "Edit and resend").waitFor();
     assert.match(await entry.innerText(), /unsent/i);
     await page.reload();
     await prompt.fill("Keep my draft");
+    await delivery.click();
+    assert.match(await list.innerText(), /Follow-up · Unsent/);
+    await list.getByRole("button", { name: /Review the patch/ }).press("Enter");
+    assert(await entry.evaluate((node) => node === document.activeElement));
+    assert.equal(await prompt.inputValue(), "Keep my draft");
     await click(entry, "Edit and resend");
     assert.equal(await prompt.inputValue(), "Keep my draft");
     await prompt.fill("");
@@ -1708,7 +1867,12 @@ test("trusting instructions still shows the Git execution reason before running 
 
 // Use a real signed-in session and its projection. Only the event sequence
 // and live tail are synthetic, so a held selection can span exact revisions.
-async function readingPage(t, initial, reply = "The change is ready.") {
+async function readingPage(
+  t,
+  initial,
+  reply = "The change is ready.",
+  options = {},
+) {
   const { base, token, call, done } = await agent(t, {
     respond: () => ({ text: reply }),
   });
@@ -1716,7 +1880,7 @@ async function readingPage(t, initial, reply = "The change is ready.") {
   const original = await done(id);
   const browser = await pw[browserName].launch();
   t.after(() => browser.close());
-  const page = await newPage(t, browser);
+  const page = await newPage(t, browser, options);
   page.setDefaultTimeout(6500);
   await page.addInitScript((token) => {
     localStorage.setItem("bloodwaffle.auth", token);
@@ -2317,6 +2481,113 @@ test("the prompt reflows without losing text or selection as review changes its 
     end: 19,
     height: wide.height,
   });
+});
+
+test("two pending decisions and delivery stay usable beside a draft on short touch screens", async (t) => {
+  const events = ["prompt", "prompt", "request", "follow_up"].map(
+    (kind, i) => ({
+      id: i + 1,
+      name: i === 2 ? "Jamie" : "Alex",
+      author: i === 2 ? 2 : 1,
+      kind,
+      time: 1000,
+      detail: "",
+      text: "Check the release before sharing it.",
+      delivery: i === 3 ? "unconfirmed" : "",
+    }),
+  );
+  const { page, original, update } = await readingPage(t, events, undefined, {
+    hasTouch: true,
+    reducedMotion: "reduce",
+  });
+  const rows = original.rows.map((r) =>
+    r.id !== original.selected
+      ? r
+      : {
+          ...r,
+          running: true,
+          pending: 1,
+          pendingEvent: 3,
+          awaitingTool: true,
+        },
+  );
+  await update({
+    rows,
+    live: {
+      ...original.live,
+      turn: "current",
+      tool: "bash",
+      approvalMs: 180000,
+      partial: "A partial answer\n".repeat(12),
+      dialogs: [
+        {
+          id: "decision",
+          title: "Allow bash?",
+          method: "confirm",
+          options: [],
+          message: JSON.stringify({ command: "npm run test:package" }),
+          reason: "This can change project files.",
+        },
+      ],
+    },
+  });
+  const field = page.locator("#prompt");
+  await field.fill("Keep the full message.\n".repeat(14));
+  for (const [width, height] of [
+    [568, 320],
+    [320, 568],
+    [320, 300],
+    [820, 1024],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+        ),
+    );
+    const area = await page.locator("#transcript").boundingBox();
+    assert.ok(
+      area.height >= 28,
+      "leave a line to read at " +
+        width +
+        " × " +
+        height +
+        ", got " +
+        area.height,
+    );
+    for (const target of [
+      btn(page, "Review request"),
+      btn(page, "Review"),
+      btn(page, "Stop agent"),
+      btn(page, "Queue text"),
+      page.locator("#delivery"),
+      page.locator("#audience button").first(),
+    ]) {
+      const info = await target.evaluate((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return [
+          (el.dataset.act || el.textContent) +
+            " at " +
+            [x, y, width, height].join(", "),
+          width >= 44 &&
+            height >= 44 &&
+            x >= 0 &&
+            y >= 0 &&
+            x + width <= innerWidth &&
+            y + height <= innerHeight &&
+            [2, height - 2].every((dy) =>
+              el.contains(document.elementFromPoint(x + width / 2, y + dy)),
+            ),
+        ];
+      });
+      assert.ok(info[1], info[0] + " at " + width + " × " + height);
+    }
+    assert.ok(await field.evaluate((el) => document.activeElement === el));
+  }
+  assert.equal(await field.inputValue(), "Keep the full message.\n".repeat(14));
 });
 
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {

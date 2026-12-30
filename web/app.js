@@ -662,6 +662,7 @@ function signOut(message = "", remove = true) {
   const clearedDrafts = clearTabDrafts();
   clock.stop();
   reader.reset();
+  renderDelivery(null);
   $("#updates").textContent = "";
   pendingSend = null;
   overrides = {};
@@ -1872,6 +1873,7 @@ function render(unchangedRows = false, unchangedDocument = false) {
   }
   $("#composer").hidden = doc || applet || !canWrite;
   renderPendingReview(p);
+  renderDelivery(p);
   $("#readOnly").hidden = !!(canWrite || doc || applet);
   renderWarning();
   if (!p) {
@@ -2153,6 +2155,174 @@ const deliveryLabels = {
   unsent: "Unsent",
   unconfirmed: "Delivery unconfirmed",
 };
+const deliveryActions = { steer: "Steer", follow_up: "Follow-up" };
+const deliveryWarning = "Check the session before sending again.";
+const delivery = $("#delivery");
+let deliveryView = { events: [] };
+const deliveryLabel = (e) =>
+  deliveryActions[e.kind] + " · " + deliveryLabels[e.delivery];
+modal.addEventListener("close", () => {
+  if (modal.open || !modal.classList.contains("deliveryReview")) return;
+  delivery.setAttribute("aria-expanded", "false");
+  modal.replaceChildren();
+  modal.classList.remove("deliveryReview");
+  if (
+    delivery.hidden &&
+    !$("#composer").hidden &&
+    document.activeElement === document.body
+  )
+    prompt.focus({ preventScroll: true });
+});
+
+function showDelivery() {
+  if (delivery.hidden) return;
+  delivery.focus({ preventScroll: true });
+  dialog(
+    "Message delivery",
+    "<p>Only messages in view are counted. Steering can skip pending tools. Follow-ups wait for a reply with no further tool calls. Both send text only.</p>" +
+      '<div id="deliveryList" role="list"></div><span class="sr" role="status"></span>',
+  );
+  modal.classList.add("deliveryReview");
+  delivery.setAttribute("aria-expanded", "true");
+  renderDeliveryList(deliveryView.events);
+}
+
+function renderDeliveryList(events) {
+  const list = $("#deliveryList");
+  // Keep the outcome of an item already being inspected until dismissal.
+  const existing = new Map(
+    [...list.children].map((row) => [Number(row.dataset.id), row]),
+  );
+  const focused = list.contains(document.activeElement);
+  let previous;
+  for (const e of events) {
+    let row = existing.get(e.id);
+    if (!row && e.delivery === "sent") continue;
+    existing.delete(e.id);
+    if (!row) {
+      row = document.createElement("div");
+      row.dataset.id = e.id;
+      row.setAttribute("role", "listitem");
+      row.innerHTML =
+        '<button type="button" class="row" data-act="delivery-original" data-id="' +
+        e.id +
+        '"></button>';
+    }
+    const preview = Array.from(
+      e.text.slice(0, 400).trim().replace(/\s+/g, " "),
+    );
+    setHTML(
+      row.firstElementChild,
+      "<strong>" +
+        esc(deliveryLabel(e)) +
+        '</strong><span class="ellipsis">' +
+        esc(
+          preview.slice(0, 100).join("") + (preview.length > 100 ? "…" : ""),
+        ) +
+        "</span>" +
+        (e.delivery === "unconfirmed"
+          ? "<span>" + deliveryWarning + "</span>"
+          : ""),
+    );
+    row.classList.toggle(
+      "attention",
+      ["unsent", "unconfirmed"].includes(e.delivery),
+    );
+    if (
+      row !== (previous ? previous.nextElementSibling : list.firstElementChild)
+    )
+      list.insertBefore(
+        row,
+        previous ? previous.nextElementSibling : list.firstElementChild,
+      );
+    previous = row;
+  }
+  for (const stale of existing.values()) stale.remove();
+  if (focused && !list.contains(document.activeElement))
+    (list.querySelector("button") || modal.querySelector("button")).focus();
+}
+
+function renderDelivery(p) {
+  const scope =
+    p?.kind === "session" && p.active && p.role >= 2
+      ? JSON.stringify([instance, state.who, p.id, p.role, state.work])
+      : null;
+  const changed = scope !== deliveryView.scope;
+  if (!changed && deliveryView.source === state?.events) return;
+  const open = modal.open && modal.classList.contains("deliveryReview");
+  if (open && changed) modal.close();
+  if (changed) $("#deliveryUpdate").textContent = "";
+  const events = scope
+    ? state.events.filter(
+        (e) =>
+          e.author &&
+          Object.hasOwn(deliveryActions, e.kind) &&
+          Object.hasOwn(deliveryLabels, e.delivery),
+      )
+    : [];
+  const outstanding = events.filter((e) => e.delivery !== "sent");
+  const uncertain = outstanding.some((e) => e.delivery === "unconfirmed");
+  const failed = outstanding.some((e) => e.delivery === "unsent");
+  const statuses = new Set(outstanding.map((e) => e.delivery));
+  let status = "Delivery";
+  if (uncertain) status = deliveryLabels.unconfirmed;
+  else if (failed) status = deliveryLabels.unsent;
+  else if (statuses.size === 1)
+    status = deliveryLabels[outstanding[0].delivery];
+  const focused = delivery === document.activeElement;
+  delivery.hidden = !outstanding.length;
+  delivery.setAttribute(
+    "aria-description",
+    uncertain ? deliveryWarning : "Show message delivery",
+  );
+  if (open && !changed && delivery.hidden && !$("#composer").hidden)
+    returnTarget = prompt;
+  const count = outstanding.length + " in view";
+  if (outstanding.length)
+    delivery.setAttribute("aria-label", status + " · " + count);
+  else delivery.removeAttribute("aria-label");
+  setHTML(
+    delivery,
+    outstanding.length
+      ? '<span class="fullDelivery">' +
+          (uncertain || failed ? "<strong>" + status + "</strong>" : status) +
+          " · " +
+          count +
+          '</span><span class="shortDelivery">' +
+          (uncertain
+            ? "<strong>Unconfirmed</strong>"
+            : failed
+              ? "<strong>Unsent</strong>"
+              : status) +
+          " · " +
+          outstanding.length +
+          "</span>" +
+          icon("right")
+      : "",
+  );
+  if (focused && delivery.hidden && !$("#composer").hidden)
+    prompt.focus({ preventScroll: true });
+  if (open && !changed) renderDeliveryList(events);
+  if (!changed && scope) {
+    const previous = new Map(
+      deliveryView.events.map((e) => [e.id, e.delivery]),
+    );
+    const updates = events.filter((e) =>
+      previous.has(e.id)
+        ? previous.get(e.id) !== e.delivery
+        : e.delivery !== "sent",
+    );
+    if (updates.length)
+      $(open ? "#modal .sr" : "#deliveryUpdate").textContent = updates
+        .map(
+          (e) =>
+            deliveryLabel(e) +
+            (e.delivery === "unconfirmed" ? ". " + deliveryWarning : ""),
+        )
+        .join(". ");
+  }
+  deliveryView = { scope, events, source: state?.events };
+}
 function canResend(e, p) {
   return (
     e?.author === state.who &&
@@ -2169,15 +2339,16 @@ function eventHTML(e, p) {
     message: "Message to team",
     prompt: "Prompt to agent",
     assistant: "Agent reply",
-    steer: "Steer",
-    follow_up: "Follow-up",
+    ...deliveryActions,
     request: "Run request · Awaiting approval",
     approved: "Approved",
     dismissed: "Declined",
   }[e.kind];
   const meta =
     (tag ? " · " + tag : "") +
-    (e.delivery ? " · " + deliveryLabels[e.delivery] : "") +
+    (Object.hasOwn(deliveryLabels, e.delivery)
+      ? " · " + deliveryLabels[e.delivery]
+      : "") +
     (["prompt", "steer", "follow_up"].includes(e.kind) && e.detail
       ? " · " + e.detail
       : "");
@@ -2209,6 +2380,9 @@ function eventHTML(e, p) {
         ">" +
         esc(e.text) +
         "</div>") +
+    (e.delivery === "unconfirmed"
+      ? '<div class="deliveryWarning">' + deliveryWarning + "</div>"
+      : "") +
     (canResend(e, p)
       ? '<div class="resend">' +
         button("resend", "Edit and resend", "", e.id, "outline small") +
@@ -4313,6 +4487,11 @@ function renderPendingReview(p) {
   }
   strip.hidden = !html;
   setHTML(strip, html);
+  for (const control of strip.querySelectorAll("button")) {
+    const summary = control.previousElementSibling;
+    summary.id = "pending-" + control.dataset.act;
+    control.setAttribute("aria-describedby", summary.id);
+  }
   if (focused && !strip.contains(document.activeElement))
     prompt.focus({ preventScroll: true });
   const timer = strip.querySelector(".approvalTime");
@@ -5644,6 +5823,23 @@ async function act(key, value, size, trigger) {
       clearSuggestions();
       sizePrompt();
       prompt.focus();
+      break;
+    }
+    case "delivery":
+      showDelivery();
+      break;
+    case "delivery-original": {
+      if (
+        !modal.open ||
+        !modal.contains(trigger) ||
+        !deliveryView.events.some((e) => e.id === id)
+      )
+        break;
+      const original = transcript.querySelector(
+        '.entry[data-event="' + id + '"]',
+      );
+      modal.close();
+      reader.reveal(original);
       break;
     }
     case "fold-prompt": {
