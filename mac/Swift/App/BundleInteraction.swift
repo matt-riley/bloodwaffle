@@ -195,6 +195,7 @@ struct BundleInteraction {
                 store.detail?.events.last?.text == "One more comment" &&
                     find(result, in: window.contentView) != nil
             }
+        case "code": try await verifyCode()
         case "document": try await verifyDocument(id: id)
         case "split": try await verifySplit(id: id, folder: folder)
         case "approval":
@@ -340,6 +341,40 @@ private extension BundleInteraction {
         try await wait("Escape did not return to the original insertion point.") {
             !store.showSearch && window.attachedSheet == nil && window.firstResponder === prompt &&
                 prompt.selectedRange() == selection && prompt.string == "Review the examples."
+        }
+    }
+
+    private func verifyCode() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let source = "\tlet label = \"λ🧇\"\n" + String(repeating: "line", count: 125) + "\n"
+        let markdown = "```swift\n" + source + "\n```\n\n~~~unknown\n" + source + "\n~~~"
+        host(MarkdownText(source: markdown).environment(\.codePasteboard, board.name), width: 420)
+        try await wait("Both code blocks must fit the column.") {
+            guard let first = find("code-Swift", in: window.contentView),
+                  let second = find("code-Code", in: window.contentView) else { return false }
+            return first.bounds.width <= 420 && second.bounds.width <= 420
+        }
+        guard let first = find("code-Swift", in: window.contentView),
+              let second = find("code-Code", in: window.contentView) else { throw ClientError.malformed }
+        let height = first.bounds.height, otherHeight = second.bounds.height
+        try await press("wrap-Swift")
+        var sizes = ""
+        try await wait("Wrap must affect just the chosen code block. " + sizes) {
+            guard let wrapped = find("code-Swift", in: window.contentView),
+                  let unchanged = find("code-Code", in: window.contentView) else { return false }
+            sizes = "Heights \(height) → \(wrapped.bounds.height), \(otherHeight) → \(unchanged.bounds.height)."
+            return wrapped.bounds.height > height && unchanged.bounds.height == otherHeight
+        }
+        try await press("copy-Swift")
+        let plain = NSTextView(frame: .zero)
+        plain.isRichText = false
+        guard plain.readSelection(from: board), plain.string.utf8.elementsEqual(source.utf8) else {
+            throw ClientError.rejected("The pasted source changed.")
+        }
+        try await press("wrap-Swift")
+        try await wait("Unwrapping must restore the original size.") {
+            find("code-Swift", in: window.contentView)?.bounds.height == height
         }
     }
 

@@ -19,6 +19,7 @@ enum Reading {
     static let danger = adaptive(0x9D203B, 0xFF9BA8, contrast: .labelColor)
     static let removeBg = adaptive(0xFDE8EB, 0x41212D)
     static let link = adaptive(0x235890, 0xA9CEFF, contrast: .labelColor)
+    static let syntaxName = adaptive(0x674185, 0xD5AFF5, contrast: .labelColor)
 
     private static func adaptive(_ light: Int, _ dark: Int, contrast: NSColor? = nil) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -37,6 +38,7 @@ enum Reading {
 
 extension EnvironmentValues {
     @Entry var conversationTextSize = ConversationTextSize.standard
+    @Entry var codePasteboard = NSPasteboard.Name.general
 }
 
 extension ConversationTextSize {

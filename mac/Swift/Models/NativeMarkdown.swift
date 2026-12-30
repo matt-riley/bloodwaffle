@@ -12,6 +12,17 @@ struct NativeMarkdown {
         var depth = 0
         var quoted = false
         var code = false
+        var syntax: SourceSyntax?
+        fileprivate var originalCode: String?
+
+        var codeText: String { originalCode ?? String(displayText.characters) }
+
+        var highlight: [SourceSyntax.Span] {
+            guard let syntax else { return [] }
+            let source = codeText
+            guard source.utf8.count <= 64 * 1024 else { return [] }
+            return syntax.spans(source)
+        }
 
         var displayText: AttributedString {
             // Foundation terminates each code block with a newline, even for an open fence.
@@ -20,7 +31,7 @@ struct NativeMarkdown {
         }
 
         mutating func recognizeTask() {
-            guard marker != nil else { return }
+            guard marker != nil, !code else { return }
             let prefix = String(text.characters.prefix(4)).lowercased()
             guard prefix == "[x] " || prefix == "[ ] " else { return }
             checked = prefix == "[x] "
@@ -68,16 +79,56 @@ struct NativeMarkdown {
         }
     }
 
+    // Foundation omits empty fences and normalizes line endings. Recover
+    // empty blocks only in gaps between parsed runs and reuse original line
+    // separators when the literal body matches the parsed code.
+    private struct Fence {
+        let marker: Character
+        let count: Int
+        let info: Substring
+
+        init?(_ line: Substring) {
+            let trimmed = line.drop(while: { $0 == " " })
+            guard line.count - trimmed.count <= 3, let first = trimmed.first, first == "`" || first == "~"
+            else { return nil }
+            marker = first
+            count = trimmed.prefix(while: { $0 == first }).count
+            info = trimmed.dropFirst(count)
+            guard count >= 3, first != "`" || !info.contains("`") else { return nil }
+        }
+
+        func closes(_ opening: Fence) -> Bool {
+            marker == opening.marker && count >= opening.count && info.allSatisfy(\.isWhitespace)
+        }
+    }
+
     init(_ source: String) {
-        guard let document = try? AttributedString(markdown: source, options: .init(interpretedSyntax: .full)) else {
+        let fenced = source.contains("```") || source.contains("~~~")
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full,
+                                                             appliesSourcePositionAttributes: fenced)
+        guard let document = try? AttributedString(markdown: source, options: options) else {
             blocks = [.paragraph(Paragraph(text: AttributedString(source)))]
             return
         }
+        let lines = fenced ? source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) : []
+        var consumed = 0
         var result: [Block] = []
         var previous: Int?
         var lastListItem: Int?
         var paragraph = Paragraph()
         var table: Table?
+        func emptyFences(before end: Int) {
+            while consumed + 1 < min(end, lines.count) {
+                if let opening = Fence(lines[consumed]), let closing = Fence(lines[consumed + 1]),
+                   closing.closes(opening) {
+                    let language = opening.info.split(whereSeparator: \.isWhitespace).first.map(String.init)
+                    result.append(.paragraph(Paragraph(code: true, syntax: language.flatMap(SourceSyntax.init(language:)))))
+                    consumed += 1
+                }
+                consumed += 1
+            }
+        }
+
         func flush() {
             if let table { result.append(.table(table)) }
             else if !paragraph.text.characters.isEmpty {
@@ -92,8 +143,10 @@ struct NativeMarkdown {
             let components = run.presentationIntent?.components ?? []
             let tableIntent = components.first { if case .table = $0.kind { true } else { false } }
             let key = tableIntent?.identity ?? components.first?.identity ?? -1
+            let position = run.markdownSourcePosition
             if previous != key {
                 flush()
+                if let position { emptyFences(before: position.startLine - 1) }
                 previous = key
                 if let tableIntent, case .table(let columns) = tableIntent.kind {
                     table = Table(alignments: columns.map(\.alignment))
@@ -103,7 +156,9 @@ struct NativeMarkdown {
                     switch part.kind {
                     case .blockQuote: paragraph.quoted = true
                     case .header(let level): paragraph.heading = level
-                    case .codeBlock: paragraph.code = true
+                    case .codeBlock(let language):
+                        paragraph.code = true
+                        paragraph.syntax = language.flatMap(SourceSyntax.init(language:))
                     case .listItem(let ordinal):
                         if item == nil { item = (part.identity, ordinal) }
                         else { paragraph.depth += 1 }
@@ -118,6 +173,7 @@ struct NativeMarkdown {
                 }
             }
 
+            if let position { consumed = max(consumed, position.endLine) }
             let inline = run.inlinePresentationIntent ?? []
             let lineBreak = inline.contains(.softBreak) || inline.contains(.lineBreak)
             let raw = String(document[run.range].characters)
@@ -136,9 +192,19 @@ struct NativeMarkdown {
                 table?.add(text, row: row, column: column)
             } else {
                 paragraph.text += text
+                if paragraph.code, let position, position.startLine > 0, position.endLine <= lines.count,
+                   position.startLine + 1 < position.endLine,
+                   let opening = Fence(lines[position.startLine - 1]),
+                   Fence(lines[position.endLine - 1])?.closes(opening) == true {
+                    let original = source[lines[position.startLine].startIndex..<lines[position.endLine - 2].endIndex]
+                    if original.replacingOccurrences(of: "\r\n", with: "\n") == String(paragraph.displayText.characters) {
+                        paragraph.originalCode = String(original)
+                    }
+                }
             }
         }
         flush()
+        emptyFences(before: lines.count)
         blocks = result
     }
 }

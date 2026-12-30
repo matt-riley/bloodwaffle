@@ -106,5 +106,40 @@ c ![waffle](https://bad.invalid/pixel)
             }
             precondition(code.code && String(code.displayText.characters) == "line")
         }
+
+        let literal = "\tlet name = \"λ🧇\"  \r\n\r\n\tprint(name)\r\n"
+        let source = "Before\n\n```swift\r\n" + literal + "\r\n```\n\n~~~unknown\n<em>Text</em>\n~~~\n\n```swift\n```\nAfter"
+        let blocks = NativeMarkdown(source).blocks
+        let code = blocks.compactMap { block -> NativeMarkdown.Paragraph? in
+            if case .paragraph(let value) = block, value.code { return value }
+            return nil
+        }
+        precondition(blocks.count == 5 && code.count == 3)
+        precondition(code[0].syntax?.language == "Swift" && code[0].codeText.utf8.elementsEqual(literal.utf8))
+        precondition(code[1].syntax == nil && code[1].codeText == "<em>Text</em>")
+        precondition(code[2].syntax?.language == "Swift" && code[2].codeText.isEmpty)
+        for (fence, expected) in [
+            ("  ~~~swift\n  \tindented\n    next\n  ~~~", "\tindented\n  next"),
+            ("    indented\n    source", "indented\nsource"),
+            ("~~~~\n```\n```\n~~~~", "```\n```"),
+            ("~~~swift\nlet value =", "let value =")
+        ] {
+            guard case .paragraph(let value) = NativeMarkdown(fence).blocks.first else {
+                preconditionFailure("Missing source")
+            }
+            precondition(value.code && value.codeText == expected)
+        }
+        let large = String(repeating: "let x = 1\n", count: 10000)
+        guard case .paragraph(let value) = NativeMarkdown("```swift\n" + large + "```").blocks.first else {
+            preconditionFailure("Missing large source")
+        }
+        precondition(value.syntax?.language == "Swift" && value.codeText == String(large.dropLast()))
+        precondition(value.highlight.isEmpty)
+        guard case .paragraph(let inline) = NativeMarkdown("Use `value`, [link](https://example.com).").blocks.first else {
+            preconditionFailure("Missing inline code")
+        }
+        precondition(String(inline.text.characters) == "Use value, link.")
+        precondition(inline.text.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+        precondition(inline.text.runs.compactMap { $0.link?.absoluteString } == ["https://example.com"])
     }
 }

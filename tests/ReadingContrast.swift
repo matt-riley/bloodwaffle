@@ -33,7 +33,7 @@ extension NativeIntegration {
                 precondition((luminance(Reading.canvas) < 0.5) == dark)
                 for background in [Reading.canvas, Reading.surface, Reading.subtle] {
                     for foreground in [Reading.text, Reading.secondary, Reading.muted, Reading.link,
-                                       Reading.running, Reading.attention, Reading.pass, Reading.danger] {
+                                       Reading.running, Reading.attention, Reading.pass, Reading.danger, Reading.syntaxName] {
                         check(foreground, on: background)
                     }
                     check(Reading.control, on: background, minimum: 3)
