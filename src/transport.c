@@ -19,16 +19,21 @@ typedef struct {
 static Transfer transfers[16];
 static const int slots = sizeof(transfers) / sizeof(transfers[0]);
 
+// One curl_multi_perform burst. Blood's feed separately counts all bytes
+// in the reply across calls that drain and reuse this allocation.
+static const size_t burst_limit = 16u * 1024 * 1024;
+
 static size_t receive(char *bytes, size_t width, size_t count, void *ctx) {
     Transfer *t = ctx;
     if (!count || !width || count > SIZE_MAX / width) return 0;
     size_t n = width * count;
-    if (n > 16u * 1024 * 1024 - t->size) {
+    if (n > burst_limit - t->size) {
         t->done = -2;
         return 0;
     }
     if (t->capacity < t->size + n) {
         size_t cap = (t->size + n) * 2;
+        if (cap > burst_limit) cap = burst_limit;
         char *buf = realloc(t->bytes, cap);
         if (!buf) return 0;
         t->bytes = buf;

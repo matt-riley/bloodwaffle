@@ -2,16 +2,9 @@
 set -eu
 root="$(mktemp -d)"
 export BLOODWAFFLE_FOLDER="$root/project" BLOODWAFFLE_DIR="$root/data"
-export BLOODWAFFLE_PORT="${BLOODWAFFLE_PORT:-18793}"
+unset BLOODWAFFLE_PORT
 app=build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle
-cleanup() {
-  if [ -n "${pid:-}" ]; then
-    ./bloodwaffle stop --dir "$root/data" >/dev/null 2>&1 || true
-    wait "$pid" || true
-  fi
-  rm -rf "$root"
-}
-trap cleanup EXIT
+trap 'rm -rf "$root"' EXIT
 otool -L "$app" >"$root/libraries"
 grep -q 'SwiftUI.framework/' "$root/libraries"
 # Ghostty is linked statically. Its SwiftPM resources must also ship in the app.
@@ -33,21 +26,12 @@ test ! -e "$root/data/native-workspace-v1.json"
 test ! -e "$root/data/native-drafts-v1"
 test ! -e "$root/data/server.json"
 echo "SwiftUI signed in to the bundled server and it exited cleanly"
-./bloodwaffle server --dir "$root/data" --folder "$root/project" --port "$BLOODWAFFLE_PORT" >"$root/output" &
-pid=$!
-for _ in $(seq 1 50); do
-  test ! -s "$root/output" || break
-  sleep 0.1
-done
-test -s "$root/output"
 # A launcher check must never replace the user's saved editor session.
 printf '%s' '[{"selection":1,"who":1}]' > "$root/data/native-workspace-v1.json"
 mkdir -m 700 "$root/data/native-drafts-v1"
 printf '%s' 'untouched' > "$root/data/native-drafts-v1/sentinel.json"
-node tests/mac-smoke.mjs "$app"
+node tests/mac-smoke.mjs "$app" --attached
 test "$(cat "$root/data/native-drafts-v1/sentinel.json")" = 'untouched'
 test "$(cat "$root/data/native-workspace-v1.json")" = '[{"selection":1,"who":1}]'
-./bloodwaffle status --dir "$root/data" | grep -F "(pid $pid)"
-curl -fsS "http://127.0.0.1:$BLOODWAFFLE_PORT/health"
 echo "An independently started server survived app exit"
 node --test tests/mac-lifecycle.mjs

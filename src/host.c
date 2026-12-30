@@ -269,6 +269,7 @@ int32_t bw_pid(void) { return (int32_t)getpid(); }
 #else
 #include <pty.h>
 #include <dirent.h>
+#include <sys/syscall.h>
 #endif
 
 static int configure_master(int fd) {
@@ -283,6 +284,26 @@ static pid_t reap_child(pid_t pid, int flags) {
     pid_t result;
     do { result = waitpid(pid, NULL, flags); } while (result < 0 && errno == EINTR);
     return result;
+}
+
+// Only the slave terminal on 0, 1 and 2 belongs in the shell. Inspect the
+// child after fork so an opening file or socket in another server thread
+// cannot race a parent-side snapshot. Do not allocate in the child.
+static void close_shell_descriptors(long limit) {
+#ifdef __APPLE__
+    struct proc_fdinfo fds[256];
+    int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, sizeof(fds));
+    if (bytes > 0 && bytes < (int)sizeof(fds)) {
+        for (int i = 0; i < bytes / (int)sizeof(fds[0]); ++i)
+            if (fds[i].proc_fd > 2) close(fds[i].proc_fd);
+        return;
+    }
+#elif defined(SYS_close_range)
+    if (!syscall(SYS_close_range, 3u, UINT_MAX, 0u)) return;
+#endif
+    // Older kernels or a full descriptor list.
+    if (limit < 3 || limit > INT_MAX) _exit(126);
+    for (int fd = 3; fd < limit; ++fd) close(fd);
 }
 
 // The shell has exactly the host account's authority. Only Blood's explicit
@@ -314,17 +335,19 @@ int32_t bw_term_open(const char *src, size_t n, int32_t *master, size_t count) {
 #endif
     char *args[] = {"sh", "-i", NULL};
     struct winsize ws = {.ws_row = 24, .ws_col = 80};
+    long limit = sysconf(_SC_OPEN_MAX);
     int fd;
     pid_t pid = forkpty(&fd, NULL, NULL, &ws);
     if (pid == -1) return -1;
     if (pid == 0) {
         if (chdir(path)) _exit(126);
-        signal(SIGINT, SIG_DFL);
-        signal(SIGTERM, SIG_DFL);
-        signal(SIGPIPE, SIG_DFL);
+        close_shell_descriptors(limit);
+        const int defaults[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGPIPE, SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU};
+        for (size_t i = 0; i < sizeof(defaults) / sizeof(*defaults); ++i)
+            if (signal(defaults[i], SIG_DFL) == SIG_ERR) _exit(126);
         sigset_t empty;
         sigemptyset(&empty);
-        sigprocmask(SIG_SETMASK, &empty, NULL);
+        if (sigprocmask(SIG_SETMASK, &empty, NULL)) _exit(126);
         execve("/bin/sh", args, env);
         _exit(127);
     }
@@ -346,7 +369,8 @@ int32_t bw_term_size(int32_t fd, int32_t cols, int32_t rows) {
 
 int32_t bw_term_write(int32_t fd, const char *buf, size_t n) {
     ssize_t w = write(fd, buf, n);
-    return w < 0 && (errno == EAGAIN || errno == EINTR) ? 0 : (int32_t)w;
+    if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+    return w == 0 && n ? -1 : (int32_t)w;
 }
 
 int32_t bw_term_read(int32_t fd, char *buf, size_t n) {
@@ -360,7 +384,7 @@ int32_t bw_term_read(int32_t fd, char *buf, size_t n) {
 static void end_job(pid_t session, pid_t member) {
     if (member <= 1 || getsid(member) != session) return;
     pid_t group = getpgid(member);
-    if (group > 1 && group != session && group != getpgrp() && getsid(member) == session)
+    if (group > 1 && group != getpgrp() && getsid(member) == session && getpgid(member) == group)
         kill(-group, SIGKILL);
 }
 
@@ -393,12 +417,18 @@ static void end_terminal_jobs(pid_t pid, int fd) {
 
 void bw_term_close(int32_t pid, int32_t fd) {
     if (pid <= 1) { close(fd); return; }
-    if (getsid(pid) == pid) {
-        kill(-pid, SIGSTOP);
-        end_terminal_jobs(pid, fd);
-        kill(-pid, SIGKILL);
-        end_terminal_jobs(pid, fd);
-    }
+    // macOS stops reporting a session for an exited leader. Verify this is
+    // still our child and reserve its PID until both scans are complete.
+    // A repeated close must leave recycled descriptors and processes alone.
+    siginfo_t info = {0};
+    int status;
+    do { status = waitid(P_PID, pid, &info, WNOHANG | WNOWAIT | WEXITED); }
+    while (status < 0 && errno == EINTR);
+    if (status < 0) return;
+    if (getsid(pid) == pid && getpgid(pid) == pid) kill(-pid, SIGSTOP);
+    end_terminal_jobs(pid, fd);
+    end_job(pid, pid);
+    end_terminal_jobs(pid, fd);
     if (fd >= 0) close(fd);
     if (reap_child(pid, WNOHANG) == 0) {
         kill(pid, SIGKILL);

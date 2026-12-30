@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { spawnSync, execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { Lexer, Parser, Evaluator, data } from "@actions/expressions";
 
@@ -8,6 +17,125 @@ const workflow = parse(readFileSync(".github/workflows/release.yml", "utf8"));
 const { jobs } = workflow;
 const branch = "refs/heads/main";
 const repo = "matt-riley/bloodwaffle";
+const homebrew = parse(readFileSync(".github/workflows/homebrew.yml", "utf8"));
+const host = parse(readFileSync(".github/workflows/mac-host.yml", "utf8"));
+
+test("the Intel host check and tap only run for their intended events", () => {
+  assert.deepEqual(Object.keys(host.on), ["pull_request"]);
+  assert.equal(host.jobs.intel.needs, "compiler");
+  assert.equal(host.jobs.intel["runs-on"], "macos-15-intel");
+  assert.deepEqual(host.permissions, { contents: "read" });
+  assert.deepEqual(Object.keys(homebrew.on), ["workflow_dispatch"]);
+  assert.deepEqual(homebrew.permissions, { contents: "read" });
+  assert.equal(homebrew.jobs.formula.needs, "verify");
+  assert.deepEqual(homebrew.jobs.cask.needs, ["verify", "formula"]);
+  for (const wf of [homebrew, host, workflow]) {
+    for (const job of Object.values(wf.jobs))
+      for (const step of [job, ...(job.steps || [])]) {
+        if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
+        if (step.uses?.startsWith("actions/checkout@"))
+          assert.equal(step.with["persist-credentials"], false);
+      }
+  }
+  assert(
+    jobs.linux.steps.some((step) =>
+      step.run?.includes("shellcheck script/*.sh scripts/*.sh tests/*.sh"),
+    ),
+  );
+});
+
+test("a bad tap dispatch fails before checkout or credentials", () => {
+  const verify = homebrew.jobs.verify;
+  assert(!verify.if);
+  const guard = verify.steps[0];
+  assert(!guard.if && guard.run && !guard.env);
+  const env = {
+    GITHUB_REF: "refs/tags/v1.2.3",
+    GITHUB_REPOSITORY: repo,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+  };
+  const run = (overrides) =>
+    spawnSync("bash", ["-ec", guard.run], {
+      encoding: "utf8",
+      env: { ...env, ...overrides },
+    });
+  assert.equal(run({}).status, 0);
+  for (const override of [
+    { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_REPOSITORY: "fork/app" },
+    { GITHUB_REF: "refs/heads/main" },
+    { GITHUB_REF: "refs/tags/v1.2.3-beta" },
+    { GITHUB_REF: "refs/tags/v1.2" },
+  ]) {
+    const result = run(override);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /stable release tag/);
+  }
+});
+
+test("the tap compares the exact cask blob and cannot overwrite a concurrent edit", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bw-cask-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const update = homebrew.jobs.cask.steps.at(-1).run;
+  const path = "Casks/bloodwaffle-app.rb";
+  const blob = "fixture\n";
+  const current = execFileSync("git", ["hash-object", "--stdin"], {
+    input: blob,
+    encoding: "utf8",
+  }).trim();
+  const old = "a".repeat(40);
+  const file = (sha) => ({ type: "file", path, sha });
+  writeFileSync(
+    join(dir, "gh"),
+    [
+      "#!/bin/sh",
+      "set -eu",
+      'if [ "$2" = --method ]; then',
+      '  echo "$*"',
+      '  exit "$PUT_RESULT"',
+      "fi",
+      "test \"$2\" = 'repos/matt-riley/homebrew-tools/contents/Casks/bloodwaffle-app.rb?ref=main'",
+      "printf '%s' \"$RESPONSE\"",
+      'exit "$GET_RESULT"',
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  function run(item, get = 0, put = 0) {
+    return spawnSync("bash", ["-c", update], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: dir + ":" + process.env.PATH,
+        HOME: dir,
+        RESPONSE: JSON.stringify(item),
+        GET_RESULT: String(get),
+        PUT_RESULT: String(put),
+        CASK: Buffer.from(blob).toString("base64"),
+        GITHUB_REF_NAME: "v1.2.3",
+      },
+    });
+  }
+  const equal = run(file(current));
+  assert.equal(equal.status, 0, equal.stderr);
+  assert.match(equal.stdout, /already up to date/);
+  const edit = run(file(old));
+  assert.equal(edit.status, 0, edit.stderr);
+  assert(edit.stdout.includes("sha=" + old));
+  assert.equal(run(file(old), 0, 1).status, 1);
+  const create = run({ status: "404" }, 1);
+  assert.equal(create.status, 0, create.stderr);
+  assert.match(create.stdout, /--method PUT/);
+  assert.doesNotMatch(create.stdout, /sha=/);
+  for (const result of [
+    run({ truncated: true, tree: [] }),
+    run({ status: "403" }, 1),
+    run({ ...file(old), path: "other" }),
+    run(file("")),
+  ]) {
+    assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.stdout, /--method PUT/);
+  }
+});
 
 // Evaluate the checked-in conditions with GitHub's expression library. Model
 // the runner's additional implicit success() for skipped ancestor jobs.
@@ -286,6 +414,24 @@ test("the browser and Mac checks depend only on their own builds", () => {
   }
 });
 
+test("both Linux architectures run ordinary and instrumented native checks", () => {
+  const { strategy, steps } = jobs.linux;
+  assert.deepEqual(
+    strategy.matrix.include.map(({ platform }) => platform).sort(),
+    ["linux_amd64", "linux_arm64"],
+  );
+  const native = steps.filter((step) => step.run?.includes("tests/native.c"));
+  assert.equal(native.length, 2);
+  for (const step of native) {
+    assert(!step.if && !step["continue-on-error"]);
+    assert.match(step.run, /\n"\$RUNNER_TEMP\/native.*"/);
+  }
+  assert.doesNotMatch(native[0].run, /-fsanitize/);
+  assert.match(native[1].run, /-fsanitize=address,undefined/);
+  assert.match(native[1].run, /-fno-sanitize-recover=all/);
+  assert.match(native[1].env.ASAN_OPTIONS, /detect_leaks=1/);
+});
+
 test("only Linux amd64 pull requests fetch history for release recovery", () => {
   const steps = jobs.linux.steps;
   const checkout = steps.find((step) =>
@@ -293,6 +439,12 @@ test("only Linux amd64 pull requests fetch history for release recovery", () => 
   );
   const upgrade = steps.find((step) => step.run === "sh tests/upgrade.sh");
   assert.equal(checkout.with["persist-credentials"], false);
+  for (const name of ["web", "mac", "mac-test", "container"]) {
+    const target = jobs[name].steps.find((s) =>
+      s.uses?.startsWith("actions/checkout@"),
+    );
+    assert.equal(target.with["fetch-depth"], undefined);
+  }
   const depth = checkout.with["fetch-depth"].match(/^\$\{\{(.*)\}\}$/)[1];
   for (const event_name of ["pull_request", "push", "workflow_dispatch"])
     for (const platform of ["linux_amd64", "linux_arm64", "darwin_arm64"]) {
@@ -340,4 +492,72 @@ test("both archive jobs exercise the bundled server and Intel downloads its nati
     integration.run,
     /Bloodwaffle.app\/Contents\/MacOS\/bloodwaffle-server/,
   );
+  assert.match(
+    integration.run,
+    /lipo build\/native-integration -verify_arch x86_64/,
+  );
+  const steps = jobs["mac-test"].steps;
+  assert(
+    steps.some((step) =>
+      step.run?.includes("lipo build/mac-window -verify_arch"),
+    ),
+  );
+  const native = steps.find((step) => step.run?.includes("tests/native.c"));
+  assert.match(native.if, /matrix.arch == 'amd64'/);
+  const signed = jobs["signed-smoke"];
+  const sparse = signed.steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(sparse.with["persist-credentials"], false);
+  assert.match(sparse.with["sparse-checkout"], /tests\/fixture-port.mjs/);
+  const launch = signed.steps.find((step) => step.id === "smoke").run;
+  for (const file of ["mac-smoke.mjs", "mac-release-smoke.mjs"])
+    assert(sparse.with["sparse-checkout"].includes("tests/" + file));
+  assert.equal(signed.environment, undefined);
+  const gate = launch.indexOf("spctl --assess");
+  const probe = launch.indexOf("tests/mac-release-smoke.mjs");
+  assert(launch.indexOf("shasum -a 256") >= 0);
+  assert(launch.indexOf("shasum -a 256") < gate && gate < probe);
+  assert(probe < launch.indexOf('"$ARCH=$EXPECTED"'));
+  assert.match(launch, /env -i /);
+  assert.equal(
+    signed.steps.find((step) => step.id === "smoke").env.TAG,
+    "${{ needs.prepare.outputs.tag }}",
+  );
+  assert(
+    steps.some((step) => step.run?.includes("tests/mac-release-smoke.mjs")),
+  );
+  assert.doesNotMatch(launch, /BLOODWAFFLE_PORT=\d/);
+});
+
+test("the download smoke rejects missing and mismatched binaries before startup", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "bw-release-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cli = join(root, "bloodwaffle");
+  const mac = join(root, "Bloodwaffle.app/Contents/MacOS");
+  mkdirSync(mac, { recursive: true });
+  const binary = (file, version) =>
+    writeFileSync(
+      file,
+      '#!/bin/sh\n[ "$1" = --version ] || exit 2\necho bloodwaffle ' +
+        version +
+        "\n",
+      { mode: 0o755 },
+    );
+  const fails = (pattern) => {
+    const result = spawnSync(
+      process.execPath,
+      ["tests/mac-release-smoke.mjs", root, "v1.2.3"],
+      { encoding: "utf8", timeout: 5000 },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, pattern);
+  };
+  fails(/standalone CLI is missing/);
+  binary(cli, "1.2.4");
+  fails(/standalone CLI version mismatch/);
+  binary(cli, "1.2.3");
+  fails(/bundled server is missing/);
+  binary(join(mac, "bloodwaffle-server"), "1.2.4");
+  fails(/bundled server version mismatch/);
 });

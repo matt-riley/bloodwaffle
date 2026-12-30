@@ -133,6 +133,51 @@ function fixture(
             : "fixture",
       );
     }
+    if (
+      !/^0\.(0\.\d+|1\.[0-5])$/.test(version) &&
+      fault !== "missing-resources"
+    ) {
+      const mac = join(dir, "Bloodwaffle.app/Contents/MacOS");
+      for (const name of ["Bloodwaffle", "bloodwaffle-server"])
+        chmodSync(join(mac, name), 0o755);
+      const root = join(dir, "Bloodwaffle.app/Contents/Resources");
+      const bundle = "GhosttyKit_GhosttyTerminal.bundle/Contents/";
+      const digest = createHash("sha256").update("fixture").digest("hex");
+      const manifest = {
+        schema_version: 1,
+        components: ["ghostty", "libghostty-spm"].map((name) => ({
+          name,
+          revision: "a".repeat(40),
+          notices: [{ path: name + "/LICENSE", sha256: digest }],
+          ...(name === "ghostty"
+            ? { source_patch: { path: "ghostty/source.patch", sha256: digest } }
+            : {}),
+        })),
+      };
+      for (const name of [
+        bundle + "Info.plist",
+        bundle + "Resources/en.lproj/Localizable.strings",
+        bundle + "Resources/terminfo/78/xterm-ghostty",
+        bundle + "Resources/Ghostty/shell-integration/bash/ghostty.bash",
+        "Licenses/ghostty/LICENSE",
+        "Licenses/ghostty/source.patch",
+        "Licenses/libghostty-spm/LICENSE",
+        "Licenses/DisplayLink.txt",
+        "Licenses/manifest.json",
+      ]) {
+        const file = join(root, name);
+        mkdirSync(join(file, ".."), { recursive: true });
+        if (name === fault) continue;
+        let content = name.endsWith("manifest.json")
+          ? JSON.stringify(manifest)
+          : "fixture";
+        if (fault === "empty" && name === "Licenses/manifest.json")
+          content = "";
+        if (fault === "mismatch" && name === "Licenses/ghostty/source.patch")
+          content = "wrong";
+        writeFileSync(file, content);
+      }
+    }
     const notice = [
       "LICENSE",
       "Blood-LICENSE",
@@ -206,6 +251,31 @@ test("publication rejects swapped architectures, invalid ELF files and lost exec
     assert.throws(
       () => verifyArchives(dir, commit, "0.1.0", ["linux"]),
       fault === "mode" ? /executable/ : /ELF/,
+    );
+  }
+});
+
+test("native releases require executable helpers, terminal resources and complete source notices", (t) => {
+  for (const fault of [
+    "missing-resources",
+    "empty",
+    "mismatch",
+    "Licenses/DisplayLink.txt",
+    "GhosttyKit_GhosttyTerminal.bundle/Contents/Resources/terminfo/78/xterm-ghostty",
+  ]) {
+    const { dir, bundle } = fixture(t, { version: "0.1.6" });
+    bundle(commit, true, fault);
+    assert.throws(
+      () => verifyArchives(dir, commit, "0.1.6", ["darwin"]),
+      /missing|empty|mismatch|executable/i,
+    );
+  }
+  for (const version of ["0.1.5", "0.1.6"]) {
+    const { dir, bundle } = fixture(t, { version });
+    bundle();
+    assert.equal(
+      verifyArchives(dir, commit, version, ["darwin"]).digests.size,
+      2,
     );
   }
 });
@@ -592,16 +662,71 @@ test("Homebrew refuses stale tags, unpublished releases and mismatched content",
   assert.throws(() => renderCask(tagged, release, dir), /Bloodwaffle.app/);
 });
 
-test("Release Please tracks both Mac bundle versions in the source plist", () => {
-  const version = readFileSync("version.txt", "utf8").trim();
-  const plist = readFileSync("mac/Info.plist", "utf8");
-  for (const key of ["CFBundleShortVersionString", "CFBundleVersion"]) {
-    const line = plist
-      .split("\n")
-      .find((s) => s.includes("<key>" + key + "</key>"));
-    assert(line.includes("<string>" + version + "</string>"));
-    assert(line.includes("x-release-please-version"));
+test("Release Please tracks every version marker in the server and app", () => {
+  const declarations = [
+    ["src/main.blood", /^const VERSION: str = "([^"]+)"/],
+    ["package.blood", /^\s*version: "([^"]+)"/],
+    ["mac/package.blood", /^\s*version: "([^"]+)"/],
+    [
+      "mac/Info.plist",
+      /<key>CFBundleShortVersionString<\/key><string>([^<]+)<\/string>/,
+    ],
+    ["mac/Info.plist", /<key>CFBundleVersion<\/key><string>([^<]+)<\/string>/],
+  ];
+  const read = (path) => readFileSync(path, "utf8");
+  function verify(file) {
+    const version = file("version.txt").trim();
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+    assert.equal(
+      JSON.parse(file(".release-please-manifest.json"))["."],
+      version,
+      "Release manifest",
+    );
+    const config = JSON.parse(file("release-please-config.json")).packages["."];
+    for (const [path, pattern] of declarations) {
+      assert(config["extra-files"].includes(path), "Track " + path);
+      const lines = file(path)
+        .split("\n")
+        .filter((line) => pattern.test(line));
+      assert.equal(lines.length, 1, "Declaration in " + path);
+      assert.equal(lines[0].match(pattern)[1], version, "Version in " + path);
+      assert(
+        lines[0].includes("x-release-please-version"),
+        "Missing marker in " + path,
+      );
+    }
   }
-  const config = JSON.parse(readFileSync("release-please-config.json", "utf8"));
-  assert(config.packages["."]["extra-files"].includes("mac/Info.plist"));
+  verify(read);
+  for (const [path, pattern] of declarations) {
+    assert.throws(
+      () =>
+        verify((file) =>
+          file === path
+            ? read(file)
+                .split("\n")
+                .map((line) =>
+                  pattern.test(line)
+                    ? line.replace("x-release-please-version", "")
+                    : line,
+                )
+                .join("\n")
+            : read(file),
+        ),
+      /Missing marker/,
+    );
+  }
+  assert.throws(
+    () =>
+      verify((file) => (file === "version.txt" ? "1.0.0-beta" : read(file))),
+    /match/,
+  );
+  assert.throws(
+    () =>
+      verify((file) =>
+        file === "package.blood"
+          ? read(file).replace(read("version.txt").trim(), "9999.1.1")
+          : read(file),
+      ),
+    /Version in/,
+  );
 });

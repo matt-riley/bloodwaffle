@@ -22,6 +22,12 @@ docker compose exec -T bloodwaffle sh -ec '
   test "$(id -u)" != 0
   test -s "$HOME/.bloodwaffle/site.json"
   test ! -x /usr/bin/node
+  for source in /opt/bloodwaffle/LICENSE /opt/bloodwaffle/notices/*; do
+    test -s "$source"
+    grep -Fqx -- "----- ${source##*/} -----" /opt/bloodwaffle/NOTICE.txt
+  done
+  test -s /opt/bloodwaffle/notices/Blood-LICENSE
+  test -s /opt/bloodwaffle/notices/LICENSE-xterm
   echo ready > /workspace/smoke
 '
 docker compose stop

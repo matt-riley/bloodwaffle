@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { verifyArchives } from "./publish.mjs";
+import { releaseIdentity, verifyArchives } from "./publish.mjs";
 
 const targets = ["arm64", "amd64"];
 const bundle = "Bloodwaffle.app";
@@ -316,7 +316,7 @@ if (
   pathToFileURL(process.argv[1]).href === import.meta.url
 ) {
   const { RELEASE_SHA, TAG, APPLE_TEAM_ID, GITHUB_OUTPUT } = process.env;
-  const version = TAG.slice(1);
+  const version = releaseIdentity(RELEASE_SHA, TAG);
   switch (process.argv[2]) {
     case "stage":
       mkdirSync("staged");

@@ -42,6 +42,11 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: scripts/publish.mjs
+      - &node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       - id: request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,13 +74,13 @@ jobs:
       TARGET: ${{ matrix.platform }}
       BLOOD_CPU: generic
     steps:
-      - &checkout-target
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_sha || github.sha }}
           persist-credentials: false
           # Only the Linux upgrade rehearsal needs the earlier tagged sources.
           fetch-depth: ${{ matrix.platform == 'linux_amd64' && github.event_name == 'pull_request' && '0' || '1' }}
+      - *node
       - &mise
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
         with:
@@ -83,19 +88,30 @@ jobs:
       - name: Install Linux development headers
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y clang libcurl4-openssl-dev libssl-dev
+          sudo apt-get install --no-install-recommends -y clang libclang-rt-dev libcurl4-openssl-dev libssl-dev
       - name: Test native error paths
         run: &native-errors |
           set -- -lcurl
           if [ "$RUNNER_OS" = Linux ]; then set -- "$@" -lcrypto -lutil; fi
           clang -Wall -Wextra -Werror tests/native.c "$@" -o "$RUNNER_TEMP/native"
           "$RUNNER_TEMP/native"
+      - name: Check native memory safety and undefined behaviour
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          clang -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            tests/native.c -lcurl -lcrypto -lutil -o "$RUNNER_TEMP/native-sanitized"
+          "$RUNNER_TEMP/native-sanitized"
       - &dependencies
         name: Fetch locked dependencies
         run: |
           blood --version
           blood pkg fetch
           npm ci --ignore-scripts --no-audit --no-fund
+          if [ -f tests/toolchain.test.mjs ]; then node --test tests/toolchain.test.mjs; fi
+          if [ -f tests/terminal-dependency.test.mjs ]; then node --test tests/terminal-dependency.test.mjs; fi
       - name: Check and test Blood
         run: &blood-tests |
           blood check
@@ -112,6 +128,8 @@ jobs:
           set -- tests/server.test.mjs
           if [ -f tests/ci-server.mjs ]; then set -- tests/ci-server.mjs tests/sampling.test.mjs; fi
           if [ "$TARGET" = darwin_amd64 ] && [ -f tests/native-build.mjs ]; then
+            test "$(uname -m)" = x86_64
+            lipo build/native-integration -verify_arch x86_64
             chmod +x build/native-integration
             export BW_NATIVE_EXECUTABLE=build/native-integration
           fi
@@ -127,8 +145,15 @@ jobs:
         if: matrix.platform == 'linux_amd64'
         run: |
           npm run format:check
-          shellcheck scripts/*.sh tests/*.sh
+          # A tagged repair can predate the development launcher.
+          if [ -f script/build_and_run.sh ]; then
+            shellcheck script/*.sh scripts/*.sh tests/*.sh
+          else
+            shellcheck scripts/*.sh tests/*.sh
+          fi
           node --test tests/publish.test.mjs tests/signing.test.mjs tests/workflow.test.mjs
+          if [ -f tests/build.test.mjs ]; then node --test tests/build.test.mjs; fi
+          if [ -f tests/fixture-port.test.mjs ]; then node --test tests/fixture-port.test.mjs; fi
       - name: Package the tested build
         run: sh scripts/package.sh
       - name: Check extracted Linux CLI on the native runner and in clean Ubuntu images
@@ -154,7 +179,12 @@ jobs:
     env:
       BW_BROWSER: ${{ matrix.browser }}
     steps:
-      - *checkout-target
+      - &checkout-target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
+          persist-credentials: false
+      - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: bloodwaffle-linux_amd64
@@ -185,6 +215,13 @@ jobs:
       BLOOD_CPU: generic
     steps:
       - *checkout-target
+      - *node
+      - &xcode
+        name: Select a compatible Xcode
+        if: hashFiles('scripts/select-xcode.sh') != ''
+        run: |
+          developer="$(sh scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
       - *mise
       - name: Test native error paths
         if: matrix.platform == 'darwin_arm64'
@@ -264,6 +301,11 @@ jobs:
       TARGET: darwin_${{ matrix.arch }}
     steps:
       - *checkout-target
+      - *node
+      - *xcode
+      - name: Run the native harness on Intel hardware
+        if: matrix.arch == 'amd64' && hashFiles('tests/native.c') != ''
+        run: *native-errors
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bloodwaffle-darwin_*
@@ -288,10 +330,14 @@ jobs:
       - name: Test Mac sign-in and shutdown
         run: |
           if [ -f tests/mac-window.swift ]; then
+            lipo build/mac-window -verify_arch "$(uname -m)"
             chmod +x build/mac-window
             export BW_WINDOW_TEST=build/mac-window
           fi
           sh tests/mac.sh
+      - name: Exercise the packaged CLI, terminal and local Git review
+        if: hashFiles('tests/mac-release-smoke.mjs') != ''
+        run: node tests/mac-release-smoke.mjs build "v$(cat version.txt)"
       - name: Test noisy startup and request macOS termination of the owner and client
         if: matrix.arch == 'arm64'
         run: |
@@ -353,6 +399,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: scripts/publish.mjs
+      - *node
       - id: draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -386,6 +433,7 @@ jobs:
           sparse-checkout: |
             scripts/publish.mjs
             scripts/sign-macos.mjs
+      - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bloodwaffle-darwin_*
@@ -425,6 +473,7 @@ jobs:
       amd64: ${{ steps.smoke.outputs.amd64 }}
     permissions:
       actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -436,6 +485,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            tests/fixture.mjs
+            tests/fixture-port.mjs
+            tests/mac-smoke.mjs
+            tests/mac-release-smoke.mjs
+      - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: signed-macos
@@ -445,6 +504,7 @@ jobs:
         env:
           EXPECTED: ${{ needs.sign-macos.outputs[matrix.arch] }}
           ARCH: ${{ matrix.arch }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -eu
           archive="dist/bloodwaffle_darwin_${ARCH}.tar.gz"
@@ -456,11 +516,9 @@ jobs:
           app="$root/Bloodwaffle.app"
           codesign --verify --deep --strict "$app"
           spctl --assess --type execute "$app"
-          env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$TMPDIR" \
-            BLOODWAFFLE_DIR="$root/site" BLOODWAFFLE_FOLDER="$root/project" \
-            BLOODWAFFLE_PORT=18793 "$app/Contents/MacOS/Bloodwaffle" --smoke-test
-          test -s "$root/site/site.json"
-          test ! -e "$root/site/server.json"
+          node_bin="$(node -p process.execPath)"
+          env -i HOME="$root" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$TMPDIR" \
+            "$node_bin" tests/mac-release-smoke.mjs "$root" "$TAG"
           echo "$ARCH=$EXPECTED" >> "$GITHUB_OUTPUT"
 
   publish:
@@ -491,6 +549,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: scripts/publish.mjs
+      - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bloodwaffle-linux_*
@@ -557,6 +616,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: scripts/publish.mjs
+      - *node
       - name: Require the requested release and a complete manifest
         env:
           GH_TOKEN: ${{ github.token }}

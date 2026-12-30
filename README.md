@@ -163,6 +163,17 @@ npm run build
 
 These examples assume mise is activated in your shell. If the pinned Blood binary is already on `PATH`, skip `mise install`. For the native Mac app, run `npm run build:mac` to create `build/Bloodwaffle.app` or `./script/build_and_run.sh` to build and launch it. The default target matches the Mac running the build. Blood 0.0.23 publishes its macOS compiler for Apple silicon only. For local builds on Intel, use an x86-64 compiler and its matching standard library as built by the [Mac host check](.github/workflows/mac-host.yml). Set `TARGET=darwin_amd64` or `TARGET=darwin_arm64` for a specific architecture. The development launcher gives each checkout a separate site and sample project under `~/Library/Application Support/Bloodwaffle Development/` and uses port 18798. Override `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` or `BLOODWAFFLE_PORT` explicitly when needed. For fast development, use `npm run assets` and `blood build --dev -o bloodwaffle`. Development builds load `web/` next to the executable. Release builds use an isolated copy of the sources and embed the same assets.
 
+For a clean Mac rebuild, start in a fresh checkout, run `mise install`, `npm ci --ignore-scripts`, `blood pkg fetch` and `npm run build:mac`. Keep the CLI and bundle from the same build. The Mac build records its input CLI digest before code signing and publishes a complete app in one step. A second build or packaging job in the same checkout stops if the first is still running. Use separate checkouts for parallel builds. After interruption, rerun the same build command.
+
+### Rehearse a toolchain upgrade
+
+CI and the container builder use Node.js 24. Run `node --test tests/toolchain.test.mjs` after installing the locked npm dependencies. On a Mac, `sh scripts/select-xcode.sh` prints a compatible developer directory for Xcode 26 or 27 with Swift 6.2 or newer in the Swift 6 series. Set `DEVELOPER_DIR` to test an alternate installation without changing the system selection.
+
+1. Use a disposable checkout. Record `blood --json --version`, `node --version`, `npm --version` and, on Mac, `xcodebuild -version` and `xcrun swiftc --version`.
+2. Verify the Blood release’s source commit and both Linux archive digests against upstream. Update `mise.toml`, both Blood package manifests, the Dockerfile, the Intel bootstrap revision and the independent expectations in `tests/toolchain.test.mjs` together. Review lockfile changes separately.
+3. Perform clean builds on both Ubuntu 24.04 architectures and both Mac targets. Keep the Intel app’s full LTO and the bootstrap compiler’s separate link settings until each workaround has been tested without it. Check the Intel host job builds its own standard library, builds with `TARGET` unset and verifies the native bundle.
+4. Run the checks below, including the packaged archive and upgrade tests in CI. Record the tool versions, runner architectures and Intel bootstrap result before updating the release branch.
+
 ## Verify
 
 The [reviewed request contract](docs/request-contract.md) describes the shared web and Mac payload fixtures, field limits and retry rules.
