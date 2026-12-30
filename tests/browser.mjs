@@ -3451,6 +3451,97 @@ test("widget state keeps both versions and requires a fresh action on a replacem
   );
 });
 
+test(
+  "ending a terminal waits for its last exchange and stops polls until close settles",
+  { timeout: 30000 },
+  async (t) => {
+    const { page } = await ownerPage(t);
+    const order = [];
+    let releasePacket, releaseClose, incoming, closing;
+    const packet = new Promise((ok) => (incoming = ok));
+    const close = new Promise((ok) => (closing = ok));
+    const holdPacket = new Promise((ok) => (releasePacket = ok));
+    const holdClose = new Promise((ok) => (releaseClose = ok));
+    await page.route("**/api", async (route) => {
+      const op = route.request().postDataJSON().op;
+      if (op === "term") {
+        incoming();
+        await holdPacket;
+        const response = await route.fetch();
+        order.push("packet " + response.status());
+        return route.fulfill({ response });
+      }
+      if (op === "term-close") {
+        order.push("close");
+        const response = await route.fetch();
+        closing();
+        await holdClose;
+        return route.fulfill({ response });
+      }
+      return route.continue();
+    });
+    try {
+      await click(page, "Terminal");
+      await packet;
+      await click(page, "End terminal");
+      const end = btn(page, "End terminal");
+      const disabled = await end.isDisabled();
+      releasePacket();
+      await close;
+      // The server has closed the shell, but its reply has not arrived.
+      // A visibility change must not wake a new exchange on the old handle.
+      await page.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await end.evaluate((button) => button.click());
+      releaseClose();
+      await page.locator("#panel").waitFor({ state: "hidden" });
+      assert.deepEqual(order, ["packet 200", "close"]);
+      assert.ok(disabled);
+    } finally {
+      releasePacket();
+      releaseClose();
+    }
+  },
+);
+
+test("a failed terminal close resumes the same shell and permits a retry", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  let opens = 0,
+    closes = 0;
+  await page.route("**/api", async (route) => {
+    const op = route.request().postDataJSON().op;
+    if (op === "term-open") opens++;
+    if (op === "term-close" && ++closes === 1) {
+      allowApiFailure(page, op, 503);
+      return route.fulfill({
+        status: 503,
+        json: { error: "Close unavailable" },
+      });
+    }
+    return route.continue();
+  });
+  await click(page, "Terminal");
+  await page.locator(".xterm-screen").waitFor();
+  await click(page, "End terminal");
+  await page
+    .locator("#toast")
+    .filter({ hasText: "Close unavailable" })
+    .waitFor();
+  assert.ok(await btn(page, "End terminal").isEnabled());
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.type("printf ready > resumed");
+  await page.keyboard.press("Enter");
+  await until(
+    async () =>
+      (await readFile(join(folder, "resumed"), "utf8").catch(() => "")) ===
+      "ready",
+  );
+  await click(page, "End terminal");
+  await page.locator("#panel").waitFor({ state: "hidden" });
+  assert.deepEqual([opens, closes], [1, 2]);
+});
+
 test("hiding a terminal keeps its shell through Escape, a file attachment and navigation until explicitly ended", async (t) => {
   const { page, folder } = await ownerPage(t);
   await writeFile(join(folder, "note.txt"), "Attached text");
