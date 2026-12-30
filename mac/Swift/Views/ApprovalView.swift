@@ -7,7 +7,7 @@ struct PendingToolReview: View {
         let pending = store.snapshot?.awaitingReview.filter(\.needsToolReview) ?? []
         if let first = pending.first {
             HStack {
-                Label("Tool approval", systemImage: "hand.raised.fill").foregroundStyle(.orange)
+                Label("Tool approval", systemImage: "hand.raised.fill").foregroundStyle(Reading.attention)
                 if pending.count == 1 {
                     Text(verbatim: first.name).lineLimit(1)
                     Spacer()
@@ -23,7 +23,7 @@ struct PendingToolReview: View {
                     }.fixedSize()
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 8).background(.orange.opacity(0.10))
+            .padding(.horizontal, 16).padding(.vertical, 8).background(Reading.attentionBg)
             .disabled(store.offline != nil || store.reviewingClose || store.openConnection == nil)
         }
     }
@@ -46,7 +46,7 @@ struct ApprovalPrompt: View {
             ApprovalTime(live: state.live)
             Button("Review…") { reviewedTurn = state.live.turn; reviewing = true }.buttonStyle(.borderedProminent)
         }
-        .padding(.horizontal, 18).padding(.vertical, 10).background(.orange.opacity(0.13))
+        .padding(.horizontal, 18).padding(.vertical, 10).foregroundStyle(Reading.attention).background(Reading.attentionBg)
         .sheet(isPresented: $reviewing) {
             ApprovalView(store: store, session: state.selected, folder: state.folder,
                          tool: state.live.tool, decision: decision, turn: reviewedTurn)
@@ -60,7 +60,7 @@ private struct ApprovalTime: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let seconds = live.approvalSeconds {
                 Text(seconds == 0 ? "Expired" : String(format: "%d:%02d left", seconds / 60, seconds % 60))
-                    .monospacedDigit().foregroundStyle(.secondary)
+                    .font(Reading.metadata).foregroundStyle(Reading.secondary)
             }
         }
     }
@@ -84,7 +84,7 @@ struct ApprovalView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Label(decision.title.isEmpty ? "Approval required" : decision.title, systemImage: "hand.raised")
                     .font(.title2.bold())
-                Text(verbatim: folder).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(verbatim: folder).foregroundStyle(Reading.secondary).textSelection(.enabled)
                 if current, let live = store.detail?.live { ApprovalTime(live: live) }
             }.padding(18)
             Divider()
@@ -95,7 +95,7 @@ struct ApprovalView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if tool == "bash" {
-                        Text("Shell commands can access files outside this folder.").foregroundStyle(.secondary)
+                        Text("Shell commands can access files outside this folder.").foregroundStyle(Reading.secondary)
                     }
                     ToolArguments(name: tool, raw: decision.message, input: ToolInput.parse(decision.message))
                     if decision.method == "select" {
@@ -112,7 +112,7 @@ struct ApprovalView: View {
             HStack {
                 Button("Later") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if store.offline != nil { Text("Offline").foregroundStyle(.secondary) }
+                if store.offline != nil { Text("Offline").foregroundStyle(Reading.secondary) }
                 Group {
                     Button("Decline", role: .destructive) { submit(false) }
                     Button(decision.method == "confirm" ? "Approve once" : "Submit") { submit(true) }

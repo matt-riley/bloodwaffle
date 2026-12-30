@@ -23,6 +23,7 @@ const args = [
   ...files("mac/Swift/Stores"),
   "mac/Swift/Views/EditorTextView.swift",
   "mac/Swift/Views/PromptEditor.swift",
+  "mac/Swift/Views/ReadingStyle.swift",
   "mac/Swift/Views/ProjectEditorHost.swift",
   "mac/Swift/Views/DownloadPanel.swift",
   ...files("tests").filter((file) => file !== "tests/mac-window.swift"),

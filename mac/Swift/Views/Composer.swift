@@ -24,7 +24,7 @@ struct Composer: View {
         let problem = draft.deliveryProblem(in: state)
         let plan = agent ? draft.plan : nil
         let sendTitle = store.retryingSend ? "Retry original send" : plan?.label ?? draft.audience.rawValue
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             PlanControls(store: store, state: state) { focus.request() }
             if store.canSuggest && !draft.hasContent {
                 ViewThatFits(in: .horizontal) {
@@ -43,7 +43,7 @@ struct Composer: View {
             if let attachmentError {
                 HStack {
                     Label(attachmentError, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange).lineLimit(3).help(attachmentError)
+                        .foregroundStyle(Reading.attention).lineLimit(3).help(attachmentError)
                     Spacer()
                     Button("Dismiss") { self.attachmentError = nil }
                 }
@@ -52,29 +52,29 @@ struct Composer: View {
             if !suggestions.items.isEmpty && suggestions.query == query { choices }
             if store.messages?.enabled == true && !draft.text.isEmpty && ConversationCopy(draft) == nil {
                 Label("This draft stays in memory because it contains a sign-in link or exceeds 64 KiB.",
-                      systemImage: "lock").font(.callout).foregroundStyle(.secondary)
+                      systemImage: "lock").font(.body).foregroundStyle(Reading.secondary)
             }
             if draft.needsPlanReview && agent {
                 HStack {
-                    Text("Choose a planning action again to send this restored draft.").font(.callout)
+                    Text("Choose a planning action again to send this restored draft.").font(.body)
                     Button("Use Normal Prompt") { store.draft?.needsPlanReview = false }
                 }
             }
             if store.retryingSend && !store.busy {
                 Label("Delivery unconfirmed. Retry the original send or edit to start a new message.",
-                      systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+                      systemImage: "exclamationmark.triangle").font(.body).foregroundStyle(Reading.attention)
             }
             if !available && state.work {
                 HStack {
                     Text(state.loading ? "Loading models…" : state.modelError.isEmpty ? "Connect a model to ask the agent." : state.modelError)
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.body).foregroundStyle(Reading.secondary)
                     Spacer()
                     if state.who == 1 {
                         Button("Set up provider…") { store.settingsPage = .add }.fixedSize()
                     }
                 }
             } else if agent && !state.modelError.isEmpty {
-                Text(verbatim: state.modelError).font(.callout).foregroundStyle(.orange)
+                Text(verbatim: state.modelError).font(.body).foregroundStyle(Reading.attention)
                     .lineLimit(2).help(state.modelError)
             }
             if !store.retryingSend, let problem {
@@ -85,17 +85,17 @@ struct Composer: View {
                     } else if draft.audience.duringTurn && !place.running && available {
                         Button("Use as new prompt") { store.chooseMode(.agent) }
                     }
-                }.font(.callout)
+                }.font(.body)
             }
             if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
-                Label(ModelMenu.warning, systemImage: "person.2").font(.caption).foregroundStyle(.secondary)
+                Label(ModelMenu.warning, systemImage: "person.2").font(Reading.metadata).foregroundStyle(Reading.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 if let plan {
                     HStack {
                         Label(plan.label + " · Read-only tools", systemImage: "list.bullet.clipboard")
-                            .font(.callout.bold()).foregroundStyle(Color.accentColor)
+                            .font(Reading.label).foregroundStyle(Reading.running)
                         Spacer()
                         Button("Cancel request") { store.draft?.plan = nil }.controlSize(.small)
                     }
@@ -103,7 +103,7 @@ struct Composer: View {
                 ZStack(alignment: .topLeading) {
                     if draft.text.isEmpty {
                         Text(plan != nil ? "What should the agent plan?" : draft.audience.placeholder)
-                            .foregroundStyle(.tertiary).allowsHitTesting(false)
+                            .foregroundStyle(Reading.muted).readingProse().padding(.top, 5).allowsHitTesting(false)
                     }
                     PromptEditor(text: binding(\.text), focus: focus, files: importFiles, command: key)
                         .frame(height: 60)
@@ -150,8 +150,8 @@ struct Composer: View {
                             await store.send(displayed: state)
                             focus.request()
                         }
-                    } label: { Image(systemName: "arrow.up").fontWeight(.bold) }
-                        .buttonStyle(.borderedProminent).buttonBorderShape(.circle)
+                    } label: { Image(systemName: "arrow.up").fontWeight(.bold).foregroundStyle(Reading.onBrand) }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.circle).tint(Reading.brand)
                         .keyboardShortcut(.return, modifiers: .command)
                         .accessibilityLabel(sendTitle).help("\(sendTitle) (⌘Return)")
                         .disabled(draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -160,20 +160,20 @@ struct Composer: View {
                 }
             }
             .padding(12)
-            .background(.background, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(focus.focused ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.35)))
+            .background(Reading.surface, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(focus.focused ? Color.accentColor : Reading.control))
             HStack {
                 Text(plan != nil ? "Plan request" : draft.audience.hint)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Text("⌘ Return to send")
-            }.font(.caption).foregroundStyle(.secondary)
+            }.font(Reading.metadata).foregroundStyle(Reading.secondary)
         }
         .task(id: query) { await suggestions.update(query, store: store) }
         .onChange(of: store.focusComposer) { focus.request(after: store.draft?.text) }
         .onDisappear { suggestions.cancel() }
         .disabled(store.busy || store.offline != nil)
-        .padding(.horizontal, 18).padding(.vertical, 12)
+        .readingColumn(inset: 12).padding(.vertical, 12)
     }
 
     private func deliveryMenu(_ draft: Draft) -> some View {
@@ -267,14 +267,14 @@ struct Composer: View {
                                 .accessibilityLabel("Remove \(item.name)").buttonStyle(.plain)
                         }
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(.secondary.opacity(0.1), in: Capsule())
+                        .background(Reading.subtle, in: Capsule())
                     }
                 }
             }
             Text(draft.audience != .agent || place.running ?
                  "These files stay here for the next prompt. Steering, follow-ups and team messages send text only." :
                  "The model receives these files. Everyone with session access can see your prompt and replies. Attachments stay in memory until sent or removed.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(Reading.metadata).foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -287,12 +287,12 @@ struct Composer: View {
                         Button { pick(i) } label: {
                             HStack {
                                 Text(verbatim: item.name).bold()
-                                Text(verbatim: item.description).foregroundStyle(.secondary).lineLimit(1)
+                                Text(verbatim: item.description).foregroundStyle(Reading.secondary).lineLimit(1)
                                 Spacer()
-                                Text(item.kind.capitalized).font(.caption)
+                                Text(item.kind.capitalized).font(Reading.metadata)
                             }
                             .padding(6).contentShape(Rectangle())
-                            .background(i == suggestions.index ? Color.accentColor.opacity(0.15) : Color.clear,
+                            .background(i == suggestions.index ? Reading.subtle : Color.clear,
                                         in: RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain).id(i)

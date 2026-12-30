@@ -84,6 +84,7 @@ struct NativeIntegration {
         await verifyVimOperators()
         try await verifyEditorNavigation()
         verifyRichMarkdown()
+        verifyReadingStyle()
         let sourcePath = "Samples/edit.swift"
         let source = try await api.files(id: space.id, path: sourcePath)
         guard let project = store.detail?.folder,

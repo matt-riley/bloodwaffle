@@ -269,7 +269,7 @@ struct AwaitingApproval: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text("Select a session to review a waiting tool or the oldest pending request.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
             let pending = store.snapshot?.awaitingReview ?? []
             List(pending) { item in
                 Button {
@@ -280,11 +280,11 @@ struct AwaitingApproval: View {
                         Label(store.snapshot?.path(to: item) ?? item.name, systemImage: "bubble.left")
                         Spacer()
                         if item.needsToolReview {
-                            Label("Tool approval", systemImage: "hammer.fill").foregroundStyle(.orange)
+                            Label("Tool approval", systemImage: "hammer.fill").foregroundStyle(Reading.attention)
                         }
                         if item.pending > 0 {
                             Text(item.pending.formatted() + (item.pending == 1 ? " request" : " requests"))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Reading.secondary)
                         }
                         Image(systemName: "chevron.right")
                     }.contentShape(Rectangle()).padding(.vertical, 6)

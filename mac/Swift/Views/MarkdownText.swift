@@ -15,6 +15,8 @@ struct MarkdownText: View {
             }
         }
         .textSelection(.enabled)
+        .foregroundStyle(Reading.text)
+        .tint(Reading.link)
         .environment(\.openURL, OpenURLAction { NativeMarkdown.canOpen($0) ? .systemAction : .discarded })
     }
 
@@ -23,26 +25,26 @@ struct MarkdownText: View {
             if let marker = value.marker { Text(verbatim: marker).monospacedDigit() }
             if let checked = value.checked {
                 Image(systemName: checked ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(checked ? Reading.pass : Reading.secondary)
                     .accessibilityLabel(checked ? "Completed" : "Unchecked")
             }
             if value.code {
                 ScrollView(.horizontal) {
-                    Text(value.displayText).font(.system(.callout, design: .monospaced)).fixedSize().padding(10)
+                    Text(value.displayText).readingCode().fixedSize().padding(10)
                 }
-                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                .background(Reading.subtle, in: RoundedRectangle(cornerRadius: 6))
             } else if let level = value.heading {
                 Text(value.text).font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                     .accessibilityAddTraits(.isHeader)
             } else {
-                Text(value.text).lineSpacing(3)
+                Text(value.text).readingProse()
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, value.quoted ? 11 : 0)
         .overlay(alignment: .topLeading) {
             if value.quoted {
-                Capsule().fill(.secondary.opacity(0.5)).frame(width: 3)
+                Capsule().fill(Reading.control).frame(width: 3)
                     .padding(.vertical, 2)
                     .accessibilityHidden(true)
             }
@@ -63,7 +65,7 @@ struct MarkdownText: View {
                                 columnAlignment == .center ? .center : .leading
                             let header = String(table.cell(row: 0, column: column).characters)
                             let content = text.characters.isEmpty ? "Empty" : String(text.characters)
-                            Text(text).fontWeight(row == 0 ? .semibold : .regular)
+                            Text(text).readingProse().fontWeight(row == 0 ? .semibold : .regular)
                                 .padding(.horizontal, 10)
                                 .frame(maxWidth: .infinity, minHeight: 18, alignment: alignment)
                                 .padding(.vertical, 6)
@@ -71,10 +73,10 @@ struct MarkdownText: View {
                                 .accessibilityAddTraits(row == 0 ? .isHeader : [])
                         }
                     }
-                    .background(.secondary.opacity(row == 0 ? 0.13 : row.isMultiple(of: 2) ? 0.05 : 0))
+                    .background(row == 0 ? Reading.subtle : row.isMultiple(of: 2) ? Reading.surface : Reading.canvas)
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
-        }.overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
+        }.overlay(RoundedRectangle(cornerRadius: 5).stroke(Reading.line))
     }
 }

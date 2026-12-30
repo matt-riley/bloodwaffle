@@ -5,29 +5,29 @@ struct ToolCallView: View {
     @State private var expanded = false
 
     private var status: (String, String, Color) {
-        if entry.kind != "tool-error" { return ("Completed", "checkmark.circle", .green) }
-        if entry.text.hasPrefix("A person declined") { return ("Declined", "xmark.circle", .secondary) }
-        if entry.text.hasPrefix("Blocked.") { return ("Blocked", "hand.raised", .orange) }
-        return ("Failed", "exclamationmark.triangle", .red)
+        if entry.kind != "tool-error" { return ("Completed", "checkmark.circle", Reading.pass) }
+        if entry.text.hasPrefix("A person declined") { return ("Declined", "xmark.circle", Reading.secondary) }
+        if entry.text.hasPrefix("Blocked.") { return ("Blocked", "hand.raised", Reading.attention) }
+        return ("Failed", "exclamationmark.triangle", Reading.danger)
     }
 
     var body: some View {
         let input = ToolInput.parse(entry.detail)
         let summary = input?.path ?? input?.command ?? input?.query ?? input?.symbol
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Button {
                 expanded.toggle()
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.caption.bold()).foregroundStyle(.secondary).frame(width: 10)
-                    Label(entry.name, systemImage: icon).font(.headline)
+                        .font(Reading.metadata.bold()).foregroundStyle(Reading.secondary).frame(width: 10)
+                    Label(entry.name, systemImage: icon).font(Reading.label)
                     if let summary {
-                        Text(verbatim: summary).font(.system(.callout, design: .monospaced))
-                            .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Text(verbatim: summary).readingCode()
+                            .foregroundStyle(Reading.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer(minLength: 0)
-                    Label(status.0, systemImage: status.1).font(.caption.weight(.medium))
+                    Label(status.0, systemImage: status.1).font(Reading.metadata.weight(.medium))
                         .foregroundStyle(status.2).fixedSize()
                 }
                 .contentShape(Rectangle())
@@ -41,15 +41,15 @@ struct ToolCallView: View {
                     if !entry.text.isEmpty {
                         CodeSection(title: entry.kind == "tool-error" ? "Error" : "Result", text: entry.text)
                         if entry.text.utf8.count >= 51197 {
-                            Text("The server may have shortened this result.").font(.caption)
+                            Text("The server may have shortened this result.").font(Reading.metadata)
                         }
                     }
                 }
             } else if entry.kind == "tool-error" && !entry.text.isEmpty {
-                Text(verbatim: entry.text).font(.callout).lineLimit(2).foregroundStyle(.secondary)
+                Text(verbatim: entry.text).readingProse().lineLimit(2).foregroundStyle(Reading.secondary)
             }
         }
-        .padding(12).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+        .padding(12).background(Reading.surface, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var icon: String {
@@ -68,16 +68,16 @@ struct ToolArguments: View {
     let input: ToolInput?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if let path = input?.path {
-                Label(path, systemImage: "doc").font(.body.monospaced()).textSelection(.enabled)
+                Label(path, systemImage: "doc").readingCode().textSelection(.enabled)
             }
             if let input, name == "edit", !input.replacements.isEmpty {
                 DiffView(title: "Requested edits", patch: input.editPatch)
             } else if name == "write", let content = input?.content {
                 CodeSection(title: "Full file contents · creates or replaces the file", text: content)
-                if content.isEmpty { Text("Empty file").foregroundStyle(.secondary) }
-                else if !content.hasSuffix("\n") { Text("No trailing newline").font(.caption) }
+                if content.isEmpty { Text("Empty file").foregroundStyle(Reading.secondary) }
+                else if !content.hasSuffix("\n") { Text("No trailing newline").font(Reading.metadata) }
             } else if name == "bash", let command = input?.command {
                 CodeSection(title: "Shell command", text: command)
                 if let timeout = input?.timeout { Text("Timeout · \(timeout) seconds") }
@@ -97,11 +97,11 @@ struct CodeSection: View {
     let title, text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             CodeHeader(title: title, text: text)
-            Text(verbatim: text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            Text(verbatim: text).readingCode().textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10).background(.background, in: RoundedRectangle(cornerRadius: 6))
+                .padding(10).background(Reading.subtle, in: RoundedRectangle(cornerRadius: 6))
         }
     }
 }
@@ -111,7 +111,7 @@ private struct CodeHeader: View {
 
     var body: some View {
         HStack {
-            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            Text(title).font(Reading.label).foregroundStyle(Reading.secondary)
             Spacer()
             Button {
                 NSPasteboard.general.clearContents()
@@ -126,27 +126,27 @@ struct DiffView: View {
     let title, patch: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             CodeHeader(title: title, text: patch)
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(DiffBlock.blocks(patch)) { block in
                     Text(verbatim: block.text)
-                        .font(.system(.callout, design: .monospaced))
+                        .readingCode()
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(block.style == .metadata ? Color.secondary : Color.primary)
+                        .foregroundStyle(block.style == .metadata ? Reading.secondary : Reading.text)
                         .padding(.horizontal, 9).padding(.vertical, 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(tint(block.style).opacity(0.14))
+                        .background(tint(block.style))
                 }
-            }.background(.background).clipShape(RoundedRectangle(cornerRadius: 6))
+            }.background(Reading.subtle).clipShape(RoundedRectangle(cornerRadius: 6))
         }
     }
 
     private func tint(_ style: DiffBlock.Style) -> Color {
         switch style {
-        case .added: .green
-        case .removed: .red
-        case .hunk: .blue
+        case .added: Reading.addBg
+        case .removed: Reading.removeBg
+        case .hunk: Reading.subtle
         default: .clear
         }
     }

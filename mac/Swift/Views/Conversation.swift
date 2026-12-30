@@ -22,32 +22,32 @@ struct Conversation: View {
                     Text(place.isSpace ? "Start a session" : "Start the conversation")
                         .font(.title2.bold())
                     Text(place.isSpace ? "Your first message creates a session in \(place.name)." : "Messages are visible to everyone in this session.")
-                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .foregroundStyle(Reading.secondary).multilineTextAlignment(.center)
                 }
                 .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 22) {
+                        LazyVStack(alignment: .leading, spacing: 24) {
                             ForEach(state.events) { entry in
                                 EntryView(store: store, state: state, entry: entry)
-                                    .padding(.vertical, 3)
-                                    .background(store.revealedEvent == entry.id ? Color.accentColor.opacity(0.13) : .clear,
+                                    .background(store.revealedEvent == entry.id ? Reading.subtle : .clear,
                                                 in: RoundedRectangle(cornerRadius: 8))
                                     .id(entry.id)
                             }
                             if place.running {
-                                VStack(alignment: .leading, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 12) {
                                     HStack {
                                         if state.pendingDecision != nil {
-                                            Label("Waiting for review", systemImage: "pause.circle")
+                                            Label("Waiting for review", systemImage: "pause.circle").foregroundStyle(Reading.attention)
                                         } else {
                                             ProgressView().controlSize(.small)
-                                            Text(state.live.tool.isEmpty ? "Working…" : state.live.tool).font(.headline)
+                                            Text(state.live.tool.isEmpty ? "Working…" : state.live.tool)
+                                                .font(Reading.label).foregroundStyle(Reading.running)
                                         }
                                     }
                                     if !state.live.partial.isEmpty {
-                                        Text(verbatim: state.live.partial).textSelection(.enabled)
+                                        Text(verbatim: state.live.partial).readingProse().textSelection(.enabled)
                                     }
                                     if !state.live.progress.isEmpty {
                                         CodeSection(title: "Live output", text: state.live.progress)
@@ -60,7 +60,7 @@ struct Conversation: View {
                                 }.disabled(store.offline != nil || store.gitBusy)
                             }
                             Color.clear.frame(height: 1).id("latest")
-                        }.padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 8)
+                        }.readingColumn().padding(.top, 24).padding(.bottom, 8)
                     }
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
                     .onScrollGeometryChange(for: Bool.self) { g in
@@ -107,7 +107,7 @@ struct Conversation: View {
                 Composer(store: store, state: state, place: place)
             } else {
                 PlanControls(store: store, state: state)
-                Label("Read only", systemImage: "lock").foregroundStyle(.secondary).padding()
+                Label("Read only", systemImage: "lock").foregroundStyle(Reading.secondary).padding()
             }
         }
     }
@@ -124,62 +124,60 @@ private struct EntryView: View {
         if entry.kind == "tool" || entry.kind == "tool-error" {
             ToolCallView(entry: entry)
         } else {
-            HStack(alignment: .top, spacing: 10) {
-                if entry.author == 0 {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 27, height: 27)
-                } else {
-                    Text(String(entry.name.prefix(1)).uppercased()).font(.headline)
-                        .frame(width: 26, height: 26).background(.quaternary, in: Circle())
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(entry.name).font(.headline)
-                        if entry.kind != "assistant" && entry.kind != "message" {
-                            Text(entry.kind == "follow_up" ? "Follow-up" :
-                                entry.kind.replacingOccurrences(of: "_", with: " ").capitalized)
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let delivery = entry.deliveryTitle {
-                            Text(delivery).font(.caption.bold())
-                                .foregroundStyle(entry.delivery == "unsent" || entry.delivery == "unconfirmed"
-                                                 ? Color.orange : Color.secondary)
-                        }
-                        Spacer()
-                        Text(entry.date, style: .time).font(.caption).foregroundStyle(.secondary)
-                            .help(entry.date.formatted())
-                    }
-                    if entry.kind == "assistant" {
-                        MarkdownText(source: entry.text)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 8) {
+                    if entry.author == 0 {
+                        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 20, height: 20)
                     } else {
-                        Text(verbatim: entry.text).textSelection(.enabled)
-                            .foregroundStyle(entry.kind == "error" ? Color.red : Color.primary)
+                        Text(String(entry.name.prefix(1)).uppercased()).font(Reading.label)
+                            .frame(width: 20, height: 20).background(Reading.subtle, in: Circle())
                     }
-                    if entry.kind == "request" && state.canReview {
-                        HStack {
-                            Button("Decline", role: .destructive) {
-                                Task { await store.declineRequest(in: state.selected, event: entry.id) }
-                            }
-                            Button("Run request") { review = state.approving(entry.id) }
-                                .disabled(state.approval == nil || state.models.isEmpty)
+                    Text(entry.name).font(Reading.label)
+                    if entry.kind != "assistant" && entry.kind != "message" {
+                        Text(entry.kind == "follow_up" ? "Follow-up" :
+                            entry.kind.replacingOccurrences(of: "_", with: " ").capitalized)
+                            .font(Reading.metadata).foregroundStyle(Reading.secondary)
+                    }
+                    if let delivery = entry.deliveryTitle {
+                        Text(delivery).font(Reading.metadata.bold())
+                            .foregroundStyle(entry.delivery == "unsent" || entry.delivery == "unconfirmed"
+                                             ? Reading.attention : Reading.secondary)
+                    }
+                    Spacer()
+                    Text(entry.date, style: .time).font(Reading.metadata).foregroundStyle(Reading.muted)
+                        .help(entry.date.formatted())
+                }
+                if entry.kind == "assistant" {
+                    MarkdownText(source: entry.text)
+                } else {
+                    Text(verbatim: entry.text).readingProse().textSelection(.enabled)
+                        .foregroundStyle(entry.kind == "error" ? Reading.danger : Reading.text)
+                }
+                if entry.kind == "request" && state.canReview {
+                    HStack {
+                        Button("Decline", role: .destructive) {
+                            Task { await store.declineRequest(in: state.selected, event: entry.id) }
                         }
-                        .disabled(store.busy || store.offline != nil)
+                        Button("Run request") { review = state.approving(entry.id) }
+                            .disabled(state.approval == nil || state.models.isEmpty)
                     }
-                    if entry.delivery != nil && store.canResend(entry) {
-                        Button("Edit and resend") {
-                            if entry.delivery == "unconfirmed" { confirmResend = true }
-                            else { store.editForResend(entry) }
-                        }
-                        .controlSize(.small)
-                        .alert("Delivery unconfirmed", isPresented: $confirmResend) {
-                            Button("Cancel", role: .cancel) {}
-                            Button("Edit as new prompt") { store.editForResend(entry) }
-                        } message: {
-                            Text("The model may have received this message. Sending it again could duplicate work. Review the text before sending.")
-                        }
+                    .disabled(store.busy || store.offline != nil)
+                }
+                if entry.delivery != nil && store.canResend(entry) {
+                    Button("Edit and resend") {
+                        if entry.delivery == "unconfirmed" { confirmResend = true }
+                        else { store.editForResend(entry) }
                     }
-                    if ["prompt", "steer", "follow_up"].contains(entry.kind) && !entry.detail.isEmpty {
-                        Text(entry.detail).font(.caption).foregroundStyle(.secondary)
+                    .controlSize(.small)
+                    .alert("Delivery unconfirmed", isPresented: $confirmResend) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Edit as new prompt") { store.editForResend(entry) }
+                    } message: {
+                        Text("The model may have received this message. Sending it again could duplicate work. Review the text before sending.")
                     }
+                }
+                if ["prompt", "steer", "follow_up"].contains(entry.kind) && !entry.detail.isEmpty {
+                    Text(entry.detail).font(Reading.metadata).foregroundStyle(Reading.secondary)
                 }
             }
             .sheet(item: $review) { item in RunApprovalSheet(store: store, review: item) }
