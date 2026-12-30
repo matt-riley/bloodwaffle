@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, mkdir } from "node:fs/promises";
-import { agent, setup, repository } from "../fixture.mjs";
+import { repository } from "../fixture.mjs";
 import {
+  agent,
+  setup,
   browserName,
   btn,
   click,
@@ -26,9 +27,7 @@ test("a presence update cannot swallow a mobile sidebar click", async (t) => {
     token: (await call("invite", { id: 2, role: 2 })).token,
   });
   await call("state", { id: 2, name: "owner" });
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 390, height: 844 },
   });
   page.setDefaultTimeout(6500);
@@ -54,9 +53,8 @@ test("a presence update cannot swallow a mobile sidebar click", async (t) => {
 test("owner and mobile guest collaborate through the browser", async (t) => {
   const { base, link, folder, requests } = await setup(t);
   await repository(folder);
-  const browser = await pw[browserName].launch({ headless: true });
   const page = async (width, height) => {
-    const p = await newPage(t, browser, { viewport: { width, height } });
+    const p = await newPage(t, { viewport: { width, height } });
     p.setDefaultTimeout(6500);
     return p;
   };
@@ -258,16 +256,12 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await capture(a, "failure-desktop").catch(() => {});
     await capture(b, "failure-mobile").catch(() => {});
     throw e;
-  } finally {
-    await browser.close();
   }
 });
 
 test("the composer keeps an explicit audience and reachable actions in a short touch viewport", async (t) => {
   const { base, link, requests } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     hasTouch: true,
     viewport: { width: 320, height: 568 },
     reducedMotion: "reduce",
@@ -299,101 +293,93 @@ test("the composer keeps an explicit audience and reachable actions in a short t
 
 test("mobile navigation, prompt ideas and draft audience survive resizing", async (t) => {
   const { base, link, requests } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  const p = await newPage(t, browser, {
+  const p = await newPage(t, {
     viewport: { width: 320, height: 640 },
   });
   p.setDefaultTimeout(5000);
-  try {
-    await p.setViewportSize({ width: 320, height: 460 });
-    await p.goto(base);
-    const signIn = p.getByLabel("Sign-in or invitation link");
-    await signIn.waitFor();
-    await snap(p, "login");
-    assert(
-      await p
-        .locator("#gate")
-        .evaluate(
-          (el) =>
-            el.scrollWidth <= el.clientWidth &&
-            el.scrollHeight <= el.clientHeight,
-        ),
-      "The sign-in form and owner instructions fit a small window",
-    );
-    await signIn.fill(base + "/#owner=" + link);
-    await click(p, "Sign in");
-    await btn(p, "Explore code").waitFor();
-    for (const [width, height] of [
-      [320, 640],
-      [380, 460],
-      [768, 768],
-      [1220, 800],
-    ]) {
-      await p.setViewportSize({ width, height });
-      const clipped = await p
-        .locator("#starters .ellipsis, #actions .ellipsis, #where > .ellipsis")
-        .evaluateAll((els) =>
-          els
-            .filter(
-              (el) =>
-                el.scrollWidth > el.clientWidth + 1 ||
-                el.clientHeight >
-                  parseFloat(getComputedStyle(el).lineHeight) + 1,
-            )
-            .map((el) => el.innerText),
-        );
-      assert.deepEqual(clipped, [], "Labels fit at " + width + "px");
-    }
-    await p.setViewportSize({ width: 375, height: 812 });
-    await click(p, "Show sidebar");
-    assert(await p.locator("#work").evaluate((el) => el.inert));
-    await p.keyboard.press("Escape");
-    assert(
-      await btn(p, "Show sidebar").evaluate(
-        (el) => el === document.activeElement,
+  await p.setViewportSize({ width: 320, height: 460 });
+  await p.goto(base);
+  const signIn = p.getByLabel("Sign-in or invitation link");
+  await signIn.waitFor();
+  await snap(p, "login");
+  assert(
+    await p
+      .locator("#gate")
+      .evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.scrollHeight <= el.clientHeight,
       ),
-    );
-    await btn(p, "Files").focus();
-    await p.keyboard.press("Enter");
-    await btn(p, "Close panel").waitFor();
-    assert(await p.locator("#room").evaluate((el) => el.inert));
-    assert(
-      await p
-        .locator("#panel")
-        .evaluate((el) => el.contains(document.activeElement)),
-    );
-    await p.keyboard.press("Escape");
-    assert(
-      await btn(p, "Files").evaluate((el) => el === document.activeElement),
-    );
-    await p.setViewportSize({ width: 320, height: 320 });
-    await p.locator("#prompt").fill("@Wel");
-    const pick = p.getByRole("option", { name: /Welcome/ });
-    await pick.waitFor();
-    await p.waitForFunction(
-      () =>
-        document.querySelector("#mentions").getBoundingClientRect().top >=
-        document.querySelector("#bar").getBoundingClientRect().bottom,
-    );
-    await p.keyboard.press("Escape");
-    await p.setViewportSize({ width: 375, height: 812 });
-    await click(p, "Ask agent");
-    await click(p, "Message team");
-    const draft = p.locator("#prompt");
-    await draft.fill("A question for the team");
-    await click(p, "Show sidebar");
-    await click(p, "Welcome");
-    await p.locator("#document h2").waitFor();
-    await click(p, "Show sidebar");
-    await click(p, "Workspace");
-    await p.getByText("Start a conversation").waitFor();
-    assert.equal(await draft.inputValue(), "A question for the team");
-    await click(p, "Send");
-    await p.locator("article.entry.message").waitFor();
-    assert.equal(requests.length, 0);
-  } finally {
-    await browser.close();
+    "The sign-in form and owner instructions fit a small window",
+  );
+  await signIn.fill(base + "/#owner=" + link);
+  await click(p, "Sign in");
+  await btn(p, "Explore code").waitFor();
+  for (const [width, height] of [
+    [320, 640],
+    [380, 460],
+    [768, 768],
+    [1220, 800],
+  ]) {
+    await p.setViewportSize({ width, height });
+    const clipped = await p
+      .locator("#starters .ellipsis, #actions .ellipsis, #where > .ellipsis")
+      .evaluateAll((els) =>
+        els
+          .filter(
+            (el) =>
+              el.scrollWidth > el.clientWidth + 1 ||
+              el.clientHeight > parseFloat(getComputedStyle(el).lineHeight) + 1,
+          )
+          .map((el) => el.innerText),
+      );
+    assert.deepEqual(clipped, [], "Labels fit at " + width + "px");
   }
+  await p.setViewportSize({ width: 375, height: 812 });
+  await click(p, "Show sidebar");
+  assert(await p.locator("#work").evaluate((el) => el.inert));
+  await p.keyboard.press("Escape");
+  assert(
+    await btn(p, "Show sidebar").evaluate(
+      (el) => el === document.activeElement,
+    ),
+  );
+  await btn(p, "Files").focus();
+  await p.keyboard.press("Enter");
+  await btn(p, "Close panel").waitFor();
+  assert(await p.locator("#room").evaluate((el) => el.inert));
+  assert(
+    await p
+      .locator("#panel")
+      .evaluate((el) => el.contains(document.activeElement)),
+  );
+  await p.keyboard.press("Escape");
+  assert(await btn(p, "Files").evaluate((el) => el === document.activeElement));
+  await p.setViewportSize({ width: 320, height: 320 });
+  await p.locator("#prompt").fill("@Wel");
+  const pick = p.getByRole("option", { name: /Welcome/ });
+  await pick.waitFor();
+  await p.waitForFunction(
+    () =>
+      document.querySelector("#mentions").getBoundingClientRect().top >=
+      document.querySelector("#bar").getBoundingClientRect().bottom,
+  );
+  await p.keyboard.press("Escape");
+  await p.setViewportSize({ width: 375, height: 812 });
+  await click(p, "Ask agent");
+  await click(p, "Message team");
+  const draft = p.locator("#prompt");
+  await draft.fill("A question for the team");
+  await click(p, "Show sidebar");
+  await click(p, "Welcome");
+  await p.locator("#document h2").waitFor();
+  await click(p, "Show sidebar");
+  await click(p, "Workspace");
+  await p.getByText("Start a conversation").waitFor();
+  assert.equal(await draft.inputValue(), "A question for the team");
+  await click(p, "Send");
+  await p.locator("article.entry.message").waitFor();
+  assert.equal(requests.length, 0);
 });
 
 test("the plan pane compares literal versions and denies stale implementation without touching the discussion", async (t) => {
@@ -599,9 +585,7 @@ test("a tool review arrives beside a touch draft and can be reopened without ans
       calls: [{ name: "bash", args: { command: "printf x\n".repeat(90) } }],
     }),
   });
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 320, height: 568 },
     hasTouch: true,
     colorScheme: "dark",
@@ -684,9 +668,7 @@ test("a tool review arrives beside a touch draft and can be reopened without ans
 
 test("touch and keyboard menus expose actions and omit folds for archived children", async (t) => {
   const { base, link, api } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 1024, height: 768 },
     hasTouch: true,
   });
@@ -734,9 +716,7 @@ test("touch and keyboard menus expose actions and omit folds for archived childr
 
 test("short touch drawers keep same-named decisions distinct and reachable with large text", async (t) => {
   const { base, link, api } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 568, height: 320 },
     hasTouch: true,
   });

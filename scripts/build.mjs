@@ -1,7 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 if (Number(process.versions.node.split(".")[0]) < 22) {
   throw new Error("Use Node.js 22 or newer to build Bloodwaffle.");
@@ -59,7 +69,88 @@ for (const file of files) {
 }
 source.push('        _ => ""', "    }", "}", "");
 
-const staging = await mkdtemp(join(tmpdir(), "bloodwaffle-build-"));
+// Blood keys its incremental compiler cache on the source directory, so CI
+// stages at a fixed path. Other builds use a disposable one.
+const marker = ".bloodwaffle-stage";
+
+// Resolve symlinks in whatever part of the path already exists.
+async function canonical(path) {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return join(await canonical(dirname(path)), basename(path));
+  }
+}
+
+function contains(parent, child) {
+  const path = relative(parent, child);
+  return path !== ".." && !path.startsWith(".." + sep);
+}
+
+// The stage is emptied before each build, so it must never hold the checkout,
+// home or output, or sit among the sources.
+async function checkStage(stage, output) {
+  const root = await canonical(process.cwd());
+  if (
+    contains(stage, root) ||
+    contains(stage, await canonical(homedir())) ||
+    contains(join(root, "src"), stage) ||
+    contains(stage, await canonical(output))
+  )
+    throw new Error("Refusing unsafe BW_BUILD_STAGE: " + stage);
+}
+
+// Only empty a directory that is new, empty or one of ours.
+async function prepareStage(stage) {
+  await mkdir(stage, { recursive: true });
+  const entries = await readdir(stage);
+  if (entries.length && !entries.includes(marker))
+    throw new Error("Refusing to clean unrecognised BW_BUILD_STAGE: " + stage);
+  // The marker goes first and stays, so an interrupted clean can resume.
+  await writeFile(join(stage, marker), "");
+  for (const entry of entries)
+    if (entry !== marker)
+      await rm(join(stage, entry), { recursive: true, force: true });
+}
+
+// Returns the staging directory and how to release it.
+async function claimStage(output) {
+  if (process.env.BW_BUILD_STAGE || process.env.CI === "true") {
+    const stage = await canonical(
+      resolve(process.env.BW_BUILD_STAGE || join(".build", "blood-stage")),
+    );
+    await checkStage(stage, output);
+    const lock = stage + ".lock";
+    await mkdir(dirname(stage), { recursive: true });
+    try {
+      await mkdir(lock);
+      const release = () => rm(lock, { recursive: true, force: true });
+      try {
+        await prepareStage(stage);
+      } catch (error) {
+        await release();
+        throw error;
+      }
+      return { staging: stage, release };
+    } catch (error) {
+      if (error.code !== "EEXIST" || error.path !== lock) throw error;
+      // Another build owns it, or one was killed. Never share the sources.
+      console.warn(
+        "Build stage is locked; using a temporary one. If no build is running, remove " +
+          lock,
+      );
+    }
+  }
+  const staging = await mkdtemp(join(tmpdir(), "bloodwaffle-build-"));
+  return {
+    staging,
+    release: () => rm(staging, { recursive: true, force: true }),
+  };
+}
+
+const output = resolve(process.env.BW_BINARY || "bloodwaffle");
+const { staging, release } = await claimStage(output);
 try {
   for (const path of ["package.blood", "package.lock", "src"]) {
     await cp(path, join(staging, path), { recursive: true });
@@ -67,7 +158,6 @@ try {
   await writeFile(join(staging, "src", "embedded.blood"), source.join("\n"));
   const args = ["build", "--release"];
   // Place the complete executable on the same filesystem as its destination.
-  const output = resolve(process.env.BW_BINARY || "bloodwaffle");
   const publish = await mkdtemp(join(dirname(output), ".bloodwaffle-build-"));
   try {
     const binary = join(publish, "bloodwaffle");
@@ -80,5 +170,5 @@ try {
     await rm(publish, { recursive: true, force: true });
   }
 } finally {
-  await rm(staging, { recursive: true, force: true });
+  await release();
 }

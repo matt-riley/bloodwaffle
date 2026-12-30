@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
-import { agent, setup } from "../fixture.mjs";
 import {
+  agent,
+  setup,
   browserName,
   btn,
   click,
@@ -16,70 +16,64 @@ import {
 
 test("search keeps drafts safe and opens only the selected current result", async (t) => {
   const { base, link } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  const p = await newPage(t, browser, {
+  const p = await newPage(t, {
     viewport: { width: 1024, height: 768 },
   });
   p.setDefaultTimeout(6500);
+  await p.goto(base + "/#owner=" + link);
+  const prompt = p.locator("#prompt");
+  await prompt.fill("Keep this draft");
+  assert.equal(p.url(), base + "/#2");
+  assert.equal(await p.title(), "Workspace · Bloodwaffle");
+  await p.keyboard.press("Control+k");
+  const query = p.getByRole("combobox", { name: "Search", exact: true });
+  const selected = p.getByRole("option", { selected: true });
+  await selected.waitFor();
+  assert(await query.evaluate((el) => document.activeElement === el));
+  await p.keyboard.press("ArrowUp");
+  assert.match(await selected.innerText(), /Welcome/);
+  await snap(p, "search");
+  assert.equal(
+    await query.getAttribute("aria-activedescendant"),
+    await selected.getAttribute("id"),
+  );
+  await p.keyboard.press("ArrowDown");
+  assert.doesNotMatch(await selected.innerText(), /Welcome/);
+  await p.keyboard.press("Escape");
+  assert(await prompt.evaluate((el) => document.activeElement === el));
+  assert.equal(await prompt.inputValue(), "Keep this draft");
+
+  await p.getByRole("button", { name: "Settings", exact: true }).click();
+  const name = p.getByLabel("Display name");
+  await name.fill("Unsaved");
+  await p.keyboard.press("Control+k");
+  assert.equal(await name.inputValue(), "Unsaved");
+  await p.keyboard.press("Escape");
+
+  await p.setViewportSize({ width: 360, height: 690 });
+  await p.keyboard.press("Meta+k");
+  await selected.waitFor();
+  const delay = Promise.withResolvers();
+  await p.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "search" && body.text === "no-match") await delay.promise;
+    await route.continue();
+  });
   try {
-    await p.goto(base + "/#owner=" + link);
-    const prompt = p.locator("#prompt");
-    await prompt.fill("Keep this draft");
-    assert.equal(p.url(), base + "/#2");
-    assert.equal(await p.title(), "Workspace · Bloodwaffle");
-    await p.keyboard.press("Control+k");
-    const query = p.getByRole("combobox", { name: "Search", exact: true });
-    const selected = p.getByRole("option", { selected: true });
-    await selected.waitFor();
-    assert(await query.evaluate((el) => document.activeElement === el));
-    await p.keyboard.press("ArrowUp");
-    assert.match(await selected.innerText(), /Welcome/);
-    await snap(p, "search");
-    assert.equal(
-      await query.getAttribute("aria-activedescendant"),
-      await selected.getAttribute("id"),
+    const pending = p.waitForRequest(
+      (r) => r.url() === base + "/api" && r.postDataJSON()?.text === "no-match",
     );
-    await p.keyboard.press("ArrowDown");
-    assert.doesNotMatch(await selected.innerText(), /Welcome/);
-    await p.keyboard.press("Escape");
-    assert(await prompt.evaluate((el) => document.activeElement === el));
-    assert.equal(await prompt.inputValue(), "Keep this draft");
-
-    await p.getByRole("button", { name: "Settings", exact: true }).click();
-    const name = p.getByLabel("Display name");
-    await name.fill("Unsaved");
-    await p.keyboard.press("Control+k");
-    assert.equal(await name.inputValue(), "Unsaved");
-    await p.keyboard.press("Escape");
-
-    await p.setViewportSize({ width: 360, height: 690 });
-    await p.keyboard.press("Meta+k");
-    await selected.waitFor();
-    const delay = Promise.withResolvers();
-    await p.route("**/api", async (route) => {
-      const body = route.request().postDataJSON();
-      if (body.op === "search" && body.text === "no-match") await delay.promise;
-      await route.continue();
-    });
-    try {
-      const pending = p.waitForRequest(
-        (r) =>
-          r.url() === base + "/api" && r.postDataJSON()?.text === "no-match",
-      );
-      await query.fill("no-match");
-      await pending;
-      await query.press("Enter");
-      assert.equal(await selected.count(), 0);
-    } finally {
-      delay.resolve();
-    }
-    await p.getByText(/No results/).waitFor();
-    await query.fill("Welcome");
+    await query.fill("no-match");
+    await pending;
     await query.press("Enter");
-    await p.locator("#document h2").waitFor();
+    assert.equal(await selected.count(), 0);
   } finally {
-    await browser.close();
+    delay.resolve();
   }
+  await p.getByText(/No results/).waitFor();
+  await query.fill("Welcome");
+  await query.press("Enter");
+  await p.locator("#document h2").waitFor();
 });
 
 test("workspace search separates places and messages, highlights literal matches and rejects stale results", async (t) => {
@@ -247,10 +241,8 @@ test("the keyboard skip path stays short with two or 200 messages and reaches li
   });
   const { id } = await call("prompt", { id: 2, text: "Collect the notes" });
   const snapshot = await done(id);
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   for (const count of [2, 200]) {
-    const page = await newPage(t, browser);
+    const page = await newPage(t);
     page.setDefaultTimeout(6500);
     await page.addInitScript(
       (tok) => localStorage.setItem("bloodwaffle.auth", tok),
@@ -376,9 +368,7 @@ test("the chooser stays anchored and preserves drafts on dismissal", async (t) =
 
 test("the chooser wraps long names and stays reachable across keyboard-sized viewports", async (t) => {
   const { base, link, dir } = await setup(t);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 820, height: 768 },
     hasTouch: true,
   });

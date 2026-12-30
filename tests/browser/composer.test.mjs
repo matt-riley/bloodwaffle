@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { agent, setup } from "../fixture.mjs";
 import {
+  agent,
+  setup,
   browserName,
   btn,
   click,
@@ -33,8 +33,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     join(folder, ".bloodwaffle/prompts/exercise.md"),
     "Run the write test for $1.",
   );
-  const browser = await pw[browserName].launch({ headless: true });
-  const p = await newPage(t, browser, {
+  const p = await newPage(t, {
     viewport: { width: 1320, height: 868 },
   });
   p.setDefaultTimeout(6200);
@@ -148,7 +147,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Sign in on another device");
     const login = await p.getByLabel("Device sign-in link").inputValue();
     await click(p, "Close");
-    const mobile = await newPage(t, browser, {
+    const mobile = await newPage(t, {
       viewport: { width: 375, height: 812 },
     });
     await mobile.goto(login);
@@ -162,8 +161,6 @@ test("blank server setup, project prompts, machine tool approval and device mana
   } catch (e) {
     await capture(p, "failure-setup").catch(() => {});
     throw e;
-  } finally {
-    await browser.close();
   }
 });
 
@@ -172,126 +169,116 @@ test("resend restores unsent text for review without sending or losing a new dra
     respond: (_, turn) =>
       turn === 1 ? { text: "Waiting", hold: true } : { text: "Received." },
   });
-  const browser = await pw[browserName].launch({ headless: true });
-  try {
-    const page = await newPage(t, browser, {
-      viewport: { width: 375, height: 760 },
-    });
-    page.setDefaultTimeout(6000);
-    await page.goto(base + "/#owner=" + link);
-    const prompt = page.locator("#prompt");
-    await prompt.fill("Start");
-    await click(page, "Send");
-    await page.getByText("Waiting", { exact: true }).waitFor();
-    await click(page, "Queue follow-up");
-    await click(page.getByRole("menu"), "Queue follow-up");
-    await prompt.fill("Review the patch");
-    await click(page, "Send");
-    const entry = page.locator(".entry.follow_up");
-    await entry.waitFor();
-    assert.match(await entry.innerText(), /queued/i);
-    const delivery = page.getByRole("button", { name: /· 1 in view/ });
-    await delivery.waitFor({ timeout: 2000 });
-    const token = await browserToken(page);
-    const guest = await api("", {
-      op: "join",
-      name: "Guest",
-      token: (await api(token, { op: "invite", id: 2, role: 2 })).token,
-    });
-    const peer = await anotherDevice(t, page, page.url(), guest.token);
-    await peer.getByRole("button", { name: /· 1 in view/ }).click();
-    const peerList = peer.getByRole("dialog", { name: "Message delivery" });
-    assert.match(await peerList.innerText(), /Review the patch/);
-    await api(token, {
-      op: "privacy",
-      id: Number(new URL(page.url()).hash.slice(1)),
-      flag: true,
-    });
-    await peerList.waitFor({ state: "hidden" });
-    await peer.locator("#transcript").waitFor({ state: "hidden" });
-    assert.doesNotMatch(
-      await peer.locator("body").textContent(),
-      /Review the patch/,
-    );
-    await delivery.press("Enter");
-    const list = page.getByRole("dialog", { name: "Message delivery" });
-    await list.waitFor();
-    assert.match(await list.innerText(), /Follow-up · Queued/);
-    await page.keyboard.press("Escape");
-    await list.waitFor({ state: "hidden" });
-    assert(await delivery.evaluate((node) => node === document.activeElement));
-    await click(page, "Stop agent");
-    await btn(entry, "Edit and resend").waitFor();
-    assert.match(await entry.innerText(), /unsent/i);
-    await page.reload();
-    await prompt.fill("Keep my draft");
-    await delivery.click();
-    assert.match(await list.innerText(), /Follow-up · Unsent/);
-    await list.getByRole("button", { name: /Review the patch/ }).press("Enter");
-    assert(await entry.evaluate((node) => node === document.activeElement));
-    assert.equal(await prompt.inputValue(), "Keep my draft");
-    await click(entry, "Edit and resend");
-    assert.equal(await prompt.inputValue(), "Keep my draft");
-    await prompt.fill("");
-    await click(entry, "Edit and resend");
-    assert.equal(await prompt.inputValue(), "Review the patch");
-    assert.equal(requests.length, 1);
-    await prompt.fill("Review the patch carefully");
-    await click(page, "Send");
-    await page.getByText("Received.", { exact: true }).waitFor();
-    assert.equal(requests.length, 2);
-    assert.equal(requests[1].at(-1).content, "Review the patch carefully");
-    assert(!requests[1].some((m) => m.content === "Review the patch"));
-  } finally {
-    await browser.close();
-  }
+  const page = await newPage(t, {
+    viewport: { width: 375, height: 760 },
+  });
+  page.setDefaultTimeout(6000);
+  await page.goto(base + "/#owner=" + link);
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Start");
+  await click(page, "Send");
+  await page.getByText("Waiting", { exact: true }).waitFor();
+  await click(page, "Queue follow-up");
+  await click(page.getByRole("menu"), "Queue follow-up");
+  await prompt.fill("Review the patch");
+  await click(page, "Send");
+  const entry = page.locator(".entry.follow_up");
+  await entry.waitFor();
+  assert.match(await entry.innerText(), /queued/i);
+  const delivery = page.getByRole("button", { name: /· 1 in view/ });
+  await delivery.waitFor({ timeout: 2000 });
+  const token = await browserToken(page);
+  const guest = await api("", {
+    op: "join",
+    name: "Guest",
+    token: (await api(token, { op: "invite", id: 2, role: 2 })).token,
+  });
+  const peer = await anotherDevice(t, page, page.url(), guest.token);
+  await peer.getByRole("button", { name: /· 1 in view/ }).click();
+  const peerList = peer.getByRole("dialog", { name: "Message delivery" });
+  assert.match(await peerList.innerText(), /Review the patch/);
+  await api(token, {
+    op: "privacy",
+    id: Number(new URL(page.url()).hash.slice(1)),
+    flag: true,
+  });
+  await peerList.waitFor({ state: "hidden" });
+  await peer.locator("#transcript").waitFor({ state: "hidden" });
+  assert.doesNotMatch(
+    await peer.locator("body").textContent(),
+    /Review the patch/,
+  );
+  await delivery.press("Enter");
+  const list = page.getByRole("dialog", { name: "Message delivery" });
+  await list.waitFor();
+  assert.match(await list.innerText(), /Follow-up · Queued/);
+  await page.keyboard.press("Escape");
+  await list.waitFor({ state: "hidden" });
+  assert(await delivery.evaluate((node) => node === document.activeElement));
+  await click(page, "Stop agent");
+  await btn(entry, "Edit and resend").waitFor();
+  assert.match(await entry.innerText(), /unsent/i);
+  await page.reload();
+  await prompt.fill("Keep my draft");
+  await delivery.click();
+  assert.match(await list.innerText(), /Follow-up · Unsent/);
+  await list.getByRole("button", { name: /Review the patch/ }).press("Enter");
+  assert(await entry.evaluate((node) => node === document.activeElement));
+  assert.equal(await prompt.inputValue(), "Keep my draft");
+  await click(entry, "Edit and resend");
+  assert.equal(await prompt.inputValue(), "Keep my draft");
+  await prompt.fill("");
+  await click(entry, "Edit and resend");
+  assert.equal(await prompt.inputValue(), "Review the patch");
+  assert.equal(requests.length, 1);
+  await prompt.fill("Review the patch carefully");
+  await click(page, "Send");
+  await page.getByText("Received.", { exact: true }).waitFor();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].at(-1).content, "Review the patch carefully");
+  assert(!requests[1].some((m) => m.content === "Review the patch"));
 });
 
 test("the composer retries a lost team message response without creating a second session", async (t) => {
   const { base, api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const invite = await api(token, { op: "invite", id: 2, role: 2 });
-  const browser = await pw[browserName].launch({ headless: true });
-  try {
-    const page = await newPage(t, browser);
-    page.setDefaultTimeout(5000);
-    let dropped,
-      posts = 0,
-      creates = 0;
-    await page.route("**/api", async (route) => {
-      const body = route.request().postDataJSON();
-      if (body.op === "create") creates++;
-      if (body.op === "message") {
-        posts++;
-        if (!dropped) {
-          dropped = body;
-          allowApiFailure(page, "message");
-          await route.fetch();
-          return route.abort("failed");
-        }
-        assert.deepEqual(body, dropped);
+  const page = await newPage(t);
+  page.setDefaultTimeout(5000);
+  let dropped,
+    posts = 0,
+    creates = 0;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "create") creates++;
+    if (body.op === "message") {
+      posts++;
+      if (!dropped) {
+        dropped = body;
+        allowApiFailure(page, "message");
+        await route.fetch();
+        return route.abort("failed");
       }
-      return route.continue();
-    });
-    await page.goto(base + "/#invite=" + invite.token);
-    await page.getByLabel("Your name").fill("Taylor");
-    await click(page, "Accept invitation");
-    await page.locator("#prompt").fill("One room only");
-    await click(page, "Send");
-    await page.locator(".entry.message").waitFor();
-    assert.equal(creates, 0);
-    assert.equal(posts, 2);
-    const sessions = (await api(token, { op: "state" })).rows.filter(
-      (p) => p.kind === "session",
-    );
-    assert.equal(sessions.length, 1);
-    assert.equal(
-      (await api(token, { op: "state", id: sessions[0].id })).events.length,
-      1,
-    );
-  } finally {
-    await browser.close();
-  }
+      assert.deepEqual(body, dropped);
+    }
+    return route.continue();
+  });
+  await page.goto(base + "/#invite=" + invite.token);
+  await page.getByLabel("Your name").fill("Taylor");
+  await click(page, "Accept invitation");
+  await page.locator("#prompt").fill("One room only");
+  await click(page, "Send");
+  await page.locator(".entry.message").waitFor();
+  assert.equal(creates, 0);
+  assert.equal(posts, 2);
+  const sessions = (await api(token, { op: "state" })).rows.filter(
+    (p) => p.kind === "session",
+  );
+  assert.equal(sessions.length, 1);
+  assert.equal(
+    (await api(token, { op: "state", id: sessions[0].id })).events.length,
+    1,
+  );
 });
 
 test("manual skills are offered as leading commands and show their expansion in the transcript", async (t) => {

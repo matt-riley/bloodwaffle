@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as pw from "playwright";
 import { join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
-import { agent, repository, until } from "../fixture.mjs";
+import { repository, until } from "../fixture.mjs";
 import {
+  agent,
   browserName,
   btn,
   click,
@@ -45,76 +45,67 @@ test("a streaming turn leaves another client's document intact without repeated 
   });
   const text = "# Poll fixture\n\n" + "fixture-101 ".repeat(12000);
   await call("edit", { id: 3, version: 1, text });
-  const browser = await pw[browserName].launch({ headless: true });
-  try {
-    const page = await newPage(t, browser, {});
-    await page.addInitScript((token) => {
-      localStorage.setItem("bloodwaffle.auth", token);
-      window.documentRenders = 0;
-      const { get, set } = Object.getOwnPropertyDescriptor(
-        Element.prototype,
-        "innerHTML",
-      );
-      Object.defineProperty(HTMLTemplateElement.prototype, "innerHTML", {
-        get,
-        set(value) {
-          if (value.includes("Poll fixture")) window.documentRenders++;
-          set.call(this, value);
-        },
-      });
-    }, guest.token);
-    const responses = [];
-    page.on("response", async (r) => {
-      if (r.status() !== 200 || !r.url().endsWith("/api")) return;
-      const request = r.request().postDataJSON();
-      if (request.op !== "state" || request.id !== 3) return;
-      const bytes = await r.body();
-      responses.push({ bytes: bytes.length, state: JSON.parse(bytes) });
+  const page = await newPage(t, {});
+  await page.addInitScript((token) => {
+    localStorage.setItem("bloodwaffle.auth", token);
+    window.documentRenders = 0;
+    const { get, set } = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "innerHTML",
+    );
+    Object.defineProperty(HTMLTemplateElement.prototype, "innerHTML", {
+      get,
+      set(value) {
+        if (value.includes("Poll fixture")) window.documentRenders++;
+        set.call(this, value);
+      },
     });
-    await page.goto(base + "/#3");
-    const doc = page.locator("#document article");
-    await doc.locator("h2").waitFor();
-    assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
-    const { id } = await call("prompt", { id: 2, text: "Stream here" });
-    await until(() => stream);
-    await until(() => responses.length >= 2);
-    for (const chunk of [" one", " two", " three"]) {
-      const before = responses.length;
-      stream(chunk);
-      await until(async () =>
-        (await call("state", { id })).live.partial.endsWith(chunk),
-      );
-      await until(() => responses.length > before);
-    }
-    const bytes = responses
-      .slice(1, 5)
-      .reduce((total, r) => total + r.bytes, 0);
-    const renders = await page.evaluate(() => window.documentRenders);
-    t.diagnostic(
-      "Four unrelated updates used " +
-        bytes +
-        " bytes, total document renders " +
-        renders,
+  }, guest.token);
+  const responses = [];
+  page.on("response", async (r) => {
+    if (r.status() !== 200 || !r.url().endsWith("/api")) return;
+    const request = r.request().postDataJSON();
+    if (request.op !== "state" || request.id !== 3) return;
+    const bytes = await r.body();
+    responses.push({ bytes: bytes.length, state: JSON.parse(bytes) });
+  });
+  await page.goto(base + "/#3");
+  const doc = page.locator("#document article");
+  await doc.locator("h2").waitFor();
+  assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
+  const { id } = await call("prompt", { id: 2, text: "Stream here" });
+  await until(() => stream);
+  await until(() => responses.length >= 2);
+  for (const chunk of [" one", " two", " three"]) {
+    const before = responses.length;
+    stream(chunk);
+    await until(async () =>
+      (await call("state", { id })).live.partial.endsWith(chunk),
     );
-    assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
-    assert(responses[1].state.rows.some((row) => row.id === id && row.running));
-    assert(
-      responses
-        .slice(1, 5)
-        .every(
-          (r) => r.state.unchangedContent && !r.state.html && !r.state.text,
-        ),
-    );
-    assert.equal(renders, 1);
-    await call("edit", { id: 3, version: 2, text: "# Replaced" });
-    await doc.getByText("Replaced", { exact: true }).waitFor();
-    await call("grant", { id: 2, subject: guest.id, role: 0 });
-    await page.getByText("No spaces are shared", { exact: false }).waitFor();
-    assert.equal(await page.locator("#document").textContent(), "");
-    await call("abort", { id });
-  } finally {
-    await browser.close();
+    await until(() => responses.length > before);
   }
+  const bytes = responses.slice(1, 5).reduce((total, r) => total + r.bytes, 0);
+  const renders = await page.evaluate(() => window.documentRenders);
+  t.diagnostic(
+    "Four unrelated updates used " +
+      bytes +
+      " bytes, total document renders " +
+      renders,
+  );
+  assert.equal(await doc.locator("h2").textContent(), "Poll fixture");
+  assert(responses[1].state.rows.some((row) => row.id === id && row.running));
+  assert(
+    responses
+      .slice(1, 5)
+      .every((r) => r.state.unchangedContent && !r.state.html && !r.state.text),
+  );
+  assert.equal(renders, 1);
+  await call("edit", { id: 3, version: 2, text: "# Replaced" });
+  await doc.getByText("Replaced", { exact: true }).waitFor();
+  await call("grant", { id: 2, subject: guest.id, role: 0 });
+  await page.getByText("No spaces are shared", { exact: false }).waitFor();
+  assert.equal(await page.locator("#document").textContent(), "");
+  await call("abort", { id });
 });
 
 test("a run of reads keeps its evidence, selection and copy target as the next step arrives", async (t) => {

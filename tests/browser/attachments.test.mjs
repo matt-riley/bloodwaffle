@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { agent, until } from "../fixture.mjs";
+import { until } from "../fixture.mjs";
 import {
+  agent,
   btn,
   click,
   allowApiFailure,

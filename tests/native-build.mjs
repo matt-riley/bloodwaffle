@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 
 const files = (dir) =>
   readdirSync(dir)
@@ -17,6 +18,9 @@ const args = [
   "-target",
   "arm64-apple-macosx26.0",
   "-whole-module-optimization",
+  // Generate code in parallel. The front end still sees the whole module.
+  "-num-threads",
+  String(availableParallelism()),
   "-Onone",
   ...files("mac/Swift/Models"),
   ...files("mac/Swift/Services"),
@@ -36,7 +40,10 @@ const args = [
 // source list invalidate the harness without tracking unrelated app edits.
 if (process.argv[2] === "--cache-key") {
   const hash = createHash("sha256");
-  hash.update(JSON.stringify(args));
+  // The core count differs between machines without changing the harness. This
+  // file, hashed below, covers how it is passed.
+  const threads = args.indexOf("-num-threads") + 1;
+  hash.update(JSON.stringify(args.toSpliced(threads, 1)));
   hash.update(readFileSync(new URL(import.meta.url)));
   hash.update(execFileSync("xcodebuild", ["-version"]));
   hash.update(execFileSync("xcrun", ["swiftc", "--version"]));

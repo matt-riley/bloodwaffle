@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as pw from "playwright";
 import { join } from "node:path";
-import { setup, until } from "../fixture.mjs";
+import { until } from "../fixture.mjs";
 import {
+  setup,
   browserName,
   btn,
   click,
@@ -15,10 +15,8 @@ import {
 } from "./helpers.mjs";
 
 test("a rejected link keeps the sign-in form readable and focused with large text", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base } = await setup(t);
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 320, height: 568 },
     hasTouch: true,
     reducedMotion: "reduce",
@@ -71,10 +69,8 @@ test("a rejected link keeps the sign-in form readable and focused with large tex
 
 for (const failure of ["denied reads", "quota exceeded"])
   test("a single sign-in works in memory with " + failure, async (t) => {
-    const browser = await pw[browserName].launch();
-    t.after(() => browser.close());
     const { base, link, requests } = await setup(t);
-    const page = await newPage(t, browser);
+    const page = await newPage(t);
     page.setDefaultTimeout(6500);
     await page.addInitScript((failure) => {
       if (failure === "denied reads") {
@@ -273,10 +269,8 @@ test("cold navigation retries the requested document, pauses and allows a manual
 });
 
 test("retry after a completed sign-in never reuses a one-use link or retries an expired one", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, link } = await setup(t);
-  const page = await newPage(t, browser);
+  const page = await newPage(t);
   page.setDefaultTimeout(6500);
   let joins = 0,
     states = 0;
@@ -401,12 +395,10 @@ test("history restores the route on refused edits and strips one-use links", asy
 });
 
 test("a stale invitation login can retry in place with a name", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const invitation = await api(token, { op: "invite", id: 2, role: 2 });
-  const page = await newPage(t, browser);
+  const page = await newPage(t);
   page.setDefaultTimeout(5000);
   await page.addInitScript(() =>
     localStorage.setItem("bloodwaffle.auth", "expired"),
@@ -484,9 +476,7 @@ test("sign out asks before losing work and forced expiry purges it", async (t) =
 
 test("review width controls support a coarse pointer with storage blocked", async (t) => {
   const { base, link } = await setup(t);
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     hasTouch: true,
     viewport: { width: 1280, height: 800 },
   });
@@ -632,10 +622,8 @@ test("reconnecting with no state changes keeps the last known disk warning", asy
 });
 
 test("appearance resolves before the app loads and follows only the selected source", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, link } = await setup(t);
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     colorScheme: "dark",
     reducedMotion: "reduce",
   });
@@ -830,10 +818,8 @@ test("appearance resolves before the app loads and follows only the selected sou
 });
 
 test("denied local storage leaves appearance usable in memory", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, link } = await setup(t);
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     colorScheme: "dark",
     hasTouch: true,
   });

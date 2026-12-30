@@ -1,10 +1,36 @@
 import assert from "node:assert/strict";
+import { after } from "node:test";
 import * as pw from "playwright";
 import { join } from "node:path";
 import { mkdir } from "node:fs/promises";
-import { agent, setup, repository, until } from "../fixture.mjs";
+import { agent as startAgent, setup as startSite, until } from "../fixture.mjs";
 
 export const browserName = process.env.BW_BROWSER || "chromium";
+// One browser process serves every test in this process. Each test isolates its
+// storage, permissions and emulation in contexts of its own.
+let launched = Promise.resolve();
+function getBrowser() {
+  launched = launched
+    .catch(() => {})
+    .then((browser) =>
+      browser?.isConnected() ? browser : pw[browserName].launch(),
+    );
+  return launched;
+}
+after(async () => (await launched.catch(() => {}))?.close());
+// Hooks run in registration order. Register before the fixture's own, so pages
+// close while their server is still listening.
+const owned = new WeakMap();
+function contexts(t) {
+  let list = owned.get(t);
+  if (!list) {
+    owned.set(t, (list = []));
+    t.after(() => Promise.all(list.map((context) => context.close())));
+  }
+  return list;
+}
+export const setup = (t, options) => (contexts(t), startSite(t, options));
+export const agent = (t, options) => (contexts(t), startAgent(t, options));
 export const btn = (page, name) =>
   page
     .getByRole("button", { name, exact: true })
@@ -46,8 +72,10 @@ export function allowApiFailure(page, op, status) {
   };
   page.on(event, record);
 }
-export async function newPage(t, browser, options) {
-  const context = await browser.newContext(options);
+export async function newPage(t, options) {
+  const open = contexts(t);
+  const context = await (await getBrowser()).newContext(options);
+  open.push(context);
   const errors = [],
     messages = [];
   context.on("page", (page) => allowances.set(page, []));
@@ -101,10 +129,8 @@ export const snap = async (page, name) => {
 };
 
 export async function ownerPage(t, options) {
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const fixture = await setup(t, options);
-  const page = await newPage(t, browser);
+  const [, fixture] = await Promise.all([getBrowser(), setup(t, options)]);
+  const page = await newPage(t);
   page.setDefaultTimeout(6500);
   await page.goto(fixture.base + "/#owner=" + fixture.link);
   await page.getByText("What shall we build?").waitFor();
@@ -124,9 +150,7 @@ export async function readingPage(
   });
   const { id } = await call("prompt", { id: 2, text: "Check the change." });
   const original = await done(id);
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, options);
+  const page = await newPage(t, options);
   page.setDefaultTimeout(6500);
   await page.addInitScript((token) => {
     localStorage.setItem("bloodwaffle.auth", token);
@@ -198,7 +222,7 @@ export async function restoreText(page) {
 export const browserToken = (page) =>
   page.evaluate(() => localStorage.getItem("bloodwaffle.auth"));
 export async function anotherDevice(t, page, url, token, prepare) {
-  const other = await newPage(t, page.context().browser());
+  const other = await newPage(t);
   other.setDefaultTimeout(6500);
   await other.addInitScript(
     (value) => localStorage.setItem("bloodwaffle.auth", value),

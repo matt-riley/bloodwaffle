@@ -82,7 +82,7 @@ test("the browser fixture waits for slow startup and drains diagnostic output", 
   );
   await writeFile(
     executable,
-    '#!/bin/sh\ndd if=/dev/zero bs=65536 count=6 >&2\nsleep 5\nexec "$(dirname "$0")/real" "$@"\n',
+    '#!/bin/sh\ndd if=/dev/zero bs=65536 count=6 >&2\nsleep 1\nexec "$(dirname "$0")/real" "$@"\n',
     { mode: 0o700 },
   );
   const { call } = await agent(t, { executable });

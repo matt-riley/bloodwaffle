@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as pw from "playwright";
 import { join } from "node:path";
 import { writeFile } from "node:fs/promises";
-import { agent, until } from "../fixture.mjs";
+import { until } from "../fixture.mjs";
 import {
+  agent,
   browserName,
   btn,
   click,
@@ -33,9 +33,7 @@ test("desktop workspace geometry stays stable across the former magnification th
   await done(id);
   const title = "Build verification and release notes ".repeat(3).trim();
   await call("rename", { id, name: title });
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, { reducedMotion: "reduce" });
+  const page = await newPage(t, { reducedMotion: "reduce" });
   page.setDefaultTimeout(6500);
   await page.addInitScript(
     (token) => localStorage.setItem("bloodwaffle.auth", token),
@@ -347,7 +345,10 @@ test("owner confirmation uses the original directory while members can still pai
   await click(page, "Grant machine access");
   assert.equal((await response).status(), 409);
   await page.getByText(/Access changed/).waitFor();
-  await page.getByText("Renamed", { exact: true }).waitFor();
+  await page
+    .getByRole("dialog")
+    .getByText("Renamed", { exact: true })
+    .waitFor();
   assert.equal((await api(guest.token, { op: "state", id: 2 })).work, false);
   await api(guest.token, { op: "profile", name: "Reader" });
   allowApiFailure(page, "pair", 409);

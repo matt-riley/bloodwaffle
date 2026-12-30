@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
-import { agent, repository, until } from "../fixture.mjs";
+import { repository, until } from "../fixture.mjs";
 import {
+  agent,
   browserName,
   btn,
   click,
@@ -29,9 +29,7 @@ test("delivery inspection follows the visible records through a lost reply and a
     name: "Delivery",
     kind: "session",
   });
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 320, height: 568 },
     hasTouch: true,
     colorScheme: "dark",
@@ -603,10 +601,8 @@ test("the turn outcome and recorded evidence stay separate from the current chec
   await repository(folder);
   const { id } = await call("prompt", { id: 2, text: "Report progress" });
   await done(id);
-  const browser = await pw[browserName].launch({ headless: true });
-  t.after(() => browser.close());
   const open = async (credential) => {
-    const page = await newPage(t, browser, {
+    const page = await newPage(t, {
       viewport: { width: 320, height: 568 },
       reducedMotion: "reduce",
     });

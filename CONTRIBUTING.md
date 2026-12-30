@@ -61,14 +61,21 @@ With a local Docker Engine and Compose, `sh tests/compose.sh` checks the disposa
 
 [CI](.github/workflows/ci.yml) runs the shared [checks](.github/workflows/checks.yml). They test Linux on x86-64 and ARM64. Chromium and WebKit run independently against the packaged Linux server. Run `node --test tests/ci-server.mjs tests/sampling.test.mjs` to exercise the server as in CI. The sampling test has its own process so other fixtures cannot interrupt its progress checks. Use `node --test --test-concurrency=1 tests/server.test.mjs tests/sampling.test.mjs` for serial debugging.
 
-The [Mac target selector](scripts/mac-ci.mjs) checks the current and previous names of changed files on PRs into `main` and `griddle/**`. Use the latter prefix for stacked Griddle branches so each layer runs CI and Blood scan before the stack merges.
+The [job selector](scripts/ci-select.mjs) checks the current and previous names of changed files on PRs into `main` and `griddle/**`. Use the latter prefix for stacked Griddle branches so each layer runs CI and Blood scan before the stack merges. The `CI gate` check fails unless every selected job passed. Anything the selector doesn't recognise runs every job, as do pushes to `main`, merge groups and release rebuilds.
 
-| Change | Mac checks |
+| Change | Jobs, besides formatting and release logic |
 | --- | --- |
-| Draft or documentation only | None. Marking a draft ready starts a fresh check. |
-| All other changes, pushes to `main` and release rebuilds | Apple silicon build and packaged app tests |
+| Documentation and release logic tests | None |
+| Web client files that only the browser reads, and browser tests | Linux x86-64 build and browser tests |
+| Mac app and its tests | Mac |
+| Container files | Docker Compose |
+| Anything else | All |
 
-Each selected archive runs on matching hardware. Build archives and signed Mac artifacts expire after seven days in Actions. The Mac window test binary expires after one day. Run `node --test tests/toolchain.test.mjs tests/workflow.test.mjs` after changing the selector or job conditions.
+Drafts never run the Mac job; marking one ready selects again. Changing a PR's base branch runs the checks again, but editing its title or description runs nothing.
+
+Pull requests from this repository share compiled Swift UI and the integration harness through the `ci-cache` package in GHCR. This gives the Mac job `packages: write`, so code in such a PR could publish a package or plant a cache entry that another PR restores. Forks, pushes and releases never read or write it.
+
+Each selected archive runs on matching hardware. Build archives and signed Mac artifacts expire after seven days in Actions. The Mac window test binary expires after one day. Run `node --test tests/ci-select.test.mjs tests/toolchain.test.mjs tests/workflow.test.mjs` after changing the selector or job conditions. The browser job runs in the Playwright image, so update its tag and digest with the `playwright` version.
 
 ### Blood scan
 

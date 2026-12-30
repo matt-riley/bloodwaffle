@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile, mkdir, writeFile, unlink } from "node:fs/promises";
-import { agent, setup, repository, until } from "../fixture.mjs";
+import { repository, until } from "../fixture.mjs";
 import {
+  agent,
+  setup,
   browserName,
   btn,
   click,
@@ -135,102 +136,103 @@ test("a person can plan, review, revise and approve from the workspace", async (
       if (turn === 5) return { text: "The shell syntax check passed." };
     },
   });
-  const browser = await pw[browserName].launch({ headless: true });
-  const page = await newPage(t, browser, {
+  const page = await newPage(t, {
     viewport: { width: 1100, height: 780 },
   });
   page.setDefaultTimeout(7500);
-  try {
-    await page.goto(base + "/#owner=" + link);
-    await page.getByText("What shall we build?").waitFor();
-    await click(page, "Plan");
-    const prompt = page.locator("#prompt");
-    assert.equal(await prompt.inputValue(), "/plan ");
-    await prompt.pressSequentially("Add project conventions");
-    await click(page, "Send");
-    await btn(page, "Review plan").waitFor();
-    await snap(page, "planning");
-    await click(page, "Review plan");
-    await click(page, "Revise plan");
-    assert.equal(await prompt.inputValue(), "/plan ");
-    await prompt.fill("");
-    await click(page, "Review plan");
-    await page.setViewportSize({ width: 320, height: 640 });
-    await click(page, "Open plan document");
-    await click(page, "Edit");
-    await snap(page, "mobile-editor");
-    assert(
-      await page
-        .locator("#document")
-        .evaluate(
-          (el) =>
-            el.scrollWidth <= el.clientWidth &&
-            el.querySelector('[data-act="save-doc"]').getBoundingClientRect()
-              .right <= el.getBoundingClientRect().right,
-        ),
-      "Editor toolbar, including Save, fits the narrowest screen",
-    );
-    assert.equal(
-      await page.locator("#editor").evaluate((el) => el.scrollTop),
-      0,
-    );
-    assert.equal(await btn(page, "Review v1").count(), 0);
+  await page.goto(base + "/#owner=" + link);
+  await page.getByText("What shall we build?").waitFor();
+  await click(page, "Plan");
+  const prompt = page.locator("#prompt");
+  assert.equal(await prompt.inputValue(), "/plan ");
+  await prompt.pressSequentially("Add project conventions");
+  await click(page, "Send");
+  await btn(page, "Review plan").waitFor();
+  await snap(page, "planning");
+  await click(page, "Review plan");
+  await click(page, "Revise plan");
+  assert.equal(await prompt.inputValue(), "/plan ");
+  await prompt.fill("");
+  await click(page, "Review plan");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await click(page, "Open plan document");
+  await click(page, "Edit");
+  await snap(page, "mobile-editor");
+  assert(
     await page
-      .getByLabel("Edit document")
-      .fill(
-        "# Team conventions\n\nCheck before committing.\n\n## Verification\n\nRead the file.",
-      );
-    await click(page, "Save");
-    await btn(page, "Review v2").waitFor();
-    await page.setViewportSize({ width: 360, height: 690 });
-    await snap(page, "review-plan");
-    await click(page, "Review v2");
-    const d = page.getByRole("dialog");
-    await d.getByText(/Check before committing/).waitFor();
-    await click(d, "Approve v2 and implement");
-    await toolReview(page, "Write this file?").click();
-    await d.getByText(/control file/).waitFor();
-    await snap(page, "guardrail");
-    await click(d, "Allow once");
-    await page.locator("details.tool").waitFor();
-    assert.equal(
-      await readFile(join(folder, "AGENTS.md"), "utf8"),
-      "Check before committing.",
-    );
-    await click(page, "Ask agent");
-    await btn(page.getByRole("menu"), "Plan").waitFor();
-    await page.keyboard.press("Escape");
-    await prompt.fill("Make a check script and check its syntax");
-    await click(page, "Send");
-    const report = page.locator(".entry.verification");
-    await report.waitFor();
-    assert.match(await report.innerText(), /Passed.*bash -n check\.sh/);
-    await page.locator("#toast").waitFor({ state: "hidden" });
-    await page.setViewportSize({ width: 320, height: 640 });
-    const actions = page.locator("#actions");
-    assert(
-      await actions.evaluate(
+      .locator("#document")
+      .evaluate(
         (el) =>
           el.scrollWidth <= el.clientWidth &&
-          el.querySelector("button[type=submit]").offsetHeight === 36 &&
-          el.clientHeight <= 42,
+          el.querySelector('[data-act="save-doc"]').getBoundingClientRect()
+            .right <= el.getBoundingClientRect().right,
       ),
-      "Session controls should fit on one line",
+    "Editor toolbar, including Save, fits the narrowest screen",
+  );
+  assert.equal(await page.locator("#editor").evaluate((el) => el.scrollTop), 0);
+  assert.equal(await btn(page, "Review v1").count(), 0);
+  await page
+    .getByLabel("Edit document")
+    .fill(
+      "# Team conventions\n\nCheck before committing.\n\n## Verification\n\nRead the file.",
     );
-    await click(page, "Ask agent");
-    await page
-      .getByRole("menu")
-      .getByText(/Project folder/)
-      .waitFor();
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => {
-      const log = document.querySelector("#transcript");
-      return log.scrollHeight - log.clientHeight - log.scrollTop < 4;
-    });
-    await snap(page, "verified");
-  } finally {
-    await browser.close();
-  }
+  await click(page, "Save");
+  await btn(page, "Review v2").waitFor();
+  await page.setViewportSize({ width: 360, height: 690 });
+  await snap(page, "review-plan");
+  await click(page, "Review v2");
+  const d = page.getByRole("dialog");
+  await d.getByText(/Check before committing/).waitFor();
+  await click(d, "Approve v2 and implement");
+  await toolReview(page, "Write this file?").click();
+  await d.getByText(/control file/).waitFor();
+  await snap(page, "guardrail");
+  await click(d, "Allow once");
+  await page.locator("details.tool").waitFor();
+  assert.equal(
+    await readFile(join(folder, "AGENTS.md"), "utf8"),
+    "Check before committing.",
+  );
+  await click(page, "Ask agent");
+  await btn(page.getByRole("menu"), "Plan").waitFor();
+  await page.keyboard.press("Escape");
+  await prompt.fill("Make a check script and check its syntax");
+  await click(page, "Send");
+  const report = page.locator(".entry.verification");
+  await report.waitFor();
+  assert.match(await report.innerText(), /Passed.*bash -n check\.sh/);
+  await page.locator("#toast").waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 320, height: 640 });
+  const actions = page.locator("#actions");
+  assert(
+    await actions.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth &&
+        el.querySelector("button[type=submit]").offsetHeight === 36 &&
+        el.clientHeight <= 42,
+    ),
+    "Session controls should fit on one line",
+  );
+  // A relayout while the turn streams can leave the transcript a few pixels
+  // short of its end, where the reader stops following. Start from the end,
+  // so that the check below covers the menu and nothing earlier.
+  await page
+    .locator(".entry.assistant")
+    .getByText("The shell syntax check passed.")
+    .waitFor();
+  const latest = btn(page, "Latest");
+  if (await latest.isVisible()) await latest.click();
+  await click(page, "Ask agent");
+  await page
+    .getByRole("menu")
+    .getByText(/Project folder/)
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => {
+    const log = document.querySelector("#transcript");
+    return log.scrollHeight - log.clientHeight - log.scrollTop < 4;
+  });
+  await snap(page, "verified");
 });
 
 test("workspace commands use normal review and creation routes and honour direct grants and revocation", async (t) => {

@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as pw from "playwright";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { agent, setup, until } from "../fixture.mjs";
+import { until } from "../fixture.mjs";
 import {
+  agent,
+  setup,
   browserName,
   btn,
   click,
@@ -190,8 +191,6 @@ test("widget presence continues during motion and downloads strip leading dots a
 });
 
 test("losing access elsewhere preserves this draft, widget and document attachment", async (t) => {
-  const browser = await pw[browserName].launch();
-  t.after(() => browser.close());
   const { base, link, api } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const guest = await api("", {
@@ -206,7 +205,7 @@ test("losing access elsewhere preserves this draft, widget and document attachme
     id: 2,
     name: "Elsewhere",
   });
-  const page = await newPage(t, browser);
+  const page = await newPage(t);
   page.setDefaultTimeout(6500);
   await page.addInitScript(
     (value) => localStorage.setItem("bloodwaffle.auth", value),
