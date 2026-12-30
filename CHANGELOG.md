@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.2.2](https://github.com/matt-riley/bloodwaffle/compare/v0.2.1...v0.2.2) (2026-12-30)
+
+
+### Features
+
+* **mac:** keep location and available actions in the owning window toolbar ([3a54f33](https://github.com/matt-riley/bloodwaffle/commit/3a54f33915bcdd88aa4cf191b058004259d32534))
+* **mac:** keep the conversation mounted beside responsive workspace panes ([4cf05c5](https://github.com/matt-riley/bloodwaffle/commit/4cf05c5d9895317e7a6f27a62a74c754ad673cf9))
+* **mac:** route sidebar decisions and keep source list order stable ([217662a](https://github.com/matt-riley/bloodwaffle/commit/217662abc4c2ddbf570fa04d681668c0f14fa652))
+* **mac:** unify workspace search and project result navigation ([c954c09](https://github.com/matt-riley/bloodwaffle/commit/c954c0918cdb5582205af3d902277a7ab7b453c4))
+* **web:** anchor short choices and restore focus after dismissal ([bd0bd33](https://github.com/matt-riley/bloodwaffle/commit/bd0bd33c6b5760eb5f60855ce0b76c9d623df058))
+* **web:** resize review alongside the current conversation and return safely ([67ec77e](https://github.com/matt-riley/bloodwaffle/commit/67ec77eedc4c2a658506ecbf81cf7bd33a6c191a))
+* **web:** search places and messages and discover available commands ([6c3f57c](https://github.com/matt-riley/bloodwaffle/commit/6c3f57c92dbae4b7f74501097e8f593933185893))
+* **web:** shorten keyboard navigation and confirm discarding named edits ([4ddc0f2](https://github.com/matt-riley/bloodwaffle/commit/4ddc0f23fa66c886714c46260abc40f2fce5f3a0))
+* **web:** surface eligible decisions and keep the workspace tree stable ([e5b4b78](https://github.com/matt-riley/bloodwaffle/commit/e5b4b782d6adc88c232d6b134ce7511edc17f1ec))
+
+
+### Bug Fixes
+
+* **mac:** bind pane sliders directly for Swift 6.2 ([d238f23](https://github.com/matt-riley/bloodwaffle/commit/d238f23bcfdeb2003a0d0b82ba2f3ef953b2e2cd))
+* **mac:** compile the app icon from the active checkout ([b124791](https://github.com/matt-riley/bloodwaffle/commit/b1247912e59292adda3e5364a68acc84bb20a473))
+* **mac:** compile the app icon from the active checkout ([a314a4c](https://github.com/matt-riley/bloodwaffle/commit/a314a4c1cda351eb52dc4efda66ebcd0816ae416))
+* **mac:** expose adjustable panes and announce settled search results ([fc80db6](https://github.com/matt-riley/bloodwaffle/commit/fc80db605985c29c55f116a144b7126e3ab6f010))
+* **mac:** keep a revealed message in view as panes resize ([f638a64](https://github.com/matt-riley/bloodwaffle/commit/f638a6408b6a866a41b3b12181d205c619270bb8))
+* **mac:** keep a revealed message in view as panes resize ([2071ae9](https://github.com/matt-riley/bloodwaffle/commit/2071ae951612379bc53ccf4025b5291822ad22f7))
+* **mac:** keep search selection visible with a pale highlight ([a51a032](https://github.com/matt-riley/bloodwaffle/commit/a51a0326ae771d66a1d78dc7f063482815401af3))
+* **mac:** keep search selection visible with a pale highlight ([15a5989](https://github.com/matt-riley/bloodwaffle/commit/15a5989f9339d0f93ff99f1ddedb8d39a3848afe))
+* **web:** keep keyboard selection visible in forced colours ([100b8c2](https://github.com/matt-riley/bloodwaffle/commit/100b8c2027865d4003577c44875b6bac5caa7b16))
+* **web:** keep same-named decisions reachable on a short touch screen ([ee83cd5](https://github.com/matt-riley/bloodwaffle/commit/ee83cd5a3c668df4eb9ec224a053b71fd8ba59a9))
+* **web:** keep same-named decisions reachable on a short touch screen ([9a19c95](https://github.com/matt-riley/bloodwaffle/commit/9a19c95bd769e9eec6d40b1379b5af0342acad58))
+* **web:** preserve forced-colour selection and drain requests around a test restart ([1401425](https://github.com/matt-riley/bloodwaffle/commit/140142583a5ab720cdb2a1038fa43ddd31ccddc4))
+
 ## [0.2.1](https://github.com/matt-riley/bloodwaffle/compare/v0.2.0...v0.2.1) (2026-12-30)
 
 
