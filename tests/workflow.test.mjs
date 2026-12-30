@@ -624,8 +624,13 @@ test("the third-party Blood scan is pinned, read-only and separate from releases
   const scan = parse(text);
   assert.deepEqual(scan.on, {
     push: { branches: ["main"] },
-    pull_request: { branches: ["main"] },
+    pull_request: { branches: ["main", "griddle/**"] },
   });
+  assert.deepEqual(
+    workflow.on.pull_request.branches,
+    scan.on.pull_request.branches,
+  );
+  assert.deepEqual(workflow.on.push.branches, ["main"]);
   assert.deepEqual(scan.permissions, { contents: "read" });
   assert.doesNotMatch(text, /secrets\.|github\.token/);
   assert.deepEqual(Object.keys(scan.jobs), ["scan"]);
