@@ -37,17 +37,17 @@ brew install matt-riley/tools/bloodwaffle
 bloodwaffle --folder /absolute/path/to/project
 ```
 
-For the Mac app on macOS 15 or later, install the cask.
+For the Mac app on Apple silicon with macOS 26 or later, install the cask.
 
 ```sh
 brew install --cask matt-riley/tools/bloodwaffle-app
 ```
 
-The app includes its own server. You can install both packages and use them together. Both Mac builds require macOS 15 or later and support Apple silicon and Intel. The Linux formula uses the same [Linux binaries and runtime requirements](#run-a-binary) as the release downloads.
+The app includes its own server. You can install both packages and use them together. The Mac CLI and app both require Apple silicon and macOS 26 or later. The Linux formula uses the same [Linux binaries and runtime requirements](#run-a-binary) as the release downloads.
 
 Each CLI keg includes `NOTICE.txt` alongside `LICENSE`. The app carries the same notices in `Contents/Resources/NOTICE.txt`.
 
-Check the cask caveats for the version you install. The cask warns when its app is ad-hoc signed without Apple notarization. [Gatekeeper](https://support.apple.com/en-us/102445) may block it. You can [build locally](#build-from-source) or use the CLI with a browser. Releases with Developer ID signing require Apple notarization and Gatekeeper checks on both Mac architectures. See the [signing policy](docs/mac-releases.md).
+Check the cask caveats for the version you install. The cask warns when its app is ad-hoc signed without Apple notarization. [Gatekeeper](https://support.apple.com/en-us/102445) may block it. You can [build locally](#build-from-source) or use the CLI with a browser. Releases with Developer ID signing require Apple notarization and Gatekeeper checks on Apple silicon. See the [signing policy](docs/mac-releases.md).
 
 ## Run a binary
 
@@ -63,7 +63,7 @@ The first start creates **Workspace** with that folder and prints a private owne
 
 Bloodwaffle backs up the site before trimming history or upgrading its stored format. Run `./bloodwaffle backup` to keep an independent snapshot while the server is running. See [storage and recovery](docs/hosting.md#storage-and-recovery) for separate provider backups and [how to restore with an earlier release](docs/hosting.md#recover-after-an-upgrade).
 
-The macOS archives also include **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. When you quit the app that started the server, choose whether to keep it running for other clients and active turns. A client that attached to a running server exits without stopping it. The release archive and cask contain the same app. Ordinary CI builds are always ad-hoc signed.
+The **macOS** archive requires Apple silicon and macOS 26 or later. It also includes **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. When you quit the app that started the server, choose whether to keep it running for other clients and active turns. A client that attached to a running server exits without stopping it. The release archive and cask contain the same app. Ordinary CI builds are always ad-hoc signed.
 
 ## Native Mac workspace
 
@@ -71,7 +71,7 @@ Press **⌘N** for another window, **⌘K** to search and **⌘Return** to send.
 
 ## Build from source
 
-Use Git, npm, Node.js 22 or newer (24 in CI) and Blood **0.0.23**. With [mise](https://mise.jdx.dev/) active, run these commands from the repository root. Skip `mise install` if [the pinned compiler](mise.toml) is already on `PATH`. Check [platform prerequisites](CONTRIBUTING.md#build-the-server) first, especially for Ubuntu and Intel Macs.
+Use Git, npm, Node.js 22 or newer (24 in CI) and Blood **0.0.23**. With [mise](https://mise.jdx.dev/) active, run these commands from the repository root. Skip `mise install` if [the pinned compiler](mise.toml) is already on `PATH`. Check [platform prerequisites](CONTRIBUTING.md#build-the-server) first, especially for Ubuntu.
 
 ```sh
 mise install

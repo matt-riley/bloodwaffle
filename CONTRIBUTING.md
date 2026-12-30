@@ -12,14 +12,14 @@ For faster web development, run `npm run assets` and `blood build --dev -o blood
 
 ## Build the Mac app
 
-Use Xcode 26 or 27 with Swift 6.2 or newer in the Swift 6 series. The app targets macOS 15 and later. The first build uses SwiftPM to download the pinned [GhosttyTerminal package](https://github.com/Lakr233/libghostty-spm/tree/2.2.2026122402), its checksum-verified libghostty XCFramework and DisplayLink. The app embeds the terminal and does not require Ghostty to be installed.
+Use Xcode 26 or 27 with Swift 6.2 or newer in the Swift 6 series. The CLI and app require Apple silicon and macOS 26 or later. The first build uses SwiftPM to download the pinned [GhosttyTerminal package](https://github.com/Lakr233/libghostty-spm/tree/2.2.2026122402), its checksum-verified libghostty XCFramework and DisplayLink. The app embeds the terminal and does not require Ghostty to be installed.
 
 ```sh
 export DEVELOPER_DIR="$(sh scripts/select-xcode.sh)"
 npm run build:mac
 ```
 
-The output is `build/Bloodwaffle.app`. The default target matches the Mac running the build. Blood 0.0.23 publishes its macOS compiler for Apple silicon only. For local builds on Intel, use an x86-64 compiler and its matching standard library as built by the [Mac host check](.github/workflows/mac-host.yml). Set `TARGET=darwin_amd64` or `TARGET=darwin_arm64` for a specific architecture.
+The build produces `build/Bloodwaffle.app` and the standalone CLI for `darwin_arm64`.
 
 To build and launch, run `./script/build_and_run.sh`. The development launcher gives each checkout a separate site and sample project under `~/Library/Application Support/Bloodwaffle Development/` and uses port 18798. Override `BLOODWAFFLE_DIR`, `BLOODWAFFLE_FOLDER` or `BLOODWAFFLE_PORT` when needed.
 
@@ -30,9 +30,9 @@ For a clean Mac rebuild, start in a fresh checkout, run `mise install`, `npm ci 
 CI and the container builder use Node.js 24. Run `node --test tests/toolchain.test.mjs` after installing the locked npm dependencies. On a Mac, `sh scripts/select-xcode.sh` prints a compatible developer directory for Xcode 26 or 27 with Swift 6.2 or newer in the Swift 6 series. Set `DEVELOPER_DIR` to test an alternate installation without changing the system selection.
 
 1. Use a disposable checkout. Record `blood --json --version`, `node --version`, `npm --version` and, on Mac, `xcodebuild -version` and `xcrun swiftc --version`.
-2. Verify the Blood release’s source commit and both Linux archive digests against upstream. Update `mise.toml`, both Blood package manifests, the Dockerfile, the Intel bootstrap revision and the independent expectations in `tests/toolchain.test.mjs` together. Review lockfile changes separately.
-3. Perform clean builds on both Ubuntu 24.04 architectures and both Mac targets. Keep the Intel app’s full LTO and the bootstrap compiler’s separate link settings until each workaround has been tested without it. Check the Intel host job builds its own standard library, builds with `TARGET` unset and verifies the native bundle.
-4. Run the checks below, including the packaged archive and upgrade tests in CI. Record the tool versions, runner architectures and Intel bootstrap result before updating the release branch.
+2. Verify the Blood release’s source commit and both Linux archive digests against upstream. Update `mise.toml`, both Blood package manifests, the Dockerfile and the independent expectations in `tests/toolchain.test.mjs` together. Review lockfile changes separately.
+3. Perform clean builds on both Ubuntu 24.04 architectures and on Apple silicon with macOS 26 or later.
+4. Run the checks below, including the packaged archive and upgrade tests in CI. Record the tool versions and runner architectures before updating the release branch.
 
 ## Verify
 
@@ -66,11 +66,9 @@ The [Mac target selector](scripts/mac-ci.mjs) checks the current and previous na
 | Change | Mac checks |
 | --- | --- |
 | Draft or documentation only | None. Marking a draft ready starts a fresh check. |
-| Routine application or test changes | Apple silicon build and packaged app tests |
-| Release Please, toolchain, packaging, native interfaces or uncertain inputs | Both architectures and the Intel developer build |
-| Push to `main` or release rebuild | Both architectures before publication |
+| All other changes, pushes to `main` and release rebuilds | Apple silicon build and packaged app tests |
 
-Each selected archive runs on matching hardware. Build archives and signed Mac artifacts expire after seven days in Actions. The Mac window and Intel integration test binaries expire after one day. Run `node --test tests/toolchain.test.mjs tests/workflow.test.mjs` after changing the selector or job conditions.
+Each selected archive runs on matching hardware. Build archives and signed Mac artifacts expire after seven days in Actions. The Mac window test binary expires after one day. Run `node --test tests/toolchain.test.mjs tests/workflow.test.mjs` after changing the selector or job conditions.
 
 ### Blood scan
 
@@ -80,8 +78,8 @@ The scanner is pinned to a full commit, which also fixes the digests of the file
 
 ## Release process
 
-Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and four complete archives, with SHA-256 checksums. The Intel Mac archive runs on an Intel runner before publication. The release check reports unresolved drafts, checks all uploaded digests and waits for any exact-commit rebuild or tap update. See [release recovery](docs/mac-releases.md#verify-or-retry-a-release).
+Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and three complete archives, with SHA-256 checksums. The Mac archive runs on Apple silicon before publication. The release check reports unresolved drafts, checks all uploaded digests and waits for any exact-commit rebuild or tap update. See [release recovery](docs/mac-releases.md#verify-or-retry-a-release).
 
-Maintainers can [enable Developer ID signing and Apple notarization](docs/mac-releases.md) for both Mac architectures. When enabled, a failed signing or Gatekeeper check keeps the entire release in draft.
+Maintainers can [enable Developer ID signing and Apple notarization](docs/mac-releases.md) for the Mac archive. When enabled, a failed signing or Gatekeeper check keeps the entire release in draft.
 
 After publication, the [Homebrew workflow](.github/workflows/homebrew.yml) runs on the release tag. It checks the public downloads against `checksums.txt`, then updates the [formula and cask](https://github.com/matt-riley/homebrew-tools) with a short-lived tap token. To retry a failed tap update, rerun the Homebrew workflow on the latest published tag. An unchanged formula or cask is skipped.

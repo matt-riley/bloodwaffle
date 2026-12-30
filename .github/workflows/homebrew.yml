@@ -12,10 +12,11 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify published archives and prepare the Mac cask
+    name: Verify published archives and prepare the formula and cask
     runs-on: macos-latest
     timeout-minutes: 10
     outputs:
+      formula: ${{ steps.prepare.outputs.formula }}
       cask: ${{ steps.prepare.outputs.cask }}
     steps:
       - name: Require a stable release tag in the source repository
@@ -48,34 +49,15 @@ jobs:
             --dir dist --pattern 'bloodwaffle_*.tar.gz' --pattern checksums.txt
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > history.json
-          node scripts/homebrew.mjs history.json < latest.json > bloodwaffle-app.rb
+          node scripts/homebrew.mjs history.json < latest.json
+          ruby -c bloodwaffle.rb
           ruby -c bloodwaffle-app.rb
+          echo "formula=$(base64 < bloodwaffle.rb | tr -d '\n')" >> "$GITHUB_OUTPUT"
           echo "cask=$(base64 < bloodwaffle-app.rb | tr -d '\n')" >> "$GITHUB_OUTPUT"
 
-  formula:
-    name: Publish CLI formula
+  publish:
+    name: Publish CLI formula and Mac app cask
     needs: verify
-    uses: matt-riley/matt-riley-ci/.github/workflows/homebrew-formula.yml@b5ba1a0ee1fb7da54986b56459115f478600bbfa # v4.3.2
-    with:
-      tag: ${{ github.ref_name }}
-      tap-repo: matt-riley/homebrew-tools
-      formula-name: bloodwaffle
-      class-name: Bloodwaffle
-      desc: Self-hosted coding workspace with a built-in agent
-      homepage: https://github.com/matt-riley/bloodwaffle
-      license: MIT
-      binary: bloodwaffle
-      archive-x86_64-macos: bloodwaffle_darwin_amd64.tar.gz
-      archive-aarch64-macos: bloodwaffle_darwin_arm64.tar.gz
-      archive-x86_64-linux: bloodwaffle_linux_amd64.tar.gz
-      archive-aarch64-linux: bloodwaffle_linux_arm64.tar.gz
-      tap-app-id: ${{ vars.APP_ID }}
-    secrets:
-      private-key: ${{ secrets.PRIVATE_KEY }}
-
-  cask:
-    name: Publish Mac app cask
-    needs: [verify, formula]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -88,16 +70,17 @@ jobs:
           owner: matt-riley
           repositories: homebrew-tools
           permission-contents: write
-      - name: Update only the cask if its contents changed
+      - name: Update the CLI formula
         env:
           GH_TOKEN: ${{ steps.tap.outputs.token }}
-          CASK: ${{ needs.verify.outputs.cask }}
+          TAP_PATH: Formula/bloodwaffle.rb
+          CONTENT: ${{ needs.verify.outputs.formula }}
         shell: bash
-        run: |
+        run: &update |
           set -euo pipefail
-          test -n "$CASK"
+          test -n "$CONTENT"
           tap=repos/matt-riley/homebrew-tools
-          path=Casks/bloodwaffle-app.rb
+          path="$TAP_PATH"
           # A recursive tree can be incomplete. Read just the named blob and
           # use its revision as the write precondition. Only 404 permits creation.
           if item=$(gh api "$tap/contents/$path?ref=main"); then
@@ -106,17 +89,24 @@ jobs:
           elif jq -e '.status == "404" or .status == 404' <<< "$item" >/dev/null; then
             current=""
           else
-            echo "Could not read the cask revision" >&2
+            echo "Could not read the revision of $path" >&2
             exit 1
           fi
-          next=$(printf '%s' "$CASK" | base64 --decode | git hash-object --stdin)
+          next=$(printf '%s' "$CONTENT" | base64 --decode | git hash-object --stdin)
           if [[ "$current" == "$next" ]]; then
-            echo "Cask already up to date"
+            echo "$path already up to date"
             exit 0
           fi
           # Require the current file revision to preserve concurrent edits.
           args=(-f branch=main)
           if [[ -n "$current" ]]; then args+=(-f "sha=$current"); fi
           gh api --method PUT "$tap/contents/$path" \
-            -f "message=chore: update bloodwaffle-app to $GITHUB_REF_NAME" \
-            -f "content=$CASK" "${args[@]}" --jq '.commit.html_url'
+            -f "message=chore: update $path to $GITHUB_REF_NAME" \
+            -f "content=$CONTENT" "${args[@]}" --jq '.commit.html_url'
+      - name: Update the app cask
+        env:
+          GH_TOKEN: ${{ steps.tap.outputs.token }}
+          TAP_PATH: Casks/bloodwaffle-app.rb
+          CONTENT: ${{ needs.verify.outputs.cask }}
+        shell: bash
+        run: *update

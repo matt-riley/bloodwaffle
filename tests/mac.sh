@@ -15,7 +15,7 @@ test -f build/Bloodwaffle.app/Contents/Resources/Licenses/manifest.json
 if grep -q 'WebKit.framework/' "$root/libraries"; then exit 1; fi
 if [ -z "${BW_WINDOW_TEST:-}" ]; then
   BW_WINDOW_TEST="$root/mac-window"
-  xcrun swiftc -swift-version 6 -parse-as-library mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o "$BW_WINDOW_TEST"
+  xcrun swiftc -target arm64-apple-macosx26.0 -swift-version 6 -parse-as-library mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o "$BW_WINDOW_TEST"
 fi
 echo "Checking quit choices with AppKit"
 "$BW_WINDOW_TEST"

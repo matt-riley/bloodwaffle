@@ -54,11 +54,7 @@ final class GitChild: @unchecked Sendable {
         var actions: posix_spawn_file_actions_t?
         try check(posix_spawn_file_actions_init(&actions))
         defer { posix_spawn_file_actions_destroy(&actions) }
-        if #available(macOS 26, *) {
-            try check(posix_spawn_file_actions_addchdir(&actions, root))
-        } else {
-            try check(posix_spawn_file_actions_addchdir_np(&actions, root))
-        }
+        try check(posix_spawn_file_actions_addchdir(&actions, root))
         try check(posix_spawn_file_actions_adddup2(&actions, output.fileDescriptor, STDOUT_FILENO))
         try check(posix_spawn_file_actions_adddup2(&actions, errors.fileDescriptor, STDERR_FILENO))
         if let input {

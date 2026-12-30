@@ -2,7 +2,7 @@
 # Stage just the deliverables and notices, independent of other local builds.
 set -eu
 case "${TARGET:-}" in
-  linux_amd64|linux_arm64|darwin_amd64|darwin_arm64) ;;
+  linux_amd64|linux_arm64|darwin_arm64) ;;
   *) echo "Set TARGET to the release platform." >&2; exit 1 ;;
 esac
 case "$TARGET" in
@@ -24,7 +24,6 @@ set -- bloodwaffle COMMIT version.txt LICENSE NOTICE.txt README.md docs notices
 case "$TARGET" in
   darwin_*)
     arch=arm64
-    if [ "$TARGET" = darwin_amd64 ]; then arch=x86_64; fi
     cp -R build/Bloodwaffle.app "$stage/"
     sh scripts/check-mac-bundle.sh "$stage/Bloodwaffle.app" "$arch" "$stage/bloodwaffle" "$stage/NOTICE.txt"
     set -- "$@" Bloodwaffle.app

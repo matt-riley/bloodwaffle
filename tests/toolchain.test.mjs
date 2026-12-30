@@ -18,10 +18,8 @@ import { macChecks } from "../scripts/mac-ci.mjs";
 const read = (file) => readFileSync(file, "utf8");
 const workflow = (name) => parse(read(".github/workflows/" + name + ".yml"));
 
-// Verify against the release metadata, independently of the Dockerfile and
-// the bootstrap checkout. Refresh all three together during a rehearsal.
+// Check the Linux archive digests independently of the Dockerfile.
 const version = "0.0.23";
-const source = "f3fc22cb0beab5bef698feaf274a7d472deb61af";
 const digests = {
   arm64: "d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e",
   x86_64: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a",
@@ -40,15 +38,6 @@ function toolchain(file, node, blood) {
       version,
       "Check " + path,
     );
-  const host = parse(file(".github/workflows/mac-host.yml"));
-  const upstream = host.jobs.compiler.steps.find(
-    (step) => step.with?.repository === "anomalyco/blood",
-  );
-  assert.equal(
-    upstream?.with.ref,
-    source,
-    "Check the Intel bootstrap revision",
-  );
   const docker = file("Dockerfile");
   assert(
     docker.includes(
@@ -70,7 +59,7 @@ function toolchain(file, node, blood) {
   }
 }
 
-test("the compiler, packages, Intel bootstrap and both release archives agree", () => {
+test("the compiler, packages and both Linux archives agree", () => {
   const installed = JSON.parse(
     execFileSync("blood", ["--json", "--version"], { encoding: "utf8" }),
   );
@@ -79,7 +68,6 @@ test("the compiler, packages, Intel bootstrap and both release archives agree", 
   assert.throws(() => toolchain(read, "24", "0.0.22"), /Install Blood/);
   for (const [file, pin, reason] of [
     ["mac/package.blood", version, /mac\/package.blood/],
-    [".github/workflows/mac-host.yml", source, /bootstrap/],
     ["Dockerfile", digests.arm64, /arm64/],
     ["Dockerfile", digests.x86_64, /x86_64/],
   ])
@@ -116,7 +104,6 @@ test("Node has an explicit local floor and a tested major in CI", () => {
       "publish",
       "release-status",
     ],
-    "mac-host": ["intel"],
     homebrew: ["verify"],
     "storage-benchmark": ["compare"],
   })) {
@@ -133,18 +120,6 @@ test("Node has an explicit local floor and a tested major in CI", () => {
         !steps.slice(0, i).some((step) => /\b(node|npm)\b/.test(step.run)),
       );
     }
-  }
-});
-
-test("both Mac host jobs select Xcode before compiling", () => {
-  const { cache, compiler, intel } = workflow("mac-host").jobs;
-  const selector = (step) => step.run?.includes("sh scripts/select-xcode.sh");
-  assert(!cache.steps.some(selector));
-  for (const { steps } of [compiler, intel]) {
-    const select = steps.findIndex(selector);
-    const build = steps.findIndex((step) => step.run?.includes("blood build"));
-    assert(select >= 0 && !steps[select].if && select < build);
-    assert.match(steps[select].run, /DEVELOPER_DIR=.*GITHUB_ENV/);
   }
 });
 
@@ -170,7 +145,7 @@ test("Mac CI reads all API pages including both sides of renames", () => {
   const first = Array.from({ length: 100 }, (_, i) =>
     change("docs/" + i + ".md", "added"),
   );
-  const full = "mac=both\n";
+  const full = "mac=arm64\n";
   assert.equal(run([docs], "2"), "mac=none\n");
   assert.equal(
     run([first, [renamed("web/app.js", "docs/page.md")]], "101"),
@@ -192,7 +167,7 @@ test("Mac CI reads all API pages including both sides of renames", () => {
   assert.equal(run("bad JSON", "1"), full);
 });
 
-test("Mac CI reserves Intel for release, build and native interface changes", () => {
+test("Mac CI runs on Apple silicon for all non-documentation changes", () => {
   const route = (file) => macChecks([[change(file)]], "1", "feat/typing");
   for (const path of [
     "README.md",
@@ -265,32 +240,14 @@ test("Mac CI reserves Intel for release, build and native interface changes", ()
     "some/new/target",
     "mac/docs/a.md",
   ])
-    assert.equal(route(path), "both", path);
-  // Keep the path rules aligned when a native entry point moves.
-  for (const dir of [
-    "src",
-    "mac/Swift/App",
-    "mac/Swift/Services",
-    "mac/Swift/Views",
-    "mac/Swift/Models",
-    "mac/Swift/Stores",
-  ]) {
-    for (const file of readdirSync(dir)) {
-      const path = dir + "/" + file;
-      if (
-        /\.(blood|swift)$/.test(file) &&
-        /extern service |@_cdecl\(/.test(read(path))
-      )
-        assert.equal(route(path), "both", path);
-    }
-  }
+    assert.equal(route(path), "arm64", path);
 });
 
-test("Mac CI keeps both architectures on ambiguous or incomplete input", () => {
+test("Mac CI runs on ambiguous or incomplete input", () => {
   const check = (pages, count = "1") =>
     assert.equal(
       macChecks(pages, count, "fix/check"),
-      "both",
+      "arm64",
       JSON.stringify(pages).slice(0, 100),
     );
   const doc = change("README.md");
@@ -322,7 +279,7 @@ test("Mac CI keeps both architectures on ambiguous or incomplete input", () => {
     "web/a\\b.js",
     "docs/\u0000.md",
     "src/strange\tname.blood",
-    "docs/note.md\nintel=false",
+    "docs/note.md\nmac=none",
   ])
     check([[change(name)]]);
 });

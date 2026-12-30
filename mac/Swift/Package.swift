@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "WaffleUI",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v26)],
     products: [.library(name: "WaffleUI", type: .static, targets: ["WaffleUI"])],
     dependencies: [
         .package(url: "https://github.com/Lakr233/libghostty-spm.git", exact: "2.2.2026122402")

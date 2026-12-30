@@ -168,12 +168,7 @@ function validate(dir, file, sha, version, mac) {
   return createHash("sha256").update(data).digest("hex");
 }
 
-// Routine pull requests can exercise a single Mac archive. Release and
-// Homebrew verification below always require both CPUs for each platform.
-export function verifyArm64Archive(dir, sha, version) {
-  releaseIdentity(sha, "v" + version);
-  return validate(dir, "bloodwaffle_darwin_arm64.tar.gz", sha, version, true);
-}
+const architectures = { darwin: ["arm64"], linux: ["amd64", "arm64"] };
 
 // Run the same checks before publishing and on the public release downloads.
 export function verifyArchives(
@@ -185,7 +180,7 @@ export function verifyArchives(
   releaseIdentity(sha, "v" + version);
   const digests = new Map();
   for (const os of platforms) {
-    for (const arch of ["amd64", "arm64"]) {
+    for (const arch of architectures[os]) {
       const file = "bloodwaffle_" + os + "_" + arch + ".tar.gz";
       digests.set(file, validate(dir, file, sha, version, os === "darwin"));
     }
@@ -227,9 +222,9 @@ function releases(repo, gh) {
   ).flat();
 }
 
-// Compare the server's SHA-256 digests with the exact four manifest lines.
+// Compare the server's SHA-256 digests with the exact release manifest.
 // This also works for a second request after a successful publication.
-function verifyAssets(history, tag, sha, draft, expected) {
+function verifyAssets(history, tag, sha, draft, expected, historical = false) {
   const item = history.find((r) => r.tag_name === tag);
   if (
     !item ||
@@ -239,7 +234,9 @@ function verifyAssets(history, tag, sha, draft, expected) {
     item.target_commitish !== sha
   )
     throw new Error(`${tag} must match the requested commit and release state`);
-  if (item.assets?.length !== 5)
+  // Only a read-only retry may encounter the previous four-archive format.
+  const legacy = historical && item.assets?.length === 5;
+  if (!legacy && item.assets?.length !== 4)
     throw new Error(`${tag} has incomplete release assets`);
   const digests = new Map();
   for (const { name, state, digest } of item.assets) {
@@ -249,7 +246,7 @@ function verifyAssets(history, tag, sha, draft, expected) {
   }
   let manifest = "";
   for (const os of ["darwin", "linux"])
-    for (const arch of ["amd64", "arm64"]) {
+    for (const arch of legacy ? ["amd64", "arm64"] : architectures[os]) {
       const name = `bloodwaffle_${os}_${arch}.tar.gz`;
       const hash = digests.get(name);
       if (!hash || (expected && expected.get(name) !== hash))
@@ -355,7 +352,7 @@ export function releaseTarget(env, gh) {
     throw new Error("The release must be in the history of main");
   const target = { tag, sha, version };
   if (!draft.isDraft) {
-    verifyAssets(releases(repo, gh), tag, sha, false);
+    verifyAssets(releases(repo, gh), tag, sha, false, undefined, true);
     return { ...target, mode: "published" };
   }
   if (delegate) return { ...target, mode: "delegated" };
@@ -386,13 +383,8 @@ export function publish(env, gh, dir = "dist") {
   const repo = env.GITHUB_REPOSITORY;
   const { digests, checksums } = verifyArchives(dir, sha, version);
   if (env.MACOS_SIGNING === "enabled") {
-    for (const arch of ["amd64", "arm64"]) {
-      const file = "bloodwaffle_darwin_" + arch + ".tar.gz";
-      if (digests.get(file) !== env["SIGNED_" + arch.toUpperCase()])
-        throw new Error(
-          "Expected the signed and notarised archive for " + arch,
-        );
-    }
+    if (digests.get("bloodwaffle_darwin_arm64.tar.gz") !== env.SIGNED_ARM64)
+      throw new Error("Expected the signed and notarised archive for arm64");
   }
   const archives = Array.from(digests.keys(), (file) => join(dir, file));
   const manifest = join(dir, "checksums.txt");
@@ -476,7 +468,7 @@ export function verifyOutcome(env, gh) {
     mode === "delegated" || (mode === "publish" && canBeLatest(tag, history));
   if ((run || needsRun) && (!runID.test(run) || env.TRACK_RESULT !== "success"))
     throw new Error(`The dispatched run for ${tag} did not succeed`);
-  verifyAssets(history, tag, sha, false);
+  verifyAssets(history, tag, sha, false, undefined, mode === "published");
   return tag;
 }
 

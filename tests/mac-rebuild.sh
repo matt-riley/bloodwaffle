@@ -4,10 +4,9 @@ set -eu
 app=build/Bloodwaffle.app
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-arch=x86_64
-if [ "$(uname -m)" = x86_64 ]; then arch=arm64; fi
+export MACOSX_DEPLOYMENT_TARGET=26.0
 # Some macOS installations only include the host slice of system binaries.
-printf 'int main(void) { return 0; }\n' | xcrun clang -arch "$arch" -x c - -o "$stage/wrong-architecture"
+printf 'int main(void) { return 0; }\n' | xcrun clang -arch x86_64 -c -x c - -o "$stage/wrong-architecture"
 before=$(shasum -a 256 "$app/Contents/MacOS/"*)
 printf 'int main(void) { __builtin_printf("bloodwaffle 0.0.0\\n"); return 0; }\n' | xcrun clang -x c - -o "$stage/stale"
 if BW_BINARY="$stage/stale" sh scripts/mac.sh >"$stage/log" 2>&1; then

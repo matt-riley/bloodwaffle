@@ -48,6 +48,7 @@ test("unrecognised or incompatible targets fail before copying assets", (t) => {
   const { cwd, file, run } = checkout(t);
   for (const target of [
     "arm64_typo",
+    "darwin_amd64",
     process.platform === "linux" ? "darwin_arm64" : "linux_arm64",
   ]) {
     const result = run(target);

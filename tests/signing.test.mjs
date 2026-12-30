@@ -29,41 +29,37 @@ test("standalone Mac staging rejects invalid tag and commit inputs before creati
   ]) {
     const cwd = mkdtempSync(join(tmpdir(), "bw-invalid-signing-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
-    for (const command of ["stage", "stage-arm64"]) {
-      const result = spawnSync(process.execPath, [script, command], {
-        cwd,
-        encoding: "utf8",
-        env: { TAG, RELEASE_SHA },
-      });
-      assert.notEqual(result.status, 0);
-      assert.equal(existsSync(join(cwd, "staged")), false);
-      assert.match(result.stderr, /release identity/i);
-    }
+    const command = "stage";
+    const result = spawnSync(process.execPath, [script, command], {
+      cwd,
+      encoding: "utf8",
+      env: { TAG, RELEASE_SHA },
+    });
+    assert.notEqual(result.status, 0);
+    assert.equal(existsSync(join(cwd, "staged")), false);
+    assert.match(result.stderr, /release identity/i);
   }
 });
 
 test("Mac staging refuses missing and corrupt archives before extraction", (t) => {
   const script = resolve("scripts/sign-macos.mjs");
-  for (const [command, arch] of [
-    ["stage-arm64", "arm64"],
-    ["stage", "amd64"],
-  ]) {
-    for (const corrupt of [false, true]) {
-      const cwd = mkdtempSync(join(tmpdir(), "bw-archive-"));
-      t.after(() => rmSync(cwd, { recursive: true, force: true }));
-      mkdirSync(join(cwd, "dist"));
-      const file = "bloodwaffle_darwin_" + arch + ".tar.gz";
-      if (corrupt) writeFileSync(join(cwd, "dist", file), "not an archive");
-      const result = spawnSync(process.execPath, [script, command], {
-        cwd,
-        encoding: "utf8",
-        env: { TAG: "v0.1.7", RELEASE_SHA: "a".repeat(40) },
-      });
-      assert.notEqual(result.status, 0);
-      assert(result.stderr.includes(file), result.stderr);
-      assert.match(result.stderr, corrupt ? /failed: tar/i : /ENOENT/);
-      assert(!existsSync(join(cwd, "staged", arch)));
-    }
+  const command = "stage",
+    arch = "arm64";
+  for (const corrupt of [false, true]) {
+    const cwd = mkdtempSync(join(tmpdir(), "bw-archive-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    mkdirSync(join(cwd, "dist"));
+    const file = "bloodwaffle_darwin_" + arch + ".tar.gz";
+    if (corrupt) writeFileSync(join(cwd, "dist", file), "not an archive");
+    const result = spawnSync(process.execPath, [script, command], {
+      cwd,
+      encoding: "utf8",
+      env: { TAG: "v0.1.7", RELEASE_SHA: "a".repeat(40) },
+    });
+    assert.notEqual(result.status, 0);
+    assert(result.stderr.includes(file), result.stderr);
+    assert.match(result.stderr, corrupt ? /failed: tar/i : /ENOENT/);
+    assert(!existsSync(join(cwd, "staged", arch)));
   }
 });
 
@@ -134,31 +130,30 @@ function fixture(
   return { root, calls, run };
 }
 
-test("sign both Mac packages inside out and staple only after acceptance", (t) => {
+test("sign the Mac package inside out and staple only after acceptance", (t) => {
   const { root, run, calls } = fixture(t);
   assert.equal(
     signAndNotarise(root, credentials, run),
     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
   );
   const signs = calls.filter((c) => c.startsWith("codesign --force"));
-  assert.equal(signs.length, 6);
+  assert.equal(signs.length, 3);
   for (const command of signs) {
     assert.match(command, /--options runtime/);
     assert.match(command, /--timestamp/);
     assert.doesNotMatch(command, /--deep/);
   }
-  for (const arch of ["amd64", "arm64"]) {
-    const files = signs.filter((c) => c.includes("/" + arch + "/"));
-    assert.equal(files.length, 3);
-    const server = files.findIndex((c) =>
-      c.endsWith("/MacOS/bloodwaffle-server"),
-    );
-    assert(
-      server >= 0 &&
-        server < files.findIndex((c) => c.endsWith("/Bloodwaffle.app")),
-    );
-    assert(files.some((c) => c.endsWith("/bloodwaffle")));
-  }
+  const arch = "arm64";
+  const files = signs.filter((c) => c.includes("/" + arch + "/"));
+  assert.equal(files.length, 3);
+  const server = files.findIndex((c) =>
+    c.endsWith("/MacOS/bloodwaffle-server"),
+  );
+  assert(
+    server >= 0 &&
+      server < files.findIndex((c) => c.endsWith("/Bloodwaffle.app")),
+  );
+  assert(files.some((c) => c.endsWith("/bloodwaffle")));
   const submitted = calls.findIndex((c) =>
     c.startsWith("xcrun notarytool submit"),
   );
@@ -168,7 +163,7 @@ test("sign both Mac packages inside out and staple only after acceptance", (t) =
     calls
       .slice(submitted + 1)
       .filter((c) => c.startsWith("xcrun stapler staple ")).length,
-    2,
+    1,
   );
   assert(calls.some((c) => c.startsWith("security delete-keychain")));
 });
