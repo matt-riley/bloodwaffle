@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { activity, activityMarks } from "../web/activity.js";
 import assert from "node:assert/strict";
 import * as pw from "playwright";
 import { join } from "node:path";
@@ -5123,3 +5124,38 @@ test("denied local storage leaves appearance usable in memory", async (t) => {
   );
   assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
 });
+
+const activityFixtures = JSON.parse(
+  await readFile(new URL("activity.json", import.meta.url), "utf8"),
+);
+for (const fixture of activityFixtures) {
+  test("session activity: " + fixture.name, () => {
+    const row = {
+      id: 3,
+      role: 4,
+      kind: "session",
+      active: true,
+      running: false,
+      ...fixture.row,
+    };
+    const snapshot = {
+      work: fixture.work ?? true,
+      selected: fixture.selected ?? 3,
+      status: fixture.status,
+      live: {
+        dialogs: fixture.approvalMs === undefined ? [] : [{}],
+        approvalDeadline: fixture.approvalMs,
+      },
+      events: fixture.event ? [{ author: 0, ...fixture.event }] : [],
+    };
+    const labels = activity(row, snapshot, 0);
+    assert.deepEqual(labels, fixture.expected);
+    const markup = activityMarks(labels);
+    assert.equal(markup, activityMarks(activity(row, snapshot, 0)));
+    assert.equal(
+      markup.match(/aria-hidden="true"/g)?.length ?? 0,
+      labels.length,
+    );
+    assert.doesNotMatch(markup, /animation|title=|aria-live/);
+  });
+}

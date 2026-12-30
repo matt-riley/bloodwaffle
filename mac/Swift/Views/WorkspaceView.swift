@@ -33,12 +33,20 @@ struct WorkspaceView: View {
                         HStack(spacing: 12) {
                             Button { store.sidebarVisible.toggle() } label: { Image(systemName: "sidebar.left") }
                                 .accessibilityLabel("Toggle Sidebar").help("Toggle Sidebar (⌃⌘S)")
-                            Text(state.rows.first { $0.id == store.selection }?.name ?? "Workspace")
-                                .font(.headline).lineLimit(1)
-                            Spacer()
-                            if store.detail?.current?.running == true {
-                                ProgressView().controlSize(.small)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(state.rows.first { $0.id == store.selection }?.name ?? "Workspace")
+                                    .font(.headline).lineLimit(1)
+                                if let detail = store.detail, let place = detail.current, place.kind == "session" {
+                                    ActivityMarks(labels: detail.activity(for: place))
+                                        .onChange(of: detail.activity(for: place)) { _, labels in
+                                            AccessibilityNotification.Announcement(
+                                                labels.map(\.rawValue).joined(separator: ", ")
+                                            ).post()
+                                        }
+                                        .id(place.id)
+                                }
                             }
+                            Spacer()
                             if let place = store.detail?.current, place.canCreateDocument {
                                 Button { store.editor = DocumentDraft(id: place.id) } label: {
                                     Image(systemName: "doc.badge.plus")
