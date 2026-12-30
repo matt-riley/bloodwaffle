@@ -1,5 +1,12 @@
 import SwiftUI
 
+private struct TranscriptFrames: PreferenceKey {
+    static let defaultValue: [UInt64: CGRect] = [:]
+    static func reduce(value: inout [UInt64: CGRect], nextValue: () -> [UInt64: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 struct Conversation: View {
     @Environment(\.conversationTextSize) private var textSize
     let store: WorkspaceStore
@@ -10,10 +17,21 @@ struct Conversation: View {
     @State private var pinnedHit: UInt64?
     @State private var expandedTools = Set<UInt64>()
     @State private var expandedGroups: [UInt64: Bool] = [:]
+    @State private var foldedPrompts = Set<UInt64>()
+    @State private var promptHit: UInt64?
+    @State private var position = ScrollPosition()
+    @State private var frames: [UInt64: CGRect] = [:]
+    @State private var viewport = CGRect.zero
+    @State private var anchor: ReadingAnchor?
     @State private var review: ProjectReview?
     private struct ProjectReview: Identifiable {
         let id: UInt64
         let folder: String
+    }
+
+    private struct ReadingAnchor {
+        let id: UInt64
+        let offset: CGFloat
     }
 
     // A tall Markdown reply between short entries skews the lazy stack’s
@@ -21,26 +39,41 @@ struct Conversation: View {
     // sequence together. Each subsequent row stays a direct scroll target.
     private let openingCount = 4
 
+    private func bounds(for id: UInt64) -> some View {
+        GeometryReader { geometry in
+            Color.clear.preference(key: TranscriptFrames.self, value: [id: geometry.frame(in: .named("transcript"))])
+        }
+    }
+
     private func entries(_ slice: ArraySlice<TranscriptRow>) -> some View {
         ForEach(slice) { row in
+            let visible = row.entries.count == 1 || groupExpansion(row).wrappedValue
             VStack(alignment: .leading, spacing: 8) {
                 if let summary = row.summary {
                     ToolDisclosure(title: summary, expanded: groupExpansion(row))
                         .fixtureTarget("toolGroup")
+                        .background { if !visible { bounds(for: row.id) } }
                 }
-                if row.entries.count == 1 || groupExpansion(row).wrappedValue {
+                if visible {
                     ForEach(row.entries) { entry in
                         let hit = store.revealedEvent == entry.id
                         Group {
                             if entry.isTool {
                                 ToolCallView(entry: entry, expanded: toolExpansion(entry.id))
                             } else {
-                                EntryView(store: store, state: state, entry: entry)
+                                EntryView(store: store, state: state, entry: entry,
+                                          folded: foldedPrompts.contains(entry.id)) {
+                                    pauseFollowing()
+                                    if foldedPrompts.contains(entry.id) { foldedPrompts.remove(entry.id) }
+                                    else { foldedPrompts.insert(entry.id) }
+                                }
                             }
                         }
                         .accessibilityElement(children: .contain)
                         .fixtureTarget(hit ? "revealedEntry" : "transcriptEntry")
+                        .fixtureTarget("event-\(entry.id)")
                         .background(hit ? Reading.subtle : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .background { bounds(for: entry.id) }
                     }
                 }
             }
@@ -53,19 +86,94 @@ struct Conversation: View {
             // A second success can arrive while the first is being inspected.
             return expandedGroups[row.id] ?? expandedTools.contains(row.id)
         } set: { open in
-            follow = false
-            pinnedHit = nil
+            pauseFollowing()
             expandedGroups[row.id] = open
         }
     }
 
     private func toolExpansion(_ id: UInt64) -> Binding<Bool> {
         Binding { expandedTools.contains(id) } set: { open in
-            follow = false
-            pinnedHit = nil
+            pauseFollowing()
             if open { expandedTools.insert(id) }
             else { expandedTools.remove(id) }
         }
+    }
+
+    private func pauseFollowing() {
+        follow = false
+        pinnedHit = nil
+        promptHit = nil
+        captureAnchor()
+    }
+
+    private func captureAnchor() {
+        guard !follow, let visible = frames.lazy.filter({ $0.value.intersects(viewport) })
+            .min(by: { $0.key < $1.key }) else {
+            anchor = nil
+            return
+        }
+        anchor = ReadingAnchor(id: visible.key, offset: viewport.minY - visible.value.minY)
+    }
+
+    private func restoreAnchor(_ proxy: ScrollViewProxy) {
+        guard !follow, !scrolling, pinnedHit == nil, promptHit == nil, let anchor else { return }
+        guard let frame = frames[anchor.id] else {
+            if state.events.contains(where: { $0.id == anchor.id }) {
+                proxy.scrollTo(anchor.id, anchor: .top)
+            } else {
+                captureAnchor()
+            }
+            return
+        }
+        let y = max(0, frame.minY + min(anchor.offset, frame.height - 1))
+        if abs(viewport.minY - y) > 0.5 {
+            position.scrollTo(y: y)
+        }
+    }
+
+    @ViewBuilder private func readingControls(_ proxy: ScrollViewProxy) -> some View {
+        let prompts = state.events.filter(\.isPrompt)
+        let current = promptHit ?? pinnedHit ?? anchor?.id
+        let previous = prompts.last { $0.id < (current ?? UInt64.max) }
+        let next = prompts.first { $0.id > (current ?? UInt64.max) }
+        if place.running || !follow || store.revealedEvent != nil || !prompts.isEmpty {
+            HStack(spacing: 8) {
+                if !prompts.isEmpty {
+                    promptButton("Previous prompt", symbol: "chevron.up", entry: previous, proxy: proxy)
+                        .fixtureTarget("previousPrompt")
+                    promptButton("Next prompt", symbol: "chevron.down", entry: next, proxy: proxy)
+                        .fixtureTarget("nextPrompt")
+                }
+                Spacer(minLength: 0)
+                if place.running {
+                    LiveStep(state: state, visible: store.activity.visible && store.offline == nil)
+                        .id(state.live.turn)
+                }
+                if !follow || store.revealedEvent != nil {
+                    Button("Latest", systemImage: "arrow.down") {
+                        store.followLatest()
+                        promptHit = nil
+                        pinnedHit = nil
+                        anchor = nil
+                        follow = true
+                        proxy.scrollTo("latest", anchor: .bottom)
+                    }.fixtureTarget("latest")
+                }
+            }
+            .controlSize(.small).padding(.horizontal, 12).padding(.vertical, 4)
+        }
+    }
+
+    private func promptButton(_ title: String, symbol: String, entry: Entry?, proxy: ScrollViewProxy) -> some View {
+        Button(title, systemImage: symbol) {
+            guard let entry else { return }
+            store.followLatest()
+            pauseFollowing()
+            anchor = nil
+            promptHit = entry.id
+            proxy.scrollTo(entry.id, anchor: .center)
+        }
+        .labelStyle(.iconOnly).accessibilityLabel(title).help(title).disabled(entry == nil)
     }
 
     var body: some View {
@@ -89,18 +197,19 @@ struct Conversation: View {
                             entries(rows.prefix(openingCount))
                             LazyVStack(alignment: .leading, spacing: 24) {
                                 entries(rows.dropFirst(openingCount))
-                                if place.running {
+                                if place.running && (!state.live.partial.isEmpty || !state.live.progress.isEmpty) {
                                     VStack(alignment: .leading, spacing: 12) {
-                                        if !state.live.tool.isEmpty {
-                                            Text(state.live.tool).font(textSize.label).foregroundStyle(Reading.running)
-                                        }
                                         if !state.live.partial.isEmpty {
-                                            Text(verbatim: state.live.partial).readingProse().textSelection(.enabled)
+                                            MarkdownText(source: state.live.partial, streaming: true)
                                         }
                                         if !state.live.progress.isEmpty {
                                             CodeSection(title: "Live output", text: state.live.progress)
                                         }
                                     }
+                                    .id(state.live.turn)
+                                    .accessibilityElement(children: .contain)
+                                    .accessibilityLabel("Agent response")
+                                    .fixtureTarget("liveResponse")
                                 }
                                 if !place.running, state.canReview, state.lastRun != nil {
                                     Button("Review project changes", systemImage: "arrow.triangle.branch") {
@@ -110,20 +219,27 @@ struct Conversation: View {
                                 Color.clear.frame(height: 1).id("latest")
                             }
                         }.readingColumn().padding(.top, 24).padding(.bottom, 8)
+                            .coordinateSpace(name: "transcript")
                     }
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
-                    .onScrollGeometryChange(for: Bool.self) { g in
-                        g.contentSize.height - g.visibleRect.maxY < 90
-                    } action: { _, nearEnd in
-                        // A large streamed chunk can grow the view by a full
-                        // screen. Only a reader's scroll turns following off.
-                        if scrolling || nearEnd { follow = nearEnd }
+                    .scrollPosition($position)
+                    .onPreferenceChange(TranscriptFrames.self) { next in
+                        frames = next
+                        if scrolling { captureAnchor() }
+                        else { restoreAnchor(proxy) }
                     }
-                    .onScrollPhaseChange { _, phase, context in
+                    .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, rect in
+                        viewport = rect
+                        if scrolling { captureAnchor() }
+                    }
+                    .onScrollPhaseChange { previous, phase, context in
                         scrolling = phase != .idle && phase != .animating
-                        if scrolling { pinnedHit = nil }
-                        if scrolling || phase == .idle {
-                            follow = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 90
+                        if scrolling || phase == .idle && previous != .animating {
+                            pinnedHit = nil
+                            promptHit = nil
+                            follow = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 12
+                            viewport = context.geometry.visibleRect
+                            captureAnchor()
                         }
                     }
                     .onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { _, _ in
@@ -131,6 +247,12 @@ struct Conversation: View {
                         // only until the reader chooses another position.
                         if let pinnedHit, pinnedHit == store.revealedEvent, !scrolling {
                             proxy.scrollTo(pinnedHit, anchor: .center)
+                        } else if let promptHit, !scrolling {
+                            proxy.scrollTo(promptHit, anchor: .center)
+                        } else if follow && !scrolling {
+                            proxy.scrollTo("latest", anchor: .bottom)
+                        } else {
+                            restoreAnchor(proxy)
                         }
                     }
                     .task {
@@ -142,6 +264,8 @@ struct Conversation: View {
                         pinnedHit = nil
                         guard let event = store.revealedEvent, state.events.contains(where: { $0.id == event }) else { return }
                         follow = false
+                        anchor = nil
+                        promptHit = nil
                         pinnedHit = event
                         if let row = rows.first(where: { $0.entries.contains(where: { $0.id == event }) }),
                            row.entries.count > 1 {
@@ -155,17 +279,13 @@ struct Conversation: View {
                         let ids = Set(state.events.map(\.id))
                         expandedTools.formIntersection(ids)
                         expandedGroups = expandedGroups.filter { ids.contains($0.key) }
+                        foldedPrompts.formIntersection(ids)
+                        if let promptHit, !ids.contains(promptHit) { self.promptHit = nil }
                     }
                     .onChange(of: state.revision) {
-                        if follow && !scrolling && store.revealedEvent == nil { proxy.scrollTo("latest", anchor: .bottom) }
+                        if follow && !scrolling { proxy.scrollTo("latest", anchor: .bottom) }
                     }
-                    .overlay(alignment: .bottomTrailing) {
-                        if !follow || store.revealedEvent != nil {
-                            Button { store.followLatest(); follow = true; proxy.scrollTo("latest", anchor: .bottom) } label: {
-                                Label("Latest", systemImage: "arrow.down")
-                            }.padding(12)
-                        }
-                    }
+                    readingControls(proxy)
                 }
                 // Starting another turn removes the button, but an open
                 // review and its commit draft must survive that change.
@@ -191,6 +311,8 @@ private struct EntryView: View {
     let store: WorkspaceStore
     let state: Snapshot
     let entry: Entry
+    let folded: Bool
+    let toggleFold: () -> Void
     @State private var confirmResend = false
     @State private var review: RunApproval?
 
@@ -215,10 +337,15 @@ private struct EntryView: View {
                     .help(entry.date.formatted())
             }.accessibilityElement(children: .combine)
             if entry.kind == "assistant" {
-                MarkdownText(source: entry.text)
+                MarkdownText(source: entry.text, streaming: entry.text.hasPrefix("[Interrupted response]"))
             } else {
                 Text(verbatim: entry.text).readingProse().textSelection(.enabled)
+                    .lineLimit(folded ? 3 : nil)
                     .foregroundStyle(entry.kind == "error" ? Reading.danger : Reading.text)
+            }
+            if entry.canFold {
+                Button(folded ? "Show prompt" : "Fold prompt", action: toggleFold)
+                    .controlSize(.small).fixtureTarget("foldPrompt")
             }
             if entry.kind == "request" && state.canReview {
                 HStack {
@@ -243,7 +370,7 @@ private struct EntryView: View {
                     Text("The model may have received this message. Sending it again could duplicate work. Review the text before sending.")
                 }
             }
-            if ["prompt", "steer", "follow_up"].contains(entry.kind) && !entry.detail.isEmpty {
+            if entry.isPrompt && !entry.detail.isEmpty {
                 Text(entry.detail).font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
         }

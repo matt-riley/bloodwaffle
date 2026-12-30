@@ -29,6 +29,8 @@ extension NativeIntegration {
         let log = store.detail!.events
         let sent = log.filter { $0.delivery == "sent" }
         precondition(sent.map(\.kind) == ["follow_up", "steer"])
+        precondition(log.filter(\.isPrompt).map(\.kind) == ["prompt", "follow_up", "steer"])
+        precondition(log.allSatisfy { !$0.canFold })
         precondition(log.contains { $0.kind == "tool-error" && $0.text.lowercased().contains("skipped") })
         precondition(!FileManager.default.fileExists(atPath: project + "/steer-pending.txt"))
         await store.respond(in: session.id, to: approval, allow: true)
@@ -39,6 +41,7 @@ extension NativeIntegration {
         try await eventually("interruptible turn") { store.detail?.live.partial == "Hello " }
         let active = store.detail!
         precondition(active.live.turn != turn)
+        precondition(active.events.last?.isPrompt == true)
         await store.stop(displayed: review)
         precondition(store.detail?.current?.running == true)
         store.chooseMode(.followUp)
@@ -50,6 +53,9 @@ extension NativeIntegration {
         await store.stop(displayed: active)
         try await eventually("interrupted queue") { store.detail?.current?.running == false }
         let unsent = store.detail!.events.first { $0.delivery == "unsent" }!
+        precondition(store.detail!.events.contains {
+            $0.kind == "assistant" && $0.text.hasPrefix("[Interrupted response]") && $0.text.contains(active.live.partial)
+        })
         precondition(unsent.deliveryTitle == "Unsent" && !store.canResend(unsent))
         await store.send(displayed: active)
         precondition(store.draft?.text == "Wrong turn" && store.error != nil)
