@@ -54,6 +54,19 @@ extension Entry {
     var isTool: Bool { kind == "tool" || kind == "tool-error" }
     var isPrompt: Bool { ["prompt", "steer", "follow_up"].contains(kind) && author != 0 }
 
+    var transcriptRole: String? {
+        let label = switch kind {
+        case "assistant": "Agent"
+        case "message": "Team message"
+        case "follow_up": "Follow-up"
+        case "request": "Run request"
+        case "notice" where author != 0 && text.hasPrefix("Approved "): "Approval"
+        case "notice" where author != 0 && text.hasPrefix("Declined "): "Declined"
+        default: kind.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+        return author == 0 && name == label ? nil : label
+    }
+
     var canFold: Bool {
         isPrompt && (text.count > 600 || text.split(maxSplits: 8, omittingEmptySubsequences: false,
                                                   whereSeparator: \.isNewline).count > 8)

@@ -147,6 +147,7 @@ struct CodeSection: View {
 
     var body: some View {
         let content = Text(source).readingCode().textSelection(.enabled).padding(12)
+            .fixtureTarget("codeSource-\(title)")
         VStack(alignment: .leading, spacing: 4) {
             CodeHeader(title: title, text: text, wrap: $wrap)
             Group {

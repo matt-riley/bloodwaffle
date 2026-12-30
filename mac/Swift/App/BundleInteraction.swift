@@ -490,12 +490,23 @@ private extension BundleInteraction {
               let editor = field.currentEditor() as? NSTextView else { throw ClientError.malformed }
         editor.insertText(">", replacementRange: NSRange(location: 0, length: 0))
         func marker() -> NSRect? {
-            guard let mark = find("commandSelection", in: sheet.contentView) else { return nil }
+            sheet.contentView?.layoutSubtreeIfNeeded()
+            guard let mark = find("commandSelection", in: sheet.contentView),
+                  let document = mark.enclosingScrollView?.documentView else { return nil }
             let visible = mark.bounds.intersection(mark.visibleRect)
-            return visible.isEmpty ? nil : mark.convert(visible, to: nil)
+            guard !visible.isEmpty else { return nil }
+            // Compare rows in the list, even if scrolling moves the viewport.
+            var position = mark.convert(visible, to: document)
+            if document.isFlipped { position.origin.y = -position.maxY }
+            return position
         }
-        try await wait("The selected command had no visible marker.") { marker()?.width == 2 }
-        guard let first = marker() else { throw ClientError.malformed }
+        var previous: NSRect?
+        try await wait("The selected command had no visible marker in the focused search field.") {
+            let current = marker()
+            defer { previous = current }
+            return current?.width == 2 && current == previous && field.stringValue == ">" && sheet.firstResponder === editor
+        }
+        guard let first = previous else { throw ClientError.malformed }
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
         try await wait("Down did not move the selection while keeping the search field active.") {
             guard let next = marker() else { return false }
@@ -585,21 +596,24 @@ private extension BundleInteraction {
         let source = "\tlet label = \"λ🧇\"\n" + String(repeating: "line", count: 125) + "\n"
         let markdown = "```swift\n" + source + "\n```\n\n~~~unknown\n" + source + "\n~~~"
         host(MarkdownText(source: markdown).environment(\.codePasteboard, board.name), width: 420)
-        try await wait("Both code blocks must fit the column.") {
-            guard let first = find("code-Swift", in: window.contentView),
-                  let second = find("code-Code", in: window.contentView) else { return false }
-            return first.bounds.width <= 420 && second.bounds.width <= 420
+        // Measure the source separately. The system can reserve space for
+        // horizontal scroll bars after the first layout pass.
+        func sourceSize(_ title: String) -> NSSize? {
+            guard let block = find("code-" + title, in: window.contentView),
+                  block.bounds.width <= 420 else { return nil }
+            return find("codeSource-" + title, in: window.contentView)?.bounds.size
         }
-        guard let first = find("code-Swift", in: window.contentView),
-              let second = find("code-Code", in: window.contentView) else { throw ClientError.malformed }
-        let height = first.bounds.height, otherHeight = second.bounds.height
+        try await wait("Both long lines must scroll within the column.") {
+            guard let first = sourceSize("Swift"), let second = sourceSize("Code") else { return false }
+            return first.width > 420 && second.width > 420
+        }
+        guard let original = sourceSize("Swift"), let other = sourceSize("Code") else { throw ClientError.malformed }
         try await press("wrap-Swift")
         var sizes = ""
         try await wait("Wrap must affect just the chosen code block. " + sizes) {
-            guard let wrapped = find("code-Swift", in: window.contentView),
-                  let unchanged = find("code-Code", in: window.contentView) else { return false }
-            sizes = "Heights \(height) → \(wrapped.bounds.height), \(otherHeight) → \(unchanged.bounds.height)."
-            return wrapped.bounds.height > height && unchanged.bounds.height == otherHeight
+            guard let wrapped = sourceSize("Swift"), let unchanged = sourceSize("Code") else { return false }
+            sizes = "Source sizes \(original) → \(wrapped), \(other) → \(unchanged)."
+            return wrapped.width <= 420 && wrapped.height > original.height && unchanged == other
         }
         try await press("copy-Swift")
         let plain = NSTextView(frame: .zero)
@@ -609,7 +623,7 @@ private extension BundleInteraction {
         }
         try await press("wrap-Swift")
         try await wait("Unwrapping must restore the original size.") {
-            find("code-Swift", in: window.contentView)?.bounds.height == height
+            sourceSize("Swift") == original && sourceSize("Code") == other
         }
     }
 

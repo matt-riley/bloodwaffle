@@ -63,6 +63,13 @@ extension NativeIntegration {
         precondition(request.name == "Requester" && previous.session == "Plan")
         precondition(previous.matches(first.detail))
         precondition(first.detail?.pendingRequest?.id == event && writer.detail?.pendingRequest == nil)
+        precondition(!first.detail!.showsRequestInTranscript(request), "The pinned request has its own action")
+        precondition(!writer.detail!.showsRequestInTranscript(request), "The requester cannot approve")
+        var paired = first.detail!
+        let next = Entry(id: event + 1, author: request.author, time: request.time, name: request.name,
+                         kind: "request", text: "Check another change", detail: "")
+        paired.events.append(next)
+        precondition(paired.showsRequestInTranscript(next), "Other requests keep their review action")
         precondition(first.detail!.matchesRequest(request, in: b.id))
         precondition(!writer.detail!.matchesRequest(request, in: b.id))
         let changedName = Entry(id: request.id, author: request.author, time: request.time, name: "Other",
