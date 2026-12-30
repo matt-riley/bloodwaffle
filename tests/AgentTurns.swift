@@ -1,6 +1,24 @@
 import Foundation
 
 extension NativeIntegration {
+    static func verifyDelivery() throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: "tests/delivery.json"))
+        let fixtures = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+        for fixture in fixtures {
+            let events = (fixture["events"] as! [[String: Any]]).map {
+                ["author": 1, "name": "Owner", "detail": "", "time": 0].merging($0) { _, value in value }
+            }
+            let entries = try JSONDecoder().decode([Entry].self, from: JSONSerialization.data(withJSONObject: events))
+            let deliveries = entries.compactMap(\.deliveryItem)
+            precondition(deliveries.map(\.label) == fixture["expected"] as! [String])
+            precondition(deliveries.map(\.id) == fixture["ids"] as! [UInt64])
+            for item in deliveries {
+                precondition(item.warning == (item.id == 12 && item.label.hasSuffix("Delivery unconfirmed")
+                                              ? "Check the session before sending again." : nil))
+            }
+        }
+    }
+
     static func verifyTurns(api: WorkspaceAPI, project: String) async throws {
         let session = try await api.perform(Command(op: "create", id: 2, name: "Delivery", kind: "session"))
         let store = WorkspaceStore(api: api)

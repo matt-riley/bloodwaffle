@@ -84,6 +84,7 @@ struct NativeIntegration {
         await verifyVimOperators()
         try await verifyEditorNavigation()
         try verifyActivity()
+        try verifyDelivery()
         verifyRichMarkdown()
         verifyReadingStyle()
         verifyWaffleMark()
