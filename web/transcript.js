@@ -1,0 +1,250 @@
+// A tool record is already the server's per-reader, scrubbed projection.
+// Never look up extra inputs or correlate an approval from nearby text.
+const verbs = new Map([
+  ["read", "Read"],
+  ["code_search", "Search"],
+  ["repo_map", "Map project"],
+  ["file_outline", "Outline"],
+  ["find_definition", "Find definition"],
+  ["find_references", "Find references"],
+  ["edit", "Edit"],
+  ["write", "Write"],
+  ["bash", "Run command"],
+]);
+
+function toolFields(event) {
+  if (!event.detail) return {};
+  try {
+    const input = JSON.parse(event.detail);
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      "withheld" in input
+    )
+      return {};
+    const target =
+      event.name === "bash"
+        ? input.command
+        : event.name === "code_search"
+          ? input.query
+          : (input.path ?? input.symbol ?? input.file);
+    return {
+      input: event.detail,
+      target: typeof target === "string" ? target : "",
+    };
+  } catch {
+    // The projected detail can end mid-JSON at the server's byte cap.
+    return { incomplete: true };
+  }
+}
+
+// Each new job records a prompt or a human approval notice. An event ID
+// is site-wide, so a gap alone does not mean the session changed turns.
+// A retained prefix without its opening event has no reliable boundary.
+export function transcriptGroups(events) {
+  const groups = [];
+  let inTurn = false,
+    last = 0;
+  for (const event of events) {
+    const valid = Number.isSafeInteger(event.id) && event.id > last;
+    last = event.id;
+    if (!valid) inTurn = false;
+    else if (
+      event.kind === "prompt" ||
+      (event.kind === "notice" && event.author > 0)
+    )
+      inTurn = event.author > 0;
+    else if (
+      ![
+        "tool",
+        "tool-error",
+        "message",
+        "request",
+        "approved",
+        "dismissed",
+        "steer",
+        "follow_up",
+        "verification",
+        "drift",
+      ].includes(event.kind)
+    )
+      inTurn = false;
+    let category;
+    if (
+      inTurn &&
+      event.kind === "tool" &&
+      event.author === 0 &&
+      [
+        "read",
+        "code_search",
+        "find_definition",
+        "find_references",
+        "file_outline",
+      ].includes(event.name) &&
+      toolFields(event).target?.trim() &&
+      !event.detail.includes("[redacted]") &&
+      !event.text.includes("[redacted]")
+    ) {
+      category = ["read", "file_outline"].includes(event.name)
+        ? "reads"
+        : "searches";
+    }
+    const previous = groups.at(-1);
+    if (category && category === previous?.category)
+      previous.records.push(event);
+    else groups.push({ category, records: [event] });
+  }
+  return groups;
+}
+
+function textPart(tag, value, cls) {
+  const el = document.createElement(tag);
+  el.textContent = value;
+  if (cls) el.className = cls;
+  return el;
+}
+
+export function toolRecord(event, preview, renderBlocks, copy) {
+  const { input, target, incomplete } = toolFields(event);
+  const failed = event.kind === "tool-error";
+  const record = document.createElement("details");
+  record.className = failed ? "tool error" : "tool";
+  record.dataset.event = event.id;
+  const summary = document.createElement("summary");
+  summary.append(textPart("strong", verbs.get(event.name) || event.name));
+  if (target) {
+    const short = target.length > 96 ? target.slice(0, 95) + "…" : target;
+    summary.append(" ", textPart("code", short, "toolTarget"));
+  }
+  summary.append(" ", textPart("small", failed ? "Failed" : "Finished"));
+  if (failed)
+    summary.append(
+      textPart(
+        "span",
+        event.text.split("\n", 1)[0].slice(0, 200) || "Details unavailable.",
+        "failure",
+      ),
+    );
+  record.append(summary);
+  if (!event.detail && !event.text) {
+    record.append(textPart("p", "Details require machine access."));
+    return record;
+  }
+  function section(title, value) {
+    const header = textPart("h3", title);
+    if (value) {
+      const button = textPart("button", "Copy", "small");
+      button.type = "button";
+      button.setAttribute("aria-label", "Copy " + title.toLowerCase());
+      button.addEventListener("click", () => copy(value));
+      header.append(button);
+    }
+    record.append(header);
+  }
+  section("Inputs", input);
+  if (input) {
+    const blocks = preview({
+      title: "Allow " + event.name + "?",
+      message: input,
+    });
+    renderBlocks(record, blocks ?? [["Recorded input", input]]);
+  } else if (incomplete && !/"withheld"\s*:/.test(event.detail)) {
+    renderBlocks(record, [["Incomplete recorded input", event.detail]]);
+  } else record.append(textPart("p", "Input unavailable."));
+  section("Result", event.text);
+  const result = textPart("pre", event.text);
+  result.tabIndex = 0;
+  result.setAttribute("role", "region");
+  result.setAttribute("aria-label", "Result");
+  if (!event.text) result.setAttribute("aria-description", "Empty");
+  record.append(result);
+  return record;
+}
+
+// Keep a lone result mounted when a second result arrives. Never close
+// a disclosure under a reader inspecting the first result.
+function toolSeries(series, category, records) {
+  if (!series) {
+    series = document.createElement("details");
+    series.dataset.first = records[0].id;
+    series.append(document.createElement("summary"));
+  }
+  const summary = series.firstElementChild;
+  const single = records.length === 1;
+  if (single) series.open = true;
+  else if (summary.hidden)
+    series.open =
+      !!series.querySelector("details[open], :focus") ||
+      series.contains(getSelection()?.anchorNode);
+  summary.hidden = single;
+  series.classList.toggle("toolGroup", !single);
+  const label = single ? "" : records.length + " " + category;
+  if (summary.textContent !== label) summary.textContent = label;
+  return series;
+}
+
+function place(parent, previous, node) {
+  const cursor = previous
+    ? previous.nextElementSibling
+    : parent.firstElementChild;
+  if (node !== cursor) parent.insertBefore(node, cursor);
+  return node;
+}
+
+function sameEvent(old, next) {
+  return (
+    old === next ||
+    (Object.keys(old).length === Object.keys(next).length &&
+      Object.keys(old).every((k) => next[k] === old[k]))
+  );
+}
+
+// Leave unchanged nodes in their original DOM position. Replacing the list
+// on every snapshot loses text selection, focus and open tool evidence.
+export function reconcileTranscript(log, events, controls, render) {
+  const existing = new Map(
+    [...log.querySelectorAll("[data-event]")].map((node) => [
+      Number(node.dataset.event),
+      node,
+    ]),
+  );
+  const runs = new Map(
+    [...log.querySelectorAll("[data-first]")].map((node) => [
+      Number(node.dataset.first),
+      node,
+    ]),
+  );
+  let previous;
+  for (const { category, records } of transcriptGroups(events)) {
+    let series, child;
+    if (category) {
+      const first = records[0].id;
+      series = toolSeries(runs.get(first), category, records);
+      runs.delete(first);
+      previous = place(log, previous, series);
+      child = series.firstElementChild;
+    }
+    for (const event of records) {
+      let node = existing.get(event.id);
+      existing.delete(event.id);
+      const enabled = controls(event);
+      if (
+        !node ||
+        node._controls !== enabled ||
+        !sameEvent(node._event, event)
+      ) {
+        const next = render(event);
+        next._controls = enabled;
+        if (node?.open && next.matches("details")) next.open = true;
+        node?.replaceWith(next);
+        node = next;
+      }
+      node._event = event;
+      if (series) child = place(series, child, node);
+      else previous = place(log, previous, node);
+    }
+  }
+  for (const stale of existing.values()) stale.remove();
+  for (const stale of runs.values()) stale.remove();
+}

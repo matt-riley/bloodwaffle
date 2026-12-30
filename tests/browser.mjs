@@ -1612,6 +1612,230 @@ test("trusting instructions still shows the Git execution reason before running 
   await page.getByText("Done.", { exact: true }).waitFor();
 });
 
+// Use a real signed-in session and its projection. Only the event sequence
+// and live tail are synthetic, so a held selection can span exact revisions.
+async function readingPage(t, initial, reply = "The change is ready.") {
+  const { base, token, call, done } = await agent(t, {
+    respond: () => ({ text: reply }),
+  });
+  const { id } = await call("prompt", { id: 2, text: "Check the change." });
+  const original = await done(id);
+  const browser = await pw[browserName].launch();
+  t.after(() => browser.close());
+  const page = await newPage(t, browser);
+  page.setDefaultTimeout(6500);
+  await page.addInitScript((token) => {
+    localStorage.setItem("bloodwaffle.auth", token);
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (value) => {
+          window.copied = value;
+        },
+      },
+    });
+  }, token);
+  let snapshot = { ...original, events: initial ?? original.events };
+  await page.route("**/api", async (route) => {
+    const req = route.request().postDataJSON();
+    if (req.op !== "state") return route.continue();
+    if (req.after === snapshot.revision) return route.fulfill({ status: 204 });
+    return route.fulfill({ json: snapshot });
+  });
+  await page.goto(base + "/#" + id);
+  await page.locator("#transcript .committed").waitFor({ state: "attached" });
+  async function update(changes) {
+    snapshot = { ...snapshot, ...changes, revision: snapshot.revision + 1 };
+    const loaded = page.waitForResponse(
+      (response) =>
+        response.url() === base + "/api" &&
+        response.status() === 200 &&
+        response.request().postDataJSON()?.op === "state",
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await loaded;
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+  }
+  return { page, update, original };
+}
+
+test("a run of reads keeps its evidence, selection and copy target as the next step arrives", async (t) => {
+  const prompt = {
+    id: 1,
+    kind: "prompt",
+    author: 1,
+    name: "Alex",
+    time: 1000,
+    text: "Inspect each change.",
+  };
+  const read = (id) => ({
+    id,
+    kind: "tool",
+    name: "read",
+    author: 0,
+    time: 1000 + id,
+    detail: JSON.stringify({ path: "src/repeated.txt", offset: id }),
+    text: "Result " + id + "\r\n  continued",
+  });
+  const events = [prompt, ...Array.from({ length: 20 }, (_, i) => read(i + 2))];
+  const { page, update } = await readingPage(t, events);
+  const group = page.locator("details.toolGroup");
+  assert.equal(await group.count(), 1);
+  assert.match(await group.locator(":scope > summary").innerText(), /20 reads/);
+  assert.equal(await group.locator("details.tool").count(), 20);
+  assert.ok(
+    await group.evaluate(
+      (el) =>
+        !el.open && el.offsetHeight <= el.firstElementChild.offsetHeight + 1,
+    ),
+    "Only the summary occupies space while collapsed",
+  );
+  await group.locator(":scope > summary").press("Enter");
+  const step = group.locator('[data-event="9"]');
+  await step.locator("summary").press("Space");
+  assert.match(await step.locator("summary").innerText(), /src\/repeated.txt/);
+  const result = step.getByRole("region", { name: "Result", exact: true });
+  assert.equal(await result.textContent(), events[8].text);
+  const button = btn(step, "Copy result");
+  await button.evaluate((b) => {
+    b.focus();
+    const text = b
+      .closest("details")
+      .querySelector('[aria-label="Result"]').firstChild;
+    const r = document.createRange();
+    r.setStart(text, 0);
+    r.setEnd(text, 8);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await update({ events: [...events, read(22)] });
+  assert.match(await group.locator(":scope > summary").innerText(), /21 reads/);
+  assert.ok(await result.isVisible());
+  assert.equal(
+    await page.evaluate(() => getSelection().toString()),
+    "Result 9",
+  );
+  assert.ok(await button.evaluate((b) => document.activeElement === b));
+  await button.press("Enter");
+  await page.waitForFunction((text) => window.copied === text, events[8].text);
+  await update({ events: events.slice(9) });
+  assert.equal(await group.count(), 0, "No turn start in the retained history");
+  assert.equal(await page.locator("details.tool:visible").count(), 12);
+  await update({ events: [prompt, read(2)] });
+  const first = page.locator('details[data-event="2"]');
+  await first.locator("summary").press("Enter");
+  await btn(first, "Copy inputs").focus();
+  await update({ events: [prompt, read(2), read(3)] });
+  assert.ok(await group.evaluate((el) => el.open));
+  assert.ok(
+    await btn(first, "Copy inputs").evaluate(
+      (el) => el === document.activeElement,
+    ),
+  );
+  await update({
+    events: [prompt, { ...read(2), detail: "", text: "" }],
+    work: false,
+  });
+  assert.doesNotMatch(
+    await page.locator("#transcript").textContent(),
+    /repeated\.txt|Result 2/,
+  );
+  assert.equal(await first.getByRole("button").count(), 0);
+});
+
+test("tool history separates edits, errors, withheld inputs, team messages and unfamiliar boundaries", async (t) => {
+  const events = [];
+  const add = (kind, name, text = "", detail = "", author = 0) => {
+    events.push({
+      id: events.length + 1,
+      kind,
+      name,
+      text,
+      detail,
+      author,
+      time: 1000,
+    });
+  };
+  const read = () => add("tool", "read", "file text", '{"path":"data.md"}');
+  const start = () => add("prompt", "Alex", "Review work.", "", 1);
+  start();
+  read();
+  read();
+  add("message", "Jo", "I am reviewing this.", "", 2);
+  read();
+  read();
+  add(
+    "tool-error",
+    "read",
+    "Permission denied\nDetailed reason",
+    '{"path":"notes.md"}',
+  );
+  add(
+    "tool",
+    "edit",
+    "Updated.",
+    JSON.stringify({
+      path: "data.md",
+      edits: [{ oldText: "\nline one\nline two", newText: "<b>literal</b>" }],
+    }),
+  );
+  read();
+  add(
+    "tool",
+    "read",
+    "Only the result.",
+    '{"withheld":true,"path":"never-show-this"}',
+  );
+  add("tool", "read", "Result.", '{"path":"<img src=x>"');
+  read();
+  start();
+  read();
+  add("tool", "code_search", "First match", '{"query":"count"}');
+  add("tool", "code_search", "Next match", '{"query":"other"}');
+  add("unknown", "Other", "Marker");
+  read();
+  read();
+  const { page } = await readingPage(t, events);
+  const log = page.locator("#transcript");
+  assert.deepEqual(
+    await log.locator("details.toolGroup > summary").allTextContents(),
+    ["2 reads", "2 reads", "2 searches"],
+  );
+  assert.deepEqual(
+    await log
+      .locator("[data-event]")
+      .evaluateAll((nodes) => nodes.map((el) => Number(el.dataset.event))),
+    events.map((e) => e.id),
+  );
+  const failed = log.locator(".tool.error");
+  assert.match(await failed.innerText(), /Permission denied/);
+  assert.doesNotMatch(await failed.innerText(), /Detailed reason/);
+  const edit = log.locator('[data-event="8"]');
+  await edit.locator("summary").press("Enter");
+  assert.equal(
+    await edit.getByRole("region", { name: /Old text/ }).textContent(),
+    "\nline one\nline two",
+  );
+  assert.equal(
+    await edit.getByRole("region", { name: /New text/ }).textContent(),
+    "<b>literal</b>",
+  );
+  assert.equal(await edit.locator("b").count(), 0);
+  assert.doesNotMatch(await log.textContent(), /never-show-this/);
+  assert.equal(await log.locator("img[src=x]").count(), 0);
+  await log.locator('[data-event="11"] summary').press("Enter");
+  assert.match(
+    await log.locator('[data-event="11"]').innerText(),
+    /Incomplete|unavailable/,
+  );
+  await page.setViewportSize({ width: 320, height: 568 });
+  assert.ok(await log.evaluate((el) => el.scrollWidth <= el.clientWidth));
+});
+
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
     respond: () => ({

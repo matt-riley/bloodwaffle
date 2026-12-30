@@ -1,6 +1,7 @@
 import { activity, activityMarks, replyAnnouncement } from "./activity.js";
 import { setupPanes } from "./panes.js";
 import { workspaceSearch } from "./search.js";
+import { toolRecord, reconcileTranscript } from "./transcript.js";
 import {
   downloadName,
   saveDownload,
@@ -2039,29 +2040,13 @@ function canResend(e, p) {
   );
 }
 function eventHTML(e, p) {
-  if (e.kind === "tool" || e.kind === "tool-error") {
-    return (
-      '<details class="tool ' +
-      (e.kind === "tool-error" ? "error" : "") +
-      '" data-event="' +
-      e.id +
-      '"><summary>' +
-      esc(e.name) +
-      (e.kind === "tool-error" ? " · failed" : "") +
-      "</summary><pre>" +
-      esc(
-        [e.detail, e.text].filter(Boolean).join("\n") ||
-          "Details require machine access.",
-      ) +
-      "</pre></details>"
-    );
-  }
   const tag = {
-    message: "Message",
-    prompt: "Prompt",
+    message: "Message to team",
+    prompt: "Prompt to agent",
+    assistant: "Agent reply",
     steer: "Steer",
     follow_up: "Follow-up",
-    request: "Awaiting approval",
+    request: "Run request · Awaiting approval",
     approved: "Approved",
     dismissed: "Declined",
   }[e.kind];
@@ -2080,9 +2065,9 @@ function eventHTML(e, p) {
     (e.author
       ? avatar(e.name)
       : '<img width="20" height="20" alt="" src="/waffle-20.svg">') +
-    "<strong>" +
+    "<h2>" +
     esc(e.name) +
-    "</strong><small>" +
+    "</h2><small>" +
     esc(timeString(e) + meta) +
     "</small>" +
     ib("copy-event", "Copy message", "copy", e.id, "end") +
@@ -2196,37 +2181,21 @@ new ResizeObserver(() => {
 function renderEvents(el, p) {
   const actions = worker(p) + ":" + p.running;
   if (el._events === state.events && el._actions === actions) return;
-  const existing = new Map(
-    [...el.children].map((node) => [Number(node.dataset.event), node]),
-  );
-  let cursor = el.firstElementChild;
-  for (const e of state.events) {
-    let node = existing.get(e.id);
-    existing.delete(e.id);
-    const controls = (e.kind === "request" && worker(p)) || canResend(e, p);
-    if (
-      !node ||
-      node._controls !== controls ||
-      (node._event !== e && Object.keys(e).some((k) => e[k] !== node._event[k]))
-    ) {
+  reconcileTranscript(
+    el,
+    state.events,
+    (e) => (e.kind === "request" && worker(p)) || canResend(e, p),
+    (e) => {
+      if (e.kind === "tool" || e.kind === "tool-error")
+        return toolRecord(e, toolPreview, showToolPreview, copy);
       const t = document.createElement("template");
       t.innerHTML = eventHTML(e, p);
-      const next = t.content.firstElementChild;
-      for (const action of next.querySelectorAll("button"))
+      const entry = t.content.firstElementChild;
+      for (const action of entry.querySelectorAll("button"))
         action.tabIndex = -1;
-      next._controls = controls;
-      if (node) {
-        if (node.open && next.matches("details")) next.open = true;
-        node.replaceWith(next);
-        if (cursor === node) cursor = next;
-      }
-      node = next;
-    }
-    node._event = e;
-    if (node !== cursor) el.insertBefore(node, cursor);
-    cursor = node.nextElementSibling;
-  }
-  for (const stale of existing.values()) stale.remove();
+      return entry;
+    },
+  );
   if (!el.querySelector('.entry button[tabindex="0"]'))
     messageStop(el.querySelector(".entry button"));
   el._events = state.events;
