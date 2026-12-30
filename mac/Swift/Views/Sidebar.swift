@@ -69,7 +69,7 @@ struct Sidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 27, height: 27)
+                WaffleMark(size: .identity).accessibilityHidden(true)
                 Text("Bloodwaffle").font(.headline)
                 Spacer()
                 Button(action: create) { Image(systemName: "square.and.pencil") }

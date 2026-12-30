@@ -70,6 +70,14 @@ ditto "$products/GhosttyKit_GhosttyTerminal.bundle" "$contents/Resources/Ghostty
 swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
 (cd mac && LIBRARY_PATH="$swift_lib${LIBRARY_PATH:+:$LIBRARY_PATH}" blood build "$@" -o "../$contents/MacOS/Bloodwaffle")
 cp mac/Info.plist "$contents/Info.plist"
+# Keep the checked-in legacy icon even when Icon Composer is unavailable.
+mkdir "$stage/icon"
+if sh scripts/compile-icon.sh "$stage/icon" && [ -s "$stage/icon/Assets.car" ]; then
+  cp "$stage/icon/Assets.car" "$contents/Resources/"
+  plutil -insert CFBundleIconName -string Bloodwaffle "$contents/Info.plist"
+else
+  echo "Using the legacy Bloodwaffle icon." >&2
+fi
 plutil -lint "$contents/Info.plist"
 sh scripts/notices.sh "$stage/legal"
 cp mac/Bloodwaffle.icns "$stage/legal/NOTICE.txt" "$contents/Resources/"

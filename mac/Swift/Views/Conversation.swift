@@ -18,7 +18,7 @@ struct Conversation: View {
         } else {
             if state.events.isEmpty && !place.running {
                 VStack(spacing: 10) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 62, height: 62)
+                    WaffleMark(size: .identity)
                     Text(place.isSpace ? "Start a session" : "Start the conversation")
                         .font(.title2.bold())
                     Text(place.isSpace ? "Your first message creates a session in \(place.name)." : "Messages are visible to everyone in this session.")
@@ -127,7 +127,7 @@ private struct EntryView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 8) {
                     if entry.author == 0 {
-                        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 20, height: 20)
+                        WaffleMark(size: .author).accessibilityHidden(true)
                     } else {
                         Text(String(entry.name.prefix(1)).uppercased()).font(Reading.label)
                             .frame(width: 20, height: 20).background(Reading.subtle, in: Circle())

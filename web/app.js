@@ -645,7 +645,7 @@ function login(message = "", link = null) {
   gate.hidden = false;
   const invite = link?.kind === "invite";
   gate.innerHTML =
-    '<section class="login"><img src="/icon.svg" alt="" width="42" height="42"><h1>Bloodwaffle</h1>' +
+    '<section class="login"><img src="/waffle-24.svg" alt="" width="24" height="24"><h1>Bloodwaffle</h1>' +
     (message ? '<p class="error">' + esc(message) + "</p>" : "") +
     (link?.kind === "login"
       ? "<p>Only continue if you or the owner created this link for your account. It works once and expires after 15 minutes.</p><form>" +
@@ -1657,7 +1657,7 @@ function eventHTML(e, p) {
     '"><div class="author">' +
     (e.author
       ? avatar(e.name)
-      : '<img width="24" height="24" alt="" src="/icon.svg">') +
+      : '<img width="20" height="20" alt="" src="/waffle-20.svg">') +
     "<strong>" +
     esc(e.name) +
     "</strong><small>" +
