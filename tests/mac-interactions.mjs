@@ -117,6 +117,10 @@ test("twenty reads disclose distinct outputs across a conversation refresh", asy
   await interact(site, "grouping", id);
 });
 
+test("code wraps locally and copies the original source through a private pasteboard", async (t) => {
+  await interact(await agent(t, { executable }), "code");
+});
+
 test("ApprovalView approves exactly one harmless fixture command", async (t) => {
   const site = await agent(t, {
     executable,

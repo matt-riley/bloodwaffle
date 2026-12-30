@@ -113,30 +113,88 @@ struct ToolArguments: View {
 
 struct CodeSection: View {
     let title, text: String
+    private let spans: [SourceSyntax.Span]
+    @State private var wrap = false
+
+    init(title: String, text: String) {
+        self.title = title
+        self.text = text
+        spans = []
+    }
+
+    init(_ paragraph: NativeMarkdown.Paragraph) {
+        title = paragraph.syntax?.language ?? "Code"
+        text = paragraph.codeText
+        spans = paragraph.highlight
+    }
+
+    private var source: AttributedString {
+        var result = AttributedString(text)
+        for span in spans {
+            guard let range = Range(span.range, in: text),
+                  let from = AttributedString.Index(range.lowerBound, within: result),
+                  let to = AttributedString.Index(range.upperBound, within: result) else { continue }
+            result[from..<to].foregroundColor = switch span.style {
+            case .keyword: Reading.running
+            case .string: Reading.pass
+            case .comment: Reading.muted
+            case .number: Reading.attention
+            case .type, .function, .key: Reading.syntaxName
+            }
+        }
+        return result
+    }
 
     var body: some View {
+        let content = Text(source).readingCode().textSelection(.enabled).padding(12)
         VStack(alignment: .leading, spacing: 4) {
-            CodeHeader(title: title, text: text)
-            Text(verbatim: text).readingCode().textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10).background(Reading.subtle, in: RoundedRectangle(cornerRadius: 6))
+            CodeHeader(title: title, text: text, wrap: $wrap)
+            Group {
+                if wrap {
+                    content.fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ScrollView(.horizontal) { content.fixedSize() }
+                        .accessibilityLabel(title)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Reading.subtle, in: RoundedRectangle(cornerRadius: 6))
+            .fixtureTarget("code-\(title)")
         }
     }
 }
 
 private struct CodeHeader: View {
     @Environment(\.conversationTextSize) private var textSize
+    @Environment(\.codePasteboard) private var pasteboard
     let title, text: String
+    var wrap: Binding<Bool>?
+    @State private var copied = false
 
     var body: some View {
         HStack {
             Text(title).font(textSize.label).foregroundStyle(Reading.secondary)
             Spacer()
+            if let wrap {
+                Toggle("Wrap", isOn: wrap)
+                    .toggleStyle(.button)
+                    .accessibilityLabel("Wrap \(title)")
+                    .fixtureTarget("wrap-\(title)")
+            }
             Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            } label: { Image(systemName: "doc.on.doc") }
-            .buttonStyle(.borderless).help("Copy \(title)").accessibilityLabel("Copy \(title)")
+                let board = NSPasteboard(name: pasteboard)
+                board.clearContents()
+                copied = board.setString(text, forType: .string)
+            } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }
+            .buttonStyle(.borderless)
+            .help("Copy \(title)").accessibilityLabel("Copy \(title)")
+            .fixtureTarget("copy-\(title)")
+        }
+        .controlSize(.small)
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled { copied = false }
         }
     }
 }

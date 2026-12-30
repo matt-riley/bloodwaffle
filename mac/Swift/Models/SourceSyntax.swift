@@ -14,6 +14,19 @@ struct SourceSyntax: Sendable {
     private let block: Bool
     private let keywords: Set<String>
 
+    init?(language: String) {
+        let name = language.lowercased()
+        guard !name.isEmpty, name.count <= 20, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) })
+        else { return nil }
+        let ext = switch name {
+        case "javascript": "js"
+        case "typescript": "ts"
+        case "python": "py"
+        default: name
+        }
+        self.init(path: "source." + ext)
+    }
+
     init?(path: String) {
         let ext = (path as NSString).pathExtension.lowercased()
         let file = (path as NSString).lastPathComponent

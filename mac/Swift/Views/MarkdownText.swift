@@ -30,17 +30,14 @@ struct MarkdownText: View {
                     .accessibilityLabel(checked ? "Completed" : "Unchecked")
             }
             if value.code {
-                ScrollView(.horizontal) {
-                    Text(value.displayText).readingCode().fixedSize().padding(10)
-                }
-                .background(Reading.subtle, in: RoundedRectangle(cornerRadius: 6))
+                CodeSection(value)
             } else if let level = value.heading {
                 Text(value.text)
                     .font((level == 1 ? Font.title2.bold() : level == 2 ? .title3.bold() : .headline)
                         .scaled(by: textSize.scale))
                     .accessibilityAddTraits(.isHeader)
             } else {
-                Text(value.text).readingProse()
+                Text(inline(value.text)).readingProse()
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -55,6 +52,14 @@ struct MarkdownText: View {
         }
         .padding(.leading, CGFloat(min(value.depth, 20)) * 18)
         .accessibilityElement(children: value.code ? .contain : .combine)
+    }
+
+    private func inline(_ text: AttributedString) -> AttributedString {
+        var result = text
+        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true && run.link == nil {
+            result[run.range].foregroundColor = Reading.syntaxName
+        }
+        return result
     }
 
     private func table(_ table: NativeMarkdown.Table) -> some View {
