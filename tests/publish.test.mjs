@@ -205,7 +205,7 @@ function fixture(
       fault === "app-notice" ? "incomplete" : notice,
     );
     for (const os of ["darwin", "linux"])
-      for (const arch of ["amd64", "arm64"]) {
+      for (const arch of os === "darwin" ? ["arm64"] : ["amd64", "arm64"]) {
         const cli = join(dir, "bloodwaffle");
         if (os === "linux") {
           const header = Buffer.alloc(64);
@@ -240,12 +240,9 @@ function fixture(
   };
   const signed = (args) => {
     const result = { ...args };
-    for (const cpu of ["arm64", "amd64"])
-      result["SIGNED_" + cpu.toUpperCase()] = createHash("sha256")
-        .update(
-          readFileSync(join(dir, "bloodwaffle_darwin_" + cpu + ".tar.gz")),
-        )
-        .digest("hex");
+    result.SIGNED_ARM64 = createHash("sha256")
+      .update(readFileSync(join(dir, "bloodwaffle_darwin_arm64.tar.gz")))
+      .digest("hex");
     return result;
   };
   return { calls, gh, dir, bundle, signed, remote };
@@ -284,14 +281,14 @@ test("native releases require executable helpers, terminal resources and complet
     bundle();
     assert.equal(
       verifyArchives(dir, commit, version, ["darwin"]).digests.size,
-      2,
+      1,
     );
   }
   const { dir, bundle } = fixture(t, { version: "0.1.7" });
   bundle(commit, true, "flat");
   assert.equal(
     verifyArchives(dir, commit, "0.1.7", ["darwin"]).digests.size,
-    2,
+    1,
   );
 });
 
@@ -299,7 +296,6 @@ test("PR staging accepts a lone ARM archive with the native release checks", (t)
   const version = "0.1.7";
   const { dir, bundle } = fixture(t, { version });
   bundle();
-  rmSync(join(dir, "bloodwaffle_darwin_amd64.tar.gz"));
   const root = join(dir, "staged");
   mkdirSync(root);
   const calls = [];
@@ -308,12 +304,13 @@ test("PR staging accepts a lone ARM archive with the native release checks", (t)
     CFBundleExecutable: "Bloodwaffle",
     CFBundleShortVersionString: version,
     CFBundleVersion: version,
+    LSMinimumSystemVersion: "26.0",
   };
   const native = (program, ...args) => {
     calls.push([program, ...args]);
     if (program === "plutil") return info[args[1]];
   };
-  mac.stageArm64Archive(dir, root, commit, version, native);
+  mac.stageArchives(dir, root, commit, version, native);
   assert.deepEqual(readdirSync(root), ["arm64"]);
   const arm = join(root, "arm64");
   const app = join(arm, "Bloodwaffle.app");
@@ -344,7 +341,7 @@ test("PR staging rejects stale or damaged ARM packages before native checks", (t
   const root = join(dir, "staged");
   mkdirSync(root);
   const stage = () =>
-    mac.stageArm64Archive(dir, root, commit, version, () =>
+    mac.stageArchives(dir, root, commit, version, () =>
       assert.fail("unexpected native command"),
     );
   bundle(other);
@@ -357,27 +354,25 @@ test("PR staging rejects stale or damaged ARM packages before native checks", (t
   );
 });
 
-test("full staging, distribution and publication reject either missing Mac target", (t) => {
-  for (const missing of ["amd64", "arm64"]) {
-    const { dir, bundle, signed, gh, calls } = fixture(t);
-    bundle();
-    const release = signed(env);
-    const file = "bloodwaffle_darwin_" + missing + ".tar.gz";
-    rmSync(join(dir, file));
-    const absent = (error) =>
-      error.code === "ENOENT" && error.path.endsWith(file);
+test("full staging, distribution and publication reject a missing Mac target", (t) => {
+  const { dir, bundle, signed, gh, calls } = fixture(t);
+  bundle();
+  const release = signed(env);
+  const file = "bloodwaffle_darwin_arm64.tar.gz";
+  rmSync(join(dir, file));
+  const absent = (error) =>
+    error.code === "ENOENT" && error.path.endsWith(file);
+  assert.throws(
+    () => mac.stageArchives(dir, join(dir, "staged"), commit, "0.1.0"),
+    absent,
+  );
+  assert.throws(() => mac.inspectArchives(dir, commit, "0.1.0"), absent);
+  for (const mode of ["enabled", "disabled"])
     assert.throws(
-      () => mac.stageArchives(dir, join(dir, "staged"), commit, "0.1.0"),
+      () => publish({ ...release, MACOS_SIGNING: mode }, gh, dir),
       absent,
     );
-    assert.throws(() => mac.inspectArchives(dir, commit, "0.1.0"), absent);
-    for (const mode of ["enabled", "disabled"])
-      assert.throws(
-        () => publish({ ...release, MACOS_SIGNING: mode }, gh, dir),
-        absent,
-      );
-    assert.deepEqual(calls, []);
-  }
+  assert.deepEqual(calls, []);
 });
 
 test("publication requires complete installable notices in both packages", (t) => {
@@ -388,14 +383,14 @@ test("publication requires complete installable notices in both packages", (t) =
   }
 });
 
-test("only a matching tagged draft may receive the four checked archives", (t) => {
+test("only a matching tagged draft may receive the three checked archives", (t) => {
   const { dir, gh, calls, bundle, signed } = fixture(t);
   bundle();
   publish(signed(env), gh, dir);
   const lines = readFileSync(join(dir, "checksums.txt"), "utf8")
     .trim()
     .split("\n");
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 3);
   for (const line of lines)
     assert.match(
       line,
@@ -405,7 +400,7 @@ test("only a matching tagged draft may receive the four checked archives", (t) =
     calls.map((c) => c[1]),
     ["upload", "edit", "dispatch"],
   );
-  assert.equal(calls[0].filter((n) => n.endsWith(".tar.gz")).length, 4);
+  assert.equal(calls[0].filter((n) => n.endsWith(".tar.gz")).length, 3);
   assert(!calls[0].some((n) => n.includes("unrelated")));
   assert(calls[1].includes("--draft=false"));
   assert(calls[1].includes("--latest=true"));
@@ -509,6 +504,35 @@ test("a stranded draft fails later green runs and a retry is idempotent", (t) =>
   assert.throws(() => releases.verifyOutcome(verified, gh), /asset/i);
 });
 
+test("read-only retries verify historical four-archive manifests", (t) => {
+  const { dir, gh, bundle, signed, remote } = fixture(t);
+  bundle();
+  publish(signed(env), gh, dir);
+  const old = "bloodwaffle_darwin_amd64.tar.gz";
+  const digest = "f".repeat(64);
+  remote.assets.unshift({
+    name: old,
+    state: "uploaded",
+    digest: "sha256:" + digest,
+  });
+  const manifest = remote.assets.find(
+    (asset) => asset.name === "checksums.txt",
+  );
+  assert.throws(() => releases.prepare(rebuild, gh), /checksum/);
+  manifest.digest =
+    "sha256:" +
+    createHash("sha256")
+      .update(
+        digest +
+          "  " +
+          old +
+          "\n" +
+          readFileSync(join(dir, "checksums.txt"), "utf8"),
+      )
+      .digest("hex");
+  assert.equal(releases.prepare(rebuild, gh).mode, "published");
+});
+
 test("a failed publish remains a visible draft on a later push", (t) => {
   const { gh, dir, bundle, signed } = fixture(t, { failPublish: true });
   bundle();
@@ -605,12 +629,11 @@ test("neither unsigned CI artifacts nor a substituted Mac archive may be publish
   const { dir, gh, calls, bundle, signed } = fixture(t);
   bundle();
   assert.throws(() => publish(env, gh, dir), /signed/i);
-  for (const field of ["SIGNED_ARM64", "SIGNED_AMD64"]) {
-    assert.throws(
-      () => publish({ ...signed(env), [field]: "0".repeat(64) }, gh, dir),
-      /signed/i,
-    );
-  }
+
+  assert.throws(
+    () => publish({ ...signed(env), SIGNED_ARM64: "0".repeat(64) }, gh, dir),
+    /signed/i,
+  );
   assert.deepEqual(calls, []);
 });
 
@@ -687,35 +710,31 @@ const release = {
   prerelease: false,
 };
 
-test("the Mac cask selects the matching app archive for each CPU", (t) => {
+test("the Mac cask selects the Apple silicon archive on Tahoe or newer", (t) => {
   const { dir, gh, bundle, signed } = fixture(t);
   bundle();
   publish(signed(env), gh, dir);
   const cask = renderCask(tagged, release, dir, () => ({ notarised: true }));
   assert.match(cask, /^cask "bloodwaffle-app" do$/m);
   assert.match(cask, /version "0\.1\.0"/);
-  assert.match(cask, /depends_on macos: :sequoia/);
+  assert.match(cask, /depends_on macos: ">= :tahoe"/);
+  assert.match(cask, /depends_on arch: :arm64/);
+  assert.doesNotMatch(cask, /intel|amd64/);
   assert.match(cask, /^  app "Bloodwaffle\.app"$/m);
   assert.doesNotMatch(cask, /^\s*(binary|zap|preflight|postflight) /m);
   assert.doesNotMatch(cask, /ad-hoc|quarantine: false|xattr/);
   const url = cask.match(/^\s*url "([^"]+)"/m)[1];
-  for (const [cpu, target] of [
-    ["arm", "arm64"],
-    ["intel", "amd64"],
-  ]) {
-    const file = "bloodwaffle_darwin_" + target + ".tar.gz";
-    const digest = createHash("sha256")
-      .update(readFileSync(join(dir, file)))
-      .digest("hex");
-    assert(cask.includes(cpu + ': "' + target + '"'));
-    assert.match(cask, new RegExp(cpu + ':\\s+"' + digest + '"'));
-    assert.equal(
-      url.replace("#{version}", "0.1.0").replace("#{arch}", target),
-      "https://github.com/matt-riley/bloodwaffle/releases/download/v0.1.0/" +
-        file +
-        "?download=1",
-    );
-  }
+  const file = "bloodwaffle_darwin_arm64.tar.gz";
+  const digest = createHash("sha256")
+    .update(readFileSync(join(dir, file)))
+    .digest("hex");
+  assert(cask.includes('sha256 "' + digest + '"'));
+  assert.equal(
+    url.replace("#{version}", "0.1.0"),
+    "https://github.com/matt-riley/bloodwaffle/releases/download/v0.1.0/" +
+      file +
+      "?download=1",
+  );
 });
 
 test("Homebrew refuses stale tags, unpublished releases and mismatched content", (t) => {

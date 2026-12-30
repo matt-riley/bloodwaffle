@@ -1,17 +1,6 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-// The version constant, native declarations and exported Swift entry points
-// live beside otherwise routine source files.
-const nativeInputs = new Set([
-  "src/main.blood",
-  "src/storage.blood",
-  "src/embedded.blood",
-  "mac/Swift/App/Application.swift",
-  "mac/Swift/App/ServerQuit.swift",
-  "mac/Swift/App/StartupReport.swift",
-]);
-
 function simplePath(path) {
   return (
     typeof path === "string" &&
@@ -20,33 +9,12 @@ function simplePath(path) {
   );
 }
 
-function target(path) {
-  if (
-    !simplePath(path) ||
-    nativeInputs.has(path) ||
-    /\/(package\.blood|Package\.swift)$/.test(path)
-  )
-    return "both";
-  if (
-    /^(README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$/.test(path) ||
-    /^docs\/.+\.(md|png|jpe?g|svg|webp|gif)$/.test(path)
-  )
-    return "none";
-  if (
-    /^web\/[^/]+\.(js|css|html|svg|webmanifest)$/.test(path) ||
-    /^src\/[^/]+\.blood$/.test(path) ||
-    /^mac\/Swift\/(App|Models|Services|Stores|Views)\/[^/]+\.swift$/.test(
-      path,
-    ) ||
-    /^tests\/[A-Z][A-Za-z0-9]*\.swift$/.test(path) ||
-    /^tests\/(browser|ci-server|fixture|fixture-port(\.test)?|native|request-contract|sampling\.test|server\.test)\.mjs$/.test(
-      path,
-    ) ||
-    path === "tests/request-contract.json"
-  )
-    return "arm64";
-  // Build scripts, packaging, workflows, dependencies and unknown files.
-  return "both";
+function documentation(path) {
+  return (
+    simplePath(path) &&
+    (/^(README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$/.test(path) ||
+      /^docs\/.+\.(md|png|jpe?g|svg|webp|gif)$/.test(path))
+  );
 }
 
 // gh api --paginate --slurp produces one array per page. Count file entries,
@@ -60,33 +28,30 @@ export function macChecks(pages, expected, branch) {
     Number(expected) >= 3000 ||
     !Array.isArray(pages)
   )
-    return "both";
+    return "arm64";
   const seen = new Set();
-  let result = "none";
   for (const page of pages) {
     if (!Array.isArray(page) || !page.length || page.length > 100)
-      return "both";
+      return "arm64";
     for (const file of page) {
       if (!["added", "modified", "removed", "renamed"].includes(file?.status))
-        return "both";
+        return "arm64";
       const { filename, previous_filename: previous, status } = file;
       if (
         seen.has(filename) ||
         filename === previous ||
         (status === "renamed") !== (previous !== undefined)
       )
-        return "both";
+        return "arm64";
       seen.add(filename);
-      for (const path of status === "renamed"
-        ? [filename, previous]
-        : [filename]) {
-        const check = target(path);
-        if (check === "both") return "both";
-        if (check === "arm64") result = "arm64";
-      }
+      if (
+        !documentation(filename) ||
+        (status === "renamed" && !documentation(previous))
+      )
+        return "arm64";
     }
   }
-  return seen.size === Number(expected) ? result : "both";
+  return seen.size === Number(expected) ? "none" : "arm64";
 }
 
 if (

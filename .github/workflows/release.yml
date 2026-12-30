@@ -57,7 +57,7 @@ jobs:
         run: node scripts/publish.mjs --prepare
 
   changes:
-    name: Select Mac targets for this pull request
+    name: Select Mac checks for this pull request
     if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -85,14 +85,6 @@ jobs:
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           HEAD_BRANCH: ${{ github.head_ref }}
         run: node scripts/mac-ci.mjs < "$RUNNER_TEMP/mac-ci-files.json" >> "$GITHUB_OUTPUT"
-
-  mac-host:
-    needs: changes
-    if: >-
-      !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-      (needs.changes.result != 'success' ||
-       (needs.changes.outputs.mac != 'none' && needs.changes.outputs.mac != 'arm64'))
-    uses: ./.github/workflows/mac-host.yml
 
   linux:
     needs: request
@@ -167,13 +159,7 @@ jobs:
           # A tagged rebuild may predate the concurrent runner or SwiftUI.
           set -- tests/server.test.mjs
           if [ -f tests/ci-server.mjs ]; then set -- tests/ci-server.mjs tests/sampling.test.mjs; fi
-          if [ "$TARGET" = darwin_amd64 ] && [ -f tests/native-build.mjs ]; then
-            test "$(uname -m)" = x86_64
-            lipo build/native-integration -verify_arch x86_64
-            chmod +x build/native-integration
-            export BW_NATIVE_EXECUTABLE=build/native-integration
-          fi
-          if [ -f mac/Swift/Package.swift ] && { [ "$TARGET" = darwin_arm64 ] || [ -n "${BW_NATIVE_EXECUTABLE:-}" ]; }; then
+          if [ -f mac/Swift/Package.swift ] && [ "$TARGET" = darwin_arm64 ]; then
             export BW_NATIVE_SERVER="$PWD/build/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server"
             set -- "$@" tests/native.mjs
           fi
@@ -240,8 +226,6 @@ jobs:
 
   mac:
     needs: [request, changes]
-    # Only a successfully classified PR can trim the matrix. Every main
-    # build and every tagged rebuild must produce both Mac archives.
     if: >-
       !cancelled() && (!inputs.release_sha ||
       (needs.request.result == 'success' && needs.request.outputs.mode == 'publish')) &&
@@ -254,9 +238,7 @@ jobs:
     strategy: &mac-targets
       fail-fast: false
       matrix:
-        arch: >-
-          ${{ fromJSON(github.event_name == 'pull_request' && needs.changes.result == 'success' &&
-              needs.changes.outputs.mac == 'arm64' && '["arm64"]' || '["arm64","amd64"]') }}
+        arch: [arm64]
     env:
       TARGET: darwin_${{ matrix.arch }}
       BLOOD_CPU: generic
@@ -271,23 +253,19 @@ jobs:
           echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
       - *mise
       - name: Test native error paths
-        if: matrix.arch == 'arm64'
         run: *native-errors
       - *dependencies
       - name: Check and test Blood
-        if: matrix.arch == 'arm64'
         run: *blood-tests
       - name: Build the standalone CLI and Mac app
         run: npm run build:mac
       - name: Check the Mac launcher
-        if: matrix.arch == 'arm64'
         working-directory: mac
         run: |
           blood check
           blood lint
           blood test
       - name: Verify the Mac bundle is rebuilt cleanly
-        if: matrix.arch == 'arm64'
         run: |
           touch build/Bloodwaffle.app/Contents/Resources/stale-test-file
           env -u TARGET sh scripts/mac.sh
@@ -296,16 +274,11 @@ jobs:
       - name: Package the Mac build
         run: sh scripts/package.sh
       - name: Verify the notices in a disposable Homebrew keg and app
-        if: matrix.arch == 'arm64'
         run: sh tests/homebrew.sh
-      # Cross-compile the test with the app so the Intel runner only has
-      # to execute it. Older tagged builds used an Objective-C test instead.
       - name: Build the Mac quit-dialog test
         if: hashFiles('tests/mac-window.swift') != ''
         run: |
-          arch=arm64
-          if [ "$TARGET" = darwin_amd64 ]; then arch=x86_64; fi
-          xcrun swiftc -swift-version 6 -parse-as-library -target "$arch-apple-macosx15.0" \
+          xcrun swiftc -swift-version 6 -parse-as-library -target "arm64-apple-macosx26.0" \
             mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o build/mac-window
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: hashFiles('tests/mac-window.swift') != ''
@@ -314,54 +287,31 @@ jobs:
           path: build/mac-window
           retention-days: 1
           if-no-files-found: error
-      - name: Cross-compile the Intel native integration tests
-        if: matrix.arch == 'amd64' && hashFiles('tests/native-build.mjs') != ''
-        run: node tests/native-build.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: matrix.arch == 'amd64' && hashFiles('tests/native-build.mjs') != ''
-        with:
-          name: mac-integration-intel
-          path: build/native-integration
-          retention-days: 1
-          if-no-files-found: error
       - *upload
 
   mac-test:
-    name: Verify the ${{ matrix.arch == 'amd64' && 'Intel' || 'Apple silicon' }} Mac archive
-    needs: [mac, changes]
+    name: Verify the Apple silicon Mac archive
+    needs: mac
     if: "!cancelled() && needs.mac.result == 'success'"
-    # Use the minimum supported OS for Intel. SwiftUI stalls on macOS 26
-    # Intel runners. See https://github.com/actions/runner-images/issues/14751
-    runs-on: ${{ matrix.arch == 'amd64' && 'macos-15-intel' || 'macos-latest' }}
+    runs-on: macos-26
     timeout-minutes: 12
     strategy: *mac-targets
     env:
       TARGET: darwin_${{ matrix.arch }}
-      STAGE_MODE: >-
-        ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' &&
-            needs.changes.outputs.mac == 'arm64' && 'stage-arm64' || 'stage' }}
     steps:
       - *checkout-target
       - *node
       - *xcode
-      - name: Run the native harness on Intel hardware
-        if: matrix.arch == 'amd64' && hashFiles('tests/native.c') != ''
-        run: *native-errors
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: bloodwaffle-darwin_*
           merge-multiple: true
           path: dist
-      - name: Check the selected archives with the release staging tools
+      - name: Check the Mac archive with the release staging tools
         run: |
-          RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs "$STAGE_MODE"
+          RELEASE_SHA="$(git rev-parse HEAD)" TAG="v$(cat version.txt)" node scripts/sign-macos.mjs stage
           mv "staged/${{ matrix.arch }}" build
           cp build/bloodwaffle .
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: matrix.arch == 'amd64' && hashFiles('tests/native-build.mjs') != ''
-        with:
-          name: mac-integration-intel
-          path: build
       - *integration
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: hashFiles('tests/mac-window.swift') != ''
@@ -380,7 +330,6 @@ jobs:
         if: hashFiles('tests/mac-release-smoke.mjs') != ''
         run: node tests/mac-release-smoke.mjs build "v$(cat version.txt)"
       - name: Test noisy startup and request macOS termination of the owner and client
-        if: matrix.arch == 'arm64'
         run: |
           sh tests/mac-noise.sh
           clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/mac-quit.m -o "$RUNNER_TEMP/mac-quit"
@@ -455,7 +404,7 @@ jobs:
         run: node scripts/publish.mjs --prepare
 
   sign-macos:
-    name: Sign and notarise both Mac archives
+    name: Sign and notarise the Mac archive
     needs: prepare
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != '' &&
@@ -470,7 +419,6 @@ jobs:
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
     outputs:
       arm64: ${{ steps.package.outputs.arm64 }}
-      amd64: ${{ steps.package.outputs.amd64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -487,7 +435,7 @@ jobs:
           path: dist
       - name: Validate the exact builds before loading credentials
         run: node scripts/sign-macos.mjs stage
-      - name: Sign with Developer ID, submit to Apple and staple the tickets
+      - name: Sign with Developer ID, submit to Apple and staple the ticket
         env:
           MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
           MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
@@ -516,7 +464,6 @@ jobs:
       needs.prepare.outputs.signing == 'enabled' && needs.sign-macos.result == 'success'
     outputs:
       arm64: ${{ steps.smoke.outputs.arm64 }}
-      amd64: ${{ steps.smoke.outputs.amd64 }}
     permissions:
       actions: read
       contents: read
@@ -525,9 +472,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-latest
-          - arch: amd64
-            runner: macos-15-intel
+            runner: macos-26
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
@@ -575,8 +520,7 @@ jobs:
       needs.prepare.outputs.mode == 'publish' &&
       ((needs.prepare.outputs.signing == 'enabled' && needs.sign-macos.result == 'success' &&
         needs.signed-smoke.result == 'success' &&
-        needs.signed-smoke.outputs.arm64 != '' && needs.signed-smoke.outputs.arm64 == needs.sign-macos.outputs.arm64 &&
-        needs.signed-smoke.outputs.amd64 != '' && needs.signed-smoke.outputs.amd64 == needs.sign-macos.outputs.amd64) ||
+        needs.signed-smoke.outputs.arm64 != '' && needs.signed-smoke.outputs.arm64 == needs.sign-macos.outputs.arm64) ||
        (needs.prepare.outputs.signing == 'disabled' && needs.sign-macos.result == 'skipped' && needs.signed-smoke.result == 'skipped'))
     concurrency:
       # Only main and the single tagged-rebuild group can reach this job.
@@ -620,7 +564,6 @@ jobs:
           RELEASE_SHA: ${{ inputs.release_sha }}
           MACOS_SIGNING: ${{ needs.prepare.outputs.signing }}
           SIGNED_ARM64: ${{ needs.sign-macos.outputs.arm64 }}
-          SIGNED_AMD64: ${{ needs.sign-macos.outputs.amd64 }}
         run: node scripts/publish.mjs
 
   track:

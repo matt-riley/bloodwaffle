@@ -5,7 +5,7 @@ The GitHub Actions repository variable [`MACOS_SIGNING`](https://github.com/matt
 | Value | Release behaviour |
 | --- | --- |
 | `disabled` | Publish the tested ad-hoc apps. Homebrew shows a Gatekeeper warning. |
-| `enabled` | Sign both architectures and require Apple's acceptance, stapled tickets and successful Gatekeeper checks before publishing any archives. |
+| `enabled` | Sign the Apple silicon build and require Apple's acceptance, stapled tickets and successful Gatekeeper checks before publishing any archives. |
 | Missing or any other value | Leave the release in draft. |
 
 The Homebrew workflow inspects the public archives again. It shows the warning for ad-hoc downloads even if the repository setting has since changed. It stops on mixed signing identities or failed validation. Enabling signing affects future releases. It does not change previously published downloads.
@@ -59,9 +59,9 @@ gh variable set MACOS_SIGNING --repo matt-riley/bloodwaffle --body enabled
 
 ## Verify or retry a release
 
-After Release Please creates the draft, the workflow checks the tag, version and exact commit. The signing job checks the Mac archives, imports the identity into a temporary keychain, signs the CLI, bundled server and app with hardened runtime and a secure timestamp, then removes the keychain. It submits both architectures together to [Apple's notary service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Apple can staple a ticket to an app bundle. The standalone CLI participates in notarization but cannot carry a stapled ticket.
+After Release Please creates the draft, the workflow checks the tag, version and exact commit. The signing job checks the Mac archive, imports the identity into a temporary keychain, signs the CLI, bundled server and app with hardened runtime and a secure timestamp, then removes the keychain. It submits the app and CLI together to [Apple's notary service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Apple can staple a ticket to an app bundle. The standalone CLI participates in notarization but cannot carry a stapled ticket.
 
-The job repacks both Mac archives, extracts them again and checks the signatures, team, tickets, `spctl` and `syspolicy_check`. The publishing job verifies the final digests before uploading the archives and checksums. A failure stops publication and the tap update. Check the Actions log for the failed step and Apple submission ID. For a rejected submission, inspect Apple's log locally with `xcrun notarytool log SUBMISSION_ID --key PATH_TO_P8 --key-id KEY_ID --issuer ISSUER_ID`.
+The job repacks the Mac archive, extracts it again and checks the signatures, team, tickets, `spctl` and `syspolicy_check`. The publishing job verifies the final digests before uploading the archives and checksums. A failure stops publication and the tap update. Check the Actions log for the failed step and Apple submission ID. For a rejected submission, inspect Apple's log locally with `xcrun notarytool log SUBMISSION_ID --key PATH_TO_P8 --key-id KEY_ID --issuer ISSUER_ID`.
 
 To rebuild an existing draft after correcting a problem, substitute its full 40-character tag commit in this command.
 
@@ -76,7 +76,7 @@ The **Verify publication and report unresolved drafts** job checks all stable dr
 
 A push that discovers a release for a different commit requests an exact rebuild on `main` and waits for the [workflow run returned by GitHub](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event). Rebuilds run separately from pushes so the parent cannot block its own child. Publication is serialized. The workflow compares stable version numbers before setting [Latest](https://docs.github.com/en/rest/releases/releases#update-a-release). Repairing an older draft keeps the newer release as Latest and skips both Homebrew updates. A new latest release waits for the tap workflow to finish.
 
-For signed retries, the launch jobs explicitly check cancellation and successful signing because [skipped dependencies affect the default job condition](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions). Each CPU must report the digest it actually launched before publication proceeds.
+For signed retries, the launch job explicitly checks cancellation and successful signing because [skipped dependencies affect the default job condition](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions). The job must report the digest it actually launched before publication proceeds.
 
 ## Release contents
 
@@ -86,40 +86,40 @@ The packaging script resolves the selected `blood` compiler, following symbolic 
 
 ## Verifying the packaged app
 
-With signing enabled, separate Intel and Apple Silicon jobs verify the signed archive checksums, code signature and Gatekeeper assessment, then launch the packaged app without signing credentials. Publication waits for both jobs. The ad-hoc release path still carries the Gatekeeper warning. The signing helper sends keychain passwords via standard input and limits notarization diagnostics to validated fields. Use the credential setup helper’s generated password. Distribution archives carry the compiler license as `notices/Blood-LICENSE`. The builder combines the project license and third-party notices into `NOTICE.txt`, which Homebrew copies into the CLI keg. An identical copy lives in `Bloodwaffle.app/Contents/Resources` before signing. CI stages a disposable keg and app to check these files.
+With signing enabled, an Apple silicon job verifies the signed archive checksum, code signature and Gatekeeper assessment, then launches the packaged app without signing credentials. Publication waits for that job. The ad-hoc release path still carries the Gatekeeper warning. The signing helper sends keychain passwords via standard input and limits notarization diagnostics to validated fields. Use the credential setup helper’s generated password. Distribution archives carry the compiler license as `notices/Blood-LICENSE`. The builder combines the project license and third-party notices into `NOTICE.txt`, which Homebrew copies into the CLI keg. An identical copy lives in `Bloodwaffle.app/Contents/Resources` before signing. CI stages a disposable keg and app to check these files.
 
-On each CPU the download check compares the extracted standalone CLI and bundled server versions to the release tag. It launches the app with its own home, exercises navigation under the AppKit watchdog and checks that the owner stops the server. It then uses the CLI to sign in to a local bundled server, sends input to a terminal, reads its output, reviews a patch in a disposable Git repository and stops the server. Ordinary archive CI rehearses these steps before signing.
+The download check compares the extracted standalone CLI and bundled server versions to the release tag. It launches the app with its own home, exercises navigation under the AppKit watchdog and checks that the owner stops the server. It then uses the CLI to sign in to a local bundled server, sends input to a terminal, reads its output, reviews a patch in a disposable Git repository and stops the server. Ordinary archive CI rehearses these steps before signing.
 
-To repeat the exercise on a verified, extracted archive on the matching Mac, run `node tests/mac-release-smoke.mjs /path/to/extracted vX.Y.Z` from the checkout. Use the actual tag. Only a signed job on each architecture can confirm the post-signing path. Neither type of smoke test checks system logout.
+To repeat the exercise on a verified, extracted archive on the matching Mac, run `node tests/mac-release-smoke.mjs /path/to/extracted vX.Y.Z` from the checkout. Use the actual tag. Only a signed job on Apple silicon can confirm the post-signing path. Neither type of smoke test checks system logout.
 
 ### Distribution qualification record
 
-Before expanding the pilot, verify the signing environment, allowed branch, approval rules and Apple enrolment with the maintainer. Record the candidate tag, commit, signing workflow run and the tap revision. Use fresh machines or disposable clean accounts on each architecture. Record these observations separately for each CPU.
+Before expanding the pilot, verify the signing environment, allowed branch, approval rules and Apple enrolment with the maintainer. Record the candidate tag, commit, signing workflow run and the tap revision. Use a fresh Apple silicon Mac or a disposable clean account.
 
-| Evidence | Apple silicon | Intel |
-| --- | --- | --- |
-| Published SHA-256 matches the signed launch receipt | Pending | Pending |
-| Apple accepted the submission and the stapled ticket validates | Pending | Pending |
-| Gatekeeper accepts a fresh browser download with quarantine intact | Pending | Pending |
-| Signed CLI, app navigation, terminal, Git review and shutdown pass | Pending | Pending |
-| Clean cask install opens normally and the warning matches the signature | Pending | Pending |
+| Evidence | Apple silicon |
+| --- | --- |
+| Published SHA-256 matches the signed launch receipt | Pending |
+| Apple accepted the submission and the stapled ticket validates | Pending |
+| Gatekeeper accepts a fresh browser download with quarantine intact | Pending |
+| Signed CLI, app navigation, terminal, Git review and shutdown pass | Pending |
+| Clean cask install opens normally and the warning matches the signature | Pending |
 
 Keep the qualification pending when the policy is disabled or credentials are unavailable. A missing policy must leave the candidate in draft. Exercise the policy and receipt failure paths offline with `node --test tests/{publish,signing,workflow}.test.mjs`.
 
-### Mac verification by architecture
+### Mac verification
 
-Routine pull requests exercise the Apple silicon archive with `stage-arm64`. Release Please and changes to packaging, compiler inputs or native interfaces run the full [Mac checks](../CONTRIBUTING.md). The selector also requests both architectures if the changed file list is incomplete. Main builds and tagged rebuilds always use `stage`, which requires both archives. Signing and publication use the full set independently of PR selection.
+The CLI and app require Apple silicon and macOS 26 or later. All [Mac checks](../CONTRIBUTING.md) use the same `stage` command for the `darwin_arm64` archive.
 
-| Check | Apple silicon | Intel |
-|---|---|---|
-| Release build | Native Blood and Swift build | Cross-built on Apple silicon with full LTO for the CLI and launcher |
-| Developer build | Local default target | The Mac host workflow bootstraps the compiler and builds its standard library on Intel |
-| Native C fault and PTY checks | Native build job | Native archive job |
-| Extracted archive | CLI integration, native store, AppKit quit dialog, sign-in and attached-server shutdown | Same checks on macOS 15 with the Intel integration and dialog binaries from the matching build |
-| Additional lifecycle checks | Noisy startup, occupied port, process-directed termination | Deterministic owner and attached client quit choices |
-| Signed download, when enabled | Digest, signature, Gatekeeper, versions, navigation, terminal, Git review and shutdown | Same checks on the Intel runner |
+| Check | Apple silicon |
+|---|---|
+| Release build | Native Blood and Swift build |
+| Developer build | Local default target |
+| Native C fault and PTY checks | Native build job |
+| Extracted archive | CLI integration, native store, AppKit quit dialog, sign-in and attached-server shutdown |
+| Additional lifecycle checks | Noisy startup, occupied port, process-directed termination |
+| Signed download, when enabled | Digest, signature, Gatekeeper, versions, navigation, terminal, Git review and shutdown |
 
-Both archive jobs check the architecture of prebuilt test executables before use. Launches use disposable sites and kernel-selected loopback ports. A new process retries a documented bind failure without probing the service that already owns the port.
+The archive job checks the architecture of the prebuilt quit-dialog test before use. Launches use disposable sites and kernel-selected loopback ports. A new process retries a documented bind failure without probing the service that already owns the port.
 
 To exercise a macOS quit request after building the app, run these commands from the repository root.
 

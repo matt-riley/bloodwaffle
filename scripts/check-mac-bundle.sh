@@ -5,11 +5,16 @@ resources=$contents/Resources
 arch=$2
 cli=$3
 notice=$4
+test "$(plutil -extract LSMinimumSystemVersion raw "$contents/Info.plist")" = 26.0
 for key in CFBundleShortVersionString CFBundleVersion; do
   test "$(plutil -extract "$key" raw "$contents/Info.plist")" = "$(cat version.txt)"
 done
 for binary in "$cli" "$contents/MacOS/Bloodwaffle" "$contents/MacOS/bloodwaffle-server"; do
-  lipo "$binary" -verify_arch "$arch"
+  if [ "$(lipo -archs "$binary")" != "$arch" ] ||
+     [ "$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')" != 26.0 ]; then
+    echo "Expected a $arch binary targeting macOS 26.0 at $binary" >&2
+    exit 1
+  fi
 done
 if [ "$(shasum -a 256 "$cli" | cut -d' ' -f1)" != "$(cat "$resources/BuildInput.sha256")" ]; then
   echo "CLI does not match the bundle. Run npm run build:mac." >&2

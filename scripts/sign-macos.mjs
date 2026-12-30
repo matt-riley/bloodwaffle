@@ -12,16 +12,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  releaseIdentity,
-  verifyArchives,
-  verifyArm64Archive,
-} from "./publish.mjs";
+import { releaseIdentity, verifyArchives } from "./publish.mjs";
 
-const targets = ["arm64", "amd64"];
+const arch = "arm64";
 const bundle = "Bloodwaffle.app";
 const identifier = "me.mattriley.bloodwaffle";
-const archive = (arch) => `bloodwaffle_darwin_${arch}.tar.gz`;
+const archive = `bloodwaffle_darwin_${arch}.tar.gz`;
 const files = (root) => {
   const app = join(root, bundle);
   return {
@@ -75,61 +71,42 @@ function run(program, ...args) {
   ).trim();
 }
 
-export function stageArchives(dir, root, sha, version) {
+export function stageArchives(dir, root, sha, version, native = run) {
   const { digests } = verifyArchives(dir, sha, version, ["darwin"]);
-  extractArchives(dir, root, version, targets, run);
+  extractArchive(dir, root, version, native);
   return digests;
 }
 
-// This explicit PR command cannot change the targets used for signing,
-// distribution checks or publication.
-export function stageArm64Archive(dir, root, sha, version, native = run) {
-  verifyArm64Archive(dir, sha, version);
-  extractArchives(dir, root, version, ["arm64"], native);
-}
-
-function extractArchives(dir, root, version, architectures, native) {
-  for (const arch of architectures) {
-    const input = join(dir, archive(arch));
-    const dest = join(root, arch);
-    mkdirSync(dest);
-    const entries = run("tar", "-tzf", input).split("\n");
-    if (
-      new Set(entries).size !== entries.length ||
-      entries.some(
-        (path) => path.startsWith("/") || path.split("/").includes(".."),
-      ) ||
-      run("tar", "-tvzf", input)
-        .split("\n")
-        .some((line) => !/^[-d]/.test(line))
-    )
-      throw new Error("Unsafe Mac archive entries");
-    run("tar", "-xzf", input, "-C", dest);
-    const { app, server, cli } = files(dest);
-    const field = (name) =>
-      native(
-        "plutil",
-        "-extract",
-        name,
-        "raw",
-        join(app, "Contents/Info.plist"),
-      );
-    if (
-      field("CFBundleIdentifier") !== identifier ||
-      field("CFBundleExecutable") !== "Bloodwaffle" ||
-      field("CFBundleShortVersionString") !== version ||
-      field("CFBundleVersion") !== version
-    )
-      throw new Error("Unexpected Mac bundle identity or version");
-    for (const binary of [cli, server, join(app, "Contents/MacOS/Bloodwaffle")])
-      native(
-        "lipo",
-        binary,
-        "-verify_arch",
-        arch === "amd64" ? "x86_64" : arch,
-      );
-    native("codesign", "--verify", "--deep", "--strict", app);
-  }
+function extractArchive(dir, root, version, native) {
+  const input = join(dir, archive);
+  const dest = join(root, arch);
+  mkdirSync(dest);
+  const entries = run("tar", "-tzf", input).split("\n");
+  if (
+    new Set(entries).size !== entries.length ||
+    entries.some(
+      (path) => path.startsWith("/") || path.split("/").includes(".."),
+    ) ||
+    run("tar", "-tvzf", input)
+      .split("\n")
+      .some((line) => !/^[-d]/.test(line))
+  )
+    throw new Error("Unsafe Mac archive entries");
+  run("tar", "-xzf", input, "-C", dest);
+  const { app, server, cli } = files(dest);
+  const field = (name) =>
+    native("plutil", "-extract", name, "raw", join(app, "Contents/Info.plist"));
+  if (
+    field("CFBundleIdentifier") !== identifier ||
+    field("CFBundleExecutable") !== "Bloodwaffle" ||
+    field("CFBundleShortVersionString") !== version ||
+    field("CFBundleVersion") !== version ||
+    field("LSMinimumSystemVersion") !== "26.0"
+  )
+    throw new Error("Unexpected Mac bundle identity or version");
+  for (const binary of [cli, server, join(app, "Contents/MacOS/Bloodwaffle")])
+    native("lipo", binary, "-verify_arch", arch);
+  native("codesign", "--verify", "--deep", "--strict", app);
 }
 
 function withIdentity(dir, credentials, execute, sign) {
@@ -213,28 +190,20 @@ export function signAndNotarise(root, credentials, execute = run) {
   const temp = mkdtempSync(join(tmpdir(), "bloodwaffle-signing-"));
   try {
     withIdentity(temp, credentials, execute, (options) => {
-      for (const arch of targets) {
-        const { app, server, cli } = files(join(root, arch));
-        execute(
-          "codesign",
-          ...options,
-          "--identifier",
-          identifier + ".cli",
-          cli,
-        );
-        execute(
-          "codesign",
-          ...options,
-          "--identifier",
-          identifier + ".server",
-          server,
-        );
-        execute("codesign", ...options, app);
-        execute("codesign", "--verify", "--strict", "--deep", app);
-      }
+      const { app, server, cli } = files(join(root, arch));
+      execute("codesign", ...options, "--identifier", identifier + ".cli", cli);
+      execute(
+        "codesign",
+        ...options,
+        "--identifier",
+        identifier + ".server",
+        server,
+      );
+      execute("codesign", ...options, app);
+      execute("codesign", "--verify", "--strict", "--deep", app);
     });
 
-    // Apple scans both architecture directories, including the standalone CLIs.
+    // Apple scans the app and standalone CLI.
     // Only app bundles support stapling. Never include credentials in the ZIP.
     const zip = join(temp, "Bloodwaffle.zip");
     const key = join(temp, "notary.p8");
@@ -273,8 +242,7 @@ export function signAndNotarise(root, credentials, execute = run) {
       throw new Error(
         `Apple notarisation ${result.id} returned ${["In Progress", "Invalid", "Rejected"].includes(result.status) ? result.status : "an unexpected status"}`,
       );
-    for (const arch of targets)
-      execute("xcrun", "stapler", "staple", join(root, arch, bundle));
+    execute("xcrun", "stapler", "staple", join(root, arch, bundle));
     return result.id;
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -314,24 +282,21 @@ export function inspectArchives(dir, sha, version, expectedTeam) {
   const root = mkdtempSync(join(tmpdir(), "bloodwaffle-distribution-"));
   try {
     const digests = stageArchives(dir, root, sha, version);
-    let team = expectedTeam;
-    for (const arch of targets) {
-      const dest = join(root, arch);
-      const info = run(
-        "codesign",
-        "--display",
-        "--verbose=4",
-        join(dest, bundle),
-      );
-      const current = /^Signature=adhoc$/m.test(info)
-        ? "adhoc"
-        : /^TeamIdentifier=(.+)$/m.exec(info)?.[1];
-      team ??= current;
-      if (!current || current !== team)
-        throw new Error("Unexpected or mixed Mac signing teams");
-      if (team !== "adhoc") checkDistribution(dest, team);
-    }
-    return { digests, notarised: team !== "adhoc" };
+
+    const dest = join(root, arch);
+    const info = run(
+      "codesign",
+      "--display",
+      "--verbose=4",
+      join(dest, bundle),
+    );
+    const current = /^Signature=adhoc$/m.test(info)
+      ? "adhoc"
+      : /^TeamIdentifier=(.+)$/m.exec(info)?.[1];
+    if (!current || (expectedTeam !== undefined && current !== expectedTeam))
+      throw new Error("Unexpected Mac signing team");
+    if (current !== "adhoc") checkDistribution(dest, current);
+    return { digests, notarised: current !== "adhoc" };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -344,10 +309,6 @@ if (
   const { RELEASE_SHA, TAG, APPLE_TEAM_ID, GITHUB_OUTPUT } = process.env;
   const version = releaseIdentity(RELEASE_SHA, TAG);
   switch (process.argv[2]) {
-    case "stage-arm64":
-      mkdirSync("staged");
-      stageArm64Archive("dist", "staged", RELEASE_SHA, version);
-      break;
     case "stage":
       mkdirSync("staged");
       stageArchives("dist", "staged", RELEASE_SHA, version);
@@ -362,37 +323,32 @@ if (
       if (!/^[A-Z0-9]{10}$/.test(APPLE_TEAM_ID))
         throw new Error("Missing Apple team");
       mkdirSync("signed");
-      for (const arch of targets)
-        run(
-          "tar",
-          "-czf",
-          join("signed", archive(arch)),
-          "-C",
-          join("staged", arch),
-          "bloodwaffle",
-          "COMMIT",
-          "version.txt",
-          "LICENSE",
-          "NOTICE.txt",
-          "README.md",
-          "docs",
-          "notices",
-          bundle,
-        );
+      run(
+        "tar",
+        "-czf",
+        join("signed", archive),
+        "-C",
+        join("staged", arch),
+        "bloodwaffle",
+        "COMMIT",
+        "version.txt",
+        "LICENSE",
+        "NOTICE.txt",
+        "README.md",
+        "docs",
+        "notices",
+        bundle,
+      );
       const { digests } = inspectArchives(
         "signed",
         RELEASE_SHA,
         version,
         APPLE_TEAM_ID,
       );
-      for (const arch of targets)
-        appendFileSync(
-          GITHUB_OUTPUT,
-          `${arch}=${digests.get(archive(arch))}\n`,
-        );
+      appendFileSync(GITHUB_OUTPUT, `${arch}=${digests.get(archive)}\n`);
       break;
     }
     default:
-      throw new Error("Expected stage, stage-arm64, sign or package");
+      throw new Error("Expected stage, sign or package");
   }
 }

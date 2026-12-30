@@ -1,8 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync } from "node:fs";
 
-// The Intel runner can execute the same checks without needing the build
-// machine's Swift compiler. Test code is never added to a release archive.
 mkdirSync("build", { recursive: true });
 const files = (dir) =>
   readdirSync(dir)
@@ -18,9 +16,8 @@ execFileSync(
     "-swift-version",
     "6",
     "-parse-as-library",
-    ...(process.env.TARGET === "darwin_amd64"
-      ? ["-target", "x86_64-apple-macosx15.0"]
-      : []),
+    "-target",
+    "arm64-apple-macosx26.0",
     "-whole-module-optimization",
     "-Onone",
     ...files("mac/Swift/Models"),

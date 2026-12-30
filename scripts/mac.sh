@@ -1,6 +1,12 @@
 #!/bin/sh
 # Build both executables for the same architecture. The server embeds the UI.
 set -eu
+case "$(uname -m)/${TARGET:-darwin_arm64}" in
+  arm64/arm64|arm64/darwin_arm64) ;;
+  *) echo "Mac builds require Apple silicon and TARGET=darwin_arm64." >&2; exit 2 ;;
+esac
+arch=arm64
+export TARGET=darwin_arm64 MACOSX_DEPLOYMENT_TARGET=26.0
 node scripts/verify-terminal.mjs --lock-only
 mkdir -p build
 exec 9>>build/mac-build.lock
@@ -16,18 +22,6 @@ export SDKROOT
 SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 mode=${1:-}
 set -- --release
-host="$(uname -m)"
-case "${TARGET:-$host}" in
-  x86_64|darwin_amd64)
-    arch=x86_64
-    export TARGET=darwin_amd64
-    set -- "$@" --target x86_64-apple-darwin --lto full ;;
-  arm64|darwin_arm64)
-    arch=arm64
-    export TARGET=darwin_arm64
-    if [ "$host" != arm64 ]; then set -- "$@" --target aarch64-apple-darwin; fi ;;
-  *) echo "Choose darwin_arm64 or darwin_amd64 for TARGET." >&2; exit 2 ;;
-esac
 # Snapshot the binary before verification. A concurrent standalone build
 # can publish a replacement while Swift is compiling.
 stage_server() {
@@ -35,13 +29,8 @@ stage_server() {
   lipo "$stage/bloodwaffle" -verify_arch "$arch"
   version=$(cat version.txt)
   digest=$(shasum -a 256 "$stage/bloodwaffle" | cut -d' ' -f1)
-  if [ "$host" = "$arch" ]; then
-    if [ "$("$stage/bloodwaffle" --version)" != "bloodwaffle $version" ]; then
-      echo "Wrong server version. Run npm run build:mac for $version." >&2
-      exit 1
-    fi
-  elif [ ! -f "build/$TARGET.cli" ] || [ "$(cat "build/$TARGET.cli")" != "$digest $version" ]; then
-    echo "Unverified cross-built server version. Run TARGET=$TARGET npm run build:mac." >&2
+  if [ "$("$stage/bloodwaffle" --version)" != "bloodwaffle $version" ]; then
+    echo "Wrong server version. Run npm run build:mac for $version." >&2
     exit 1
   fi
   printf '%s\n' "$digest" > "$contents/Resources/BuildInput.sha256"

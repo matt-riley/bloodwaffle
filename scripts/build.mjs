@@ -1,14 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import {
-  cp,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { cp, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -18,19 +9,13 @@ if (Number(process.versions.node.split(".")[0]) < 22) {
 const host =
   process.platform + "_" + (process.arch === "x64" ? "amd64" : process.arch);
 const target = process.env.TARGET || host;
-const supported =
-  process.platform === "darwin" ? ["darwin_arm64", "darwin_amd64"] : [host];
-if (!supported.includes(target)) {
-  throw new Error(
-    "Unsupported TARGET " +
-      target +
-      " on " +
-      host +
-      ". Choose " +
-      supported.join(" or ") +
-      ".",
-  );
+if (process.platform === "darwin") {
+  if (host !== "darwin_arm64")
+    throw new Error("Mac builds require Apple silicon.");
+  process.env.MACOSX_DEPLOYMENT_TARGET = "26.0";
 }
+if (target !== host)
+  throw new Error("Unsupported TARGET " + target + " on " + host);
 await import("./assets.mjs");
 
 // Keep the working tree usable for development, even after an interrupted build.
@@ -70,12 +55,6 @@ try {
   }
   await writeFile(join(staging, "src", "embedded.blood"), source.join("\n"));
   const args = ["build", "--release"];
-  if (target === "darwin_amd64") {
-    // Full LTO avoids invalid x86_64 Mach-O relocations with Blood 0.0.23.
-    args.push("--target", "x86_64-apple-darwin", "--lto", "full");
-  } else if (target === "darwin_arm64" && process.arch !== "arm64") {
-    args.push("--target", "aarch64-apple-darwin");
-  }
   // Place the complete executable on the same filesystem as its destination.
   const output = resolve(process.env.BW_BINARY || "bloodwaffle");
   const publish = await mkdtemp(join(dirname(output), ".bloodwaffle-build-"));
@@ -85,21 +64,6 @@ try {
       cwd: staging,
       stdio: "inherit",
     });
-    if (process.platform === "darwin") {
-      // The build host may lack Rosetta. Bind the cross-built executable
-      // to the version in the exact source copy supplied to the compiler.
-      const source = await readFile(join(staging, "src/main.blood"), "utf8");
-      const version = source.match(/^const VERSION: str = "([^"]+)"/m)?.[1];
-      if (!version) throw new Error("Missing Bloodwaffle server version.");
-      const digest = createHash("sha256")
-        .update(await readFile(binary))
-        .digest("hex");
-      await mkdir("build", { recursive: true });
-      await writeFile(
-        join("build", target + ".cli"),
-        digest + " " + version + "\n",
-      );
-    }
     await rename(binary, output);
   } finally {
     await rm(publish, { recursive: true, force: true });
