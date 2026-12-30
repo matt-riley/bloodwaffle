@@ -64,12 +64,14 @@ test("a revealed message stays in view through compact and wide layouts", async 
     kind: "session",
     name: "Release checklist",
   });
-  for (let i = 0; i < 32; ++i) {
+  for (let i = 0; i < 82; ++i) {
     await site.call("message", {
       id,
       requestId: "review-" + i,
       text:
-        `Change ${i}. ` + "Review the remaining changes. ".repeat(1 + (i % 7)),
+        `Change ${i}. ` +
+        "A note about the release test. Follow the remaining checks before sharing the project. " +
+        "Review the changes. ".repeat((i + 1) % 13),
     });
   }
   await interact(site, "readingAnchor", id);
