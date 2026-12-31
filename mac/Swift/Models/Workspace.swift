@@ -157,6 +157,7 @@ package struct Snapshot: Decodable {
     }
     package let revision, selected, who: UInt64
     package let publicHost: String?
+    package let accessSource: String?
     package var data: String?
     package var dataVersion: UInt64?
     package var isChecklist: Bool {

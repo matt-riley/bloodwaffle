@@ -44,6 +44,8 @@ function thinkingLevels(name, inherited = state.inheritedModel) {
   );
 }
 const icons = {
+  person:
+    "M20 21v-2a5 5 0 0 0-5-5H9a5 5 0 0 0-5 5v2M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
   widget: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   git: "M6 3v12m12-7v1a7 7 0 0 1-7 7H9m0 2a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-13a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
   refresh:
@@ -349,9 +351,13 @@ function focusHeading(heading) {
   heading.tabIndex = -1;
   heading.focus({ preventScroll: true });
 }
-let returnTarget;
+let returnTarget, invitationTimer;
 modal.addEventListener("close", () => {
-  if (!modal.open && modal.classList.contains("settings")) {
+  if (!modal.open) clearTimeout(invitationTimer);
+  if (
+    !modal.open &&
+    (modal.classList.contains("settings") || modal.querySelector("#link"))
+  ) {
     modal.replaceChildren();
     modalSubmit = null;
     settingsPath = [];
@@ -373,6 +379,7 @@ modal.addEventListener("close", () => {
     )?.focus({ preventScroll: true });
 });
 function dialog(title, html, onSubmit = null, wide = false, alertMessage = "") {
+  clearTimeout(invitationTimer);
   if (!modal.open) returnTarget = choiceMenu?.trigger || document.activeElement;
   closeChooser(false);
   widgetDraft = null;
@@ -3631,6 +3638,7 @@ function itemMenu(p, trigger, creation = false) {
     if (state.children.has(p.id))
       add("fold", folded.has(p.id) ? "Expand" : "Collapse", "down");
     add("pin", p.pinned ? "Unpin" : "Pin", "pin");
+    if (p.id === selected) add("access-info", "Your access", "person");
     if (p.role >= 3 && p.id !== 1) add("rename", "Rename", "edit");
     if (p.role === 4) {
       add("share", "Share", "share");
@@ -3682,6 +3690,16 @@ async function copy(text, source) {
     toast("Copied");
   } catch {
     if (source && !source.isConnected) return;
+    if (source?.id === "link") {
+      if (!modal.open) return;
+      source.focus();
+      source.select();
+      toast(
+        "Clipboard access was denied. Copy the selected link manually.",
+        true,
+      );
+      return;
+    }
     dialog(
       "Copy text",
       '<p>Clipboard access was denied. Copy the selected text manually.</p><textarea aria-label="Text to copy" readonly rows="6"></textarea>',
@@ -3691,7 +3709,7 @@ async function copy(text, source) {
     field.select();
   }
 }
-function inviteLink(key, kind = "invite") {
+function inviteLink(key, kind = "invite", scope = "") {
   const device = kind === "login";
   const url =
     (state.publicHost ? "https://" + state.publicHost : location.origin) +
@@ -3701,9 +3719,10 @@ function inviteLink(key, kind = "invite") {
     key;
   dialog(
     device ? "Sign in on another device" : "Invite a teammate",
-    (device
-      ? "<p>Anyone with this link can sign in as the account holder. Keep it private. It works once and expires in 15 minutes.</p>"
-      : "<p>Send this link privately. Anyone with it can accept the invitation. It works once and expires in 24 hours.</p>") +
+    (scope ? "<p><strong>" + esc(scope) + "</strong></p>" : "") +
+      (device
+        ? "<p>Anyone with this link can sign in as the account holder. Keep it private. It works once and expires in 15 minutes.</p>"
+        : "<p>Send this link privately. Anyone with it can accept the invitation. It works once and expires in 24 hours. Copy it now. You won’t see it again.</p>") +
       (state.publicHost
         ? ""
         : "<p><strong>Local link.</strong> This address only works on this machine. Set up an HTTPS host before sharing across devices.</p>") +
@@ -3770,24 +3789,75 @@ async function devices(form) {
   );
 }
 const roleDescriptions = [
-  "",
+  "None blocks ordinary inherited access for this recipient. Ancestor Admins retain access.",
   "Viewers can read shared items and use widgets.",
   "Participants can read, chat, start sessions, request agent runs, use widgets and edit documents and widget HTML.",
   "Editors have all Participant permissions. They can also create spaces, documents and widgets, rename items and archive them.",
   "Admins have all Editor permissions. They can manage sharing and keep access to private items inside this one.",
 ];
+function roleSource(source) {
+  switch (source) {
+    case "owner":
+      return "Workspace owner";
+    case "direct":
+      return "Direct grant here";
+    case "group":
+      return "Group grant here";
+    case "ancestor":
+      return "Grant on a parent";
+    case "ancestor-group":
+      return "Group grant on a parent";
+    default:
+      return "Source unavailable";
+  }
+}
+function yourAccess(id) {
+  const place = item();
+  if (!place || place.id !== id || state.selected !== id) return;
+  dialog(
+    "Your access to " + place.name,
+    "<p><strong>" +
+      names[place.role] +
+      " · " +
+      roleSource(state.accessSource) +
+      "</strong></p><p>" +
+      roleDescriptions[place.role] +
+      "</p>" +
+      (place.role === 4
+        ? "<p>Ancestor Admins retain access even to private items.</p>"
+        : "") +
+      '<p class="dim">Machine access is separate. ' +
+      (worker(place)
+        ? "You can use the host account’s shell here."
+        : "You can’t open a terminal here.") +
+      "</p>",
+  );
+}
 async function openAccess(id, render) {
   const previous = $("#dialogForm");
   const place = selected;
   const open = modal.open;
-  const data = await api("share", { id });
-  if (
+  const credential = auth;
+  const current = () =>
     !navigation &&
+    credential === auth &&
     place === selected &&
     previous === $("#dialogForm") &&
-    open === modal.open
-  )
-    render(data);
+    open === modal.open;
+  let data;
+  try {
+    data = await api("share", { id });
+  } catch (error) {
+    if (!current()) return;
+    if (previous?.dataset.section === "people") throw error;
+    dialog(
+      "Sharing",
+      '<p role="alert">Could not load access for this item.</p>' +
+        button("share", "Retry", "", id, "outline"),
+    );
+    return;
+  }
+  if (current()) render(data);
 }
 // Bind every edit (including a later confirmation) to this exact panel.
 // Only an explicit second action may use the refreshed stamp after a conflict.
@@ -3805,18 +3875,29 @@ function accessChanges(id, data, render) {
     if (!current() || form.inert) return;
     if (!data.stamp) throw new Error("Reopen the access list to make changes.");
     const scroll = accessScroll().scrollTop;
+    function restore(target) {
+      const field = modal.querySelector(target);
+      if (field?.getClientRects().length) {
+        field.focus({ preventScroll: true });
+        accessScroll().scrollTop = scroll;
+      } else {
+        focusHeading($("#sectionTitle") || $("#dialogTitle"));
+      }
+    }
     form.inert = true;
     for (const control of form.elements) control.disabled = true;
     if (confirmation) {
-      const decision = ask(...confirmation);
+      const [title, detail, action, removal] = confirmation;
+      const decision = ask(title, detail, action, detail, removal);
       active = $("#dialogForm");
       if (!(await decision)) {
-        if (op === "retire" && current()) {
+        if (current()) {
           render(data);
-          modal
-            .querySelector('[data-act=retire][data-id="' + body.subject + '"]')
-            ?.focus({ preventScroll: true });
-          accessScroll().scrollTop = scroll;
+          restore(
+            op === "retire"
+              ? '[data-act=retire][data-id="' + body.subject + '"]'
+              : focus,
+          );
         }
         return;
       }
@@ -3830,7 +3911,18 @@ function accessChanges(id, data, render) {
     }
     if (!current()) return;
     if (result?.token && (op === "invite" || op === "pair")) {
-      inviteLink(result.token, op === "pair" ? "login" : "invite");
+      if (op === "pair")
+        inviteLink(
+          result.token,
+          "login",
+          data.rows.find((r) => r.id === body.subject)?.name,
+        );
+      else
+        inviteLink(
+          result.token,
+          "invite",
+          names[body.role] + " · " + (row(id)?.name || "Shared item"),
+        );
       return;
     }
     let next;
@@ -3843,46 +3935,81 @@ function accessChanges(id, data, render) {
     }
     if (!current()) return;
     render(next, op === "group" ? result?.id : undefined);
-    modal.querySelector(focus)?.focus({ preventScroll: true });
-    accessScroll().scrollTop = scroll;
+    restore(focus);
     if (error) {
       showError(error);
+      const field = modal.querySelector(focus);
+      const target = field?.closest(".member, label, .line") || field;
+      target?.after($("#modalError"));
       $("#modalError").scrollIntoView({ block: "nearest" });
     }
     if (["grant", "inherit", "privacy"].includes(op)) await refresh(true);
   }
   return (...args) => commit(...args).catch(showError);
 }
+// A link may expire while this panel stays open. Never retain the capability.
+function pendingLinks(entries) {
+  const panel = $("#pendingLinks");
+  if (!panel) return;
+  const now = Date.now();
+  let next = Infinity;
+  for (const link of entries) {
+    const target = panel.querySelector('[data-ticket="' + link.id + '"]');
+    if (link.expires <= now) {
+      target.querySelector("strong").textContent =
+        (link.person ? "Device link" : names[link.role]) + " · Expired";
+      target.querySelector("button")?.remove();
+    } else {
+      next = Math.min(next, link.expires);
+    }
+  }
+  if (Number.isFinite(next)) {
+    invitationTimer = setTimeout(() => {
+      if (panel.isConnected && modal.open) pendingLinks(entries);
+    }, next - now);
+  }
+}
 function sharing(id, data, invitationRole = 1) {
+  const place = row(id);
+  if (!place || place.role !== 4) return modal.close();
+  const me = data.rows.find((r) => r.id === state.who);
   const members = data.rows
+    .filter((r) => r.id !== state.who)
     .map((r) => {
-      const immutable = r.id === 1 || r.id === state.who;
+      const current = r.direct ? r.assigned : -1;
       const select =
         '<select aria-label="Role for ' +
         esc(r.name) +
+        " on " +
+        esc(place.name) +
+        '" aria-describedby="recipient' +
+        r.id +
         '" data-grant="' +
         r.id +
         '">' +
-        opt(
-          -1,
-          "Inherit" + (r.isGroup || r.direct ? "" : " · " + names[r.role]),
-          r.direct ? r.assigned : -1,
-        ) +
-        roleSelect(r.direct ? r.assigned : -1, true) +
+        opt(-1, "Inherit", current) +
+        roleSelect(current, true) +
         "</select>";
+      const description = r.isGroup
+        ? "Group · Each member’s access can differ"
+        : "Effective access · " +
+          names[r.role] +
+          (r.blocked
+            ? " · Blocked"
+            : r.role
+              ? "<br>" + roleSource(r.accessSource)
+              : "");
       return (
-        '<div class="member">' +
-        icon(r.isGroup ? "share" : "chat") +
-        '<span class="user">' +
+        '<div class="member accessRow">' +
+        icon(r.isGroup ? "share" : "person") +
+        '<span class="user"><strong>' +
         esc(r.name) +
-        (r.blocked ? " · blocked" : "") +
-        (r.direct && !r.isGroup && r.role !== r.assigned
-          ? "<small>Effective access · " + names[r.role] + "</small>"
-          : "") +
-        "</span>" +
-        (immutable
-          ? "<small>" + (r.id === 1 ? "Owner" : names[r.role]) + "</small>"
-          : select) +
+        '</strong><small id="recipient' +
+        r.id +
+        '">' +
+        description +
+        "</small></span>" +
+        (r.id === 1 ? "<small>Owner</small>" : select) +
         "</div>"
       );
     })
@@ -3890,48 +4017,66 @@ function sharing(id, data, invitationRole = 1) {
   const invites = data.invites
     .map(
       (t) =>
-        '<div class="member"><span class="user">' +
+        '<div class="member accessRow" data-ticket="' +
+        t.id +
+        '"><span class="user"><strong>' +
         (t.person ? "Device link" : names[t.role]) +
-        " · Expires " +
-        new Date(t.expires).toLocaleString() +
-        "</span>" +
-        ib("withdraw", "Revoke link", "close", t.id) +
+        ' · Pending</strong><small id="expiry' +
+        t.id +
+        '">Expiry · ' +
+        esc(new Date(t.expires).toLocaleString()) +
+        "</small></span>" +
+        button("withdraw", "Revoke link", "", t.id, "outline danger") +
         "</div>",
     )
     .join("");
   dialog(
-    "Share " + row(id).name,
-    '<label>Invitation role<select name="role" aria-describedby="roleDescription">' +
-      roleSelect(invitationRole) +
-      "</select></label>" +
-      '<p id="roleDescription" aria-live="polite">' +
-      roleDescriptions[invitationRole] +
-      "</p>" +
-      '<p class="dim">Everyone with access to a session can read prompts and replies. Invitations never grant machine access.</p>' +
-      submit("Create invitation link") +
-      "<hr><h3>Access</h3>" +
+    "Share " + place.name,
+    "<p><strong>Your access · " +
+      names[me?.role ?? place.role] +
+      "</strong> · " +
+      roleSource(me?.accessSource) +
+      '</p><p class="dim">Item roles alone never grant machine access. Ancestor Admins retain access even to private items.</p>' +
       (id !== 1
-        ? '<p class="dim">' +
+        ? '<div class="member"><span class="user">' +
           (data.isolated
-            ? "Private. Only admin access is inherited from the parent."
+            ? "Private · Ordinary parent roles stop here."
             : "This item inherits access from its parent.") +
-          "</p>" +
+          "</span>" +
           button(
             "privacy",
             data.isolated ? "Inherit access" : "Make private",
             "lock",
             id,
             "outline",
-          )
+          ) +
+          "</div>"
         : "") +
+      '<hr><h3>Invitations</h3><label>Invitation role<select name="role" aria-describedby="roleDescription">' +
+      roleSelect(invitationRole) +
+      "</select></label>" +
+      '<p id="roleDescription" aria-live="polite">' +
+      roleDescriptions[invitationRole] +
+      "</p>" +
+      '<p class="dim">Anyone with the link can join once within 24 hours. People with access to a session can read its prompts and replies.</p>' +
+      submit("Create invitation link") +
+      (invites ? '<div id="pendingLinks">' + invites + "</div>" : "") +
+      "<hr><h3>People and groups</h3>" +
       (data.rows.some((r) => r.id !== 1 && r.id !== state.who)
-        ? '<p class="dim">Changes take effect immediately. Choose <strong>Inherit</strong> to remove a role set here.</p>'
+        ? '<p class="dim">Choose a role to review the change. <strong>Inherit</strong> removes a role set here. <strong>None</strong> blocks ordinary inherited access for that recipient.</p>'
         : "") +
-      members +
-      (invites ? "<hr><h3>Pending links</h3>" + invites : ""),
+      (members || '<p class="dim">No other people or groups to show.</p>') +
+      (data.capacity
+        ? '<p class="dim">' +
+          data.capacity.grants +
+          " of " +
+          data.capacity.maxGrants +
+          " explicit roles in this workspace</p>"
+        : ""),
     (d) => change("invite", { id, role: Number(d.role) }, '[name="role"]'),
     true,
   );
+  pendingLinks(data.invites);
   const role = modal.querySelector('[name="role"]');
   const change = accessChanges(id, data, (next) =>
     sharing(id, next, Number(role.value)),
@@ -3941,33 +4086,77 @@ function sharing(id, data, invitationRole = 1) {
   };
   for (const select of modal.querySelectorAll("[data-grant]"))
     select.onchange = () => {
-      const role = Number(select.value);
+      const value = Number(select.value);
       const subject = Number(select.dataset.grant);
+      const target = data.rows.find((r) => r.id === subject);
+      const label = value === -1 ? "Inherit" : names[value];
+      const explanation =
+        value === -1
+          ? "Remove the explicit role here. Access will depend on other grants."
+          : roleDescriptions[value];
       change(
-        role === -1 ? "inherit" : "grant",
-        {
-          id,
-          subject,
-          role: Math.max(role, 0),
-        },
+        value === -1 ? "inherit" : "grant",
+        { id, subject, role: Math.max(value, 0) },
         '[data-grant="' + subject + '"]',
+        [
+          "Set " +
+            (target.isGroup ? "group " : "") +
+            target.name +
+            " to " +
+            label +
+            " on " +
+            place.name +
+            "?",
+          "Current role here is " +
+            (target.direct ? names[target.assigned] : "Inherit") +
+            ". " +
+            explanation +
+            " Other grants and ancestor Admins can still apply. Machine access stays separate.",
+          "Set " + label,
+          value <= 0,
+        ],
       );
     };
+  for (const button of modal.querySelectorAll("[data-act=withdraw]")) {
+    button.setAttribute("aria-describedby", "expiry" + button.dataset.id);
+  }
   $("#dialogForm").onclick = (e) => {
     const button = e.target.closest("[data-act]");
     if (!button) return;
     e.stopPropagation();
     if (button.dataset.act === "privacy")
-      change("privacy", { id, flag: !data.isolated }, "[data-act=privacy]");
-    else if (button.dataset.act === "withdraw")
+      change("privacy", { id, flag: !data.isolated }, "[data-act=privacy]", [
+        data.isolated
+          ? "Restore inherited access to " + place.name + "?"
+          : "Make " + place.name + " private?",
+        data.isolated
+          ? "People with ordinary access to a parent may regain access to this item and its descendants. Explicit roles stay in place."
+          : "People relying on ordinary inherited access may lose this item and its descendants. Explicit roles and ancestor Admins retain access.",
+        button.textContent.trim(),
+        !data.isolated,
+      ]);
+    else if (button.dataset.act === "withdraw") {
+      const link = data.invites.find((t) => t.id === Number(button.dataset.id));
+      const label = link.person
+        ? "device link"
+        : names[link.role] + " invitation";
       change(
         "withdraw",
-        { id, subject: Number(button.dataset.id) },
-        "[data-act=withdraw]",
+        { id, subject: link.id },
+        '[data-act=withdraw][data-id="' + link.id + '"]',
+        [
+          "Withdraw " + label + " to " + place.name + "?",
+          "The link expiring on " +
+            new Date(link.expires).toLocaleString() +
+            " will stop working. Existing members keep their access.",
+          link.person ? "Withdraw link" : "Withdraw invitation",
+          true,
+        ],
       );
+    }
   };
 }
-function people(data, selectedGroup = 0, draft = "") {
+function people(data, selectedGroup = 0, draft = "", query = "") {
   const persons = data.rows.filter((r) => !r.isGroup && r.id !== 1);
   const groups = data.rows.filter((r) => r.isGroup);
   const c = data.capacity;
@@ -4001,9 +4190,21 @@ function people(data, selectedGroup = 0, draft = "") {
   const rows = persons
     .map(
       (r) =>
-        '<div class="member"><strong class="user">' +
+        '<div class="member accessRow" role="group" aria-labelledby="account' +
+        r.id +
+        '">' +
+        icon("person") +
+        '<span class="user"><strong id="account' +
+        r.id +
+        '">' +
         esc(r.name) +
-        "</strong>" +
+        "</strong><small>" +
+        (r.blocked
+          ? "Blocked"
+          : r.work
+            ? "Machine access granted"
+            : "No machine access") +
+        "</small></span>" +
         (r.blocked
           ? ""
           : button(
@@ -4011,7 +4212,7 @@ function people(data, selectedGroup = 0, draft = "") {
               r.work ? "Revoke machine access" : "Grant machine access",
               "terminal",
               r.id,
-              "outline",
+              r.work ? "outline danger" : "outline",
             )) +
         (r.blocked
           ? ""
@@ -4060,9 +4261,14 @@ function people(data, selectedGroup = 0, draft = "") {
     "People and groups",
     capacity +
       "<p><strong>Machine access applies across the workspace.</strong> Wherever someone is a Participant or higher, they can run the agent and open a terminal with the server account’s full access, including files outside the project.</p>" +
-      (rows ||
-        '<p class="dim">People appear here after they accept an invitation.</p>') +
-      '<hr><h3>Groups</h3><p class="dim">Create a group, add people, then use Share to give the group a role.</p>' +
+      (rows
+        ? '<label>Find a person<input type="search" autocomplete="off" id="personFilter" value="' +
+          esc(query) +
+          '"></label><div id="peopleList">' +
+          rows +
+          '</div><p role="status" id="noPeople" hidden>No matching people.</p>'
+        : '<p class="dim">No other accounts yet. People appear here after they accept an invitation.</p>') +
+      '<hr><h3>Groups</h3><p class="dim">Create a group, add people, then use Share to give the group a role. Membership changes apply immediately across the workspace.</p>' +
       teams +
       input("New group", "name", draft) +
       submit("Create group"),
@@ -4070,15 +4276,35 @@ function people(data, selectedGroup = 0, draft = "") {
   );
   const form = $("#dialogForm");
   const name = form.elements.namedItem("name");
+  // Only a new group name is a draft. Filters and auto-saved membership
+  // checkboxes must never trigger the discard prompt.
+  form.dirty = () => name.value !== "";
+  const filter = $("#personFilter");
+  if (filter) {
+    filter.oninput = () => {
+      const term = filter.value.trim().toLocaleLowerCase();
+      const entries = form.querySelectorAll("#peopleList .member");
+      entries.forEach((entry, i) => {
+        entry.hidden = !persons[i].name.toLocaleLowerCase().includes(term);
+      });
+      $("#noPeople").hidden = !!form.querySelector(
+        "#peopleList .member:not([hidden])",
+      );
+    };
+    filter.oninput();
+    filter.onkeydown = (event) => {
+      if (event.key === "Enter") event.preventDefault();
+    };
+  }
   const change = accessChanges(1, data, (next, created) =>
-    people(next, created || team?.id, created ? "" : name.value),
+    people(next, created || team?.id, created ? "" : name.value, filter?.value),
   );
   const picker = form.querySelector("#groupSelect");
   if (picker)
     picker.onchange = () => {
       if (form.inert || !form.isConnected) return;
       const scroll = accessScroll().scrollTop;
-      people(data, Number(picker.value), name.value);
+      people(data, Number(picker.value), name.value, filter?.value);
       $("#groupSelect").focus({ preventScroll: true });
       accessScroll().scrollTop = scroll;
     };
@@ -4106,18 +4332,28 @@ function people(data, selectedGroup = 0, draft = "") {
         change(
           "work",
           { subject, flag: act === "work" },
-          focus,
-          act === "work" && [
-            "Grant machine access?",
-            "This gives " +
-              target.name +
-              " a shell with your operating system account’s authority, including access outside the project folder. Only proceed if you trust them with the entire machine.",
-            "Grant machine access",
-          ],
+          "[data-act=work]" + focus + ",[data-act=no-work]" + focus,
+          act === "work"
+            ? [
+                "Grant machine access?",
+                "This gives " +
+                  target.name +
+                  " a shell with your operating system account’s authority, including access outside the project folder. Only proceed if you trust them with the entire machine.",
+                "Grant machine access",
+              ]
+            : [
+                "Revoke machine access for " + target.name + "?",
+                "This ends their terminals and removes machine permissions across the workspace. Ordinary roles remain.",
+                "Revoke machine access",
+                true,
+              ],
         );
         break;
       case "login-link":
-        change("pair", { subject }, "[data-act=login-link]" + focus);
+        run(async () => {
+          if (await leaveSettings())
+            await change("pair", { subject }, "[data-act=login-link]" + focus);
+        });
         break;
       case "block":
       case "unblock":
@@ -4127,8 +4363,9 @@ function people(data, selectedGroup = 0, draft = "") {
           "[data-act=block]" + focus + ",[data-act=unblock]" + focus,
           act === "block" && [
             "Block " + target.name + "?",
-            "They will lose access across the workspace and be signed out on every device.",
+            "They will lose access across the workspace and be signed out on every device. Terminals and machine access will end. Unblocking restores item roles only.",
             "Block",
+            true,
           ],
         );
         break;
@@ -4148,6 +4385,7 @@ function people(data, selectedGroup = 0, draft = "") {
               ? "Permanently remove this empty group and its roles across the workspace."
               : "Permanently remove this blocked account, its access and group memberships. Past messages keep their author. A new invitation creates a separate account.",
             "Remove " + what,
+            true,
           ],
         );
         break;
@@ -6455,8 +6693,12 @@ async function act(key, value, size, trigger) {
         await settings("providers");
       }
       break;
+    case "access-info":
+      yourAccess(id);
+      break;
     case "privacy":
     case "share":
+      dialog("Sharing", '<p role="status">Loading access…</p>');
       await openAccess(id, (data) => sharing(id, data));
       break;
     case "revoke": {
@@ -6474,7 +6716,7 @@ async function act(key, value, size, trigger) {
       break;
     }
     case "copy-link":
-      await copy($("#link").value);
+      await copy($("#link").value, $("#link"));
       break;
     case "logout":
     case "logoutAll": {
@@ -6942,7 +7184,7 @@ function askWidget(title, text, accept) {
   });
   return result;
 }
-function ask(title, text, accept, alertMessage = "") {
+function ask(title, text, accept, alertMessage = "", removal = false) {
   return new Promise((resolve) => {
     dialog(
       title,
@@ -6950,7 +7192,11 @@ function ask(title, text, accept, alertMessage = "") {
         esc(text) +
         '</pre><div class="line">' +
         button("close", "Cancel", "", "", "outline") +
-        submit(accept) +
+        (removal
+          ? '<button class="outline danger" type="submit">' +
+            esc(accept) +
+            "</button>"
+          : submit(accept)) +
         "</div>",
       () => {
         resolve(true);

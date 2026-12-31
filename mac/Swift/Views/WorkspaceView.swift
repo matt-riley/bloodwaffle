@@ -118,7 +118,8 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $store.showJoin) { JoinWorkspace(store: store) }
         .sheet(item: $store.shareItem) { item in
-            AccessPanelView(store: store, item: item).frame(width: 580, height: 610)
+            let height = store.window?.contentView?.bounds.height ?? 640
+            AccessPanelView(store: store, item: item).frame(width: 580, height: min(610, max(360, height - 30)))
         }
         .sheet(isPresented: $store.showRequests) { AwaitingApproval(store: store) }
         .sheet(item: $store.planReview, onDismiss: {
@@ -169,6 +170,8 @@ private struct Inspector: View {
                     field("Server", store.api.origin, "network")
                     Button("Open Workspace Link…") { store.showJoin = true }.buttonStyle(.link)
                     if let detail = store.detail, let item = detail.current {
+                        let role = state.who == 1 ? "Owner" : WorkspaceRole.label(item.role)
+                        field("Access to " + item.name, role + " · " + WorkspaceRole.sourceLabel(detail.accessSource), "person.badge.key")
                         if let space = detail.space, space.active {
                             field("Space", space.name, "folder")
                         }

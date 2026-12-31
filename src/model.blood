@@ -240,42 +240,68 @@ fn has_work(db: Site, who: u64) -> bool {
     !db.people[i].blocked && db.people[i].work
 }
 
+// Describe one winning grant without identifying a group or a hidden ancestor.
+@derive(Copy)
+struct ResolvedAccess {
+    role: u64 = 0
+    inherited: bool = false
+    viaGroup: bool = false
+}
+
+fn access_source(result: ResolvedAccess, who: u64) -> str {
+    if result.role == 0 { return "" }
+    if who == OWNER { return "owner" }
+    if result.viaGroup { return if result.inherited { "ancestor-group" } else { "group" } }
+    if result.inherited { "ancestor" } else { "direct" }
+}
+
+fn access(db: Site, who: u64, id: u64) -> u64 {
+    resolve_access(db, who, id).role
+}
+
 // Resolve personal and group rows separately.
 // A None row for one group masks only that group's more distant grants. An Admin
 // grant always passes Privacy and None, which is why we must walk the entire path.
-fn access(db: Site, who: u64, id: u64) -> u64 {
-    let .Ok(u) = try person(db, who) else { return 0 }
-    if db.people[u].blocked { return 0 }
+fn resolve_access(db: Site, who: u64, id: u64) -> ResolvedAccess {
+    let .Ok(u) = try person(db, who) else { return ResolvedAccess {} }
+    if db.people[u].blocked { return ResolvedAccess {} }
     let current = id
-    let own: Option<u64> = .None
-    let groups: u64 = 0
+    let own: Option<ResolvedAccess> = .None
+    let groups = ResolvedAccess {}
     let stopped: Vec<u64> = []
     let private_boundary = false
     for _ in 0..db.places.len() {
-        let .Ok(i) = try locate(db, current) else { return 0 }
-        if who == OWNER { return ADMIN }
+        let .Ok(i) = try locate(db, current) else { return ResolvedAccess {} }
+        if who == OWNER { return ResolvedAccess { role: ADMIN } }
+        let inherited = current != id
         let here: u64 = 0
         for g in db.grants {
             if g.place != current { continue }
             if g.subject == who {
-                if g.role == ADMIN { return ADMIN }
-                if !private_boundary && own.is_none() { own = .Some(g.role) }
+                if g.role == ADMIN { return ResolvedAccess { role: ADMIN, inherited } }
+                if !private_boundary && own.is_none() {
+                    own = .Some(ResolvedAccess { role: g.role, inherited })
+                }
                 continue
             }
             let .Ok(j) = try group(db, g.subject) else { continue }
             if !db.groups[j].members.contains(who) { continue }
-            if g.role == ADMIN { return ADMIN }
+            if g.role == ADMIN { return ResolvedAccess { role: ADMIN, inherited, viaGroup: true } }
             if private_boundary || stopped.contains(g.subject) { continue }
             if g.role == 0 { stopped.push(g.subject) }
             here = std.num.max(here, g.role)
         }
-        if own.is_none() && groups == 0 { groups = here }
+        if own.is_none() && groups.role == 0 && here > 0 {
+            groups = ResolvedAccess { role: here, inherited, viaGroup: true }
+        }
         if db.places[i].isolated { private_boundary = true }
         current = db.places[i].parent
         if current == 0 { break }
     }
-    if own is .Some(0) { return 0 }
-    std.num.max(own ?? 0, groups)
+    if own is .Some(personal) {
+        if personal.role == 0 || personal.role >= groups.role { return personal }
+    }
+    groups
 }
 
 fn check(db: Site, who: u64, id: u64, minimum: u64) -> u64 fails { Problem } {
@@ -369,18 +395,18 @@ fn settle_request(mut p: Place, j: u64, kind: str) {
 }
 
 @derive(Copy)
-struct ShareRole { effective: u64, direct: Option<u64> }
+struct ShareRole { effective: ResolvedAccess, direct: Option<u64> }
 
 // The same directory is used for displaying and changing access. A group
 // has no personal access, so only a direct row exposes it to item Admins.
 fn share_role(db: Site, who: u64, id: u64, subject: u64) -> Option<ShareRole> {
-    let effective = access(db, subject, id)
+    let effective = resolve_access(db, subject, id)
     for g in db.grants {
         if g.place == id && g.subject == subject {
             return .Some(ShareRole { effective, direct: .Some(g.role) })
         }
     }
-    if who != OWNER && effective == 0 { return .None }
+    if who != OWNER && effective.role == 0 { return .None }
     .Some(ShareRole { effective, direct: .None })
 }
 

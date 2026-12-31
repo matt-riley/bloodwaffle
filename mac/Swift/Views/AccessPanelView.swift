@@ -26,6 +26,10 @@ struct CopyLinkSheet: View {
                  "Anyone with the link can accept this invitation once within 24 hours. It grants no machine access.")
             Text("Share privately. After you close this sheet you can revoke the link, but you can’t copy it again.")
                 .foregroundStyle(.secondary)
+            DisclosureGroup("Show link for manual copying") {
+                Text(verbatim: issued.link.forCopy).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button(copied ? "Copied" : "Copy Link", systemImage: copied ? "checkmark" : "doc.on.doc") {
                     let board = NSPasteboard.general
@@ -47,14 +51,22 @@ struct AccessPanelView: View {
     @State private var editor: AccessEditor
     @State private var invitationRole = WorkspaceRole.viewer
     @State private var groupName = ""
+    @State private var query = ""
     @State private var failure: String?
     @State private var issued: IssuedLink?
     @State private var review: Review?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.settingsNavigation) private var navigation
+    @FocusState private var focus: Control?
+
+    private enum Control: Hashable {
+        case reload, principal(UInt64), member(UInt64, UInt64), newGroup
+    }
 
     private struct Review {
         let title, description, action: String
         let command: Command
+        var destructive = false
     }
 
     init(store: WorkspaceStore, item: Place? = nil) {
@@ -64,18 +76,18 @@ struct AccessPanelView: View {
     }
 
     private var allowed: Bool {
-        guard let state = store.snapshot, !store.expired else { return false }
+        guard let state = store.snapshot, !store.closed, !store.expired else { return false }
         if let item { return state.place(item.id)?.canShare == true }
         return state.who == 1
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if let item {
+            if let item, let state = store.snapshot, let current = state.place(item.id), allowed {
                 HStack {
                     Label("Share", systemImage: "person.2").font(.title2.bold())
-                    Text(verbatim: store.snapshot?.path(to: item) ?? item.name)
-                        .lineLimit(1).truncationMode(.middle)
+                    Text(verbatim: state.path(to: current))
+                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                     Spacer()
                     Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                 }.padding()
@@ -84,46 +96,78 @@ struct AccessPanelView: View {
             if allowed {
                 Form {
                     if let panel = editor.panel {
-                        if let item { sharing(panel, item: item) }
+                        if let item, let current = store.snapshot?.place(item.id) { sharing(panel, item: current) }
                         else { directory(panel) }
-                    } else if editor.busy { ProgressView() }
+                    } else if editor.busy {
+                        ProgressView("Loading people and groups…")
+                    } else if let failure {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                    }
                 }.formStyle(.grouped)
                 HStack {
                     Button("Reload", systemImage: "arrow.clockwise") { perform { try await editor.load() } }
-                    if let failure { Text(failure).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                        .focused($focus, equals: .reload)
+                    if let failure, editor.panel != nil {
+                        Text(failure).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
                     Spacer()
                     if editor.busy { ProgressView().controlSize(.small) }
                 }.padding(.horizontal, 18).padding(.bottom, 12)
             } else {
-                ContentUnavailableView("Access changed", systemImage: "lock")
+                ContentUnavailableView("Access changed", systemImage: "lock",
+                    description: Text("Return to the workspace and reopen this item if access is restored."))
             }
         }
-        .disabled(editor.busy || store.busy)
+        .disabled(editor.busy || store.busy || store.offline != nil || store.reviewingClose)
         .interactiveDismissDisabled(editor.busy)
-        .task {
+        .task(id: allowed) {
             do { if allowed { try await editor.load() } }
             catch { failed(error) }
         }
-        .onChange(of: allowed) { if !allowed { issued = nil; review = nil } }
+        .onChange(of: groupName) { navigation?.dirty = !groupName.isEmpty }
+        .onChange(of: editor.busy) { navigation?.working = editor.busy }
+        .onChange(of: allowed) {
+            if !allowed {
+                navigation?.working = false
+                navigation?.dirty = false
+                issued = nil
+                review = nil
+                failure = nil
+                groupName = ""
+                query = ""
+                editor = AccessEditor(api: store.api, id: item?.id ?? 1)
+            }
+        }
         .sheet(item: $issued) { CopyLinkSheet(issued: $0) }
         .alert(review?.title ?? "", isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }),
                presenting: review) { value in
             Button("Cancel", role: .cancel) {}
-            Button(value.action, role: .destructive) { change(value.command) }
+            Button(value.action, role: value.destructive ? .destructive : nil) { change(value.command) }
         } message: { Text($0.description) }
     }
 
     @ViewBuilder private func sharing(_ panel: AccessPanel, item: Place) -> some View {
+        Section {
+            let me = store.snapshot.flatMap { panel.entry($0.who) }
+            LabeledContent("Your access", value: me?.effectiveRole ?? WorkspaceRole.label(item.role))
+            LabeledContent("Source", value: me?.sourceLabel ?? "Source unavailable")
+            Text("Item roles alone never grant machine access. Ancestor Admins retain access even to private items.")
+                .foregroundStyle(.secondary)
+        }
         if item.id != 1 {
             Section {
                 HStack {
                     Label(panel.isolated ? "Private" : "Inheriting access", systemImage: panel.isolated ? "lock" : "person.2")
                     Spacer()
                     Button(panel.isolated ? "Inherit Access…" : "Make Private…") {
-                        review = Review(title: panel.isolated ? "Restore inherited access?" : "Make this item private?",
-                            description: "This changes ordinary inherited access for this item and its descendants. Explicit roles stay in place. Ancestor Admins always retain access.",
+                        let name = item.name
+                        review = Review(title: panel.isolated ? "Restore inherited access to \(name)?" : "Make \(name) private?",
+                            description: panel.isolated ?
+                                "People with ordinary access to a parent may regain access to this item and its descendants. Explicit roles stay in place." :
+                                "People relying on ordinary inherited access may lose this item and its descendants. Explicit roles and ancestor Admins retain access.",
                             action: panel.isolated ? "Inherit access" : "Make private",
-                            command: Command(op: "privacy", id: item.id, flag: !panel.isolated))
+                            command: Command(op: "privacy", id: item.id, flag: !panel.isolated),
+                            destructive: !panel.isolated)
                     }
                 }
             }
@@ -135,65 +179,110 @@ struct AccessPanelView: View {
             Text(invitationRole.explanation).font(.callout).foregroundStyle(.secondary)
             Button("Create Invitation…", systemImage: "link") {
                 issue(.invite, target: item.id, description: item.name + " · " + invitationRole.title)
-            }
+            }.accessibilityLabel("Create \(invitationRole.title) invitation for \(item.name)")
         } footer: {
             Text("A single-use link lasts 24 hours and grants no machine access.")
         }
         if !panel.invites.isEmpty {
-            Section("Pending invitations") {
+            Section("Invitations") {
                 ForEach(panel.invites) { invitation in
-                    HStack {
-                        Text(WorkspaceRole.label(invitation.role))
-                        Text("Expires " + Date(timeIntervalSince1970: Double(invitation.expires) / 1000).formatted())
-                            .font(.callout).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Withdraw", role: .destructive) {
-                            change(Command(op: "withdraw", id: item.id, subject: invitation.id))
+                    TimelineView(.explicit([Date.now, invitation.expiry].sorted())) { context in
+                        let role = WorkspaceRole.label(invitation.role)
+                        let status = invitation.status(at: context.date)
+                        let expiry = invitation.expiry.formatted()
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(role + " · " + status)
+                                Text((status == "Pending" ? "Expires " : "Expired ") + expiry)
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Withdraw…", role: .destructive) {
+                                review = Review(title: "Withdraw \(role) invitation to \(item.name)?",
+                                    description: "The link expiring on \(expiry) will stop working. Existing members keep their access.",
+                                    action: "Withdraw", command: Command(op: "withdraw", id: item.id, subject: invitation.id),
+                                    destructive: true)
+                            }.accessibilityLabel("Withdraw \(role) invitation to \(item.name), \(expiry)")
                         }
                     }
                 }
             }
         }
         Section {
-            ForEach(panel.rows) { row in
+            TextField("Find people or groups", text: $query)
+            let rows = matching(panel.rows)
+            if rows.isEmpty { Text(panel.rows.isEmpty ? "No people or groups are available." : "No matches") }
+            ForEach(rows) { row in
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
                         Label(row.name, systemImage: row.isGroup ? "person.3" : "person")
                         if !row.isGroup {
-                            Text("Effective access · " + row.effectiveRole).font(.caption).foregroundStyle(.secondary)
+                            Text("Effective access · " + row.effectiveRole).font(.callout)
+                            if row.id != 1 && !row.blocked && row.role != 0 {
+                                Text(row.sourceLabel).font(.callout).foregroundStyle(.secondary)
+                            }
+                        }
+                        if row.id != 1 {
+                            Text("Role here · " + row.assignedRole).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if !row.isGroup {
+                            let groups = panel.groups.filter { $0.members.contains(row.id) }
+                            if !groups.isEmpty {
+                                Text("Groups · " + groups.map(\.name).joined(separator: ", ")).font(.callout)
+                            }
                         }
                     }
                     Spacer()
                     if let who = store.snapshot?.who, row.canEdit(by: who) {
                         Menu(row.assignedRole) {
-                            Button("Inherit") { change(Command(op: "inherit", id: item.id, subject: row.id)) }
+                            Button("Inherit…") { reviewRole(nil, row: row, item: item) }
                             Divider()
                             ForEach(WorkspaceRole.allCases, id: \.self) { role in
-                                Button(role.title) {
-                                    change(Command(op: "grant", id: item.id, subject: row.id, role: role.rawValue))
+                                Button(role.title + "…") {
+                                    reviewRole(role, row: row, item: item)
                                 }.help(role.explanation)
                             }
-                        }.fixedSize().accessibilityLabel("Role for " + row.name)
+                        }.fixedSize().focused($focus, equals: .principal(row.id))
+                            .accessibilityLabel("Role for \(row.name) on \(item.name)")
+                            .accessibilityValue(row.assignedRole)
                     } else { Text(row.id == 1 ? "Owner" : "You").foregroundStyle(.secondary) }
                 }
             }
         } header: { Text("People and groups") } footer: {
-            Text("Changes apply immediately. Inherit removes the explicit role. None blocks ordinary inherited access here. Ancestor Admins retain access.")
+            Text("Inherit removes the explicit role. None blocks ordinary inherited access here. Other grants can still apply.")
         }
+    }
+
+    private func matching(_ rows: [AccessPanel.Principal]) -> [AccessPanel.Principal] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? rows : rows.filter { $0.name.localizedStandardContains(term) }
+    }
+
+    private func reviewRole(_ role: WorkspaceRole?, row: AccessPanel.Principal, item: Place) {
+        let title = role?.title ?? "Inherit"
+        let consequence = role?.explanation ?? "Remove the explicit role here. Access will depend on other grants."
+        let details = "Current role here is \(row.assignedRole). " + consequence +
+            " Other grants and ancestor Admins can still apply. Machine access stays separate."
+        review = Review(title: "Set \(row.name) to \(title) on \(item.name)?", description: details,
+            action: "Set " + title, command: Command(op: role == nil ? "inherit" : "grant",
+                id: item.id, subject: row.id, role: role?.rawValue), destructive: role == WorkspaceRole.none)
     }
 
     @ViewBuilder private func directory(_ panel: AccessPanel) -> some View {
         Section {
-            ForEach(panel.people) { person in
+            TextField("Find people or groups", text: $query)
+            let people = matching(panel.people)
+            if people.isEmpty { Text(panel.people.isEmpty ? "No people in this workspace." : "No matching people") }
+            ForEach(people) { person in
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: person.name).font(.headline)
+                        Label(person.name, systemImage: "person").font(.headline)
                         Text(person.id == 1 ? "Owner" : person.blocked ? "Blocked" :
                                 person.work ? "Machine access granted" : "No machine access")
                             .foregroundStyle(person.work && person.id != 1 ? Color.orange : Color.secondary)
                         let groups = panel.groups.filter { $0.members.contains(person.id) }
                         if !groups.isEmpty {
-                            Text(verbatim: groups.map(\.name).joined(separator: ", ")).font(.caption)
+                            Text("Groups · " + groups.map(\.name).joined(separator: ", ")).font(.callout)
                         }
                     }
                     Spacer()
@@ -209,13 +298,15 @@ struct AccessPanelView: View {
                                             "This ends their terminals and removes machine permissions across the workspace. Ordinary roles remain." :
                                             "This account will be able to run the agent, approve tools, change project files and use a shell with the server account’s permissions wherever it has Participant access or higher. Shell commands can reach other projects and credentials.",
                                         action: person.work ? "Revoke access" : "Grant access",
-                                        command: Command(op: "work", subject: person.id, flag: !person.work))
+                                        command: Command(op: "work", subject: person.id, flag: !person.work),
+                                        destructive: person.work)
                                 }
                                 Divider()
                                 Button("Block account…", role: .destructive) {
                                     review = Review(title: "Block \(person.name)?",
                                         description: "This revokes sign-ins, links, terminals and machine access. Unblocking restores item roles only.",
-                                        action: "Block", command: Command(op: "block", subject: person.id, flag: true))
+                                        action: "Block", command: Command(op: "block", subject: person.id, flag: true),
+                                        destructive: true)
                                 }
                             } else {
                                 Button("Unblock account") {
@@ -223,35 +314,46 @@ struct AccessPanelView: View {
                                 }
                                 Button("Remove account…", role: .destructive) { remove(person) }
                             }
-                        }.fixedSize().accessibilityLabel("Manage " + person.name)
+                        }.fixedSize().focused($focus, equals: .principal(person.id))
+                            .accessibilityLabel("Manage " + person.name)
                     }
                 }
             }
         } header: { Text("People") } footer: {
-            Text("Machine access applies across the workspace wherever this person has Participant access or higher.")
+            Text("Machine access applies across the workspace wherever this person has Participant access or higher. A shell runs with the server account’s permissions and can reach other projects and credentials.")
         }
         Section("Groups") {
             HStack {
-                TextField("New group", text: $groupName)
+                TextField("New group", text: $groupName).focused($focus, equals: .newGroup)
                 Button("Create") {
                     let name = groupName
                     perform {
                         try await editor.change(Command(op: "group", name: name))
                         groupName = ""
+                        focus = .newGroup
                     }
                 }.disabled(groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            ForEach(panel.groups) { group in
+            let groups = matching(panel.groups)
+            if groups.isEmpty { Text(panel.groups.isEmpty ? "No groups yet." : "No matching groups") }
+            ForEach(groups) { group in
                 DisclosureGroup {
                     ForEach(panel.people) { person in
                         Toggle(isOn: Binding(get: { group.members.contains(person.id) }, set: { member in
-                            change(Command(op: "member", id: group.id, subject: person.id, flag: member))
+                            let action = member ? "Add" : "Remove"
+                            let direction = member ? "to" : "from"
+                            review = Review(title: "\(action) \(person.name) \(direction) \(group.name)?",
+                                description: "This can change access to every item shared with this group. Direct roles and other group grants remain.",
+                                action: action, command: Command(op: "member", id: group.id, subject: person.id, flag: member),
+                                destructive: !member)
                         })) { Text(verbatim: person.name) }
+                        .focused($focus, equals: .member(group.id, person.id))
+                        .accessibilityLabel("\(person.name) in \(group.name)")
                     }
                     if group.members.isEmpty {
                         Button("Remove group…", role: .destructive) { remove(group) }
                     }
-                } label: { Text(verbatim: "\(group.name) · \(group.members.count)") }
+                } label: { Label("\(group.name) · \(group.members.count)", systemImage: "person.3") }
             }
         }
     }
@@ -259,7 +361,8 @@ struct AccessPanelView: View {
     private func remove(_ entry: AccessPanel.Principal) {
         review = Review(title: "Permanently remove \(entry.name)?",
             description: "This removes memberships and explicit roles, which may change inherited access. Historical messages keep their author. This cannot be undone.",
-            action: "Remove", command: Command(op: "retire", subject: entry.id, name: entry.name, kind: entry.isGroup ? "group" : "person"))
+            action: "Remove", command: Command(op: "retire", subject: entry.id, name: entry.name, kind: entry.isGroup ? "group" : "person"),
+            destructive: true)
     }
 
     private func failed(_ error: Error) {
@@ -268,17 +371,39 @@ struct AccessPanelView: View {
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard allowed && !editor.busy else { return }
+        guard allowed, !editor.busy, !store.reviewingClose, store.offline == nil,
+              navigation?.working != true else { return }
         failure = nil
+        navigation?.working = true
         Task {
-            defer { store.refresh() }
+            defer {
+                navigation?.working = false
+                store.refresh()
+            }
             do { try await operation() }
             catch { failed(error) }
         }
     }
 
     private func change(_ command: Command) {
-        perform { try await editor.change(command) }
+        perform {
+            defer { restoreFocus(after: command) }
+            try await editor.change(command)
+        }
+    }
+
+    private func restoreFocus(after command: Command) {
+        guard allowed, let id = command.subject, let panel = editor.panel, panel.entry(id) != nil else {
+            focus = .reload
+            return
+        }
+        if command.op == "member", let group = command.id, panel.entry(group) != nil {
+            focus = .member(group, id)
+        } else if command.op != "withdraw" {
+            focus = .principal(id)
+        } else {
+            focus = .reload
+        }
     }
 
     private func issue(_ kind: WorkspaceLink.Kind, target: UInt64, description: String) {

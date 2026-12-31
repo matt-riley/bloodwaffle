@@ -149,29 +149,30 @@ test "links expire, can be redeemed once and stop working after issuer demotion"
     assert access(db, id, 2) == 0
 }
 
-fn role_case(rows: Vec<Grant>, expected: u64, private_child: bool = false) {
+fn role_case(rows: Vec<Grant>, expected: u64, source: str, private_child: bool = false) {
     let db = fixture()
     db.groups = [Group { id: 5, name: "G", members: [4] }, Group { id: 6, name: "H", members: [4] }]
     db.places[2].isolated = private_child
     db.grants = rows.clone()
     assert access(db, 4, 3) == expected
+    assert access_source(resolve_access(db, 4, 3), 4) == source
 }
 
 fn grant_at(place: u64, subject: u64, role: u64) -> Grant { Grant { place, subject, role } }
 
 test "personal and group precedence" {
-    role_case([grant_at(2,5,EDIT), grant_at(3,4,VIEW)], VIEW)
-    role_case([grant_at(2,4,EDIT), grant_at(3,5,0)], EDIT)
-    role_case([grant_at(1,4,VIEW), grant_at(2,5,ADMIN)], ADMIN)
-    role_case([grant_at(2,4,EDIT), grant_at(3,5,VIEW)], EDIT)
-    role_case([grant_at(2,5,EDIT), grant_at(2,6,VIEW)], EDIT)
-    role_case([grant_at(2,5,EDIT), grant_at(2,6,VIEW), grant_at(3,5,0)], VIEW)
-    role_case([grant_at(2,6,EDIT), grant_at(3,5,VIEW)], VIEW)
-    role_case([grant_at(2,4,0), grant_at(3,5,EDIT)], 0)
-    role_case([grant_at(1,4,ADMIN), grant_at(3,4,0)], ADMIN, true)
-    role_case([grant_at(2,4,EDIT)], 0, true)
-    role_case([grant_at(2,4,0), grant_at(3,4,VIEW)], VIEW)
-    role_case([grant_at(1,5,ADMIN), grant_at(2,5,0)], ADMIN, true)
+    role_case([grant_at(2,5,EDIT), grant_at(3,4,VIEW)], VIEW, "direct")
+    role_case([grant_at(2,4,EDIT), grant_at(3,5,0)], EDIT, "ancestor")
+    role_case([grant_at(1,4,VIEW), grant_at(2,5,ADMIN)], ADMIN, "ancestor-group")
+    role_case([grant_at(2,4,EDIT), grant_at(3,5,VIEW)], EDIT, "ancestor")
+    role_case([grant_at(2,5,EDIT), grant_at(2,6,VIEW)], EDIT, "ancestor-group")
+    role_case([grant_at(2,5,EDIT), grant_at(2,6,VIEW), grant_at(3,5,0)], VIEW, "ancestor-group")
+    role_case([grant_at(2,6,EDIT), grant_at(3,5,VIEW)], VIEW, "group")
+    role_case([grant_at(2,4,0), grant_at(3,5,EDIT)], 0, "")
+    role_case([grant_at(1,4,ADMIN), grant_at(3,4,0)], ADMIN, "ancestor", true)
+    role_case([grant_at(2,4,EDIT)], 0, "", true)
+    role_case([grant_at(2,4,0), grant_at(3,4,VIEW)], VIEW, "direct")
+    role_case([grant_at(1,5,ADMIN), grant_at(2,5,0)], ADMIN, "ancestor-group", true)
 }
 
 test "new content grants editor creators Admin, with no machine grant" {
