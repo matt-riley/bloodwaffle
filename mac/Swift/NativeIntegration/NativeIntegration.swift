@@ -37,15 +37,22 @@ struct NativeIntegration {
         }
         let store = WorkspaceStore(api: api)
         defer { store.close() }
-        func wait(_ label: String, until condition: () -> Bool) async throws {
-            for _ in 0..<800 {
-                if condition() { return }
-                if store.error != nil || store.offline != nil { break }
-                try await Task.sleep(for: .milliseconds(15))
-            }
-            throw ClientError.rejected("Failed: \(label). \(store.error ?? store.offline ?? "Timeout")")
-        }
+        try await NativeIntegration(store: store).run(scenario)
+    }
 
+    private let store: WorkspaceStore
+    private var api: WorkspaceAPI { store.api }
+
+    private func wait(_ label: String, until condition: () -> Bool) async throws {
+        for _ in 0..<800 {
+            if condition() { return }
+            if store.error != nil || store.offline != nil { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        throw ClientError.rejected("Failed: \(label). \(store.error ?? store.offline ?? "Timeout")")
+    }
+
+    private func run(_ scenario: String?) async throws {
         store.refresh()
         try await wait("blank workspace") { store.detail?.models.isEmpty == true }
         guard let server = readLine(), let space = store.detail?.current,
@@ -58,7 +65,31 @@ struct NativeIntegration {
         let runRoutes = scenario == nil || scenario == "--routes-and-projection"
         precondition(runUnit || runFiles || runAgent || runRoutes, "Unknown scenario: \(scenario ?? "")")
 
-        if runUnit {
+        // Swift compiles these scenarios much faster as separate async functions.
+        if runUnit || runFiles {
+            // Recovery needs the draft from before the edit and the token from after it.
+            let path = "Samples/edit.swift"
+            let source = try await api.files(id: space.id, path: path)
+            guard let code = ProjectDraft(id: space.id, folder: project, path: path, file: source) else { exit(1) }
+            let nextToken: String
+            if runUnit {
+                nextToken = try await verifyUnitAndEditor(space: space, code: code)
+            } else {
+                nextToken = try await store.saveFile(code, text: code.text.replacingOccurrences(of: "42", with: "43"))
+            }
+            if runFiles {
+                try await verifyFilesAndWatching(space: space, code: code, nextToken: nextToken)
+            }
+        }
+        if runAgent {
+            try await verifyAgentAndTurns(space: space, project: project, server: server)
+        }
+        if runRoutes {
+            try await verifyRoutesAndProjection(project: project)
+        }
+    }
+
+    private func verifyUnitAndEditor(space: Place, code: ProjectDraft) async throws -> String {
         // Production backoff and poll defaults must remain unchanged.
         precondition(WorkspaceStore.defaultOfflineRetrySeconds == 3)
         precondition(WorkspaceStore.defaultOfflineHiddenFloorSeconds == 6)
@@ -105,17 +136,16 @@ struct NativeIntegration {
         } catch ClientError.rejected {}
 
         _ = NSApplication.shared
-        await verifyVimOperators()
-        try await verifyEditorNavigation()
-        try verifyActivity()
-        try verifyDelivery()
-        verifyRichMarkdown()
-        verifyReadingStyle()
-        verifyWaffleMark()
-        let sourcePath = "Samples/edit.swift"
-        let source = try await api.files(id: space.id, path: sourcePath)
-        guard let code = ProjectDraft(id: space.id, folder: project, path: sourcePath, file: source),
-              let syntax = SourceSyntax(path: sourcePath) else { exit(1) }
+        await Self.verifyVimOperators()
+        try await Self.verifyEditorNavigation()
+        try Self.verifyActivity()
+        try Self.verifyDelivery()
+        Self.verifyRichMarkdown()
+        Self.verifyReadingStyle()
+        Self.verifyWaffleMark()
+        let project = code.folder
+        let sourcePath = code.path
+        guard let syntax = SourceSyntax(path: sourcePath) else { exit(1) }
         precondition(code.crlf && !code.text.contains("\r\n"))
         precondition(ProjectDraft(id: space.id, folder: project, path: "Samples/binary", file: binary) == nil)
         precondition(ProjectDraft(id: space.id, folder: project, path: "Samples/large", file: large) == nil)
@@ -232,8 +262,8 @@ struct NativeIntegration {
             precondition(savedNotes.text == "One " + notes.text && savedBlank.text == "Two")
             precondition(SourceJump.sameLine(2, in: "longer\nb", and: "a\nb"))
             precondition(!SourceJump.sameLine(2, in: "longer\nc", and: "a\nb"))
-            try await verifyWorkspaceRestoration(api: api, code: code, nextToken: nextToken, notes: notes,
-                                                 blank: blank, match: match, line: line)
+            try await Self.verifyWorkspaceRestoration(api: api, code: code, nextToken: nextToken, notes: notes,
+                                                      blank: blank, match: match, line: line)
             tabs.remove(stale)
             precondition(tabs.split && tabs.left !== tabs.right && tabs.active !== stale)
             tabs.remove(first)
@@ -243,24 +273,15 @@ struct NativeIntegration {
                 precondition(tabs.active === second)
             }
         }
-        }
+        return nextToken
+    }
 
-        if runFiles {
-        let sourcePath = "Samples/edit.swift"
-        let source = try await api.files(id: space.id, path: sourcePath)
-        guard let code = ProjectDraft(id: space.id, folder: project, path: sourcePath, file: source) else { exit(1) }
-        let nextToken: String
-        if runUnit {
-            guard let token = (try await api.files(id: space.id, path: sourcePath)).editToken else { exit(1) }
-            nextToken = token
-        } else {
-            nextToken = try await store.saveFile(code, text: code.text.replacingOccurrences(of: "42", with: "43"))
-        }
+    private func verifyFilesAndWatching(space: Place, code: ProjectDraft, nextToken: String) async throws {
         _ = NSApplication.shared
-        verifyMergeRules()
-        try await verifyTreeWatching()
-        try await verifyWatching(api: api, code: code)
-        try await verifyDraftRecovery(api: api, code: code, nextToken: nextToken)
+        Self.verifyMergeRules()
+        try await Self.verifyTreeWatching()
+        try await Self.verifyWatching(api: api, code: code)
+        try await Self.verifyDraftRecovery(api: api, code: code, nextToken: nextToken)
         store.openTerminal()
         guard let shell = store.terminal else { exit(1) }
         var buffer = Data()
@@ -325,9 +346,9 @@ struct NativeIntegration {
         precondition(replacement.ended && store.terminal == nil)
         store.select(space.id)
         try await wait("workspace restored") { store.detail?.selected == space.id }
-        }
+    }
 
-        if runAgent {
+    private func verifyAgentAndTurns(space: Place, project: String, server: String) async throws {
         precondition(store.draft?.audience == .team)
         var provider = NewProvider(name: "localtest", baseURL: server, models: "test-model, alternate", reasoning: true)
         for invalid in ["http://remote.invalid/v1", "https://user@remote.invalid", "http://127.0.0.1:80@other.invalid"] {
@@ -403,6 +424,26 @@ struct NativeIntegration {
         precondition(store.selection != session && store.draft?.text == "")
         precondition(store.detail?.usage?.summary.contains("Estimated input · ") == true)
         precondition(store.detail?.usage?.summary.contains("Turn · 1 request · unknown input · unknown output") == true)
+        try await verifyToolReview(project: project, session: session)
+
+        await store.create(name: "Session by name", in: 2)
+        try await wait("named session") { store.detail?.current?.name == "Session by name" }
+        let destination = store.selection
+        try await verifyPendingRequests(in: destination)
+        try await verifyDocumentEditing(in: destination)
+        try await verifyPlans(in: destination)
+
+        try await Self.verifyModels(api: api, server: server)
+        try await Self.verifyAttachments(api: api, project: project)
+        try await Self.verifyTurns(api: api, project: project)
+        try await Self.verifyRequests(api: api)
+        try await store.configure(Command(op: "remove-provider", name: "localtest"))
+        try await wait("provider removal") { store.snapshot?.models.isEmpty == true }
+        let remaining = try await api.providers()
+        precondition(remaining.isEmpty)
+    }
+
+    private func verifyToolReview(project: String, session: UInt64) async throws {
         let reviewID = store.selection
         let initial = try await api.changes(id: reviewID, path: "note.txt")
         precondition(initial.files.contains { $0.path == "note.txt" && $0.status == "MM" })
@@ -510,11 +551,10 @@ struct NativeIntegration {
         precondition(blocks.contains { $0.style == .removed && $0.text == "-Old line" })
         precondition(blocks.contains { $0.style == .added && $0.text == "+Approved\n+Second" })
         other.close()
-        try await verifyAgentCommit(store: store, project: project, otherSession: session)
+        try await Self.verifyAgentCommit(store: store, project: project, otherSession: session)
+    }
 
-        await store.create(name: "Session by name", in: 2)
-        try await wait("named session") { store.detail?.current?.name == "Session by name" }
-        let destination = store.selection
+    private func verifyPendingRequests(in destination: UInt64) async throws {
         let declined = try await api.perform(Command(op: "request", id: destination, text: "Declined request"))
         let approved = try await api.perform(Command(op: "request", id: destination, text: "Accepted request"))
         store.refresh()
@@ -532,6 +572,9 @@ struct NativeIntegration {
         }
         precondition(store.detail?.events.contains { $0.kind == "dismissed" && $0.id == declined.id } == true)
         precondition(store.detail?.events.contains { $0.kind == "approved" && $0.id == approved.id } == true)
+    }
+
+    private func verifyDocumentEditing(in destination: UInt64) async throws {
         _ = NSApplication.shared
         let editor = WorkspaceTextView(frame: NSRect(x: 0, y: 0, width: 540, height: 260))
         editor.isRichText = false
@@ -603,7 +646,9 @@ struct NativeIntegration {
         try await wait("merged edit") { store.detail?.current?.version == 3 }
         let history = try await api.history(id: docID, version: 1)
         precondition(history.text == notes && history.versions.map(\.version) == [1, 2, 3])
+    }
 
+    private func verifyPlans(in destination: UInt64) async throws {
         func action(_ op: String) -> PlanAction? { store.detail?.actions.first { $0.op == op } }
         store.select(destination)
         try await wait("plan option") { action("compose") != nil }
@@ -737,22 +782,14 @@ struct NativeIntegration {
         await store.send()
         precondition(store.error != nil && store.draft?.text.count == 65537)
         store.error = nil
-        try await verifyModels(api: api, server: server)
-        try await verifyAttachments(api: api, project: project)
-        try await verifyTurns(api: api, project: project)
-        try await verifyRequests(api: api)
-        try await store.configure(Command(op: "remove-provider", name: "localtest"))
-        try await wait("provider removal") { store.snapshot?.models.isEmpty == true }
-        let remaining = try await api.providers()
-        precondition(remaining.isEmpty)
-        }
+    }
 
-        if runRoutes {
-        try await verifyTransfers(api: api, project: project)
-        try await verifyWorkspaceRoutes(api: api, project: project)
-        try await verifyAccounts(api: api, project: project)
-        try await verifyWidgets(api: api)
-        try await verifyProjection(api: api)
+    private func verifyRoutesAndProjection(project: String) async throws {
+        try await Self.verifyTransfers(api: api, project: project)
+        try await Self.verifyWorkspaceRoutes(api: api, project: project)
+        try await Self.verifyAccounts(api: api, project: project)
+        try await Self.verifyWidgets(api: api)
+        try await Self.verifyProjection(api: api)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -771,6 +808,5 @@ struct NativeIntegration {
         store.refresh()
         try await wait("revocation") { store.expired }
         precondition(store.snapshot == nil && store.draft == nil)
-        }
     }
 }
