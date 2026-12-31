@@ -66,11 +66,20 @@ struct NativeIntegration {
         precondition(runUnit || runFiles || runAgent || runRoutes, "Unknown scenario: \(scenario ?? "")")
 
         // Swift compiles these scenarios much faster as separate async functions.
-        if runUnit {
-            try await verifyUnitAndEditor(space: space, project: project)
-        }
-        if runFiles {
-            try await verifyFilesAndWatching(space: space, project: project, fileAlreadyEdited: runUnit)
+        if runUnit || runFiles {
+            // Recovery needs the draft from before the edit and the token from after it.
+            let path = "Samples/edit.swift"
+            let source = try await api.files(id: space.id, path: path)
+            guard let code = ProjectDraft(id: space.id, folder: project, path: path, file: source) else { exit(1) }
+            let nextToken: String
+            if runUnit {
+                nextToken = try await verifyUnitAndEditor(space: space, code: code)
+            } else {
+                nextToken = try await store.saveFile(code, text: code.text.replacingOccurrences(of: "42", with: "43"))
+            }
+            if runFiles {
+                try await verifyFilesAndWatching(space: space, code: code, nextToken: nextToken)
+            }
         }
         if runAgent {
             try await verifyAgentAndTurns(space: space, project: project, server: server)
@@ -80,7 +89,7 @@ struct NativeIntegration {
         }
     }
 
-    private func verifyUnitAndEditor(space: Place, project: String) async throws {
+    private func verifyUnitAndEditor(space: Place, code: ProjectDraft) async throws -> String {
         // Production backoff and poll defaults must remain unchanged.
         precondition(WorkspaceStore.defaultOfflineRetrySeconds == 3)
         precondition(WorkspaceStore.defaultOfflineHiddenFloorSeconds == 6)
@@ -134,10 +143,9 @@ struct NativeIntegration {
         Self.verifyRichMarkdown()
         Self.verifyReadingStyle()
         Self.verifyWaffleMark()
-        let sourcePath = "Samples/edit.swift"
-        let source = try await api.files(id: space.id, path: sourcePath)
-        guard let code = ProjectDraft(id: space.id, folder: project, path: sourcePath, file: source),
-              let syntax = SourceSyntax(path: sourcePath) else { exit(1) }
+        let project = code.folder
+        let sourcePath = code.path
+        guard let syntax = SourceSyntax(path: sourcePath) else { exit(1) }
         precondition(code.crlf && !code.text.contains("\r\n"))
         precondition(ProjectDraft(id: space.id, folder: project, path: "Samples/binary", file: binary) == nil)
         precondition(ProjectDraft(id: space.id, folder: project, path: "Samples/large", file: large) == nil)
@@ -265,19 +273,10 @@ struct NativeIntegration {
                 precondition(tabs.active === second)
             }
         }
+        return nextToken
     }
 
-    private func verifyFilesAndWatching(space: Place, project: String, fileAlreadyEdited: Bool) async throws {
-        let sourcePath = "Samples/edit.swift"
-        let source = try await api.files(id: space.id, path: sourcePath)
-        guard let code = ProjectDraft(id: space.id, folder: project, path: sourcePath, file: source) else { exit(1) }
-        let nextToken: String
-        if fileAlreadyEdited {
-            guard let token = (try await api.files(id: space.id, path: sourcePath)).editToken else { exit(1) }
-            nextToken = token
-        } else {
-            nextToken = try await store.saveFile(code, text: code.text.replacingOccurrences(of: "42", with: "43"))
-        }
+    private func verifyFilesAndWatching(space: Place, code: ProjectDraft, nextToken: String) async throws {
         _ = NSApplication.shared
         Self.verifyMergeRules()
         try await Self.verifyTreeWatching()
