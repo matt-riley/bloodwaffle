@@ -24,6 +24,7 @@ struct Row {
 struct Live {
     turn: str = ""
     model: str = ""
+    waitingForModel: bool = false
     partial: str = ""
     tool: str = ""
     progress: str = ""
@@ -143,7 +144,12 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
             out.modelOptions.push(ModelOptions { name: model.name.clone(), levels: thinking_levels(model),
                 contextWindow: model.context, maxTokens: model.maxTokens })
         }
-        out.modelError = rt.modelError.clone()
+        // Machine access lets a participant run a model, not inspect the
+        // host's provider configuration or a provider's response body.
+        if who == OWNER { out.modelError = rt.modelError.clone() }
+        else if !rt.modelError.is_empty() && !rt.modelError.starts_with("Add a provider") {
+            out.modelError = "A model provider is unavailable. Ask the host for help."
+        }
         out.missingDefault = rt.missingDefault
     }
     if id == 0 { return out }
@@ -206,7 +212,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
         // Attachment labels can reveal private document titles or file paths.
         if (e.kind == "prompt" || e.kind == "steer" || e.kind == "follow_up") &&
             (!machine || (who != OWNER && who != e.author)) { e.detail = "" }
-        if !machine && (e.kind == "tool" || e.kind == "tool-error" || e.kind == "error") {
+        if (!machine && (e.kind == "tool" || e.kind == "tool-error")) || (who != OWNER && e.kind == "error") {
             e.detail = ""
             e.text = if e.kind == "error" { "The agent encountered an error. Ask the host for details." } else { "" }
         }
@@ -225,6 +231,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
         if machine {
             out.live.turn = job.turn.clone()
             out.live.model = job.model.name.clone()
+            out.live.waitingForModel = job.connection != 0 && !job.stopping && !job.ended
             out.live.progress = safe_result(job.flow.progress)
             if awaiting_tool(job, rt.uptime) && can_run(rt.db, who, id) && can_run(rt.db, job.who, id) {
                 out.live.dialogs = job.flow.dialogs.clone()

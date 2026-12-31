@@ -5270,7 +5270,7 @@ test("authentication headers stay private from live output through provider diag
 });
 
 test("provider errors include redacted detail and never retry a permanent HTTP rejection", async (t) => {
-  const { call, done, requests, dir, providerBase } = await agent(t, {
+  const { api, call, done, requests, dir, providerBase } = await agent(t, {
     onModel({ res, turn }) {
       const message =
         "Unknown model. local-only sk-abcdefghijklmnopqrs token=private-fixture.";
@@ -5307,6 +5307,22 @@ test("provider errors include redacted detail and never retry a permanent HTTP r
     text: "Check nested reason",
   });
   assert.match((await done(id)).events.at(-1).text, /Unknown model.*redacted/);
+  const invite = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: invite.token,
+  });
+  for (const work of [false, true]) {
+    if (work) await call("work", { subject: guest.id, flag: true });
+    const shared = await api(guest.token, { op: "state", id });
+    assert.equal(shared.work, work);
+    assert.match(shared.events.at(-1).text, /Ask the host/);
+    assert.doesNotMatch(
+      JSON.stringify(shared),
+      /Unknown model|private-fixture/,
+    );
+  }
   assert.equal(requests.length, 3);
   assert.doesNotMatch(
     await readFile(join(dir, "site.json"), "utf8"),

@@ -482,6 +482,35 @@ test("twenty live updates keep the selected result and reading position until La
   assert.equal(await logs.locator("a,img[src=x]").count(), 0);
 });
 
+test("provider faults use a scoped action and only disclose the HTTP status", async (t) => {
+  const { page, original, update } = await readingPage(t);
+  const event = {
+    ...original.events.at(-1),
+    kind: "error",
+    text: "Model provider returned HTTP 401. private-provider-sentinel",
+    detail: "",
+  };
+  await update({ events: [event] });
+  const warning = page.locator("#warning");
+  await btn(warning, "Providers").waitFor();
+  await warning.getByText("Technical details").click();
+  assert.match(await warning.innerText(), /HTTP 401/);
+  assert.equal(await btn(warning, "Retry connection").count(), 0);
+  await update({
+    events: [
+      event,
+      { ...event, id: event.id + 1, kind: "message", text: "A team update" },
+    ],
+  });
+  await btn(warning, "Providers").waitFor();
+  assert.doesNotMatch(
+    await page.locator("body").textContent(),
+    /private-provider-sentinel/,
+  );
+  await update({ events: original.events });
+  await warning.waitFor({ state: "hidden" });
+});
+
 test("a quiet turn explains only the observed delay once and stops timing on completion", async (t) => {
   const { page, original, update } = await readingPage(t);
   await page.clock.install();
@@ -503,6 +532,18 @@ test("a quiet turn explains only the observed delay once and stops timing on com
   assert.match(await timer.innerText(), /0:1\d in view/);
   await page.clock.fastForward(4000);
   assert.deepEqual(await page.evaluate(() => window.changes), ["No reply yet"]);
+  await update({
+    live: {
+      ...original.live,
+      turn: "quiet",
+      model: "local/test",
+      waitingForModel: true,
+    },
+  });
+  assert.equal(
+    await page.locator(".liveStep").textContent(),
+    "Waiting for local/test",
+  );
   await update({ live: { ...original.live, turn: "quiet", tool: "read" } });
   assert.equal(await page.locator(".liveStep").textContent(), "Reading a file");
   assert.equal(await btn(page, "Stop agent").count(), 1);

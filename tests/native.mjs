@@ -18,6 +18,8 @@ async function unreliableLink(t, base) {
   let heldDevice = null;
   let profileStarted = Promise.withResolvers();
   const revokeStarted = Promise.withResolvers();
+  const deliveries = new Map();
+  let partialOutage;
   const dropped = new Map(),
     recovered = new Set();
   const wire = new Map();
@@ -83,12 +85,18 @@ async function unreliableLink(t, base) {
         return;
       }
       if (body.op === "state") {
+        if (body.name === "pause-partial") partialOutage = body.id;
+        else if (body.name === "resume-partial") partialOutage = null;
+        else if (partialOutage && partialOutage === body.id) {
+          res.writeHead(503, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "private-stream-sentinel" }));
+        }
         if (body.name === "disconnected") disconnected = body.id;
         else if (body.name === "reconnected") disconnected = null;
         else if (disconnected && body.id === disconnected) {
           offlineReads++;
           res.writeHead(503, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "Connection unavailable" }));
+          return res.end(JSON.stringify({ error: "private-offline-sentinel" }));
         }
       }
       if (body.op === "term") {
@@ -236,9 +244,16 @@ async function unreliableLink(t, base) {
         if (body.op === "prompt" && body.text === "Review attachments")
           target = "mixed";
         if (target) {
+          deliveries.set(target, (deliveries.get(target) || 0) + 1);
           if (!dropped.has(target)) {
             dropped.set(target, body);
             wire.set(target, raw);
+            if (target === "team") {
+              res.writeHead(504, { "Content-Type": "application/json" });
+              return res.end(
+                JSON.stringify({ error: "private-gateway-sentinel" }),
+              );
+            }
             // The status arrives but the body is cut short.
             res.writeHead(200, { "Content-Type": "application/json" });
             return res.end("{");
@@ -299,8 +314,10 @@ async function unreliableLink(t, base) {
         assert.ok(dropped.get("input").serial > 0);
       }
       if (!suite || suite === "agent-and-turns") {
-        for (const key of ["team", "prompt", "mixed", "request"])
+        for (const key of ["team", "prompt", "mixed", "request"]) {
           assert.ok(recovered.has(key), "Missing exact retry for " + key);
+          assert.equal(deliveries.get(key), 2, "Unexpected replay for " + key);
+        }
         assert.ok(
           dropped.get("team").requestId && dropped.get("prompt").requestId,
         );

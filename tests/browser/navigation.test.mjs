@@ -243,6 +243,12 @@ test("only a loaded destination can receive edits, sends or stop actions", async
   try {
     await Promise.all([nextState(page, id), click(page, "Another note")]);
     assert.equal(page.url(), previous);
+    assert.equal(await page.locator("#work").isVisible(), false);
+    await page.locator("#opening").getByText("Opening…").waitFor();
+    await page
+      .locator("#opening")
+      .getByText(/Still waiting for Another note/)
+      .waitFor();
     await page.evaluate(() =>
       document.querySelector('[data-act="edit"]').click(),
     );
@@ -250,8 +256,10 @@ test("only a loaded destination can receive edits, sends or stop actions", async
   } finally {
     release();
   }
-  await page.getByText("Interrupted load").waitFor();
+  await page.getByText(/Couldn’t open Another note/).waitFor();
   assert.equal(page.url(), previous);
+  await click(page, "Stay here");
+  await page.locator("#warning").waitFor({ state: "hidden" });
   await click(page, "Edit");
   await page.locator("#editor").fill("Recovered A");
   await saveDocument(page);

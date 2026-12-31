@@ -390,9 +390,14 @@ struct NativeIntegration {
         store.draft?.text = "First message"
         store.draft?.audience = .team
         await store.send()
-        precondition(store.error != nil && store.draft?.text == "First message" && store.selection == space.id)
-        store.error = nil
+        precondition(store.retryingSend && store.error == nil && store.draft?.text == "First message" && store.selection == space.id)
+        let delivery = store.pendingSend!
+        precondition(delivery.detail == "HTTP 504" && delivery.text == "First message")
+        store.refresh()
         await store.send()
+        await store.send(retryID: "different-request")
+        precondition(store.pendingSend?.id == delivery.id)
+        await store.send(retryID: delivery.id)
         try await wait("team session") { store.detail?.events.last?.text == "First message" }
         precondition(store.detail?.conversationStart == nil)
         guard let room = store.detail?.current else { exit(1) }
@@ -411,12 +416,23 @@ struct NativeIntegration {
         store.draft?.model = "localtest/test-model"
         store.draft?.text = "wait here"
         await store.send()
-        precondition(store.error != nil && store.draft?.text == "wait here")
-        store.error = nil
+        precondition(store.retryingSend && store.error == nil && store.draft?.text == "wait here")
         try await wait("streaming") { store.detail?.live.partial == "Hello " }
         precondition(store.detail?.current?.running == true)
-        await store.send()
-        precondition(store.error == nil && store.draft?.text.isEmpty == true)
+        let pending = store.pendingSend!
+        store.draft?.text = "My next draft"
+        _ = try await api.read(id: session, frame: "pause-partial", revision: 0, instance: "")
+        store.refresh()
+        try await Self.eventually("stream interrupted") { store.offline != nil }
+        precondition(store.connectionDetail == "HTTP 503" && store.detail?.live.partial == "Hello ")
+        precondition(store.draft?.text == "My next draft" && store.pendingSend?.id == pending.id)
+        _ = try await api.read(id: session, frame: "resume-partial", revision: 0, instance: "")
+        store.retryConnection()
+        try await Self.eventually("resumed partial") { store.offline == nil && store.detail?.live.partial == "Hello " }
+        precondition(store.pendingSend?.id == pending.id && pending.text == "wait here")
+        await store.send(retryID: pending.id)
+        precondition(store.error == nil && !store.retryingSend && store.draft?.text == "My next draft")
+        store.discardComposer()
         await store.control(Command(op: "abort", id: session))
         try await wait("stop") { store.detail?.current?.running == false }
         store.select(2)

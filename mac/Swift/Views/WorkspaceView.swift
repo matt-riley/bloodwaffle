@@ -7,14 +7,7 @@ struct WorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let warning = store.offline ?? store.snapshot?.storageWarning {
-                HStack {
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                    Spacer()
-                    if store.canSkipRestore { Button("Skip Restore") { store.skipRestore() } }
-                    if !store.expired { Button("Retry") { store.refresh() } }
-                }.padding(10).foregroundStyle(Reading.attention).background(Reading.attentionBg)
-            }
+            WorkspaceNotices(store: store)
             if store.fileEditor == nil { RestoreNotice(store: store) }
             if !store.unsentRequests.isEmpty { UnsentRequests(store: store) }
             if let state = store.snapshot {
@@ -43,9 +36,9 @@ struct WorkspaceView: View {
                                 description: Text("Check Archive or ask a workspace Admin for access."))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
-                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                            OpeningWorkspace(name: state.place(store.selection)?.name).id(store.navigation)
                         }
-                        if layout.details > 0 {
+                        if layout.details > 0 && !store.navigating {
                             PaneDivider(title: "Details", width: layout.details,
                                         range: WorkspaceGeometry.detailsRange, direction: -1, preference: $store.geometry.detailsWidth)
                             Inspector(store: store, state: state)
@@ -60,7 +53,7 @@ struct WorkspaceView: View {
                         if visible { store.compactDetails = false }
                     }
                     .popover(isPresented: $store.compactDetails, arrowEdge: .top) {
-                        if let current = store.snapshot {
+                        if let current = store.detail {
                             Inspector(store: store, state: current)
                                 .frame(width: 300, height: 420)
                         }
@@ -73,7 +66,7 @@ struct WorkspaceView: View {
                     Text("Open another account with a new link. Reopen the app to start a local owner session.")
                 } actions: { Button("Open Workspace Link…") { store.showJoin = true } }
             } else if store.offline == nil {
-                ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                OpeningWorkspace(name: nil).id(store.navigation)
             } else { Spacer() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -145,6 +138,86 @@ struct WorkspaceView: View {
                 set: { if !$0 { store.error = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(store.error ?? "") }
+    }
+}
+
+private struct OpeningWorkspace: View {
+    let name: String?
+    @State private var visible = false
+    @State private var delayed = false
+
+    var body: some View {
+        ZStack {
+            if visible {
+                ProgressView(delayed ? "Still waiting for \(name ?? "the workspace") to load…" : "Opening…")
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                visible = true
+                try await Task.sleep(for: .milliseconds(2750))
+                delayed = true
+                AccessibilityNotification.Announcement("Still waiting for \(name ?? "the workspace") to load.").post()
+            } catch { return }
+        }
+    }
+}
+
+private struct WorkspaceNotices: View {
+    let store: WorkspaceStore
+
+    private var connection: String? {
+        if let route = store.failedRoute {
+            let target = store.snapshot?.place(route)?.name ?? "the requested item"
+            return "Couldn’t open \(target). Still viewing \(store.detail?.current?.name ?? "the workspace")."
+        }
+        guard let message = store.offline else { return nil }
+        if let name = store.detail?.current?.name { return name + " · " + message }
+        return message
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let connection, !store.navigating {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(connection, systemImage: "exclamationmark.triangle")
+                            .lineLimit(2).help(connection)
+                        if let detail = store.connectionDetail {
+                            DisclosureGroup("Technical details") { Text(verbatim: detail).textSelection(.enabled) }
+                        }
+                    }
+                    Spacer()
+                    if store.canSkipRestore { Button("Skip Restore") { store.skipRestore() } }
+                    if store.failedRoute != nil { Button("Stay here") { store.stayHere() } }
+                    if !store.expired { Button("Retry connection") { store.retryConnection() } }
+                }.padding(10)
+            }
+            if let warning = store.snapshot?.storageWarning {
+                Label(warning, systemImage: "externaldrive.badge.exclamationmark")
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            }
+            if let state = store.detail, let problem = state.providerProblem {
+                HStack {
+                    Label(problem, systemImage: "exclamationmark.triangle")
+                    Spacer()
+                    if state.who == 1 {
+                        if let status = state.events.last(where: { $0.kind == "error" })?.detail, status.hasPrefix("HTTP ") {
+                            DisclosureGroup("Technical details") { Text(verbatim: status) }.fixedSize()
+                        }
+                        Button("Providers") { store.openSettings(.providers) }.disabled(!store.canConfigure)
+                    }
+                }.padding(10)
+            }
+        }
+        .foregroundStyle(Reading.attention).background(Reading.attentionBg)
+        .accessibilityElement(children: .contain).accessibilityLabel("Workspace notices")
+        .onChange(of: connection) { _, notice in
+            if let notice { AccessibilityNotification.Announcement(notice).post() }
+        }
     }
 }
 

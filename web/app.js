@@ -283,7 +283,9 @@ const drafts = new Map(),
   revisions = new Map(),
   pendingApprovals = new Set(),
   folded = new Set();
-let pendingSend = null,
+const pendingSends = new Map();
+let failedRoute = null,
+  readFailure = "",
   startupRetry = null,
   navigation = null;
 const row = (id) => state?.byId.get(Number(id));
@@ -554,7 +556,11 @@ async function api(op, body = {}) {
       signOut(
         "Your session expired or was revoked. Local drafts have been cleared. Sign in with a fresh link.",
       );
-    const e = new Error(data.error || "The request failed.");
+    const e = new Error(
+      r.status === 401 && op !== "join"
+        ? "Sign in again."
+        : data.error || "The request failed.",
+    );
     e.status = r.status;
     throw e;
   }
@@ -689,7 +695,7 @@ function unsavedWork() {
     prompt.value ||
     attachments.length ||
     drafts.size ||
-    pendingSend
+    pendingSends.size
   );
 }
 const lossWarning =
@@ -704,7 +710,9 @@ function signOut(message = "", remove = true) {
   reader.reset();
   renderDelivery(null);
   $("#updates").textContent = "";
-  pendingSend = null;
+  pendingSends.clear();
+  failedRoute = null;
+  readFailure = "";
   overrides = {};
   promptReview = null;
   restored = null;
@@ -1004,13 +1012,16 @@ function purgeRevoked(next) {
       draft.promptReview = null;
     }
   }
-  if (
-    pendingSend &&
-    (lost(pendingSend.body.id) ||
-      (machine && !["message", "request"].includes(pendingSend.body.op)) ||
-      pendingSend.body.files?.some(inaccessible))
-  )
-    pendingSend = null;
+  for (const [id, { body }] of pendingSends) {
+    if (
+      lost(id) ||
+      lost(body.id) ||
+      (machine && !["message", "request"].includes(body.op)) ||
+      body.files?.some(inaccessible)
+    )
+      pendingSends.delete(id);
+  }
+  if (failedRoute && !roles.has(failedRoute.id)) failedRoute = null;
   clearSuggestions();
   // Search and sharing dialogs may contain data from several rows. A widget
   // editor has one explicit source, so a change elsewhere cannot discard it.
@@ -1055,6 +1066,51 @@ function purgeRevoked(next) {
   }
   return revoked;
 }
+// Display only locally recognised categories. A proxy can return arbitrary
+// text, including credentials, even when the normal service scrubs errors.
+function diagnostic(error) {
+  return Number.isInteger(error.status) &&
+    error.status >= 400 &&
+    error.status <= 599
+    ? "HTTP " + error.status
+    : "No usable response from the workspace.";
+}
+function details(text) {
+  return (
+    "<details><summary>Technical details</summary>" + esc(text) + "</details>"
+  );
+}
+// Normalise before appending, copying or announcing anything from a provider.
+function prepareRecovery(next) {
+  if (next.modelError && !next.modelError.startsWith("Add a provider")) {
+    next.modelError =
+      next.who !== 1
+        ? "A model provider is unavailable. Ask the host for help."
+        : next.modelError.includes("environment variable")
+          ? "Provider unavailable. Check the key environment variable."
+          : "Provider unavailable. Check the configured models and connection settings.";
+    next.providerIssue = true;
+  }
+  for (const event of next.events) {
+    if (event.kind !== "error") continue;
+    const status = /^Model provider returned HTTP ([1-5]\d\d)\./.exec(
+      event.text,
+    )?.[1];
+    if (
+      !status &&
+      !/^(?:Model provider error\.|Model connection failed|The model connection timed out)/.test(
+        event.text,
+      )
+    )
+      continue;
+    event.detail = next.who === 1 && status ? "HTTP " + status : "";
+    event.text =
+      next.who === 1
+        ? "The model provider couldn’t complete the reply. Check Providers before sending again."
+        : "The agent encountered an error. Ask the host for details.";
+    event.providerIssue = true;
+  }
+}
 function renderWarning() {
   const warning = $("#warning");
   const messages = [];
@@ -1062,14 +1118,64 @@ function renderWarning() {
     messages.push(
       "Browser storage unavailable. This sign-in is in memory only. Reloading will require a new link.",
     );
-  if (!connected) messages.push("Connection interrupted. Retrying…");
+  if (failedRoute) {
+    messages.push(
+      "Couldn’t open " +
+        esc(row(failedRoute.id)?.name || "that item") +
+        ". Still viewing " +
+        esc(item()?.name || "the workspace") +
+        ". " +
+        button("retry-read", "Retry connection", "refresh", "", "secondary") +
+        button("stay-here", "Stay here", "", "", "secondary") +
+        details(failedRoute.detail),
+    );
+  } else if (!connected) {
+    messages.push(
+      "Connection interrupted in " +
+        esc(item()?.name || "this workspace") +
+        ". Drafts are unsaved. " +
+        button("retry-read", "Retry connection", "refresh", "", "secondary") +
+        details(readFailure),
+    );
+  }
+  const pending = pendingSends.get(selected);
+  if (pending?.failure)
+    messages.push(
+      "Delivery unconfirmed in " +
+        esc(row(pending.body.id)?.name || "this workspace") +
+        ". Original in this tab only. " +
+        button("review-send", "Review message", "", "", "secondary") +
+        details(pending.failure),
+    );
+  const failure = state?.events.findLast((event) =>
+    ["prompt", "assistant", "error"].includes(event.kind),
+  );
+  if (state?.providerIssue || failure?.providerIssue) {
+    const message = state.providerIssue
+      ? state.modelError
+      : "The model provider couldn’t complete the reply.";
+    messages.push(
+      esc(
+        owner() ? message : "The agent is unavailable. Ask the host for help.",
+      ) +
+        (owner() && connected
+          ? " " + button("providers", "Providers", "", "", "secondary")
+          : "") +
+        (owner() && failure?.providerIssue && failure.detail
+          ? details(failure.detail)
+          : ""),
+    );
+  }
   if (state?.syncPending)
     messages.push(
       "Waiting for disk sync. Changes are visible. Do not repeat them.",
     );
   else if (state?.failed)
     messages.push("Changes are in memory. Could not write to disk. Retrying…");
-  warning.textContent = messages.join(" ");
+  setHTML(
+    warning,
+    messages.map((message) => "<div>" + message + "</div>").join(""),
+  );
   warning.hidden = messages.length === 0;
 }
 async function refresh(force = false, route = null) {
@@ -1092,10 +1198,13 @@ async function refresh(force = false, route = null) {
       name: frame,
     });
     if (seq !== sequence || !auth) return;
+    if (route) failedRoute = null;
     if (!connected) {
       connected = true;
+      readFailure = "";
       app.classList.remove("offline");
       widget?.setConnected(true);
+      if (!next) restoreControls();
       renderWarning();
     }
     if (!next) return;
@@ -1121,6 +1230,7 @@ async function refresh(force = false, route = null) {
       next.text = state.text;
       next.html = state.html;
     }
+    prepareRecovery(next);
     if (next.append)
       next.events = next.events.length
         ? state.events.concat(next.events)
@@ -1256,16 +1366,34 @@ async function refresh(force = false, route = null) {
   } catch (e) {
     if (seq !== sequence || !auth) return;
     connected = false;
+    readFailure = diagnostic(e);
+    if (route) failedRoute = { id: route.id, detail: readFailure };
     clock.stop();
     app.classList.add("offline");
     widget?.setConnected(false);
-    if (!app.hidden) renderWarning();
-    if (force) throw e;
+    if (!app.hidden) {
+      renderWarning();
+      restoreControls();
+    }
+    if (force) throw new Error("Couldn’t refresh the workspace.");
   } finally {
     reads--;
   }
 }
+function restoreControls() {
+  const place = item();
+  if (!place) return;
+  if (!$("#composer").hidden) renderComposer(place);
+  if (edit && $("#docState")) documentStatus(place);
+  const tail = $("#transcript .live");
+  if (place.running && connected && !document.hidden && tail && !tail.hidden)
+    clock.show(tail, state.live, activity(place, state)[0]);
+}
 function endNavigation() {
+  clearTimeout(navigation?.placeholder);
+  clearTimeout(navigation?.delay);
+  $("#opening").hidden = true;
+  $("#opening").textContent = "";
   navigation = null;
   app.inert = false;
   app.removeAttribute("aria-busy");
@@ -1309,9 +1437,24 @@ async function navigate(id, replace = false, attempt = 0) {
   modal.close();
   setDrawer(false);
   const route = { id: Number(id), replace, attempt };
+  if (navigation) endNavigation();
   navigation = route;
   app.inert = true;
   app.setAttribute("aria-busy", "true");
+  document.title = "Bloodwaffle";
+  const opening = $("#opening");
+  if (!app.hidden) {
+    route.placeholder = setTimeout(() => {
+      opening.hidden = false;
+      opening.textContent = "Opening…";
+    }, 250);
+    route.delay = setTimeout(() => {
+      opening.textContent =
+        "Still waiting for " +
+        (row(route.id)?.name || "the workspace") +
+        " to load…";
+    }, 3000);
+  }
   try {
     await refresh(true, route);
     if (navigation === route) {
@@ -1320,8 +1463,9 @@ async function navigate(id, replace = false, attempt = 0) {
       return true;
     }
   } catch (error) {
-    if (navigation !== route || !auth || !app.hidden) throw error;
-    retryStartup(route, error);
+    if (navigation !== route || !auth) return;
+    if (app.hidden) retryStartup(route, error);
+    else document.title = (item() ? item().name + " · " : "") + "Bloodwaffle";
   } finally {
     if (navigation === route) {
       endNavigation();
@@ -1340,8 +1484,12 @@ let pollTimer,
 async function poll(force = false) {
   const generation = ++pollGeneration;
   clearTimeout(pollTimer);
+  // A read failure already has a persistent notice. Announcing it again
+  // with a toast would cover the very draft we're trying to preserve.
   if (state && !app.hidden && !document.hidden)
-    await refresh(force).catch(showError);
+    await refresh(force).catch((error) => {
+      if (connected) showError(error);
+    });
   if (generation !== pollGeneration || document.hidden) return;
   offlineDelay =
     connected || !state
@@ -2290,9 +2438,16 @@ function renderComposer(p) {
   // Replacing Send just to toggle disabled can briefly collapse this row.
   // WebKit then clamps the transcript and treats it as a scroll away.
   const submit = sendActions.querySelector("button[type=submit]");
+  const stop = sendActions.querySelector('[data-act="abort"]');
+  if (stop) stop.disabled = !connected;
   if (submit) {
     submit.disabled = Boolean(
-      busy || blockedQueue(p) || mode === "choose" || problem || loading,
+      !connected ||
+      busy ||
+      blockedQueue(p) ||
+      mode === "choose" ||
+      problem ||
+      loading,
     );
     if (submit.disabled) prompt.removeAttribute("aria-keyshortcuts");
     else
@@ -2919,7 +3074,7 @@ function documentStatus(p) {
   if (history) history.disabled = !!edit?.saving;
   const save = $('#document [data-act="save-doc"]');
   if (save) {
-    save.disabled = !p.active || !!edit.saving;
+    save.disabled = !connected || !p.active || !!edit.saving;
     $('#document [data-act="cancel-edit"]').disabled = !!edit.saving;
   }
 }
@@ -2960,6 +3115,7 @@ function showDocumentTab(view) {
 
 function canSaveDocument() {
   return (
+    connected &&
     !navigation &&
     edit &&
     !edit.saving &&
@@ -3269,94 +3425,125 @@ function reviewPrompt() {
   );
   return null;
 }
-// A transport or gateway failure may hide a committed send. Retry the
-// original envelope once, while this sender still owns it.
-const definitive = (error) =>
-  error.status >= 400 && error.status < 500 && error.status !== 408;
-async function deliver(body, current) {
-  const ownerToken = auth;
-  try {
-    return await execute(body);
-  } catch (error) {
-    if (definitive(error) || auth !== ownerToken || !current()) throw error;
-    return execute(body);
-  }
+// Keep one immutable envelope per surface until the user resolves it.
+// Polling is read-only and can never confirm or repeat a send.
+function reviewSend() {
+  const id = selected;
+  const request = pendingSends.get(id);
+  if (!request?.failure || busy) return;
+  const { body } = request;
+  const target = row(body.id);
+  if (!target) return;
+  dialog(
+    "Review message",
+    "<p>" +
+      esc(request.audience) +
+      " · <strong>" +
+      esc(target.name) +
+      "</strong>" +
+      (body.name ? " · " + esc(body.name) : "") +
+      "</p>" +
+      "<p>Check the conversation first. Retrying uses the original message and request ID.</p>" +
+      '<p class="reviewMessage">' +
+      esc(body.text) +
+      "</p>" +
+      (body.files?.length
+        ? "<p>Attachments · " +
+          body.files.map((file) => esc(attachmentLabel(file))).join(", ") +
+          "</p>"
+        : "") +
+      '<div class="reviewActions">' +
+      button("close", "Cancel", "", "", "outline") +
+      button("dismiss-send", "Dismiss warning", "", "", "outline") +
+      (connected
+        ? submit("Retry original send")
+        : "<p>Reconnect before retrying.</p>") +
+      "</div>",
+    async () => {
+      if (
+        !modal.open ||
+        selected !== id ||
+        request !== pendingSends.get(id) ||
+        navigation ||
+        busy
+      )
+        return;
+      if (!connected) return toast("Reconnect before retrying.", true);
+      modal.close();
+      await send(request);
+    },
+  );
 }
-async function sendOnce(p, text) {
-  const op = p.running && mode === "prompt" ? "follow_up" : mode;
-  const revision =
-    op === "prompt" && /^\/plan\s/.test(text) ? revisions.get(p.id) : undefined;
-  const key = JSON.stringify([
-    p.id,
-    mode,
-    text,
-    overrides,
-    attachments,
-    revision,
-  ]);
-  // A poll may also change model defaults. They have no bearing on the
-  // identity of a queued text retry, even after its turn has finished.
-  const retryQueue =
-    queuedMode(pendingSend?.body.op) &&
-    pendingSend.mode === mode &&
-    pendingSend.body.id === p.id &&
-    pendingSend.body.text === text;
-  if (!retryQueue && pendingSend?.key !== key) {
-    if (op === "prompt") checkAttachments([]);
-    const token = mode === "prompt" ? modeTurn || state.live.turn : modeTurn;
-    if (
-      (queuedMode(op) || (mode === "prompt" && modeTurn)) &&
-      !currentTurn({ id: p.id, token })
-    )
-      throw new Error(
-        "This turn has finished. Choose a message mode for your draft.",
-      );
-    if (mode === "prompt" && queuedMode(op) && changedQueueDestination()) {
-      choices();
-      return null;
-    }
-    const target = op === "prompt" ? reviewPrompt() : null;
-    if (op === "prompt" && !target) return null;
-    const message = { id: p.id, text, requestId: crypto.randomUUID() };
-    const body = target
-      ? promptRequest(op, {
-          ...message,
-          target,
-          revision,
-          ...overrides,
-          files: attachments,
-        })
-      : queuedMode(op)
-        ? turnRequest(op, { ...message, turn: token })
-        : {
-            op,
-            ...message,
-            kind: op === "message" && p.kind !== "session" ? "session" : "",
-            files: [],
-          };
-    pendingSend = { key, mode, body };
-  }
-  const request = pendingSend;
+async function deliver(id, request) {
+  pendingSends.set(id, request);
   try {
-    const result = await deliver(request.body, () => request === pendingSend);
-    if (request === pendingSend) pendingSend = null;
-    return request.body.op === "prompt"
-      ? result.id
-      : result.destination || p.id;
+    const result = await execute(request.body);
+    if (pendingSends.get(id) !== request) return null;
+    pendingSends.delete(id);
+    return result;
   } catch (error) {
-    if (definitive(error)) {
-      if (request === pendingSend) pendingSend = null;
+    if (pendingSends.get(id) !== request) return null;
+    if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+      pendingSends.delete(id);
       if (
         error.status === 409 &&
         request.body.op === "prompt" &&
-        p.id === selected
+        id === selected &&
+        !request.widget
       ) {
         await refresh(true);
-        if (p.id === selected && !modal.open && !reviewPrompt()) return null;
+        if (id === selected && !modal.open && !reviewPrompt()) return null;
       }
+      throw error;
     }
-    throw error;
+    request.failure = diagnostic(error);
+    return null;
+  } finally {
+    if (state && id === selected) renderWarning();
   }
+}
+function newSend(p, text) {
+  const op = p.running && mode === "prompt" ? "follow_up" : mode;
+  const revision =
+    op === "prompt" && /^\/plan\s/.test(text) ? revisions.get(p.id) : undefined;
+  if (op === "prompt") checkAttachments([]);
+  const token = mode === "prompt" ? modeTurn || state.live.turn : modeTurn;
+  if (
+    (queuedMode(op) || (mode === "prompt" && modeTurn)) &&
+    !currentTurn({ id: p.id, token })
+  )
+    throw new Error(
+      "This turn has finished. Choose a message mode for your draft.",
+    );
+  if (mode === "prompt" && queuedMode(op) && changedQueueDestination()) {
+    choices();
+    return null;
+  }
+  const target = op === "prompt" ? reviewPrompt() : null;
+  if (op === "prompt" && !target) return null;
+  const message = { id: p.id, text, requestId: crypto.randomUUID() };
+  const body = target
+    ? promptRequest(op, {
+        ...message,
+        target,
+        revision,
+        ...overrides,
+        files: attachments,
+      })
+    : queuedMode(op)
+      ? turnRequest(op, { ...message, turn: token })
+      : {
+          op,
+          ...message,
+          kind: op === "message" && p.kind !== "session" ? "session" : "",
+          files: [],
+        };
+  return {
+    mode,
+    body,
+    audience: audienceLabel(p),
+    attachments: [...attachments],
+  };
 }
 function needsDraftReview() {
   if (!restored || mode === "message" || mode === "request") return false;
@@ -3399,37 +3586,51 @@ function needsDraftReview() {
   );
   return true;
 }
-async function send() {
-  const p = item(),
-    text = prompt.value.trim();
-  if (
-    navigation ||
-    !p ||
-    busy ||
-    !text ||
-    $("#composer").hidden ||
-    mode === "choose"
-  )
-    return;
-  if (blockedQueue(p))
-    return toast(
-      "Follow-ups are text only. Keep the attachments for the next prompt or choose Queue follow-up explicitly.",
-    );
-  if (mode === "prompt" && pendingFiles.get(attachments)?.size)
-    return toast("Wait for your files to finish loading.");
-  if (modelProblem(p)) return;
-  if (needsDraftReview()) return;
-  if (mode === "prompt" && !p.running && !state.models.length) {
-    if (owner()) addProvider();
-    else toast("Ask the owner to configure a model provider.");
-    return;
+async function send(original = null) {
+  const p = item();
+  if (navigation || !p || busy || !connected || !p.active || p.role < 2) return;
+  if (original && pendingSends.get(p.id) !== original) return;
+  if (!original && pendingSends.has(p.id)) return reviewSend();
+  const text = original?.body.text ?? prompt.value.trim();
+  if (!original) {
+    if (!text || $("#composer").hidden || mode === "choose") return;
+    if (blockedQueue(p))
+      return toast(
+        "Follow-ups are text only. Keep the attachments for the next prompt or choose Queue follow-up explicitly.",
+      );
+    if (mode === "prompt" && pendingFiles.get(attachments)?.size)
+      return toast("Wait for your files to finish loading.");
+    if (modelProblem(p)) return;
+    if (needsDraftReview()) return;
+    if (mode === "prompt" && !p.running && !state.models.length) {
+      if (owner()) addProvider();
+      else toast("Ask the owner to configure a model provider.");
+      return;
+    }
   }
+  const request = original || newSend(p, text);
+  if (!request) return;
+  const sentMode = request.mode;
   busy = true;
-  renderComposer(p);
+  if (!$("#composer").hidden) renderComposer(p);
   try {
-    const sentMode = mode;
-    const id = await sendOnce(p, text);
-    if (id === null) return;
+    const result = await deliver(p.id, request);
+    if (!result) return;
+    if (request.widget) return await refresh(true);
+    const id =
+      request.body.op === "prompt" ? result.id : result.destination || p.id;
+    // A reply may arrive after an edit, switch, or a follow-up for a new turn.
+    const files =
+      p.id === selected ? attachments : drafts.get(p.id)?.attachments || [];
+    if (
+      (p.id === selected ? prompt.value : drafts.get(p.id)?.text)?.trim() !==
+        text ||
+      files.length !== request.attachments.length ||
+      files.some((file, i) => file !== request.attachments[i])
+    ) {
+      await refresh(true);
+      return;
+    }
     revisions.delete(p.id);
     if (p.id !== selected || navigation) {
       const draft = drafts.get(p.id);
@@ -6294,7 +6495,7 @@ async function changes(commit = "", path = "") {
         connected &&
         !navigation &&
         !busy &&
-        !pendingSend &&
+        !pendingSends.has(selected) &&
         !$("#composer").hidden &&
         !item().running &&
         mode === "prompt" &&
@@ -6685,6 +6886,30 @@ async function act(key, value, size, trigger) {
   if (!p && placeActions.has(key))
     return toast("This item is no longer available.");
   switch (key) {
+    case "retry-read":
+      if (failedRoute) await navigate(failedRoute.id);
+      else await poll(true);
+      if (auth && document.activeElement === document.body)
+        ($("#composer").hidden ? $("#currentPlace") : prompt).focus({
+          preventScroll: true,
+        });
+      break;
+    case "stay-here":
+      failedRoute = null;
+      renderWarning();
+      if (!connected) await poll(true);
+      break;
+    case "dismiss-send":
+      if (modal.open && pendingSends.get(selected)?.failure && !busy) {
+        pendingSends.delete(selected);
+        modal.close();
+        renderWarning();
+        prompt.focus();
+      }
+      break;
+    case "review-send":
+      reviewSend();
+      break;
     case "retry-route":
       if (startupRetry && auth) await navigate(startupRetry.id, true);
       break;
@@ -7169,6 +7394,7 @@ async function act(key, value, size, trigger) {
       agentDialog(JSON.parse(value));
       break;
     case "abort": {
+      if (!connected) return;
       const turn = JSON.parse(value);
       if (!currentTurn(turn))
         return toast("This turn has finished. Review the current turn.");
@@ -7633,7 +7859,13 @@ async function widgetSend(p, text, alive) {
   const body = target
     ? promptRequest(op, { ...fields, target })
     : { op, ...fields };
-  await deliver(body, alive);
+  if (pendingSends.has(p.id)) {
+    reviewSend();
+    return false;
+  }
+  const audience = op === "prompt" ? "Ask agent" : "Request a run";
+  if (!(await deliver(p.id, { body, widget: true, audience })) || !alive())
+    return false;
   toast(op === "prompt" ? "Sent to the agent" : "Sent for approval");
   await refresh(true);
   return true;

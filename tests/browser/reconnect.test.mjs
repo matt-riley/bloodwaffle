@@ -10,6 +10,7 @@ import {
   allowApiFailure,
   newPage,
   ownerPage,
+  runningSession,
   browserToken,
   apiResponse,
 } from "./helpers.mjs";
@@ -534,6 +535,14 @@ test("a gateway timeout retains the committed prompt's request id", async (t) =>
   });
   await page.locator("#prompt").fill("Exactly once");
   await click(page, "Send");
+  await click(page, "Review message");
+  assert.equal(sends.length, 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#prompt").inputValue(), "Exactly once");
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await click(page, "Review message");
+  assert.equal(sends.length, 1);
+  await click(page, "Retry original send");
   await page.locator(".entry.assistant").waitFor();
   assert.equal(sends.length, 2);
   assert.equal(sends[0], sends[1]);
@@ -558,6 +567,94 @@ test("a gateway timeout retains the committed prompt's request id", async (t) =>
       .length,
     1,
   );
+});
+
+test("delivery review follows only its own conversation and preserves newer edits", async (t) => {
+  const { page, api, base } = await ownerPage(t);
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Delivery review",
+  });
+  await page.goto(base + "/#" + id);
+  await page
+    .getByRole("heading", { name: "Delivery review", exact: true })
+    .waitFor();
+  const sends = [];
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op !== "prompt") return route.continue();
+    sends.push(route.request().postData());
+    if (sends.length > 1) return route.continue();
+    assert.ok((await route.fetch()).ok());
+    allowApiFailure(page, "prompt", 504);
+    return route.fulfill({
+      status: 504,
+      json: { error: "private-delivery-sentinel" },
+    });
+  });
+  const draft = page.locator("#prompt");
+  await draft.fill("First draft");
+  await click(page, "Send");
+  await btn(page, "Review message").waitFor();
+  await draft.fill("Newer edits");
+  await click(page, "Welcome");
+  await page
+    .getByRole("heading", { name: "Welcome", exact: true })
+    .first()
+    .waitFor();
+  assert.equal(await btn(page, "Review message").count(), 0);
+  await click(page, "Delivery review");
+  await click(page, "Review message");
+  assert.match(await page.getByRole("dialog").innerText(), /First draft/);
+  assert.doesNotMatch(
+    await page.locator("body").textContent(),
+    /private-delivery-sentinel/,
+  );
+  assert.equal(sends.length, 1);
+  await click(page, "Retry original send");
+  await page.locator("#warning").waitFor({ state: "hidden" });
+  assert.equal(await draft.inputValue(), "Newer edits");
+  assert.equal(sends.length, 2);
+  assert.equal(sends[0], sends[1]);
+});
+
+test("offline reading keeps the partial answer and draft, and retry only reads", async (t) => {
+  const { page, api, token, id } = await runningSession(t);
+  let outage = true;
+  const writes = [];
+  await page.route("**/api", (route) => {
+    const { op } = route.request().postDataJSON();
+    if (op !== "state") writes.push(op);
+    if (op !== "state" || !outage) return route.continue();
+    allowApiFailure(page, "state", 503);
+    return route.fulfill({
+      status: 503,
+      json: { error: "private-offline-sentinel" },
+    });
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  const warning = page.getByRole("alert", { name: "Workspace notices" });
+  await warning.filter({ hasText: "Connection interrupted" }).waitFor();
+  assert.match(await warning.innerText(), /Live chat.*unsaved/i);
+  assert.equal(await page.locator("#toast").isVisible(), false);
+  await warning.getByText("Technical details").click();
+  assert.match(await warning.innerText(), /HTTP 503/);
+  assert.doesNotMatch(
+    await page.locator("body").textContent(),
+    /private-offline-sentinel/,
+  );
+  await page.getByText("Waiting", { exact: true }).waitFor();
+  await page.locator("#prompt").press("Enter");
+  assert.equal(await page.locator("#prompt").inputValue(), "My next prompt");
+  outage = false;
+  await click(page, "Retry connection");
+  await warning.waitFor({ state: "hidden" });
+  await page.getByText("Waiting", { exact: true }).waitFor();
+  assert.equal(await page.locator("#prompt").inputValue(), "My next prompt");
+  assert.deepEqual(writes, []);
+  await api(token, { op: "abort", id });
 });
 
 test("offline state polls back off and an online event refreshes immediately", async (t) => {

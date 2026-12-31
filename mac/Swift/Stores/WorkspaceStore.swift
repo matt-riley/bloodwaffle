@@ -7,6 +7,25 @@ import Observation
     package fileprivate(set) var visible = true
 }
 
+// Only expose the text and recipient for review. The original request,
+// including any model and turn approvals, stays in this window's memory.
+package struct PendingSend: Identifiable {
+    package let id: String
+    fileprivate let command: Command
+    fileprivate let draft: Draft
+    package var text: String { command.text ?? "" }
+    package var audience: String { draft.audience.rawValue }
+    package var files: [String] { draft.attachments.map(\.name) }
+    package fileprivate(set) var detail = ""
+}
+
+private func diagnostic(_ error: Error) -> String {
+    if case ClientError.unavailable(let status) = error { return "HTTP \(status)" }
+    if case ClientError.timeout = error { return "The request timed out." }
+    if case ClientError.responseTooLarge = error { return "The response exceeded the size limit." }
+    return "No usable response from the workspace."
+}
+
 @MainActor @Observable
 package final class WorkspaceStore {
     package let api: WorkspaceAPI
@@ -22,12 +41,14 @@ package final class WorkspaceStore {
     package private(set) var selection: UInt64 = 2
     package private(set) var snapshot: Snapshot?
     package private(set) var offline: String?
+    package private(set) var connectionDetail: String?
+    package private(set) var failedRoute: UInt64?
     package private(set) var expired = false
     package private(set) var busy = false
     package private(set) var gitBusy = false
     private var submitted: [UInt64: String] = [:]
     private var drafts: [UInt64: Draft] = [:]
-    private var pendingSends: [UInt64: Command] = [:]
+    private var pendingSends: [UInt64: PendingSend] = [:]
     package private(set) var navigation = UUID()
     private var history = WorkspaceHistory()
     package var showSearch = false
@@ -90,6 +111,16 @@ package final class WorkspaceStore {
     package var sidebarFolded: Set<UInt64> = []
     package var conversationTextSize = ConversationTextSize.standard
     package var retryingSend: Bool { pendingSends[selection] != nil }
+    package var pendingSend: PendingSend? {
+        guard detail?.current?.canWrite == true, let pending = pendingSends[selection], !pending.detail.isEmpty else { return nil }
+        return pending
+    }
+
+    package func dismissDelivery(_ id: String) {
+        guard !busy, pendingSend?.id == id else { return }
+        pendingSends[selection] = nil
+        focusComposer += 1
+    }
     package static let defaultOfflineRetrySeconds = 3
     package static let defaultOfflineHiddenFloorSeconds = 6
     package static let defaultOfflineMaxRetrySeconds = 15
@@ -233,11 +264,11 @@ package final class WorkspaceStore {
     }
 
     package var hasUnsent: Bool {
-        drafts.values.contains { $0.hasContent } || !(messages?.copies(for: windowID).isEmpty ?? true)
+        !pendingSends.isEmpty || drafts.values.contains { $0.hasContent } || !(messages?.copies(for: windowID).isEmpty ?? true)
     }
 
     package var unprotectedMessages: Bool {
-        guard let messages, messages.enabled, messages.warning == nil else { return hasUnsent }
+        guard pendingSends.isEmpty, let messages, messages.enabled, messages.warning == nil else { return hasUnsent }
         let stored = messages.copies(for: windowID)
         return drafts.contains { id, draft in
             !draft.attachments.isEmpty || !draft.text.isEmpty && (stored[id] != ConversationCopy(draft) ||
@@ -263,6 +294,7 @@ package final class WorkspaceStore {
 
     package func discardComposer() {
         guard !busy, !navigating else { return }
+        pendingSends[selection] = nil
         draft = nil
     }
 
@@ -419,9 +451,6 @@ package final class WorkspaceStore {
         get { navigating ? nil : drafts[selection] ?? detail.map(Draft.init) }
         set {
             guard !navigating, !expired, !closed else { return }
-            if drafts[selection] != newValue || drafts[selection]?.text.utf8.elementsEqual(newValue?.text.utf8 ?? "".utf8) == false {
-                pendingSends[selection] = nil
-            }
             drafts[selection] = newValue
             if snapshot?.who == 1 { messages?.record(newValue, in: windowID, item: selection) }
         }
@@ -463,6 +492,7 @@ package final class WorkspaceStore {
     private func visit(_ target: WorkspaceHistory.Location, direction: WorkspaceHistory.Direction,
                        review: ReviewRoute? = nil) {
         guard !expired, !closed, !gitBusy else { return }
+        stayHere()
         error = nil
         showChanges = false
         showFiles = false
@@ -573,6 +603,17 @@ package final class WorkspaceStore {
 
     // Only one read loop owns the selection. Cancelling also invalidates any
     // response already decoded when the user switches between conversations.
+    package func stayHere() {
+        failedRoute = nil
+        if offline == nil { connectionDetail = nil }
+    }
+
+    package func retryConnection() {
+        guard !expired, !closed, !navigating else { return }
+        if let failedRoute, canNavigate { select(failedRoute) }
+        else { refresh() }
+    }
+
     package func refresh() {
         guard !expired, !closed else { return }
         poll?.cancel()
@@ -594,6 +635,7 @@ package final class WorkspaceStore {
             guard !Task.isCancelled else { return nil }
             let reconnecting = offline != nil
             offline = nil
+            if failedRoute == nil { connectionDetail = nil }
             retrySeconds = 0
             if let (next, server) = result {
                 if let terminal, !next.canReview || next.folder.pathBytes != terminal.folder.pathBytes ||
@@ -648,7 +690,14 @@ package final class WorkspaceStore {
                     }
                 }
                 for id in drafts.keys where drafts[id]?.attachments.isEmpty == false { drafts[id]?.checkDocuments(next) }
-                pendingSends = pendingSends.filter { drafts[$0.key] != nil }
+                pendingSends = pendingSends.filter { id, pending in
+                    writable.contains(id) && drafts[id] != nil &&
+                        (next.work || pending.draft.audience == .team || pending.draft.audience.isRequest) &&
+                        pending.command.files?.contains(where: { file in
+                            file.document.map { next.place($0) == nil } ?? false
+                        }) != true
+                }
+                if let failedRoute, next.place(failedRoute) == nil { stayHere() }
                 if before > unsentDrafts.count {
                     restoreNotice = "Access changed. Unsent drafts in conversations you can no longer write to were cleared."
                 }
@@ -672,11 +721,12 @@ package final class WorkspaceStore {
             restoring = false
             if case ClientError.expired = error { expire(); return nil }
             if navigating, let prior = history.current {
+                failedRoute = selection
                 history.reject()
                 selection = prior.id
-                self.error = "Unable to open the requested item. Your previous selection was kept."
             }
-            offline = error.localizedDescription
+            connectionDetail = diagnostic(error)
+            offline = "Connection interrupted. Showing the last available update. New edits are unsaved."
             fileEditor?.watchFiles(nil)
             retrySeconds = min(Self.defaultOfflineMaxRetrySeconds, max(Self.defaultOfflineRetrySeconds, retrySeconds * 2))
             if let offlineBackoffOverride {
@@ -844,6 +894,8 @@ package final class WorkspaceStore {
     }
 
     private func clearAccount() {
+        connectionDetail = nil
+        failedRoute = nil
         discardMessages()
         discardCommitMessages()
         if messages?.enabled == true { messages?.setEnabled(false) }
@@ -1256,8 +1308,11 @@ package final class WorkspaceStore {
         await control(Command(op: "abort", id: state.selected, token: state.live.turn))
     }
 
-    package func send(displayed: Snapshot? = nil) async {
+    package func send(displayed: Snapshot? = nil, retryID: String? = nil) async {
         guard let state = detail, let item = state.current, item.canWrite, let outgoing = draft else { return }
+        // A normal Send (including a delayed shortcut) must never replay a
+        // request. Only an explicit review of this exact send can retry it.
+        guard retryID == pendingSends[item.id]?.id else { return }
         if let displayed, !retryingSend {
             guard displayed.selected == item.id, displayed.who == state.who,
                   outgoing.audience == .team || (displayed.current?.running == item.running &&
@@ -1270,36 +1325,43 @@ package final class WorkspaceStore {
             }
         }
         let text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        guard text.utf8.count <= 65536 else {
+        guard retryingSend || !text.isEmpty else { return }
+        guard retryingSend || text.utf8.count <= 65536 else {
             error = "Enter up to 64 KiB of text."
             return
         }
         let origin = navigation
         await write {
-            let command: Command
-            if let pending = pendingSends[item.id] {
-                command = pending
+            let pending: PendingSend
+            if let existing = pendingSends[item.id] {
+                pending = existing
             } else {
-                command = try outgoing.submission(text: text, item: item, state: state,
-                                                  instance: instance, requestId: UUID().uuidString)
-                pendingSends[item.id] = command
+                let id = UUID().uuidString
+                let request = try outgoing.submission(text: text, item: item, state: state, instance: instance, requestId: id)
+                pending = PendingSend(id: id, command: request, draft: outgoing)
+                pendingSends[item.id] = pending
             }
+            let command = pending.command
             let answer: Answer
             do {
                 answer = try await api.perform(command)
             } catch {
                 // A transport failure or truncated reply leaves the result
                 // unknown. Preserve the operation even if the run has ended.
-                if case ClientError.rejected = error, pendingSends[item.id]?.requestId == command.requestId {
-                    pendingSends[item.id] = nil
-                }
                 if case ClientError.expired = error { throw error }
-                if origin == navigation { throw error }
+                guard pendingSends[item.id]?.id == pending.id else { return }
+                if case ClientError.rejected = error {
+                    pendingSends[item.id] = nil
+                    if origin == navigation { throw error }
+                } else {
+                    pendingSends[item.id]?.detail = diagnostic(error)
+                }
                 return
             }
-            guard !closed, pendingSends[item.id]?.requestId == command.requestId else { return }
+            guard !closed, pendingSends[item.id]?.id == pending.id else { return }
             pendingSends[item.id] = nil
+            guard let current = drafts[item.id], current == pending.draft,
+                  current.text.utf8.elementsEqual(pending.draft.text.utf8) else { return }
             if command.files != nil {
                 drafts[item.id]?.attachments = []
                 drafts[item.id]?.attachmentTarget = nil

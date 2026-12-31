@@ -73,6 +73,7 @@ package struct Answer: Decodable {
 package enum ClientError: LocalizedError {
     case timeout, responseTooLarge, patchTooLarge
     case expired, malformed, fileChanged, widgetChanged, rejected(String)
+    case unavailable(Int)
 
     package var errorDescription: String? {
         switch self {
@@ -84,6 +85,7 @@ package enum ClientError: LocalizedError {
         case .fileChanged: "The file changed on disk. Review the latest contents before saving."
         case .malformed: "Unexpected response. Check that the server and app versions match."
         case .rejected(let message): message
+        case .unavailable(let status): "The workspace did not confirm the request (HTTP \(status))."
         }
     }
 }
@@ -169,6 +171,10 @@ package actor WorkspaceAPI {
             if http.statusCode != 200 {
                 throw ClientError.rejected("Couldn’t redeem this link. Check the server, link type and display name.")
             }
+        }
+        if (command.requestId != nil || command.op == "state") &&
+            (http.statusCode == 408 || (500...599).contains(http.statusCode)) {
+            throw ClientError.unavailable(http.statusCode)
         }
         if http.statusCode == 409 && command.op == "widget-state" { throw ClientError.widgetChanged }
         if http.statusCode == 409 && command.op == "save-file" { throw ClientError.fileChanged }
@@ -382,6 +388,7 @@ package actor WorkspaceAPI {
         guard response.statusCode != 204 else { return nil }
         let server = response.value(forHTTPHeaderField: "X-Instance") ?? ""
         var snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        snapshot.prepareRecovery()
         do {
             try snapshot.applyProjection(previous: prior, instanceMatches: instance == server)
         } catch ClientError.malformed where prior != nil {

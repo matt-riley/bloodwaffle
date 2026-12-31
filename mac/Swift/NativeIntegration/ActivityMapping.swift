@@ -4,6 +4,7 @@ import WaffleCore
 extension NativeIntegration {
     static func verifyActivity() throws {
         try verifyTurnReviews()
+        try verifyProviderRecovery()
         let data = try Data(contentsOf: URL(fileURLWithPath: "tests/activity.json"))
         let fixtures = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
         for fixture in fixtures {
@@ -25,8 +26,33 @@ extension NativeIntegration {
         }
     }
 
+    private static func verifyProviderRecovery() throws {
+        let row: [String: Any] = [
+            "id": 3, "parent": 2, "role": 4, "name": "Session", "kind": "session",
+            "active": true, "running": false, "pinned": false, "archived": false,
+            "updated": 0, "pending": 0, "version": 1
+        ]
+        let event = ["kind": "error", "text": "Model provider returned HTTP 401. private-provider-sentinel"]
+        var host = try activityProjection(["event": event], row: row)
+        host.prepareRecovery()
+        precondition(host.providerProblem != nil && host.events[0].detail == "HTTP 401")
+        precondition(!host.events[0].text.contains("sentinel"))
+        var guest = try activityProjection(["event": event, "who": 2], row: row)
+        guest.prepareRecovery()
+        precondition(guest.events[0].text.contains("Ask the host") && guest.events[0].detail.isEmpty)
+        var missing = try activityProjection(["modelError": "Missing environment variable private-key-sentinel"], row: row)
+        missing.prepareRecovery()
+        precondition(missing.providerProblem?.contains("environment") == true && !missing.modelError.contains("sentinel"))
+        let quiet = try activityProjection(["live": ["turn": "first", "model": "local/test"]], row: row)
+        precondition(quiet.live.waitLabel(seconds: 2) == nil && quiet.live.waitLabel(seconds: 11) == "No reply yet")
+        let waiting = try activityProjection(["live": ["turn": "first", "model": "local/test", "waitingForModel": true]], row: row)
+        precondition(waiting.live.waitLabel(seconds: 3) == "No reply yet")
+        precondition(waiting.live.waitLabel(seconds: 10) == "Waiting for local/test")
+    }
+
     private static func activityProjection(_ fixture: [String: Any], row: [String: Any]) throws -> Snapshot {
         var live: [String: Any] = ["partial": "", "tool": "", "progress": "", "dialogs": []]
+        live.merge(fixture["live"] as? [String: Any] ?? [:], uniquingKeysWith: { _, value in value })
         if let approvalMs = fixture["approvalMs"] {
             live["approvalMs"] = approvalMs
             live["dialogs"] = [["id": "1", "title": "", "reason": "", "message": "", "method": "", "options": []]]
@@ -38,9 +64,9 @@ extension NativeIntegration {
             return base.merging(event, uniquingKeysWith: { _, value in value })
         }
         var projected: [String: Any] = [
-            "revision": 1, "selected": fixture["selected"] ?? 3, "who": 1, "work": fixture["work"] ?? true,
+            "revision": 1, "selected": fixture["selected"] ?? 3, "who": fixture["who"] ?? 1, "work": fixture["work"] ?? true,
             "name": "Owner", "model": "", "thinking": "", "folder": fixture["folder"] ?? "", "status": fixture["status"] ?? "",
-            "modelError": "", "text": "", "failed": false, "loading": false, "rows": [row], "events": events,
+            "modelError": fixture["modelError"] ?? "", "text": "", "failed": false, "loading": false, "rows": [row], "events": events,
             "models": [], "actions": [], "online": [], "live": live
         ]
         if let run = fixture["lastRun"] { projected["lastRun"] = run }

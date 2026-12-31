@@ -11,6 +11,7 @@ struct Composer: View {
     @State private var attachmentError: String?
     @State private var reading = false
     @State private var discard = false
+    @State private var review: PendingSend?
 
     private func binding<T>(_ key: WritableKeyPath<Draft, T>) -> Binding<T> {
         Binding(get: { (store.draft ?? Draft(state))[keyPath: key] }, set: { value in
@@ -25,11 +26,12 @@ struct Composer: View {
         let available = state.work && !state.models.isEmpty
         let problem = draft.deliveryProblem(in: state)
         let plan = agent ? draft.plan : nil
-        let sendTitle = store.retryingSend ? "Retry original send" : plan?.label ?? draft.audience.rawValue
-        let blocked = draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            !store.retryingSend && (problem != nil || agent && reading)
+        let sendTitle = store.retryingSend ? "Review message" : plan?.label ?? draft.audience.rawValue
+        let blocked = !store.retryingSend && (draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            problem != nil || agent && reading)
         let send = {
             guard !blocked, !suggestions.choosing, focus.view?.hasMarkedText() != true else { return }
+            if let pending = store.pendingSend { review = pending; return }
             Task {
                 guard store.selection == place.id, let current = store.draft, current == draft,
                       current.text.utf8.elementsEqual(draft.text.utf8) else { return }
@@ -71,11 +73,16 @@ struct Composer: View {
                 Label("This draft stays in memory because it contains a sign-in link or exceeds 64 KiB.",
                       systemImage: "lock").font(.body).foregroundStyle(Reading.secondary)
             }
-            if store.retryingSend && !store.busy {
-                Label("Delivery unconfirmed. Retry the original send or edit to start a new message.",
-                      systemImage: "exclamationmark.triangle").font(.body).foregroundStyle(Reading.attention)
+            if let pending = store.pendingSend, !store.busy {
+                HStack {
+                    Label("Delivery unconfirmed in \(place.name). Original held in this window only.",
+                          systemImage: "exclamationmark.triangle").font(.body).foregroundStyle(Reading.attention)
+                    Spacer()
+                    Button("Review message") { review = pending }
+                }
+                .onAppear { AccessibilityNotification.Announcement("Delivery unconfirmed. Review message.").post() }
             }
-            if !available && state.work && !agent {
+            if !available && state.work && !agent && state.providerProblem == nil {
                 HStack {
                     Text(state.loading ? "Loading models…" : state.modelError.isEmpty ?
                          "No model connected. You can still message your team." : state.modelError)
@@ -85,9 +92,6 @@ struct Composer: View {
                         Button("Set up provider…") { store.openSettings(.add) }.fixedSize()
                     }
                 }
-            } else if agent && !state.modelError.isEmpty {
-                Text(verbatim: state.modelError).font(.body).foregroundStyle(Reading.attention)
-                    .lineLimit(2).help(state.modelError)
             }
             if !store.retryingSend, let problem {
                 HStack {
@@ -183,6 +187,32 @@ struct Composer: View {
         .onChange(of: store.focusComposer) { focus.request(after: store.draft?.text) }
         .onDisappear { suggestions.cancel() }
         .disabled(store.busy || store.offline != nil)
+        .onChange(of: store.pendingSend?.id) { _, id in if review?.id != id { review = nil } }
+        .sheet(item: $review) { pending in
+            if store.pendingSend?.id == pending.id {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Review message").font(.title2.bold())
+                    Text(verbatim: pending.audience + " · " + place.name).font(.headline)
+                    Text("Check the conversation first. Retrying uses the original message and request ID.")
+                    ScrollView {
+                        Text(verbatim: pending.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        ForEach(pending.files.indices, id: \.self) { i in
+                            Label(pending.files[i], systemImage: "paperclip")
+                        }
+                    }.frame(maxHeight: 180)
+                    DisclosureGroup("Technical details") { Text(verbatim: pending.detail) }
+                    HStack {
+                        Button("Dismiss warning") { store.dismissDelivery(pending.id); review = nil }
+                        Spacer()
+                        Button("Cancel") { review = nil }.keyboardShortcut(.cancelAction)
+                        Button("Retry original send") {
+                            review = nil
+                            Task { await store.send(displayed: state, retryID: pending.id); focus.request() }
+                        }.disabled(store.offline != nil || store.busy)
+                    }
+                }.padding(20).frame(width: 490)
+            }
+        }
         .readingColumn(inset: 12).padding(.vertical, 12)
     }
 

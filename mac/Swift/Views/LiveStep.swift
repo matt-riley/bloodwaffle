@@ -29,11 +29,7 @@ struct LiveStep: View {
     }
 
     private var step: String {
-        if seconds >= 10 && state.live.turn?.isEmpty == false && state.live.progress.isEmpty &&
-            (activity == "Working" || activity == "Planning") {
-            return "Waiting for the model"
-        }
-        return activity
+        visible ? state.live.waitLabel(seconds: seconds) ?? activity : "Updates paused"
     }
 
     var body: some View {
