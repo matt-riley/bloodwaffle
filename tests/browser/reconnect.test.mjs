@@ -345,6 +345,8 @@ test("cancelling block and sign out everywhere sends no requests", async (t) => 
     .first()
     .waitFor({ timeout: 1200 });
   await click(p, "Cancel");
+  await btn(p, "Block").waitFor();
+  await p.keyboard.press("Escape");
   await click(p, "Settings");
   await click(p, "Devices");
   await click(p, "Sign out on all devices");
@@ -434,6 +436,8 @@ test("privacy and invitations require a separate review after each conflict", as
     const response = apiResponse(page, op);
     const previous = await page.locator("#dialogForm").elementHandle();
     await btn(page, label).first().click();
+    if (op === "privacy") await click(page, "Make private");
+    if (op === "withdraw") await click(page, "Withdraw invitation");
     assert.equal((await response).status(), 409);
     await page.waitForFunction((form) => !form.isConnected, previous);
     await page.getByText(/Access changed/).waitFor();
@@ -453,6 +457,7 @@ test("privacy and invitations require a separate review after each conflict", as
   await api(token, { op: "privacy", id: 2, flag: true });
   await conflict("invite", "Create invitation link");
   assert.equal((await share()).invites.length, 2);
+  await click(page, "Inherit access");
   await click(page, "Inherit access");
   await btn(page, "Make private").waitFor();
   assert.equal((await share()).isolated, false);

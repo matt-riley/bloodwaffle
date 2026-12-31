@@ -42,6 +42,7 @@ struct Snapshot {
     capabilities: Vec<str> = ["project-search"]
     revision: u64
     who: u64
+    accessSource: str = ""
     name: str
     work: bool
     publicHost: str = ""
@@ -145,7 +146,10 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
         out.modelError = rt.modelError.clone()
         out.missingDefault = rt.missingDefault
     }
-    if id == 0 || access(rt.db, who, id) == 0 { return out }
+    if id == 0 { return out }
+    let resolved = resolve_access(rt.db, who, id)
+    if resolved.role == 0 { return out }
+    out.accessSource = access_source(resolved, who)
     let idx = locate(rt.db, id)?
     let p = rt.db.places[idx]
     out.selected = id
@@ -156,7 +160,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
         if p.kind == "document" && body == .Rendered { out.html = md.to_html(p.text) }
     }
     if p.kind == "widget" { out.data = p.data.clone(); out.dataVersion = p.dataVersion }
-    let role = access(rt.db, who, id)
+    let role = resolved.role
     let machine = work && role >= PARTICIPATE
     if machine {
         out.usage = p.usage.clone()
@@ -262,6 +266,7 @@ struct AccessRow {
     id: u64
     name: str
     role: u64
+    accessSource: str = ""
     direct: bool = false
     assigned: u64 = 0
     work: bool = false
@@ -321,8 +326,10 @@ fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
     }
     for p in db.people {
         let .Some(role) = share_role(db, who, id, p.id) else { continue }
-        let row = AccessRow { id: p.id, name: p.name.clone(), role: role.effective,
+        let row = AccessRow { id: p.id, name: p.name.clone(), role: role.effective.role,
             direct: role.direct.is_some(), assigned: role.direct ?? 0 }
+        // Item Admins don't have permission to inspect others' memberships.
+        if who == OWNER || who == p.id { row.accessSource = access_source(role.effective, p.id) }
         if who == OWNER {
             row.work = p.work
             row.blocked = p.blocked

@@ -20,6 +20,17 @@ package enum WorkspaceRole: UInt64, CaseIterable {
         case .admin: "Also share this item and manage access, including private descendants."
         }
     }
+    package static func sourceLabel(_ source: String?) -> String {
+        switch source {
+        case "owner": "Workspace owner"
+        case "direct": "Direct grant here"
+        case "group": "Group grant here"
+        case "ancestor": "Grant on a parent"
+        case "ancestor-group": "Group grant on a parent"
+        default: "Source unavailable"
+        }
+    }
+
     package static func label(_ value: UInt64) -> String {
         WorkspaceRole(rawValue: value)?.title ?? "Unknown"
     }
@@ -31,7 +42,9 @@ package struct AccessPanel: Decodable, Sendable {
         package let name: String
         package let direct, work, blocked, isGroup: Bool
         package let members: [UInt64]
+        package let accessSource: String?
 
+        package var sourceLabel: String { WorkspaceRole.sourceLabel(accessSource) }
         package var assignedRole: String { direct ? WorkspaceRole.label(assigned) : "Inherit" }
         package var effectiveRole: String {
             if id == 1 { return "Owner" }
@@ -41,6 +54,8 @@ package struct AccessPanel: Decodable, Sendable {
     }
     package struct Invitation: Decodable, Identifiable, Sendable {
         package let id, role, expires: UInt64
+        package var expiry: Date { Date(timeIntervalSince1970: Double(expires) / 1000) }
+        package func status(at now: Date) -> String { now < expiry ? "Pending" : "Expired" }
     }
 
     package let stamp: String

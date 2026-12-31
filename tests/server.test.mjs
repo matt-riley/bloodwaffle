@@ -3670,16 +3670,26 @@ test("the documented role examples match Share and the member's visible tree", a
     childPersonal,
     isolated,
     expected,
+    source,
   ] of [
-    ["strongest at same level", null, null, null, null, false, 3],
-    ["nearer group", null, null, 2, null, false, 2],
-    ["group None", null, 0, null, null, false, 1],
-    ["direct Viewer", null, 3, null, 1, false, 1],
-    ["distant personal Editor", 3, null, 2, null, false, 3],
-    ["distant personal None", 0, 3, null, null, false, 0],
-    ["nearer personal role", 0, null, null, 1, false, 1],
-    ["private child", null, null, null, null, true, 0],
-    ["grant on private child", null, null, 2, null, true, 2],
+    [
+      "strongest at same level",
+      null,
+      null,
+      null,
+      null,
+      false,
+      3,
+      "ancestor-group",
+    ],
+    ["nearer group", null, null, 2, null, false, 2, "group"],
+    ["group None", null, 0, null, null, false, 1, "ancestor-group"],
+    ["direct Viewer", null, 3, null, 1, false, 1, "direct"],
+    ["distant personal Editor", 3, null, 2, null, false, 3, "ancestor"],
+    ["distant personal None", 0, 3, null, null, false, 0, ""],
+    ["nearer personal role", 0, null, null, 1, false, 1, "direct"],
+    ["private child", null, null, null, null, true, 0, ""],
+    ["grant on private child", null, null, 2, null, true, 2, "group"],
   ]) {
     await set(2, member, parentPersonal);
     await set(child, build, childBuild);
@@ -3689,7 +3699,12 @@ test("the documented role examples match Share and the member's visible tree", a
     const shared = (await call("share", { id: child })).rows.find(
       (r) => r.id === member,
     );
-    const tree = (await api(token, { op: "state", id: child })).rows;
+    const { rows: tree, accessSource } = await api(token, {
+      op: "state",
+      id: child,
+    });
+    assert.equal(shared.accessSource, source, label);
+    assert.equal(accessSource, source, label);
     assert.equal(shared.role, expected, label);
     assert.equal(shared.direct, childPersonal !== null, label);
     assert.equal(shared.assigned, childPersonal ?? 0, label);
@@ -3707,6 +3722,13 @@ test("the documented role examples match Share and the member's visible tree", a
     [0, 4],
     "ancestor Admin through privacy and None",
   );
+  const asAdmin = await api(token, { op: "share", id: child });
+  assert.equal(row.accessSource, "ancestor-group");
+  assert.equal(
+    asAdmin.rows.find((r) => r.id === member).accessSource,
+    "ancestor-group",
+  );
+  assert.equal(asAdmin.rows.find((r) => r.id === 1).accessSource, "");
   const tree = (await api(token, { op: "state", id: child })).rows;
   assert.equal(tree.find((r) => r.id === child).role, 4);
 });
