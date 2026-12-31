@@ -22,11 +22,7 @@ import AppKit
         if let view = responder as? NSView, view.window !== window || view.isHiddenOrHasHiddenAncestor { return }
         window.makeFirstResponder(responder)
     }
-    package init(responder: NSResponder? = nil, window: NSWindow? = nil, item: UInt64? = nil) {
-        self.responder = responder
-        self.window = window
-        self.item = item
-    }
+    package init() {}
 }
 
 extension WorkspaceStore {

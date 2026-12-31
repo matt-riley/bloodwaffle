@@ -97,7 +97,7 @@ jobs:
             shellcheck scripts/*.sh tests/*.sh
           fi
           node --test tests/publish.test.mjs tests/signing.test.mjs tests/workflow.test.mjs
-          for name in build toolchain terminal-dependency ci-select ghcr-cache web-activity; do
+          for name in build toolchain terminal-dependency ci-select ghcr-cache web-activity native-inputs; do
             if [ -f "tests/$name.test.mjs" ]; then node --test "tests/$name.test.mjs"; fi
           done
 
@@ -505,8 +505,6 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/archive-check" HEAD
           mkdir "$RUNNER_TEMP/archive-check/dist"
           cp "dist/bloodwaffle_$TARGET.tar.gz" "$RUNNER_TEMP/archive-check/dist/"
-          # The Swift harness reuses the dependencies this checkout resolved.
-          echo "BW_SWIFT_SCRATCH=$PWD/build/ghostty" >> "$GITHUB_ENV"
       - name: Check the Mac archive with the release staging tools
         working-directory: &archive-check ${{ runner.temp }}/archive-check
         run: |
@@ -545,11 +543,19 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           KEY: ${{ steps.harness.outputs.key }}
         run: node scripts/ghcr-cache.mjs restore native-integration "$KEY" "$RUNNER_TEMP/archive-check/build/native-integration"
-      - name: Reuse the restored harness when available
+      # Built here, not in the clean checkout, to reuse the app's WaffleCore.
+      # Only the executable moves; its tests run against the staged server.
+      - name: Build the Swift integration harness
         if: >-
-          steps.native-cache.outputs.cache-hit == 'true' ||
-          steps.native-restore.outputs.cache-hit == 'true' ||
-          steps.ghcr-native.outputs.cache-hit == 'true'
+          steps.native-cache.outputs.cache-hit != 'true' &&
+          steps.native-restore.outputs.cache-hit != 'true' &&
+          steps.ghcr-native.outputs.cache-hit != 'true' &&
+          hashFiles('tests/native-build.mjs') != ''
+        run: |
+          node tests/native-build.mjs
+          mkdir -p "$RUNNER_TEMP/archive-check/build"
+          cp build/native-integration "$RUNNER_TEMP/archive-check/build/"
+      - name: Use the Swift integration harness
         working-directory: *archive-check
         run: |
           if [ -x build/native-integration ]; then

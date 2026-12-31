@@ -57,9 +57,7 @@ package struct SearchSelection<ID: Hashable> {
         }
         self.selected = ids[min(ids.count - 1, max(0, index + step))]
     }
-    package init(selected: ID? = nil) {
-        self.selected = selected
-    }
+    package init() {}
 }
 
 package struct ProjectSearchID: Hashable {

@@ -173,10 +173,5 @@ package final class PromptSuggestions {
         store.draft?.text = (query.source as NSString).replacingCharacters(in: query.range, with: insertion)
         return query.range.location + insertion.utf16.count
     }
-    package init(items: [PromptSuggestion] = [], index: Int = 0, query: PromptQuery? = nil, choosing: Bool = false) {
-        self.items = items
-        self.index = index
-        self.query = query
-        self.choosing = choosing
-    }
+    package init() {}
 }

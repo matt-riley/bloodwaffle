@@ -954,7 +954,10 @@ test("Mac verification stages the packaged archive in a clean worktree before up
       'cp "dist/bloodwaffle_$TARGET.tar.gz" "$RUNNER_TEMP/archive-check/dist/"',
     ),
   );
-  const checks = steps.slice(prepare + 1, -1).filter((step) => step.run);
+  const checks = steps
+    .slice(prepare + 1, -1)
+    .filter((step) => step.run)
+    .filter((step) => step.name !== "Build the Swift integration harness");
   for (const step of checks)
     assert.equal(step["working-directory"], "${{ runner.temp }}/archive-check");
   assert.match(checks[0].run, /node scripts\/sign-macos.mjs stage/);
@@ -984,6 +987,9 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
   const reuse = steps.find((step) =>
     step.run?.includes("BW_NATIVE_EXECUTABLE="),
   );
+  const build = steps.find(
+    (step) => step.name === "Build the Swift integration harness",
+  );
   const integration = steps.find((step) =>
     step.run?.includes("BW_NATIVE_SERVER="),
   );
@@ -999,7 +1005,8 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
   );
   assert.equal(cache.with["restore-keys"], undefined);
   const sources = ["native-cache", "native-restore", "ghcr-native"];
-  for (const id of sources) {
+  // Any exact hit skips the build; a miss everywhere builds in this checkout.
+  for (const id of [...sources, "none"]) {
     const context = {
       steps: Object.fromEntries(
         sources.map((source) => [
@@ -1008,11 +1015,17 @@ test("Mac archive tests reuse only the exact Swift harness and still run integra
         ]),
       ),
     };
-    assert.equal(evaluate(reuse.if, context), "true", id);
+    const condition = build.if.replace(/&&\s*hashFiles\([^)]*\) != ''/, "");
+    assert.equal(evaluate(condition, context), String(id === "none"), id);
   }
+  assert.equal(build["working-directory"], undefined);
+  assert.match(build.run, /node tests\/native-build\.mjs\n/);
+  assert.match(build.run, /cp build\/native-integration .*archive-check/);
+  assert.equal(reuse.if, undefined);
   assert(
     steps.indexOf(key) < steps.indexOf(cache) &&
-      steps.indexOf(cache) < steps.indexOf(reuse) &&
+      steps.indexOf(cache) < steps.indexOf(build) &&
+      steps.indexOf(build) < steps.indexOf(reuse) &&
       steps.indexOf(reuse) < steps.indexOf(integration),
   );
   const prIntegration = steps.find((step) =>

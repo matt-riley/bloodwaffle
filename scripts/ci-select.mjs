@@ -52,7 +52,7 @@ const rules = [
   [/^mac\/.+\.blood$/, [...mac, "blood-scan"]],
   [/^mac\//, mac],
   // tests/native.c also runs on Linux, so it is deliberately absent.
-  [/^tests\/(mac[^/]*|native(-build)?\.mjs|ci-native\.mjs)$/, mac],
+  [/^tests\/(mac[^/]*|native(-build|-inputs)?\.mjs|ci-native\.mjs)$/, mac],
   [
     /^scripts\/(mac\.sh|macos-credentials\.mjs|icons?\.(sh|mjs)|compile-icon\.sh|check-mac-bundle\.sh|install-mac\.c|select-xcode\.sh|verify-terminal\.mjs)$/,
     mac,

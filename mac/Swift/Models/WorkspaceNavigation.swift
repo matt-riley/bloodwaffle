@@ -161,13 +161,7 @@ package struct WorkspaceHistory {
     }
 
     package mutating func clearEvent() { current?.event = nil }
-    package init(current: Location? = nil, recent: [UInt64] = [], back: [Location] = [], forward: [Location] = [], pending: Visit? = nil) {
-        self.current = current
-        self.recent = recent
-        self.back = back
-        self.forward = forward
-        self.pending = pending
-    }
+    package init() {}
 }
 
 @MainActor @Observable
@@ -200,12 +194,7 @@ package final class WorkspaceSearch {
             if request == generation && !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
-    package init(query: String = "", hits: [WorkspaceHit] = [], pending: Bool = false, error: String? = nil) {
-        self.query = query
-        self.hits = hits
-        self.pending = pending
-        self.error = error
-    }
+    package init() {}
 }
 
 // A command always targets the foreground workspace. The file editor owns

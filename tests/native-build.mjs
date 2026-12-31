@@ -1,15 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  copyFileSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-} from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
+import { swiftInputs } from "./native-inputs.mjs";
 
 // The NativeIntegration product links its tests with WaffleCore.
 const args = [
@@ -27,31 +21,25 @@ const args = [
   "--product",
   "NativeIntegration",
   // Debug info for the long test bodies more than doubles their compile.
+  // scripts/mac.sh passes the same, so neither build invalidates WaffleCore.
   "-debug-info-format",
   "none",
 ];
 
-const swiftFiles = (path) =>
-  statSync(path).isDirectory()
-    ? readdirSync(path)
-        .sort()
-        .flatMap((name) => swiftFiles(join(path, name)))
-    : path.endsWith(".swift")
-      ? [path]
-      : [];
-
-// The manifest names the sources of WaffleCore. App-only views are not inputs.
+// Package.swift decides which files these are, so ask SwiftPM. App-only views
+// are not inputs.
 function inputs() {
-  const manifest = readFileSync("mac/Swift/Package.swift", "utf8");
-  const core = manifest.match(/^let core = \[([^\]]*)\]/m);
-  if (!core) throw new Error("Cannot find the WaffleCore source list");
+  const manifest = JSON.parse(
+    execFileSync(
+      "xcrun",
+      ["swift", "package", "--package-path", "mac/Swift", "dump-package"],
+      { encoding: "utf8" },
+    ),
+  );
   return [
     "mac/Swift/Package.swift",
     "mac/Swift/Package.resolved",
-    ...[...core[1].matchAll(/"([^"]+)"/g)].flatMap(([, path]) =>
-      swiftFiles("mac/Swift/" + path),
-    ),
-    ...swiftFiles("mac/Swift/NativeIntegration"),
+    ...swiftInputs(manifest, "mac/Swift", "NativeIntegration"),
   ];
 }
 
@@ -61,6 +49,7 @@ if (process.argv[2] === "--cache-key") {
   const hash = createHash("sha256");
   hash.update(JSON.stringify(args));
   hash.update(readFileSync(new URL(import.meta.url)));
+  hash.update(readFileSync(new URL("./native-inputs.mjs", import.meta.url)));
   hash.update(execFileSync("xcodebuild", ["-version"]));
   hash.update(execFileSync("xcrun", ["swiftc", "--version"]));
   hash.update(
