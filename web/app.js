@@ -727,6 +727,7 @@ function signOut(message = "", remove = true) {
   stopWidget();
   auth = "";
   memoryOnly = false;
+  renaming = null;
   closeChooser(false);
   state = null;
   selected = 0;
@@ -1859,6 +1860,7 @@ function renderRail() {
   const scope = focused.closest(".pins,.results,.canonical")?.className;
   const y = action && focused.getBoundingClientRect().top;
   setHTML(treeElement, nav);
+  renaming?.sync(focused);
   if (action && !focused.isConnected) {
     const group = scope && treeElement.querySelector("." + scope);
     const match = Array.from(
@@ -1904,7 +1906,7 @@ $("#tree").addEventListener("keydown", (e) => {
     e.shiftKey
   )
     return;
-  const rows = [...$("#tree").querySelectorAll(".item")];
+  const rows = [...$("#tree").querySelectorAll(".branch:not([hidden]) .item")];
   const index = rows.indexOf(b);
   const entry = b.closest("li");
   const toggle = entry.querySelector(":scope > .branch .disclosure");
@@ -4052,6 +4054,137 @@ function itemMenu(p, trigger, creation = false) {
     );
   }
 }
+let renaming;
+function renamePlace(place) {
+  const { id, name: expectedName } = place;
+  const origin = instance;
+  const valid = () => {
+    const current = row(id);
+    return (
+      instance === origin &&
+      current?.active &&
+      current.role >= 3 &&
+      current.parent === place.parent &&
+      current.name === expectedName
+    );
+  };
+  const changed =
+    "This item or your access changed. Reopen Rename to review it.";
+  const fieldLabel =
+    (place.kind === "session" ? "Rename session " : "Rename ") + expectedName;
+  const group = document.activeElement.closest(".pins,.results,.canonical");
+  if (place.kind !== "session" || !group) {
+    dialog(
+      "Rename",
+      input("Name", "name", expectedName) + submit("Save"),
+      (d) => {
+        if (!valid()) throw new Error(changed);
+        if (d.name.trim() === expectedName || d.name === expectedName)
+          return modal.close();
+        return update("rename", { id, text: expectedName, ...d });
+      },
+    );
+    const field = $("#dialogForm input");
+    field.setAttribute("aria-label", fieldLabel);
+    field.select();
+    return;
+  }
+  renaming?.cancel(false);
+  // Match the exact occurrence. A pinned row also appears in Spaces.
+  const selector = "#tree ." + group.className + ' .more[data-id="' + id + '"]';
+  const form = document.createElement("form");
+  form.className = "sessionRename";
+  form.innerHTML =
+    input("Rename session", "name", expectedName, false) +
+    '<div role="alert" id="renameError" hidden></div>' +
+    '<div class="line"><button type="button">Cancel</button>' +
+    submit("Save") +
+    "</div>";
+  const field = form.elements.namedItem("name");
+  field.setAttribute("aria-label", fieldLabel);
+  field.setAttribute("aria-describedby", "renameError");
+  const error = form.querySelector('[role="alert"]');
+  const save = form.querySelector('[type="submit"]');
+  const cancel = (restore) => {
+    if (renaming?.form !== form) return;
+    renaming = null;
+    form.remove();
+    const trigger = $(selector);
+    if (trigger) trigger.closest(".branch").hidden = false;
+    if (restore) (trigger || $("#rail [data-act=rail]")).focus();
+  };
+  function sync(focused) {
+    const branch = $(selector)?.closest(".branch");
+    if (!branch || !valid()) {
+      cancel(form.contains(focused));
+      if (!save.disabled) toast(changed);
+      return;
+    }
+    if (!form.isConnected) {
+      branch.hidden = true;
+      branch.after(form);
+      if (form.contains(focused)) focused.focus({ preventScroll: true });
+    }
+  }
+  const fail = (message) => {
+    error.textContent = message;
+    error.hidden = false;
+    field.focus();
+  };
+  const discard = form.querySelector('[type="button"]');
+  discard.onclick = () => cancel(true);
+  form.onkeydown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!save.disabled) cancel(true);
+    }
+  };
+  field.oninput = () => {
+    error.hidden = true;
+    field.removeAttribute("aria-invalid");
+  };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (composingTarget === field || save.disabled) return;
+    if (!valid()) return fail(changed);
+    const name = field.value.trim();
+    if (!validName(name)) {
+      field.setAttribute("aria-invalid", "true");
+      return fail("Enter a single line of 1–160 bytes.");
+    }
+    if (field.value === expectedName || name === expectedName)
+      return cancel(true);
+    const focused = form.contains(document.activeElement);
+    save.disabled = discard.disabled = field.readOnly = true;
+    try {
+      await api("rename", { id, name, text: expectedName });
+      cancel(
+        form.contains(document.activeElement) ||
+          (focused && document.activeElement === document.body),
+      );
+      await refresh(true);
+    } catch (e) {
+      if (!form.isConnected) return;
+      save.disabled = discard.disabled = field.readOnly = false;
+      if ([403, 404, 409].includes(e.status)) {
+        cancel(true);
+        toast(changed);
+        await refresh(true);
+      } else fail("Rename not confirmed. Check the session and try again.");
+    }
+  };
+  renaming = { form, sync, cancel };
+  sync();
+  field.focus();
+  field.select();
+}
+function validName(value) {
+  return (
+    !!value &&
+    new TextEncoder().encode(value).length <= 160 &&
+    !/[\x00-\x1f\x7f]/.test(value)
+  );
+}
 async function update(op, data) {
   const form = $("#dialogForm");
   const r = await api(op, data);
@@ -5022,10 +5155,7 @@ function accountSettings() {
   form.dirty = () => field.value.trim() !== saved;
   form.validate = () => {
     const value = field.value.trim();
-    const valid =
-      value &&
-      new TextEncoder().encode(value).length <= 160 &&
-      !/[\x00-\x1f\x7f]/.test(value);
+    const valid = validName(value);
     field.setAttribute("aria-invalid", String(!valid));
     error.hidden = !!valid;
     error.textContent = valid ? "" : "Enter a single line of 1–160 bytes.";
@@ -7098,9 +7228,7 @@ async function act(key, value, size, trigger) {
       });
       break;
     case "rename":
-      dialog("Rename", input("Name", "name", p.name) + submit("Save"), (d) =>
-        update("rename", { id, ...d }),
-      );
+      renamePlace(p);
       break;
     case "new-project":
       newPlace(p, "project");

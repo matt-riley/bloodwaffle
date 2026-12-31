@@ -6300,6 +6300,65 @@ test("project writes share only within group writable folders and preserve exist
   assert.equal(await mode(join(dir, "site.json")), 0o600);
   await assert.rejects(stat(join(folder, "newdir")), { code: "ENOENT" });
 });
+test("new sessions share a bounded title without changing the first message", async (t) => {
+  const { call, done } = await agent(t);
+  const text = "Review\t  Café\r\n\n  with\u00a0 the team " + "x".repeat(60);
+  for (const op of ["message", "request", "prompt", "plan"]) {
+    const sent = await call(op, { id: 2, kind: "session", text });
+    const id = sent.destination || sent.id;
+    const state = await done(id);
+    assert.equal(
+      state.rows.find((row) => row.id === id).name,
+      "Review Café with the team",
+      op,
+    );
+    assert.ok(
+      state.events.some((event) => event.text === text),
+      op,
+    );
+  }
+});
+
+test("session titles keep complete words and graphemes inside the byte limit", async (t) => {
+  const { call } = await agent(t);
+  const exact = "a".repeat(68) + " fin";
+  const url = "https://example.test/" + "a".repeat(100);
+  for (const [text, expected] of [
+    [exact + " more", exact],
+    [url, url.slice(0, 72)],
+    ["東京".repeat(16), "東京".repeat(12)],
+    ["é".repeat(38), "é".repeat(36)],
+    ["x".repeat(71) + "e\u0301", "x".repeat(71)],
+    ["👩‍💻".repeat(7), "👩‍💻".repeat(6)],
+    ["x" + "\u0301".repeat(50), "New session"],
+  ]) {
+    const { destination: id } = await call("message", {
+      id: 2,
+      kind: "session",
+      text,
+    });
+    const { rows } = await call("state", { id });
+    assert.equal(rows.find((row) => row.id === id).name, expected);
+  }
+});
+
+test("a session rename checks the reviewed name before changing anything", async (t) => {
+  const { call, api, token } = await agent(t);
+  const name = "Keep   this  " + "é".repeat(70);
+  const { id } = await call("create", { kind: "session", id: 2, name });
+  const title = async () =>
+    (await call("state", { id })).rows.find((row) => row.id === id).name;
+  await call("message", { id, text: "Don't retitle this session." });
+  assert.equal(await title(), name);
+  const rename = { op: "rename", id, text: name, name: "Reviewed" };
+  await api(token, { ...rename, name: "é".repeat(81) }, 400);
+  await api(token, rename);
+  await api(token, { ...rename, name: "Stale" }, 409);
+  assert.equal(await title(), "Reviewed");
+  await call("archive", { id, flag: true });
+  await api(token, { ...rename, text: "Reviewed", name: "Hidden" }, 409);
+});
+
 test("participants need Editor to rename or archive sessions they started", async (t) => {
   const { api, call } = await agent(t);
   const { token } = await call("invite", { id: 2, role: 2 });

@@ -6,6 +6,12 @@ struct OrganizeItem: Identifiable {
     let place: Place
     let destination: String
     var id: UInt64 { place.id }
+
+    func allowed(in state: Snapshot) -> Bool {
+        guard let current = state.place(id), current.name.utf8.elementsEqual(place.name.utf8),
+              current.parent == place.parent else { return false }
+        return current.allows(action, in: state) && state.path(to: current) == destination
+    }
 }
 
 struct OrganizePanel: View {
@@ -18,6 +24,7 @@ struct OrganizePanel: View {
     @State private var failure: String?
     @State private var saving = false
     @FocusState private var focused: Bool
+    @State private var selection: TextSelection?
 
     init(store: WorkspaceStore, request: OrganizeItem) {
         self.store = store
@@ -28,13 +35,7 @@ struct OrganizePanel: View {
     private var needsName: Bool { request.action == .createSpace || request.action == .rename }
     private var allowed: Bool {
         guard let state = store.snapshot else { return false }
-        return allowed(in: state)
-    }
-
-    private func allowed(in state: Snapshot) -> Bool {
-        guard let current = state.place(request.id),
-              current.name == request.place.name, current.parent == request.place.parent else { return false }
-        return current.allows(request.action, in: state) && state.path(to: current) == request.destination
+        return request.allowed(in: state)
     }
 
     var body: some View {
@@ -43,7 +44,8 @@ struct OrganizePanel: View {
             Label(request.destination, systemImage: request.place.icon).foregroundStyle(.secondary)
                 .textSelection(.enabled).lineLimit(4)
             if needsName {
-                TextField("Name", text: $name).focused($focused)
+                TextField("Name", text: $name, selection: $selection).focused($focused)
+                    .accessibilityLabel(request.action == .rename ? "Rename \(request.place.name)" : "Name")
                 if request.action == .createSpace && request.place.canShare { PrivateCreation(isolated: $isolated) }
                 if request.action == .createSpace && store.snapshot?.who == 1 && store.api.localOwner {
                     HStack {
@@ -59,7 +61,7 @@ struct OrganizePanel: View {
                             Task {
                                 do {
                                     let urls = try await store.chooseFiles(panel, inSheet: true) {
-                                        $0.who == 1 && store.api.localOwner && allowed(in: $0)
+                                        $0.who == 1 && store.api.localOwner && request.allowed(in: $0)
                                     }
                                     if let url = urls.first { folder = url.path }
                                 } catch { failure = error.localizedDescription }
@@ -92,7 +94,10 @@ struct OrganizePanel: View {
                                          name.utf8.count > 160)))
             }
         }
-        .onAppear { focused = needsName }
+        .onAppear {
+            focused = needsName
+            if request.action == .rename { selection = TextSelection(range: name.startIndex..<name.endIndex) }
+        }
         .frame(width: 440).padding(20).disabled(saving).interactiveDismissDisabled(saving)
     }
 }

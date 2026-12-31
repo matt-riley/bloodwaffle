@@ -38,6 +38,19 @@ async function interact({ dir, folder, base }, scenario, id = 2) {
 }
 
 describe("mac interactions", { concurrency: 3 }, () => {
+  test("Session rename edits the full pinned title without changing its duplicate", async (t) => {
+    const site = await agent(t, { executable });
+    const name = "Review design notes ".repeat(6).trim();
+    const create = () => site.call("create", { id: 2, kind: "session", name });
+    const { id } = await create();
+    const duplicate = await create();
+    await site.call("pin", { id, flag: true });
+    await interact(site, "rename", id);
+    const { rows } = await site.call("state", { id });
+    assert.equal(rows.find((row) => row.id === id).name, "Team review");
+    assert.equal(rows.find((row) => row.id === duplicate.id).name, name);
+  });
+
   test("Workspace shows a mixed reply and keeps the selected draft through conversation text size changes", async (t) => {
     const site = await agent(t, {
       executable,

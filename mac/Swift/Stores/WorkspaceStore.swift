@@ -553,7 +553,7 @@ package final class WorkspaceStore {
 
     package func organize(_ action: PlaceAction, item: Place, name: String = "", folder: String = "", isolated: Bool = false) async throws {
         guard !busy, !navigating, !closed, offline == nil, !expired, let state = snapshot,
-              let current = state.place(item.id), current.parent == item.parent, current.name == item.name,
+              let current = state.place(item.id), current.parent == item.parent, current.name.utf8.elementsEqual(item.name.utf8),
               current.allows(action, in: state) else {
             throw ClientError.rejected("This item or your access changed. Check the sidebar and try again.")
         }
@@ -565,7 +565,7 @@ package final class WorkspaceStore {
             }
             guard !isolated || current.canShare else { throw ClientError.rejected("Only an Admin can create a private space.") }
             command = Command(op: "create", id: item.id, name: name, kind: "project", flag: isolated, folder: folder)
-        case .rename: command = Command(op: "rename", id: item.id, name: name)
+        case .rename: command = Command(op: "rename", id: item.id, name: name, text: item.name)
         case .pin, .unpin: command = Command(op: "pin", id: item.id, flag: action == .pin)
         case .archive, .restore: command = Command(op: "archive", id: item.id, flag: action == .archive)
         }

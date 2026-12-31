@@ -7,6 +7,10 @@ struct Sidebar: View {
     let create: () -> Void
     @State private var query = ""
     @State private var organizing: OrganizeItem?
+    @State private var renaming: OrganizeItem?
+    @State private var proposedName = ""
+    @FocusState private var listFocused: Bool
+    @AccessibilityFocusState private var focusedRow: UInt64?
     @State private var archive = false
     @State private var filter = SidebarTree.Filter.spaces
 
@@ -16,7 +20,7 @@ struct Sidebar: View {
     }
 
     private func arrow(_ expand: Bool, nodes: [SidebarTree.Node]) -> KeyPress.Result {
-        guard store.canNavigate, let index = nodes.firstIndex(where: { $0.id == store.selection }), filter == .spaces,
+        guard renaming == nil, store.canNavigate, let index = nodes.firstIndex(where: { $0.id == store.selection }), filter == .spaces,
               query.isEmpty else { return .ignored }
         let node = nodes[index]
         if node.branch && store.sidebarFolded.contains(node.id) == expand {
@@ -29,7 +33,7 @@ struct Sidebar: View {
         return .handled
     }
 
-    @ViewBuilder private func actions(_ place: Place) -> some View {
+    @ViewBuilder private func actions(_ place: Place, visible: Bool = true) -> some View {
         if let state = store.snapshot {
             if place.id == store.detail?.selected && place.canCreateDocument {
                 NewWidgetMenu(store: store, parent: place)
@@ -48,7 +52,13 @@ struct Sidebar: View {
                                 catch { store.error = error.localizedDescription }
                             }
                         } else {
-                            organizing = OrganizeItem(action: action, place: place, destination: state.path(to: place))
+                            let request = OrganizeItem(action: action, place: place, destination: state.path(to: place))
+                            if action == .rename, place.kind == "session", visible {
+                                proposedName = place.name
+                                renaming = request
+                            } else {
+                                organizing = request
+                            }
                         }
                     }
                     .disabled(store.busy || store.navigating || store.offline != nil)
@@ -88,6 +98,7 @@ struct Sidebar: View {
         .padding(.leading, CGFloat(min(node.depth, 5)) * 11 + (node.branch ? 0 : 18))
         .frame(minHeight: 27).contentShape(Rectangle()).help(label)
         .accessibilityElement(children: .contain).accessibilityLabel(label)
+        .accessibilityFocused($focusedRow, equals: place.id)
         .contextMenu { actions(place) }
     }
 
@@ -96,6 +107,9 @@ struct Sidebar: View {
         let nodes = tree.visible(folded: store.sidebarFolded, query: query, filter: filter,
                                  recent: store.recentPlaces)
         let pinned = rows.filter { $0.active && $0.pinned }
+        let canEdit = renaming.map { edit in
+            nodes.contains { $0.id == edit.id } && store.snapshot.map(edit.allowed) == true
+        } ?? true
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Button(action: create) { Label("New session", systemImage: "square.and.pencil") }
@@ -135,7 +149,9 @@ struct Sidebar: View {
                         .accessibilityLabel("Pinned items").help("Pinned items")
                     }
                     Menu {
-                        if let current = store.detail?.current { actions(current) }
+                        if let current = store.detail?.current {
+                            actions(current, visible: nodes.contains { $0.id == current.id })
+                        }
                         Button("Archive…") { archive = true }
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -146,14 +162,37 @@ struct Sidebar: View {
             .buttonStyle(.borderless).padding(.horizontal, 12).padding(.vertical, 10)
             ScrollViewReader { reader in
                 List(selection: Binding<UInt64?>(get: { store.selection }, set: { id in
-                    if let id, store.canNavigate { store.select(id) }
+                    if let id, id != renaming?.id, store.canNavigate { store.select(id) }
                 })) {
                     ForEach(nodes) { node in
-                        row(node, tree: tree)
-                            .id(node.id).tag(node.id)
+                        Group {
+                            if let edit = renaming, edit.id == node.id, canEdit {
+                                SessionRename(store: store, request: edit, name: $proposedName) {
+                                    guard renaming?.id == edit.id else { return }
+                                    renaming = nil
+                                    proposedName = ""
+                                    listFocused = true
+                                    focusedRow = edit.id
+                                }
+                            } else {
+                                row(node, tree: tree)
+                            }
+                        }
+                        .id(node.id).tag(node.id)
                     }
                 }
                 .listStyle(.sidebar)
+                .focused($listFocused)
+                .onChange(of: renaming?.id) {
+                    if let id = renaming?.id { reader.scrollTo(id) }
+                }
+                .onChange(of: canEdit) {
+                    if !canEdit {
+                        renaming = nil
+                        proposedName = ""
+                        store.error = "This item or your access changed. Reopen Rename to review it."
+                    }
+                }
                 .onKeyPress(.leftArrow) { arrow(false, nodes: nodes) }
                 .onKeyPress(.rightArrow) { arrow(true, nodes: nodes) }
                 .overlay {
@@ -189,5 +228,114 @@ struct Sidebar: View {
         }
         .sheet(item: $organizing) { OrganizePanel(store: store, request: $0) }
         .sheet(isPresented: $archive) { ArchivePanel(store: store) }
+    }
+}
+
+private struct SessionRename: View {
+    let store: WorkspaceStore
+    let request: OrganizeItem
+    @Binding var name: String
+    let finish: @MainActor () -> Void
+    @State private var failure: String?
+    @State private var saving = false
+
+    private func save() {
+        guard !saving, store.snapshot.map(request.allowed) == true else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 160,
+              !trimmed.utf8.contains(where: { $0 < 32 || $0 == 127 }) else {
+            failure = "Enter a single line of 1–160 bytes."
+            return
+        }
+        if trimmed.utf8.elementsEqual(request.place.name.utf8) { return finish() }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await store.organize(.rename, item: request.place, name: trimmed)
+                finish()
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            SessionNameField(label: "Rename \(request.place.name)", name: Binding(get: { name }, set: {
+                name = $0
+                failure = nil
+            }), submit: { save() }, cancel: finish)
+                .frame(maxWidth: .infinity)
+            if let failure {
+                Text(failure).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .fixtureTarget("renameError")
+                    .onAppear { AccessibilityNotification.Announcement(failure).post() }
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button("Cancel") { finish() }
+                Button("Save") { save() }.disabled(store.busy || store.offline != nil)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 4)
+        .disabled(saving)
+    }
+}
+
+// Keep Return and Escape in the field editor. The input method gets to
+// finish a composition before either key can act on the session.
+private struct SessionNameField: NSViewRepresentable {
+    let label: String
+    @Binding var name: String
+    let submit: @MainActor () -> Void
+    let cancel: @MainActor () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: name)
+        field.bezelStyle = .roundedBezel
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setAccessibilityLabel(label)
+        field.delegate = context.coordinator
+        DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        field.isEnabled = enabled
+        if field.currentEditor() == nil && !field.stringValue.utf8.elementsEqual(name.utf8) { field.stringValue = name }
+    }
+
+    @MainActor final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: SessionNameField
+        init(_ parent: SessionNameField) { self.parent = parent }
+
+        func controlTextDidChange(_ note: Notification) {
+            guard let field = note.object as? NSTextField,
+                  (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+            parent.name = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if textView.hasMarkedText() {
+                guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+                textView.unmarkText()
+                parent.name = textView.string
+                return true
+            }
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)): parent.submit()
+            case #selector(NSResponder.cancelOperation(_:)): parent.cancel()
+            default: return false
+            }
+            return true
+        }
     }
 }
