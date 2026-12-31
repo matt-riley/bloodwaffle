@@ -855,12 +855,24 @@ test("membership changes preserve keyboard focus, scroll and pending group text 
   assert.equal(await picker.inputValue(), String(second.id));
   assert.equal(await name.inputValue(), "Later");
   const member = page.getByRole("checkbox", { name: "Member" });
-  await member.focus();
-  // Checking the first member hides Remove group, reducing the scroll range.
-  await page.locator("#modal").evaluate((el) => (el.scrollTop = 150));
-  const scroll = () => page.locator("#modal").evaluate((el) => el.scrollTop);
-  const before = await scroll();
-  assert.ok(before > 0);
+  // Removing the empty group's action shortens the pane. Start with the
+  // checkbox visible and room below it, away from the old scroll limit.
+  await member.evaluate((el) => {
+    el.scrollIntoView({ block: "end", behavior: "instant" });
+    el.focus({ preventScroll: true });
+  });
+  const position = () =>
+    member.evaluate((el) => {
+      const pane = el.closest("section");
+      const bounds = pane.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return {
+        scroll: pane.scrollTop,
+        visible: box.top >= bounds.top && box.bottom <= bounds.bottom,
+      };
+    });
+  const before = await position();
+  assert.ok(before.scroll > 0 && before.visible);
   let release;
   const hold = new Promise((resolve) => (release = resolve));
   const changes = [];
@@ -885,7 +897,7 @@ test("membership changes preserve keyboard focus, scroll and pending group text 
     release();
   }
   await page.getByText(/1 of \d+ memberships/).waitFor();
-  assert.equal(await scroll(), before);
+  assert.deepEqual(await position(), before);
   assert.ok(await member.evaluate((el) => document.activeElement === el));
   assert.equal(await name.inputValue(), "Later");
   assert.equal(await picker.inputValue(), String(second.id));

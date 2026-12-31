@@ -327,13 +327,13 @@ function setHTML(el, markup) {
 }
 function toast(message, error = false) {
   let el = $("#toast");
-  if (modal.open) {
+  if (modal.open && $("#modalError")) {
     $(error ? "#modalStatus" : "#modalError").hidden = true;
     el = $(error ? "#modalError" : "#modalStatus");
   } else el.setAttribute("role", error ? "alert" : "status");
   el.textContent = message;
   el.hidden = false;
-  if (!modal.open) {
+  if (el === $("#toast")) {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (el.hidden = true), 4500);
   }
@@ -351,6 +351,11 @@ function focusHeading(heading) {
 }
 let returnTarget;
 modal.addEventListener("close", () => {
+  if (!modal.open && modal.classList.contains("settings")) {
+    modal.replaceChildren();
+    modalSubmit = null;
+    settingsPath = [];
+  }
   if (
     modal.open ||
     discard.open ||
@@ -410,12 +415,29 @@ modal.addEventListener("submit", (e) => {
   const save = e.target.querySelector('[type="submit"]');
   if (save?.disabled) return;
   if (save) save.disabled = true;
+  const form = e.target;
+  const settings = !!form.dirty;
+  if (settings) {
+    form.saving = true;
+    form.setAttribute("aria-busy", "true");
+    for (const field of form.querySelectorAll("input,textarea,select"))
+      field.inert = true;
+  }
   const handler = modalSubmit;
   run(async () => {
     try {
       await handler(data);
+    } catch (error) {
+      if (!settings || (modal.open && form.isConnected)) throw error;
     } finally {
       if (save) save.disabled = false;
+      if (settings) {
+        form.saving = false;
+        form.removeAttribute("aria-busy");
+        for (const field of form.querySelectorAll("input,textarea,select"))
+          field.inert = false;
+        form.validate?.();
+      }
     }
   });
 });
@@ -465,10 +487,11 @@ async function canLeaveWidget() {
 }
 async function closeDialog() {
   const form = $("#dialogForm");
-  if ((await canLeaveWidget()) && form?.isConnected) modal.close();
+  if ((await canLeaveWidget()) && (await leaveSettings()) && form?.isConnected)
+    modal.close();
 }
 modal.addEventListener("cancel", (e) => {
-  if (widgetDraft) {
+  if (widgetDraft || $("#dialogForm")?.dirty) {
     e.preventDefault();
     run(closeDialog);
   }
@@ -896,6 +919,7 @@ function routeUrl() {
 async function leaveEditor() {
   if (
     discard.open ||
+    !(await leaveSettings()) ||
     edit?.saving ||
     (edit?.dirty && !(await mayDiscard(edit))) ||
     (widgetDraft && !(await canLeaveWidget()))
@@ -1258,7 +1282,11 @@ function retryStartup(route, error) {
 }
 async function navigate(id, replace = false, attempt = 0) {
   closeChooser(false);
-  if ((edit || widgetDraft || discard.open) && !(await leaveEditor())) return;
+  if (
+    (edit || widgetDraft || discard.open || $("#dialogForm")?.dirty) &&
+    !(await leaveEditor())
+  )
+    return;
   cancelStartupRetry();
   modal.close();
   setDrawer(false);
@@ -2818,7 +2846,11 @@ async function saveDoc() {
   }
 }
 window.addEventListener("beforeunload", (e) => {
-  if (edit?.dirty || widgetDraft?.dirty) {
+  if (
+    edit?.dirty ||
+    widgetDraft?.dirty ||
+    (modal.open && $("#dialogForm")?.dirty?.())
+  ) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -3638,8 +3670,9 @@ function itemMenu(p, trigger, creation = false) {
   }
 }
 async function update(op, data) {
+  const form = $("#dialogForm");
   const r = await api(op, data);
-  modal.close();
+  if (!form || form.isConnected) modal.close();
   await refresh(true);
   return r;
 }
@@ -3682,8 +3715,9 @@ function inviteLink(key, kind = "invite") {
       button("copy-link", "Copy link", "copy", "", "primary"),
   );
 }
-async function devices() {
+async function devices(form) {
   const rows = await api("devices");
+  if (!form.isConnected || !modal.open) return;
   const html = rows
     .map(
       (d) =>
@@ -3712,10 +3746,11 @@ async function devices() {
         "</div>",
     )
     .join("");
-  dialog(
-    "Devices and links",
+  settingsPanel(
+    "devices",
+    "Devices",
     "<p>Signing out another device ends its terminals and agent runs. Signing out here keeps active runs going. Unsent instructions and unused approvals expire with the device.</p>" +
-      html +
+      (html || "<p>No devices or sign-in links to show.</p>") +
       "<hr>" +
       button(
         "login-link",
@@ -3724,6 +3759,7 @@ async function devices() {
         state.who,
         "row outline",
       ) +
+      "<p>Ends all your runs and terminals and invalidates unused sign-in links, including on this device.</p>" +
       button(
         "logoutAll",
         "Sign out on all devices",
@@ -3731,8 +3767,6 @@ async function devices() {
         "",
         "row danger",
       ),
-    null,
-    true,
   );
 }
 const roleDescriptions = [
@@ -3757,6 +3791,7 @@ async function openAccess(id, render) {
 }
 // Bind every edit (including a later confirmation) to this exact panel.
 // Only an explicit second action may use the refreshed stamp after a conflict.
+const accessScroll = () => modal.querySelector(":scope > section") || modal;
 function accessChanges(id, data, render) {
   const form = $("#dialogForm");
   const credential = auth;
@@ -3769,7 +3804,7 @@ function accessChanges(id, data, render) {
       modal.open === (active === form);
     if (!current() || form.inert) return;
     if (!data.stamp) throw new Error("Reopen the access list to make changes.");
-    const scroll = modal.scrollTop;
+    const scroll = accessScroll().scrollTop;
     form.inert = true;
     for (const control of form.elements) control.disabled = true;
     if (confirmation) {
@@ -3781,7 +3816,7 @@ function accessChanges(id, data, render) {
           modal
             .querySelector('[data-act=retire][data-id="' + body.subject + '"]')
             ?.focus({ preventScroll: true });
-          modal.scrollTop = scroll;
+          accessScroll().scrollTop = scroll;
         }
         return;
       }
@@ -3809,7 +3844,7 @@ function accessChanges(id, data, render) {
     if (!current()) return;
     render(next, op === "group" ? result?.id : undefined);
     modal.querySelector(focus)?.focus({ preventScroll: true });
-    modal.scrollTop = scroll;
+    accessScroll().scrollTop = scroll;
     if (error) {
       showError(error);
       $("#modalError").scrollIntoView({ block: "nearest" });
@@ -4020,7 +4055,8 @@ function people(data, selectedGroup = 0, draft = "") {
       "</div>" +
       (!team.members.length ? remove(team) : "")
     : "";
-  dialog(
+  settingsPanel(
+    "people",
     "People and groups",
     capacity +
       "<p><strong>Machine access applies across the workspace.</strong> Wherever someone is a Participant or higher, they can run the agent and open a terminal with the server account’s full access, including files outside the project.</p>" +
@@ -4031,7 +4067,6 @@ function people(data, selectedGroup = 0, draft = "") {
       input("New group", "name", draft) +
       submit("Create group"),
     (d) => change("group", d, "#groupSelect"),
-    true,
   );
   const form = $("#dialogForm");
   const name = form.elements.namedItem("name");
@@ -4042,10 +4077,10 @@ function people(data, selectedGroup = 0, draft = "") {
   if (picker)
     picker.onchange = () => {
       if (form.inert || !form.isConnected) return;
-      const scroll = modal.scrollTop;
+      const scroll = accessScroll().scrollTop;
       people(data, Number(picker.value), name.value);
       $("#groupSelect").focus({ preventScroll: true });
-      modal.scrollTop = scroll;
+      accessScroll().scrollTop = scroll;
     };
   for (const checkbox of form.querySelectorAll("[data-member]"))
     checkbox.onchange = () => {
@@ -4120,11 +4155,226 @@ function people(data, selectedGroup = 0, draft = "") {
     }
   };
 }
-function settings() {
-  dialog(
-    "Settings",
+const settingsSections = {
+  account: "Account",
+  devices: "Devices",
+  defaults: "Workspace defaults",
+  providers: "Providers",
+  agent: "Agent",
+  coding: "Coding tools",
+  people: "People and groups",
+};
+const compactSettings = matchMedia("(width < 760px)");
+let settingsPath = [];
+
+function settingsPanel(section, title, html, onSubmit = null) {
+  if (section && !owner() && !["account", "devices"].includes(section)) return;
+  if (!modal.open || !modal.classList.contains("settings")) {
+    settingsPath = [];
+    dialog("Settings", "");
+    modal.classList.add("settings");
+    const link = (key) =>
+      button("settings-section", settingsSections[key], "", key);
+    modal.querySelector("#dialogForm").outerHTML =
+      '<nav aria-label="Settings sections"><h3>Personal</h3>' +
+      link("account") +
+      link("devices") +
+      (owner()
+        ? "<h3>Workspace</h3>" +
+          ["defaults", "providers", "agent", "coding", "people"]
+            .map(link)
+            .join("")
+        : "") +
+      '</nav><section aria-labelledby="sectionTitle"></section>';
+  }
+  const nav = modal.querySelector("nav");
+  const detail = modal.querySelector("section");
+  nav.hidden = !!section && compactSettings.matches;
+  detail.hidden = !section;
+  for (const link of nav.querySelectorAll("button")) {
+    if (link.dataset.id === section) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  modalSubmit = onSubmit;
+  modal.querySelector("#dialogTitle").textContent = "Settings";
+  detail.innerHTML = section
+    ? '<div class="line">' +
+      button("settings-back", "Back", "", "", "outline") +
+      '<h3 id="sectionTitle">' +
+      esc(title) +
+      "</h3></div>" +
+      '<form id="dialogForm" data-section="' +
+      section +
+      '">' +
+      html +
+      '<p id="modalStatus" role="status" hidden></p>' +
+      '<p id="modalError" role="alert" class="error" hidden></p></form>'
+    : '<form id="dialogForm" data-section="" hidden></form>';
+  const form = $("#dialogForm");
+  const back = modal.querySelector('[data-act="settings-back"]');
+  if (back) back.hidden = !compactSettings.matches && !settingsPath.length;
+  modal.scrollTop = detail.scrollTop = 0;
+  if (section) focusHeading($("#sectionTitle"));
+  else nav.querySelector("button").focus();
+  if (onSubmit) trackSettings(form);
+  return form;
+}
+
+function trackSettings(form) {
+  for (const field of form.querySelectorAll("input,textarea,select")) {
+    field.setAttribute(
+      "aria-describedby",
+      (field.getAttribute("aria-describedby") || "") + " modalError",
+    );
+  }
+  const snapshot = () =>
+    JSON.stringify(
+      Array.from(form.elements, (field) =>
+        field.type === "checkbox"
+          ? field.checked
+          : field.type === "password"
+            ? !!field.value
+            : field.value,
+      ),
+    );
+  const initial = snapshot();
+  form.dirty = () =>
+    snapshot() !== initial ||
+    Array.from(form.elements).some((field) => field.validity?.badInput);
+  form.addEventListener("input", (event) => {
+    $("#modalStatus").hidden = $("#modalError").hidden = true;
+    if (!form.validate) event.target.removeAttribute("aria-invalid");
+  });
+  form.addEventListener(
+    "invalid",
+    (event) => {
+      if (form.querySelector(":invalid") !== event.target) return;
+      event.target.setAttribute("aria-invalid", "true");
+      toast(event.target.validationMessage, true);
+    },
+    true,
+  );
+}
+compactSettings.addEventListener("change", () => {
+  if (!modal.open || !modal.classList.contains("settings")) return;
+  const section = $("#dialogForm").dataset.section;
+  if (!section && !compactSettings.matches) return settings("account");
+  const nav = modal.querySelector("nav");
+  if (compactSettings.matches && nav.contains(document.activeElement))
+    focusHeading($("#sectionTitle"));
+  nav.hidden = compactSettings.matches;
+  const back = modal.querySelector('[data-act="settings-back"]');
+  if (back) back.hidden = !compactSettings.matches && !settingsPath.length;
+});
+
+async function leaveSettings() {
+  const form = $("#dialogForm");
+  if (!modal.open || !form) return true;
+  if (form.inert || form.saving || discard.open) return false;
+  if (!form.dirty?.()) return true;
+  const field = document.activeElement;
+  $("#discardTitle").textContent = "Discard unsaved settings?";
+  $("#discardEffect").textContent =
+    "Your changes to " +
+    ($("#sectionTitle") || $("#dialogTitle")).textContent +
+    " will be lost.";
+  discard.returnValue = "";
+  const closed = new Promise((resolve) =>
+    discard.addEventListener("close", resolve, { once: true }),
+  );
+  discard.showModal();
+  discard.querySelector("[autofocus]").focus();
+  await closed;
+  if (!modal.open || !form.isConnected) return false;
+  if (discard.returnValue === "discard") return true;
+  field?.focus({ preventScroll: true });
+  return false;
+}
+
+async function settings(
+  section = compactSettings.matches ? "" : "account",
+  back = false,
+) {
+  const current =
+    modal.open && modal.classList.contains("settings")
+      ? $("#dialogForm")
+      : null;
+  if (
+    current &&
+    !back &&
+    current.dataset.section === section &&
+    !current.dataset.step
+  )
+    return;
+  if (!(await leaveSettings())) return;
+  if (current && (!current.isConnected || !modal.open)) return;
+  if (!current) settingsPath = [];
+  const previous = back ? settingsPath.pop() : null;
+  if (back) section = previous?.section ?? "";
+  else if (current?.dataset.section && !current.dataset.step)
+    settingsPath.push({ section: current.dataset.section });
+  else if (current?.dataset.step && current.dataset.section === section)
+    settingsPath.pop();
+  if (!section) {
+    settingsPanel("", "", "");
+    modal
+      .querySelector('[data-id="' + current?.dataset.section + '"]')
+      ?.focus();
+    return;
+  }
+  if (section === "account") return accountSettings();
+  if (!owner() && section !== "devices") return;
+  const form = settingsPanel(
+    section,
+    settingsSections[section],
+    '<p role="status">Loading ' +
+      settingsSections[section].toLowerCase() +
+      "…</p>",
+  );
+  const active = () => form.isConnected && modal.open;
+  try {
+    if (section === "devices") await devices(form);
+    else if (section === "providers") await providers(form);
+    else if (section === "people") await openAccess(1, people);
+    else if (section === "coding") await codingTools(row(1), form);
+    else await defaults(row(1), form);
+    if (
+      previous?.focus &&
+      modal.open &&
+      $("#dialogForm")?.dataset.section === section
+    )
+      modal.querySelector(previous.focus)?.focus();
+  } catch (error) {
+    if (!active()) return;
+    form.innerHTML =
+      '<p role="alert">Could not load ' +
+      settingsSections[section].toLowerCase() +
+      ".</p>" +
+      button("settings-retry", "Retry", "", section, "outline");
+  }
+}
+
+function providerStep(title, html, onSubmit, action) {
+  const parent =
+    modal.open && modal.classList.contains("settings") && $("#dialogForm");
+  const form = settingsPanel("providers", title, html, onSubmit);
+  settingsPath.push({
+    section: "providers",
+    focus: parent ? '[data-act="' + action + '"]' : "",
+  });
+  modal.querySelector('[data-act="settings-back"]').hidden = false;
+  form.dataset.step = action;
+  return form;
+}
+
+function accountSettings() {
+  const form = settingsPanel(
+    "account",
+    "Account",
     input("Display name", "name", state.name) +
+      '<p id="nameError" class="error" hidden></p>' +
       submit("Save name") +
+      '<hr><h3>On this browser</h3><p class="dim">Appearance and draft preferences apply immediately.</p>' +
       '<label>Appearance<select id="appearance">' +
       ["System", "Light", "Dark"]
         .map((label) =>
@@ -4136,22 +4386,41 @@ function settings() {
         )
         .join("") +
       "</select></label>" +
-      '<label><input type="checkbox" id="tabDrafts" ' +
+      '<label class="line"><input type="checkbox" id="tabDrafts" ' +
       (restoreDrafts ? "checked" : "") +
       '>Restore draft text in this tab</label><p class="dim">Stores unsent text in this tab’s session storage. Files stay in memory. Signing out clears saved drafts.</p>' +
-      '<hr><div class="menu">' +
-      (row(1) ? button("open", "Global", "home", 1) : "") +
-      (owner()
-        ? button("providers", "Model providers", "link") +
-          button("people", "People and groups", "share") +
-          button("defaults", "Global settings", "settings", 1) +
-          button("coding", "Coding tools", "terminal", 1)
-        : "") +
-      button("devices", "Devices and links", "link") +
-      button("logout", "Sign out", "logout") +
-      "</div>",
-    (d) => update("profile", d),
+      "<hr><p>Sign out on this device only. Active runs continue.</p>" +
+      button("logout", "Sign out", "logout", "", "row outline"),
+    async ({ name }) => {
+      toast("Saving name…");
+      await api("profile", { name: name.trim() });
+      if (!form.isConnected || !modal.open) return;
+      saved = name.trim();
+      field.value = saved;
+      toast("Name saved");
+      await refresh(true);
+    },
   );
+  let saved = state.name;
+  const field = form.elements.namedItem("name");
+  const save = form.querySelector('[type="submit"]');
+  const error = $("#nameError");
+  field.setAttribute("aria-describedby", "nameError modalError");
+  form.dirty = () => field.value.trim() !== saved;
+  form.validate = () => {
+    const value = field.value.trim();
+    const valid =
+      value &&
+      new TextEncoder().encode(value).length <= 160 &&
+      !/[\x00-\x1f\x7f]/.test(value);
+    field.setAttribute("aria-invalid", String(!valid));
+    error.hidden = !!valid;
+    error.textContent = valid ? "" : "Enter a single line of 1–160 bytes.";
+    save.disabled = !valid || !form.dirty() || !!form.saving;
+  };
+  field.oninput = form.validate;
+  form.validate();
+  field.focus();
   $("#tabDrafts").onchange = (e) => {
     if (e.target.checked) {
       restoreDrafts = true;
@@ -4161,15 +4430,71 @@ function settings() {
     e.target.checked = restoreDrafts;
   };
 }
-async function defaults(p) {
+function modelTitle(id) {
+  const name = id.slice(id.indexOf("/") + 1).replace(/[-_]+/g, " ");
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+function modelDescription(id) {
+  return id
+    ? "<strong>" +
+        esc(modelTitle(id)) +
+        "</strong> <code>" +
+        esc(id) +
+        "</code>"
+    : "No model available";
+}
+async function defaults(p, form) {
   const data = await api("share", { id: p.id });
+  if (form && (!form.isConnected || !modal.open)) return;
+  const section = form?.dataset.section;
+  const instructions =
+    '<label>Instructions<textarea name="text" rows="7">' +
+    esc(data.instructions) +
+    "</textarea></label>";
+  const save = async (d) => {
+    const current = $("#dialogForm");
+    const fields = {
+      id: p.id,
+      model: data.model,
+      thinking: data.thinking,
+      text: data.instructions,
+      ...d,
+      flag: !!d.trust,
+    };
+    if (section) {
+      // The server saves all defaults together. Preserve the other section’s
+      // current values if another device made a change since this form opened.
+      const latest = await api("share", { id: p.id });
+      if (!current.isConnected || !modal.open) return;
+      if (section === "agent") {
+        fields.model = latest.model;
+        fields.thinking = latest.thinking;
+      } else fields.text = latest.instructions;
+    }
+    if (!current.isConnected || !modal.open) return;
+    await update("defaults", fields);
+    if (section) toast("Settings saved");
+  };
+  if (section === "agent") {
+    settingsPanel(
+      "agent",
+      "Agent",
+      "<p>These workspace instructions apply to the agent’s next turn. Spaces and sessions can add their own instructions.</p>" +
+        instructions +
+        submit("Save settings"),
+      save,
+    );
+    return;
+  }
   const options = (name, selected) => {
     const levels = thinkingLevels(name, data.inheritedModel);
     const effective = levels.includes(selected) ? selected : "default";
     return levels.map((t) => opt(t, thinkingLabel(t), effective)).join("");
   };
-  dialog(
-    p.name + " settings",
+  const models = [...new Set([...state.models, data.model].filter(Boolean))];
+  const render = section ? settingsPanel.bind(null, section) : dialog;
+  render(
+    section ? settingsSections[section] : p.name + " settings",
     (p.kind === "project"
       ? input("Project folder (absolute path)", "folder", data.folder, false)
       : "") +
@@ -4178,24 +4503,46 @@ async function defaults(p) {
           (data.trusted ? "checked" : "") +
           ">Load project instructions, skills and templates</label><p>Review these files first. They can tell the agent what to do. Changing the folder turns this off.</p>"
         : "") +
-      input("Default model (provider/model)", "model", data.model, false) +
+      '<label>Default model<select name="model" aria-describedby="modelSource">' +
+      opt("", p.id === 1 ? "Server default" : "Inherit", data.model) +
+      models
+        .map((m) => opt(m, modelTitle(m) + " · " + m, data.model))
+        .join("") +
+      '</select></label><p id="modelSource"></p>' +
       '<label>Thinking<select name="thinking">' +
       options(data.model, data.thinking) +
       "</select></label>" +
-      '<label>Instructions<textarea name="text" rows="7">' +
-      esc(data.instructions) +
-      "</textarea></label>" +
+      (section ? "" : instructions) +
       (p.id === 1
-        ? '<p class="dim">These defaults apply across the workspace. Spaces and sessions can override them or add instructions.</p>'
-        : '<p class="dim">Leave fields blank to inherit the defaults. The agent uses these instructions alongside inherited ones on its next turn.</p>') +
+        ? '<p class="dim">These defaults apply across the workspace. Spaces and sessions can override them.</p>'
+        : '<p class="dim">Choose Inherit to use the parent defaults. The agent uses these instructions alongside inherited ones on its next turn.</p>') +
       submit("Save settings"),
-    (d) => update("defaults", { ...d, id: p.id, flag: !!d.trust }),
+    save,
     true,
   );
+  if (!section) trackSettings($("#dialogForm"));
   const modelInput = modal.querySelector('[name="model"]');
   const levels = modal.querySelector('[name="thinking"]');
+  const describe = () => {
+    const selected = modelInput.value;
+    const fallback =
+      data.inheritedModel || (!state.missingDefault && state.models[0]);
+    const source = selected
+      ? p.id === 1
+        ? "Workspace default"
+        : "Override for " + p.name
+      : data.inheritedModel
+        ? "Inherited from the workspace or a parent space"
+        : p.id === 1
+          ? "Server default"
+          : "Inherited server default";
+    $("#modelSource").innerHTML =
+      esc(source) + " · " + modelDescription(selected || fallback);
+  };
+  describe();
   modelInput.onchange = () => {
-    levels.innerHTML = options(modelInput.value.trim(), levels.value);
+    levels.innerHTML = options(modelInput.value, levels.value);
+    describe();
   };
   const folder = modal.querySelector('[name="folder"]');
   if (folder)
@@ -4937,6 +5284,7 @@ async function revisit() {
   const same =
     auth && !app.hidden && !navigation && location.hash === "#" + selected;
   if (same && (key || activeReview || restoringReview) && !widgetDraft) {
+    if (!(await leaveSettings())) return;
     // The dirty editor and conversation stay mounted across a pane change.
     setDrawer(false);
     modal.close();
@@ -6039,19 +6387,28 @@ async function act(key, value, size, trigger) {
       search();
       break;
     case "settings":
-      settings();
+      await settings();
+      break;
+    case "settings-section":
+      await settings(value);
+      break;
+    case "settings-back":
+      await settings("", true);
+      break;
+    case "settings-retry":
+      $("#dialogForm").dataset.section = "";
+      await settings(value);
       break;
     case "defaults":
-      await defaults(p);
+      if (p.id === 1) await settings("defaults");
+      else await defaults(p);
       break;
     case "coding":
-      await codingTools(p);
-      break;
-    case "people":
-      await openAccess(1, people);
+      if (p.id === 1) await settings("coding");
+      else await codingTools(p);
       break;
     case "providers":
-      await providers();
+      await settings("providers");
       break;
     case "add-provider":
       addProvider();
@@ -6060,11 +6417,13 @@ async function act(key, value, size, trigger) {
       await checkProvider();
       break;
     case "provider-limits": {
+      const form = $("#dialogForm");
       const provider = (await api("providers")).find((p) => p.name === value);
+      if (!form.isConnected || !modal.open || !owner()) break;
       if (provider) {
         const override =
           provider.api === "anthropic-messages" && provider.reasoning;
-        dialog(
+        providerStep(
           "Model limits · " + value,
           limitFields(provider) +
             (override ? thinkingField(provider.thinkingMode) : "") +
@@ -6077,6 +6436,7 @@ async function act(key, value, size, trigger) {
             });
             toast("Model limits updated");
           },
+          "provider-limits",
         );
         bindPresets();
       }
@@ -6092,29 +6452,33 @@ async function act(key, value, size, trigger) {
       ) {
         await api("remove-provider", { name: value });
         await refresh(true);
-        await providers();
+        await settings("providers");
       }
       break;
     case "privacy":
     case "share":
       await openAccess(id, (data) => sharing(id, data));
       break;
-    case "devices":
-      await devices();
-      break;
-    case "revoke":
+    case "revoke": {
+      const form = $("#dialogForm");
       await api("revoke", { id });
-      await devices();
+      if (form.isConnected && modal.open) await devices(form);
       break;
-    case "login-link":
-      if (id === state.who)
-        inviteLink((await api("pair", { subject: id })).token, "login");
+    }
+    case "login-link": {
+      const form = $("#dialogForm");
+      if (id === state.who) {
+        const { token } = await api("pair", { subject: id });
+        if (form.isConnected && modal.open) inviteLink(token, "login");
+      }
       break;
+    }
     case "copy-link":
       await copy($("#link").value);
       break;
     case "logout":
     case "logoutAll": {
+      if (!(await leaveSettings())) return;
       const credential = auth;
       const unsaved = unsavedWork();
       if (
@@ -7020,8 +7384,9 @@ $("#composer").addEventListener("drop", (e) => {
   run(() => attachLocal(files, id));
 });
 
-async function codingTools(p) {
+async function codingTools(p, form) {
   const { coding, effective } = await api("share", { id: p.id });
+  if (form && (!form.isConnected || !modal.open)) return;
   const fields = [
     ["read", "Read files and search code"],
     ["write", "Write files"],
@@ -7037,8 +7402,9 @@ async function codingTools(p) {
     ">" +
     label +
     "</label>";
-  dialog(
-    p.name + " · Coding tools",
+  const render = form ? settingsPanel.bind(null, "coding") : dialog;
+  render(
+    form ? "Coding tools" : p.name + " · Coding tools",
     (p.id !== 1
       ? toggle("own", "Override inherited settings", coding.own)
       : "") +
@@ -7067,6 +7433,7 @@ async function codingTools(p) {
       toast("Coding tools updated");
     },
   );
+  if (!form) trackSettings($("#dialogForm"));
   const own = modal.querySelector('[name="own"]');
   if (own) {
     own.onchange = () => ($("#policy").disabled = !own.checked);
@@ -7074,10 +7441,11 @@ async function codingTools(p) {
   }
 }
 
-async function providers() {
+async function providers(form) {
   const managed = await api("providers");
   await api("models");
   await refresh(true);
+  if (!form.isConnected || !modal.open || !owner()) return;
   const rows = managed
     .map(
       (p) =>
@@ -7086,7 +7454,9 @@ async function providers() {
         '</strong><small class="ellipsis">' +
         esc(p.baseUrl) +
         "</small><small>" +
-        esc(p.models.join(", ")) +
+        p.models
+          .map((model) => modelDescription(p.name + "/" + model))
+          .join("<br>") +
         (p.credential ? " · Key set" : "") +
         "</small></div>" +
         button("provider-limits", "Limits", "", p.name, "outline") +
@@ -7097,20 +7467,19 @@ async function providers() {
   const provisioned = state.models.filter(
     (m) => !managed.some((p) => m.startsWith(p.name + "/")),
   );
-  dialog(
-    "Model providers",
+  settingsPanel(
+    "providers",
+    "Providers",
     "<p>Choose a provider you trust with your project. It receives prompts, attachments and tool results. Switching providers can also send earlier session history to the new one.</p>" +
       (state.models.length && !state.missingDefault
-        ? "<p>Server default · <strong>" +
-          esc(state.models[0]) +
-          "</strong></p>"
+        ? "<p>Server default · " + modelDescription(state.models[0]) + "</p>"
         : "") +
       (state.modelError
         ? '<p class="dim">' + esc(state.modelError) + "</p>"
         : "") +
       (provisioned.length
         ? "<div><h3>From models.json</h3><p>" +
-          esc(provisioned.join(", ")) +
+          provisioned.map(modelDescription).join("<br>") +
           "</p></div>"
         : "") +
       rows +
@@ -7118,17 +7487,21 @@ async function providers() {
         ? button("provider-check", "Check connection", "link")
         : "") +
       button("add-provider", "Add provider", "plus", "", "row primary"),
-    null,
-    true,
   );
 }
 async function checkProvider() {
+  const form = $("#dialogForm");
   const targets = await api("provider-targets");
+  if (!form.isConnected || !modal.open || !owner()) return;
   if (!targets.length) throw new Error("Choose a configured model.");
-  dialog(
+  providerStep(
     "Check connection",
     '<label>Model<select name="name">' +
-      targets.map((t) => opt(t.name, t.name, targets[0].name)).join("") +
+      targets
+        .map((t) =>
+          opt(t.name, modelTitle(t.name) + " · " + t.name, targets[0].name),
+        )
+        .join("") +
       '</select></label><p>Destination</p><p id="providerEndpoint" class="dim"></p>' +
       "<p>Send “Reply OK.” with a limit of 16 output tokens. Your provider may charge for this request. No workspace content or tools are sent.</p>" +
       submit("Send check"),
@@ -7163,6 +7536,7 @@ async function checkProvider() {
         picker.disabled = false;
       }
     },
+    "provider-check",
   );
   const picker = modal.querySelector('[name="name"]');
   picker.onchange = () => {
@@ -7220,9 +7594,11 @@ function addProvider() {
     ["openai-responses", "OpenAI Responses", "https://api.openai.com/v1"],
     ["anthropic-messages", "Anthropic Messages", "https://api.anthropic.com"],
   ];
-  dialog(
+  if (!owner()) return;
+  providerStep(
     "Add model provider",
-    input("Provider name") +
+    "<p>Use a local server or hosted API. This provider can receive prompts, attachments, tool results and earlier session history.</p>" +
+      input("Provider name") +
       '<label>API format<select name="kind">' +
       formats
         .map(([value, label]) => opt(value, label, formats[0][0]))
@@ -7232,25 +7608,35 @@ function addProvider() {
       '<p class="dim">Use the base URL without the endpoint path. For local chat, try <code>http://127.0.0.1:1234/v1</code>.</p>' +
       input("Model IDs, separated by commas", "model") +
       '<p class="dim">Use the exact IDs from your provider. Choose models that support streaming and tool calls.</p>' +
+      '<details open><summary>Advanced model settings</summary><div class="stack">' +
       limitFields() +
       '<label class="line"><input type="checkbox" name="reasoning">These models support thinking levels</label>' +
       thinkingField() +
+      "</div></details>" +
       '<label>API key or $VARIABLE (optional)<input name="text" type="password" autocomplete="new-password"></label>' +
       '<p class="dim">Enter a variable set on the server, such as <code>$MODEL_API_KEY</code>. Pasted keys are stored in plain text in <code>providers.json</code>.</p>' +
       submit("Save provider"),
     async (d) => {
-      await api("add-provider", {
-        ...d,
-        ...modelLimits(d),
-        flag: !!d.reasoning,
-      });
+      try {
+        await api("add-provider", {
+          ...d,
+          ...modelLimits(d),
+          flag: !!d.reasoning,
+        });
+      } catch (error) {
+        if (d.text && error.message.includes(d.text))
+          throw new Error("Check the provider details and credential.");
+        throw error;
+      }
+      if (!picker.isConnected || !modal.open) return;
       modal.querySelector('[type="password"]').value = "";
       await refresh(true);
+      if (!picker.isConnected || !modal.open) return;
       modal.close();
       toast("Provider added");
       prompt.focus();
     },
-    true,
+    "add-provider",
   );
   bindPresets();
   const picker = modal.querySelector('[name="kind"]');

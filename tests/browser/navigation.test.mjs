@@ -389,7 +389,7 @@ test("owner confirmation uses the original directory while members can still pai
   await btn(page, "Create sign-in link for Reader").waitFor();
   assert.equal((await api(guest.token, { op: "devices" })).length, 1);
   await click(peer, "Settings");
-  await click(peer, "Devices and links");
+  await click(peer, "Devices");
   await click(peer, "Sign in on another device");
   const link = await peer.getByLabel("Device sign-in link").inputValue();
   assert.equal(
@@ -442,7 +442,7 @@ test("dialog copy success is announced as status without a visible alert", async
     });
   });
   await click(page, "Settings");
-  await click(page, "Devices and links");
+  await click(page, "Devices");
   await click(page, "Sign in on another device");
   await click(page, "Copy link");
   await page.getByText("Copied", { exact: true }).waitFor();
