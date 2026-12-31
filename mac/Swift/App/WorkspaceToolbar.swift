@@ -117,7 +117,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             let enabled = command.enabled(in: store)
             if item.label != label {
                 item.label = label
-                item.toolTip = label
+                item.toolTip = command.shortcutHint.isEmpty ? label : "\(label) (\(command.shortcutHint))"
                 let symbol: String
                 switch command {
                 case .sidebar: symbol = "sidebar.left"
@@ -152,6 +152,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             item.tag = command.rawValue
             item.target = self
             item.isEnabled = command.enabled(in: store)
+            item.toolTip = command.shortcutHint.isEmpty ? nil : command.shortcutHint
         }
         more.menu = menu
         more.isEnabled = menu.items.contains(where: \.isEnabled)

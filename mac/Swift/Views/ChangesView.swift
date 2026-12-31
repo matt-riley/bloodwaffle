@@ -9,7 +9,7 @@ struct ChangesButton: View {
 
     var body: some View {
         Button { showing = true } label: { Label("Changes", systemImage: "arrow.triangle.branch") }
-            .buttonStyle(.borderless).keyboardShortcut("g", modifiers: [.command, .shift])
+            .buttonStyle(.borderless)
             .help("Review, commit and sync Git changes (⇧⌘G)")
             .disabled(store.offline != nil || store.detail?.canReview != true || store.gitBusy)
             .sheet(isPresented: $showing) {
@@ -98,6 +98,18 @@ struct ChangesView: View {
         return repo.gitDir
     }
 
+    private var branchesAvailable: Bool {
+        guard active, !syncing, !writing, !staleRoot, confirmation == nil,
+              let repository, repository.root.pathBytes == folder.pathBytes else { return false }
+        return store.canConfigure && currentRoots && (standalone || store.reviewSelected || store.placement.review > 0)
+    }
+
+    private func openBranches() {
+        guard currentRoots else { invalidateRoot(); return }
+        guard branchesAvailable else { return }
+        syncing = true
+    }
+
     private var currentRoots: Bool {
         projectRoot?.current == true && linkedRoot?.current != false
     }
@@ -184,7 +196,9 @@ struct ChangesView: View {
                 if !writing { close() }
             }
         }
-        .onDisappear { operation?.cancel() }
+        .onChange(of: branchesAvailable, initial: true) { store.branchesAvailable = branchesAvailable }
+        .onChange(of: store.branchesRequest) { openBranches() }
+        .onDisappear { operation?.cancel(); store.branchesAvailable = false }
         .task(id: query) {
             let request = query
             guard !Task.isCancelled, !request.paused else { return }
@@ -271,15 +285,11 @@ struct ChangesView: View {
                     }
                 }.labelsHidden().frame(maxWidth: 240)
                 Spacer(minLength: 0)
-                if let repository {
-                    Button("Branches & Sync", systemImage: "arrow.triangle.branch") {
-                        guard currentRoots else { invalidateRoot(); return }
-                        syncing = true
-                    }
-                    .keyboardShortcut("b", modifiers: [.command, .shift])
+                if repository != nil {
+                    Button("Branches & Sync", systemImage: "arrow.triangle.branch", action: openBranches)
                     .fixtureTarget("branches")
                     .help("Inspect the local Git repository and manage branches, fetch, pull and push (⇧⌘B)")
-                    .disabled(!store.canConfigure || !active || repository.root.pathBytes != folder.pathBytes)
+                    .disabled(!branchesAvailable)
                 }
             }.disabled(writing)
         }.buttonStyle(.borderless)

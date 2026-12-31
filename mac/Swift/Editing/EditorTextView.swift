@@ -426,6 +426,7 @@ package final class WorkspaceTextView: NSTextView {
     }
 
     package override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(findInBuffer(_:)) && hasMarkedText() { return false }
         guard item.action == #selector(zoomSource(_:)) else { return super.validateMenuItem(item) }
         guard gutter != nil, !hasMarkedText() else { return false }
         if item.tag == 0 { return sourceSize != 13 }
@@ -487,6 +488,7 @@ package final class WorkspaceTextView: NSTextView {
     }
 
     @objc private func findInBuffer(_ sender: NSMenuItem) {
+        guard !hasMarkedText() else { return }
         performTextFinderAction(sender)
     }
 

@@ -110,10 +110,10 @@ package struct ProjectSelection: Equatable, Sendable {
         try await LocalImport.save(data, to: url)
     }
 
-    @MainActor package func download(in store: WorkspaceStore, choosing: (URL?) -> URL?) async throws -> URL? {
+    @MainActor package func download(in store: WorkspaceStore, choosing: (URL?) async -> URL?) async throws -> URL? {
         var collision: URL?
         try check(store)
-        while let url = choosing(collision) {
+        while let url = await choosing(collision) {
             try check(store)
             do {
                 try await download(to: url, in: store)

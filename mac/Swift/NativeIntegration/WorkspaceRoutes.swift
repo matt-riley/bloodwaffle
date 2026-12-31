@@ -182,6 +182,20 @@ extension NativeIntegration {
         precondition(WorkspaceCommand.details.modifierSymbols == "⌥⌘")
         precondition(WorkspaceCommand.projectSearch.modifierSymbols == "⇧⌘")
         precondition(WorkspaceCommand.terminal.modifierSymbols == "⌃")
+        let shortcuts = WorkspaceCommand.allCases.map(\.shortcutHint).filter { !$0.isEmpty }
+        precondition(Set(shortcuts).count == shortcuts.count)
+        precondition(WorkspaceCommand.changes.shortcutHint == "⇧⌘G")
+        precondition(WorkspaceCommand.branches.shortcutHint == "⇧⌘B")
+        precondition(WorkspaceCommand.save.shortcutHint == "⌘S")
+        precondition(WorkspaceCommand.saveAll.shortcutHint == "⌥⌘S")
+        precondition(!WorkspaceCommand.save.enabled(in: owner) && !WorkspaceCommand.branches.enabled(in: owner))
+        owner.editor = DocumentDraft(id: nested.id, name: "Pending")
+        precondition(WorkspaceCommand.save.enabled(in: owner) && !WorkspaceCommand.saveAll.enabled(in: owner))
+        WorkspaceCommand.save.perform(in: owner)
+        precondition(owner.saveDocumentRequest == 1 && viewer.saveDocumentRequest == 0)
+        owner.editor = nil
+        WorkspaceCommand.save.perform(in: owner)
+        precondition(owner.saveDocumentRequest == 1)
         do {
             try await viewer.organize(.archive, item: viewer.detail!.current!)
             preconditionFailure("A viewer cannot archive")

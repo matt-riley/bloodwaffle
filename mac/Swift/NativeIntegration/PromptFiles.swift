@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import WaffleCore
 
 extension NativeIntegration {
@@ -19,6 +19,24 @@ extension NativeIntegration {
         store.setConversationRecovery(true)
         store.draft?.audience = .agent
         store.draft?.text = "Review attachments"
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        let otherWindow = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        store.window = window
+        let draft = store.draft
+        let cancelled = try await store.chooseFiles(NSOpenPanel(), present: { _, owner in
+            precondition(owner === window)
+            await Task.yield()
+            return []
+        })
+        precondition(cancelled.isEmpty && store.draft == draft)
+        let lost = try await store.chooseFiles(NSOpenPanel(), present: { _, owner in
+            precondition(owner === window)
+            store.window = otherWindow
+            return [dir.appendingPathComponent("wrong.txt")]
+        })
+        precondition(lost.isEmpty && store.draft == draft)
+        store.window = window
         let target = try store.attachmentTarget()
         let files = try await api.files(id: made.id, path: "Samples", folder: project)
         let folder = ProjectSelection(store, directory: "Samples", root: files.root)!
@@ -28,7 +46,21 @@ extension NativeIntegration {
         precondition(store.draft?.attachments.count == 2)
         let memo = dir.appendingPathComponent("only-local.txt")
         try Data("Local private contents".utf8).write(to: memo)
-        try await store.attachLocal(memo, to: target)
+        let other = WorkspaceStore(api: api)
+        defer { other.close() }
+        other.window = otherWindow
+        other.select(made.id)
+        try await eventually("second attachment window") { other.detail?.selected == made.id }
+        other.draft?.text = "Other window"
+        let filesChosen = try await store.chooseFiles(NSOpenPanel(), present: { _, owner in
+            precondition(owner === window)
+            WorkspaceCommand.sidebar.perform(in: other)
+            await Task.yield()
+            return [memo]
+        })
+        precondition(filesChosen == [memo] && !other.sidebarVisible)
+        try await store.attachLocal(filesChosen[0], to: target)
+        precondition(other.draft?.attachments.isEmpty == true && other.draft?.text == "Other window")
         let image = dir.appendingPathComponent("pixel.png")
         let bytes = Data([137,80,78,71,13,10,26,10,0,0,0,13])
         try bytes.write(to: image)

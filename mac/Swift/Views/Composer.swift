@@ -235,16 +235,20 @@ struct Composer: View {
     }
 
     private func chooseFiles() {
-        let target: AttachmentTarget
-        do { target = try store.attachmentTarget() }
-        catch { attachmentError = error.localizedDescription; return }
+        guard !reading, store.selection == place.id else { return }
         let picker = NSOpenPanel()
         picker.prompt = "Attach"
         picker.canChooseDirectories = false
         picker.allowsMultipleSelection = true
         picker.resolvesAliases = false
         picker.message = "Send a copy to the model with the next prompt. No project files will be created."
-        if picker.runModal() == .OK { add(picker.urls, to: target) }
+        Task {
+            do {
+                let files = try await store.chooseFiles(picker) { $0.canReview && $0.current?.running == false }
+                guard !files.isEmpty else { return }
+                add(files, to: try store.attachmentTarget())
+            } catch { attachmentError = error.localizedDescription }
+        }
     }
 
     private func highlightDrop(_ active: Bool) {
@@ -282,7 +286,7 @@ struct Composer: View {
                     catch { failures.append("\(file.lastPathComponent) · \(error.localizedDescription)") }
                 }
                 if !failures.isEmpty { attachmentError = failures.joined(separator: "\n") }
-                if store.selection == place.id { focus.request() }
+                if store.selection == place.id, store.window?.isKeyWindow == true { focus.request() }
             }
         } catch { attachmentError = error.localizedDescription }
     }

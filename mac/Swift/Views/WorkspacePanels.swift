@@ -27,7 +27,12 @@ struct OrganizePanel: View {
 
     private var needsName: Bool { request.action == .createSpace || request.action == .rename }
     private var allowed: Bool {
-        guard let state = store.snapshot, let current = state.place(request.id),
+        guard let state = store.snapshot else { return false }
+        return allowed(in: state)
+    }
+
+    private func allowed(in state: Snapshot) -> Bool {
+        guard let current = state.place(request.id),
               current.name == request.place.name, current.parent == request.place.parent else { return false }
         return current.allows(request.action, in: state) && state.path(to: current) == request.destination
     }
@@ -51,7 +56,14 @@ struct OrganizePanel: View {
                             panel.canChooseDirectories = true
                             panel.canChooseFiles = false
                             panel.allowsMultipleSelection = false
-                            if panel.runModal() == .OK, let url = panel.url { folder = url.path }
+                            Task {
+                                do {
+                                    let urls = try await store.chooseFiles(panel, inSheet: true) {
+                                        $0.who == 1 && store.api.localOwner && allowed(in: $0)
+                                    }
+                                    if let url = urls.first { folder = url.path }
+                                } catch { failure = error.localizedDescription }
+                            }
                         }
                     }
                 }
@@ -227,8 +239,7 @@ struct WorkspaceSearchPanel: View {
         let content: SearchResultRow
         switch item {
         case .command(let action, let label):
-            let key = action.shortcut.key
-            let shortcut = key.isEmpty ? "" : action.modifierSymbols + key.uppercased()
+            let shortcut = action.shortcutHint
             content = SearchResultRow(icon: "command", title: label, subtitle: "",
                                       shortcut: shortcut, match: SearchInput(text).match, selected: selected)
         case .hit(let hit, let place):

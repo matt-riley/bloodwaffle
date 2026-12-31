@@ -203,6 +203,7 @@ package enum WorkspaceCommand: Int, CaseIterable {
     case back, forward, home, reload, search, sidebar
     case details, files, changes, share, requests, quickOpen, projectSearch, focusEditor, terminal
     case newSession, newDocument, checklist, widget
+    case save, saveAll, branches
 
     package var shortcut: (title: String, key: String) {
         switch self {
@@ -225,14 +226,17 @@ package enum WorkspaceCommand: Int, CaseIterable {
         case .newDocument: ("New Document…", "d")
         case .checklist: ("Shared Checklist…", "")
         case .widget: ("Custom HTML…", "")
+        case .save: ("Save", "s")
+        case .saveAll: ("Save All", "s")
+        case .branches: ("Branches & Sync", "b")
         }
     }
 
     package var modifiers: NSEvent.ModifierFlags {
         switch self {
         case .sidebar: [.control, .command]
-        case .details, .focusEditor: [.option, .command]
-        case .files, .changes, .projectSearch, .newSession, .newDocument: [.shift, .command]
+        case .details, .focusEditor, .saveAll: [.option, .command]
+        case .files, .changes, .branches, .projectSearch, .newSession, .newDocument: [.shift, .command]
         case .terminal: .control
         default: .command
         }
@@ -245,6 +249,8 @@ package enum WorkspaceCommand: Int, CaseIterable {
             (modifiers.contains(.shift) ? "⇧" : "") +
             (modifiers.contains(.command) ? "⌘" : "")
     }
+
+    package var shortcutHint: String { modifierSymbols + shortcut.key.uppercased() }
 
     @MainActor package func label(in store: WorkspaceStore) -> String {
         switch self {
@@ -262,6 +268,9 @@ package enum WorkspaceCommand: Int, CaseIterable {
     }
 
     @MainActor package func enabled(in store: WorkspaceStore, fromSearch: Bool = false) -> Bool {
+        if self == .save, let draft = store.editor {
+            return store.canSaveDocument(draft)
+        }
         guard store.canUseWorkSurface, !store.showSearch || fromSearch, !store.showRequests,
               store.projectSearch == nil, store.newSessionParent == nil, store.error == nil else { return false }
         if let editor = store.fileEditor {
@@ -269,12 +278,16 @@ package enum WorkspaceCommand: Int, CaseIterable {
             case .back: return store.editorFocused && editor.canGoBack
             case .forward: return store.editorFocused && editor.canGoForward
             case .focusEditor: return true
+            case .save: return store.editorFocused && editor.active.canSave(store)
+            case .saveAll: return store.editorFocused && editor.tabs.contains { $0.canSave(store) }
+            case .branches: break
             case .files, .changes, .requests, .quickOpen, .projectSearch, .sidebar, .details, .terminal, .reload: break
             default: return false
             }
         }
         switch self {
-        case .focusEditor: return false
+        case .focusEditor, .save, .saveAll: return false
+        case .branches: return store.showChanges && store.branchesAvailable && store.canConfigure && store.terminal?.maximised != true
         case .back: return store.canGoBack
         case .forward: return store.canGoForward
         case .home: return store.snapshot?.home != nil
@@ -319,6 +332,15 @@ package enum WorkspaceCommand: Int, CaseIterable {
         case .details: store.toggleDetails()
         case .files: store.toggleFiles()
         case .changes: store.openChanges()
+        case .branches: store.branchesRequest += 1
+        case .save, .saveAll:
+            if let editor = store.fileEditor, store.editor == nil {
+                let active = editor.active
+                Task {
+                    guard store.fileEditor === editor, editor.active === active, enabled(in: store) else { return }
+                    await editor.save(store, all: self == .saveAll)
+                }
+            } else { store.saveDocumentRequest += 1 }
         case .share: store.shareItem = store.detail?.current
         case .requests: store.showRequests = true
         case .quickOpen: store.projectSearch = .files
