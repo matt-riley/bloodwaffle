@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.9](https://github.com/matt-riley/bloodwaffle/compare/v0.2.8...v0.2.9) (2026-12-31)
+
+
+### Bug Fixes
+
+* keep a replacement sign-in when another tab sees the old login expire ([d630c3a](https://github.com/matt-riley/bloodwaffle/commit/d630c3a31edce3dacac0838eb630e1c61aa221e2))
+* keep a replacement sign-in when another tab sees the old login expire ([3ee043c](https://github.com/matt-riley/bloodwaffle/commit/3ee043c740ad0c5288d75014510b78e6811bcbd5))
+* **mac:** keep selected search text legible and verify packaged layouts ([0202f8e](https://github.com/matt-riley/bloodwaffle/commit/0202f8e3122d213b575fc6c4c552800a8ce6d356))
+* **mac:** keep selected search text legible and verify packaged layouts ([37abbba](https://github.com/matt-riley/bloodwaffle/commit/37abbbadac87e54ca47e3d81996b2bb70d9bb3a7))
+
 ## [0.2.8](https://github.com/matt-riley/bloodwaffle/compare/v0.2.7...v0.2.8) (2026-12-31)
 
 
