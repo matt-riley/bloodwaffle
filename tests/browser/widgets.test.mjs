@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { sampleWidget, legacyWidget } from "../../web/widgets.js";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
@@ -18,6 +19,105 @@ import {
   widgetProposal,
   restartBeforeAction,
 } from "./helpers.mjs";
+
+test("a remote checklist update keeps the focused checkbox and its accessible name", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "widget",
+    name: "Launch",
+    text: sampleWidget,
+  });
+  const first = { name: "Review", done: false };
+  const second = { name: "Publish", done: false };
+  const update = (version, data) =>
+    api(token, {
+      op: "widget-state",
+      id,
+      subject: 1,
+      version,
+      text: JSON.stringify(data),
+    });
+  await update(1, { "task-a": first, "task-b": second });
+  await click(page, "Launch");
+  const frame = page.frameLocator("#widget iframe");
+  const target = frame.getByRole("checkbox", { name: "Publish" });
+  await target.focus();
+  assert.ok(await frame.getByText(/No tasks yet/).isHidden());
+  assert.ok(
+    await target.evaluate(
+      (box) => box.closest("label").getBoundingClientRect().height >= 44,
+    ),
+  );
+  await update(2, { "task-a": { ...first, done: true }, "task-b": second });
+  await frame
+    .getByRole("checkbox", { name: "Review", checked: true })
+    .waitFor();
+  assert.ok(await target.evaluate((box) => box === document.activeElement));
+});
+
+test("the old checklist keeps its source and rejects a toggle on a renamed task", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "widget",
+    name: "Launch",
+    text: legacyWidget,
+  });
+  const shared = () => api(token, { op: "state", id });
+  await click(page, "Launch");
+  const frame = page.frameLocator("#widget iframe");
+  const field = frame.getByRole("textbox", { name: "Add a task" });
+  await frame.getByText(/No tasks yet/).waitFor();
+  await field.fill("Review");
+  await field.press("Enter");
+  await frame.getByRole("status").filter({ hasText: "Task added." }).waitFor();
+  const original = await shared();
+  assert.equal(original.text, legacyWidget);
+  const [key] = Object.keys(JSON.parse(original.data));
+  const other = { name: "Publish", done: false };
+  let release, started;
+  const waiting = new Promise((resolve) => (started = resolve));
+  const hold = new Promise((resolve) => (release = resolve));
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "widget-state") return route.continue();
+    started();
+    await hold;
+    await route.continue();
+  });
+  const checkbox = frame.getByRole("checkbox", { name: "Review" });
+  await checkbox.press("Space");
+  await waiting;
+  assert.ok(await checkbox.isChecked());
+  await field.fill("Draft");
+  const renamed = { [key]: { name: "Replaced", done: false }, "task-b": other };
+  await api(token, {
+    op: "widget-state",
+    id,
+    subject: 1,
+    version: original.dataVersion,
+    text: JSON.stringify(renamed),
+  });
+  allowApiFailure(page, "widget-state", 409);
+  release();
+  await frame
+    .getByRole("status")
+    .filter({ hasText: /removed or renamed/ })
+    .waitFor();
+  assert.ok(await field.evaluate((el) => el === document.activeElement));
+  assert.equal(await field.inputValue(), "Draft");
+  assert.deepEqual(JSON.parse((await shared()).data), renamed);
+  await api(token, { op: "edit", id, version: 1, text: legacyWidget + "\n" });
+  await frame.getByPlaceholder("Add a task").waitFor();
+  await frame.locator("input[aria-label]").waitFor({ state: "detached" });
+  assert.equal(await frame.getByRole("status").count(), 0);
+  assert.equal((await shared()).text, legacyWidget + "\n");
+});
 
 test("widget drafts survive dismissals and compare concurrent edits before saving", async (t) => {
   const { page, api } = await ownerPage(t);
@@ -73,7 +173,7 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   await latest.waitFor();
   assert.equal(await latest.inputValue(), "<p>Newer</p>");
   await click(page, "Continue editing my draft");
-  await click(page, "Save version");
+  await editor.press("Control+s");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   const final = await api(token, { op: "state", id });
   assert.equal(final.text, "<p>Both</p>");

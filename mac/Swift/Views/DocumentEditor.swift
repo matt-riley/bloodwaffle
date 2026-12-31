@@ -21,6 +21,13 @@ struct DocumentEditor: View {
     }
 
     private var dirty: Bool { draft.dirty }
+    private var canSave: Bool {
+        guard dirty, latest == nil, !store.busy, !store.reviewingClose, store.offline == nil,
+              store.editor?.id == draft.id, store.detail?.current.map(draft.canSave(in:)) == true,
+              draft.text.utf8.count <= 262144 else { return false }
+        return !draft.isNew || (!draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                draft.name.utf8.count <= 160)
+    }
     private var latest: Snapshot? {
         guard !draft.isNew, let state = store.detail, state.selected == draft.id,
               state.current?.version != draft.version else { return nil }
@@ -112,11 +119,9 @@ struct DocumentEditor: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 Button("Save", action: save)
-                .buttonStyle(.borderedProminent).keyboardShortcut("s")
-                .disabled(!dirty || latest != nil || draft.text.utf8.count > 262144 ||
-                          store.offline != nil || store.detail?.current.map(draft.canSave(in:)) != true ||
-                          (draft.isNew && (draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                           draft.name.utf8.count > 160)))
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(canSave && !discard && !reload ? KeyboardShortcut("s") : nil)
+                .disabled(!canSave)
             }
         }
         .padding(18)
@@ -128,13 +133,14 @@ struct DocumentEditor: View {
         }
         .interactiveDismissDisabled(dirty || store.busy)
         .alert("Save changes to “\(draft.name.isEmpty ? draft.untitled : draft.name)”?", isPresented: $discard) {
-            Button("Save", action: save).disabled(latest != nil)
+            Button("Save", action: save).disabled(!canSave)
             Button("Keep editing", role: .cancel) {}
             Button("Discard", role: .destructive) { store.editor = nil }
         }
     }
 
     private func save() {
+        guard canSave, (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         Task {
             do {
                 try await store.saveDocument(draft)
