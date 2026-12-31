@@ -322,6 +322,8 @@ struct BundleInteraction {
             guard cancelClose(), store.draft?.text == "Unsent", store.editor?.dirty == true else {
                 throw ClientError.rejected("Cancelling close lost an edit.")
             }
+        case "settings":
+            try await verifySettings()
         case "account":
             store.draft?.text = "Unsent"
             host(AccountView(store: store))
@@ -336,6 +338,76 @@ struct BundleInteraction {
 }
 
 private extension BundleInteraction {
+    func verifySettings() async throws {
+        store.draft?.text = "Keep this message"
+        store.openSettings(.providers)
+        guard let first = store.settings?.window, first !== window, window.attachedSheet == nil,
+              store.canNavigate else { throw ClientError.rejected("Settings blocked workspace navigation.") }
+        defer { first.close() }
+        store.openSettings()
+        guard store.settings?.window === first, store.draft?.text == "Keep this message" else {
+            throw ClientError.rejected("Reopening Settings changed the workspace or opened a duplicate.")
+        }
+        let panel = try await store.api.sharing(store.selection)
+        let invite = try await store.api.issueLink(.invite, id: store.selection, role: 1, stamp: panel.stamp, host: "")
+        let guest = try await WorkspaceAPI.connect(invite, name: "Settings guest")
+        let other = WorkspaceStore(api: guest.api)
+        defer { other.close() }
+        guard let destination = guest.destination else { throw ClientError.malformed }
+        other.openAccepted(destination)
+        try await wait("Second workspace unavailable.") { other.detail != nil }
+        other.openSettings(.account)
+        guard let second = other.settings?.window, second !== first else {
+            throw ClientError.rejected("Two workspaces shared a Settings window.")
+        }
+        other.openSettings(.providers)
+        guard other.settings?.page == .account else { throw ClientError.malformed }
+        _ = try await guest.api.perform(Command(op: "logout"))
+        other.refresh()
+        try await wait("Sign-out left the guest’s Settings visible.") {
+            other.expired && other.settings == nil && second.contentView == nil
+        }
+        store.openSettings(.tools)
+        store.settings?.select(.tools, scope: 1)
+        let settings = BundleInteraction(window: first, store: store)
+        try await settings.press("settingsLineLimit")
+        guard let field = first.firstResponder as? NSTextView else { throw ClientError.malformed }
+        field.selectAll(nil)
+        field.insertText("12x", replacementRange: field.selectedRange())
+        try await settings.wait("Tools edit was lost.") { store.settings?.dirty == true }
+        first.performClose(nil)
+        try await settings.wait("Dirty close did not ask for review.") { first.attachedSheet != nil }
+        guard let sheet = first.attachedSheet else { throw ClientError.malformed }
+        guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) else {
+            throw ClientError.malformed
+        }
+        sheet.sendEvent(escape)
+        try await settings.wait("Close was not cancelled.") { first.attachedSheet == nil }
+        try await settings.press("settingsSave")
+        try await settings.wait("Invalid limits did not explain recovery.") {
+            settings.find("settingsFailure", in: first.contentView) != nil
+        }
+        try await settings.press("settingsLineLimit")
+        guard (first.firstResponder as? NSTextView)?.string == "12x", store.settings?.dirty == true else {
+            throw ClientError.rejected("Failed save replaced the exact edit.")
+        }
+        store.draft?.text = ""
+        do {
+            try store.checkSignOut(everywhere: false)
+            throw ClientError.malformed
+        } catch ClientError.rejected {}
+        try await settings.press("settingsDiscard")
+        try await settings.wait("Discard did not clear the edit.") { store.settings?.dirty == false }
+        first.performClose(nil)
+        try await settings.wait("Settings did not close.") { store.settings == nil }
+        try store.checkSignOut(everywhere: false)
+        store.openSettings()
+        guard store.settings?.page == .tools else { throw ClientError.malformed }
+        store.settings?.window?.close()
+    }
+
     func verifyPlanReview() async throws {
         window.alphaValue = 0
         window.ignoresMouseEvents = true

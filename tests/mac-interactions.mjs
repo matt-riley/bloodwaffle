@@ -350,6 +350,11 @@ describe("mac interactions", { concurrency: 3 }, () => {
     await interact(await agent(t, { executable }), "close");
   });
 
+  test("Settings stays with its workspace and retains rejected tool limits", async (t) => {
+    const site = await agent(t, { executable });
+    await interact(site, "settings");
+  });
+
   test("AccountView blocks sign-out while a draft is open", async (t) => {
     const site = await agent(t, { executable });
     await interact(site, "account");

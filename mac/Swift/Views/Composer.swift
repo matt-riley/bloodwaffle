@@ -82,7 +82,7 @@ struct Composer: View {
                         .font(.body).foregroundStyle(Reading.secondary)
                     Spacer()
                     if state.who == 1 {
-                        Button("Set up provider…") { store.settingsPage = .add }.fixedSize()
+                        Button("Set up provider…") { store.openSettings(.add) }.fixedSize()
                     }
                 }
             } else if agent && !state.modelError.isEmpty {
@@ -95,7 +95,7 @@ struct Composer: View {
                     if agent && draft.needsAttachmentReview && !place.running {
                         Button("Reviewed") { store.draft?.needsAttachmentReview = false }
                     } else if agent && !available && state.work && state.who == 1 {
-                        Button("Set up provider…") { store.settingsPage = .add }.fixedSize()
+                        Button("Set up provider…") { store.openSettings(.add) }.fixedSize()
                     }
                 }.font(.body)
             }

@@ -368,7 +368,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         guard stores.count == targets.count else { return false }
         if let blocked = targets.first(where: { blocksClose($0) }) {
             blocked.makeKeyAndOrderFront(nil)
-            explain("Finish the current operation or close the open review or settings sheet before trying again.")
+            explain("Finish the current operation or finish the open review or settings changes before trying again.")
             return false
         }
         savingToQuit = true
@@ -460,8 +460,14 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func showSettings() {
-        guard let store = commandTarget, !store.busy, !store.closed else { return }
-        store.settingsPage = store.canConfigure ? .providers : .account
+        settingsTarget?.openSettings()
+    }
+
+    private var settingsTarget: WorkspaceStore? {
+        if let key = NSApp.keyWindow, let store = windows.values.first(where: { $0.settings?.window === key }) {
+            return store
+        }
+        return commandTarget
     }
 
     @objc private func joinWorkspace() {
@@ -497,7 +503,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             item.state = store?.conversationTextSize.rawValue == item.tag ? .on : .off
             return store?.closed == false && store?.reviewingClose == false
         }
-        if item.action == #selector(showSettings) || item.action == #selector(joinWorkspace) {
+        if item.action == #selector(showSettings) {
+            guard let store = settingsTarget else { return false }
+            return store.snapshot != nil && !store.closed && !store.reviewingClose
+        }
+        if item.action == #selector(joinWorkspace) {
             guard let store = commandTarget else { return false }
             return !store.busy && !store.closed && !store.reviewingClose
         }

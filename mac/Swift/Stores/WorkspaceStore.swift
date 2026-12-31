@@ -168,7 +168,8 @@ package final class WorkspaceStore {
     package var closeTabRequest = 0
     package var editing: Bool { editor != nil || fileEditor != nil }
     package private(set) var fileRevision = 0
-    package var settingsPage: SettingsPage?
+    package var settings: SettingsNavigation?
+    package var lastSettingsPage: SettingsPage?
     package private(set) var terminal: TerminalSession?
     @ObservationIgnored private var closing: Task<Void, Never>?
 
@@ -178,7 +179,7 @@ package final class WorkspaceStore {
 
     package var reviewingClose = false
     package var closeBlocked: Bool {
-        busy || gitBusy || fileEditor?.saving == true || fileEditor?.review != nil || settingsPage != nil
+        busy || gitBusy || fileEditor?.saving == true || fileEditor?.review != nil || settingsPending
     }
     package var unsentDrafts: [UInt64: Draft] { drafts.filter { $0.value.hasContent } }
     package var unsentRequests: [UInt64: String] {
@@ -321,7 +322,7 @@ package final class WorkspaceStore {
     @ObservationIgnored package var openConnection: ((WorkspaceConnection) -> Void)?
 
     package var canUseLocalFiles: Bool { api.localOwner && snapshot?.who == 1 && !expired && !closed }
-    package var canConfigure: Bool { snapshot?.who == 1 && !busy && !expired && offline == nil }
+    package var canConfigure: Bool { snapshot?.who == 1 && !busy && !closed && !expired && !reviewingClose && offline == nil }
 
     package func configure(_ command: Command) async throws {
         guard canConfigure else { throw ClientError.rejected("Settings are unavailable. Check the server connection.") }
@@ -422,7 +423,7 @@ package final class WorkspaceStore {
     package var canNavigate: Bool { canUseWorkSurface && fileEditor == nil }
     package var canUseWorkSurface: Bool {
         !expired && !closed && editor == nil && fileEditor?.saving != true && fileEditor?.review == nil &&
-            !reviewingClose && settingsPage == nil && shareItem == nil && !showJoin &&
+            !reviewingClose && shareItem == nil && !showJoin &&
             !gitBusy && !restoring && !navigating
     }
     package var canGoBack: Bool { canNavigate && !history.back.isEmpty }
@@ -444,7 +445,7 @@ package final class WorkspaceStore {
     }
 
     package func select(_ id: UInt64) {
-        guard !editing, settingsPage == nil, !reviewingClose,
+        guard !editing, !reviewingClose,
               id != selection || revealedEvent != nil else { return }
         visit(.init(id: id), direction: .visit)
     }
@@ -542,6 +543,7 @@ package final class WorkspaceStore {
 
     @discardableResult
     package func close() -> Task<Void, Never>? {
+        settings?.invalidate()
         closeTerminal()
         planPane = nil
         planReview = nil
@@ -598,6 +600,11 @@ package final class WorkspaceStore {
                 if let pane = planPane, next.planDocument?.id != pane.document || instance != server {
                     closePlan()
                 }
+                if let settings, settings.account != next.who || settings.instance != server {
+                    settings.invalidate()
+                    lastSettingsPage = nil
+                    restoreNotice = "The workspace changed. Reopen Settings to review this account."
+                }
                 instance = server
                 if !next.canReview || snapshot?.folder.pathBytes != next.folder.pathBytes {
                     showFiles = false
@@ -606,6 +613,7 @@ package final class WorkspaceStore {
                 }
                 if let parent = newSessionParent, next.place(parent.id)?.canWrite != true { newSessionParent = nil }
                 snapshot = next
+                settings?.clearUnavailableScope()
                 if !api.localOwner && (!next.canReview || fileEditor?.active.base.folder.pathBytes != next.folder.pathBytes) {
                     fileEditor = nil
                 }
@@ -695,7 +703,7 @@ package final class WorkspaceStore {
 
     @ObservationIgnored private var changingAccount = false
 
-    // Claim the sheet on the main actor before creating a task. Dismissal,
+    // Claim the account on the main actor before creating a task. Dismissal,
     // settings navigation and duplicate submissions see the same busy state.
     package func accountAction(_ action: AccountAction) -> Task<AccountUpdate, Error>? {
         guard !busy, !closed, !expired, !reviewingClose, offline == nil, let state = snapshot else { return nil }
@@ -739,8 +747,10 @@ package final class WorkspaceStore {
         }
     }
 
+    private var settingsPending: Bool { settings?.dirty == true || settings?.blocked == true }
+
     private var readyForSignOut: Bool {
-        !hasUnsent && commitMessages.isEmpty && !editing && !gitBusy && !reviewingClose && !restoring && !navigating &&
+        !settingsPending && !hasUnsent && commitMessages.isEmpty && !editing && !gitBusy && !reviewingClose && !restoring && !navigating &&
             shareItem == nil && !showJoin && messages?.hasCopies != true
     }
 
@@ -761,7 +771,7 @@ package final class WorkspaceStore {
                 if try await other.api.devices().contains(where: { $0.id == id && $0.current }) { affected.append(other) }
             } catch ClientError.expired { other.expire() }
         }
-        guard !closed, affected.allSatisfy({ !$0.busy && $0.readyForSignOut && $0.settingsPage == nil }) else {
+        guard !closed, affected.allSatisfy({ !$0.busy && $0.readyForSignOut }) else {
             throw ClientError.rejected("Finish edits, settings and unsent drafts on that device before revoking it.")
         }
         affected.forEach { $0.reviewingClose = true }
@@ -781,7 +791,7 @@ package final class WorkspaceStore {
         // A voluntary sign-out cannot bypass a draft or confirmation sheet
         // in another window. Keep all work intact if any window is blocked.
         guard targets.allSatisfy({ window in
-            window.readyForSignOut && (window === self || (!window.busy && window.settingsPage == nil))
+            window.readyForSignOut && (window === self || !window.busy)
         }) else {
             throw ClientError.rejected("Finish open edits and settings, then send or discard unsent drafts in all affected windows before signing out.")
         }
@@ -815,7 +825,6 @@ package final class WorkspaceStore {
         showSearch = false
         showRequests = false
         shareItem = nil
-        settingsPage = nil
         snapshot = nil
         clearAccount()
         offline = "Sign-in expired. Unauthorized drafts were cleared. Reopen Bloodwaffle to sign in again."
