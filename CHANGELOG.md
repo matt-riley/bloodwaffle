@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.6](https://github.com/matt-riley/bloodwaffle/compare/v0.2.5...v0.2.6) (2026-12-31)
+
+
+### Features
+
+* **mac:** restore reachable window frames and show per-window edits ([7be1d59](https://github.com/matt-riley/bloodwaffle/commit/7be1d5904c3eff1976d057a5462ddee069c58bf0))
+* **mac:** restore reachable window frames and show per-window edits ([70d4188](https://github.com/matt-riley/bloodwaffle/commit/70d4188be177759bbb1905dfd215b18471f2c053))
+* **mac:** route commands and file panels through the active window ([be2f129](https://github.com/matt-riley/bloodwaffle/commit/be2f129baeda86bfebc34d92a2221df0507f99d1))
+* **mac:** route commands and file panels through the active window ([2b8da10](https://github.com/matt-riley/bloodwaffle/commit/2b8da1083f8e63fd01fcc54b5b499aec711cc336))
+* **web:** scope keyboard shortcuts to the active surface ([76fa354](https://github.com/matt-riley/bloodwaffle/commit/76fa3540da68f2b693340638afe725561a005f37))
+* **web:** scope keyboard shortcuts to the active surface ([5021e32](https://github.com/matt-riley/bloodwaffle/commit/5021e32f0c7306ac6dff50ae90486a6c78e2fe89))
+
+
+### Bug Fixes
+
+* preserve drafts and review uncertain delivery before retrying ([03b0440](https://github.com/matt-riley/bloodwaffle/commit/03b044021ee5f91e84040cf6f2db63f57aa7b984))
+* preserve drafts and review uncertain delivery before retrying ([58fad0f](https://github.com/matt-riley/bloodwaffle/commit/58fad0f0c622fce29a6780f267faea2fc899f000))
+* retain an explanation for empty provider diagnostics ([6196935](https://github.com/matt-riley/bloodwaffle/commit/6196935bce52844e12281f5f3fe0017328c57d72))
+* **web:** return keyboard focus from a dismissed dialog in WebKit ([9d9c47f](https://github.com/matt-riley/bloodwaffle/commit/9d9c47f21cf0dace2e90e3f47397fa8ba101a55b))
+
 ## [0.2.5](https://github.com/matt-riley/bloodwaffle/compare/v0.2.4...v0.2.5) (2026-12-31)
 
 
