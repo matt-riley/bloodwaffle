@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   btn,
   click,
+  saveDocument,
   ownerPage,
   browserToken,
   anotherDevice,
@@ -81,7 +82,7 @@ test("two browsers compare exact draft and shared text before adopting a new bas
   const draft = "Local text\n\n# Section\n";
   await source.fill(draft);
   await peer.getByLabel("Edit document").fill("Remote text\n\n**Shared**");
-  await click(peer, "Save");
+  await saveDocument(peer);
   await peer.getByText("Remote text", { exact: true }).waitFor();
   await page.getByText(/Newer revision/).waitFor();
   allowApiFailure(page, "edit", 409);
@@ -101,7 +102,7 @@ test("two browsers compare exact draft and shared text before adopting a new bas
     (await api(token, { op: "history", id: 3 })).versions.at(-1).version,
     2,
   );
-  await click(page, "Save");
+  await saveDocument(page);
   await page.getByRole("heading", { name: "Section" }).waitFor();
   assert.equal(
     (await api(token, { op: "history", id: 3 })).versions.at(-1).version,

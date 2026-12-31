@@ -8,6 +8,7 @@ import {
   browserName,
   btn,
   click,
+  saveDocument,
   toolReview,
   allowApiFailure,
   newPage,
@@ -253,7 +254,7 @@ test("only a loaded destination can receive edits, sends or stop actions", async
   assert.equal(page.url(), previous);
   await click(page, "Edit");
   await page.locator("#editor").fill("Recovered A");
-  await click(page, "Save");
+  await saveDocument(page);
   await page.getByText("Recovered A").waitFor();
   assert.equal((await api(token, { op: "state", id })).text, "Original B");
   assert.deepEqual(sent, ["edit"]);
@@ -430,7 +431,7 @@ test("a remote archive preserves authorised edits until restore", async (t) => {
   assert(await btn(page, "Save").isDisabled());
   await api(token, { op: "archive", id: 3, flag: false });
   await page.locator("#editor:not([readonly])").waitFor();
-  await click(page, "Save");
+  await saveDocument(page);
   await page.getByText("Unsent text").waitFor();
 });
 

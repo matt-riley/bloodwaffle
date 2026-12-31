@@ -8,6 +8,7 @@ import {
   browserName,
   btn,
   click,
+  saveDocument,
   toolReview,
   allowApiFailure,
   newPage,
@@ -804,7 +805,7 @@ test("editor review leaves the draft and Changes panel open and separates record
   assert.equal(await editor.inputValue(), "Keep these unsaved notes");
   assert.ok(page.url().endsWith("#3"));
   await click(page, "Close panel");
-  await click(page, "Save");
+  await saveDocument(page);
   await page
     .locator("#document article")
     .getByText("Keep these unsaved notes")
