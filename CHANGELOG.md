@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.8](https://github.com/matt-riley/bloodwaffle/compare/v0.2.7...v0.2.8) (2026-12-31)
+
+
+### Bug Fixes
+
+* **release:** include the temporary Developer ID keychain in the signing search list ([#423](https://github.com/matt-riley/bloodwaffle/issues/423)) ([98f9045](https://github.com/matt-riley/bloodwaffle/commit/98f904528c07073d7c267d62b9f763015f4831a1))
+
 ## [0.2.7](https://github.com/matt-riley/bloodwaffle/compare/v0.2.6...v0.2.7) (2026-12-31)
 
 
