@@ -135,11 +135,6 @@ struct ProjectFileEditor: View {
         if let message { AccessibilityNotification.Announcement(tab.path + ". " + message).post() }
     }
 
-    private func copyDraft(_ tab: EditorTab) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(tab.text, forType: .string)
-    }
-
     private func warningBar(_ tab: EditorTab, message: String) -> some View {
         HStack(spacing: 8) {
             Label(message, systemImage: "exclamationmark.triangle")
@@ -150,7 +145,7 @@ struct ProjectFileEditor: View {
             } else if tab.diskIssue != nil {
                 Button("Check Again") { Task { await tab.checkDisk(store) } }
             } else if tab.copyOnly || !store.canWatch(tab.base) {
-                Button("Copy Draft") { copyDraft(tab) }
+                CopyButton(title: "Copy Draft", text: tab.text)
             }
         }
         .font(.callout).padding(.horizontal, 10).padding(.vertical, 6)

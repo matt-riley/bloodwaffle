@@ -204,7 +204,7 @@ export function toolRecord(event, preview, renderBlocks, copy) {
       const button = textPart("button", "Copy", "small");
       button.type = "button";
       button.setAttribute("aria-label", "Copy " + title.toLowerCase());
-      button.addEventListener("click", () => copy(value));
+      button.addEventListener("click", () => copy(value, button));
       header.append(button);
     }
     record.append(header);

@@ -400,11 +400,8 @@ struct FilePreview: View {
                     Label("Read only", systemImage: "lock").foregroundStyle(.secondary)
                         .help("Editing requires a writable file and a server with project editing support.")
                 }
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(path, forType: .string)
-                } label: { Image(systemName: "doc.on.doc") }
-                .buttonStyle(.borderless).help("Copy relative path").accessibilityLabel("Copy path " + path)
+                CopyButton(title: "Copy path " + path, text: path, iconOnly: true)
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Copy relative path")
             }.padding(.horizontal, 12).frame(height: 38)
             Divider()
             if let transferNote {

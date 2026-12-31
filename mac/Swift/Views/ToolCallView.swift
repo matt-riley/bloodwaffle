@@ -2,6 +2,7 @@ import SwiftUI
 import WaffleCore
 
 struct ToolDisclosure: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.conversationTextSize) private var textSize
     let title: String
     var target: String?
@@ -13,8 +14,10 @@ struct ToolDisclosure: View {
             expanded.toggle()
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                Image(systemName: "chevron.right")
                     .font(textSize.metadata.bold()).foregroundStyle(Reading.secondary).frame(width: 10)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .animation(reduceMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.16), value: expanded)
                 Text(verbatim: title).font(textSize.label).lineLimit(1)
                 if let target {
                     Text(verbatim: target).readingCode()
@@ -172,10 +175,8 @@ struct CodeSection: View {
 
 private struct CodeHeader: View {
     @Environment(\.conversationTextSize) private var textSize
-    @Environment(\.codePasteboard) private var pasteboard
     let title, text: String
     var wrap: Binding<Bool>?
-    @State private var copied = false
 
     var body: some View {
         HStack {
@@ -187,21 +188,12 @@ private struct CodeHeader: View {
                     .accessibilityLabel("Wrap \(title)")
                     .fixtureTarget("wrap-\(title)")
             }
-            Button {
-                let board = NSPasteboard(name: pasteboard)
-                board.clearContents()
-                copied = board.setString(text, forType: .string)
-            } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }
-            .buttonStyle(.borderless)
-            .help("Copy \(title)").accessibilityLabel("Copy \(title)")
-            .fixtureTarget("copy-\(title)")
+            CopyButton(title: "Copy " + title, text: text, label: "Copy")
+                .buttonStyle(.borderless)
+                .help("Copy " + title)
+                .fixtureTarget("copy-" + title)
         }
         .controlSize(.small)
-        .task(id: copied) {
-            guard copied else { return }
-            try? await Task.sleep(for: .milliseconds(1500))
-            if !Task.isCancelled { copied = false }
-        }
     }
 }
 

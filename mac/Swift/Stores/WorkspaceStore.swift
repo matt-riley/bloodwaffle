@@ -41,6 +41,7 @@ package final class WorkspaceStore {
     package private(set) var selection: UInt64 = 2
     package private(set) var snapshot: Snapshot?
     package private(set) var offline: String?
+    package private(set) var restoredSnapshot = false
     package private(set) var connectionDetail: String?
     package private(set) var failedRoute: UInt64?
     package private(set) var expired = false
@@ -667,6 +668,7 @@ package final class WorkspaceStore {
                     showChanges = false
                 }
                 if let parent = newSessionParent, next.place(parent.id)?.canWrite != true { newSessionParent = nil }
+                restoredSnapshot = reconnecting
                 snapshot = next
                 settings?.clearUnavailableScope()
                 if !api.localOwner && (!next.canReview || fileEditor?.active.base.folder.pathBytes != next.folder.pathBytes) {

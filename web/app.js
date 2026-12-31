@@ -359,8 +359,18 @@ function toast(message, error = false) {
   el.hidden = false;
   if (el === $("#toast")) {
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (el.hidden = true), 4500);
+    if (error) {
+      el.insertAdjacentHTML(
+        "beforeend",
+        ib("dismiss-error", "Dismiss error", "close"),
+      );
+    } else toastTimer = setTimeout(clearToast, 3500);
   }
+}
+function clearToast() {
+  clearTimeout(toastTimer);
+  $("#toast").hidden = true;
+  $("#toast").textContent = "";
 }
 function showError(error) {
   if (error.name !== "AbortError") toast(error.message || String(error), true);
@@ -376,6 +386,7 @@ function focusHeading(heading) {
 let returnTarget, invitationTimer;
 modal.addEventListener("close", () => {
   if (!modal.open) clearTimeout(invitationTimer);
+  if (!modal.open && copying?.link) clearCopy();
   if (
     !modal.open &&
     (modal.classList.contains("settings") || modal.querySelector("#link"))
@@ -400,6 +411,7 @@ modal.addEventListener("close", () => {
     )?.focus({ preventScroll: true });
 });
 function dialog(title, html, onSubmit = null, wide = false, alertMessage = "") {
+  clearCopy();
   clearTimeout(invitationTimer);
   hideKeyHint();
   if (!modal.open) returnTarget = choiceMenu?.trigger || document.activeElement;
@@ -719,6 +731,8 @@ function unsavedWork() {
 const lossWarning =
   "You will lose unsaved edits, messages and attachments in this browser.";
 function signOut(message = "", remove = true) {
+  clearCopy();
+  clearToast();
   discard.close("keep");
   returnTarget = null;
   cancelStartupRetry();
@@ -1053,6 +1067,8 @@ function purgeRevoked(next) {
   }
   const revoked = lost(selected);
   if (machine || revoked) {
+    clearCopy();
+    clearToast();
     closePanel();
     if (revoked) {
       stopWidget();
@@ -1218,7 +1234,8 @@ async function refresh(force = false, route = null) {
     });
     if (seq !== sequence || !auth) return;
     if (route) failedRoute = null;
-    if (!connected) {
+    const reconnecting = !connected;
+    if (reconnecting) {
       connected = true;
       readFailure = "";
       app.classList.remove("offline");
@@ -1259,6 +1276,8 @@ async function refresh(force = false, route = null) {
     if (route || selected !== next.selected || state?.folder !== next.folder)
       knownChanges.clear();
     if (route || selected !== next.selected) {
+      clearCopy();
+      clearToast();
       if (selected && !lost) {
         if (
           prompt.value ||
@@ -1295,6 +1314,7 @@ async function refresh(force = false, route = null) {
     const previous = state;
     state = next;
     if (!previous) loadTabDrafts();
+    let finished = false;
     if (previous?.selected === state.selected) {
       const earlier = activity(old, previous).join(", ");
       const labels = activity(item(), state);
@@ -1308,6 +1328,12 @@ async function refresh(force = false, route = null) {
       const reply = state.events?.findLast(
         (e) => e.id > last && ["assistant", "error"].includes(e.kind),
       );
+      finished =
+        !route &&
+        !reconnecting &&
+        old?.running &&
+        labels[0] === "Finished" &&
+        reply?.kind === "assistant";
       const request =
         worker(item()) &&
         state.events?.some((e) => e.id > last && e.kind === "request");
@@ -1380,6 +1406,15 @@ async function refresh(force = false, route = null) {
         previous.work === state.work,
       next.unchangedContent && !edit && old?.active === p?.active,
     );
+    if (finished && !reducedMotion.matches) {
+      const mark = $("#bar .activity svg");
+      mark?.classList.add("finished");
+      mark?.addEventListener(
+        "animationend",
+        () => mark.classList.remove("finished"),
+        { once: true },
+      );
+    }
     checkChooser();
     if (route) revealRow();
   } catch (e) {
@@ -1453,6 +1488,7 @@ async function navigate(id, replace = false, attempt = 0) {
   )
     return;
   cancelStartupRetry();
+  clearCopy();
   modal.close();
   setDrawer(false);
   const route = { id: Number(id), replace, attempt };
@@ -3796,6 +3832,10 @@ function beginEditing() {
   };
   render();
 }
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+reducedMotion.addEventListener("change", () => {
+  if (reducedMotion.matches) $("#bar .finished")?.classList.remove("finished");
+});
 const chooser = document.createElement("div");
 chooser.id = "chooser";
 chooser.hidden = true;
@@ -3804,13 +3844,29 @@ chooser.tabIndex = -1;
 document.body.append(chooser);
 let choiceMenu;
 function closeChooser(restore = true) {
-  if (!choiceMenu) return;
+  if (!choiceMenu) {
+    if (!restore) chooser.replaceChildren();
+    return;
+  }
   const { trigger, fallback } = choiceMenu;
   choiceMenu = null;
   trigger.setAttribute("aria-expanded", "false");
   trigger.removeAttribute("aria-controls");
   chooser.hidden = true;
-  chooser.replaceChildren();
+  chooser.inert = true;
+  chooser.setAttribute("aria-hidden", "true");
+  // Retire keyboard access immediately. A closing menu may finish fading
+  // only while this same menu is still closed.
+  const exit =
+    restore &&
+    chooser.getAnimations().find((a) => a.transitionProperty === "opacity");
+  if (exit) {
+    exit.finished
+      .catch(() => {})
+      .then(() => {
+        if (!choiceMenu) chooser.replaceChildren();
+      });
+  } else chooser.replaceChildren();
   if (restore) {
     const target =
       trigger.isConnected &&
@@ -3916,6 +3972,8 @@ function chooseFrom(trigger, title, list, valid, wide = false) {
         '<span class="check" aria-hidden="true">' + icon("check") + "</span>",
       );
   }
+  chooser.inert = false;
+  chooser.removeAttribute("aria-hidden");
   chooser.hidden = false;
   placeChooser();
   (
@@ -3998,6 +4056,8 @@ document.addEventListener(
       choiceMenu.valid()
     ) {
       closeChooser();
+      // Actions distinguish an option from a still-mounted toolbar trigger.
+      chooser.replaceChildren();
       return;
     }
     if (chooser.contains(e.target) && !option) return;
@@ -4230,16 +4290,35 @@ async function update(op, data) {
   await refresh(true);
   return r;
 }
+let copying;
+function clearCopy() {
+  if (!copying) return;
+  clearTimeout(copying.timer);
+  copying.source.removeAttribute("data-copied");
+  copying.label?.remove();
+  copying.status.textContent = "";
+  copying.status.hidden = copying.link;
+  copying = null;
+}
 async function copy(text, source) {
+  clearCopy();
+  const link = source.dataset.act === "copy-link";
+  const status = $(link ? "#modalStatus" : "#copyStatus");
+  const pending = (copying = { source, status, link });
+  const current = () =>
+    copying === pending &&
+    source.isConnected &&
+    modal.open === link &&
+    !discard.open &&
+    !source.closest("[hidden], [inert]");
   try {
     await navigator.clipboard.writeText(text);
-    toast("Copied");
   } catch {
-    if (source && !source.isConnected) return;
-    if (source?.id === "link") {
-      if (!modal.open) return;
-      source.focus();
-      source.select();
+    if (!current()) return;
+    clearCopy();
+    if (link) {
+      $("#link").focus();
+      $("#link").select();
       toast(
         "Clipboard access was denied. Copy the selected link manually.",
         true,
@@ -4253,7 +4332,24 @@ async function copy(text, source) {
     const field = $("#modal textarea");
     field.value = text;
     field.select();
+    return;
   }
+  if (!current()) return;
+  if (link) {
+    $("#modalError").hidden = true;
+    status.hidden = false;
+  } else {
+    if (!source.hasAttribute("aria-label"))
+      source.setAttribute("aria-label", source.textContent);
+    pending.label = document.createElement("span");
+    pending.label.className = "copyFeedback";
+    pending.label.setAttribute("aria-hidden", "true");
+    pending.label.textContent = "Copied";
+    source.append(pending.label);
+  }
+  source.dataset.copied = "";
+  status.textContent = link ? "Copied" : "Copied to clipboard";
+  pending.timer = setTimeout(clearCopy, 1500);
 }
 function inviteLink(key, kind = "invite", scope = "") {
   const device = kind === "login";
@@ -4277,8 +4373,11 @@ function inviteLink(key, kind = "invite", scope = "") {
       '" readonly id="link" value="' +
       esc(url) +
       '">' +
-      button("copy-link", "Copy link", "copy", "", "primary"),
+      '<div class="copyLink">' +
+      button("copy-link", "Copy link", "copy", "", "primary") +
+      "</div>",
   );
+  $(".copyLink").append($("#modalStatus"));
 }
 async function devices(form) {
   const rows = await api("devices");
@@ -7101,6 +7200,14 @@ async function act(key, value, size, trigger) {
     case "retry-route":
       if (startupRetry && auth) await navigate(startupRetry.id, true);
       break;
+    case "dismiss-error":
+      clearToast();
+      if (document.activeElement === document.body)
+        ($("#prompt").getClientRects().length
+          ? $("#prompt")
+          : $("#currentPlace")
+        )?.focus({ preventScroll: true });
+      break;
     case "close":
       await closeDialog();
       break;
@@ -7441,7 +7548,7 @@ async function act(key, value, size, trigger) {
       break;
     }
     case "copy-link":
-      await copy($("#link").value, $("#link"));
+      await copy($("#link").value, trigger);
       break;
     case "logout":
     case "logoutAll": {
@@ -7658,7 +7765,7 @@ async function act(key, value, size, trigger) {
     case "copy-event": {
       const event = state.events.find((e) => e.id === id);
       if (!event) return toast("This message is no longer available.");
-      await copy(event.text);
+      await copy(event.text, trigger);
       break;
     }
     case "edit":

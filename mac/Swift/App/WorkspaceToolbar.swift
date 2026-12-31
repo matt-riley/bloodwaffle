@@ -192,7 +192,8 @@ private struct ToolbarLocation: View {
                                 .lineLimit(1).truncationMode(.middle)
                         }
                         if !location.activity.isEmpty {
-                            ActivityMarks(labels: location.activity, foreground: Color(nsColor: .labelColor))
+                            ActivityMarks(labels: location.activity, foreground: Color(nsColor: .labelColor),
+                                          restored: store.restoredSnapshot)
                                 .fixtureTarget("sessionActivity")
                                 .layoutPriority(1)
                                 .onChange(of: location.activity) { _, labels in

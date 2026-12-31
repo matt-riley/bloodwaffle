@@ -194,10 +194,7 @@ struct DocumentEditor: View {
     }
 
     private var copyDraft: some View {
-        Button("Copy My Draft") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(draft.text, forType: .string)
-        }
+        CopyButton(title: "Copy My Draft", text: draft.text)
     }
 
     private func conflictActions(_ latest: Snapshot, _ current: Place) -> some View {

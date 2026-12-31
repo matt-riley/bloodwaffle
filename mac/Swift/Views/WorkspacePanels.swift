@@ -405,6 +405,7 @@ struct AwaitingApproval: View {
 struct UnsentRequests: View {
     let store: WorkspaceStore
     @State private var selected: UInt64?
+    @State private var copy = CopyFeedback()
     var body: some View {
         HStack {
             Label("Your access changed. Unsent requests stay on this Mac until you sign out.", systemImage: "lock")
@@ -413,15 +414,12 @@ struct UnsentRequests: View {
                 ForEach(store.unsentRequests.keys.sorted(), id: \.self) { id in
                     if let text = store.unsentRequests[id] {
                         Menu(String(text.prefix(44))) {
-                            Button("Copy text") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(text, forType: .string)
-                            }
+                            Button("Copy text") { copy.write(text) }
                             Button("Discard…", role: .destructive) { selected = id }
                         }
                     }
                 }
-            }.fixedSize()
+            }.fixedSize().modifier(CopyNotice(feedback: $copy))
         }
         .alert("Discard this request?", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
                presenting: selected) { id in

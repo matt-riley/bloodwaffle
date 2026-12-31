@@ -2,6 +2,8 @@ import SwiftUI
 import WaffleCore
 
 struct WorkspaceWork: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Bindable var store: WorkspaceStore
     let state: Snapshot
     let place: Place
@@ -11,6 +13,10 @@ struct WorkspaceWork: View {
     let workHeight: CGFloat
     @FocusState private var switchFocused: Bool
     @State private var conversationHeight: CGFloat = 520
+
+    private var paneAnimation: Animation? {
+        reduceMotion || reduceTransparency ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.2)
+    }
 
     private var hasReview: Bool { store.planPane != nil || ((store.showFiles || store.showChanges) && state.canReview) }
     private var hasPane: Bool { store.showingEditor || hasReview }
@@ -69,6 +75,7 @@ struct WorkspaceWork: View {
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { conversationHeight = $0 }
                     .opacity(showingConversation ? 1 : 0)
+                    .animation(paneAnimation, value: store.reviewSelected)
                     .allowsHitTesting(showingConversation)
                     .disabled(!showingConversation)
                     .accessibilityHidden(!showingConversation)
@@ -101,6 +108,7 @@ struct WorkspaceWork: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .opacity(showingReview ? 1 : 0)
+                        .animation(paneAnimation, value: store.reviewSelected)
                         .allowsHitTesting(showingReview)
                         .disabled(!showingReview)
                         .accessibilityHidden(!showingReview)
@@ -118,6 +126,7 @@ struct WorkspaceWork: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .opacity(showingEditor ? 1 : 0)
+                        .animation(paneAnimation, value: store.reviewSelected)
                         .allowsHitTesting(showingEditor)
                         .accessibilityHidden(!showingEditor)
                     }

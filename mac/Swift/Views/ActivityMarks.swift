@@ -5,6 +5,12 @@ struct ActivityMarks: View {
     let labels: [Activity]
     var sidebar = false
     var foreground: Color?
+    var restored = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var markOpacity = 1.0
+
+    private var canAnimate: Bool { !reduceMotion && !reduceTransparency && !sidebar }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -15,6 +21,18 @@ struct ActivityMarks: View {
         .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel(labels.map(\.rawValue).joined(separator: ", "))
         .help(labels.map(\.rawValue).joined(separator: ", "))
+        .onChange(of: labels) { previous, current in
+            guard canAnimate, !restored, previous.first == .working, current.first == .finished else {
+                markOpacity = 1
+                return
+            }
+            markOpacity = 0.45
+        }
+        .task(id: markOpacity) {
+            // Start the fade after SwiftUI has installed the finished mark.
+            guard markOpacity < 1, !Task.isCancelled else { return }
+            withAnimation(.timingCurve(0.2, 0, 0, 1, duration: 0.24)) { markOpacity = 1 }
+        }
     }
 
     private func marks(showText: Bool) -> some View {
@@ -30,6 +48,7 @@ struct ActivityMarks: View {
                     }
                     .fill(.foreground, style: FillStyle(eoFill: true))
                     .frame(width: 16, height: 16)
+                    .opacity(canAnimate && label == .finished ? markOpacity : 1)
                     .accessibilityHidden(true)
                     if showText || label == .unknown { Text(label.rawValue) }
                 }
