@@ -47,7 +47,7 @@ The app includes its own server. You can install both packages and use them toge
 
 Each CLI keg includes `NOTICE.txt` alongside `LICENSE`. The app carries the same notices in `Contents/Resources/NOTICE.txt`.
 
-Check the cask caveats for the version you install. The cask warns when its app is ad-hoc signed without Apple notarization. [Gatekeeper](https://support.apple.com/en-us/102445) may block it. You can [build locally](#build-from-source) or use the CLI with a browser. Releases with Developer ID signing require Apple notarization and Gatekeeper checks on Apple silicon. See the [signing policy](docs/mac-releases.md).
+Starting with [v0.2.7](https://github.com/matt-riley/bloodwaffle/releases/tag/v0.2.7), Mac releases are signed with Developer ID and notarised by Apple. The Homebrew cask installs the same app as the release archive. Open **Bloodwaffle** from Applications with Gatekeeper enabled. Earlier releases used ad-hoc signatures. See the [Mac release checks](docs/mac-releases.md#distribution-qualification-record).
 
 ## Run a binary
 
@@ -63,7 +63,7 @@ The first start creates **Workspace** with that folder and prints a private owne
 
 Bloodwaffle backs up the site before trimming history or upgrading its stored format. Run `./bloodwaffle backup` to keep an independent snapshot while the server is running. See [storage and recovery](docs/hosting.md#storage-and-recovery) for separate provider backups and [how to restore with an earlier release](docs/hosting.md#recover-after-an-upgrade).
 
-The **macOS** archive requires Apple silicon and macOS 26 or later. It also includes **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. When you quit the app that started the server, choose whether to keep it running for other clients and active turns. A client that attached to a running server exits without stopping it. The release archive and cask contain the same app. Ordinary CI builds are always ad-hoc signed.
+The **macOS** archive requires Apple silicon and macOS 26 or later. It also includes **Bloodwaffle.app**. It attaches to the local server or starts its own with `~/Bloodwaffle` as the initial project. When you quit the app that started the server, choose whether to keep it running for other clients and active turns. A client that attached to a running server exits without stopping it. Local builds and ordinary CI artifacts use ad-hoc signatures.
 
 ## Native Mac workspace
 

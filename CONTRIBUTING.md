@@ -87,6 +87,6 @@ The scanner is pinned to a full commit, which also fixes the digests of the file
 
 Conventional commits on `main` drive a Release Please pull request. Merging it creates a tagged draft. Publication requires a matching commit, version and three complete archives, with SHA-256 checksums. The Mac archive runs on Apple silicon before publication. The release check reports unresolved drafts, checks all uploaded digests and waits for any exact-commit rebuild or tap update. See [release recovery](docs/mac-releases.md#verify-or-retry-a-release).
 
-Maintainers can [enable Developer ID signing and Apple notarization](docs/mac-releases.md) for the Mac archive. When enabled, a failed signing or Gatekeeper check keeps the entire release in draft.
+Mac releases use [Developer ID signing and Apple notarisation](docs/mac-releases.md). The release workflow keeps all archives in draft if signing, notarisation, Gatekeeper assessment or the signed launch test fails. Local builds and pull request checks use ad-hoc signatures and need no Apple credentials.
 
 After publication, the [Homebrew workflow](.github/workflows/homebrew.yml) runs on the release tag. It checks the public downloads against `checksums.txt`, then updates the [formula and cask](https://github.com/matt-riley/homebrew-tools) with a short-lived tap token. To retry a failed tap update, rerun the Homebrew workflow on the latest published tag. An unchanged formula or cask is skipped.
