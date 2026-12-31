@@ -1,5 +1,7 @@
 # Mac releases
 
+[v0.2.7](https://github.com/matt-riley/bloodwaffle/releases/tag/v0.2.7) was the first Mac release signed with Developer ID and notarised by Apple. Signing is enabled for releases. The signing job signs the standalone CLI, bundled server and app with the hardened runtime and secure timestamps, submits them to Apple and staples the ticket to the app.
+
 The GitHub Actions repository variable [`MACOS_SIGNING`](https://github.com/matt-riley/bloodwaffle/settings/variables/actions) controls publication. Ordinary CI builds and local builds always use ad-hoc signatures.
 
 | Value | Release behaviour |
@@ -14,7 +16,7 @@ Review [the terminal library and its provenance](terminal-dependency.md) before 
 
 ## Prepare a signing identity
 
-Public distribution with Developer ID requires [Apple Developer Program membership](https://developer.apple.com/programs/). A free Apple developer account supports local builds. You can leave `MACOS_SIGNING` set to `disabled` indefinitely.
+Public distribution with Developer ID requires [Apple Developer Program membership](https://developer.apple.com/programs/). A free Apple developer account supports local builds.
 
 Use a trusted checkout on a Mac with Xcode, Node.js and the GitHub CLI. The credential helper targets `matt-riley/bloodwaffle`. Keep the Apple files outside the repository and do not put their contents in chat, logs or shell arguments.
 
@@ -96,15 +98,20 @@ To repeat the exercise on a verified, extracted archive on the matching Mac, run
 
 ### Distribution qualification record
 
-Before expanding the pilot, verify the signing environment, allowed branch, approval rules and Apple enrolment with the maintainer. Record the candidate tag, commit, signing workflow run and the tap revision. Use a fresh Apple silicon Mac or a disposable clean account.
+The [v0.2.7 release run](https://github.com/matt-riley/bloodwaffle/actions/runs/53006995214) built [6bcaf46](https://github.com/matt-riley/bloodwaffle/commit/6bcaf4693a4006735bdd3d89176aec12ebb1d0fb) with the [signing fix](https://github.com/matt-riley/bloodwaffle/pull/423) on `main`. The [Homebrew workflow](https://github.com/matt-riley/bloodwaffle/actions/runs/53008455921) published the [formula and cask](https://github.com/matt-riley/homebrew-tools/tree/7894bcd74be9483c5193d7863f614f94682ba9c6) with the same Mac archive SHA-256 as the release.
 
-| Evidence | Apple silicon |
+`bloodwaffle_darwin_arm64.tar.gz` SHA-256 is `f065f6e8794fd03720eac52e2b77dc75fe9b67fd2d680e5c06119f2d3bb06840`.
+
+| Evidence | Apple silicon, v0.2.7 |
 | --- | --- |
-| Published SHA-256 matches the signed launch receipt | Pending |
-| Apple accepted the submission and the stapled ticket validates | Pending |
-| Gatekeeper accepts a fresh browser download with quarantine intact | Pending |
-| Signed CLI, app navigation, terminal, Git review and shutdown pass | Pending |
-| Clean cask install opens normally and the warning matches the signature | Pending |
+| Published SHA-256 matches the signed launch receipt | Passed |
+| Apple accepted the submission and the stapled ticket validates | Passed |
+| [Credential-free signed launch](https://github.com/matt-riley/bloodwaffle/actions/runs/53006995214/job/164131560350) with CLI and server version checks, navigation, terminal, Git review and shutdown | Passed |
+| Homebrew upgrade from 0.1.9 on macOS 27.3.1 | Passed. Gatekeeper accepted the quarantined app as `Notarized Developer ID`. The workspace opened without a warning. |
+| Fresh browser download with quarantine intact | Pending |
+| Clean cask install on a fresh Mac or disposable account | Pending |
+
+Before expanding the pilot, record the remaining clean-install results and the [terminal dependency review](terminal-dependency.md) in [#132](https://github.com/matt-riley/bloodwaffle/issues/132). Keep quarantine enabled for both installation paths.
 
 Keep the qualification pending when the policy is disabled or credentials are unavailable. A missing policy must leave the candidate in draft. Exercise the policy and receipt failure paths offline with `node --test tests/{publish,signing,workflow}.test.mjs`.
 

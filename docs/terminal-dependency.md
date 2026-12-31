@@ -1,6 +1,6 @@
 # Mac terminal dependency review
 
-The native terminal uses a patched, prebuilt Ghostty library. Retain the reviewed input for the existing ad-hoc builds. The checks below establish download integrity and the declared source. Independent build provenance remains unresolved for wider Developer ID distribution. Keep [#132](https://github.com/matt-riley/bloodwaffle/issues/132) open until a maintainer accepts this evidence or verifies a controlled rebuild.
+The native terminal uses a patched, prebuilt Ghostty library. The [signed v0.2.7 release](mac-releases.md#distribution-qualification-record) includes this library. The checks below establish download integrity and the declared source. Independent build provenance remains unresolved. Keep [#132](https://github.com/matt-riley/bloodwaffle/issues/132) open until a maintainer accepts this evidence or verifies a controlled rebuild.
 
 ## Evidence for the locked build
 
