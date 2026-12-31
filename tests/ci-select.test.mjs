@@ -38,7 +38,7 @@ test("every tracked file is classified", () => {
   const expected = (file) => {
     if (
       /^(README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$|^docs\//.test(file) ||
-      /^tests\/(publish|signing|workflow|build|ci-select|web-activity)\.test\.mjs$/.test(
+      /^tests\/(publish|signing|workflow|build|ci-select|native-inputs|web-activity)\.test\.mjs$/.test(
         file,
       )
     )
@@ -131,6 +131,12 @@ test("changed files select the union of their domains", () => {
     sorted([...web, "container"]),
   );
   assert.deepEqual(route([change("web/app.js"), change("src/host.c")]), jobs);
+});
+
+test("an edit to the harness inputs test stays on lint-meta", () => {
+  assert.deepEqual(route([change("tests/native-inputs.test.mjs")]), [
+    "lint-meta",
+  ]);
 });
 
 test("renames cover both names and deletions count", () => {

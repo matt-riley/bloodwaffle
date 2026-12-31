@@ -31,7 +31,10 @@ const rules = [
   // Documentation is packaged, but no job depends on what it says.
   [/^(README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$/, meta],
   [/^docs\/.+\.(md|png|jpe?g|svg|webp|gif)$/, meta],
-  [/^tests\/(publish|signing|workflow|build|ci-select)\.test\.mjs$/, meta],
+  [
+    /^tests\/(publish|signing|workflow|build|ci-select|native-inputs)\.test\.mjs$/,
+    meta,
+  ],
   [/^tests\/web-activity\.test\.mjs$/, meta],
   // The Mac job runs these two as well.
   [/^tests\/(toolchain|terminal-dependency)\.test\.mjs$/, mac],
