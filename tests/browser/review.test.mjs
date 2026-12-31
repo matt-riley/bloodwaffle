@@ -585,6 +585,38 @@ test("review leaves the same message in view and ignores late file reads after s
   );
 });
 
+test("Changes only shows the tidy desk after a complete checkout read", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  const git = await repository(folder);
+  git("reset", "--hard", "HEAD");
+  await unlink(join(folder, "extra.txt"));
+  const panel = page.locator("#panel");
+  const scene = panel.locator(".scene");
+  await page.keyboard.press("Control+k");
+  await page.locator("#query").fill("> show changes");
+  await page.getByRole("option", { selected: true }).click();
+  await panel.getByText("No changes", { exact: true }).waitFor();
+  await scene.waitFor();
+  assert.equal(await scene.getAttribute("aria-hidden"), "true");
+  await writeFile(join(folder, ".env"), "private");
+  await click(panel, "Refresh");
+  await panel.getByText("Review incomplete").waitFor();
+  assert.ok(await scene.isHidden());
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op !== "changes")
+      return route.continue();
+    await route.fulfill({ json: { files: [], history: [] } });
+  });
+  await click(panel, "Refresh");
+  await panel.getByText("Review incomplete").waitFor();
+  assert.ok(await scene.isHidden());
+  await page.unroute("**/api");
+  await writeFile(join(folder, "new.txt"), "A real result");
+  await click(panel, "Refresh");
+  await panel.getByText("new.txt").waitFor();
+  assert.ok(await scene.isHidden());
+});
+
 test("Changes carries line references across hunks without sending the draft", async (t) => {
   const { page, folder } = await ownerPage(t);
   const git = await repository(folder);

@@ -290,8 +290,16 @@ struct WorkspaceSearchPanel: View {
                 .overlay {
                     if let error = results.error { Text(error).foregroundStyle(Reading.danger) }
                     else if items.isEmpty && !results.pending {
-                        ContentUnavailableView(input == .recent ? "No recent items" : "No accessible matches",
-                                               systemImage: "magnifyingglass")
+                        if case .places(let query) = input, active, query == results.query, results.hits.isEmpty {
+                            VStack(spacing: 0) {
+                                QuietScene(.tray)
+                                Text("No accessible matches").font(.headline).accessibilityAddTraits(.isHeader)
+                                Text("Try a shorter search.").foregroundStyle(Reading.secondary).padding(.top, 4)
+                            }
+                        } else {
+                            ContentUnavailableView(input == .recent ? "No recent items" : "No accessible matches",
+                                                   systemImage: "magnifyingglass")
+                        }
                     }
                 }
             }

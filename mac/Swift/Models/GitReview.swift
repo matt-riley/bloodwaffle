@@ -21,6 +21,13 @@ package struct RepositoryReview: Decodable, Sendable {
     package let nextOffset: UInt64?
     package let warning: String?
     package let repository: GitSnapshot?
+    package let statusComplete: Bool?
+
+    package var clean: Bool {
+        statusComplete == true && files.isEmpty && truncated != true && historyIncomplete != true &&
+            patchTruncated != true && warning?.isEmpty != false && repository?.partial != true &&
+            repository?.operation.isEmpty != false
+    }
 
     // A single XY status can describe two different patches. Conversely a
     // staged deletion and an untracked replacement can share a pathname.

@@ -350,32 +350,44 @@ struct Conversation: View {
 private struct ConversationWelcome: View {
     let store: WorkspaceStore
     let start: Snapshot.ConversationStart
-    private static let computer = Bundle.main.url(forResource: "computer", withExtension: "svg")
-        .flatMap { NSImage(contentsOf: $0) }
+    @Environment(\.conversationTextSize) private var textSize
+
+    private var showScene: Bool {
+        guard let state = store.detail, let place = state.current else { return false }
+        return place.isSpace && place.canWrite && start.recent.isEmpty && store.offline == nil &&
+            store.failedRoute == nil && state.storageWarning == nil && state.providerProblem == nil &&
+            !state.loading && state.pendingDecision == nil && state.pendingRequest == nil &&
+            store.draft?.text.isEmpty != false && store.draft?.attachments.isEmpty != false && textSize == .standard
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 8) {
-                if let computer = Self.computer {
-                    Image(nsImage: computer).resizable().interpolation(.none)
-                        .frame(width: 80, height: 64).accessibilityHidden(true)
-                } else {
-                    WaffleMark(size: .identity).accessibilityHidden(true)
-                }
-                Text(verbatim: start.title).font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
-                Text(verbatim: start.identity).foregroundStyle(Reading.secondary)
-                Text(verbatim: start.guidance).readingProse()
-                if !start.recent.isEmpty {
-                    Menu("Recent sessions", systemImage: "clock") {
-                        ForEach(start.recent) { session in
-                            Button(session.name) { store.select(session.id) }
-                        }
-                    }.fixedSize().disabled(!store.canNavigate).padding(.top, 4)
+        ViewThatFits(in: .vertical) {
+            if showScene {
+                VStack(spacing: 0) {
+                    QuietScene(.computer)
+                    guidance
                 }
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 480).frame(maxWidth: .infinity).padding(16)
-        }.defaultScrollAnchor(.center, for: .alignment)
+            ScrollView { guidance }.defaultScrollAnchor(.center, for: .alignment)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var guidance: some View {
+        VStack(spacing: 8) {
+            Text(verbatim: start.title).font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
+            Text(verbatim: start.identity).foregroundStyle(Reading.secondary)
+            Text(verbatim: start.guidance).readingProse()
+            if !start.recent.isEmpty {
+                Menu("Recent sessions", systemImage: "clock") {
+                    ForEach(start.recent) { session in
+                        Button(session.name) { store.select(session.id) }
+                    }
+                }.fixedSize().disabled(!store.canNavigate).padding(.top, 4)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 480).frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.bottom, 16)
     }
 }
 

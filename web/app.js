@@ -6835,6 +6835,15 @@ async function changes(commit = "", path = "") {
             : "") +
           "</div>"
         : "";
+    const clean =
+      !commit &&
+      r.statusComplete === true &&
+      !r.truncated &&
+      !r.historyIncomplete &&
+      !r.patchTruncated &&
+      !r.warning &&
+      !r.repository?.partial &&
+      !r.repository?.operation;
     el.innerHTML =
       "<h3>" +
       esc(title) +
@@ -6857,7 +6866,12 @@ async function changes(commit = "", path = "") {
             "</small>" +
             "</button>",
         )
-        .join("") || '<p class="blank">No changes</p>') +
+        .join("") ||
+        (commit
+          ? '<p class="blank">No changes</p>'
+          : clean
+            ? '<div class="blank"><div class="scene" aria-hidden="true"></div><h3>No changes</h3></div>'
+            : '<p class="blank">Review incomplete</p>')) +
       (r.truncated
         ? '<p class="blank">Showing the first 2,000 paths.</p>'
         : "") +
