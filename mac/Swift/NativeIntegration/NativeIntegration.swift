@@ -329,6 +329,8 @@ struct NativeIntegration {
 
         if runAgent {
         precondition(store.draft?.audience == .team)
+        precondition(store.detail?.conversationStart?.title == "New session in " + space.name)
+        store.draft?.text = "Review this together"
         var provider = NewProvider(name: "localtest", baseURL: server, models: "test-model, alternate", reasoning: true)
         for invalid in ["http://remote.invalid/v1", "https://user@remote.invalid", "http://127.0.0.1:80@other.invalid"] {
             provider.baseURL = invalid
@@ -343,6 +345,9 @@ struct NativeIntegration {
         }
         try await store.configure(provider.command(key: "$BW_TEST_PROVIDER_KEY"))
         try await wait("model list") { store.detail?.models == ["localtest/test-model", "localtest/alternate"] }
+        precondition(store.selection == space.id && store.draft?.text == "Review this together")
+        precondition(store.draft?.audience == .team, "Connecting a provider must not redirect a team draft")
+        store.discardComposer()
         precondition(store.draft?.audience == .agent)
         let cards = try await api.providers()
         precondition(cards.count == 1 && cards[0].credential && cards[0].models == ["test-model", "alternate"])
@@ -368,6 +373,7 @@ struct NativeIntegration {
         store.error = nil
         await store.send()
         try await wait("team session") { store.detail?.events.last?.text == "First message" }
+        precondition(store.detail?.conversationStart == nil)
         guard let room = store.detail?.current else { exit(1) }
         let inherited = try await api.settings(for: room)
         precondition(!inherited.coding.own && !inherited.coding.bash && inherited.coding.confirm && inherited.coding.maxLines == 500)

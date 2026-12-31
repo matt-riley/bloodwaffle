@@ -45,6 +45,10 @@ test("the server ships the browser review module", async (t) => {
 
 test("the web app serves each hinted icon at its intended size", async (t) => {
   const { base } = await setup(t);
+  const computer = await fetch(base + "/computer.svg");
+  assert.equal(computer.status, 200);
+  assert.equal(computer.headers.get("content-type"), "image/svg+xml");
+  assert.match(await computer.text(), /viewBox="0 0 60 48"/);
   const manifest = await (await fetch(base + "/manifest.webmanifest")).json();
   assert.deepEqual(
     manifest.icons.map((icon) => icon.src),

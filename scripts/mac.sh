@@ -110,7 +110,7 @@ else
 fi
 plutil -lint "$contents/Info.plist"
 sh scripts/notices.sh "$stage/legal"
-cp mac/Bloodwaffle.icns "$stage/legal/NOTICE.txt" "$contents/Resources/"
+cp mac/Bloodwaffle.icns web/computer.svg "$stage/legal/NOTICE.txt" "$contents/Resources/"
 codesign --force --sign - --timestamp=none "$contents/MacOS/bloodwaffle-server"
 codesign --force --sign - --timestamp=none "$app"
 sh scripts/check-mac-bundle.sh "$app" "$arch" "$stage/bloodwaffle" "$stage/legal/NOTICE.txt"

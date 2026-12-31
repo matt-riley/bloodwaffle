@@ -43,6 +43,11 @@ extension NativeIntegration {
         let who = visitor.detail!.who
         precondition(visitor.messages == nil && visitor.detail?.rows.map(\.id) == [child.id])
         precondition(visitor.detail?.current?.parent == 0 && !visitor.detail!.work && visitor.detail!.current?.role == 1)
+        precondition(visitor.detail?.conversationStart?.title == "One session")
+        precondition(visitor.detail?.conversationStart?.identity == "Partner · Viewer")
+        precondition(visitor.detail?.conversationStart?.recent.isEmpty == true)
+        precondition(visitor.detail?.conversationStart?.guidance == "Ask an Admin for permission to reply.")
+        precondition(owner.detail?.conversationStart?.recent.map(\.id) == [child.id])
         precondition(!visitor.canUseLocalFiles && !visitor.canConfigure && visitor.detail!.current?.canWrite == false)
         do {
             _ = try await visitor.gitBranches(project: child.id, folder: project)

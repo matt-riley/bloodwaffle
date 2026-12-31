@@ -231,6 +231,40 @@ package struct Snapshot: Decodable {
     package let online: [Peer]
     package var current: Place? { rows.first { $0.id == selected } }
 
+    package struct ConversationStart {
+        package let title, identity, guidance: String
+        package let recent: [Place]
+    }
+
+    // Use only the selected account's projection. A direct invitation may
+    // expose just one session, without its space or any model information.
+    package var conversationStart: ConversationStart? {
+        guard let place = current, place.isSpace || place.kind == "session",
+              events.isEmpty, !place.running else { return nil }
+        let guidance: String
+        if !place.active {
+            guidance = "This item is archived."
+        } else if !place.canWrite {
+            guidance = place.isSpace ? "Open a shared session or document in the sidebar." :
+                "Ask an Admin for permission to reply."
+        } else if !work {
+            guidance = place.isSpace ? "Message your team to start a session. You can then request an agent run for review." :
+                "Message the team or request an agent run for review."
+        } else if models.isEmpty && who == 1 && !loading && modelError.isEmpty {
+            guidance = "Message your team or connect a local or hosted model to run the agent."
+        } else if folder.isEmpty {
+            guidance = who == 1 ? "Choose a project folder in space settings to work with files." :
+                "Ask the owner to choose a project folder to work with files."
+        } else {
+            guidance = "Everyone in this session can read the conversation."
+        }
+        let recent = place.isSpace && place.active ? rows.filter { $0.active && $0.kind == "session" && $0.parent == place.id }
+            .sorted { $0.updated == $1.updated ? $0.id > $1.id : $0.updated > $1.updated }.prefix(3) : []
+        return ConversationStart(title: place.isSpace && place.canWrite ? "New session in " + place.name : place.name,
+            identity: name + " · " + (who == 1 ? "Owner" : WorkspaceRole.label(place.role)),
+            guidance: guidance, recent: Array(recent))
+    }
+
     package var canRequest: Bool { !work && current?.kind == "session" && current?.canWrite == true }
     package var awaitingReview: [Place] {
         work ? rows.filter { $0.canWrite && $0.kind == "session" && ($0.pending > 0 || $0.needsToolReview) }

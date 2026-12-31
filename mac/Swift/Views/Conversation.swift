@@ -179,15 +179,8 @@ struct Conversation: View {
         if place.kind == "document" || place.kind == "widget" {
             DocumentView(store: store, state: state, place: place)
         } else {
-            if state.events.isEmpty && !place.running {
-                VStack(spacing: 10) {
-                    WaffleMark(size: .identity)
-                    Text(place.isSpace ? "Start a session" : "Start the conversation")
-                        .font(.title2.bold())
-                    Text(place.isSpace ? "Your first message creates a session in \(place.name)." : "Messages are visible to everyone in this session.")
-                        .foregroundStyle(Reading.secondary).multilineTextAlignment(.center)
-                }
-                .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let start = state.conversationStart {
+                ConversationWelcome(store: store, start: start)
             } else {
                 let rows = TranscriptRow.rows(state.events)
                 ScrollViewReader { proxy in
@@ -351,6 +344,38 @@ struct Conversation: View {
                 Label("Read only", systemImage: "lock").foregroundStyle(Reading.secondary).padding()
             }
         }
+    }
+}
+
+private struct ConversationWelcome: View {
+    let store: WorkspaceStore
+    let start: Snapshot.ConversationStart
+    private static let computer = Bundle.main.url(forResource: "computer", withExtension: "svg")
+        .flatMap { NSImage(contentsOf: $0) }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                if let computer = Self.computer {
+                    Image(nsImage: computer).resizable().interpolation(.none)
+                        .frame(width: 80, height: 64).accessibilityHidden(true)
+                } else {
+                    WaffleMark(size: .identity).accessibilityHidden(true)
+                }
+                Text(verbatim: start.title).font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
+                Text(verbatim: start.identity).foregroundStyle(Reading.secondary)
+                Text(verbatim: start.guidance).readingProse()
+                if !start.recent.isEmpty {
+                    Menu("Recent sessions", systemImage: "clock") {
+                        ForEach(start.recent) { session in
+                            Button(session.name) { store.select(session.id) }
+                        }
+                    }.fixedSize().disabled(!store.canNavigate).padding(.top, 4)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 480).frame(maxWidth: .infinity).padding(16)
+        }.defaultScrollAnchor(.center, for: .alignment)
     }
 }
 

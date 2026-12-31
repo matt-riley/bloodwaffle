@@ -719,6 +719,9 @@ function signOut(message = "", remove = true) {
     "#where",
     "#attachment",
     "#shortcuts",
+    "#recentSessions",
+    "#welcomeContext",
+    "#welcomeAction",
     "#readOnly",
   ])
     setHTML($(selector), "");
@@ -758,7 +761,9 @@ function login(message = "", link = null, failed = false) {
   gate.hidden = false;
   const invite = link?.kind === "invite";
   gate.innerHTML =
-    '<section class="login"><img src="/waffle-24.svg" alt="" width="24" height="24"><h1>Bloodwaffle</h1>' +
+    '<section class="login"><h1><img src="/waffle-24.svg" alt="" width="24" height="24">Bloodwaffle</h1>' +
+    "<p>Discuss work with your team and supervise a coding agent.</p>" +
+    (link ? "<strong>" + esc(location.host) + "</strong>" : "") +
     (message && !failed ? '<p class="error">' + esc(message) + "</p>" : "") +
     (link?.kind === "login"
       ? "<p>Only continue if you or the owner created this link for your account. It works once and expires after 15 minutes.</p><form>" +
@@ -766,31 +771,36 @@ function login(message = "", link = null, failed = false) {
         "</form>"
       : invite
         ? (auth
-            ? "<p>Accept this invitation with the account you’re signed in to.</p><form>"
+            ? "<p>Accept as " +
+              (state
+                ? "<strong>" + esc(state.name) + "</strong>"
+                : "the current account") +
+              ". Wrong account? Go back to your workspace and sign out first.</p><form>"
             : "<p>Choose the name your teammates will see.</p><form>" +
               input("Your name")) +
           submit("Accept invitation") +
           "</form>"
-        : "<p>Open the link you received or paste it below.</p><form>" +
-          input("Sign-in or invitation link", "link") +
+        : '<form><label>Sign-in or invitation link<input name="link" type="password" autocomplete="off" required></label>' +
           submit("Sign in") +
           "</form><p>Hosting Bloodwaffle? Run this on the server for a private owner link.</p><code>bloodwaffle login</code>") +
     (auth ? button("return", "Back to workspace", "back") : "") +
     "</section>";
-  if (failed) loginError($("#gate form input, #gate form button"), message);
+  const first = $("#gate form input, #gate form button");
+  if (failed) loginError(first, message);
+  else first.focus();
   $("#gate form").onsubmit = (e) => {
     e.preventDefault();
     const data = new FormData(e.target);
     if (link) run(() => join(link, data.get("name") || ""));
     else {
+      const field = e.target.elements.namedItem("link");
+      field.value = "";
       try {
         const url = new URL(data.get("link"));
         if (url.origin !== location.origin || !parseLink(url.hash))
           throw new Error();
         run(() => boot(url.hash));
       } catch {
-        const field = e.target.elements.namedItem("link");
-        field.value = "";
         loginError(
           field,
           "Paste the full link for this server, including everything after #.",
@@ -867,7 +877,15 @@ async function join(link, name = "") {
     if (e.status === 401 && link.kind === "invite") {
       signOut();
       login(e.message, link, true);
-    } else login(e.message, null, true);
+    } else
+      login(
+        e.message +
+          (e.status === 410 && link.kind !== "owner"
+            ? " Ask the sender for a new link."
+            : ""),
+        null,
+        true,
+      );
   } finally {
     if (joining === link) joining = null;
   }
@@ -1885,6 +1903,37 @@ function render(unchangedRows = false, unchangedDocument = false) {
   const canWrite = p && p.role >= 2 && p.active;
   $("#room").classList.toggle("start", Boolean(start));
   $("#welcome").hidden = !start || !canWrite;
+  const recent = $("#recentSessions");
+  const sessions =
+    start && p.active
+      ? (state.children.get(p.id) || [])
+          .filter((child) => child.kind === "session")
+          .sort((a, b) => b.updated - a.updated || b.id - a.id)
+          .slice(0, 3)
+      : [];
+  recent.hidden = !sessions.length;
+  setHTML(
+    recent,
+    sessions.length
+      ? '<span class="dim">Recent sessions</span>' +
+          sessions
+            .map(
+              (s) =>
+                '<a href="#' +
+                s.id +
+                '" class="ellipsis" aria-label="Resume ' +
+                esc(s.name) +
+                '">' +
+                esc(s.name) +
+                "</a>",
+            )
+            .join("")
+      : "",
+  );
+  if (!start || !canWrite) {
+    setHTML($("#welcomeContext"), "");
+    setHTML($("#welcomeAction"), "");
+  }
   $("#transcript").hidden = p?.kind !== "session";
   $("#document").hidden = !doc;
   $("#widget").hidden = !applet;
@@ -1943,22 +1992,44 @@ const starters = [
     text: "Where are the tests for this project? Show me how to run a single test and the full suite.",
   },
 ];
-function renderWelcome(canRun, setup) {
+function renderWelcome(p, canRun, setup) {
   const chat = mode === "message";
+  setHTML(
+    $("#welcomeContext"),
+    "New session in <strong>" +
+      esc(p.name) +
+      "</strong> · " +
+      esc(state.name) +
+      " · " +
+      (owner() ? "Owner" : names[p.role]),
+  );
   $("#welcome h2").textContent = chat
     ? "Start a conversation"
     : setup
       ? "Set up your workspace"
       : "What shall we build?";
   const hint = $("#welcome p");
-  hint.textContent = !canRun
-    ? "Send a message to start a session. From there, you can request an agent run."
-    : setup
-      ? owner()
-        ? "Connect a model to start coding, or message your team without one."
-        : "Ask the owner to connect a model. You can still message your team."
-      : "";
+  if (!canRun)
+    hint.textContent =
+      "Send a message to start a session. You can then request an agent run for review.";
+  else if (setup) {
+    hint.textContent = owner()
+      ? "Connect a local or hosted model to run the agent, or start with your team."
+      : "Ask the owner to connect a model.";
+  } else if (chat)
+    hint.textContent = "Everyone in this session can read your message.";
+  else if (!state.folder)
+    hint.textContent = owner()
+      ? "Choose a project folder in the space settings to work with files."
+      : "Ask the owner to choose a project folder to work with files.";
+  else hint.textContent = "";
   hint.hidden = !hint.textContent;
+  setHTML(
+    $("#welcomeAction"),
+    setup && canRun
+      ? button("mode", "Write a team message", "chat", "message", "outline")
+      : "",
+  );
 }
 const planningDraft = () => /^\/plan(?:\s|$)/.test(prompt.value.trim());
 const audienceLabel = (p) =>
@@ -2079,9 +2150,16 @@ function renderComposer(p) {
   if (!prompt.value && mode === "prompt") modeTurn = "";
   trackPrompt();
   const setup = mode === "prompt" && !p.running && !state.models.length;
-  if (!isRoom) renderWelcome(canRun, setup);
+  if (!isRoom) renderWelcome(p, canRun, setup);
   const ideas = $("#starters");
-  ideas.hidden = isRoom || mode !== "prompt" || setup;
+  ideas.hidden =
+    mode !== "prompt" ||
+    setup ||
+    !canRun ||
+    !state.folder ||
+    p.running ||
+    !!p.pending ||
+    (isRoom && !!state.events.length);
   if (!ideas.hidden)
     setHTML(
       ideas,
@@ -2596,14 +2674,35 @@ function renderChat(p, saved) {
   const layout =
     '<div class="committed" data-room="' +
     p.id +
-    '"></div><div class="blank">Start the conversation.</div>' +
+    '"></div><div class="blank"></div>' +
     '<div class="runReview"></div>' +
     '<article class="entry live"><div class="author"><img width="20" height="20" alt="" src="/waffle-20.svg"><h2>Bloodwaffle</h2><small><span class="liveStep"></span><span role="timer" aria-live="off"></span></small></div>' +
     '<div class="body"></div><details><summary>Progress</summary><pre></pre></details></article>';
   setHTML(el, layout);
   const changed = renderEvents(el.firstElementChild, p);
   setHTML(el.querySelector(".runReview"), reviewHTML(p));
-  el.querySelector(".blank").hidden = p.running || !!state.events.length;
+  const blank = el.querySelector(".blank");
+  blank.hidden = p.running || !!state.events.length;
+  const introduction =
+    !p.active || p.role < 2
+      ? "No messages yet."
+      : worker(p)
+        ? "Start the conversation. Everyone in this session can read it."
+        : "Message the team or request an agent run for review.";
+  setHTML(
+    blank,
+    blank.hidden
+      ? ""
+      : "<strong>" +
+          esc(p.name) +
+          "</strong><br>" +
+          esc(state.name) +
+          " · " +
+          (owner() ? "Owner" : names[p.role]) +
+          "<p>" +
+          introduction +
+          "</p>",
+  );
   const tail = el.lastElementChild;
   tail.hidden = !p.running;
   if (p.running && !document.hidden && connected)
@@ -5789,9 +5888,16 @@ async function act(key, value, size, trigger) {
       }
       break;
     }
-    case "return":
-      await navigate(2, true);
+    case "return": {
+      // Reopen the conversation, or its space after leaving a document.
+      // A directly shared item may have no visible parent.
+      const current = item();
+      const parent = ["document", "widget"].includes(current?.kind)
+        ? space(current)
+        : null;
+      await navigate(parent?.id || selected || 2, true);
       break;
+    }
     case "hit": {
       const [target, event] = value.split("-").map(Number);
       if (!(await navigate(target))) break;

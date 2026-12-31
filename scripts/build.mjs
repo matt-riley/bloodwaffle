@@ -53,6 +53,7 @@ const files = [
   "reading.js",
   "plan.js",
   "review.js",
+  "computer.svg",
 ];
 const source = [
   "namespace bloodwaffle",
