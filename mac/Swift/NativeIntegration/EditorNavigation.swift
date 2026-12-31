@@ -8,6 +8,8 @@ extension NativeIntegration {
                 (text as NSString).substring(with: $0.range)
             }
         }
+        let markdown = "# Heading 🧇\n- [x] Review `notes`\n> Comment\nordinary #1"
+        precondition(tokens(markdown, "source.md", .type) == ["#", "- [x]", "`notes`", ">"])
         let rust = "fn choose<'a>(s: &'a str) { let c = '🧇'; let d = 'x'; let q = '\\''; } // café"
         precondition(tokens(rust, "lib.rs", .string) == ["'🧇'", "'x'", "'\\''"], "Rust lifetimes consumed code")
         precondition(tokens(rust, "lib.rs", .keyword) == ["fn", "let", "let", "let"])

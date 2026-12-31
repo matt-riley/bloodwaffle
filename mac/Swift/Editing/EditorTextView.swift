@@ -7,6 +7,9 @@ package struct EditorTextView: NSViewRepresentable {
     package let focusOnOpen: Bool
     package var path: String?
     package var readOnly = false
+    package var markdown = false
+    package var label: String?
+    package var focusRequest = 0
     package var jump: SourceJump?
     package var focusOnJump = true
     package var reportPosition: ((String) -> Void)?
@@ -16,6 +19,7 @@ package struct EditorTextView: NSViewRepresentable {
 
     package final class Coordinator: NSObject, NSTextViewDelegate {
         package var report: ((String) -> Void)?
+        var focusRequest = 0
         private var pending: Task<Void, Never>?
 
         package func undoManager(for view: NSTextView) -> UndoManager? {
@@ -41,6 +45,15 @@ package struct EditorTextView: NSViewRepresentable {
         context.coordinator.report = reportPosition
         let (scroll, view) = Self.makeBuffer(text: text, path: path, editable: !readOnly && enabled,
                                              delegate: context.coordinator)
+        if markdown {
+            view.syntax = SourceSyntax(language: "markdown")
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.minimumLineHeight = 19
+            view.defaultParagraphStyle = paragraph
+            view.textStorage?.addAttribute(.paragraphStyle, value: paragraph,
+                                           range: NSRange(location: 0, length: view.string.utf16.count))
+            view.typingAttributes[.paragraphStyle] = paragraph
+        }
         view.changed = { text = $0 }
         view.status = { mode = $0 }
         view.setVim(vim, focus: focusOnOpen)
@@ -80,17 +93,28 @@ package struct EditorTextView: NSViewRepresentable {
     package func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? WorkspaceTextView else { return }
         view.isEditable = !readOnly && enabled
-        if view.vim != vim { view.setVim(vim, focus: true) }
+        if !enabled && view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
+        if let label { view.setAccessibilityLabel(label) }
+        if focusRequest != context.coordinator.focusRequest {
+            context.coordinator.focusRequest = focusRequest
+            if enabled { view.window?.makeFirstResponder(view) }
+        }
+        if view.vim != vim { view.setVim(vim, focus: enabled && !readOnly) }
         if readOnly { view.updatePreview(text, in: scroll) }
         view.navigate(to: jump, focus: focusOnJump)
     }
-    package init(text: Binding<String>, vim: Bool, mode: Binding<String>, focusOnOpen: Bool, path: String? = nil, readOnly: Bool = false, jump: SourceJump? = nil, focusOnJump: Bool = true, reportPosition: ((String) -> Void)? = nil) {
+    package init(text: Binding<String>, vim: Bool, mode: Binding<String>, focusOnOpen: Bool, path: String? = nil,
+                 readOnly: Bool = false, markdown: Bool = false, label: String? = nil, focusRequest: Int = 0,
+                 jump: SourceJump? = nil, focusOnJump: Bool = true, reportPosition: ((String) -> Void)? = nil) {
         self._text = text
         self.vim = vim
         self._mode = mode
         self.focusOnOpen = focusOnOpen
         self.path = path
         self.readOnly = readOnly
+        self.markdown = markdown
+        self.label = label
+        self.focusRequest = focusRequest
         self.jump = jump
         self.focusOnJump = focusOnJump
         self.reportPosition = reportPosition

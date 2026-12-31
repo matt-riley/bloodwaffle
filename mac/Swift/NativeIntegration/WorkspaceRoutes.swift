@@ -220,17 +220,31 @@ extension NativeIntegration {
         precondition(copy.text == "My local draft" && copy.dirty && copy.version == 5)
         copy.updateBase(historyStore.detail!, reload: true)
         precondition(copy.text == phrase + " newer" && !copy.dirty)
+        var reviewed = DocumentDraft(id: doc.id, version: 5, text: copy.text)
+        reviewed.text = "Retain this draft"
+        let compared = historyStore.detail!
+        _ = try await api.perform(Command(op: "edit", id: doc.id, version: 5, text: phrase + " another revision"))
+        historyStore.refresh()
+        try await eventually("newer comparison") { historyStore.detail?.current?.version == 6 }
+        reviewed.updateBase(compared, reload: false)
+        precondition(reviewed.version == 5 && reviewed.text == "Retain this draft")
+        do {
+            try await historyStore.saveDocument(reviewed)
+            preconditionFailure("An undisclosed newer revision was overwritten")
+        } catch ClientError.rejected {}
+        reviewed.updateBase(historyStore.detail!, reload: false)
+        precondition(reviewed.version == 6 && reviewed.dirty && reviewed.text == "Retain this draft")
         let participant = WorkspaceStore(api: collaborator)
         defer { participant.close() }
         participant.select(doc.id)
         try await eventually("allowed edit") { participant.detail?.current?.canEditDocument == true }
         _ = try await api.perform(Command(op: "grant", id: doc.id, subject: participant.snapshot!.who, role: 1))
         do {
-            try await participant.restoreRevision(id: doc.id, from: 2, current: 5, text: "Second")
+            try await participant.restoreRevision(id: doc.id, from: 2, current: 6, text: "Second")
             preconditionFailure("Restore succeeded after edit access was removed")
         } catch ClientError.rejected {}
-        let head = try await api.history(id: doc.id, version: 5)
-        precondition(head.versions.count == 5 && head.text == phrase + " newer")
+        let head = try await api.history(id: doc.id, version: 6)
+        precondition(head.versions.count == 6 && head.text == phrase + " another revision")
         let secret = try await api.perform(Command(op: "create", id: 2, name: "Private", kind: "document", text: phrase))
         let matches = try await viewerAPI.search(phrase)
         precondition(matches.contains { $0.id == doc.id } && !matches.contains { $0.id == secret.id })

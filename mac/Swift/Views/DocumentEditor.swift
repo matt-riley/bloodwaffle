@@ -7,7 +7,22 @@ struct DocumentEditor: View {
     @State private var reload = false
     @State private var bufferID = UUID()
     @State private var failure: String?
-    @State private var preview = false
+    @State private var pane = Pane.draft
+    @State private var focusRequest = 0
+    @State private var reloadTarget: Snapshot?
+    @State private var width: CGFloat = 0
+    private enum Pane { case draft, preview, shared, history }
+    @State private var keepSourceVisible = false
+    private var split: Bool { width >= 732 }
+    private var selection: Binding<Pane> {
+        Binding(get: { keepSourceVisible ? .draft : pane }, set: { selected in
+            keepSourceVisible = false
+            pane = selected
+        })
+    }
+    private var preview: Bool { pane == .preview }
+    private var showDraft: Bool { split || pane == .draft || keepSourceVisible }
+    private var readOnly: Bool { store.detail?.current.map(draft.canSave(in:)) != true }
     @State private var discard = false
     @AppStorage("VimMotions") private var vim = false
     @State private var mode = "NORMAL"
@@ -40,15 +55,15 @@ struct DocumentEditor: View {
                 if draft.isNew {
                     Text(draft.isWidget ? "New widget" : "New document").font(.headline)
                     DocumentNameField(label: draft.isWidget ? "Widget name" : "Document name", text: $draft.name)
+                        .disabled(readOnly)
                 } else {
-                    Text(verbatim: draft.name).font(.headline).lineLimit(1)
+                    Text(verbatim: draft.name).font(.title2.bold()).lineLimit(1).accessibilityAddTraits(.isHeader)
                     Text("v\(draft.version)").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Toggle("Vim", isOn: $vim)
                     .toggleStyle(.button).help("Vim motions in the editor")
-                    .disabled(preview)
-                if !draft.isWidget { Toggle("Preview", isOn: $preview).toggleStyle(.button) }
+                    .disabled(!showDraft || readOnly)
             }
             PendingToolReview(store: store)
             if draft.isWidget {
@@ -59,55 +74,33 @@ struct DocumentEditor: View {
                 }
             }
             if draft.isNew && store.detail?.current?.canShare == true { PrivateCreation(isolated: $draft.isolated) }
-            HStack(alignment: .top, spacing: 12) {
-                if let latest, let current = latest.current {
-                    VStack(alignment: .leading) {
-                        Text("Latest · v\(current.version)").bold()
-                        if draft.isWidget { WidgetSource(text: latest.text) }
-                        else { SourceText(text: latest.text) }
-                        HStack {
-                            Button("Copy My Draft") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(draft.text, forType: .string)
-                            }
-                            Button("Reload Shared Text…") { reload = true }
-                        }
-                        Button("Keep My Text and Merge Against v\(current.version)") {
-                            draft.updateBase(latest, reload: false)
-                            failure = nil
-                        }
-                        .alert("Replace your draft with v\(current.version)?", isPresented: $reload) {
-                            Button("Cancel", role: .cancel) {}
-                            Button("Reload Shared Text", role: .destructive) {
-                                draft.updateBase(latest, reload: true)
-                                bufferID = UUID()
-                                failure = nil
-                            }
-                        }
-                    }
+            if !draft.isWidget || latest != nil {
+                Picker("Document pane", selection: selection) {
+                    Text(latest == nil ? "Source" : "My draft").tag(Pane.draft)
+                    if !draft.isWidget { Text("Preview").tag(Pane.preview) }
+                    if let version = latest?.current?.version { Text("Shared v\(version)").tag(Pane.shared) }
+                    if !draft.isNew && !draft.isWidget { Text("History").tag(Pane.history) }
                 }
-                VStack(alignment: .leading) {
-                    if latest != nil { Text("Your draft").bold() }
-                    if preview && !draft.isWidget {
-                        ScrollView {
-                            MarkdownText(source: draft.text)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding()
-                        }.background(.background)
-                    } else {
-                        EditorTextView(text: $draft.text, vim: vim, mode: $mode,
-                                         focusOnOpen: !draft.isNew, path: draft.isWidget ? "widget.html" : nil).id(bufferID)
-                    }
-                }
+                .pickerStyle(.segmented).labelsHidden()
+                .accessibilityLabel("Document pane")
             }
-            if latest != nil {
-                Label("A newer version is available. Merge its changes into your draft before updating the base.",
+            if let latest, let current = latest.current {
+                Label("Shared v\(current.version) is available. Review it before saving.",
                       systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(Reading.attention)
+                conflictActions(latest, current)
+            } else if readOnly {
+                HStack {
+                    Text("Editing is unavailable.").foregroundStyle(Reading.danger)
+                    copyDraft
+                }
             }
+            editor
             if let error = failure ?? store.offline {
                 Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
             }
             HStack {
-                if vim && !preview {
+                if vim && showDraft {
                     Text(mode).font(.system(.caption, design: .monospaced).bold())
                         .foregroundStyle(Color.accentColor)
                     Text("i insert · Esc normal").font(.caption).foregroundStyle(.secondary)
@@ -125,7 +118,18 @@ struct DocumentEditor: View {
             }
         }
         .padding(18)
-        .frame(minWidth: 660, idealWidth: 780, minHeight: 440, idealHeight: 550)
+        .frame(minWidth: draft.isWidget ? 660 : 0, idealWidth: 780, minHeight: draft.isWidget ? 440 : 0, idealHeight: 550)
+        .foregroundStyle(Reading.text)
+        .background(Reading.canvas)
+        .onChange(of: latest?.current?.version, initial: true) { _, version in
+            if let version {
+                if split || pane != .draft { pane = .shared }
+                AccessibilityNotification.Announcement("Shared revision \(version) is available. Review it before saving.").post()
+            } else if pane == .shared { pane = .draft }
+        }
+        .onChange(of: pane) { _, new in
+            if new == .draft { focusRequest += 1; keepSourceVisible = false }
+        }
         .disabled(store.busy || store.reviewingClose)
         .onChange(of: store.closeTabRequest) {
             guard !store.busy && !store.reviewingClose else { return }
@@ -136,6 +140,94 @@ struct DocumentEditor: View {
             Button("Save", action: save).disabled(!canSave)
             Button("Keep editing", role: .cancel) {}
             Button("Discard", role: .destructive) { store.editor = nil }
+        }
+    }
+
+    private var editor: some View {
+        GeometryReader { proxy in
+            let side = split ? (proxy.size.width - 12) / 2 : proxy.size.width
+            let comparing = pane != .draft
+            ZStack(alignment: .leading) {
+                EditorTextView(text: $draft.text, vim: vim, mode: $mode,
+                               focusOnOpen: !draft.isNew, path: draft.isWidget ? "widget.html" : nil,
+                               markdown: !draft.isWidget, label: latest == nil ? "Source" : "My draft",
+                               focusRequest: focusRequest)
+                    .id(bufferID)
+                    .frame(width: split && comparing ? side : proxy.size.width)
+                    .opacity(showDraft ? 1 : 0)
+                    .allowsHitTesting(showDraft)
+                    .accessibilityHidden(!showDraft)
+                    .disabled(readOnly || !showDraft)
+                if comparing {
+                    inspection
+                        .frame(width: side, height: proxy.size.height)
+                        .offset(x: split ? side + 12 : 0)
+                        .opacity(keepSourceVisible ? 0 : 1)
+                        .allowsHitTesting(!keepSourceVisible)
+                        .accessibilityHidden(keepSourceVisible)
+                }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
+            let wide = next >= 732
+            if width == 0 && wide {
+                if latest != nil { pane = .shared }
+                else if !draft.isWidget { pane = .preview }
+            } else if split && !wide {
+                // Capture focus before hiding a control. A later onChange would
+                // see the already-disabled AppKit field and lose the selection.
+                keepSourceVisible = (store.window?.firstResponder as? WorkspaceTextView)?.isEditable == true
+            } else if wide { keepSourceVisible = false }
+            width = next
+        }
+    }
+
+    @ViewBuilder private var inspection: some View {
+        if pane == .shared, let latest, let current = latest.current {
+            if draft.isWidget { WidgetSource(text: latest.text) }
+            else { SourceText(text: latest.text, label: "Shared v\(current.version)") }
+        } else if pane == .history, let place = store.detail?.current {
+            HistoryView(store: store, place: place, inline: true)
+        } else if preview {
+            DocumentPreview(text: draft.text)
+        }
+    }
+
+    private var copyDraft: some View {
+        Button("Copy My Draft") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(draft.text, forType: .string)
+        }
+    }
+
+    private func conflictActions(_ latest: Snapshot, _ current: Place) -> some View {
+        HStack {
+            copyDraft
+            Button("Keep My Text") {
+                draft.updateBase(latest, reload: false)
+                failure = nil
+            }
+            .help("Merge against v\(current.version)")
+            .disabled(readOnly)
+            Button("Reload Shared Text…") {
+                reloadTarget = latest
+                reload = true
+            }
+            .disabled(readOnly)
+        }
+        .alert("Replace your draft with v\(reloadTarget?.current?.version ?? current.version)?",
+               isPresented: $reload, presenting: reloadTarget) { target in
+            Button("Cancel", role: .cancel) {}
+            Button("Reload Shared Text", role: .destructive) {
+                guard let current = store.detail?.current, draft.canSave(in: current),
+                      target.current?.version == current.version else {
+                    failure = "The shared version changed. Review it before reloading."
+                    return
+                }
+                draft.updateBase(target, reload: true)
+                bufferID = UUID()
+                failure = nil
+            }
         }
     }
 
@@ -167,6 +259,10 @@ private struct DocumentNameField: NSViewRepresentable {
         field.setAccessibilityLabel(label)
         field.usesSingleLineMode = true
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        Task { @MainActor [weak field] in
+            guard let field, let window = field.window, field.isEnabled else { return }
+            window.makeFirstResponder(field)
+        }
         return field
     }
 

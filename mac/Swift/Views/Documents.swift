@@ -45,51 +45,92 @@ struct DocumentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(widget ? "Source v\(place.version)" : "v\(place.version)").monospacedDigit().foregroundStyle(.secondary)
-                Button("History", systemImage: "clock.arrow.circlepath") { history = true }
-                    .disabled(store.offline != nil)
+                if !widget {
+                    Text(verbatim: place.name).font(.title2.bold()).lineLimit(1).accessibilityAddTraits(.isHeader)
+                }
+                Text(widget ? "Source v\(place.version)" : "v\(place.version)").monospacedDigit().foregroundStyle(Reading.secondary)
                 Spacer()
-                Toggle("Source", isOn: $source).toggleStyle(.button)
+                if widget {
+                    Button("History", systemImage: "clock.arrow.circlepath") { history = true }
+                        .disabled(store.offline != nil)
+                    Toggle("Source", isOn: $source).toggleStyle(.button)
+                }
                 if place.canEditSource {
-                    Button("Edit", systemImage: "pencil") {
-                        store.editor = DocumentDraft(id: place.id, kind: widget ? .widget : .document,
-                                                     version: place.version, name: place.name, text: state.text)
-                    }.keyboardShortcut("e").disabled(store.busy)
+                    Button("Edit", systemImage: "pencil", action: edit)
+                        .keyboardShortcut("e").disabled(store.busy || store.offline != nil)
                 }
             }
-            if !widget { PlanControls(store: store, state: state) }
+            if !widget {
+                Picker("Document pane", selection: $source) {
+                    Text("Preview").tag(false)
+                    Text("Source").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                .accessibilityLabel("Document pane")
+                Button(history ? "Close History" : "History", systemImage: "clock.arrow.circlepath") { history.toggle() }
+                    .disabled(store.offline != nil && !history)
+                PlanControls(store: store, state: state)
+            }
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
-        .sheet(isPresented: $history) { HistoryView(store: store, place: place) }
+        .sheet(isPresented: Binding(get: { widget && history }, set: { history = $0 })) {
+            HistoryView(store: store, place: place)
+        }
         Divider()
         if widget && source {
             WidgetSource(text: state.text)
         } else if widget {
             WidgetView(store: store, state: state)
+        } else if history {
+            HistoryView(store: store, place: place, inline: true)
+        } else if state.text.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("This document is empty.").foregroundStyle(Reading.secondary)
+                if place.canEditSource {
+                    Button("Start writing", action: edit).disabled(store.busy || store.offline != nil)
+                }
+            }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else if source {
-            SourceText(text: state.text)
+            SourceText(text: state.text, label: "Source v\(place.version)")
         } else {
-            ScrollView {
-                MarkdownText(source: state.text)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(24)
-            }
+            DocumentPreview(text: state.text)
         }
+    }
+
+    private func edit() {
+        guard store.canNavigate, !store.busy, store.offline == nil,
+              store.detail?.current?.id == place.id, place.canEditSource else { return }
+        store.editor = DocumentDraft(id: place.id, kind: widget ? .widget : .document,
+                                     version: place.version, name: place.name, text: state.text)
+    }
+}
+
+struct DocumentPreview: View {
+    let text: String
+    var body: some View {
+        ScrollView {
+            MarkdownText(source: text, document: true)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(24)
+        }
+        .accessibilityLabel("Preview")
+        .background(Reading.canvas)
     }
 }
 
 struct SourceText: View {
     let text: String
+    var label = "Source"
+
     var body: some View {
-        ScrollView {
-            Text(verbatim: text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-        }.background(.background)
+        EditorTextView(text: .constant(text), vim: false, mode: .constant(""), focusOnOpen: false,
+                       readOnly: true, markdown: true, label: label)
     }
 }
 
 struct HistoryView: View {
     let store: WorkspaceStore
     let place: Place
+    var inline = false
     @Environment(\.dismiss) private var dismiss
     @State private var version: UInt64?
     @State private var versions: [DocumentHistory.Edition] = []
@@ -112,7 +153,7 @@ struct HistoryView: View {
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Text(current?.name ?? "History").font(.headline).lineLimit(1)
+                if !inline { Text(current?.name ?? "History").font(.headline).lineLimit(1) }
                 Spacer()
                 if !versions.isEmpty, let item = current {
                     Picker("Version", selection: Binding(get: { version ?? item.version }, set: { version = $0 })) {
@@ -120,18 +161,18 @@ struct HistoryView: View {
                             let date = Date(timeIntervalSince1970: Double(edition.time) / 1000)
                             Text("v\(edition.version) · \(date.formatted())").tag(edition.version)
                         }
-                    }.fixedSize().disabled(saving)
+                    }.disabled(saving)
                 }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
+                if !inline { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving) }
             }
             if current == nil { ContentUnavailableView("Item unavailable", systemImage: "lock") }
             else if let text {
                 if place.kind == "widget" { WidgetSource(text: text) }
-                else { SourceText(text: text) }
+                else { SourceText(text: text, label: "History v\(version ?? current?.version ?? 0)") }
             }
             else if failure == nil { ProgressView(); Spacer() }
             if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
-            if let item = current, item.canEditSource, let text, let version, version < item.version {
+            if let item = current, item.canEditSource, let text, let version, version < item.version, !store.editing {
                 HStack {
                     Text("Current revision is v\(item.version)").foregroundStyle(.secondary)
                     Spacer()
@@ -142,7 +183,7 @@ struct HistoryView: View {
                 }
             }
         }
-        .padding(20).frame(width: 640, height: 480)
+        .padding(inline ? 8 : 20).frame(width: inline ? nil : 640, height: inline ? nil : 480)
         .interactiveDismissDisabled(saving)
         .alert("Restore an earlier revision?", isPresented: $confirming, presenting: restore) { selection in
             Button("Cancel", role: .cancel) {}

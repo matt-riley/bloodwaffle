@@ -35,6 +35,11 @@ package struct SourceSyntax: Sendable {
         var line = "//"
         var blocks = true
         switch ext {
+        case "markdown", "md":
+            language = "Markdown"
+            words = ""
+            line = ""
+            blocks = false
         case "blood":
             language = "Blood"
             words += " namespace fn needs fails fail mut move match service extern loop str test derive use u8 u32 u64 i32 i64 f64"
@@ -81,6 +86,12 @@ package struct SourceSyntax: Sendable {
     }
 
     package func spans(_ text: String) -> [Span] {
+        if language == "Markdown" {
+            let pattern = #"(?m)^ {0,3}(?:#{1,6}|>|[-+*](?: +\[[ xX]\])?)(?= +)|`[^`\n]+`"#
+            let re = try? NSRegularExpression(pattern: pattern)
+            let range = NSRange(location: 0, length: text.utf16.count)
+            return re?.matches(in: text, range: range).map { Span(style: .type, range: $0.range) } ?? []
+        }
         let source = Array(text.utf16)
         let marker = Array(comment.utf16)
         var result: [Span] = []
