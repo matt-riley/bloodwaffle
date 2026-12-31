@@ -30,7 +30,12 @@ struct WorkspaceView: View {
                             PaneDivider(title: "Sidebar", width: layout.sidebar,
                                         range: WorkspaceGeometry.sidebarRange, direction: 1, preference: $store.geometry.sidebarWidth)
                         }
-                        if let detail = store.detail, let place = detail.current {
+                        if let draft = store.editor, !draft.isWidget {
+                            DocumentEditor(store: store, initial: draft)
+                                .environment(\.conversationTextSize, store.conversationTextSize)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .id(draft.id)
+                        } else if let detail = store.detail, let place = detail.current {
                             WorkspaceWork(store: store, state: detail, place: place, layout: layout, workHeight: proxy.size.height)
                                 .id(WorkspaceScope(account: state.who, instance: store.instance, selection: place.id))
                         } else if !store.navigating && !state.rows.contains(where: \.active) {
@@ -113,7 +118,8 @@ struct WorkspaceView: View {
                 }.padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }
         }
-        .sheet(item: $store.editor) { draft in
+        .sheet(item: Binding(get: { store.editor?.isWidget == true ? store.editor : nil },
+                             set: { if store.editor?.isWidget == true { store.editor = $0 } })) { draft in
             DocumentEditor(store: store, initial: draft)
         }
         .sheet(isPresented: $store.showJoin) { JoinWorkspace(store: store) }

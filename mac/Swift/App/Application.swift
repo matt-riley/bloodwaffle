@@ -476,7 +476,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func closeTabOrWindow() {
         guard !savingToQuit, let key = NSApp.keyWindow else { return }
-        if let store = windows[key], store.editorFocused {
+        if let store = windows[key], store.editorFocused || store.editor?.isWidget == false {
             store.closeTabRequest += 1
         } else if let parent = key.sheetParent, let store = windows[parent], store.editor != nil {
             store.closeTabRequest += 1

@@ -5,6 +5,8 @@ struct MarkdownText: View {
     @Environment(\.conversationTextSize) private var textSize
     let source: String
     var streaming = false
+    var document = false
+    @ScaledMetric(relativeTo: .body) private var documentSize: CGFloat = 16
     private typealias Paragraph = NativeMarkdown.Paragraph
 
     var body: some View {
@@ -14,7 +16,7 @@ struct MarkdownText: View {
                 switch blocks[index] {
                 case .paragraph(let value): paragraph(value)
                 case .table(let grid): table(grid)
-                case .plain(let text): Text(verbatim: text).readingProse()
+                case .plain(let text): prose(Text(verbatim: text))
                 }
             }
         }
@@ -22,6 +24,13 @@ struct MarkdownText: View {
         .foregroundStyle(Reading.text)
         .tint(Reading.link)
         .environment(\.openURL, OpenURLAction { NativeMarkdown.canOpen($0) ? .systemAction : .discarded })
+    }
+
+    @ViewBuilder private func prose(_ text: Text) -> some View {
+        if document {
+            text.font(.system(size: documentSize * textSize.scale))
+                .lineSpacing(6 * textSize.scale)
+        } else { text.readingProse() }
     }
 
     private func paragraph(_ value: Paragraph) -> some View {
@@ -40,7 +49,7 @@ struct MarkdownText: View {
                         .scaled(by: textSize.scale))
                     .accessibilityAddTraits(.isHeader)
             } else {
-                Text(inline(value.text)).readingProse()
+                prose(Text(inline(value.text)))
             }
         }
         .fixedSize(horizontal: false, vertical: true)

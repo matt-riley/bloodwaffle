@@ -884,12 +884,18 @@ private extension BundleInteraction {
     func verifyDocument(id: UInt64) async throws {
         let draft = DocumentDraft(id: id, name: "Original", text: "Body")
         store.editor = draft
-        host(DocumentEditor(store: store, initial: draft))
+        store.sidebarVisible = true
+        store.detailsVisible = false
+        window.contentView = NSHostingView(rootView: WorkspaceView(store: store))
+        window.setContentSize(NSSize(width: 1190, height: 780))
         try await wait("Document fields did not load.") {
-            control(NSTextField.self, in: window.contentView) != nil &&
+            control(NSTextField.self, in: window.contentView) { $0.placeholderString == "Document name" } != nil &&
                 control(WorkspaceTextView.self, in: window.contentView)?.window === window
         }
-        guard let title = control(NSTextField.self, in: window.contentView),
+        try await wait("New document name did not receive focus.") {
+            control(NSTextField.self, in: window.contentView) { $0.placeholderString == "Document name" }?.currentEditor() != nil
+        }
+        guard let title = control(NSTextField.self, in: window.contentView, matching: { $0.placeholderString == "Document name" }),
               let body = control(WorkspaceTextView.self, in: window.contentView),
               let scroll = body.enclosingScrollView, window.makeFirstResponder(body) else {
             throw ClientError.rejected("Could not focus the document.")
@@ -897,6 +903,17 @@ private extension BundleInteraction {
         body.insertText("Edited ", replacementRange: NSRange(location: 0, length: 0))
         body.breakUndoCoalescing()
         try await wait("Document edit did not reach the draft.") { store.editor?.text == "Edited Body" }
+        let selected = NSRange(location: 2, length: 3)
+        body.setSelectedRange(selected)
+        for width in [CGFloat(810), CGFloat(1190)] {
+            window.setContentSize(NSSize(width: width, height: 520))
+            try await wait("Resizing lost the document selection or its preview.") {
+                let work = store.workPlacement(width).work
+                let expected = work < 768 ? work - 36 : (work - 48) / 2
+                return abs(scroll.frame.width - expected) < 2 && body.window === window &&
+                    window.firstResponder === body && body.selectedRange() == selected && body.tabUndo.canUndo
+            }
+        }
         guard window.makeFirstResponder(title), let field = title.currentEditor() as? NSTextView,
               field.undoManager !== body.undoManager, field.string == draft.name else {
             throw ClientError.rejected("The title and document share undo state.")
