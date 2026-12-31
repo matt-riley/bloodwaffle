@@ -3,7 +3,7 @@ FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e79042
 
 ARG TARGETARCH
 ARG NODE_VERSION=24.24.0
-ARG BLOOD_VERSION=0.0.23
+ARG BLOOD_VERSION=0.0.28
 
 RUN env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
       sh -ec 'apt-get update && apt-get install -y --no-install-recommends \
@@ -24,8 +24,8 @@ RUN set -eu; \
 
 RUN set -eu; \
     case "$TARGETARCH" in \
-      amd64) blood_arch=x86_64; blood_sha=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a ;; \
-      arm64) blood_arch=arm64; blood_sha=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e ;; \
+      amd64) blood_arch=x86_64; blood_sha=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;; \
+      arm64) blood_arch=arm64; blood_sha=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;; \
       *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     curl -fLsS --retry 3 "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-${blood_arch}.tar.gz" -o /tmp/blood.tar.gz; \
