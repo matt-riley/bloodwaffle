@@ -25,6 +25,8 @@ rehearse() {
     tar -xf "$stage/source.tar" -C "$source_dir"
     (
       cd "$source_dir"
+      # Both pinned releases predate the minimum pin for automatic selection in Blood 0.0.28.
+      export BLOOD_TOOLCHAIN=0.0.23 BLOOD_TOOLCHAIN_AUTO=1
       npm ci --ignore-scripts --no-audit --no-fund
       blood pkg fetch
       npm run build
