@@ -8,6 +8,8 @@ import {
   btn,
   click,
   ownerPage,
+  newPage,
+  setup,
 } from "./helpers.mjs";
 
 async function directory(t) {
@@ -96,6 +98,33 @@ test("copy is limited to issuance and expired invitations cannot be withdrawn", 
   await click(page, "Share");
   await page.getByText(/Participant · Expired/).waitFor();
   assert.equal(await btn(page, "Revoke link").count(), 0);
+});
+
+test("owner sharing distinguishes a known capacity from a missing limit", async (t) => {
+  const { base, link } = await setup(t);
+  const page = await newPage(t, { locale: "de-DE" });
+  page.setDefaultTimeout(6500);
+  let maxGrants = 20000;
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op !== "share") return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.capacity.grants = 12345;
+    json.capacity.maxGrants = maxGrants;
+    return route.fulfill({ response, json });
+  });
+  await page.goto(base + "/#owner=" + link);
+  for (const [limit, label] of [
+    [20000, "12.345 of 20.000 explicit roles in this workspace"],
+    [undefined, "12.345 explicit roles in this workspace · limit unknown"],
+  ]) {
+    maxGrants = limit;
+    await click(page, "Share");
+    const panel = page.getByRole("dialog");
+    await panel.getByText(label, { exact: true }).waitFor();
+    await panel.getByText("Your access · Owner · Workspace owner").waitFor();
+    await page.keyboard.press("Escape");
+  }
 });
 
 test("filtered accounts, membership conflicts and machine access retain their target", async (t) => {

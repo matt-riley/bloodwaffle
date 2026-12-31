@@ -105,7 +105,7 @@ struct AccessPanelView: View {
                     }
                 }.formStyle(.grouped)
                 HStack {
-                    Button("Reload", systemImage: "arrow.clockwise") { perform { try await editor.load() } }
+                    Button("Reload access", systemImage: "arrow.clockwise") { perform { try await editor.load() } }
                         .focused($focus, equals: .reload)
                     if let failure, editor.panel != nil {
                         Text(failure).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -177,9 +177,9 @@ struct AccessPanelView: View {
                 ForEach(WorkspaceRole.allCases.dropFirst(), id: \.self) { role in Text(role.title).tag(role) }
             }
             Text(invitationRole.explanation).font(.callout).foregroundStyle(.secondary)
-            Button("Create Invitation…", systemImage: "link") {
+            Button("Create invitation link…", systemImage: "link") {
                 issue(.invite, target: item.id, description: item.name + " · " + invitationRole.title)
-            }.accessibilityLabel("Create \(invitationRole.title) invitation for \(item.name)")
+            }.accessibilityLabel("Create invitation link for \(item.name) · \(invitationRole.title)")
         } footer: {
             Text("A single-use link lasts 24 hours and grants no machine access.")
         }
@@ -197,12 +197,12 @@ struct AccessPanelView: View {
                                     .font(.callout).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Withdraw…", role: .destructive) {
+                            Button("Revoke link…", role: .destructive) {
                                 review = Review(title: "Withdraw \(role) invitation to \(item.name)?",
                                     description: "The link expiring on \(expiry) will stop working. Existing members keep their access.",
                                     action: "Withdraw", command: Command(op: "withdraw", id: item.id, subject: invitation.id),
                                     destructive: true)
-                            }.accessibilityLabel("Withdraw \(role) invitation to \(item.name), \(expiry)")
+                            }.accessibilityLabel("Revoke link for \(role) invitation to \(item.name), \(expiry)")
                         }
                     }
                 }
@@ -353,7 +353,11 @@ struct AccessPanelView: View {
                     if group.members.isEmpty {
                         Button("Remove group…", role: .destructive) { remove(group) }
                     }
-                } label: { Label("\(group.name) · \(group.members.count)", systemImage: "person.3") }
+                } label: {
+                    let count = group.members.count
+                    Label("\(group.name) · \(count.formatted()) " + (count == 1 ? "member" : "members"), systemImage: "person.3")
+                        .monospacedDigit()
+                }
             }
         }
     }
@@ -367,7 +371,9 @@ struct AccessPanelView: View {
 
     private func failed(_ error: Error) {
         if case ClientError.expired = error { store.refresh() }
-        if !(error is CancellationError) { failure = error.localizedDescription }
+        guard !(error is CancellationError) else { return }
+        failure = editor.panel == nil ? "Could not load access. Reload access to try again." :
+            "Could not confirm the access change. Reload access to check current permissions."
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {

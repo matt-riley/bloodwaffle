@@ -93,7 +93,7 @@ test("two browsers compare exact draft and shared text before adopting a new bas
     await page.getByLabel("Shared v2", { exact: true }).inputValue(),
     "Remote text\n\n**Shared**",
   );
-  await click(page, "Use the shared version");
+  await click(page, "Use the shared revision");
   await click(page, "Keep editing");
   assert.equal(await source.inputValue(), draft);
   await click(page, "Continue editing my draft");
@@ -108,10 +108,10 @@ test("two browsers compare exact draft and shared text before adopting a new bas
     (await api(token, { op: "history", id: 3 })).versions.at(-1).version,
     3,
   );
-  await click(page, "Version history");
+  await click(page, "History");
   await page.getByRole("button", { name: /Revision 2 ·/ }).click();
   assert.equal(
-    await page.getByLabel("Previous version").inputValue(),
+    await page.getByLabel("Previous revision").inputValue(),
     "Remote text\n\n**Shared**",
   );
   await click(page, "Restore as new revision");
@@ -144,7 +144,7 @@ test("a delayed history response cannot replace a different document", async (t)
   const pending = page.waitForRequest(
     (r) => r.url().endsWith("/api") && r.postDataJSON().op === "history",
   );
-  await click(page, "Version history");
+  await click(page, "History");
   await pending;
   try {
     await click(page, "Other notes");
@@ -153,10 +153,7 @@ test("a delayed history response cannot replace a different document", async (t)
     gate.resolve();
   }
   await received;
-  assert.equal(
-    await page.getByRole("region", { name: "Version history" }).count(),
-    0,
-  );
+  assert.equal(await page.getByRole("region", { name: "History" }).count(), 0);
   assert.equal(await btn(page, "Restore as new revision").count(), 0);
   await click(page, "Edit");
   assert.equal(await page.getByLabel("Edit document").inputValue(), "");
@@ -170,7 +167,7 @@ test("an archive disables a reviewed restore and leaves the unsaved draft intact
   await click(page, "Edit");
   const source = page.getByLabel("Edit document");
   await source.fill("Keep these notes");
-  await click(page, "Version history");
+  await click(page, "History");
   await page.getByRole("button", { name: /Revision 1 ·/ }).click();
   await click(page, "Restore as new revision");
   await click(page, "Keep editing");

@@ -159,7 +159,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(p, "Settings");
     await click(p, "Devices");
     allowApiFailure(mobile, "state", 401);
-    await click(p, "Sign out");
+    await click(p, "Sign out device");
     await mobile.locator("#gate").waitFor({ state: "visible", timeout: 5400 });
   } catch (e) {
     await capture(p, "failure-setup").catch(() => {});
@@ -286,6 +286,52 @@ test("the composer reviews a lost team message before retrying without creating 
     (await api(token, { op: "state", id: sessions[0].id })).events.length,
     1,
   );
+});
+
+test("the participant audience explains delivery and later provider history", async (t) => {
+  const { page, base, api, requests } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const { id } = await api(owner, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Team",
+  });
+  const guest = await api("", {
+    op: "join",
+    token: (await api(owner, { op: "invite", id, role: 2 })).token,
+    name: "Alex",
+  });
+  const peer = await anotherDevice(t, page, base + "/#" + id, guest.token);
+  const audience = peer.locator("#audience button");
+  for (const [label, consequence] of [
+    ["Message team", "Session history may reach the provider later."],
+    ["Request a run", "Someone with machine access must approve it."],
+    [
+      "Request a plan",
+      "Someone with machine access must approve read-only planning.",
+    ],
+  ]) {
+    await audience.press("Enter");
+    const menu = peer.getByRole("menu");
+    assert.equal(await btn(menu, "Ask agent").count(), 0);
+    await click(menu, label);
+    assert.equal(await audience.innerText(), label);
+    const hint = await peer.locator("#audienceHint").innerText();
+    assert.ok(hint.includes(consequence), hint);
+  }
+  await audience.press("Enter");
+  await click(peer.getByRole("menu"), "Message team");
+  await peer.locator("#prompt").fill("Read this first.");
+  await click(peer, "Send");
+  const message = peer.locator(".entry.message");
+  await message.getByText("Read this first.").waitFor();
+  assert.match(await message.innerText(), /Team message/);
+  assert.equal(
+    await message.locator(".avatar").getAttribute("aria-hidden"),
+    "true",
+  );
+  assert.equal(requests.length, 0);
 });
 
 test("manual skills are offered as leading commands and show their expansion in the transcript", async (t) => {

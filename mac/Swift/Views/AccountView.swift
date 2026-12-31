@@ -13,7 +13,7 @@ struct AccountView: View {
     @State private var signOut: SignOut?
 
     private enum SignOut: String {
-        case device = "Sign Out", all = "Sign Out Everywhere"
+        case device = "Sign out", all = "Sign out on all devices"
     }
 
     var body: some View {
@@ -23,7 +23,7 @@ struct AccountView: View {
                     LabeledContent("Server", value: store.api.origin)
                     HStack {
                         TextField("Display name", text: $name)
-                        Button("Save") { saveProfile() }
+                        Button("Save name") { saveProfile() }
                             .disabled(name == original || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } footer: {
@@ -34,31 +34,32 @@ struct AccountView: View {
                         HStack(spacing: 10) {
                             Image(systemName: device.pending ? "key" : "desktopcomputer")
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: (device.pending ? "Unused link for " : "") +
+                                Text(verbatim: (device.pending ? "Unused sign-in link for " : "") +
                                      (device.name.isEmpty ? "Signed-in device" : device.name) + (device.current ? " · This device" : ""))
                                     .font(.headline)
-                                if device.created != 0 { Text("Created " + date(device.created)).font(.caption) }
+                                if device.created != 0 { Text("Signed in " + date(device.created)).font(.caption) }
                                 Text("Expires " + date(device.expires)).font(.caption).foregroundStyle(.secondary)
-                            }
+                            }.monospacedDigit()
                             Spacer()
                             if !device.current {
-                                Button(device.pending ? "Revoke…" : "Sign Out…", role: .destructive) { revoke = device }
+                                Button(device.pending ? "Revoke link…" : "Sign out device…", role: .destructive) { revoke = device }
+                                    .accessibilityLabel((device.pending ? "Revoke link" : "Sign out device") + " · " + device.name)
                             }
                         }
                     }
                     HStack {
-                        Button("Create Sign-In Link…", systemImage: "link") {
+                        Button("Sign in on another device…", systemImage: "link") {
                             perform(.link)
                         }
                         Spacer()
-                        Button("Reload") { perform(.reload) }
+                        Button("Reload devices") { perform(.reload) }
                     }
                 }
                 Section {
                     HStack {
-                        Button("Sign Out…") { reviewSignOut(.device) }.fixtureTarget("signOut")
+                        Button("Sign out…") { reviewSignOut(.device) }.fixtureTarget("signOut")
                         Spacer()
-                        Button("Sign Out Everywhere…", role: .destructive) { reviewSignOut(.all) }
+                        Button("Sign out on all devices…", role: .destructive) { reviewSignOut(.all) }
                     }
                 } footer: {
                     Text("Finish edits and send or discard drafts in the affected windows first. Signing out clears saved conversation drafts for this identity.")
@@ -77,14 +78,14 @@ struct AccountView: View {
         .alert(revoke?.pending == true ? "Revoke this unused link?" : "Sign out this device?",
                isPresented: Binding(get: { revoke != nil }, set: { if !$0 { revoke = nil } }), presenting: revoke) { device in
             Button("Cancel", role: .cancel) {}
-            Button(device.pending ? "Revoke Link" : "Sign Out Device", role: .destructive) {
+            Button(device.pending ? "Revoke link" : "Sign out device", role: .destructive) {
                 perform(.revoke(device))
             }
         } message: { device in
             Text(device.pending ? "The link will no longer work." :
                  "This ends the device’s session, its terminals and active turns. Unsent work on that device may be lost.")
         }
-        .alert((signOut?.rawValue ?? "Sign Out") + "?",
+        .alert((signOut?.rawValue ?? "Sign out") + "?",
                isPresented: Binding(get: { signOut != nil }, set: { if !$0 { signOut = nil } }), presenting: signOut) { action in
             Button("Cancel", role: .cancel) {}
             Button(action.rawValue, role: .destructive) {
@@ -137,10 +138,19 @@ struct AccountView: View {
                 }
                 if let current = result.devices { devices = current }
                 if let link = result.link { issued = IssuedLink(link: link, target: state.name) }
-                failure = result.warning
+                if result.warning != nil {
+                    failure = "Could not refresh the devices list. Reload devices to check their status."
+                }
             } catch {
-                failure = error.localizedDescription
-                if case .profile = action { navigation?.finishSave(success: false) }
+                switch action {
+                case .profile:
+                    failure = "Could not save your name. Check your name and try again."
+                    navigation?.finishSave(success: false)
+                case .reload: failure = "Could not load devices. Reload devices to try again."
+                case .revoke: failure = "Could not confirm the device change. Reload devices to check its status."
+                case .link: failure = "Could not create a sign-in link. Reload devices to check for unused links."
+                case .signOut: failure = error.localizedDescription
+                }
             }
         }
     }

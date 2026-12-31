@@ -217,7 +217,8 @@ struct Composer: View {
     }
 
     private func deliveryMenu(_ draft: Draft) -> some View {
-        Menu {
+        let label = draft.plan.map { $0.label + " · Read-only" } ?? (draft.needsPlanReview ? "Review plan" : draft.audience.rawValue)
+        return Menu {
             if state.canReview && place.running && state.live.turn?.isEmpty == false {
                 mode(.steer, draft)
                 mode(.followUp, draft)
@@ -241,10 +242,9 @@ struct Composer: View {
             }
             mode(.team, draft)
         } label: {
-            Text(draft.plan.map { $0.label + " · Read-only" } ?? (draft.needsPlanReview ? "Review plan" : draft.audience.rawValue))
+            Text(label)
         }
-        .fixedSize().accessibilityLabel("Send to")
-        .accessibilityValue(draft.plan.map { $0.label + " · Read-only" } ?? draft.audience.rawValue)
+        .fixedSize().accessibilityLabel("Audience · " + label).accessibilityHint(draft.audience.hint)
     }
 
     private func mode(_ audience: Audience, _ draft: Draft) -> some View {
@@ -329,6 +329,12 @@ struct Composer: View {
                         HStack(spacing: 5) {
                             if item.pending { ProgressView().controlSize(.small) }
                             Text(verbatim: item.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 170)
+                            if case .document(_, let revision) = item.source {
+                                Text("v\(revision)").monospacedDigit()
+                            }
+                            if let size = item.sizeLabel() {
+                                Text(verbatim: size).font(textSize.metadata).monospacedDigit().foregroundStyle(Reading.secondary)
+                            }
                             Button { store.removeAttachment(item.id) } label: { Image(systemName: "xmark.circle.fill") }
                                 .accessibilityLabel("Remove \(item.name)").buttonStyle(.plain)
                         }
@@ -401,17 +407,6 @@ private extension Audience {
         case .followUp: "Queue a follow-up…"
         }
     }
-
-    var hint: String {
-        switch self {
-        case .agent: "Conversation history may reach the model provider."
-        case .team: "Everyone in the session sees this. No model request."
-        case .request: "Everyone in this session sees your request. Someone with machine access must approve it."
-        case .requestPlan: "Visible to everyone in this session. A teammate must approve read-only planning."
-        case .steer: "Guide the next step and skip pending tool calls."
-        case .followUp: "Send after the current turn finishes."
-        }
-    }
 }
 
 private struct ModelMenu: View {
@@ -459,7 +454,7 @@ private struct ModelMenu: View {
             if let limits = state.options(model: model)?.limits { Text(limits) }
             if let usage = state.usage, usage.contextWindow > 0 {
                 Menu("Last request and usage") {
-                    ForEach(usage.details, id: \.title) { group in
+                    ForEach(usage.details(), id: \.title) { group in
                         Section(group.title) {
                             ForEach(group.items, id: \.self) { Text(verbatim: $0) }
                         }

@@ -254,8 +254,9 @@ private struct Inspector: View {
                         if let space = detail.space, space.active {
                             field("Space", space.name, "folder")
                         }
-                        if detail.canReview && !detail.folder.isEmpty {
-                            projectFolder(detail.folder)
+                        if detail.canReview {
+                            if detail.folder.isEmpty { field("Project folder", "Unavailable", "folder.badge.gearshape") }
+                            else { projectFolder(detail.folder) }
                         }
                         if item.canWrite && detail.work {
                             let model = store.draft?.model ?? detail.model
@@ -263,9 +264,8 @@ private struct Inspector: View {
                             if let limits = detail.options(model: model)?.limits {
                                 field("Model limits", limits, "gauge.with.dots.needle.67percent")
                             }
-                            if let usage = detail.usage, usage.contextWindow > 0 {
-                                field("Token usage", usage.summary, "chart.bar")
-                            }
+                            let usage = detail.usage.flatMap { $0.contextWindow > 0 ? $0.summary : nil }
+                            field("Token usage", usage ?? "No context estimate available.", "chart.bar")
                             if state.who == 1 {
                                 Button("Agent settings…") { store.openSettings(.defaults) }
                                     .buttonStyle(.link).disabled(!store.canConfigure)
@@ -321,7 +321,7 @@ private struct Inspector: View {
     private func field(_ title: String, _ value: String, _ symbol: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Label(title, systemImage: symbol).font(.subheadline).foregroundStyle(.secondary)
-            Text(verbatim: value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: value).monospacedDigit().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

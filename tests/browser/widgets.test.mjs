@@ -160,8 +160,8 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   const edit = (version, text) => api(token, { op: "edit", id, version, text });
   await edit(1, "<p>Theirs</p>");
   allowApiFailure(page, "edit", 409);
-  await click(page, "Save version");
-  const latest = page.getByLabel("Latest shared version");
+  await click(page, "Save revision");
+  const latest = page.getByLabel("Latest shared revision");
   await latest.waitFor();
   assert.equal(await latest.inputValue(), "<p>Theirs</p>");
   assert.equal(await editor.inputValue(), "<p>Mine</p>");
@@ -169,7 +169,7 @@ test("widget drafts survive dismissals and compare concurrent edits before savin
   await editor.fill("<p>Both</p>");
   await edit(2, "<p>Newer</p>");
   allowApiFailure(page, "edit", 409);
-  await click(page, "Save version");
+  await click(page, "Save revision");
   await latest.waitFor();
   assert.equal(await latest.inputValue(), "<p>Newer</p>");
   await click(page, "Continue editing my draft");
@@ -340,7 +340,7 @@ test("losing access elsewhere preserves this draft, widget and document attachme
   );
   assert.equal(await page.locator("#prompt").inputValue(), "Keep this");
   assert.equal(
-    await page.locator("#attachment button").textContent(),
+    await page.locator("#attachment button .ellipsis").textContent(),
     "Welcome · v1",
   );
 });

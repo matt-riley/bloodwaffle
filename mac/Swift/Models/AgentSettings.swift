@@ -193,20 +193,25 @@ extension ModelOptions {
     }
 }
 
+private func quantity(_ count: UInt64, _ unit: String, locale: Locale) -> String {
+    count.formatted(.number.locale(locale)) + " " + unit + (count == 1 ? "" : "s")
+}
+
 package struct UsageTotals: Decodable {
     package let requests, inputReports, outputReports, cachedReports, creationReports: UInt64
     package let inputTokens, outputTokens, cachedTokens, creationTokens: UInt64
 
-    package func details(_ title: String, last: Bool = false) -> UsageDetails {
+    package func details(_ title: String, last: Bool = false, locale: Locale) -> UsageDetails {
         var items: [String] = []
-        if !last { items.append("\(requests) " + (requests == 1 ? "request" : "requests")) }
+        if !last { items.append(quantity(requests, "request", locale: locale)) }
         func add(_ name: String, _ count: UInt64, _ reports: UInt64, required: Bool = false) {
             if reports == 0 {
-                if required { items.append("unknown " + name) }
+                if required { items.append("unknown " + name + " tokens") }
                 return
             }
-            let coverage = reports < requests ? " (\(reports)/\(requests) reported)" : ""
-            items.append("\(count) \(name)" + coverage)
+            let format = IntegerFormatStyle<UInt64>().locale(locale)
+            let coverage = reports < requests ? " (\(reports.formatted(format))/\(requests.formatted(format)) reported)" : ""
+            items.append(quantity(count, name + " token", locale: locale) + coverage)
         }
         add("input", inputTokens, inputReports, required: true)
         add("output", outputTokens, outputReports, required: true)
@@ -228,7 +233,7 @@ package struct ModelUsage: Decodable {
     package let inputKnown, outputKnown, cachedKnown, creationKnown: Bool?
     package let turn, session: UsageTotals?
 
-    package var details: [UsageDetails] {
+    package func details(locale: Locale = .current) -> [UsageDetails] {
         let latest = UsageTotals(requests: 1,
                                  inputReports: inputKnown == true || inputTokens > 0 ? 1 : 0,
                                  outputReports: outputKnown == true || outputTokens > 0 ? 1 : 0,
@@ -236,18 +241,21 @@ package struct ModelUsage: Decodable {
                                  creationReports: creationKnown == true || (creationTokens ?? 0) > 0 ? 1 : 0,
                                  inputTokens: inputTokens, outputTokens: outputTokens,
                                  cachedTokens: cachedTokens, creationTokens: creationTokens ?? 0)
-        var lines = [latest.details("Last request", last: true)]
-        if let turn, turn.requests > 0 { lines.append(turn.details("Turn")) }
-        if let session, session.requests > 0 { lines.append(session.details("Session")) }
-        var budget = ["\(estimatedInput)", "\(contextWindow) context", "\(outputLimit) output limit"]
-        if omitted != 0 { budget.append("\(omitted) older messages omitted") }
-        if shortened != 0 { budget.append("\(shortened) tool results shortened") }
+        var lines = [latest.details("Last request", last: true, locale: locale)]
+        if let turn, turn.requests > 0 { lines.append(turn.details("Turn", locale: locale)) }
+        if let session, session.requests > 0 { lines.append(session.details("Session", locale: locale)) }
+        let output = outputLimit > 0 ? quantity(outputLimit, "token", locale: locale) : "unknown"
+        var budget = [quantity(estimatedInput, "token", locale: locale),
+                      "Context window " + quantity(contextWindow, "token", locale: locale),
+                      "Output limit " + output]
+        if omitted != 0 { budget.append(quantity(omitted, "older message", locale: locale) + " omitted") }
+        if shortened != 0 { budget.append(quantity(shortened, "tool result", locale: locale) + " shortened") }
         lines.append(UsageDetails(title: "Estimated input", items: budget))
         return lines
     }
 
     package var summary: String {
-        details.map { ([$0.title] + $0.items).joined(separator: " · ") }.joined(separator: "\n")
+        details().map { ([$0.title] + $0.items).joined(separator: " · ") }.joined(separator: "\n")
     }
 }
 
