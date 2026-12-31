@@ -2,7 +2,7 @@ import { activity, activityMarks, replyAnnouncement } from "./activity.js";
 import { setupPanes, terminalDock, terminalColors } from "./panes.js";
 import { workspaceSearch } from "./search.js";
 import { toolRecord, reconcileTranscript, turnReview } from "./transcript.js";
-import { markdown } from "./prose.js";
+import { markdown, draftPreview } from "./prose.js";
 import { fileTree, gitStatus, patchReview } from "./review.js";
 import { setupReader, liveClock } from "./reading.js";
 import { planSources } from "./plan.js";
@@ -721,6 +721,7 @@ function signOut(message = "", remove = true) {
   state = null;
   selected = 0;
   edit = null;
+  docHistory = null;
   drafts.clear();
   revisions.clear();
   prompt.value = "";
@@ -928,6 +929,7 @@ async function leaveEditor() {
     discard.open ||
     !(await leaveSettings()) ||
     edit?.saving ||
+    docHistory?.saving ||
     (edit?.dirty && !(await mayDiscard(edit))) ||
     (widgetDraft && !(await canLeaveWidget()))
   ) {
@@ -1148,6 +1150,7 @@ async function refresh(force = false, route = null) {
       stopWidget();
       clearSuggestions();
       edit = null;
+      docHistory = null;
       selected = next.selected;
       const draft = drafts.get(selected);
       attachments = draft?.attachments || [];
@@ -1292,7 +1295,11 @@ function retryStartup(route, error) {
 async function navigate(id, replace = false, attempt = 0) {
   closeChooser(false);
   if (
-    (edit || widgetDraft || discard.open || $("#dialogForm")?.dirty) &&
+    (edit ||
+      widgetDraft ||
+      discard.open ||
+      docHistory ||
+      $("#dialogForm")?.dirty) &&
     !(await leaveEditor())
   )
     return;
@@ -1975,7 +1982,10 @@ function render(unchangedRows = false, unchangedDocument = false) {
   $("#document").hidden = !doc;
   $("#widget").hidden = !applet;
   if (!applet) stopWidget();
-  if (!doc) setHTML($("#document"), "");
+  if (!doc) {
+    docHistory = null;
+    setHTML($("#document"), "");
+  }
   if (p?.kind !== "session") {
     clock.stop();
     reader.reset();
@@ -2754,62 +2764,177 @@ function renderChat(p, saved) {
   streamText(progress.querySelector("pre"), live.progress);
   reader.rendered(same ? saved : undefined, changed);
 }
+let docHistory = null;
 function renderDocument(p) {
   const el = $("#document");
-  if (edit && edit.id === p.id && el.querySelector("#editor")) {
-    $("#editor").readOnly = !p.active;
-    $('[data-act="save-doc"]').disabled = !p.active || !!edit.saving;
-    $('[data-act="cancel-edit"]').disabled = !!edit.saving;
-    $("#docState").textContent = !p.active
-      ? "Archived · Copy your draft or restore to save"
-      : edit.version !== p.version
-        ? "Newer version available"
-        : edit.saving
-          ? "Saving…"
-          : edit.dirty
-            ? "Unsaved"
-            : "Editing";
-    return;
+  if (docHistory && !historyCurrent(docHistory)) {
+    docHistory = null;
+    toast("The document changed. Open history again.");
   }
-  setHTML(
-    el,
-    '<div class="line"><strong>Markdown</strong><small id="docState">Revision ' +
-      p.version +
-      '</small><span class="end"></span>' +
-      (p.version > 1 && !edit
-        ? ib("versions", "Version history", "refresh", p.id)
-        : "") +
-      (edit
-        ? button("cancel-edit", "Cancel", "", "", "") +
-          button("save-doc", "Save", "check", "", "primary")
-        : p.role >= 2 && p.active
-          ? button("edit", "Edit", "edit", "", "outline")
-          : "") +
-      "</div>" +
-      (edit
-        ? '<textarea id="editor" class="mono" aria-label="Edit document"></textarea>'
-        : '<article class="prose">' +
-          (markdown(state.html, state.text) ||
-            '<p class="dim">This document is empty.</p>') +
-          "</article>"),
-  );
-  if (edit) {
+  if (edit?.compared && (edit.compared !== p.version || !p.active)) {
+    edit.compared = null;
+    edit.view = "source";
+    previewDraft();
+  }
+  const editing = edit && edit.id === p.id;
+  const reading = !editing && !docHistory;
+  if (editing && !$("#editor")) {
+    el.innerHTML =
+      '<div class="docToolbar"></div><div class="docPanes">' +
+      '<section id="docSource" aria-label="Document source"><textarea id="editor" class="mono" aria-label="Edit document"></textarea></section>' +
+      '<section id="docPreview" aria-label="Draft preview" tabindex="0"><article class="prose"></article></section>' +
+      '<section id="docHistory" aria-label="Version history" hidden></section></div>';
+    el._markup = null;
     const editor = $("#editor");
     editor.value = edit.text;
     editor.setSelectionRange(0, 0);
-    editor.focus();
     editor.oninput = () => {
       edit.text = editor.value;
       edit.dirty = true;
-      $("#docState").textContent = "Unsaved";
+      previewDraft();
+      documentStatus(item());
     };
+    previewDraft();
+    editor.focus();
+  } else if (
+    !editing &&
+    (el.dataset.id !== String(p.id) ||
+      !el.querySelector(".docPanes") ||
+      $("#editor"))
+  ) {
+    el.innerHTML =
+      '<div class="docToolbar"></div><div class="docPanes">' +
+      '<article class="prose"></article><section id="docHistory" aria-label="Version history" hidden></section></div>';
+    el._markup = null;
+  }
+  el.dataset.id = p.id;
+  el.classList.toggle("editing", !!editing);
+  el.classList.toggle("history", !!docHistory);
+  if (reading) {
+    const article = el.querySelector("article");
+    if (article.dataset.version !== String(p.version)) {
+      article.dataset.version = p.version;
+      article.innerHTML =
+        markdown(state.html, state.text) ||
+        '<p class="dim">This document is empty.</p>';
+    }
+  }
+  if (editing) $("#editor").readOnly = !p.active;
+  const tab = (view, label) =>
+    '<button type="button" role="tab" data-act="doc-tab" data-id="' +
+    view +
+    '" aria-controls="doc' +
+    (view === "source" ? "Source" : "Preview") +
+    '">' +
+    label +
+    "</button>";
+  const tabs =
+    editing && !docHistory
+      ? '<div role="tablist" aria-label="Document view">' +
+        tab("source", edit.compared ? "My draft" : "Edit") +
+        tab("preview", edit.compared ? "Shared v" + edit.compared : "Preview") +
+        "</div>"
+      : "";
+  const history = docHistory
+    ? button("close-history", "Close", "close", "", "outline")
+    : button("versions", "Version history", "history", p.id, "outline");
+  let actions = "";
+  if (editing && !docHistory) {
+    actions =
+      button("cancel-edit", "Cancel", "", "", "") +
+      button("save-doc", "Save", "check", "", "primary");
+    if (edit.compared)
+      actions =
+        '<p class="docNotice">Continue editing to use v' +
+        edit.compared +
+        " as the base for your next save.</p>" +
+        button("copy-draft", "Copy my draft", "copy", "", "outline") +
+        button("reload-doc", "Use the shared version", "", "", "outline") +
+        button("merge-doc", "Continue editing my draft", "", "", "primary");
+    else if (!p.active)
+      actions += button("copy-draft", "Copy my draft", "copy", "", "outline");
+  } else if (reading && p.role >= 2 && p.active)
+    actions = button("edit", "Edit", "edit", "", "outline");
+  setHTML(
+    el.querySelector(".docToolbar"),
+    '<div class="docStatus" role="status"><span id="docRevision"></span><span id="docState"></span></div>' +
+      tabs +
+      history +
+      actions,
+  );
+  documentStatus(p);
+  $("#docHistory").hidden = !docHistory;
+  if (!docHistory) $("#docHistory").replaceChildren();
+  if (editing) syncDocumentTabs();
+  else el.querySelector("article").hidden = !!docHistory;
+}
+function documentStatus(p) {
+  const status = $("#docState");
+  const label = !p.active
+    ? "Archived"
+    : edit?.saving || docHistory?.saving
+      ? "Saving…"
+      : !edit
+        ? "Saved"
+        : edit.version !== p.version
+          ? "Newer revision · v" + p.version
+          : edit.dirty
+            ? "Unsaved"
+            : "Editing";
+  const revision = "Revision " + (edit?.version ?? p.version);
+  if ($("#docRevision").textContent !== revision)
+    $("#docRevision").textContent = revision;
+  if (status.textContent !== label) status.textContent = label;
+  const history = $('#document [data-act="versions"]');
+  if (history) history.disabled = !!edit?.saving;
+  const save = $('#document [data-act="save-doc"]');
+  if (save) {
+    save.disabled = !p.active || !!edit.saving;
+    $('#document [data-act="cancel-edit"]').disabled = !!edit.saving;
   }
 }
+function previewDraft() {
+  const preview = $("#docPreview");
+  if (edit.compared) return;
+  if (!preview.querySelector("article"))
+    preview.innerHTML = '<article class="prose"></article>';
+  const article = preview.querySelector("article");
+  article.replaceChildren(draftPreview(edit.text));
+  if (!edit.text) article.textContent = "This document is empty.";
+}
+function syncDocumentTabs() {
+  $("#document").dataset.view = edit.view;
+  for (const tab of $("#document").querySelectorAll('[role="tab"]')) {
+    const selected = tab.dataset.id === edit.view;
+    if (tab.getAttribute("aria-selected") !== String(selected)) {
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+  }
+}
+function showDocumentTab(view) {
+  if (!edit || docHistory) return;
+  const editor = $("#editor");
+  if (edit.view === "source" && view !== "source")
+    edit.scroll = editor.scrollTop;
+  edit.view = view;
+  syncDocumentTabs();
+  if (view === "source") {
+    editor.focus({ preventScroll: true });
+    if (edit.scroll != null) editor.scrollTop = edit.scroll;
+  } else
+    ($("#docPreview textarea") || $("#docPreview")).focus({
+      preventScroll: true,
+    });
+}
+
 async function saveDoc() {
   if (
     navigation ||
     !edit ||
     edit.saving ||
+    edit.compared ||
+    docHistory ||
     edit.id !== item()?.id ||
     !item()?.active
   )
@@ -2837,18 +2962,18 @@ async function saveDoc() {
     if (e.status !== 409) throw e;
     await refresh(true);
     if (edit !== current) return;
+    if (!item().active || item().version === edit.version) throw e;
     edit.compared = item().version;
-    dialog(
-      "Compare versions",
-      '<p>The shared document changed. Your draft is still in the editor.</p><label>Latest shared version<textarea readonly rows="9">' +
-        esc(state.text) +
-        "</textarea></label>" +
-        button("copy-draft", "Copy my draft", "copy") +
-        button("reload-doc", "Use the shared version", "file") +
-        button("merge-doc", "Continue editing my draft", "edit"),
-      null,
-      true,
-    );
+    edit.scroll = $("#editor").scrollTop;
+    const preview = $("#docPreview");
+    preview.innerHTML =
+      '<textarea class="mono" aria-label="Shared v' +
+      edit.compared +
+      '" readonly></textarea>';
+    preview.querySelector("textarea").value = state.text;
+    edit.view = "preview";
+    renderDocument(item());
+    showDocumentTab("preview");
   } finally {
     current.saving = false;
     if (edit === current) renderDocument(item());
@@ -2858,6 +2983,7 @@ window.addEventListener("beforeunload", (e) => {
   if (
     edit?.dirty ||
     widgetDraft?.dirty ||
+    docHistory?.saving ||
     (modal.open && $("#dialogForm")?.dirty?.())
   ) {
     e.preventDefault();
@@ -3379,9 +3505,17 @@ function newPlace(parent, kind) {
   );
 }
 function beginEditing() {
-  if (edit?.saving) return;
+  if (edit || docHistory) return;
   const p = item();
-  edit = { id: p.id, text: state.text, version: p.version, dirty: false };
+  if (!p?.active || p.role < 2 || p.kind !== "document") return;
+  docHistory = null;
+  edit = {
+    id: p.id,
+    text: state.text,
+    version: p.version,
+    dirty: false,
+    view: "source",
+  };
   render();
 }
 const chooser = document.createElement("div");
@@ -6603,6 +6737,12 @@ async function act(key, value, size, trigger) {
     case "version":
       await versions(item(), id);
       break;
+    case "close-history":
+      closeDocumentHistory();
+      break;
+    case "restore-doc":
+      if (trigger.isConnected) await restoreDocument();
+      break;
     case "new": {
       const target = space();
       if (target?.role >= 2 && target.active) {
@@ -6940,26 +7080,46 @@ async function act(key, value, size, trigger) {
     case "edit":
       beginEditing();
       break;
+    case "doc-tab":
+      if (trigger.isConnected) showDocumentTab(value);
+      break;
     case "save-doc":
       await saveDoc();
       break;
     case "cancel-edit":
-    case "reload-doc":
-      if (!edit || edit.saving) return;
+    case "reload-doc": {
+      if (!trigger.isConnected || !edit || edit.saving) return;
+      const compared = edit.compared;
       if (!(await mayDiscard(edit))) return;
+      if (
+        key === "reload-doc" &&
+        (!compared || edit.compared !== compared || item().version !== compared)
+      )
+        return;
       edit = null;
       modal.close();
       render();
       ($('#document [data-act="edit"]') || $("#currentPlace"))?.focus();
       break;
+    }
     case "merge-doc":
-      if (!edit || edit.saving) return;
+      if (
+        !trigger.isConnected ||
+        !edit?.compared ||
+        edit.saving ||
+        edit.compared !== item().version ||
+        !item().active
+      )
+        return;
       edit.version = edit.compared;
-      modal.close();
-      $("#docState").textContent = "Unsaved";
+      edit.compared = null;
+      edit.dirty = true;
+      previewDraft();
+      renderDocument(item());
+      showDocumentTab("source");
       break;
     case "copy-draft":
-      await copy(edit.text);
+      if (edit) await copy(edit.text, trigger);
       break;
     case "files":
       if (activeReview) dismissPanel();
@@ -7097,12 +7257,28 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     run(saveDoc);
   }
+  if (
+    e.target.closest?.('#document [role="tab"]') &&
+    ["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)
+  ) {
+    e.preventDefault();
+    const tabs = [...$("#document").querySelectorAll('[role="tab"]')];
+    const tab =
+      e.key === "Home"
+        ? tabs[0]
+        : e.key === "End"
+          ? tabs.at(-1)
+          : tabs.find((t) => t !== e.target);
+    showDocumentTab(tab.dataset.id);
+    tab.focus();
+  }
   if (e.key === "Escape" && !modal.open) {
     if (app.classList.contains("open")) {
       setDrawer(false);
       $("#bar .collapse").focus();
     } else if (shell && $("#terminalDock").contains(e.target)) hideTerminal();
     else if (panel) dismissPanel();
+    else if (docHistory) closeDocumentHistory();
   }
 });
 for (const elem of document.querySelectorAll("[data-icon]"))
@@ -7412,7 +7588,144 @@ function widgetEditor(p, source) {
     draft.dirty = editor.value !== editor.defaultValue || !!name?.value;
   };
 }
+function closeDocumentHistory() {
+  if (!docHistory || docHistory.saving) return;
+  docHistory = null;
+  renderDocument(item());
+  if (edit?.scroll != null) $("#editor").scrollTop = edit.scroll;
+  $('#document [data-act="versions"]').focus();
+}
+function historyCurrent(review) {
+  return (
+    review === docHistory &&
+    !navigation &&
+    review.id === selected &&
+    item()?.version === review.base &&
+    item().active === review.active &&
+    item().role === review.role
+  );
+}
+async function documentVersions(p, version) {
+  if (p.id !== selected || edit?.saving || docHistory?.saving) return;
+  if (edit && !docHistory && edit.view === "source")
+    edit.scroll = $("#editor").scrollTop;
+  const previous = docHistory?.version;
+  const review = {
+    id: p.id,
+    base: p.version,
+    active: p.active,
+    role: p.role,
+    version,
+  };
+  docHistory = review;
+  renderDocument(p);
+  const panel = $("#docHistory");
+  panel.innerHTML = '<p role="status">Loading history…</p>';
+  focusHeading(panel);
+  const result = await api("history", { id: p.id, version }).catch((error) => {
+    if (!historyCurrent(review)) return;
+    panel.innerHTML =
+      '<p role="alert">' +
+      esc(error.message) +
+      "</p>" +
+      button("versions", "Retry", "", p.id, "outline");
+  });
+  if (!result || !historyCurrent(review)) return;
+  if (result.versions.at(-1)?.version !== p.version) {
+    closeDocumentHistory();
+    await refresh(true);
+    return toast("The document changed. Open history again.");
+  }
+  if (!version) {
+    panel.innerHTML =
+      "<h2>History</h2>" +
+      result.versions
+        .reverse()
+        .map((v) =>
+          button(
+            "version",
+            "Revision " + v.version + " · " + new Date(v.time).toLocaleString(),
+            v.version === p.version ? "check" : "",
+            v.version,
+          ),
+        )
+        .join("");
+  } else {
+    review.text = result.text;
+    const restore = version < p.version && p.role >= 2 && p.active;
+    panel.innerHTML =
+      "<h2>Revision " +
+      version +
+      "</h2>" +
+      '<textarea class="mono" aria-label="Previous version" rows="12" readonly></textarea>' +
+      (restore
+        ? "<p>Restore this text as revision " +
+          (p.version + 1) +
+          ". Revision " +
+          p.version +
+          " stays in history.</p>"
+        : "") +
+      '<div class="line">' +
+      button("versions", "Back", "back", p.id, "outline") +
+      (restore
+        ? button("restore-doc", "Restore as new revision", "", "", "primary")
+        : "") +
+      "</div>";
+    panel.querySelector("textarea").value = review.text;
+  }
+  panel.scrollTop = 0;
+  if (!version && previous)
+    panel.querySelector('[data-id="' + previous + '"]')?.focus();
+  else focusHeading(panel.querySelector("h2"));
+}
+async function restoreDocument() {
+  const review = docHistory;
+  if (
+    !review ||
+    !historyCurrent(review) ||
+    review.saving ||
+    !review.active ||
+    review.role < 2 ||
+    !review.version ||
+    review.version >= review.base ||
+    review.text === undefined
+  )
+    return;
+  if (edit?.dirty && !(await mayDiscard(edit))) return;
+  if (!historyCurrent(review)) return;
+  review.saving = true;
+  documentStatus(item());
+  const controls = $("#document").querySelectorAll("button");
+  for (const control of controls) control.disabled = true;
+  try {
+    await api("edit", {
+      id: review.id,
+      version: review.base,
+      text: review.text,
+    });
+    if (!historyCurrent(review)) return;
+    docHistory = null;
+    edit = null;
+    await refresh(true);
+    if (selected === review.id && !navigation) {
+      toast("Revision restored");
+      focusHeading($("#currentPlace"));
+    }
+  } catch (error) {
+    if (!historyCurrent(review)) return;
+    if (error.status === 409) {
+      await refresh(true);
+      if (docHistory !== review) return;
+    }
+    throw error;
+  } finally {
+    review.saving = false;
+    if (historyCurrent(review)) documentStatus(item());
+    for (const control of controls) control.disabled = false;
+  }
+}
 async function versions(p, version = 0) {
+  if (p?.kind === "document") return documentVersions(p, version);
   const r = await api("history", { id: p.id, version });
   if (p.id !== selected) return;
   if (!version) {
