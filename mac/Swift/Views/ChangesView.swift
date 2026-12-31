@@ -85,6 +85,11 @@ struct ChangesView: View {
     }
     private var split: Bool { comparison == .local && repository != nil }
     private var current: GitChange? { rows.first { $0.id == selected } }
+    private var clean: Bool {
+        loaded == query && !query.paused && !comparison.historical && review?.clean == true &&
+            failure == nil && actionFailure == nil && restriction == nil && receipt == nil &&
+            projectWatch != .manual && linkedWatch != .manual && !store.hasGitDrafts(folder)
+    }
     private var staged: [GitChange] { rows.filter { $0.scope == .staged } }
     private var restriction: String? { store.canUseLocalFiles && comparison == .local ? review?.writeRestriction(folder: folder) : nil }
     private var canWrite: Bool {
@@ -361,24 +366,32 @@ struct ChangesView: View {
                 Button("View patch", systemImage: "chevron.right") { page = .patch }
                     .help(current.displayPath).fixtureTarget("viewPatch")
             }
-            List(selection: Binding(get: { selected }, set: { value in
-                selected = value
-                if compact && value != nil { page = .patch }
-            })) {
-                if split {
-                    let conflicts = rows.filter { $0.scope == .conflict }
-                    if !conflicts.isEmpty { section("Conflicts", conflicts) }
-                    section("Staged", staged)
-                    section("Unstaged", rows.filter { $0.scope == .unstaged })
-                } else {
-                    section("Files", rows)
-                }
-            }.listStyle(.sidebar).disabled(writing)
-            if let failure, compact { notice(failure, icon: "exclamationmark.triangle") }
+            if compact && rows.isEmpty && !comparison.historical {
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                fileList
+            }
+            if let failure, compact && !rows.isEmpty { notice(failure, icon: "exclamationmark.triangle") }
             if !comparison.historical && !split && rows.count >= 2000 {
                 Text("First 2,000 paths shown").font(.caption).padding(8)
             }
         }
+    }
+
+    private var fileList: some View {
+        List(selection: Binding(get: { selected }, set: { value in
+            selected = value
+            if compact && value != nil { page = .patch }
+        })) {
+            if split {
+                let conflicts = rows.filter { $0.scope == .conflict }
+                if !conflicts.isEmpty { section("Conflicts", conflicts) }
+                section("Staged", staged)
+                section("Unstaged", rows.filter { $0.scope == .unstaged })
+            } else {
+                section("Files", rows)
+            }
+        }.listStyle(.sidebar).disabled(writing)
     }
 
     private func section(_ title: String, _ files: [GitChange]) -> some View {
@@ -457,10 +470,24 @@ struct ChangesView: View {
                                            description: Text(current.displayPath))
                 }
             }
+        } else if clean {
+            ViewThatFits(in: .vertical) {
+                VStack(spacing: 0) {
+                    QuietScene(.desk, small: compact)
+                    noChanges
+                }
+                noChanges
+            }
+        } else if rows.isEmpty && !comparison.historical && review?.clean != true {
+            Text("Review incomplete").font(.headline).accessibilityAddTraits(.isHeader)
         } else {
             ContentUnavailableView(rows.isEmpty ? "No changes" : "Select a file",
                                    systemImage: rows.isEmpty ? "checkmark.circle" : "doc.text")
         }
+    }
+
+    private var noChanges: some View {
+        Text("No changes").font(.headline).accessibilityAddTraits(.isHeader)
     }
 
     private var composer: some View {

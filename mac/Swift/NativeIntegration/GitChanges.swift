@@ -148,6 +148,11 @@ extension NativeIntegration {
         let other = "-another file"
         let hooks = parent.appendingPathComponent("hooks")
 
+        check(try await review().clean)
+        try write(".env", "private")
+        let filtered = try await review()
+        check(filtered.files.isEmpty && !filtered.clean)
+        try fs.removeItem(at: url(".env"))
         try await verifyPagedDiff()
         try await verifyStagingConsent()
         let oid = try await verifyInitialCommit()

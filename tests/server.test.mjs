@@ -12,6 +12,7 @@ import {
   symlink,
   writeFile,
   stat,
+  unlink,
   mkdir,
   rename,
   link as hardlink,
@@ -48,7 +49,8 @@ test("the web app serves each hinted icon at its intended size", async (t) => {
   const computer = await fetch(base + "/computer.svg");
   assert.equal(computer.status, 200);
   assert.equal(computer.headers.get("content-type"), "image/svg+xml");
-  assert.match(await computer.text(), /viewBox="0 0 60 48"/);
+  // Three 32 × 24 scenes, one row per appearance.
+  assert.match(await computer.text(), /viewBox="0 0 96 48"/);
   const manifest = await (await fetch(base + "/manifest.webmanifest")).json();
   assert.deepEqual(
     manifest.icons.map((icon) => icon.src),
@@ -330,6 +332,25 @@ test("Git review compares a mixed worktree with HEAD and shows committed patches
     (await api(owner, { ...review, text: "../data/site.json" })).patch,
     "",
   );
+});
+
+test("only complete working-tree reviews certify an empty checkout", async (t) => {
+  const { call, folder } = await agent(t);
+  const git = await repository(folder);
+  git("reset", "--hard", "HEAD");
+  await unlink(join(folder, "extra.txt"));
+  const review = () => call("changes", { id: 2 });
+  const clean = await review();
+  assert.deepEqual(clean.files, []);
+  assert.equal(clean.statusComplete, true);
+  assert.equal(clean.repository.root, "");
+  const commit = await call("changes", { id: 2, name: clean.history[0].oid });
+  assert.equal(commit.statusComplete, false);
+  await writeFile(join(folder, ".env"), "private");
+  const filtered = await review();
+  assert.deepEqual(filtered.files, []);
+  assert.equal(filtered.statusComplete, false);
+  assert.doesNotMatch(JSON.stringify(filtered), /\.env|private/);
 });
 
 test("folder-bound native review distinguishes the index, disk and HEAD without writing", async (t) => {

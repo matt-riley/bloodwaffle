@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import {
   agent,
+  allowApiFailure,
   setup,
   browserName,
   btn,
@@ -13,6 +14,30 @@ import {
   ownerPage,
   browserToken,
 } from "./helpers.mjs";
+
+test("the empty tray follows only a completed search with no hits", async (t) => {
+  const { page } = await ownerPage(t);
+  await page.keyboard.press("Control+k");
+  const query = page.locator("#query");
+  const scene = page.locator("#modal .scene");
+  await query.fill("absent");
+  await page.getByText(/No results/).waitFor();
+  await scene.waitFor();
+  assert.equal(await scene.getAttribute("aria-hidden"), "true");
+  assert.ok(await query.evaluate((el) => document.activeElement === el));
+  await query.fill("Welcome");
+  await page.getByText("Searching…").waitFor();
+  assert.ok(await scene.isHidden());
+  await page.getByRole("option", { selected: true }).waitFor();
+  assert.ok(await scene.isHidden());
+  allowApiFailure(page, "search", 400);
+  await query.fill("x".repeat(300));
+  await page
+    .locator("#searchHint")
+    .getByText(/long|256/i)
+    .waitFor();
+  assert.ok(await scene.isHidden());
+});
 
 test("search keeps drafts safe and opens only the selected current result", async (t) => {
   const { base, link } = await setup(t);

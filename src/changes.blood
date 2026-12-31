@@ -28,6 +28,7 @@ struct Review {
     patch: str = ""
     repository: GitSnapshot = GitSnapshot {}
     warning: str = ""
+    statusComplete: bool = false
     truncated: bool = false
     historyIncomplete: bool = false
     patchTruncated: bool = false
@@ -121,13 +122,15 @@ priv fn git_snapshot(repo: git.Repo, format: git.ObjectFormat) -> GitSnapshot ne
         if !(e.kind is .NotFound) { fail invalid("Cannot verify the Git index.") }
         state.index = "missing"
     }
-    for name in ["MERGE_HEAD", "rebase-apply", "rebase-merge", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"] {
-        if std.sys.Fs.exists("${repo.git_dir}/$name") ?? true {
-            state.operation = name.clone()
-            break
-        }
-    }
+    state.operation = git_operation(repo)
     state
+}
+
+priv fn git_operation(repo: git.Repo) -> str needs { Native, std.sys.Fs } {
+    for name in ["MERGE_HEAD", "rebase-apply", "rebase-merge", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"] {
+        if std.sys.Fs.exists("${repo.git_dir}/$name") ?? true { return name.clone() }
+    }
+    ""
 }
 
 priv fn git_file_version(path: str, dir: str) -> str needs { Native, std.sys.Fs } {
@@ -345,7 +348,12 @@ fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput, cancelled:
             }
         }
         // Even a filtered-out staged file would be included in a commit.
-        if native { out.repository.partial = out.truncated || rows.len() != out.files.len() }
+        let partial = out.truncated || rows.len() != out.files.len()
+        if native { out.repository.partial = partial }
+        // An empty filtered list or an older response cannot certify a clean checkout.
+        if !partial && !out.historyIncomplete && a.text.is_empty() && project.is_empty() {
+            out.statusComplete = if native { out.repository.operation.is_empty() } else { git_operation(repo).is_empty() }
+        }
     }
     if native {
         check_cancelled(cancelled)?

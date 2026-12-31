@@ -136,13 +136,17 @@ export function workspaceSearch({
         try {
           const hits = await lookup(text);
           if (current())
-            show(hits.map(describe).filter(Boolean), hits.length === 100);
+            show(
+              hits.map(describe).filter(Boolean),
+              hits.length === 100,
+              hits.length === 0,
+            );
         } catch (error) {
           if (current()) hint.textContent = error.message;
         }
       }, 100);
     }
-    function show(rows, partial) {
+    function show(rows, partial, empty = false) {
       const pattern =
         text && text.length <= 256
           ? new RegExp(text.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&"), "giu")
@@ -164,6 +168,11 @@ export function workspaceSearch({
           );
       }
       if (!options.length) {
+        if (empty) {
+          hint.innerHTML =
+            '<div class="scene" aria-hidden="true"></div><h3>No results.</h3> Try a shorter search.';
+          return;
+        }
         hint.textContent = partial
           ? "No " +
             (scope === "All" ? "accessible results" : scope.toLowerCase()) +

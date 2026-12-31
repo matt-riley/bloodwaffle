@@ -2,6 +2,32 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { agent, btn, click, newPage, setup } from "./helpers.mjs";
 
+test("workspace artwork yields to the first draft and the setup action", async (t) => {
+  const { base, link } = await setup(t, { blank: true });
+  const page = await newPage(t, { viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5000);
+  await page.goto(base + "/#owner=" + link);
+  const scene = page.locator("#welcome .scene");
+  await scene.waitFor();
+  assert.equal(await scene.getAttribute("aria-hidden"), "true");
+  const box = await scene.boundingBox();
+  assert.equal(box.width, 96);
+  assert.equal(box.height, 72);
+  const heading = await page.locator("#welcome h2").boundingBox();
+  assert.equal(heading.y - box.y - box.height, 16);
+  await page.locator("#prompt").fill("A first message");
+  await scene.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 320, height: 568 });
+  const action = await btn(page, "Add provider").boundingBox();
+  assert.ok(action.y + action.height <= 568);
+  await page.locator("#prompt").fill("");
+  await page.evaluate(() => (document.documentElement.style.fontSize = "200%"));
+  assert.ok(await scene.isHidden());
+  await btn(page, "Add provider").focus();
+  const focused = await btn(page, "Add provider").boundingBox();
+  assert.ok(focused.y >= 0 && focused.y + focused.height <= 569);
+});
+
 test("the first team message keeps its draft, account and destination without a model", async (t) => {
   const { base, link, requests } = await setup(t, { blank: true });
   const page = await newPage(t, {
