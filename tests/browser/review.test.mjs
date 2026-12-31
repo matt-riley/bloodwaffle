@@ -213,15 +213,6 @@ test("a person can plan, review, revise and approve from the workspace", async (
     ),
     "Session controls should fit on one line",
   );
-  // A relayout while the turn streams can leave the transcript a few pixels
-  // short of its end, where the reader stops following. Start from the end,
-  // so that the check below covers the menu and nothing earlier.
-  await page
-    .locator(".entry.assistant")
-    .getByText("The shell syntax check passed.")
-    .waitFor();
-  const latest = btn(page, "Latest");
-  if (await latest.isVisible()) await latest.click();
   await click(page, "Ask agent");
   await page
     .getByRole("menu")
