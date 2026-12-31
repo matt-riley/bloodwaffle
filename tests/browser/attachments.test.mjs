@@ -314,6 +314,10 @@ test("the model picker explains an unavailable default and still offers working 
   };
   await writeFile(path, JSON.stringify(config));
   await page.locator('#actions [data-act="model"]').click();
+  const warning = page.locator("#warning");
+  await btn(warning, "Providers").waitFor();
+  assert.match(await warning.innerText(), /unavailable.*environment/i);
+  assert.doesNotMatch(await warning.textContent(), /MISSING/);
   const dialog = page.getByRole("menu");
   await btn(dialog, "localtest/test-model").waitFor();
   assert.match(await dialog.innerText(), /unavailable.*environment/i);

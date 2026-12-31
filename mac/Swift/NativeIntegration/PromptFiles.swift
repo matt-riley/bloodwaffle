@@ -116,8 +116,8 @@ extension NativeIntegration {
         try await eventually("attachments after stop") { store.detail?.current?.running == false }
         await store.send()
         precondition(store.retryingSend && store.draft?.attachments.count == 4)
-        store.error = nil
-        await store.send()
+        precondition(store.error == nil && store.pendingSend?.files.count == 4)
+        await store.send(retryID: store.pendingSend!.id)
         try await eventually("accepted mixed prompt") { store.detail?.events.last?.text == "Mixed attachments received" }
         precondition(!store.hasUnsent && store.draft?.attachments.isEmpty == true && messages.flush())
         precondition(store.detail?.events.filter { $0.text == "Review attachments" }.count == 1)

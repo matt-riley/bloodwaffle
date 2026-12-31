@@ -18,11 +18,14 @@ extension NativeIntegration {
         _ = try await api.read(id: doc.id, frame: "disconnected", revision: 0, instance: "")
         window.refresh()
         try await eventually("offline window") { window.offline != nil }
+        precondition(window.offline?.contains("Connection interrupted") == true && window.detail?.text == "Native body")
+        precondition(window.connectionDetail == "HTTP 503" && window.error == nil)
         try await Task.sleep(for: .milliseconds(500))
         window.setVisible(false)
         _ = try await api.read(id: doc.id, frame: "reconnected", revision: 0, instance: "")
         window.setVisible(true)
         try await eventually("reconnected window") { window.offline == nil }
+        precondition(window.connectionDetail == nil && window.detail?.text == "Native body")
         window.close()
         _ = try await api.perform(Command(op: "rename", id: doc.id, name: "Renamed"))
         let changed = try await api.read(id: doc.id, frame: "projection", revision: initial.revision,

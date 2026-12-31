@@ -166,11 +166,12 @@ export function liveClock(announce) {
     node,
     label,
     waiting = false,
-    explained = false;
+    model,
+    explained = "";
   function stop() {
     clearInterval(timer);
     timer = turn = node = undefined;
-    explained = false;
+    explained = "";
   }
   function tick() {
     if (!node.isConnected) {
@@ -180,7 +181,12 @@ export function liveClock(announce) {
     const seconds = Math.floor((performance.now() - start) / 1000);
     const slow = seconds >= 3 && waiting;
     const step = node.querySelector(".liveStep");
-    const text = slow ? "No reply yet" : label;
+    const text =
+      slow && seconds >= 10 && model
+        ? "Waiting for " + model
+        : slow
+          ? "No reply yet"
+          : label;
     if (step.textContent !== text) step.textContent = text;
     const time = node.querySelector("[role=timer]");
     const value =
@@ -190,8 +196,8 @@ export function liveClock(announce) {
       String(seconds % 60).padStart(2, "0") +
       " in view";
     if (time.textContent !== value) time.textContent = value;
-    if (slow && !explained) {
-      explained = true;
+    if (slow && explained !== text) {
+      explained = text;
       announce(text);
     }
   }
@@ -212,6 +218,7 @@ export function liveClock(announce) {
           ? "Replying"
           : status;
     waiting = !reviewing && !live.tool && !live.partial && !live.progress;
+    model = live.waitingForModel && live.turn && live.model;
     tick();
   }
   return { show, stop };

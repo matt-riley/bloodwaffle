@@ -242,7 +242,7 @@ test("resend restores unsent text for review without sending or losing a new dra
   assert(!requests[1].some((m) => m.content === "Review the patch"));
 });
 
-test("the composer retries a lost team message response without creating a second session", async (t) => {
+test("the composer reviews a lost team message before retrying without creating a second session", async (t) => {
   const { base, api, link } = await setup(t);
   const { token } = await api("", { op: "join", kind: "owner", token: link });
   const invite = await api(token, { op: "invite", id: 2, role: 2 });
@@ -271,6 +271,10 @@ test("the composer retries a lost team message response without creating a secon
   await click(page, "Accept invitation");
   await page.locator("#prompt").fill("One room only");
   await click(page, "Send");
+  await click(page, "Review message");
+  assert.equal(posts, 1);
+  assert.match(await page.getByRole("dialog").innerText(), /One room only/);
+  await click(page, "Retry original send");
   await page.locator(".entry.message").waitFor();
   assert.equal(creates, 0);
   assert.equal(posts, 2);
@@ -468,7 +472,7 @@ test("a draft typed during a turn requires a new choice after replacement", asyn
   assert.equal((await sent).status(), 200);
 });
 
-test("an ambiguous queue response replays the original body after a replacement starts", async (t) => {
+test("an ambiguous queue response keeps the original body for an explicit retry after a replacement starts", async (t) => {
   const { page, replace, snapshot, first } = await pairedTurn(t);
   const bodies = [];
   let release, committed;
@@ -500,6 +504,9 @@ test("an ambiguous queue response replays the original body after a replacement 
   } finally {
     release();
   }
+  await click(page, "Review message");
+  assert.equal(bodies.length, 1);
+  await click(page, "Retry original send");
   await page.waitForFunction(() => !document.querySelector("#prompt").value);
   assert.equal(bodies.length, 2);
   assert.equal(bodies[0], bodies[1]);
@@ -733,10 +740,16 @@ test("pending routes suppress both send audiences and stop actions", async (t) =
     } finally {
       release();
     }
-    await page.getByText("Offline " + audience, { exact: true }).waitFor();
+    await page.getByText(/Couldn’t open Welcome/).waitFor();
+    assert.doesNotMatch(
+      await page.locator("body").innerText(),
+      new RegExp("Offline " + audience),
+    );
     assert.equal(await page.locator("#prompt").inputValue(), "My next prompt");
     assert.deepEqual(sent, []);
     await page.unroute("**/api");
+    await click(page, "Stay here");
+    await page.locator("#warning").waitFor({ state: "hidden" });
   }
   await api(token, { op: "abort", id });
 });

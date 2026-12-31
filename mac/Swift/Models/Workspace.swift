@@ -139,10 +139,18 @@ package struct Snapshot: Decodable {
     package struct Live: Decodable {
         package let partial, tool, progress: String
         package var turn: String?
+        package let model: String?
+        package let waitingForModel: Bool?
         package let dialogs: [Decision]
         package let approvalMs: UInt64?
         private let received = ContinuousClock.now
-        private enum CodingKeys: String, CodingKey { case partial, tool, progress, turn, dialogs, approvalMs }
+        private enum CodingKeys: String, CodingKey { case partial, tool, progress, turn, dialogs, approvalMs, model, waitingForModel }
+
+        package func waitLabel(seconds: Int) -> String? {
+            guard seconds >= 3, turn?.isEmpty == false, dialogs.isEmpty, tool.isEmpty, partial.isEmpty, progress.isEmpty else { return nil }
+            if seconds >= 10, waitingForModel == true, let model, !model.isEmpty { return "Waiting for " + model }
+            return "No reply yet"
+        }
 
         package var approvalSeconds: Int? {
             guard let approvalMs, !dialogs.isEmpty else { return nil }
@@ -163,7 +171,39 @@ package struct Snapshot: Decodable {
     package var isChecklist: Bool {
         current?.kind == "widget" && Checklist.recognizes(text)
     }
-    package let name, model, thinking, folder, status, modelError: String
+    package let name, model, thinking, folder, status: String
+    package private(set) var modelError: String
+    package var providerProblem: String? {
+        guard work else { return nil }
+        if !modelError.isEmpty && !modelError.hasPrefix("Add a provider") { return modelError }
+        guard let last = events.last(where: { ["error", "assistant", "prompt"].contains($0.kind) }),
+              last.kind == "error", last.text == Self.providerMessage else { return nil }
+        return last.text
+    }
+
+    private static let providerMessage = "The model provider couldn’t complete the reply."
+
+    // Keep untrusted provider text out of views, the clipboard and spoken
+    // announcements. Only a three-digit response status is useful here.
+    package mutating func prepareRecovery() {
+        if !modelError.isEmpty && !modelError.hasPrefix("Add a provider") {
+            if who != 1 { modelError = "A model provider is unavailable. Ask the host for help." }
+            else if modelError.contains("environment variable") { modelError = "Provider unavailable. Check the key environment variable." }
+            else { modelError = "Provider unavailable. Check the configured models and connection settings." }
+        }
+        for i in events.indices where events[i].kind == "error" {
+            let event = events[i]
+            let prefix = "Model provider returned HTTP "
+            guard event.text.hasPrefix(prefix) || event.text.hasPrefix("Model provider error.") ||
+                  event.text.hasPrefix("Model connection failed") || event.text.hasPrefix("The model connection timed out") else { continue }
+            var detail = ""
+            if who == 1, event.text.hasPrefix(prefix), let code = Int(event.text.dropFirst(prefix.count).prefix(3)),
+               (100...599).contains(code) { detail = "HTTP \(code)" }
+            events[i] = Entry(id: event.id, author: event.author, time: event.time, name: event.name, kind: event.kind,
+                              text: who == 1 ? Self.providerMessage : "The agent encountered an error. Ask the host for details.",
+                              detail: detail, delivery: event.delivery)
+        }
+    }
     package private(set) var text: String
     package let work, failed, loading: Bool
     package let syncPending: Bool?

@@ -33,8 +33,8 @@ extension NativeIntegration {
         writer.draft?.text = "Team suggestion"
         await writer.send()
         precondition(writer.retryingSend && writer.draft?.text == "Team suggestion")
-        writer.error = nil
-        await writer.send()
+        precondition(writer.error == nil)
+        await writer.send(retryID: writer.pendingSend!.id)
         try await eventually("request retry") { writer.detail?.current?.pending == 1 && !writer.hasUnsent }
         precondition(writer.detail?.events.map(\.kind) == ["request"])
         precondition(writer.detail?.awaitingReview.isEmpty == true)
