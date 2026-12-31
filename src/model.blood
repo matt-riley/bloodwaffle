@@ -336,6 +336,36 @@ fn clip(text: str, limit: u64) -> str {
     text[0..text.floor_char_boundary(limit)].clone()
 }
 
+// Read one scalar past the byte budget to distinguish a complete last
+// word from a clipped one, even when the next scalar extends a grapheme.
+fn session_title(text: str) -> str {
+    let limit = 72u64
+    let title = std.text.Builder.with_capacity(limit + 5)
+    let word_end = 0u64
+    let space = false
+    for c in text.chars() {
+        if std.text.is_whitespace(c) { space = !title.is_empty(); continue }
+        if space {
+            word_end = title.len()
+            title.push_str(" ")
+            space = false
+        }
+        title.push_char(c)
+        if title.len() > limit { break }
+    }
+    let label = title.finish()
+    if label.len() <= limit { return label }
+    if word_end != 0 { return label[0..word_end].clone() }
+    // A URL or a script without spaces need not have a word boundary.
+    let end = 0u64
+    while end < label.len() {
+        let next = std.text.cluster_at(label, end).end
+        if next > limit { break }
+        end = next
+    }
+    if end == 0 { "New session" } else { label[0..end].clone() }
+}
+
 struct NewPlace { place: Place, direct: bool }
 
 fn prepare_place(db: Site, who: u64, a: Action, now: u64) -> NewPlace fails { Problem } {
@@ -511,7 +541,7 @@ fn prepare_change(db: Site, who: u64, a: Action, now: u64) -> WorkspaceChange fa
             let i = check(db, who, a.id, PARTICIPATE)?
             if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
             if db.places[i].kind != "session" && a.kind == "session" {
-                let label = clip(std.text.join(std.text.split_whitespace(a.text), " "), 72)
+                let label = session_title(a.text)
                 let session = prepare_place(db, who, Action { op:"create", kind:"session", name:label, id:a.id }, now)?
                 return .Send(db.places.len(), u, .Some(session))
             }
@@ -529,6 +559,10 @@ fn prepare_change(db: Site, who: u64, a: Action, now: u64) -> WorkspaceChange fa
             let i = check(db, who, a.id, if admin { ADMIN } else { EDIT })?
             if a.id == ROOT && a.op != "defaults" { fail denied() }
             if a.op != "archive" && !active(db, a.id) { fail conflict("Restore this item first.") }
+            // Rename uses text for the reviewed name. Earlier clients omit it.
+            if a.op == "rename" && !a.text.is_empty() && db.places[i].name != a.text {
+                fail conflict("The name changed. Review it before renaming.")
+            }
             if a.op == "defaults" {
                 if who != OWNER { fail denied() }
                 validate_model(a.model ?? "", a.thinking ?? "")?

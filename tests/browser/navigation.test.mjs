@@ -22,6 +22,137 @@ import {
   pairedTurn,
 } from "./helpers.mjs";
 
+test("inline session rename stays with its pinned row, preserves the full title and respects composition", async (t) => {
+  const { call, base, token } = await agent(t);
+  const name = "Review design notes ".repeat(6).trim();
+  const create = () => call("create", { id: 2, kind: "session", name });
+  const { id } = await create();
+  const duplicate = await create();
+  await call("pin", { id, flag: true });
+  const page = await newPage(t);
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(
+    (value) => localStorage.setItem("bloodwaffle.auth", value),
+    token,
+  );
+  await page.goto(base + "/#2");
+  const pinned = page.locator(".pins");
+  const row = pinned.locator(".item");
+  const field = pinned.getByRole("textbox", { name: "Rename session " + name });
+  const rename = async () => {
+    await row.press("Shift+F10");
+    await btn(page, "Rename").press("Enter");
+    await field.waitFor();
+  };
+  await rename();
+  assert.deepEqual(
+    await field.evaluate((el) => [
+      el.value,
+      el.selectionStart,
+      el.selectionEnd,
+      el === document.activeElement,
+    ]),
+    [name, 0, name.length, true],
+  );
+  await field.fill("Interim");
+  await field.dispatchEvent("compositionstart");
+  await field.press("Enter");
+  await field.press("Escape");
+  await field.dispatchEvent("compositionend");
+  await field.press("Escape");
+  await btn(pinned, name).waitFor();
+  assert(
+    await pinned
+      .locator(".more")
+      .evaluate((el) => el === document.activeElement),
+  );
+  await rename();
+  await field.fill("é".repeat(81));
+  await field.press("Enter");
+  await pinned.getByRole("alert").waitFor();
+  assert.equal(await field.inputValue(), "é".repeat(81));
+  await field.fill("Updated notes");
+  await call("rename", { id: duplicate.id, name: "Other notes" });
+  await btn(page, "Other notes").waitFor();
+  assert.equal(await field.inputValue(), "Updated notes");
+  const saved = apiResponse(page, "rename");
+  await field.press("Enter");
+  assert.equal((await saved).request().postDataJSON().text, name);
+  await btn(pinned, "Updated notes").waitFor();
+  assert(
+    await pinned
+      .locator(".more")
+      .evaluate((el) => el === document.activeElement),
+  );
+  assert.equal(await btn(page, "Other notes").count(), 1);
+});
+
+test("inline session rename retires a stale edit on remote rename, role loss and archive", async (t) => {
+  const { page: owner, api, base } = await ownerPage(t);
+  const token = await browserToken(owner);
+  const call = (op, body) => api(token, { op, ...body });
+  const { id } = await call("create", { id: 2, kind: "session", name: "Old" });
+  const guest = await api("", {
+    op: "join",
+    name: "Ren",
+    token: (await call("invite", { id: 2, role: 3 })).token,
+  });
+  const page = await anotherDevice(t, owner, base + "/#2", guest.token);
+  const tree = page.locator(".canonical");
+  const edit = async (name) => {
+    await btn(tree, name).press("Shift+F10");
+    await click(page, "Rename");
+    const field = tree.getByRole("textbox");
+    await field.fill("Do not save");
+    return field;
+  };
+  const first = await edit("Old");
+  await call("rename", { id, name: "Remote" });
+  await first.waitFor({ state: "detached" });
+  await btn(tree, "Remote").waitFor();
+  const second = await edit("Remote");
+  await call("grant", { id: 2, role: 2, subject: guest.id });
+  await second.waitFor({ state: "detached" });
+  await btn(tree, "Remote").press("Shift+F10");
+  assert.equal(await btn(page, "Rename").count(), 0);
+  await page.keyboard.press("Escape");
+  await call("grant", { id: 2, role: 3, subject: guest.id });
+  await page.reload();
+  const third = await edit("Remote");
+  await call("archive", { id, flag: true });
+  await third.waitFor({ state: "detached" });
+  assert.equal(await btn(tree, "Remote").count(), 0);
+  const state = await call("state", { id: 2 });
+  assert.equal(state.rows.find((row) => row.id === id).name, "Remote");
+});
+
+test("a session rename checks its target after the last refresh", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Original",
+  });
+  const tree = page.locator(".canonical");
+  await btn(tree, "Original options").click();
+  await click(page, "Rename");
+  const field = tree.getByRole("textbox");
+  await field.fill("Local");
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op === "rename")
+      await api(token, { op: "rename", id, name: "Remote" });
+    await route.continue();
+  });
+  allowApiFailure(page, "rename", 409);
+  const saved = apiResponse(page, "rename");
+  await click(tree, "Save");
+  assert.equal((await saved).status(), 409);
+  await btn(tree, "Remote").waitFor();
+  assert.equal(await field.count(), 0);
+});
+
 test("desktop workspace geometry stays stable across the former magnification threshold", async (t) => {
   const { base, call, done, token } = await agent(t, {
     respond: () => ({

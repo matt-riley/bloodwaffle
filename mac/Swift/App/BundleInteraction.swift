@@ -175,6 +175,7 @@ struct BundleInteraction {
                       let clip = row.enclosingScrollView?.contentView else { return false }
                 return row.convert(row.bounds, to: clip).intersects(clip.bounds)
             }
+        case "rename": try await verifySessionRename()
         case "composer": try await verifyComposer()
         case "readingAnchor":
             guard state.events.count >= 32 else { throw ClientError.malformed }
@@ -558,6 +559,68 @@ private extension BundleInteraction {
         try await wait("Declining the decision lost the draft or focus.") {
             store.detail?.pendingDecision == nil && store.draft?.text == "Draft\ntext" &&
                 window.firstResponder === prompt && prompt.selectedRange() == selection
+        }
+    }
+
+    func verifySessionRename() async throws {
+        guard let place = store.detail?.current, place.pinned else { throw ClientError.malformed }
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+        func edit() async throws -> NSTextView {
+            try await wait("The selected session was missing from the sidebar.") {
+                (control(NSTableView.self, in: window.contentView)?.selectedRow ?? -1) >= 0
+            }
+            guard let list = control(NSTableView.self, in: window.contentView) else { throw ClientError.malformed }
+            let rect = list.rect(ofRow: list.selectedRow)
+            let point = list.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1),
+                let menu = list.menu(for: event), let index = menu.items.firstIndex(where: { $0.title == "Rename…" })
+            else { throw ClientError.rejected("The session menu had no Rename action.") }
+            menu.performActionForItem(at: index)
+            try await wait("Rename did not select the complete title in the sidebar.") {
+                guard let editor = window.firstResponder as? NSTextView else { return false }
+                return editor.string == place.name && editor.selectedRange() == NSRange(location: 0, length: place.name.utf16.count)
+            }
+            guard let editor = window.firstResponder as? NSTextView else { throw ClientError.malformed }
+            return editor
+        }
+        let cancelled = try await edit()
+        cancelled.setMarkedText("候", selectedRange: NSRange(location: 1, length: 0), replacementRange: cancelled.selectedRange())
+        guard cancelled.hasMarkedText() else { throw ClientError.malformed }
+        try pressReturn()
+        try await Task.sleep(for: .milliseconds(200))
+        guard !store.busy, store.detail?.current?.name == place.name else {
+            throw ClientError.rejected("Confirming marked text submitted the title.")
+        }
+        guard window.firstResponder === cancelled else { throw ClientError.rejected("Confirming marked text dismissed the editor.") }
+        cancelled.unmarkText()
+        cancelled.selectAll(nil)
+        cancelled.insertText("Discard", replacementRange: cancelled.selectedRange())
+        guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false,
+            keyCode: 53) else { throw ClientError.malformed }
+        window.sendEvent(escape)
+        try await wait("Escape did not leave the original title.") {
+            window.firstResponder is NSTableView && store.detail?.current?.name == place.name
+        }
+        let field = try await edit()
+        let invalid = String(repeating: "é", count: 81)
+        field.insertText(invalid, replacementRange: field.selectedRange())
+        try pressReturn()
+        try await wait("A rejected title was lost.") {
+            window.firstResponder === field && field.string == invalid && store.detail?.current?.name == place.name &&
+                find("renameError", in: window.contentView) != nil
+        }
+        field.selectAll(nil)
+        field.insertText("Team review", replacementRange: field.selectedRange())
+        try pressReturn()
+        try await wait("The corrected title did not save or return focus to the list.") {
+            store.detail?.current?.name == "Team review" && window.firstResponder is NSTableView
         }
     }
 

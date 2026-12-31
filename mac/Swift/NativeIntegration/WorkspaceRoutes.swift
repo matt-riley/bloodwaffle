@@ -124,6 +124,34 @@ extension NativeIntegration {
         precondition(ProjectSearchID(path: "Notes.swift", line: 42).subtitle == "Line 42")
     }
 
+    private static func verifySessionRename(api: WorkspaceAPI, session: UInt64) async throws {
+        let link = try await api.perform(Command(op: "invite", id: session, role: 3))
+        let editor = WorkspaceStore(api: try await api.joinInvitation(link.token, name: "Notes editor"))
+        defer { editor.close() }
+        editor.select(session)
+        try await eventually("rename permission") { editor.detail?.current?.canOrganize == true }
+        let original = editor.detail!.current!
+        func reject(_ item: Place) async throws {
+            do {
+                try await editor.organize(.rename, item: item, name: "Unintended")
+                preconditionFailure("An outdated rename overwrote the current title")
+            } catch ClientError.rejected {}
+        }
+        _ = try await api.perform(Command(op: "rename", id: session, name: "Reviewed"))
+        try await reject(original)
+        try await eventually("remote rename") { editor.detail?.current?.name == "Reviewed" }
+        try await editor.organize(.rename, item: editor.detail!.current!, name: original.name)
+        try await eventually("corrected name") { editor.detail?.current?.name == original.name }
+        _ = try await api.perform(Command(op: "grant", id: session, subject: editor.detail!.who, role: 2))
+        try await eventually("lost rename access") { editor.detail?.current?.role == 2 }
+        try await reject(original)
+        _ = try await api.perform(Command(op: "grant", id: session, subject: editor.detail!.who, role: 3))
+        try await eventually("restored rename access") { editor.detail?.current?.canOrganize == true }
+        _ = try await api.perform(Command(op: "archive", id: session, flag: true))
+        try await reject(original)
+        _ = try await api.perform(Command(op: "archive", id: session, flag: false))
+    }
+
     static func verifyWorkspaceRoutes(api: WorkspaceAPI, project: String) async throws {
         try verifySidebarRoutes()
         try verifyDecisionRoutes()
@@ -204,6 +232,7 @@ extension NativeIntegration {
         try await eventually("unpin") { owner.detail?.current?.pinned == false }
         let phrase = "Shelf needle"
         let session = try await api.perform(Command(op: "create", id: nested.id, name: "Notes", kind: "session"))
+        try await verifySessionRename(api: api, session: session.id)
         try await verifyConversationRecovery(api: api, session: session.id)
         try await verifyCloseReview(api: api, session: session.id, project: project)
         let message = try await api.perform(Command(op: "message", id: session.id, text: phrase))
