@@ -113,11 +113,19 @@ function withIdentity(dir, credentials, execute, sign) {
   const keychain = join(dir, "release.keychain-db");
   const p12 = join(dir, "identity.p12");
   const password = randomBytes(32).toString("hex");
+  // codesign still consults the user search list for the certificate chain
+  // even with --keychain. Snapshot it before create-keychain can change it.
+  const list = ["list-keychains", "-d", "user"];
+  const original = execute("security", ...list)
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line));
   writeFileSync(p12, Buffer.from(credentials.MACOS_P12_BASE64, "base64"), {
     mode: 0o600,
   });
   execute("security", "create-keychain", "-p", password, keychain);
   try {
+    execute("security", ...list, "-s", keychain, ...original);
     execute("security", "set-keychain-settings", "-lut", "1800", keychain);
     execute("security", "unlock-keychain", "-p", password, keychain);
     execute(
@@ -172,8 +180,12 @@ function withIdentity(dir, credentials, execute, sign) {
       matches[0][1],
     ]);
   } finally {
-    execute("security", "delete-keychain", keychain);
-    rmSync(p12);
+    try {
+      execute("security", ...list, "-s", ...original);
+    } finally {
+      execute("security", "delete-keychain", keychain);
+      rmSync(p12);
+    }
   }
 }
 
