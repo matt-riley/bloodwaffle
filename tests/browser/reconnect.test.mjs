@@ -114,6 +114,18 @@ for (const failure of ["denied reads", "quota exceeded"])
     assert.equal(await page.locator("#transcript").innerText(), "");
   });
 
+// Let the server revoke the old login, but hold the new credential in transit.
+async function holdJoin(page) {
+  const reply = Promise.withResolvers();
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op !== "join") return route.continue();
+    const response = await route.fetch();
+    await reply.promise;
+    await route.fulfill({ response });
+  });
+  return reply.resolve;
+}
+
 test("invitation replacement warns before clearing drafts and rotates storage once across tabs", async (t) => {
   const { page, base, api } = await ownerPage(t);
   const owner = await browserToken(page);
@@ -149,9 +161,33 @@ test("invitation replacement warns before clearing drafts and rotates storage on
   );
   assert.equal(await browserToken(page), owner);
   await click(page, "Accept invitation");
-  await click(page, "Discard and continue");
+  const release = await holdJoin(page);
+  allowApiFailure(peer, "state", 401);
+  try {
+    await click(page, "Discard and continue");
+    await peer.bringToFront();
+    await peer
+      .locator("#gate")
+      .getByText(/expired/i)
+      .waitFor();
+    assert.equal(await peer.locator("#prompt").inputValue(), "");
+    assert.equal(
+      await peer.evaluate(() =>
+        sessionStorage.getItem("bloodwaffle.tabDrafts"),
+      ),
+      null,
+    );
+    assert.ok(
+      (await browserToken(peer)) === owner,
+      "A poll from another tab must not erase the login during replacement",
+    );
+  } finally {
+    release();
+  }
+  await page.bringToFront();
   await page.locator("#prompt").waitFor();
-  assert.notEqual(await browserToken(page), owner);
+  const replacement = await browserToken(page);
+  assert.ok(replacement && replacement !== owner);
   await peer.bringToFront();
   await until(() =>
     peer
@@ -166,6 +202,121 @@ test("invitation replacement warns before clearing drafts and rotates storage on
     ),
     [true],
   );
+});
+
+test("signing out in a second tab cancels a pending replacement", async (t) => {
+  const { page, base, api } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const invite = await api(owner, { op: "invite", id: 2, role: 2 });
+  const peer = await page.context().newPage();
+  peer.setDefaultTimeout(6500);
+  await peer.goto(base + "/#2");
+  await click(peer, "Settings");
+
+  const reply = Promise.withResolvers();
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op !== "join") return route.continue();
+    await reply.promise;
+    await route.fulfill({ json: { token: "late-login", destination: 2 } });
+  });
+  await page.goto(base + "/#invite=" + invite.token);
+  const started = page.waitForRequest(
+    (r) => r.url().endsWith("/api") && r.postDataJSON().op === "join",
+  );
+  try {
+    await click(page, "Accept invitation");
+    await started;
+    await peer.bringToFront();
+    await click(peer, "Sign out");
+    await page.getByText(/this browser signed out/i).waitFor();
+    assert.equal(await browserToken(page), null);
+  } finally {
+    reply.resolve();
+  }
+  // Wait for the pending login to finish processing the late response.
+  await page.evaluate(() =>
+    navigator.locks.request("bloodwaffle.auth", () => {}),
+  );
+  assert.equal(await browserToken(page), null);
+});
+
+test("a second tab cannot redeem a link against a superseded login", async (t) => {
+  const { page, base, api } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const invite = () => api(owner, { op: "invite", id: 2, role: 2 });
+  const first = await invite();
+  const second = await invite();
+  const peer = await page.context().newPage();
+  peer.setDefaultTimeout(6500);
+  await peer.goto(base + "/#invite=" + second.token);
+  let joins = 0;
+  peer.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "join") joins++;
+  });
+  await page.goto(base + "/#invite=" + first.token);
+  const release = await holdJoin(page);
+  const started = page.waitForRequest(
+    (r) => r.url().endsWith("/api") && r.postDataJSON().op === "join",
+  );
+  try {
+    await click(page, "Accept invitation");
+    await started;
+    await click(peer, "Accept invitation");
+  } finally {
+    release();
+  }
+  await page.locator("#prompt").waitFor();
+  await peer.locator("#prompt").waitFor();
+  const replacement = await browserToken(page);
+  assert.ok(replacement && replacement !== owner);
+  assert.ok((await browserToken(peer)) === replacement);
+  assert.equal(joins, 0);
+});
+
+for (const failure of ["missing", "blocked getter", "blocked request"])
+  test("sign-in and expiry work with Web Locks " + failure, async (t) => {
+    const { base, link, api } = await setup(t);
+    const page = await newPage(t);
+    page.setDefaultTimeout(6500);
+    await page.addInitScript((failure) => {
+      const deny = () => {
+        throw new DOMException("Locks denied", "SecurityError");
+      };
+      Object.defineProperty(navigator, "locks", {
+        get() {
+          if (failure === "blocked getter") deny();
+          if (failure === "blocked request")
+            return { request: async () => deny() };
+        },
+      });
+    }, failure);
+    await page.goto(base + "/#owner=" + link);
+    await page.locator("#prompt").waitFor();
+    const token = await browserToken(page);
+    assert.ok(token);
+    allowApiFailure(page, "state", 401);
+    await api(token, { op: "logout" });
+    await page
+      .locator("#gate")
+      .getByText(/expired/i)
+      .waitFor();
+    assert.equal(await browserToken(page), null);
+  });
+
+test("a security failure during join never retries the link", async (t) => {
+  const { base, link } = await setup(t);
+  const page = await newPage(t);
+  page.setDefaultTimeout(6500);
+  await page.addInitScript(() => {
+    window.attempts = 0;
+    window.fetch = async () => {
+      window.attempts++;
+      throw new DOMException("Request blocked", "SecurityError");
+    };
+  });
+  await page.goto(base + "/#owner=" + link);
+  await page.getByText("Request blocked").waitFor();
+  assert.equal(await page.evaluate(() => window.attempts), 1);
 });
 
 test("offline sign out clears local work and distinguishes failed server and storage cleanup", async (t) => {

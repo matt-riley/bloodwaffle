@@ -249,6 +249,25 @@ function writeLocal(key, value) {
     return false;
   }
 }
+// The server revokes the old login before the tab redeeming a link
+// receives its replacement. Coordinate that write with 401 cleanup.
+// Explicit sign-out must still take effect immediately.
+async function updateLogin(callback) {
+  if (readLocal(storageKey) === undefined) return callback();
+  let started = false;
+  try {
+    const locks = navigator.locks;
+    if (locks)
+      return await locks.request(storageKey, () => {
+        started = true;
+        return callback();
+      });
+  } catch (error) {
+    // A denied lock can fall back to local cleanup. Never retry a join.
+    if (started || error.name !== "SecurityError") throw error;
+  }
+  return callback();
+}
 function removeLogin(credential) {
   if (!credential) return true;
   const saved = readLocal(storageKey);
@@ -582,10 +601,20 @@ async function api(op, body = {}) {
     throw new DOMException("Account changed.", "AbortError");
   }
   if (!r.ok) {
-    if (r.status === 401 && op !== "join")
-      signOut(
-        "Your session expired or was revoked. Local drafts have been cleared. Sign in with a fresh link.",
-      );
+    if (r.status === 401 && op !== "join") {
+      const expired =
+        "Your session expired or was revoked. Local drafts have been cleared. Sign in with a fresh link.";
+      // Purge this peer's view and drafts immediately. Only deleting the
+      // shared key can wait for an in-flight login in another tab.
+      if (!joining || discard.open) signOut(expired, false);
+      const notice = $("#gate .error");
+      await updateLogin(() => {
+        if (credential === auth && currentCredential(credential))
+          signOut(expired);
+        else if (!removeLogin(credential) && notice?.isConnected)
+          notice.textContent += cleanupWarning;
+      });
+    }
     const e = new Error(
       r.status === 401 && op !== "join"
         ? "Sign in again."
@@ -730,6 +759,8 @@ function unsavedWork() {
 }
 const lossWarning =
   "You will lose unsaved edits, messages and attachments in this browser.";
+const cleanupWarning =
+  " Could not verify browser storage cleanup. Clear site data before sharing this device.";
 function signOut(message = "", remove = true) {
   clearCopy();
   clearToast();
@@ -805,7 +836,7 @@ function signOut(message = "", remove = true) {
   clearTimeout(decisionTimer);
   const cleanup =
     (remove && !removeLogin(credential)) || !clearedDrafts
-      ? " Could not verify browser storage cleanup. Clear site data before sharing this device."
+      ? cleanupWarning
       : "";
   history.replaceState(null, "", "/");
   modal.close();
@@ -921,7 +952,6 @@ async function join(link, name = "") {
       !(await ask("Discard unsaved work?", lossWarning, "Discard and continue"))
     )
       return;
-    if (!currentCredential(prior) || joining !== link) return;
     const browser = /Firefox/.test(navigator.userAgent)
       ? "Firefox"
       : /Edg/.test(navigator.userAgent)
@@ -931,21 +961,25 @@ async function join(link, name = "") {
           : /Safari/.test(navigator.userAgent)
             ? "Safari"
             : "WebKit";
-    const r = await api("join", {
-      ...link,
-      name,
-      text: browser + " · " + navigator.platform,
+    const destination = await updateLogin(async () => {
+      if (!currentCredential(prior) || joining !== link) return;
+      const r = await api("join", {
+        ...link,
+        name,
+        text: browser + " · " + navigator.platform,
+      });
+      if (joining !== link) return;
+      if (auth) signOut("", false);
+      else clearTabDrafts();
+      auth = r.token;
+      // Replace the token in one write so other tabs never see a spurious logout.
+      memoryOnly =
+        readLocal(storageKey) === undefined || !writeLocal(storageKey, auth);
+      if (memoryOnly && prior) removeLogin(prior);
+      history.replaceState(null, "", "/");
+      return r.destination || 2;
     });
-    if (joining !== link) return;
-    if (auth) signOut("", false);
-    else clearTabDrafts();
-    auth = r.token;
-    // Replace the token in one write so other tabs never see a spurious logout.
-    memoryOnly =
-      readLocal(storageKey) === undefined || !writeLocal(storageKey, auth);
-    if (memoryOnly && prior) removeLogin(prior);
-    history.replaceState(null, "", "/");
-    await navigate(r.destination || 2, true);
+    if (destination && joining === link) await navigate(destination, true);
   } catch (e) {
     if (e.name === "AbortError" || joining !== link || prior !== auth) return;
     if (e.status === 401 && link.kind === "invite") {
