@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.2.5](https://github.com/matt-riley/bloodwaffle/compare/v0.2.4...v0.2.5) (2026-12-31)
+
+
+### Features
+
+* explain effective roles and review access changes ([d0afd1f](https://github.com/matt-riley/bloodwaffle/commit/d0afd1f702f2eb674d12f754267ad2cfee8b4269))
+* explain effective roles and review access changes ([daacb4d](https://github.com/matt-riley/bloodwaffle/commit/daacb4d28fb73b369d8d4753431690244f9f982c))
+* **mac:** bind a non-modal Settings window to its workspace ([1bcee69](https://github.com/matt-riley/bloodwaffle/commit/1bcee69b579ef6778f85de11fa5e4df59b54532c))
+* **mac:** bind a non-modal Settings window to its workspace ([c2f7535](https://github.com/matt-riley/bloodwaffle/commit/c2f7535af7b69f5c031755f58d9c5d107476c29b))
+* **mac:** keep document source, preview and revision review together ([9867946](https://github.com/matt-riley/bloodwaffle/commit/9867946499d0abebad40683036b04cae3236ac14))
+* **mac:** keep document source, preview and revision review together ([9e8ab55](https://github.com/matt-riley/bloodwaffle/commit/9e8ab556b305aa2c3dc840d70ab851f2945687b9))
+* preserve checklist focus and isolate custom widget source ([bd839a5](https://github.com/matt-riley/bloodwaffle/commit/bd839a52fc690d59a57837aaf9642d951d64787a))
+* preserve checklist focus and isolate custom widget source ([70e1915](https://github.com/matt-riley/bloodwaffle/commit/70e191590189c41fbfb4dc3d326095ea693fb58f))
+* show the first permitted action in an empty workspace ([2497fd0](https://github.com/matt-riley/bloodwaffle/commit/2497fd0607d80bb12d21bebf21115717ea76736e))
+* show the first permitted action in an empty workspace ([d823bae](https://github.com/matt-riley/bloodwaffle/commit/d823baebdfe3936e05c7e1db67a584e29fc64836))
+* **web:** keep settings navigation and edits in one place ([780e7c5](https://github.com/matt-riley/bloodwaffle/commit/780e7c58d389caad4bdd6547ffdeb274f299514b))
+* **web:** keep settings navigation and edits in one place ([eb24b1a](https://github.com/matt-riley/bloodwaffle/commit/eb24b1acdde7e37b8e0533cae70ef0702359388c))
+* **web:** preview drafts and compare document revisions in place ([67dd614](https://github.com/matt-riley/bloodwaffle/commit/67dd61412331ec49407a28be321001d76b102243))
+* **web:** preview drafts and compare document revisions in place ([0a5fe16](https://github.com/matt-riley/bloodwaffle/commit/0a5fe16e36ad2228e2b238d34a3c6da329929268))
+
+
+### Bug Fixes
+
+* **web:** apply workspace snapshots after resize delivery ([#408](https://github.com/matt-riley/bloodwaffle/issues/408)) ([0b34271](https://github.com/matt-riley/bloodwaffle/commit/0b342711c3832e20638e0efc81fd7be6526870d7))
+* **web:** keep following the transcript unless the reader scrolls ([#397](https://github.com/matt-riley/bloodwaffle/issues/397)) ([86752a1](https://github.com/matt-riley/bloodwaffle/commit/86752a18072a7fc10c79a3fc8d9db532c901d998))
+
 ## [0.2.4](https://github.com/matt-riley/bloodwaffle/compare/v0.2.3...v0.2.4) (2026-12-30)
 
 
