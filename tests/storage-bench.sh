@@ -18,6 +18,10 @@ build_fixture() {
   tar -xf "$BW_STAGE/source.tar" -C "$output"
   (
     cd "$output"
+    # Only the pinned v0.1.6 baseline needs the historical compiler.
+    if [ "$2" = "$BW_BASELINE" ]; then
+      export BLOOD_TOOLCHAIN=0.0.23 BLOOD_TOOLCHAIN_AUTO=1
+    fi
     npm ci --ignore-scripts --no-audit --no-fund
     blood pkg fetch
     # The HTTP workload always uses the unmodified release build.

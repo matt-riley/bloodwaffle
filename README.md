@@ -71,7 +71,7 @@ Press **⌘N** for another window, **⌘K** to search and **⌘Return** to send.
 
 ## Build from source
 
-Use Git, npm, Node.js 22 or newer (24 in CI) and Blood **0.0.23**. With [mise](https://mise.jdx.dev/) active, run these commands from the repository root. Skip `mise install` if [the pinned compiler](mise.toml) is already on `PATH`. Check [platform prerequisites](CONTRIBUTING.md#build-the-server) first, especially for Ubuntu.
+Use Git, npm, Node.js 22 or newer (24 in CI) and Blood **0.0.28**. With [mise](https://mise.jdx.dev/) active, run these commands from the repository root. Skip `mise install` if [the pinned compiler](mise.toml) is already on `PATH`. Check [platform prerequisites](CONTRIBUTING.md#build-the-server) first, especially for Ubuntu.
 
 ```sh
 mise install
