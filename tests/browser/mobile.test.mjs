@@ -272,6 +272,8 @@ test("the composer keeps an explicit audience and reachable actions in a short t
   const field = page.locator("#prompt");
   await field.fill("A long draft\n".repeat(20));
   await page.setViewportSize({ width: 320, height: 260 });
+  // Wait for the visual viewport resize handler before measuring the controls.
+  await page.locator("#app.short").waitFor();
   for (const name of ["Ask agent", "Attach files", "Send"]) {
     const control = btn(page, name);
     await control.waitFor();
