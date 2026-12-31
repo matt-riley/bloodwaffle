@@ -48,6 +48,8 @@ extension NativeIntegration {
         defer { store.close() }
         try await eventually("transfer project") { store.detail?.selected == made.id }
         let listing = try await api.files(id: made.id, path: "Samples", folder: project)
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        store.window = window
         let destination = ProjectSelection(store, directory: "Samples", root: listing.root)!
         precondition(destination.displayPath == project + "/Samples")
         let bytes = Data([0,1,2,255,0,9])
@@ -133,7 +135,13 @@ extension NativeIntegration {
         try await eventually("transfer permission") { guest.detail?.canReview == true }
         let visible = try await account.files(id: made.id, path: "Samples", folder: project)
         let panel = ProjectSelection(guest, directory: "Samples", root: visible.root)!
-        _ = try await api.perform(Command(op: "work", subject: who, flag: false))
+        guest.window = window
+        let chosen = try await guest.chooseFiles(NSOpenPanel(), present: { _, owner in
+            precondition(owner === window)
+            _ = try? await api.perform(Command(op: "work", subject: who, flag: false))
+            return [before]
+        })
+        precondition(chosen.isEmpty, "A pending panel retained a revoked permission")
         do {
             try await panel.child("opaque.bin")!.download(to: before, in: guest)
             preconditionFailure("An outdated panel kept access")
@@ -152,7 +160,12 @@ extension NativeIntegration {
         } catch ClientError.rejected {}
         precondition(!fm.fileExists(atPath: before.path))
         _ = try await api.perform(Command(op: "defaults", id: made.id, folder: project))
-        store.goHome()
+        let stale = try await store.chooseFiles(NSOpenPanel(), present: { _, owner in
+            precondition(owner === window)
+            store.goHome()
+            return [before]
+        })
+        precondition(stale.isEmpty)
         try await eventually("left transfer location") { store.detail?.selected == 2 }
         do {
             try await destination.child("opaque.bin")!.download(to: before, in: store)

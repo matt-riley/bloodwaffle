@@ -37,11 +37,7 @@ struct DocumentEditor: View {
 
     private var dirty: Bool { draft.dirty }
     private var canSave: Bool {
-        guard dirty, latest == nil, !store.busy, !store.reviewingClose, store.offline == nil,
-              store.editor?.id == draft.id, store.detail?.current.map(draft.canSave(in:)) == true,
-              draft.text.utf8.count <= 262144 else { return false }
-        return !draft.isNew || (!draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                                draft.name.utf8.count <= 160)
+        store.editor?.id == draft.id && store.canSaveDocument(draft)
     }
     private var latest: Snapshot? {
         guard !draft.isNew, let state = store.detail, state.selected == draft.id,
@@ -113,7 +109,7 @@ struct DocumentEditor: View {
                 .keyboardShortcut(.cancelAction)
                 Button("Save", action: save)
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(canSave && !discard && !reload ? KeyboardShortcut("s") : nil)
+                .help("Save (⌘S)")
                 .disabled(!canSave)
             }
         }
@@ -131,6 +127,9 @@ struct DocumentEditor: View {
             if new == .draft { focusRequest += 1; keepSourceVisible = false }
         }
         .disabled(store.busy || store.reviewingClose)
+        .onChange(of: store.saveDocumentRequest) {
+            if !discard && !reload { save() }
+        }
         .onChange(of: store.closeTabRequest) {
             guard !store.busy && !store.reviewingClose else { return }
             if dirty { discard = true } else { store.editor = nil }
@@ -232,7 +231,8 @@ struct DocumentEditor: View {
     }
 
     private func save() {
-        guard canSave, (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        let owner = draft.isWidget ? store.window?.attachedSheet : store.window
+        guard canSave, (owner?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         Task {
             do {
                 try await store.saveDocument(draft)

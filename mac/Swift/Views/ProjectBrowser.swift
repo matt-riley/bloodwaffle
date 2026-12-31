@@ -17,6 +17,7 @@ struct ProjectBrowser: View {
     @State private var reload = 0
     @State private var previewRevision = 0
     @State private var uploading = false
+    @State private var visible = false
     @State private var report: String?
     @State private var pending: Upload?
     @State private var dropping = false
@@ -110,7 +111,8 @@ struct ProjectBrowser: View {
         }
         .onChange(of: directory.pathBytes) { pending = nil }
         .onChange(of: location) { if let pending, !accepts(pending.target) { self.pending = nil } }
-        .onDisappear { pending = nil }
+        .onAppear { visible = true }
+        .onDisappear { visible = false; pending = nil }
         .task(id: directory.pathBytes) {
             guard store.canUseLocalFiles else { return }
             await ProjectFileWatcher.observe(folder: folder, path: directory, initial: false) { reload += 1 }
@@ -262,8 +264,13 @@ struct ProjectBrowser: View {
         panel.resolvesAliases = false
         panel.message = "Upload to \(target.displayPath)\nNew files only, up to 4 MiB each."
         panel.prompt = "Upload Here"
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        upload(Upload(files: panel.urls, target: target))
+        Task {
+            do {
+                let files = try await store.chooseFiles(panel)
+                guard !files.isEmpty, visible, accepts(target) else { return }
+                upload(Upload(files: files, target: target))
+            } catch { report = error.localizedDescription }
+        }
     }
 
     private func upload(_ review: Upload) {
@@ -349,6 +356,7 @@ struct FilePreview: View {
     var listed: ProjectSelection?
     @State private var location: ProjectSelection?
     @State private var downloading = false
+    @State private var visible = false
     @State private var transferable = false
     @State private var transferNote: String?
     @State private var jump: SourceJump?
@@ -427,6 +435,8 @@ struct FilePreview: View {
                 } else { ProgressView() }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
         .task {
             do {
                 let file = try await store.api.files(id: id, path: path, folder: folder)
@@ -470,7 +480,14 @@ struct FilePreview: View {
             do {
                 let saved = try await file.download(in: store) { conflict in
                     let panel = file.downloadPanel(after: conflict)
-                    return panel.runModal() == .OK ? panel.url : nil
+                    guard visible, location == file else { return nil }
+                    do {
+                        let urls = try await store.chooseFiles(panel)
+                        return visible && location == file ? urls.first : nil
+                    } catch {
+                        transferNote = error.localizedDescription
+                        return nil
+                    }
                 }
                 if let saved { transferNote = "Downloaded to \(saved.path)" }
             } catch {

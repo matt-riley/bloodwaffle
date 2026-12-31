@@ -258,10 +258,9 @@ struct ProjectFileEditor: View {
                 Image(systemName: "square.stack")
             }
             .accessibilityLabel("Save All").help("Save All (⌥⌘S)")
-            .keyboardShortcut("s", modifiers: [.command, .option])
             .disabled(!editor.tabs.contains(where: { $0.canSave(store) }))
             Button("Save") { Task { await editor.save(store, all: false) } }
-                .keyboardShortcut("s").buttonStyle(.borderedProminent).disabled(!tab.canSave(store))
+                .help("Save (⌘S)").buttonStyle(.borderedProminent).disabled(!tab.canSave(store))
         }.font(.callout).lineLimit(1)
     }
 

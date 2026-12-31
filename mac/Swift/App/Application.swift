@@ -31,6 +31,26 @@ private final class WorkspaceWindow: NSWindow {
     weak var store: WorkspaceStore?
     var workspaceToolbar: WorkspaceToolbar?
 
+    // Untargeted menu items travel through the focused control first.
+    // The app delegate also handles a widget sheet and offscreen smoke tests.
+    @objc func command(_ item: NSMenuItem) {
+        guard let app = delegate as? Application, app.activeWindow === self else { return }
+        app.command(item)
+    }
+
+    @objc func setConversationTextSize(_ item: NSMenuItem) {
+        guard let app = delegate as? Application, app.activeWindow === self else { return }
+        app.setConversationTextSize(item)
+    }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(command(_:)) || item.action == #selector(setConversationTextSize(_:)) {
+            guard let app = delegate as? Application, app.activeWindow === self else { return false }
+            return app.validateMenuItem(item)
+        }
+        return super.validateMenuItem(item)
+    }
+
     override func swipe(with event: NSEvent) {
         guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil, let store,
               abs(event.deltaX) > abs(event.deltaY) else { super.swipe(with: event); return }
@@ -167,10 +187,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func newWindow() {
-        if let source = NSApp.keyWindow.flatMap({ windows[$0] }) {
+        if let source = commandTarget {
             guard !source.closed, !source.reviewingClose else { return }
             openWindow(restoring: nil, connection: WorkspaceConnection(api: source.api, destination: source.selection))
-        } else if windows.isEmpty || smoke { openWindow(restoring: nil) }
+        } else if windows.isEmpty || smoke && NSApp.keyWindow == nil { openWindow(restoring: nil) }
     }
 
     private func openWindow(restoring windowState: RestoredWindow?, connection: WorkspaceConnection? = nil) {
@@ -460,36 +480,54 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func showSettings() {
-        settingsTarget?.openSettings()
+        guard let store = settingsTarget, !store.closed, !store.reviewingClose else { return }
+        store.openSettings()
     }
 
     private var settingsTarget: WorkspaceStore? {
-        if let key = NSApp.keyWindow, let store = windows.values.first(where: { $0.settings?.window === key }) {
+        if let key = activeWindow, key.sheetParent == nil, key.attachedSheet == nil,
+           let store = windows.values.first(where: { $0.settings?.window === key }) {
             return store
         }
         return commandTarget
     }
 
     @objc private func joinWorkspace() {
-        commandTarget?.showJoin = true
+        guard let store = commandTarget, !store.busy, !store.closed, !store.reviewingClose else { return }
+        store.showJoin = true
     }
 
     @objc private func closeTabOrWindow() {
-        guard !savingToQuit, let key = NSApp.keyWindow else { return }
-        if let store = windows[key], store.editorFocused || store.editor?.isWidget == false {
-            store.closeTabRequest += 1
-        } else if let parent = key.sheetParent, let store = windows[parent], store.editor != nil {
+        guard let key = activeWindow, canClose(key) else { return }
+        if let store = widgetTarget ?? commandTarget, store.editorFocused || store.editor != nil {
             store.closeTabRequest += 1
         } else {
             key.performClose(nil)
         }
     }
 
-    private var commandTarget: WorkspaceStore? {
+    private func canClose(_ key: NSWindow) -> Bool {
+        if let store = widgetTarget ?? commandTarget { return !store.closeBlocked && !store.reviewingClose }
+        guard let store = settingsTarget, let settings = store.settings, settings.window === key else { return false }
+        return !store.busy && !settings.blocked
+    }
+
+    fileprivate var activeWindow: NSWindow? {
         guard !savingToQuit, !stopping, NSApp.modalWindow == nil else { return nil }
-        // Archive tests use an offscreen accessory window.
-        guard let window = mode == 1 ? windows.keys.first : NSApp.keyWindow,
-              window.sheetParent == nil, window.attachedSheet == nil else { return nil }
+        // Only the single-window archive test runs without a key window.
+        let key = NSApp.keyWindow ?? (mode == 1 && windows.count == 1 ? windows.keys.first : nil)
+        guard let key, (key.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return nil }
+        return key
+    }
+
+    private var widgetTarget: WorkspaceStore? {
+        guard let key = activeWindow, let parent = key.sheetParent, key.attachedSheet == nil,
+              parent.attachedSheet === key, let store = windows[parent], store.editor?.isWidget == true else { return nil }
+        return store
+    }
+
+    private var commandTarget: WorkspaceStore? {
+        guard let window = activeWindow, window.sheetParent == nil, window.attachedSheet == nil else { return nil }
         return windows[window]
     }
 
@@ -498,10 +536,16 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             return !savingToQuit && !stopping && !windows.keys.contains { blocksClose($0) }
         }
         guard ready, !savingToQuit, !stopping else { return false }
+        if item.action == #selector(newWindow) {
+            return windows.isEmpty || commandTarget?.closed == false && commandTarget?.reviewingClose == false
+        }
+        if item.action == #selector(closeTabOrWindow) {
+            return activeWindow.map(canClose) == true
+        }
         if item.action == #selector(setConversationTextSize(_:)) {
             let store = commandTarget
             item.state = store?.conversationTextSize.rawValue == item.tag ? .on : .off
-            return store?.closed == false && store?.reviewingClose == false
+            return store?.canUseWorkSurface == true && store?.detail?.current != nil && store?.terminal?.maximised != true
         }
         if item.action == #selector(showSettings) {
             guard let store = settingsTarget else { return false }
@@ -512,17 +556,21 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             return !store.busy && !store.closed && !store.reviewingClose
         }
         guard item.action == #selector(command(_:)) else { return true }
-        guard let store = commandTarget, let action = WorkspaceCommand(rawValue: item.tag) else { return false }
-        if action == .terminal { item.title = action.label(in: store) }
+        guard let action = WorkspaceCommand(rawValue: item.tag) else { return false }
+        let store = action == .save ? widgetTarget ?? commandTarget : commandTarget
+        item.title = store.map { action.label(in: $0) } ?? action.shortcut.title
+        guard let store else { return false }
         return action.enabled(in: store)
     }
 
-    @objc private func command(_ item: NSMenuItem) {
-        if let store = commandTarget { WorkspaceCommand(rawValue: item.tag)?.perform(in: store) }
+    @objc func command(_ item: NSMenuItem) {
+        guard validateMenuItem(item), let action = WorkspaceCommand(rawValue: item.tag),
+              let store = widgetTarget ?? commandTarget else { return }
+        action.perform(in: store)
     }
 
-    @objc private func setConversationTextSize(_ item: NSMenuItem) {
-        guard let store = commandTarget, !store.closed, !store.reviewingClose,
+    @objc func setConversationTextSize(_ item: NSMenuItem) {
+        guard validateMenuItem(item), let store = commandTarget,
               let size = ConversationTextSize(rawValue: item.tag) else { return }
         store.conversationTextSize = size
     }
@@ -534,10 +582,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             throw ClientError.rejected("Workspace commands are unavailable.")
         }
         func invoke(_ action: WorkspaceCommand) throws {
-            menu.update()
-            guard let item = menu.item(withTitle: action.shortcut.title), item.keyEquivalent == action.shortcut.key,
-                  item.isEnabled, item.target === self, let selector = item.action,
-                  NSApp.sendAction(selector, to: item.target, from: item) else {
+            guard let window = store.window, let item = menu.items.first(where: {
+                $0.tag == action.rawValue && $0.action == #selector(command(_:))
+            }),
+                  item.keyEquivalent == action.shortcut.key, item.keyEquivalentModifierMask == action.modifiers,
+                  item.target == nil, let selector = item.action, window.validateMenuItem(item),
+                  window.firstResponder?.tryToPerform(selector, with: item) == true else {
                 throw ClientError.rejected("Couldn’t dispatch \(action.shortcut.title).")
             }
         }
@@ -548,7 +598,22 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             throw ClientError.rejected("Workspace navigation did not finish.")
         }
-        guard let join = NSApp.mainMenu?.item(withTitle: "File")?.submenu?.item(withTitle: "Open Workspace Link…"),
+        guard let window = store.window, let file = NSApp.mainMenu?.item(withTitle: "File")?.submenu,
+              let save = file.item(withTitle: "Save"), save.target == nil, !window.validateMenuItem(save),
+              let branches = menu.item(withTitle: "Branches & Sync"), !window.validateMenuItem(branches),
+              let sidebar = menu.item(withTitle: "Toggle Sidebar"), let selector = sidebar.action else {
+            throw ClientError.rejected("Unavailable commands must start disabled.")
+        }
+        let editor = NSTextView(frame: .zero)
+        window.contentView?.addSubview(editor)
+        guard window.makeFirstResponder(editor) else { throw ClientError.malformed }
+        editor.setMarkedText("試", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 0, length: 0))
+        guard editor.hasMarkedText(), !window.validateMenuItem(sidebar) else { throw ClientError.malformed }
+        _ = editor.tryToPerform(selector, with: sidebar)
+        guard store.sidebarVisible, editor.hasMarkedText() else { throw ClientError.malformed }
+        editor.unmarkText()
+        editor.removeFromSuperview()
+        guard let join = file.item(withTitle: "Open Workspace Link…"),
               join.keyEquivalent == "o", let action = join.action, !store.showJoin,
               NSApp.sendAction(action, to: join.target, from: join), store.showJoin else {
             throw ClientError.rejected("Couldn’t open the workspace link sheet.")
@@ -601,14 +666,14 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         let app = menu("Bloodwaffle")
         app.addItem(withTitle: "About Bloodwaffle", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Bloodwaffle", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit Bloodwaffle", action: #selector(quitFromMenu), keyEquivalent: "q").target = self
         let file = menu("File")
         file.addItem(withTitle: "New Window", action: #selector(newWindow), keyEquivalent: "n").target = self
-        file.addItem(withTitle: "Open Workspace Link…", action: #selector(joinWorkspace), keyEquivalent: "o").target = self
-        file.addItem(withTitle: "Close", action: #selector(closeTabOrWindow), keyEquivalent: "w").target = self
+        file.addItem(withTitle: "Open Workspace Link…", action: #selector(joinWorkspace), keyEquivalent: "o")
+        file.addItem(withTitle: "Close", action: #selector(closeTabOrWindow), keyEquivalent: "w")
         let edit = menu("Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
@@ -620,15 +685,25 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         edit.addItem(.separator())
         edit.addItem(WorkspaceTextView.findMenuItem())
         let view = menu("View")
+        func add(_ action: WorkspaceCommand, to group: NSMenu) {
+            let item = group.addItem(withTitle: action.shortcut.title, action: #selector(command(_:)),
+                                     keyEquivalent: action.shortcut.key)
+            item.tag = action.rawValue
+            item.keyEquivalentModifierMask = action.modifiers
+        }
+        file.addItem(.separator())
+        add(.save, to: file)
+        add(.saveAll, to: file)
         file.addItem(.separator())
         for action in WorkspaceCommand.allCases {
-            if action == .search || action == .sidebar || action == .quickOpen { view.addItem(.separator()) }
-            let group = action.rawValue >= WorkspaceCommand.newSession.rawValue ? file : view
-            let item = group.addItem(withTitle: action.shortcut.title, action: #selector(command(_:)),
-                                    keyEquivalent: action.shortcut.key)
-            item.tag = action.rawValue
-            item.target = self
-            item.keyEquivalentModifierMask = action.modifiers
+            switch action {
+            case .save, .saveAll, .branches: continue
+            case .newSession, .newDocument, .checklist, .widget: add(action, to: file)
+            default:
+                if action == .search || action == .sidebar || action == .quickOpen { view.addItem(.separator()) }
+                add(action, to: view)
+                if action == .changes { add(.branches, to: view) }
+            }
         }
         view.addItem(.separator())
         let sizes = NSMenu(title: "Conversation Text Size")
@@ -637,7 +712,6 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             let item = sizes.addItem(withTitle: size.title, action: #selector(setConversationTextSize(_:)),
                                      keyEquivalent: "")
             item.tag = size.rawValue
-            item.target = self
         }
         let editorSizes = NSMenu(title: "Editor Text Size")
         view.addItem(withTitle: editorSizes.title, action: nil, keyEquivalent: "").submenu = editorSizes

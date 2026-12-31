@@ -166,6 +166,9 @@ package final class WorkspaceStore {
     }
     package var restoreNotice: String?
     package var closeTabRequest = 0
+    package var saveDocumentRequest = 0
+    package var branchesRequest = 0
+    package var branchesAvailable = false
     package var editing: Bool { editor != nil || fileEditor != nil }
     package private(set) var fileRevision = 0
     package var settings: SettingsNavigation?
@@ -1066,6 +1069,14 @@ package final class WorkspaceStore {
         }
     }
 
+    package func canSaveDocument(_ draft: DocumentDraft) -> Bool {
+        guard draft.dirty, !busy, !closed, !expired, !reviewingClose, offline == nil,
+              selection == draft.id, let current = detail?.current, draft.canSave(in: current),
+              draft.isNew || current.version == draft.version, draft.text.utf8.count <= 262144 else { return false }
+        return !draft.isNew || (!draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                draft.name.utf8.count <= 160)
+    }
+
     package func saveDocument(_ draft: DocumentDraft) async throws {
         guard !busy, !closed, !expired, offline == nil, selection == draft.id,
               let current = detail?.current, draft.canSave(in: current)
@@ -1358,6 +1369,37 @@ package final class WorkspaceStore {
 }
 
 extension WorkspaceStore {
+    // Capture the originating window and visit before presenting a sheet.
+    // The front window may change while the chooser is open.
+    package func chooseFiles(_ panel: NSSavePanel, inSheet: Bool = false,
+                             allowed: (Snapshot) -> Bool = { $0.canReview },
+                             present: (NSSavePanel, NSWindow) async -> [URL] = { panel, owner in
+        guard await panel.beginSheetModal(for: owner) == .OK else { return [] }
+        if let open = panel as? NSOpenPanel { return open.urls }
+        return panel.url.map { [$0] } ?? []
+    }) async throws -> [URL] {
+        guard let window, let state = detail, allowed(state), !closed, !expired, !busy, !reviewingClose,
+              offline == nil, !instance.isEmpty else { return [] }
+        guard let owner = inSheet ? window.attachedSheet : window, owner.attachedSheet == nil else { return [] }
+        let visit = navigation, server = instance, draftID = drafts[selection]?.id
+        func current() -> Bool {
+            guard self.window === window, !closed, !expired, !busy, !reviewingClose, offline == nil,
+                  navigation == visit, instance == server, drafts[selection]?.id == draftID,
+                  let detail, allowed(detail), detail.who == state.who, detail.selected == state.selected,
+                  detail.current?.role == state.current?.role, detail.folder.pathBytes == state.folder.pathBytes else { return false }
+            return inSheet ? window.attachedSheet === owner : owner.attachedSheet == nil
+        }
+        let urls = await present(panel, owner)
+        guard !urls.isEmpty, current(), !Task.isCancelled else { return [] }
+        // An occluded workspace may have missed a grant or project change.
+        guard let (latest, instance) = try await api.read(id: state.selected, frame: frame, revision: 0, instance: ""),
+              current(), !Task.isCancelled, instance == server, latest.who == state.who,
+              latest.selected == state.selected, latest.current?.role == state.current?.role,
+              latest.folder.pathBytes == state.folder.pathBytes,
+              allowed(latest) else { return [] }
+        return urls
+    }
+
     package func attachmentTarget() throws -> AttachmentTarget {
         guard !busy, !closed, !expired, !reviewingClose, offline == nil, let state = detail,
               state.canReview, state.current?.running == false, var value = draft else {
