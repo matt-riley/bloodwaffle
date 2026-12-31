@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.7](https://github.com/matt-riley/bloodwaffle/compare/v0.2.6...v0.2.7) (2026-12-31)
+
+
+### Features
+
+* give new sessions readable titles and review renames in place ([6ef3d60](https://github.com/matt-riley/bloodwaffle/commit/6ef3d606976a5f51c1b62bba6419ee932f76a0f9))
+* give new sessions readable titles and review renames in place ([0bcd27b](https://github.com/matt-riley/bloodwaffle/commit/0bcd27b58035f4832e636fec12b06ce5b8fc2f3b))
+* keep copy and completion feedback local and interruptible ([90d81d8](https://github.com/matt-riley/bloodwaffle/commit/90d81d86e6e6085d66b1c4521e168ba568e93b62))
+* keep copy and completion feedback local and interruptible ([1eca830](https://github.com/matt-riley/bloodwaffle/commit/1eca830441dc389d7937b7c763df05274dd6ece4))
+* share pixel artwork across setup, search and clean reviews ([3e286c0](https://github.com/matt-riley/bloodwaffle/commit/3e286c0e3124ab9d9e5c98a7a37f3b7248820b57))
+* share pixel artwork across setup, search and clean reviews ([c247a3e](https://github.com/matt-riley/bloodwaffle/commit/c247a3e9486feefc0cc9e75d6d7e741efdb11848))
+
+
+### Bug Fixes
+
+* clarify audiences, revisions and quantities across clients ([c6deb52](https://github.com/matt-riley/bloodwaffle/commit/c6deb52c87fb8838f3b1df50b95f61f9558af3e0))
+* clarify audiences, revisions and quantities across clients ([0362da1](https://github.com/matt-riley/bloodwaffle/commit/0362da143658346bfe61fde719234f19c12ae832))
+
 ## [0.2.6](https://github.com/matt-riley/bloodwaffle/compare/v0.2.5...v0.2.6) (2026-12-31)
 
 
