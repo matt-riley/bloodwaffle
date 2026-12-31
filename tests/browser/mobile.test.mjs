@@ -201,13 +201,13 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
       .first()
       .click();
     await a.locator("#document h2").waitFor();
-    await click(a, "Version history");
+    await click(a, "History");
     await a.getByRole("button", { name: /Revision 1 ·/ }).click();
     assert.match(
-      await a.getByLabel("Previous version").inputValue(),
+      await a.getByLabel("Previous revision").inputValue(),
       /Welcome to Bloodwaffle/,
     );
-    await click(a, "Close");
+    await click(a, "Close history");
     await click(a, "Workspace options");
     await click(a, "New widget");
     await a
@@ -247,9 +247,9 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     );
     await click(a, "Edit HTML");
     await a.getByLabel("HTML", { exact: true }).fill("<h1>Published</h1>");
-    await click(a, "Save version");
+    await click(a, "Save revision");
     await other.getByText("Published").waitFor();
-    await click(a, "Version history");
+    await click(a, "History");
     await a.getByRole("button", { name: /Revision 1 ·/ }).click();
     await click(a, "Restore as new revision");
     await other.locator("input:checked").waitFor();

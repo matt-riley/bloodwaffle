@@ -3,6 +3,14 @@ import WaffleCore
 
 extension NativeIntegration {
     static func verifyAttachments(api: WorkspaceAPI, project: String) async throws {
+        for (size, label) in [
+            (0, "0 bytes"), (1, "1 byte"), (1024, "1 KiB · 1.024 bytes"),
+            (262143, "255,9 KiB · 262.143 bytes"), (4194303, "3,9 MiB · 4.194.303 bytes"),
+            (4194304, "4 MiB · 4.194.304 bytes")
+        ] {
+            let item = PromptAttachment(name: "report.png", size: size, source: .local(Data()))
+            precondition(item.sizeLabel(locale: Locale(identifier: "de_DE")) == label)
+        }
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)

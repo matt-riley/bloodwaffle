@@ -54,7 +54,7 @@ struct DocumentEditor: View {
                         .disabled(readOnly)
                 } else {
                     Text(verbatim: draft.name).font(.title2.bold()).lineLimit(1).accessibilityAddTraits(.isHeader)
-                    Text("v\(draft.version)").foregroundStyle(.secondary)
+                    Text("v\(draft.version)").monospacedDigit().foregroundStyle(.secondary)
                 }
                 Spacer()
                 Toggle("Vim", isOn: $vim)
@@ -75,7 +75,7 @@ struct DocumentEditor: View {
                     Text(latest == nil ? "Source" : "My draft").tag(Pane.draft)
                     if !draft.isWidget { Text("Preview").tag(Pane.preview) }
                     if let version = latest?.current?.version { Text("Shared v\(version)").tag(Pane.shared) }
-                    if !draft.isNew && !draft.isWidget { Text("History").tag(Pane.history) }
+                    if !draft.isNew && !draft.isWidget { Label("History", systemImage: "clock.arrow.circlepath").tag(Pane.history) }
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 .accessibilityLabel("Document pane")
@@ -101,7 +101,8 @@ struct DocumentEditor: View {
                         .foregroundStyle(Color.accentColor)
                     Text("i insert · Esc normal").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("\(draft.text.utf8.count) / 262144 bytes").foregroundStyle(.secondary)
+                Text("\(draft.text.utf8.count.formatted()) / \(262144.formatted()) bytes")
+                    .monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel") {
                     if dirty { discard = true } else { store.editor = nil }
@@ -220,7 +221,7 @@ struct DocumentEditor: View {
             Button("Reload Shared Text", role: .destructive) {
                 guard let current = store.detail?.current, draft.canSave(in: current),
                       target.current?.version == current.version else {
-                    failure = "The shared version changed. Review it before reloading."
+                    failure = "The shared revision changed. Review it before reloading."
                     return
                 }
                 draft.updateBase(target, reload: true)

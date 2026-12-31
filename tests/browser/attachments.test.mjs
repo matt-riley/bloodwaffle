@@ -17,6 +17,7 @@ import {
   anotherDevice,
   apiResponse,
   runningSession,
+  readingPage,
 } from "./helpers.mjs";
 
 test("rapid document saves submit once and keep edits made during the save", async (t) => {
@@ -116,6 +117,29 @@ test("paste and drop expose attachment intent without changing a team draft", as
   assert.equal(requests.length, 0);
 });
 
+test("attachment sizes show exact bytes and never round up to a limit", async (t) => {
+  const { page } = await readingPage(t, undefined, "Done.", {
+    locale: "de-DE",
+    viewport: { width: 320, height: 568 },
+  });
+  for (const [size, label] of [
+    [0, "0 bytes"],
+    [1, "1 byte"],
+    [1024, "1 KiB · 1.024 bytes"],
+    [262143, "255,9 KiB · 262.143 bytes"],
+    [4194303, "3,9 MiB · 4.194.303 bytes"],
+    [4194304, "4 MiB · 4.194.304 bytes"],
+  ]) {
+    const name = "report.png";
+    await dropAttachment(page, name, size, size > 262144);
+    const chip = page.locator("#attachment button");
+    await chip.waitFor();
+    assert.ok((await chip.innerText()).includes(label));
+    await btn(page, "Remove " + name + " · " + label).press("Enter");
+    await chip.waitFor({ state: "detached" });
+  }
+});
+
 test("attachment totals below, at and above 4 MiB include reads still in flight", async (t) => {
   const { page } = await ownerPage(t);
   const total = 4 * 1024 * 1024;
@@ -147,7 +171,7 @@ test("attachment totals below, at and above 4 MiB include reads still in flight"
   assert.ok(
     await send.evaluate((button) => button.isConnected && !button.disabled),
   );
-  assert.deepEqual(await chips.allTextContents(), [
+  assert.deepEqual(await chips.locator(".ellipsis").allTextContents(), [
     "allowed.png",
     "last.txt",
     "waiting.txt",
@@ -192,7 +216,9 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   await click(page, "Close panel");
   await drop(["second.png", 2560]);
   await error.waitFor();
-  assert.deepEqual(await chips.allTextContents(), ["first.png"]);
+  assert.deepEqual(await chips.locator(".ellipsis").allTextContents(), [
+    "first.png",
+  ]);
   await drop(["fits.png", 1536]);
   await chips.nth(1).waitFor();
   await chips.first().click();
@@ -211,7 +237,9 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
   await chips.first().waitFor();
   assert.equal(await chips.count(), 1);
   assert.ok(await error.isVisible());
-  assert.deepEqual(await chips.allTextContents(), ["third.png"]);
+  assert.deepEqual(await chips.locator(".ellipsis").allTextContents(), [
+    "third.png",
+  ]);
   await chips.first().click();
   for (let i = 0; i < 8; i++) {
     await drop(["small" + i + ".png", 1]);
@@ -328,6 +356,46 @@ test("the model picker explains an unavailable default and still offers working 
   await page.locator(".entry.assistant").waitFor();
 });
 
+test("usage keeps exact locale counts, reported zero and unknown limits distinct", async (t) => {
+  const { page, update } = await readingPage(t, undefined, "Done.", {
+    locale: "de-DE",
+  });
+  const menu = page.getByRole("menu");
+  const usage = {
+    inputKnown: true,
+    inputTokens: 0,
+    outputTokens: 1,
+    contextWindow: 2_000_000,
+    outputLimit: 32_768,
+    estimatedInput: 123_456,
+    omitted: 1,
+    shortened: 2,
+  };
+  for (const [changes, expected] of [
+    [
+      {},
+      [
+        "Last request · 0 input tokens · 1 output token",
+        "Estimated input · 123.456 tokens · Context window 2.000.000 tokens · Output limit 32.768 tokens · 1 older message omitted · 2 tool results shortened",
+      ],
+    ],
+    [
+      { inputKnown: false, outputLimit: 0 },
+      [
+        "Last request · unknown input tokens · 1 output token",
+        "Output limit unknown",
+      ],
+    ],
+  ]) {
+    await update({ usage: { ...usage, ...changes } });
+    await page.locator('#actions [data-act="model"]').click();
+    await btn(menu, "localtest/test-model").waitFor();
+    const text = await menu.innerText();
+    for (const line of expected) assert.ok(text.includes(line), text);
+    await page.keyboard.press("Escape");
+  }
+});
+
 test("model picker distinguishes reported usage from the request budget", async (t) => {
   const { page } = await ownerPage(t, {
     onModel({ res, turn }) {
@@ -350,7 +418,7 @@ test("model picker distinguishes reported usage from the request budget", async 
   assert.match(await dialog.innerText(), /220 input.*11 output/i);
   assert.match(
     await dialog.innerText(),
-    /Turn · 1 request · 220 input · 11 output/,
+    /Turn · 1 request · 220 input tokens · 11 output tokens/,
   );
   assert.match(await dialog.innerText(), /Estimated input · [1-9]/);
   await page.keyboard.press("Escape");
@@ -360,11 +428,17 @@ test("model picker distinguishes reported usage from the request budget", async 
   await page.locator('#actions [data-act="model"]').click();
   await btn(dialog, "localtest/test-model").waitFor();
   const usage = await dialog.innerText();
-  assert.match(usage, /Last request · unknown input · unknown output/);
-  assert.match(usage, /Turn · 1 request · unknown input · unknown output/);
   assert.match(
     usage,
-    /Session · 2 requests · 220 input \(1\/2 reported\) · 11 output \(1\/2 reported\)/,
+    /Last request · unknown input tokens · unknown output tokens/,
+  );
+  assert.match(
+    usage,
+    /Turn · 1 request · unknown input tokens · unknown output tokens/,
+  );
+  assert.match(
+    usage,
+    /Session · 2 requests · 220 input tokens \(1\/2 reported\) · 11 output tokens \(1\/2 reported\)/,
   );
   await snap(page, "usage");
 });
@@ -551,10 +625,9 @@ test("a second client starting a run cannot turn attachments into a silent text-
   assert(await page.locator("#attachment button").isVisible());
   await api(token, { op: "abort", id });
   await btn(page, "Send").waitFor();
-  assert.equal(
-    await page.locator("#attachment button").textContent(),
-    "Welcome · v1",
-  );
+  const chip = page.locator("#attachment button");
+  assert.equal(await chip.locator(".ellipsis").textContent(), "Welcome · v1");
+  assert.match(await chip.innerText(), /bytes/);
 });
 
 for (const source of ["attachment menu", "mention"])

@@ -50,6 +50,31 @@ test("settings keep a pending account edit across section changes and Escape", a
   assert(await save.isDisabled());
 });
 
+test("a failed name change stays editable without disclosing server diagnostics", async (t) => {
+  const { page } = await ownerPage(t);
+  await click(page, "Settings");
+  const name = page.getByLabel("Display name");
+  await name.fill("New name");
+  await page.route("**/api", (route) =>
+    route.request().postDataJSON().op === "profile"
+      ? route.fulfill({ status: 503, json: { error: "Private diagnostic" } })
+      : route.continue(),
+  );
+  allowApiFailure(page, "profile", 503);
+  await click(page, "Save name");
+  const error = page
+    .getByRole("alert")
+    .filter({ hasText: "Could not save your name." });
+  await error.waitFor();
+  assert.match(await error.innerText(), /Check your name and try again/);
+  assert.doesNotMatch(
+    await page.getByRole("dialog").innerText(),
+    /Private diagnostic/,
+  );
+  assert.equal(await name.inputValue(), "New name");
+  assert.equal(await btn(page, "Save name").isEnabled(), true);
+});
+
 test("a direct guest sees personal device states only and loses the panel on revocation", async (t) => {
   const { page, api, base } = await ownerPage(t);
   const owner = await browserToken(page);

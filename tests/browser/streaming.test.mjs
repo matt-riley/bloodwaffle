@@ -938,7 +938,8 @@ test("membership changes preserve keyboard focus, scroll and pending group text 
   } finally {
     release();
   }
-  await page.getByText(/1 of \d+ memberships/).waitFor();
+  const limit = await page.evaluate(() => (4096).toLocaleString());
+  await page.getByText("1 of " + limit + " memberships").waitFor();
   assert.deepEqual(await position(), before);
   assert.ok(await member.evaluate((el) => document.activeElement === el));
   assert.equal(await name.inputValue(), "Later");

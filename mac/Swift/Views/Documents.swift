@@ -67,7 +67,7 @@ struct DocumentView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 .accessibilityLabel("Document pane")
-                Button(history ? "Close History" : "History", systemImage: "clock.arrow.circlepath") { history.toggle() }
+                Button(history ? "Close history" : "History", systemImage: "clock.arrow.circlepath") { history.toggle() }
                     .disabled(store.offline != nil && !history)
                 PlanControls(store: store, state: state)
             }
@@ -156,12 +156,12 @@ struct HistoryView: View {
                 if !inline { Text(current?.name ?? "History").font(.headline).lineLimit(1) }
                 Spacer()
                 if !versions.isEmpty, let item = current {
-                    Picker("Version", selection: Binding(get: { version ?? item.version }, set: { version = $0 })) {
+                    Picker("Revision", selection: Binding(get: { version ?? item.version }, set: { version = $0 })) {
                         ForEach(versions.reversed(), id: \.version) { edition in
                             let date = Date(timeIntervalSince1970: Double(edition.time) / 1000)
                             Text("v\(edition.version) · \(date.formatted())").tag(edition.version)
                         }
-                    }.disabled(saving)
+                    }.monospacedDigit().disabled(saving)
                 }
                 if !inline { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving) }
             }
@@ -174,9 +174,9 @@ struct HistoryView: View {
             if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
             if let item = current, item.canEditSource, let text, let version, version < item.version, !store.editing {
                 HStack {
-                    Text("Current revision is v\(item.version)").foregroundStyle(.secondary)
+                    Text("Current revision is v\(item.version)").monospacedDigit().foregroundStyle(.secondary)
                     Spacer()
-                    Button("Restore as New Revision…") {
+                    Button("Restore as new revision…") {
                         restore = Restore(version: version, target: item.version, text: text)
                         confirming = true
                     }.disabled(store.busy || store.waitingForRevision || saving || store.offline != nil)
@@ -187,7 +187,7 @@ struct HistoryView: View {
         .interactiveDismissDisabled(saving)
         .alert("Restore an earlier revision?", isPresented: $confirming, presenting: restore) { selection in
             Button("Cancel", role: .cancel) {}
-            Button("Restore as New Revision") {
+            Button("Restore as new revision") {
                 saving = true
                 Task {
                     defer { saving = false }
@@ -195,13 +195,13 @@ struct HistoryView: View {
                         version = try await store.restoreRevision(id: place.id, from: selection.version,
                                                                   current: selection.target, text: selection.text)
                         failure = nil
-                    } catch { failure = error.localizedDescription }
+                    } catch { failure = "Could not confirm the restore. Reopen History to check the latest revision." }
                 }
             }
         } message: { selection in
-            Text("Copy v\(selection.version) of “\(place.name)” into a new revision after v\(selection.target). All intervening versions stay in History.")
+            Text("Copy v\(selection.version) of “\(place.name)” into a new revision after v\(selection.target). All intervening revisions stay in History.")
             if place.kind == "widget" {
-                Text("Shared data stays at its current version. Browser participants can run the restored code.")
+                Text("Shared data stays in place. Browser participants can run the restored code.")
             } else { Text("This won’t approve or run a plan.") }
         }
         .task(id: [version ?? 0, current?.version ?? 0]) {
@@ -214,7 +214,7 @@ struct HistoryView: View {
                 versions = result.versions
                 text = result.text
             } catch {
-                if !Task.isCancelled { failure = error.localizedDescription }
+                if !Task.isCancelled { failure = "Could not load history. Reopen History to try again." }
             }
         }
     }

@@ -302,7 +302,10 @@ test("text size preflight preserves a draft, an attached document and permitted 
     .waitFor();
   assert.equal(await prompt.inputValue(), "Review this");
   const expected = ["Welcome · v2", "below.txt", "exact.txt", "image.txt"];
-  assert.deepEqual(await chips.allTextContents(), expected);
+  assert.deepEqual(
+    await chips.locator(".ellipsis").allTextContents(),
+    expected,
+  );
   await writeFile(join(folder, "oversize.png"), "a".repeat(limit + 1));
   await click(page, "Files");
   await click(page, "oversize.png");
@@ -312,7 +315,10 @@ test("text size preflight preserves a draft, an attached document and permitted 
     .waitFor();
   assert.ok(await btn(page, "Attach to prompt").isDisabled());
   await click(page, "Close panel");
-  assert.deepEqual(await chips.allTextContents(), expected);
+  assert.deepEqual(
+    await chips.locator(".ellipsis").allTextContents(),
+    expected,
+  );
   assert.equal(await prompt.inputValue(), "Review this");
 });
 

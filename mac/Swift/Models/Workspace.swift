@@ -343,6 +343,17 @@ package enum Audience: String, Codable {
     case followUp = "Queue follow-up"
     package var isRequest: Bool { self == .request || self == .requestPlan }
     package var duringTurn: Bool { self == .steer || self == .followUp }
+
+    package var hint: String {
+        switch self {
+        case .agent: "Everyone in the session can read your prompt. Session history may reach the provider."
+        case .team: "Everyone in the session can read this message. It isn’t sent as a prompt. Session history may reach the provider later."
+        case .request: "Everyone in the session can read this request. Someone with machine access must approve it."
+        case .requestPlan: "Everyone in the session can read this request. Someone with machine access must approve read-only planning."
+        case .steer: "Guide the next step and skip pending tool calls."
+        case .followUp: "Send after the current turn finishes."
+        }
+    }
 }
 
 package struct Draft: Equatable {

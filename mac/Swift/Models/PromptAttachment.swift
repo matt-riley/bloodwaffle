@@ -26,6 +26,17 @@ package struct PromptAttachment: Identifiable, Equatable, Sendable {
     package var source: Source
     package var pending: Bool { source == .pending }
 
+    package func sizeLabel(locale: Locale = .current) -> String? {
+        if pending || source == .inaccessible { return nil }
+        let exact = size.formatted(.number.locale(locale)) + (size == 1 ? " byte" : " bytes")
+        if size < 1024 { return exact }
+        let mib = size >= 1024 * 1024
+        // Truncate the compact value so a file just below a limit stays below it.
+        let tenths = size * 10 / (mib ? 1024 * 1024 : 1024)
+        let compact = (Double(tenths) / 10).formatted(.number.locale(locale))
+        return compact + (mib ? " MiB" : " KiB") + " · " + exact
+    }
+
     package static func validate(_ data: Data) throws {
         guard data.count <= LocalImport.limit else { throw ClientError.rejected("The file limit is 4 MiB.") }
         if data.count >= 12, data.starts(with: [137,80,78,71,13,10,26,10]) ||

@@ -2,7 +2,28 @@ import Foundation
 import WaffleCore
 
 extension NativeIntegration {
+    static func verifyUsageLabels() throws {
+        for (audience, label, consequence) in [
+            (Audience.agent, "Ask agent", "Session history may reach the provider."),
+            (.team, "Message team", "Session history may reach the provider later."),
+            (.request, "Request a run", "Someone with machine access must approve it."),
+            (.requestPlan, "Request a plan", "Someone with machine access must approve read-only planning.")
+        ] {
+            precondition(audience.rawValue == label && audience.hint.contains(consequence))
+        }
+        let report = Data("""
+        {"inputTokens":0,"inputKnown":true,"outputTokens":1,"cachedTokens":0,
+         "contextWindow":2000000,"outputLimit":0,"estimatedInput":123456,"omitted":1,"shortened":2}
+        """.utf8)
+        let usage = try JSONDecoder().decode(ModelUsage.self, from: report)
+        precondition(usage.summary.contains("Last request · 0 input tokens · 1 output token"))
+        precondition(usage.summary.contains("Output limit unknown · 1 older message omitted · 2 tool results shortened"))
+        let german = usage.details(locale: Locale(identifier: "de_DE"))
+        precondition(german.last?.items.prefix(2) == ["123.456 tokens", "Context window 2.000.000 tokens"])
+    }
+
     static func verifyModels(api: WorkspaceAPI, server: String) async throws {
+        try verifyUsageLabels()
         let bounds = ProviderLimits(context: "4096", output: "4096")
         precondition((try? bounds.command(provider: "localtest")) == nil)
         for limits in [("2047","99"),("2000001","2048"),("24000","63"),("200000","128001"),("2.5","256")] {
@@ -87,7 +108,7 @@ extension NativeIntegration {
         precondition(draft.problem(in: missing) == nil)
         let usage = missing.usage!
         precondition(usage.summary.contains("cached") && usage.summary.contains("omitted") && usage.summary.contains("shortened"))
-        precondition(usage.summary.contains("300 input · unknown output · 45 cached"))
+        precondition(usage.summary.contains("300 input tokens · unknown output tokens · 45 cached tokens"))
         let report = Data("""
         {"inputTokens":0,"outputTokens":0,"cachedTokens":0,"contextWindow":8192,"outputLimit":2048,
          "estimatedInput":540,"omitted":0,"shortened":0,
@@ -97,10 +118,10 @@ extension NativeIntegration {
                     "inputTokens":220,"outputTokens":11,"cachedTokens":0,"creationTokens":0}}
         """.utf8)
         let partial = try JSONDecoder().decode(ModelUsage.self, from: report)
-        precondition(partial.summary.contains("Last request · unknown input · unknown output"))
-        precondition(partial.summary.contains("Estimated input · 540"))
-        precondition(partial.summary.contains("Turn · 1 request · unknown input · unknown output"))
-        precondition(partial.summary.contains("Session · 2 requests · 220 input (1/2 reported) · 11 output (1/2 reported)"))
+        precondition(partial.summary.contains("Last request · unknown input tokens · unknown output tokens"))
+        precondition(partial.summary.contains("Estimated input · 540 tokens"))
+        precondition(partial.summary.contains("Turn · 1 request · unknown input tokens · unknown output tokens"))
+        precondition(partial.summary.contains("Session · 2 requests · 220 input tokens (1/2 reported) · 11 output tokens (1/2 reported)"))
         _ = try await api.perform(Command(op: "remove-provider", name: "plain"))
     }
 }

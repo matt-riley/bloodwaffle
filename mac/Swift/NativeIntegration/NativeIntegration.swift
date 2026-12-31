@@ -445,7 +445,7 @@ struct NativeIntegration {
         }
         precondition(store.selection != session && store.draft?.text == "")
         precondition(store.detail?.usage?.summary.contains("Estimated input · ") == true)
-        precondition(store.detail?.usage?.summary.contains("Turn · 1 request · unknown input · unknown output") == true)
+        precondition(store.detail?.usage?.summary.contains("Turn · 1 request · unknown input tokens · unknown output tokens") == true)
         try await verifyToolReview(project: project, session: session)
 
         await store.create(name: "Session by name", in: 2)

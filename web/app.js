@@ -110,6 +110,24 @@ function icon(key) {
 }
 const esc = escapeText;
 const ell = (value) => '<span class="ellipsis">' + esc(value) + "</span>";
+const quantity = (value, unit) =>
+  value.toLocaleString() + " " + unit + (value === 1 ? "" : "s");
+function capacityLabel(count, limit, unit) {
+  if (count == null) return unit + " unavailable";
+  if (!limit) return count.toLocaleString() + " " + unit + " · limit unknown";
+  return count.toLocaleString() + " of " + limit.toLocaleString() + " " + unit;
+}
+function fileSize(bytes) {
+  if (bytes == null) return "Size unavailable";
+  const exact = quantity(bytes, "byte");
+  if (bytes < 1024) return exact;
+  const mib = bytes >= 1024 ** 2;
+  // Truncate the compact value so a file just below a limit stays below it.
+  const tenths = Math.floor((bytes * 10) / (mib ? 1024 ** 2 : 1024));
+  return (
+    (tenths / 10).toLocaleString() + (mib ? " MiB" : " KiB") + " · " + exact
+  );
+}
 const button = (
   act,
   text,
@@ -1810,8 +1828,9 @@ function railShortcuts(waiting) {
         : id === "working"
           ? state.rows.filter((r) => r.active && r.running).length
           : 0;
-    filter.setAttribute("aria-description", count ? String(count) : "");
-    filter.querySelector(".count").textContent = count || "";
+    const label = count ? count.toLocaleString() : "";
+    filter.setAttribute("aria-description", label);
+    filter.querySelector(".count").textContent = label;
   }
 }
 function renderRail() {
@@ -1961,7 +1980,7 @@ function renderBar(p) {
       : pending.length
         ? button(
             "inbox",
-            "Review waiting tools (" + pending.length + ")",
+            "Review waiting tools (" + pending.length.toLocaleString() + ")",
             "inbox",
             "",
             "outline small",
@@ -2259,9 +2278,12 @@ function audienceHint(p) {
   if (mode === "choose")
     return "Machine access changed. Choose an audience for this draft.";
   if (mode === "message")
-    return "Everyone in the session can read this message. It is not sent as a prompt. History may reach a provider later.";
+    return "Everyone in the session can read this message. It isn’t sent as a prompt. Session history may reach the provider later.";
   if (mode === "request")
-    return "Everyone in the session can read this request. A reviewer must approve it before it reaches a provider.";
+    return (
+      "Everyone in the session can read this request. Someone with machine access must approve " +
+      (planningDraft() ? "read-only planning." : "it.")
+    );
   const target = p.running
     ? state.live.model
     : destination(state, overrides).model;
@@ -2314,18 +2336,29 @@ const attachmentLabel = (file) =>
   file.path || file.name || row(file.document)?.name || "Unavailable document";
 function attachmentChip(file, index) {
   const label = attachmentLabel(file);
-  const version = file.document ? " · v" + file.version : "";
+  const doc = file.document && row(file.document);
+  const version = file.document ? " · v" + file.version.toLocaleString() : "";
+  const size = fileSize(
+    file.document
+      ? doc?.version === file.version
+        ? doc.documentBytes
+        : null
+      : file.size,
+  );
+  const description = label + version + " · " + size;
   return (
     '<button type="button" data-act="detach" data-id="' +
     index +
     '" aria-label="' +
-    esc("Remove " + label + version) +
+    esc("Remove " + description) +
     '" title="' +
-    esc(label + version) +
+    esc(description) +
     '">' +
     icon("close") +
-    ell(label) +
-    (version ? "<small>" + version + "</small>" : "") +
+    ell(label + version) +
+    "<small>" +
+    size +
+    "</small>" +
     "</button>"
   );
 }
@@ -2351,7 +2384,7 @@ function composerNotice(p, problem) {
       (file) => file.document && row(file.document)?.version !== file.version,
     )
   )
-    return "A document changed or is unavailable. Remove it and review the current version.";
+    return "A document changed or is unavailable. Remove it and review the current revision.";
   if (planningDraft()) return "Planning · Read-only tools";
   return "";
 }
@@ -2671,9 +2704,9 @@ function eventHTML(e, p) {
     e.kind === "prompt" &&
     (e.text.length > 800 || e.text.split("\n", 10).length >= 10);
   const tag = {
-    message: "Message to team",
-    prompt: "Prompt to agent",
-    assistant: "Agent reply",
+    message: "Team message",
+    prompt: "Prompt",
+    assistant: "Agent",
     ...deliveryActions,
     request: "Run request · Awaiting approval",
     approved: "Approved",
@@ -2964,7 +2997,7 @@ function renderDocument(p) {
       '<div class="docToolbar"></div><div class="docPanes">' +
       '<section id="docSource" aria-label="Document source"><textarea id="editor" class="mono" aria-label="Edit document"></textarea></section>' +
       '<section id="docPreview" aria-label="Draft preview" tabindex="0"><article class="prose"></article></section>' +
-      '<section id="docHistory" aria-label="Version history" hidden></section></div>';
+      '<section id="docHistory" aria-label="History" hidden></section></div>';
     el._markup = null;
     const editor = $("#editor");
     editor.value = edit.text;
@@ -2985,7 +3018,7 @@ function renderDocument(p) {
   ) {
     el.innerHTML =
       '<div class="docToolbar"></div><div class="docPanes">' +
-      '<article class="prose"></article><section id="docHistory" aria-label="Version history" hidden></section></div>';
+      '<article class="prose"></article><section id="docHistory" aria-label="History" hidden></section></div>';
     el._markup = null;
   }
   el.dataset.id = p.id;
@@ -3019,12 +3052,17 @@ function renderDocument(p) {
     editing && !docHistory
       ? '<div role="tablist" aria-label="Document view">' +
         tab("source", edit.compared ? "My draft" : "Edit") +
-        tab("preview", edit.compared ? "Shared v" + edit.compared : "Preview") +
+        tab(
+          "preview",
+          edit.compared
+            ? "Shared v" + edit.compared.toLocaleString()
+            : "Preview",
+        ) +
         "</div>"
       : "";
   const history = docHistory
-    ? button("close-history", "Close", "close", "", "outline")
-    : button("versions", "Version history", "history", p.id, "outline");
+    ? button("close-history", "Close history", "close", "", "outline")
+    : button("versions", "History", "history", p.id, "outline");
   let actions = "";
   if (editing && !docHistory) {
     actions =
@@ -3036,7 +3074,7 @@ function renderDocument(p) {
         edit.compared +
         " as the base for your next save.</p>" +
         button("copy-draft", "Copy my draft", "copy", "", "outline") +
-        button("reload-doc", "Use the shared version", "", "", "outline") +
+        button("reload-doc", "Use the shared revision", "", "", "outline") +
         button("merge-doc", "Continue editing my draft", "", "", "primary");
     else if (!p.active)
       actions += button("copy-draft", "Copy my draft", "copy", "", "outline");
@@ -3064,11 +3102,11 @@ function documentStatus(p) {
       : !edit
         ? "Saved"
         : edit.version !== p.version
-          ? "Newer revision · v" + p.version
+          ? "Newer revision · v" + p.version.toLocaleString()
           : edit.dirty
             ? "Unsaved"
             : "Editing";
-  const revision = "Revision " + (edit?.version ?? p.version);
+  const revision = "Revision " + (edit?.version ?? p.version).toLocaleString();
   if ($("#docRevision").textContent !== revision)
     $("#docRevision").textContent = revision;
   if (status.textContent !== label) status.textContent = label;
@@ -3233,7 +3271,7 @@ function destinationText(target) {
     "Model · " + (target.model || "Unavailable"),
     "Thinking · " +
       (target.thinking ? thinkingLabel(target.thinking) : "Provider default"),
-    "Project · " + target.folder,
+    "Project folder · " + (target.folder || "Unavailable"),
   ].join("\n");
 }
 function reviewApproval(action, request, view) {
@@ -3408,7 +3446,7 @@ function reviewPrompt() {
     credential = auth;
   dialog(
     "Review changed destination",
-    "<p>The provider, thinking level or project changed. Review these settings before sending your draft.</p>" +
+    "<p>The provider, thinking level or project folder changed. Review these settings before sending your draft.</p>" +
       '<pre class="review">' +
       esc(destinationText(current)) +
       "</pre>" +
@@ -4265,7 +4303,7 @@ async function devices(form) {
           ? ""
           : button(
               "revoke",
-              d.pending ? "Revoke" : "Sign out",
+              d.pending ? "Revoke link" : "Sign out device",
               "",
               d.id,
               "danger",
@@ -4541,7 +4579,7 @@ function sharing(id, data, invitationRole = 1) {
   dialog(
     "Share " + place.name,
     "<p><strong>Your access · " +
-      names[me?.role ?? place.role] +
+      (owner() ? "Owner" : names[me?.role ?? place.role]) +
       "</strong> · " +
       roleSource(me?.accessSource) +
       '</p><p class="dim">Item roles alone never grant machine access. Ancestor Admins retain access even to private items.</p>' +
@@ -4575,11 +4613,13 @@ function sharing(id, data, invitationRole = 1) {
         : "") +
       (members || '<p class="dim">No other people or groups to show.</p>') +
       (data.capacity
-        ? '<p class="dim">' +
-          data.capacity.grants +
-          " of " +
-          data.capacity.maxGrants +
-          " explicit roles in this workspace</p>"
+        ? '<p class="dim capacity">' +
+          capacityLabel(
+            data.capacity.grants,
+            data.capacity.maxGrants,
+            "explicit roles in this workspace",
+          ) +
+          "</p>"
         : ""),
     (d) => change("invite", { id, role: Number(d.role) }, '[name="role"]'),
     true,
@@ -4669,23 +4709,14 @@ function people(data, selectedGroup = 0, draft = "", query = "") {
   const groups = data.rows.filter((r) => r.isGroup);
   const c = data.capacity;
   const capacity = c
-    ? '<p class="dim">' +
-      c.people +
-      " of " +
-      c.maxPeople +
-      " accounts · " +
-      c.groups +
-      " of " +
-      c.maxGroups +
-      " groups · " +
-      c.memberships +
-      " of " +
-      c.maxMemberships +
-      " memberships · " +
-      c.grants +
-      " of " +
-      c.maxGrants +
-      " explicit roles</p>"
+    ? '<p class="dim capacity">' +
+      [
+        capacityLabel(c.people, c.maxPeople, "accounts"),
+        capacityLabel(c.groups, c.maxGroups, "groups"),
+        capacityLabel(c.memberships, c.maxMemberships, "memberships"),
+        capacityLabel(c.grants, c.maxGrants, "explicit roles"),
+      ].join(" · ") +
+      "</p>"
     : "";
   const remove = (r) =>
     button(
@@ -4745,7 +4776,15 @@ function people(data, selectedGroup = 0, draft = "", query = "") {
   const team = groups.find((g) => g.id === selectedGroup) || groups[0];
   const teams = team
     ? '<label>Manage group<select id="groupSelect">' +
-      groups.map((g) => opt(g.id, g.name, team.id)).join("") +
+      groups
+        .map((g) =>
+          opt(
+            g.id,
+            g.name + " · " + quantity(g.members.length, "member"),
+            team.id,
+          ),
+        )
+        .join("") +
       '</select></label><div class="menu">' +
       data.rows
         .filter((p) => !p.isGroup && (p.id !== 1 || team.members.includes(1)))
@@ -5139,7 +5178,16 @@ function accountSettings() {
       button("logout", "Sign out", "logout", "", "row outline"),
     async ({ name }) => {
       toast("Saving name…");
-      await api("profile", { name: name.trim() });
+      try {
+        await api("profile", { name: name.trim() });
+      } catch {
+        if (form.isConnected && modal.open)
+          toast(
+            "Could not save your name. Check your name and try again.",
+            true,
+          );
+        return;
+      }
       if (!form.isConnected || !modal.open) return;
       saved = name.trim();
       field.value = saved;
@@ -5627,7 +5675,7 @@ function choices(trigger) {
         .map((a) => button("agent-action", a.label, "list", JSON.stringify(a)))
         .join("") +
       '<p class="dim">Project folder · ' +
-      esc(state.folder) +
+      esc(state.folder || "Unavailable") +
       "</p>";
   }
   const displayed = JSON.stringify(destination(state, overrides));
@@ -5651,7 +5699,7 @@ function usageNote() {
   function counts(label, report) {
     const n = report.requests;
     const parts = [label];
-    if (n) parts.push(n + (n === 1 ? " request" : " requests"));
+    if (n) parts.push(quantity(n, "request"));
     for (const [field, name] of [
       ["input", "input"],
       ["output", "output"],
@@ -5664,10 +5712,16 @@ function usageNote() {
         : report[field + "Known"] || value > 0;
       if (reported) {
         const observed =
-          n && reported < n ? " (" + reported + "/" + n + " reported)" : "";
-        parts.push(value + " " + name + observed);
+          n && reported < n
+            ? " (" +
+              reported.toLocaleString() +
+              "/" +
+              n.toLocaleString() +
+              " reported)"
+            : "";
+        parts.push(quantity(value, name + " token") + observed);
       } else if (field === "input" || field === "output") {
-        parts.push("unknown " + name);
+        parts.push("unknown " + name + " tokens");
       }
     }
     return parts.join(" · ");
@@ -5677,14 +5731,18 @@ function usageNote() {
   if (u.session?.requests) lines.push(counts("Session", u.session));
   const budget = [
     "Estimated input",
-    u.estimatedInput ?? "Unknown",
-    u.contextWindow + " context",
-    u.outputLimit + " output limit",
+    u.estimatedInput == null ? "unknown" : quantity(u.estimatedInput, "token"),
+    "Context window " + quantity(u.contextWindow, "token"),
+    "Output limit " +
+      (u.outputLimit ? quantity(u.outputLimit, "token") : "unknown"),
   ];
-  if (u.omitted) budget.push(u.omitted + " older messages omitted");
-  if (u.shortened) budget.push(u.shortened + " tool results shortened");
+  if (u.omitted) budget.push(quantity(u.omitted, "older message") + " omitted");
+  if (u.shortened)
+    budget.push(quantity(u.shortened, "tool result") + " shortened");
   lines.push(budget.join(" · "));
-  return lines.map((line) => '<p class="dim">' + esc(line) + "</p>").join("");
+  return lines
+    .map((line) => '<p class="dim usage">' + esc(line) + "</p>")
+    .join("");
 }
 function catalogue() {
   const groups = new Map();
@@ -7096,7 +7154,7 @@ async function act(key, value, size, trigger) {
             restored.viewed.version !== a.version)
         )
           return toast(
-            "Open the plan and review its latest version before revising.",
+            "Open the plan and review its latest revision before revising.",
           );
         if (a.version)
           revisions.set(a.id, { subject: a.subject, version: a.version });
@@ -7362,8 +7420,16 @@ async function act(key, value, size, trigger) {
       break;
     case "revoke": {
       const form = $("#dialogForm");
-      await api("revoke", { id });
-      if (form.isConnected && modal.open) await devices(form);
+      try {
+        await api("revoke", { id });
+        if (form.isConnected && modal.open) await devices(form);
+      } catch {
+        if (form.isConnected && modal.open)
+          toast(
+            "Could not confirm the device change. Reopen Devices to check its status.",
+            true,
+          );
+      }
       break;
     }
     case "login-link": {
@@ -8020,9 +8086,9 @@ function renderWidget(p) {
   const section = $("#widget");
   section.innerHTML =
     '<div class="line"><strong>Widget</strong><small>Revision ' +
-    p.version +
+    p.version.toLocaleString() +
     '</small><span class="end"></span>' +
-    (p.version > 1 ? ib("versions", "Version history", "refresh", p.id) : "") +
+    (p.version > 1 ? ib("versions", "History", "history", p.id) : "") +
     button(
       "widget-code",
       p.role >= 2 && p.active ? "Edit HTML" : "Source",
@@ -8065,7 +8131,7 @@ function widgetEditor(p, source) {
       "</textarea></label>" +
       '<div id="widgetConflict" hidden></div>' +
       "<p>Inline HTML, CSS and JavaScript run inside a sandbox. Everyone with access can interact with the shared state. Only enter data you trust the widget’s authors with.</p>" +
-      (write ? submit(creating ? "Create" : "Save version") : ""),
+      (write ? submit(creating ? "Create" : "Save revision") : ""),
     async (data) => {
       if (!write || draft.saving || draft.conflict) return;
       draft.saving = true;
@@ -8096,10 +8162,10 @@ function widgetEditor(p, source) {
         compare.hidden = false;
         compare.innerHTML =
           "<p>The shared widget changed. Compare your draft above with revision " +
-          shared.version +
-          ' before saving.</p><label>Latest shared version<textarea class="mono" readonly rows="6"></textarea></label>' +
+          shared.version.toLocaleString() +
+          ' before saving.</p><label>Latest shared revision<textarea class="mono" readonly rows="6"></textarea></label>' +
           '<button type="button" class="row" id="keepWidget">Continue editing my draft</button>' +
-          '<button type="button" class="row" id="reloadWidget">Use the shared version</button>';
+          '<button type="button" class="row" id="reloadWidget">Use the shared revision</button>';
         compare.querySelector("textarea").value = shared.text;
         const resume = async (reload) => {
           if (reload) {
@@ -8181,6 +8247,22 @@ function historyCurrent(review) {
     item().role === review.role
   );
 }
+function historyEntries(versions, current) {
+  return versions
+    .reverse()
+    .map((v) =>
+      button(
+        "version",
+        "Revision " +
+          v.version.toLocaleString() +
+          " · " +
+          new Date(v.time).toLocaleString(),
+        v.version === current ? "check" : "",
+        v.version,
+      ),
+    )
+    .join("");
+}
 async function documentVersions(p, version) {
   if (p.id !== selected || edit?.saving || docHistory?.saving) return;
   if (edit && !docHistory && edit.view === "source")
@@ -8198,12 +8280,10 @@ async function documentVersions(p, version) {
   const panel = $("#docHistory");
   panel.innerHTML = '<p role="status">Loading history…</p>';
   focusHeading(panel);
-  const result = await api("history", { id: p.id, version }).catch((error) => {
+  const result = await api("history", { id: p.id, version }).catch(() => {
     if (!historyCurrent(review)) return;
     panel.innerHTML =
-      '<p role="alert">' +
-      esc(error.message) +
-      "</p>" +
+      '<p role="alert">Could not load document history.</p>' +
       button("versions", "Retry", "", p.id, "outline");
   });
   if (!result || !historyCurrent(review)) return;
@@ -8214,31 +8294,20 @@ async function documentVersions(p, version) {
   }
   if (!version) {
     panel.innerHTML =
-      "<h2>History</h2>" +
-      result.versions
-        .reverse()
-        .map((v) =>
-          button(
-            "version",
-            "Revision " + v.version + " · " + new Date(v.time).toLocaleString(),
-            v.version === p.version ? "check" : "",
-            v.version,
-          ),
-        )
-        .join("");
+      "<h2>History</h2>" + historyEntries(result.versions, p.version);
   } else {
     review.text = result.text;
     const restore = version < p.version && p.role >= 2 && p.active;
     panel.innerHTML =
       "<h2>Revision " +
-      version +
+      version.toLocaleString() +
       "</h2>" +
-      '<textarea class="mono" aria-label="Previous version" rows="12" readonly></textarea>' +
+      '<textarea class="mono" aria-label="Previous revision" rows="12" readonly></textarea>' +
       (restore
         ? "<p>Restore this text as revision " +
-          (p.version + 1) +
+          (p.version + 1).toLocaleString() +
           ". Revision " +
-          p.version +
+          p.version.toLocaleString() +
           " stays in history.</p>"
         : "") +
       '<div class="line">' +
@@ -8305,27 +8374,18 @@ async function versions(p, version = 0) {
   const r = await api("history", { id: p.id, version });
   if (p.id !== selected) return;
   if (!version) {
-    dialog(
-      "Version history",
-      r.versions
-        .reverse()
-        .map((v) =>
-          button(
-            "version",
-            "Revision " + v.version + " · " + new Date(v.time).toLocaleString(),
-            v.version === p.version ? "check" : "",
-            v.version,
-          ),
-        )
-        .join(""),
-    );
+    dialog("History", historyEntries(r.versions, p.version));
   } else {
     const restore = version < p.version && p.role >= 2 && p.active;
     dialog(
-      "Revision " + version,
-      '<textarea class="mono" aria-label="Previous version" rows="12" readonly>' +
+      "Revision " + version.toLocaleString(),
+      '<textarea class="mono" aria-label="Previous revision" rows="12" readonly>' +
         esc(r.text) +
-        '</textarea><div class="line">' +
+        "</textarea>" +
+        (restore
+          ? "<p>Restoring this code creates a new revision. Shared data stays in place. Browser participants can run the restored code.</p>"
+          : "") +
+        '<div class="line">' +
         button("versions", "Back", "back", p.id, "outline") +
         (restore ? submit("Restore as new revision") : "") +
         "</div>",
@@ -8358,7 +8418,7 @@ function checkAttachments(files) {
     const doc = row(file.document);
     if (!doc?.active || !file.version || doc.version !== file.version)
       throw new Error(
-        "An attached document changed or is unavailable. Remove it and review the current version.",
+        "An attached document changed or is unavailable. Remove it and review the current revision.",
       );
     if (doc.documentBytes > textLimit) throw new Error(textLimitMessage);
   }
