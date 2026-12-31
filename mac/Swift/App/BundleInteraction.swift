@@ -793,6 +793,20 @@ private extension BundleInteraction {
     }
 
     private func verifyCode() async throws {
+        let start = ContinuousClock.now
+        var feedback = CopyFeedback()
+        feedback.record(true, text: "Sample", now: start)
+        let first = start.advanced(by: .milliseconds(1500))
+        guard feedback.deadline == first else { throw ClientError.malformed }
+        feedback.record(true, text: "Sample", now: start.advanced(by: .seconds(1)))
+        feedback.expire(first)
+        guard feedback.deadline == start.advanced(by: .milliseconds(2500)) else {
+            throw ClientError.rejected("The first copy timer cleared the second success.")
+        }
+        feedback.record(false, text: "Sample")
+        guard feedback.deadline == nil, feedback.fallback == "Sample" else {
+            throw ClientError.rejected("Failed copying must leave selectable text without success feedback.")
+        }
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let source = "\tlet label = \"λ🧇\"\n" + String(repeating: "line", count: 125) + "\n"
@@ -817,7 +831,13 @@ private extension BundleInteraction {
             sizes = "Source sizes \(original) → \(wrapped), \(other) → \(unchanged)."
             return wrapped.width <= 420 && wrapped.height > original.height && unchanged == other
         }
+        let copySize = find("copy-Swift", in: window.contentView)?.bounds.size
         try await press("copy-Swift")
+        try await wait("Copy feedback should stay beside the selected block without moving the controls.") {
+            find("copied-Copy Swift", in: window.contentView) != nil &&
+            find("copied-Copy Code", in: window.contentView) == nil &&
+            find("copy-Swift", in: window.contentView)?.bounds.size == copySize
+        }
         let plain = NSTextView(frame: .zero)
         plain.isRichText = false
         guard plain.readSelection(from: board), plain.string.utf8.elementsEqual(source.utf8) else {

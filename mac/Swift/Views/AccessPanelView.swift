@@ -10,7 +10,6 @@ struct IssuedLink: Identifiable {
 struct CopyLinkSheet: View {
     let issued: IssuedLink
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -31,13 +30,8 @@ struct CopyLinkSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                Button(copied ? "Copied" : "Copy Link", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    let board = NSPasteboard.general
-                    board.prepareForNewContents(with: .currentHostOnly)
-                    board.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
-                    board.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
-                    copied = board.setString(issued.link.forCopy, forType: .string)
-                }.buttonStyle(.borderedProminent)
+                CopyButton(title: "Copy Link", text: issued.link.forCopy, privateLink: true)
+                    .buttonStyle(.borderedProminent)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }

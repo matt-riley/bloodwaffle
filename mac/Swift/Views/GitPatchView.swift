@@ -9,7 +9,6 @@ struct GitPatchView: View {
     let raw: String
     let visit: UUID
     let canReference: Bool
-    @Environment(\.codePasteboard) private var pasteboard
     @Environment(\.conversationTextSize) private var textSize
     @ScaledMetric(relativeTo: .callout) private var codeSize: CGFloat = 13
     @State private var hunk: Int?
@@ -90,12 +89,8 @@ struct GitPatchView: View {
             Spacer(minLength: 0)
             if let message { Text(message).foregroundStyle(Reading.secondary).font(.callout) }
             if let selected {
-                Button("Copy source line", systemImage: "doc.on.doc") {
-                    let board = NSPasteboard(name: pasteboard)
-                    board.clearContents()
-                    board.setString(selected.source, forType: .string)
-                    message = "Copied"
-                }.help("Copy selected source line").fixtureTarget("copyPatchLine")
+                CopyButton(title: "Copy source line", text: selected.source, iconOnly: true)
+                    .help("Copy selected source line").fixtureTarget("copyPatchLine")
             }
             if let reference {
                 Button("Insert reference", systemImage: "text.badge.plus") {

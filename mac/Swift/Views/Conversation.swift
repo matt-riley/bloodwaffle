@@ -387,6 +387,7 @@ private struct EntryView: View {
     let folded: Bool
     let toggleFold: () -> Void
     @State private var confirmResend = false
+    @State private var copy = CopyFeedback()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -446,10 +447,9 @@ private struct EntryView: View {
             }
         }
         .contextMenu {
-            Button("Copy message") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(entry.text, forType: .string)
-            }
+            Button("Copy message") { copy.write(entry.text) }
         }
+        .modifier(CopyNotice(feedback: $copy))
+        .onChange(of: entry.text) { copy = CopyFeedback() }
     }
 }

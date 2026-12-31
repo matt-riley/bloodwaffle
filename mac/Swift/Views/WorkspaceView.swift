@@ -301,11 +301,9 @@ private struct Inspector: View {
                 Label("Project folder", systemImage: "folder.badge.gearshape")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
-                Button("Copy project folder", systemImage: "doc.on.doc") {
-                    guard let current = store.detail, current.canReview,
-                          current.folder.pathBytes == folder.pathBytes else { return }
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(folder, forType: .string)
+                CopyButton(title: "Copy project folder", text: folder, iconOnly: true) {
+                    guard let current = store.detail else { return false }
+                    return current.canReview && current.folder.pathBytes == folder.pathBytes
                 }
                 .buttonStyle(.borderless).labelStyle(.iconOnly).help("Copy project folder")
             }
