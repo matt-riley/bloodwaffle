@@ -125,12 +125,29 @@ package struct WindowLayout: Codable, Equatable {
     package var editor: EditorLayout?
     package var windowID: UUID?
     package var geometry: WorkspaceGeometry?
-    package init(who: UInt64, selection: UInt64, editor: EditorLayout? = nil, windowID: UUID? = nil, geometry: WorkspaceGeometry? = nil) {
+    package var frame: NSRect?
+
+    package init(who: UInt64, selection: UInt64, editor: EditorLayout? = nil, windowID: UUID? = nil,
+                 geometry: WorkspaceGeometry? = nil, frame: NSRect? = nil) {
         self.who = who
         self.selection = selection
         self.editor = editor
         self.windowID = windowID
         self.geometry = geometry
+        self.frame = frame
+    }
+
+    private enum CodingKeys: String, CodingKey { case who, selection, editor, windowID, geometry, frame }
+
+    package init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        who = try fields.decode(UInt64.self, forKey: .who)
+        selection = try fields.decode(UInt64.self, forKey: .selection)
+        editor = try fields.decodeIfPresent(EditorLayout.self, forKey: .editor)
+        windowID = try fields.decodeIfPresent(UUID.self, forKey: .windowID)
+        // Damaged optional geometry must never prevent recovery of tabs or drafts.
+        geometry = try? fields.decode(WorkspaceGeometry.self, forKey: .geometry)
+        frame = try? fields.decode(NSRect.self, forKey: .frame)
     }
 }
 

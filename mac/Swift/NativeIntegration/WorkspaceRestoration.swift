@@ -34,8 +34,10 @@ extension NativeIntegration {
         left.surface.view.setSelectedRange(leftCursor)
         precondition(left.dirty && tabs.canGoForward && tabs.canGoBack)
 
-        let window = WindowLayout(who: 1, selection: code.id, editor: tabs.layout)
-        let otherWindow = WindowLayout(who: 1, selection: 1)
+        let window = WindowLayout(who: 1, selection: code.id, editor: tabs.layout,
+                                  frame: NSRect(x: -1200, y: 80, width: 900, height: 640))
+        let otherWindow = WindowLayout(who: 1, selection: 1,
+                                       frame: NSRect(x: 80, y: 40, width: 1190, height: 780))
         try archive.save([window, otherWindow])
         let archiveText = try String(contentsOf: archive.url, encoding: .utf8)
         let permissions = try FileManager.default.attributesOfItem(atPath: archive.url.path)[.posixPermissions] as? Int
@@ -60,6 +62,7 @@ extension NativeIntegration {
         }
         guard let reopened = restored.fileEditor else { preconditionFailure("Editor not restored") }
         precondition(!reopened.hasChanges && reopened.layout == window.editor)
+        precondition(restored.windowLayout.frame == window.frame)
         precondition(reopened.active === reopened.right && reopened.active.path == code.path)
         precondition(reopened.left.selection == leftCursor && reopened.active.selection == match.range)
         precondition(reopened.left.text == "One " + notes.text)
@@ -135,7 +138,8 @@ extension NativeIntegration {
         switched.refresh()
         switched.select(otherWindow.selection)
         for _ in 0..<150 where switched.detail == nil { try await Task.sleep(for: .milliseconds(30)) }
-        precondition(switched.detail?.selected == 1 && switched.windowLayout == otherWindow)
+        precondition(switched.detail?.selected == 1 && switched.windowLayout.selection == otherWindow.selection)
+        precondition(switched.windowLayout.frame == window.frame)
         try archive.save([WindowLayout(who: 9, selection: code.id, editor: tabs.layout), otherWindow])
         precondition(archive.load() == [otherWindow])
         try Data("not JSON".utf8).write(to: archive.url)
@@ -169,6 +173,25 @@ extension NativeIntegration {
     }
 
     private static func verifyGeometry(api: WorkspaceAPI) throws {
+        let primary = NSRect(x: 0, y: 40, width: 1440, height: 820)
+        let secondary = NSRect(x: -1600, y: -200, width: 1600, height: 980)
+        let saved = NSRect(x: -1500, y: -120, width: 1190, height: 780)
+        precondition(WorkspaceGeometry.restoredFrame(saved, screens: [primary, secondary]) == saved)
+        precondition(WorkspaceGeometry.restoredFrame(saved, screens: [primary]) == NSRect(x: 0, y: 40, width: 1190, height: 780))
+        let tooSmall = NSRect(x: 1280, y: 800, width: 300, height: 200)
+        precondition(WorkspaceGeometry.restoredFrame(tooSmall, screens: [primary]) ==
+                     NSRect(x: 630, y: 340, width: 810, height: 520))
+        let oversized = NSRect(x: -50, y: 0, width: 2200, height: 900)
+        precondition(WorkspaceGeometry.restoredFrame(oversized, screens: [primary]) == primary)
+        precondition(WorkspaceGeometry.restoredFrame(.zero, screens: [primary]) == nil)
+        precondition(WorkspaceGeometry.restoredFrame(.infinite, screens: [primary]) == nil)
+        let tiny = NSRect(x: 0, y: 40, width: 780, height: 500)
+        precondition(WorkspaceGeometry.restoredFrame(saved, screens: [tiny]) ==
+                     NSRect(x: 0, y: 20, width: 810, height: 520))
+        precondition(WorkspaceGeometry.restoredFrame(saved, screens: []) == nil)
+        let corrupt = Data(#"{"who":1,"selection":2,"frame":"broken","geometry":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(WindowLayout.self, from: corrupt)
+        precondition(decoded.selection == 2 && decoded.frame == nil && decoded.geometry == nil)
         let fresh = WorkspaceStore(api: api)
         defer { fresh.close() }
         precondition(fresh.sidebarVisible && !fresh.detailsVisible && !fresh.showFiles)
@@ -212,8 +235,8 @@ extension NativeIntegration {
         let clamped = WorkspaceStore(api: api, restoring: unsafe)
         defer { clamped.close() }
         precondition(clamped.geometry.sidebarWidth == 208 && clamped.geometry.detailsWidth == 320)
-        let other = WorkspaceStore(api: api, restoring: WindowLayout(who: 9, selection: 2, geometry: custom))
+        let other = WorkspaceStore(api: api, restoring: WindowLayout(who: 9, selection: 2, geometry: custom, frame: saved))
         defer { other.close() }
-        precondition(other.geometry == WorkspaceGeometry())
+        precondition(other.geometry == WorkspaceGeometry() && other.windowLayout.frame == nil)
     }
 }

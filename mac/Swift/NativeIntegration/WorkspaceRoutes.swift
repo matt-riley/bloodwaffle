@@ -321,6 +321,7 @@ extension NativeIntegration {
         try await eventually("guests observed archive") {
             viewer.selection == 0 && editor.selection == 0
         }
+        precondition(WorkspaceLocation(editor.detail).description == "Workspace")
         try await owner.organize(.restore, item: item(owner, space.id)!)
         try await eventually("restored parent") { owner.detail?.selected == space.id }
         owner.select(session.id)
@@ -358,11 +359,15 @@ extension NativeIntegration {
         _ = try await api.perform(Command(op: "defaults", id: space.id, folder: project))
         relaunched.refresh()
         try await eventually("offer on the right project only") { relaunched.recoverableFiles.count == 1 }
-        let separate = WorkspaceStore(api: viewerAPI, restoring: original.layout, recovery: recovery, drafts: original.drafts)
+        var ownerLayout = original.layout
+        ownerLayout.frame = NSRect(x: 10, y: 30, width: 900, height: 600)
+        let separate = WorkspaceStore(api: viewerAPI, restoring: ownerLayout, recovery: recovery, drafts: original.drafts)
         defer { separate.close() }
+        precondition(separate.windowFrame == nil && separate.windowLayout.frame == nil)
         separate.refresh()
         try await eventually("unrelated account") { separate.detail != nil }
         precondition(separate.fileEditor == nil && separate.recoverableFiles.isEmpty)
+        precondition(separate.windowLayout.frame == nil && !separate.hasUnsavedWork)
         relaunched.recoverFiles()
         try await eventually("draft after archival") { relaunched.fileEditor?.active.text == tabs.active.text }
         precondition(relaunched.fileEditor!.finishRecovery(discard: true))
@@ -388,10 +393,13 @@ extension NativeIntegration {
         _ = try await api.perform(Command(op: "grant", id: session.id, subject: editor.snapshot!.who, role: 0))
         editor.refresh()
         try await eventually("remove only revoked text") { editor.unsentDrafts.count == 1 }
+        precondition(editor.hasUnsavedWork && owner.hasUnsavedWork)
         precondition(editor.draft?.text == "Keep this authorized message" && editor.restoreNotice != nil)
         _ = try await collaborator.perform(Command(op: "logout"))
         editor.refresh()
         try await eventually("expired guest") { editor.expired }
         precondition(!editor.hasUnsent && editor.offline?.contains("drafts") == true)
+        precondition(!editor.hasUnsavedWork && owner.hasUnsavedWork)
+        precondition(WorkspaceLocation(editor.detail).description == "Workspace")
     }
 }

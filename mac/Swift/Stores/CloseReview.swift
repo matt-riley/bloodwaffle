@@ -1,5 +1,13 @@
 import Foundation
 
+extension WorkspaceStore {
+    // The Window menu and the close prompts cover the same edits, including
+    // inactive tabs, recovered messages and commits in other projects.
+    package var hasUnsavedWork: Bool {
+        editor?.dirty == true || fileEditor?.hasChanges == true || hasUnsent || !commitMessages.isEmpty
+    }
+}
+
 // Capture each answer against the exact edit it concerns. No discard can
 // run until every window, every requested save and the server prompt agree.
 @MainActor package final class CloseReview {

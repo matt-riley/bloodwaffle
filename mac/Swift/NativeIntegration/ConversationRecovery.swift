@@ -74,6 +74,7 @@ extension NativeIntegration {
         first.draft?.audience = .team
         first.draft?.text = "keep for team"
         precondition(first.hasUnsent && !archive.enabled && !fm.fileExists(atPath: archive.url.path))
+        precondition(first.hasUnsavedWork && !other.hasUnsavedWork)
         first.setConversationRecovery(true)
         other.draft?.audience = .agent
         other.draft?.text = "private prompt"
@@ -88,6 +89,7 @@ extension NativeIntegration {
         let recovered = WorkspaceStore(api: api, restoring: firstLayout, messages: restart)
         let alternate = WorkspaceStore(api: api, restoring: otherLayout, messages: restart)
         defer { recovered.close(); alternate.close() }
+        precondition(recovered.hasUnsavedWork && alternate.hasUnsavedWork)
         recovered.refresh()
         alternate.refresh()
         try await eventually("restored drafts") { recovered.detail != nil && alternate.detail != nil }
@@ -101,10 +103,12 @@ extension NativeIntegration {
         await recovered.send()
         try await eventually("team acknowledgement") { recovered.detail?.events.last?.text == "updated team text" }
         precondition(!recovered.hasUnsent && restart.flush())
+        precondition(!recovered.hasUnsavedWork && alternate.hasUnsavedWork)
         let after = try String(contentsOf: restart.url, encoding: .utf8)
         precondition(!after.contains("updated team text") && after.contains("private prompt"))
         alternate.discardComposer()
         precondition(!alternate.hasUnsent && restart.flush())
+        precondition(!alternate.hasUnsavedWork)
         alternate.draft?.text = "http://127.0.0.1:8080/#login=" + String(repeating: "a", count: 64)
         precondition(restart.flush())
         let safe = try String(contentsOf: restart.url, encoding: .utf8)

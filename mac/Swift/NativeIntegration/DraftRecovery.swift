@@ -87,7 +87,7 @@ extension NativeIntegration {
             }
             preconditionFailure("Draft write failure was not reported")
         }
-        let session = WindowLayout(who: 1, selection: file.id)
+        let session = WindowLayout(who: 1, selection: file.id, frame: NSRect(x: 10, y: 50, width: 810, height: 520))
         let original = try await launch(RestoredWindow(layout: session))
         defer { original.close() }
         let tabs = EditorTabs(file)
@@ -126,6 +126,9 @@ extension NativeIntegration {
         let end = NSRange(location: (text as NSString).length, length: 0)
         view.setSelectedRange(end)
         tabs.toggleSplit()
+        tabs.splitFraction = 0.38
+        original.geometry.detailsVisible = true
+        original.geometry.sidebarWidth = 288
         tabs.open(code)
         let second = tabs.active
         let local = "// from another pane\n" + code.text
@@ -136,10 +139,13 @@ extension NativeIntegration {
         let other = EditorTabs(file)
         other.enableRecovery(archive)
         other.active.text = "Other window"
-        try layout.save([original.windowLayout, WindowLayout(who: 1, selection: file.id, editor: other.layout)])
+        let secondFrame = NSRect(x: -1250, y: 90, width: 1190, height: 780)
+        let secondLayout = WindowLayout(who: 1, selection: file.id, editor: other.layout, frame: secondFrame)
+        try layout.save([original.windowLayout, secondLayout])
         let saved = archive.restore(layout.load())
         precondition(saved.windows.count == 2 && saved.warning == nil)
         precondition(saved.windows[0].drafts.count == 2 && saved.windows[1].drafts.first?.text == "Other window")
+        precondition(saved.windows.map(\.layout.frame) == [session.frame, secondFrame])
         // Retry one group after skipping automatic restore. The next group's
         // records must still be discoverable without restarting the app.
         let both = try await launch(RestoredWindow(layout: session, drafts: saved.windows.flatMap(\.drafts)))
@@ -161,6 +167,11 @@ extension NativeIntegration {
         guard let reopened = resumed.fileEditor, let right = reopened.right else { preconditionFailure() }
         let left = reopened.left
         precondition(reopened.split && reopened.active === right && reopened.canGoBack)
+        precondition(resumed.windowLayout.frame == session.frame && resumed.hasUnsavedWork)
+        precondition(reopened.splitFraction == 0.38 && resumed.geometry.detailsVisible && resumed.geometry.sidebarWidth == 288)
+        let compact = resumed.geometry.placement(width: 810, files: true, editor: true, split: true)
+        precondition(compact.details == 0 && compact.work < WorkspaceGeometry.minimumSplit)
+        precondition(resumed.windowLayout.geometry == original.geometry && resumed.windowLayout.editor?.fraction == 0.38)
         precondition(left.recovered && left.text == text && left.selection == end && left.canSave(resumed))
         precondition(right.recovered && right.text == local && right.latest?.token == nextToken)
         precondition(right.latest?.jump?.range.location == 0 && right.showDifference()?.range.location == 0)
@@ -196,6 +207,7 @@ extension NativeIntegration {
         precondition(approved.active.canSave(reviewed) && approved.active.text == conflict.text)
         approved.remove(approved.active)
         precondition(copies().isEmpty && !approved.hasChanges)
+        precondition(!reviewed.hasUnsavedWork)
 
         // An intervening write after reopening must still fail the server's
         // token check. The new draft is retained even when a save fails.
