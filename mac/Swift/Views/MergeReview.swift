@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 // The review holds only choices against an immutable snapshot. Cancel can
 // always return to the original AppKit buffer, including its undo history.

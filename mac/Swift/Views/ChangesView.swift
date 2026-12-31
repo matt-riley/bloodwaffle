@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct ChangesButton: View {
     let store: WorkspaceStore

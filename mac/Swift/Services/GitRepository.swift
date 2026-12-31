@@ -5,9 +5,9 @@ import Foundation
 // Keep the real index locked across validation and the change. Git edits the
 // candidate index with its own lock-and-rename protocol. A failed add, reset
 // or pre-commit hook leaves the original index in place.
-struct GitRepository: Sendable {
-    let request: GitRequest
-    let api: WorkspaceAPI
+package struct GitRepository: Sendable {
+    package let request: GitRequest
+    package let api: WorkspaceAPI
     private var state: GitSnapshot { request.snapshot }
     private var index: String { state.gitDir + "/index" }
 
@@ -79,7 +79,7 @@ struct GitRepository: Sendable {
     }
 
     // Called off the main actor, only after the owner has chosen an action.
-    @concurrent func apply() async throws -> GitApplyResult {
+    @concurrent package func apply() async throws -> GitApplyResult {
         var git = GitProcess(root: state.root)
         let destination = try await git.run(["rev-parse", "--show-toplevel", "--absolute-git-dir"])
         guard destination == Data("\(state.root)\n\(state.gitDir)\n".utf8) else { throw GitRequest.stale }

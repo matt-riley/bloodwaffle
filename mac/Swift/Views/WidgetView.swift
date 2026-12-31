@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct NewWidgetMenu: View {
     let store: WorkspaceStore

@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct ProjectNavigationButtons: View {
     let store: WorkspaceStore

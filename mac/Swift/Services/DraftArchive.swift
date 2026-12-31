@@ -4,52 +4,68 @@ import Foundation
 
 // A tab can be edited before the first layout checkpoint. Each copy has
 // enough identity to reopen on its own, including separate windows on one file.
-struct FileRecovery: Codable {
-    let id: UUID
-    let group: UUID
-    let who, selection: UInt64
-    let folder: String
-    let location: EditorLocation
-    let version: Data
-    let crlf: Bool
-    let text: String
-    var baseText: String? // Optional for pre-merge recovery records.
+package struct FileRecovery: Codable {
+    package let id: UUID
+    package let group: UUID
+    package let who, selection: UInt64
+    package let folder: String
+    package let location: EditorLocation
+    package let version: Data
+    package let crlf: Bool
+    package let text: String
+    package var baseText: String? // Optional for pre-merge recovery records.
 
     // A comparison only. We always need a fresh, authenticated read to save.
-    static func version(of file: ProjectDraft) -> Data {
+    package static func version(of file: ProjectDraft) -> Data {
         Data(SHA256.hash(data: Data(file.token.utf8)))
+    }
+    package init(id: UUID, group: UUID, who: UInt64, selection: UInt64, folder: String, location: EditorLocation, version: Data, crlf: Bool, text: String, baseText: String? = nil) {
+        self.id = id
+        self.group = group
+        self.who = who
+        self.selection = selection
+        self.folder = folder
+        self.location = location
+        self.version = version
+        self.crlf = crlf
+        self.text = text
+        self.baseText = baseText
     }
 }
 
-struct RestoredWindow {
-    var layout: WindowLayout
-    var drafts: [FileRecovery] = []
+package struct RestoredWindow {
+    package var layout: WindowLayout
+    package var drafts: [FileRecovery] = []
+    package init(layout: WindowLayout, drafts: [FileRecovery] = []) {
+        self.layout = layout
+        self.drafts = drafts
+    }
 }
 
-struct DraftArchive: Sendable {
-    let writer: DraftWriter
-    let directory: URL
+package struct DraftArchive: Sendable {
+    package let writer: DraftWriter
+    package let directory: URL
     // Allow an over-limit paste and JSON escaping, independently of the
     // server's 512 KiB save limit. Never replace a valid copy with a partial one.
     private static let textLimit = 4 * 1024 * 1024
     // A second, independently escaped 512 KiB source now accompanies the draft.
     private static let limit = 2 * textLimit
 
-    init(directory: URL, writer: DraftWriter = .shared) {
+    package init(directory: URL, writer: DraftWriter = .shared) {
         self.writer = writer
         self.directory = directory.appendingPathComponent("native-drafts-v1", isDirectory: true)
     }
 
-    func url(_ id: UUID) -> URL {
+    package func url(_ id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString + ".json")
     }
 
-    func save(_ draft: FileRecovery) throws {
+    package func save(_ draft: FileRecovery) throws {
         guard draft.text.utf8.count <= Self.textLimit else { throw CocoaError(.fileWriteOutOfSpace) }
         try PrivateRecovery.write(JSONEncoder().encode(draft), to: url(draft.id), limit: Self.limit)
     }
 
-    func remove(_ id: UUID) throws { try PrivateRecovery.remove(url(id)) }
+    package func remove(_ id: UUID) throws { try PrivateRecovery.remove(url(id)) }
 
     private func read(_ file: URL) throws -> FileRecovery {
         let data = try PrivateRecovery.read(file, limit: Self.limit)
@@ -62,7 +78,7 @@ struct DraftArchive: Sendable {
 
     // Do not serialize buffers into the layout, or rely on a delayed layout
     // write to find them after a crash. Leave unreadable records in place.
-    func restore(_ layouts: [WindowLayout]) -> (windows: [RestoredWindow], warning: String?) {
+    package func restore(_ layouts: [WindowLayout]) -> (windows: [RestoredWindow], warning: String?) {
         writer.drain()
         var windows = layouts.map { RestoredWindow(layout: $0) }
         var warning: String?

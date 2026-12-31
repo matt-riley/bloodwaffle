@@ -312,15 +312,44 @@ async function integrationBinary() {
   return process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
 }
 
-// Start the longest suites first so the shorter cases can overlap them.
-for (const [label, suite] of [
-  ["native agent turns, tools, plans and attachments", "agent-and-turns"],
-  ["native files, watching, recovery and terminal", "files-and-watching"],
-  ["native routes, accounts, widgets and projection", "routes-and-projection"],
-  ["native unit and editor checks", "unit-and-editor"],
-]) {
+// Register the longest tests first so the shorter ones overlap them.
+function gitTest(operation) {
+  // These exercise independent repositories and many real Git processes. Give
+  // each its own workspace and deadline. The agent edit and its commit still
+  // run together in the streaming model test.
+  test("native Git " + operation + " in disposable repositories", async (t) => {
+    const fixture = await setup(t, {
+      blank: true,
+      executable: process.env.BW_NATIVE_SERVER,
+    });
+    await runNative(
+      fixture,
+      ["--git-" + operation],
+      await realpath(fixture.folder),
+    );
+    assert.equal(fixture.requests.length, 0);
+  });
+}
+
+function streamingTest(label, suite) {
   test(label, (t) => streamingStore(t, suite));
 }
+
+gitTest("sync");
+streamingTest(
+  "native agent turns, tools, plans and attachments",
+  "agent-and-turns",
+);
+streamingTest(
+  "native files, watching, recovery and terminal",
+  "files-and-watching",
+);
+streamingTest(
+  "native routes, accounts, widgets and projection",
+  "routes-and-projection",
+);
+gitTest("changes");
+streamingTest("native unit and editor checks", "unit-and-editor");
 
 test("native request contract matches shared fixtures and the live API", async (t) => {
   const binary = await integrationBinary();
@@ -384,24 +413,6 @@ test("native suggestions stay scoped to the current source", async (t) => {
     30000,
   );
 });
-
-// These exercise independent repositories and many real Git processes. Give
-// each its own workspace and deadline. The agent edit and its commit still
-// run together in the streaming model test below.
-for (const operation of ["changes", "sync"]) {
-  test("native Git " + operation + " in disposable repositories", async (t) => {
-    const fixture = await setup(t, {
-      blank: true,
-      executable: process.env.BW_NATIVE_SERVER,
-    });
-    await runNative(
-      fixture,
-      ["--git-" + operation],
-      await realpath(fixture.folder),
-    );
-    assert.equal(fixture.requests.length, 0);
-  });
-}
 
 test("native connection lifetime and bounded responses", async (t) => {
   const binary = await integrationBinary();

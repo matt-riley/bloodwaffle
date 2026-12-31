@@ -3,8 +3,8 @@ import Foundation
 
 // Git may echo a credential-bearing URL or arbitrary output from a hook or
 // server. Never forward raw diagnostics to the UI or the workspace.
-enum GitSyncError {
-    static func diagnostic(_ output: String, network: Bool) -> ClientError {
+package enum GitSyncError {
+    package static func diagnostic(_ output: String, network: Bool) -> ClientError {
         let text = output.lowercased()
         func mentions(_ strings: String...) -> Bool { strings.contains { text.contains($0) } }
         if !network && mentions("not allowed", "promisor remote", "lazy fetch") {
@@ -34,13 +34,13 @@ enum GitSyncError {
     }
 }
 
-struct GitSyncRepository: Sendable {
-    let project: UInt64
-    let folder: String
-    let api: WorkspaceAPI
-    var git: GitProcess { GitProcess(root: folder) }
+package struct GitSyncRepository: Sendable {
+    package let project: UInt64
+    package let folder: String
+    package let api: WorkspaceAPI
+    package var git: GitProcess { GitProcess(root: folder) }
 
-    func text(_ arguments: [String], allowAbsent: Bool = false) async throws -> String {
+    package func text(_ arguments: [String], allowAbsent: Bool = false) async throws -> String {
         let bytes = try await git.run(arguments, allowAbsent: allowAbsent)
         guard var result = String(data: bytes, encoding: .utf8) else {
             throw ClientError.rejected("Git returned a name that cannot be displayed as UTF-8.")
@@ -51,7 +51,7 @@ struct GitSyncRepository: Sendable {
 
     // Keep only a display address and a change token. The real URL (including
     // any credentials or query parameters) stays in Git's own configuration.
-    static func endpoint(_ url: String) -> GitRemote.Endpoint? {
+    package static func endpoint(_ url: String) -> GitRemote.Endpoint? {
         guard !url.isEmpty, !url.hasPrefix("-"), url.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         let label: String
         if url.contains("://") {
@@ -72,7 +72,7 @@ struct GitSyncRepository: Sendable {
         return .init(label: label, fingerprint: Data(SHA256.hash(data: Data(url.utf8))))
     }
 
-    static func validAddress(_ address: String) -> Bool {
+    package static func validAddress(_ address: String) -> Bool {
         guard address.utf8.count <= 4096, endpoint(address) != nil else { return false }
         if address.hasPrefix("/") { return true }
         guard !address.contains("?"), !address.contains("#"), !address.contains(" ") else { return false }
@@ -83,7 +83,7 @@ struct GitSyncRepository: Sendable {
         return address.wholeMatch(of: /(?:[\w.-]+@)?[\w.-]+:.+/) != nil
     }
 
-    func remote(named name: String) async throws -> GitRemote {
+    package func remote(named name: String) async throws -> GitRemote {
         guard GitRemote.validName(name) else { throw GitSyncRequest.stale }
         let fetch = try await text(["remote", "get-url", "--all", "--", name])
         let push = try await text(["remote", "get-url", "--push", "--all", "--", name])
@@ -122,14 +122,14 @@ struct GitSyncRepository: Sendable {
         }
     }
 
-    func distance(_ from: String, _ to: String) async throws -> GitDistance {
+    package func distance(_ from: String, _ to: String) async throws -> GitDistance {
         let counts = try await text(["rev-list", "--left-right", "--count", "\(from)...\(to)", "--"])
             .split(whereSeparator: \.isWhitespace)
         guard counts.count == 2, let ahead = Int(counts[0]), let behind = Int(counts[1]) else { throw ClientError.malformed }
         return GitDistance(ahead: ahead, behind: behind)
     }
 
-    func verify(_ state: GitSnapshot) async throws {
+    package func verify(_ state: GitSnapshot) async throws {
         let root = try await text(["rev-parse", "--show-toplevel", "--absolute-git-dir"])
         let branch = try await text(["symbolic-ref", "-q", "HEAD"], allowAbsent: true)
         let head = try await text(["rev-parse", "--verify", "--quiet", "HEAD"], allowAbsent: true)
@@ -138,7 +138,7 @@ struct GitSyncRepository: Sendable {
               head == state.head else { throw GitSyncRequest.stale }
     }
 
-    @concurrent func inspect() async throws -> GitSyncState {
+    @concurrent package func inspect() async throws -> GitSyncState {
         let review = try await api.changes(id: project, folder: folder, kind: "local")
         guard let state = review.repository, folder.hasPrefix("/"), state.root.utf8.elementsEqual(folder.utf8),
               state.gitDir.hasPrefix("/") else {
@@ -157,5 +157,10 @@ struct GitSyncRepository: Sendable {
         return GitSyncState(project: project, snapshot: state, branches: branches, remotes: remotes,
                             distance: counts, trackedChanges: review.files.contains { $0.status != "??" && $0.status != "!!" },
                             restriction: review.writeRestriction(folder: folder))
+    }
+    package init(project: UInt64, folder: String, api: WorkspaceAPI) {
+        self.project = project
+        self.folder = folder
+        self.api = api
     }
 }

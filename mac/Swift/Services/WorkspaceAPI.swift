@@ -1,53 +1,80 @@
 import Foundation
 
-struct Command: Encodable, Sendable {
-    let op: String
-    var id: UInt64?
-    var subject: UInt64?
-    var version: UInt64?
-    var name: String?
-    var kind: String?
-    var text: String?
-    var model: String?
-    var thinking: String?
-    var flag: Bool?
-    var token: String?
-    var after: UInt64?
-    var cursor: String?
-    var folder: String?
-    var root: String?
-    var coding: ToolPolicy?
-    var caseSensitive: Bool?
-    var wholeWord: Bool?
-    var useRegex: Bool?
-    var serial: UInt64?
-    var requestId: String?
-    var role: UInt64?
-    var files: [PromptFile]?
-    var contextWindow: Int?
-    var maxTokens: Int?
+package struct Command: Encodable, Sendable {
+    package let op: String
+    package var id: UInt64?
+    package var subject: UInt64?
+    package var version: UInt64?
+    package var name: String?
+    package var kind: String?
+    package var text: String?
+    package var model: String?
+    package var thinking: String?
+    package var flag: Bool?
+    package var token: String?
+    package var after: UInt64?
+    package var cursor: String?
+    package var folder: String?
+    package var root: String?
+    package var coding: ToolPolicy?
+    package var caseSensitive: Bool?
+    package var wholeWord: Bool?
+    package var useRegex: Bool?
+    package var serial: UInt64?
+    package var requestId: String?
+    package var role: UInt64?
+    package var files: [PromptFile]?
+    package var contextWindow: Int?
+    package var maxTokens: Int?
 
-    static func encoder() -> JSONEncoder {
+    package static func encoder() -> JSONEncoder {
         // Keep retries byte-identical and avoid doubling slash-heavy base64
         // in a 4 MiB transfer past the server’s 6 MiB HTTP limit.
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
         return encoder
     }
+    package init(op: String, id: UInt64? = nil, subject: UInt64? = nil, version: UInt64? = nil, name: String? = nil, kind: String? = nil, text: String? = nil, model: String? = nil, thinking: String? = nil, flag: Bool? = nil, token: String? = nil, after: UInt64? = nil, cursor: String? = nil, folder: String? = nil, root: String? = nil, coding: ToolPolicy? = nil, caseSensitive: Bool? = nil, wholeWord: Bool? = nil, useRegex: Bool? = nil, serial: UInt64? = nil, requestId: String? = nil, role: UInt64? = nil, files: [PromptFile]? = nil, contextWindow: Int? = nil, maxTokens: Int? = nil) {
+        self.op = op
+        self.id = id
+        self.subject = subject
+        self.version = version
+        self.name = name
+        self.kind = kind
+        self.text = text
+        self.model = model
+        self.thinking = thinking
+        self.flag = flag
+        self.token = token
+        self.after = after
+        self.cursor = cursor
+        self.folder = folder
+        self.root = root
+        self.coding = coding
+        self.caseSensitive = caseSensitive
+        self.wholeWord = wholeWord
+        self.useRegex = useRegex
+        self.serial = serial
+        self.requestId = requestId
+        self.role = role
+        self.files = files
+        self.contextWindow = contextWindow
+        self.maxTokens = maxTokens
+    }
 }
 
-struct Answer: Decodable {
-    let id: UInt64
-    let token: String
-    let destination: UInt64?
-    let version: UInt64?
+package struct Answer: Decodable {
+    package let id: UInt64
+    package let token: String
+    package let destination: UInt64?
+    package let version: UInt64?
 }
 
-enum ClientError: LocalizedError {
+package enum ClientError: LocalizedError {
     case timeout, responseTooLarge, patchTooLarge
     case expired, malformed, fileChanged, widgetChanged, rejected(String)
 
-    var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .timeout: "The server took too long to respond. Check the connection and review the current state before retrying."
         case .responseTooLarge: "The response is too large to open safely. Narrow the selection or open a smaller item."
@@ -63,14 +90,14 @@ enum ClientError: LocalizedError {
 
 // Each signed-in identity owns one ephemeral session. Sibling windows
 // share this actor. A failed join releases its independent session too.
-actor WorkspaceAPI {
+package actor WorkspaceAPI {
     private let url: URL
-    nonisolated let localOwner: Bool
+    package nonisolated let localOwner: Bool
     private let session: URLSession
     private let responses: WorkspaceResponses
     private var token: String
 
-    init?(link: String, policy: ConnectionPolicy = .init()) {
+    package init?(link: String, policy: ConnectionPolicy = .init()) {
         guard let parts = URLComponents(string: link), let port = parts.port,
               (1...65535).contains(port),
               let fragment = parts.fragment, fragment.hasPrefix("owner="),
@@ -98,7 +125,7 @@ actor WorkspaceAPI {
 
     // Joining creates an independent device without sending the owner's
     // bearer credential or inheriting the launcher's local permissions.
-    func joinInvitation(_ invitation: String, name: String) async throws -> WorkspaceAPI {
+    package func joinInvitation(_ invitation: String, name: String) async throws -> WorkspaceAPI {
         let guest = WorkspaceAPI(endpoint: url, policy: responses.policy)
         try await guest.redeem(invitation, name: name)
         return guest
@@ -113,7 +140,7 @@ actor WorkspaceAPI {
         return result.destination.flatMap { $0 == 0 ? nil : $0 }
     }
 
-    func signIn() async throws {
+    package func signIn() async throws {
         let key = token
         token = ""
         let result = try await perform(Command(op: "join", kind: "owner", text: "Bloodwaffle · macOS", token: key))
@@ -147,35 +174,35 @@ actor WorkspaceAPI {
         if http.statusCode == 409 && command.op == "save-file" { throw ClientError.fileChanged }
         guard http.statusCode == 200 || http.statusCode == 204 ||
               (["changes", "project-search"].contains(command.op) && http.statusCode == 202) else {
-            struct Failure: Decodable { let error: String }
+            struct Failure: Decodable { package let error: String }
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
             throw ClientError.rejected(failure?.error ?? "Server returned HTTP \(http.statusCode).")
         }
         return (data, http)
     }
 
-    func perform(_ command: Command) async throws -> Answer {
+    package func perform(_ command: Command) async throws -> Answer {
         let (data, _) = try await request(command)
         return try JSONDecoder().decode(Answer.self, from: data)
     }
 
-    func search(_ text: String) async throws -> [WorkspaceHit] {
+    package func search(_ text: String) async throws -> [WorkspaceHit] {
         let (data, _) = try await request(Command(op: "search", text: text))
         return try JSONDecoder().decode([WorkspaceHit].self, from: data)
     }
 
-    func suggestions(id: UInt64) async throws -> [PromptSuggestion] {
+    package func suggestions(id: UInt64) async throws -> [PromptSuggestion] {
         let (data, _) = try await request(Command(op: "suggestions", id: id))
         return try JSONDecoder().decode([PromptSuggestion].self, from: data)
     }
 
-    func history(id: UInt64, version: UInt64) async throws -> DocumentHistory {
+    package func history(id: UInt64, version: UInt64) async throws -> DocumentHistory {
         let (data, _) = try await request(Command(op: "history", id: id, version: version))
         return try JSONDecoder().decode(DocumentHistory.self, from: data)
     }
 
     // The adjacent pane reads the plan without moving the conversation's presence.
-    func reviewPlan(id: UInt64, instance: String) async throws -> Snapshot {
+    package func reviewPlan(id: UInt64, instance: String) async throws -> Snapshot {
         let (data, response) = try await request(Command(op: "state", id: id, kind: "native-review"))
         guard !instance.isEmpty, response.value(forHTTPHeaderField: "X-Instance") == instance else {
             throw ClientError.rejected("The server changed. Review the current plan again.")
@@ -183,7 +210,7 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(Snapshot.self, from: data)
     }
 
-    func searchProject(id: UInt64, folder: String, query: ProjectQuery, panel: String = "",
+    package func searchProject(id: UInt64, folder: String, query: ProjectQuery, panel: String = "",
                        instance: String? = nil, activity: WindowActivity? = nil) async throws -> ProjectResults {
         let command = Command(op: "project-search", id: id, name: panel, kind: query.mode.rawValue,
             text: query.text, folder: folder, root: instance, caseSensitive: query.caseSensitive,
@@ -194,7 +221,7 @@ actor WorkspaceAPI {
         }
     }
 
-    func files(id: UInt64, path: String, folder: String? = nil, token: String? = nil) async throws -> ProjectFiles {
+    package func files(id: UInt64, path: String, folder: String? = nil, token: String? = nil) async throws -> ProjectFiles {
         let (data, _) = try await request(Command(op: "files", id: id, text: path, token: token, folder: folder))
         var result = try JSONDecoder().decode(ProjectFiles.self, from: data)
         // The native editor and its recovery and watcher services belong
@@ -203,7 +230,7 @@ actor WorkspaceAPI {
         return result
     }
 
-    func upload(id: UInt64, directory: String, root: String, name: String, data: Data) async throws {
+    package func upload(id: UInt64, directory: String, root: String, name: String, data: Data) async throws {
         guard !root.isEmpty, data.count <= LocalImport.limit else {
             throw ClientError.rejected("Choose a file up to 4 MiB and a current folder.")
         }
@@ -212,13 +239,13 @@ actor WorkspaceAPI {
         _ = try JSONDecoder().decode(ShellOutput.self, from: reply)
     }
 
-    func download(id: UInt64, path: String, root: String?) async throws -> Data {
+    package func download(id: UInt64, path: String, root: String?) async throws -> Data {
         guard root?.isEmpty == false else { throw ClientError.rejected("Reopen Files on a server with transfer support.") }
         let (data, _) = try await request(Command(op: "download", id: id, folder: path, root: root))
         return try JSONDecoder().decode(ShellOutput.self, from: data).data
     }
 
-    func terminal(_ command: Command) async throws -> ShellOutput {
+    package func terminal(_ command: Command) async throws -> ShellOutput {
         let (data, _) = try await request(command)
         return try JSONDecoder().decode(ShellOutput.self, from: data)
     }
@@ -241,7 +268,7 @@ actor WorkspaceAPI {
     }
 
     private func projectResult(_ command: Command, activity: WindowActivity?) async throws -> Data {
-        struct Ticket: Decodable { let pending: String }
+        struct Ticket: Decodable { package let pending: String }
         var (data, response) = try await request(command)
         if response.statusCode == 202 {
             let ticket = try JSONDecoder().decode(Ticket.self, from: data).pending
@@ -273,7 +300,7 @@ actor WorkspaceAPI {
         return try JSONDecoder().decode(RepositoryReview.self, from: data)
     }
 
-    func changes(id: UInt64, commit: String = "", path: String = "",
+    package func changes(id: UInt64, commit: String = "", path: String = "",
                  folder: String? = nil, kind: String? = nil, activity: WindowActivity? = nil) async throws -> RepositoryReview {
         let query = Command(op: "changes", id: id, name: commit, kind: kind, text: path, folder: folder)
         return try await within(responses.policy.reviewTime) {
@@ -307,22 +334,22 @@ actor WorkspaceAPI {
         return page
     }
 
-    func providers() async throws -> [ProviderCard] {
+    package func providers() async throws -> [ProviderCard] {
         let (data, _) = try await request(Command(op: "providers"))
         return try JSONDecoder().decode([ProviderCard].self, from: data)
     }
 
-    func providerTargets() async throws -> [ProviderTarget] {
+    package func providerTargets() async throws -> [ProviderTarget] {
         let (data, _) = try await request(Command(op: "provider-targets"))
         return try JSONDecoder().decode([ProviderTarget].self, from: data)
     }
 
-    func checkProvider(_ target: ProviderTarget) async throws {
+    package func checkProvider(_ target: ProviderTarget) async throws {
         try await within(.seconds(25)) { try await self.pollProvider(target) }
     }
 
     private func pollProvider(_ target: ProviderTarget) async throws {
-        struct Status: Decodable { let pending: String }
+        struct Status: Decodable { package let pending: String }
         var command = Command(op: "check-provider", name: target.name, kind: "start",
                               token: target.catalog, folder: target.endpoint)
         while true {
@@ -334,7 +361,7 @@ actor WorkspaceAPI {
         }
     }
 
-    func settings(for place: Place) async throws -> AgentSettings {
+    package func settings(for place: Place) async throws -> AgentSettings {
         let (data, _) = try await request(Command(op: "share", id: place.id))
         var settings = try JSONDecoder().decode(AgentSettings.self, from: data)
         if !settings.coding.own {
@@ -344,7 +371,7 @@ actor WorkspaceAPI {
         return settings
     }
 
-    func read(id: UInt64, frame: String, revision: UInt64, instance: String,
+    package func read(id: UInt64, frame: String, revision: UInt64, instance: String,
               previous: Snapshot? = nil) async throws -> (Snapshot, String)? {
         let prior = previous?.selected == id && !instance.isEmpty ? previous : nil
         let after = prior?.revision == revision ? revision : 0
@@ -364,7 +391,7 @@ actor WorkspaceAPI {
         return (snapshot, server)
     }
 
-    func browserLogin(who: UInt64, widget: Place?) async throws -> (id: UInt64, url: URL) {
+    package func browserLogin(who: UInt64, widget: Place?) async throws -> (id: UInt64, url: URL) {
         let ticket = try await perform(Command(op: "pair", id: widget?.id, subject: who,
                                                version: widget?.version, kind: widget?.kind))
         guard ticket.token.wholeMatch(of: /[a-f0-9]{64}/) != nil,
@@ -375,17 +402,17 @@ actor WorkspaceAPI {
 
 // Only accept the two link formats a person can explicitly share. The
 // launcher's private #owner exchange has its own loopback-only initializer.
-struct WorkspaceLink: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    enum Kind: String, Sendable { case invite, login }
-    let kind: Kind
-    let origin: String
-    let local: Bool
+package struct WorkspaceLink: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    package enum Kind: String, Sendable { case invite, login }
+    package let kind: Kind
+    package let origin: String
+    package let local: Bool
     fileprivate let token: String
-    var description: String { "\(kind.rawValue) at \(origin)" }
-    var debugDescription: String { description }
-    var forCopy: String { origin + "/#" + kind.rawValue + "=" + token }
+    package var description: String { "\(kind.rawValue) at \(origin)" }
+    package var debugDescription: String { description }
+    package var forCopy: String { origin + "/#" + kind.rawValue + "=" + token }
 
-    init(_ raw: String) throws {
+    package init(_ raw: String) throws {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 512,
               let match = text.wholeMatch(of: #/([A-Za-z]+://[^#/]+)/?#(invite|login)=([a-f0-9]{64})/#),
@@ -399,7 +426,7 @@ struct WorkspaceLink: Sendable, CustomStringConvertible, CustomDebugStringConver
         token = String(match.3)
     }
 
-    static func destination(_ base: String) throws -> (origin: String, local: Bool) {
+    package static func destination(_ base: String) throws -> (origin: String, local: Bool) {
         guard base.utf8.count <= 430,
               let match = base.wholeMatch(of: #/([A-Za-z]+)://([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?/#),
               let components = URLComponents(string: base), let host = components.host?.lowercased(),
@@ -417,11 +444,11 @@ struct WorkspaceLink: Sendable, CustomStringConvertible, CustomDebugStringConver
 }
 
 extension WorkspaceAPI {
-    nonisolated var origin: String { String(url.absoluteString.dropLast(4)) }
+    package nonisolated var origin: String { String(url.absoluteString.dropLast(4)) }
 
     // Always use an independent bearer, URLSession and device. An older
     // request cannot update or invalidate a later sign-in.
-    static func connect(_ link: WorkspaceLink, name: String) async throws -> WorkspaceConnection {
+    package static func connect(_ link: WorkspaceLink, name: String) async throws -> WorkspaceConnection {
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let endpoint = URL(string: link.origin + "/api"),
               link.kind == .login || (1...160).contains(label.utf8.count) else {
@@ -432,7 +459,7 @@ extension WorkspaceAPI {
         return WorkspaceConnection(api: api, destination: destination)
     }
 
-    func accept(_ link: WorkspaceLink) async throws -> UInt64 {
+    package func accept(_ link: WorkspaceLink) async throws -> UInt64 {
         guard link.kind == .invite, link.origin == origin, !token.isEmpty else {
             throw ClientError.rejected("Use an invitation for the server you’re signed in to.")
         }
@@ -441,17 +468,17 @@ extension WorkspaceAPI {
         return destination
     }
 
-    func sharing(_ id: UInt64) async throws -> AccessPanel {
+    package func sharing(_ id: UInt64) async throws -> AccessPanel {
         let (data, _) = try await request(Command(op: "share", id: id))
         return try JSONDecoder().decode(AccessPanel.self, from: data)
     }
 
-    func devices() async throws -> [AccountDevice] {
+    package func devices() async throws -> [AccountDevice] {
         let (data, _) = try await request(Command(op: "devices"))
         return try JSONDecoder().decode([AccountDevice].self, from: data)
     }
 
-    func issueLink(_ kind: WorkspaceLink.Kind, id: UInt64, role: UInt64 = 0,
+    package func issueLink(_ kind: WorkspaceLink.Kind, id: UInt64, role: UInt64 = 0,
                    stamp: String?, host: String) async throws -> WorkspaceLink {
         let base = try WorkspaceLink.destination(host.isEmpty ? origin : "https://" + host).origin
         let request = kind == .invite ? Command(op: "invite", id: id, role: role) :

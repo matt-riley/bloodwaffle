@@ -1,35 +1,42 @@
 import Foundation
 
-enum ProjectSearchMode: String, Identifiable {
+package enum ProjectSearchMode: String, Identifiable {
     case files, text
-    var id: Self { self }
+    package var id: Self { self }
 }
 
-struct ProjectQuery: Equatable {
-    var mode: ProjectSearchMode
-    var text = ""
-    var caseSensitive = false
-    var wholeWord = false
-    var useRegex = false
-}
-
-struct ProjectResults: Decodable {
-    struct Hit: Decodable {
-        let path, snippet, token: String
-        let line, start, end: Int
+package struct ProjectQuery: Equatable {
+    package var mode: ProjectSearchMode
+    package var text = ""
+    package var caseSensitive = false
+    package var wholeWord = false
+    package var useRegex = false
+    package init(mode: ProjectSearchMode, text: String = "", caseSensitive: Bool = false, wholeWord: Bool = false, useRegex: Bool = false) {
+        self.mode = mode
+        self.text = text
+        self.caseSensitive = caseSensitive
+        self.wholeWord = wholeWord
+        self.useRegex = useRegex
     }
-    let files: [String]
-    let hits: [Hit]
-    let partial: Bool
-    let skipped: String?
 }
 
-struct QuickFile {
-    let query: String
-    var line: Int?
-    var column = 1
+package struct ProjectResults: Decodable {
+    package struct Hit: Decodable {
+        package let path, snippet, token: String
+        package let line, start, end: Int
+    }
+    package let files: [String]
+    package let hits: [Hit]
+    package let partial: Bool
+    package let skipped: String?
+}
 
-    init(_ input: String) {
+package struct QuickFile {
+    package let query: String
+    package var line: Int?
+    package var column = 1
+
+    package init(_ input: String) {
         let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         var parts = raw.split(separator: ":", omittingEmptySubsequences: false)
         if parts.count > 1, let suffix = parts.last, let last = Int(suffix) {
@@ -44,7 +51,7 @@ struct QuickFile {
         query = parts.joined(separator: ":").lowercased()
     }
 
-    func ranked(_ paths: [String]) -> [String] {
+    package func ranked(_ paths: [String]) -> [String] {
         guard !query.isEmpty else { return paths }
         let matches: [(String, Int)] = paths.compactMap { path in
             let value = path.lowercased()
@@ -70,11 +77,11 @@ struct QuickFile {
 
 // A new identity lets repeated jumps to the same place refocus the editor
 // without resetting the cursor on every SwiftUI update.
-struct SourceJump {
-    let id: UUID
-    let range: NSRange
+package struct SourceJump {
+    package let id: UUID
+    package let range: NSRange
 
-    init(range: NSRange, id: UUID = UUID()) {
+    package init(range: NSRange, id: UUID = UUID()) {
         self.range = range
         self.id = id
     }
@@ -94,7 +101,7 @@ struct SourceJump {
 
     // Compare code units literally, then select whole lines so an emoji or
     // combining mark can never leave either view with a split character.
-    static func firstDifference(disk: String, draft: String) -> (disk: SourceJump, draft: SourceJump) {
+    package static func firstDifference(disk: String, draft: String) -> (disk: SourceJump, draft: SourceJump) {
         var offset = 0
         for (a, b) in zip(disk.utf16, draft.utf16) {
             if a != b { break }
@@ -106,12 +113,12 @@ struct SourceJump {
         return (SourceJump(range: line), SourceJump(range: NSRange(location: start, length: 0)))
     }
 
-    static func sameLine(_ line: Int, in draft: String, and saved: String) -> Bool {
+    package static func sameLine(_ line: Int, in draft: String, and saved: String) -> Bool {
         guard let a = row(line, in: draft), let b = row(line, in: saved) else { return false }
         return (draft as NSString).substring(with: a).utf8.elementsEqual((saved as NSString).substring(with: b).utf8)
     }
 
-    static func label(offset: Int, in text: String) -> String {
+    package static func label(offset: Int, in text: String) -> String {
         let source = text as NSString
         let end = min(source.length, max(0, offset))
         let start = source.lineRange(for: NSRange(location: end, length: 0)).location
@@ -120,14 +127,14 @@ struct SourceJump {
         return "Ln \(line), Col \(column)"
     }
 
-    static func position(line: Int, column: Int = 1, in text: String) -> SourceJump? {
+    package static func position(line: Int, column: Int = 1, in text: String) -> SourceJump? {
         guard column > 0, let range = row(line, in: text), column <= range.length + 1 else { return nil }
         let content = (text as NSString).substring(with: range)
         guard let index = content.index(content.startIndex, offsetBy: column - 1, limitedBy: content.endIndex) else { return nil }
         return SourceJump(range: NSRange(location: range.location + index.utf16Offset(in: content), length: 0))
     }
 
-    static func match(_ hit: ProjectResults.Hit, in text: String) -> SourceJump? {
+    package static func match(_ hit: ProjectResults.Hit, in text: String) -> SourceJump? {
         guard let range = row(hit.line, in: text) else { return nil }
         let content = (text as NSString).substring(with: range)
         let bytes = content.utf8

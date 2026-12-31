@@ -2,26 +2,26 @@ import Foundation
 
 // Only complete unified hunks have reliable file coordinates. Keep the
 // original patch available for binary, mode-only and malformed previews.
-struct GitPatch {
-    struct Row: Identifiable {
-        let id: Int
-        let old, new: Int?
-        let source: String
-        var missingNewline = false
-        var emphasis: Range<String.Index>?
+package struct GitPatch {
+    package struct Row: Identifiable {
+        package let id: Int
+        package let old, new: Int?
+        package let source: String
+        package var missingNewline = false
+        package var emphasis: Range<String.Index>?
 
-        var sign: String { old == nil ? "+" : new == nil ? "−" : " " }
-        var change: String { old == nil ? "Added" : new == nil ? "Removed" : "Context" }
+        package var sign: String { old == nil ? "+" : new == nil ? "−" : " " }
+        package var change: String { old == nil ? "Added" : new == nil ? "Removed" : "Context" }
     }
 
-    struct Hunk: Identifiable {
-        let id: Int
-        let heading: String
-        var rows: [Row] = []
+    package struct Hunk: Identifiable {
+        package let id: Int
+        package let heading: String
+        package var rows: [Row] = []
 
         // Highlight a single, short replacement. Matching unrelated lines
         // in a larger edit would suggest a correspondence Git never supplied.
-        mutating func markSubstitutions() {
+        package mutating func markSubstitutions() {
             for index in rows.indices.dropLast() {
                 guard rows[index].new == nil, rows[index + 1].old == nil,
                       index == 0 || rows[index - 1].new != nil,
@@ -42,8 +42,8 @@ struct GitPatch {
         }
     }
 
-    let hunks: [Hunk]
-    let metadata: String
+    package let hunks: [Hunk]
+    package let metadata: String
 
     private static func range(_ field: Substring) -> Range<Int>? {
         let parts = field.split(separator: ",", omittingEmptySubsequences: false)
@@ -53,7 +53,7 @@ struct GitPatch {
         return start..<start + count
     }
 
-    init?(_ raw: String, incomplete: Bool = false) {
+    package init?(_ raw: String, incomplete: Bool = false) {
         guard !incomplete, !raw.contains("\u{fffd}"), !raw.contains("\0") else { return nil }
         var headers = [String]()
         var hunks = [Hunk]()

@@ -1,21 +1,21 @@
 import Foundation
 
-struct ReviewedModel: Decodable, Sendable {
-    let model, thinking, catalog, folder: String
+package struct ReviewedModel: Decodable, Sendable {
+    package let model, thinking, catalog, folder: String
 
-    func validate() throws {
+    package func validate() throws {
         guard !catalog.isEmpty, !model.isEmpty, !folder.isEmpty else {
             throw ClientError.rejected("Review the current model and project before sending.")
         }
     }
 }
 
-struct ReviewedRevision: Decodable, Sendable {
-    let subject, version: UInt64
+package struct ReviewedRevision: Decodable, Sendable {
+    package let subject, version: UInt64
 }
 
 extension Draft {
-    func submission(text: String, item: Place, state: Snapshot, instance: String, requestId: String) throws -> Command {
+    package func submission(text: String, item: Place, state: Snapshot, instance: String, requestId: String) throws -> Command {
         if let problem = deliveryProblem(in: state) { throw ClientError.rejected(problem) }
         switch audience {
         case .request, .requestPlan:
@@ -64,7 +64,7 @@ extension Command {
         guard !key.isEmpty, key.utf8.count <= 100 else { throw ClientError.rejected("Invalid request ID.") }
     }
 
-    static func prompt(_ op: String, id: UInt64, text: String, requestId: String, target: ReviewedModel,
+    package static func prompt(_ op: String, id: UInt64, text: String, requestId: String, target: ReviewedModel,
                        revision: ReviewedRevision? = nil, model: String? = nil, thinking: String? = nil,
                        files: [PromptFile]? = nil) throws -> Command {
         guard op == "prompt" || op == "plan" else { throw ClientError.malformed }
@@ -77,7 +77,7 @@ extension Command {
                        cursor: target.thinking, folder: target.folder, requestId: requestId, files: files)
     }
 
-    static func approval(_ target: ApprovalTarget, event: UInt64?) throws -> Command {
+    package static func approval(_ target: ApprovalTarget, event: UInt64?) throws -> Command {
         try ReviewedModel(model: target.model, thinking: target.thinking,
                           catalog: target.catalog, folder: target.folder).validate()
         return Command(op: event == nil ? "approve-plan" : "approve", id: target.id,
@@ -86,7 +86,7 @@ extension Command {
                        cursor: target.thinking, folder: target.folder, serial: target.document)
     }
 
-    static func turn(_ op: String, id: UInt64, turn: String?, name: String? = nil, flag: Bool? = nil,
+    package static func turn(_ op: String, id: UInt64, turn: String?, name: String? = nil, flag: Bool? = nil,
                      text: String? = nil, requestId: String? = nil) throws -> Command {
         guard let turn, !turn.isEmpty else { throw ClientError.rejected("Review the current turn.") }
         switch op {
@@ -105,7 +105,7 @@ extension Command {
         }
     }
 
-    func reviewedAccess(_ stamp: String?) throws -> Command {
+    package func reviewedAccess(_ stamp: String?) throws -> Command {
         guard let stamp, !stamp.isEmpty else { throw ClientError.rejected("Reload the access list.") }
         switch op {
         case "grant", "invite":

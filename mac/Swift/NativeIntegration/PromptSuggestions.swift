@@ -1,0 +1,134 @@
+import Foundation
+import WaffleCore
+
+extension NativeIntegration {
+    static func verifySuggestions(api: WorkspaceAPI, project: String) async throws {
+        let fm = FileManager.default
+        let path = URL(fileURLWithPath: project).appendingPathComponent("Suggestions")
+        let prompts = path.appendingPathComponent(".bloodwaffle/prompts")
+        let skills = path.appendingPathComponent(".agents/skills/check")
+        try fm.createDirectory(at: prompts, withIntermediateDirectories: true)
+        try fm.createDirectory(at: skills, withIntermediateDirectories: true)
+        try "---\ndescription: Check files\n---\nReview $1".write(to: prompts.appendingPathComponent("review.md"), atomically: true, encoding: .utf8)
+        try "---\nname: check\ndescription: Inspect changes\n---\nRun tests".write(to: skills.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        let made = try await api.perform(Command(op: "create", id: 2, name: "Hints", kind: "project", folder: path.path))
+        _ = try await api.perform(Command(op: "defaults", id: made.id, flag: true, folder: path.path))
+        let page = try await api.perform(Command(op: "create", id: made.id, name: "Design", kind: "document", text: "Some text"))
+        let store = WorkspaceStore(api: api)
+        store.select(made.id)
+        defer { store.close() }
+        try await eventually("suggestions folder") { store.detail?.selected == made.id }
+        for starter in PromptStarter.allCases {
+            store.insertStarter(starter)
+            precondition(store.draft?.text == starter.prompt)
+            store.draft?.text = "keep"
+            store.insertStarter(starter)
+            precondition(store.draft?.text == "keep")
+            store.discardComposer()
+        }
+        let menu = PromptSuggestions()
+        // Drive the same query identity used by the composer's .task(id:).
+        // Fast keystrokes cancel work during the debounce. Three unrelated
+        // conversations must not restart a settled template lookup.
+        let start = try await api.perform(Command(op: "count-suggestions")).id
+        for input in ["/", "/r", "/re"] {
+            store.draft?.text = input
+            let query = PromptQuery(store, cursor: NSRange(location: input.utf16.count, length: 0))
+            let typing = Task { await menu.update(query, store: store) }
+            await Task.yield()
+            typing.cancel()
+            await typing.value
+        }
+        store.draft?.text = "/rev"
+        let caret = NSRange(location: 4, length: 0)
+        var settled = PromptQuery(store, cursor: caret)
+        await menu.update(settled, store: store)
+        for n in 1...3 {
+            let item = try await api.perform(Command(op: "create", id: 2, name: "Other conversation \(n)", kind: "session"))
+            store.refresh()
+            try await eventually("unrelated conversation") { store.detail?.place(item.id) != nil }
+            let next = PromptQuery(store, cursor: caret)
+            if next != settled { await menu.update(next, store: store) }
+            settled = next
+        }
+        let count = try await api.perform(Command(op: "count-suggestions")).id - start
+        guard count == 1 else { throw ClientError.rejected("Unrelated conversations caused \(count) suggestion requests.") }
+        precondition(menu.items.map(\.name) == ["review"])
+        let template = prompts.appendingPathComponent("review.md")
+        let original = try String(contentsOf: template, encoding: .utf8)
+        try (original + " changed").write(to: template, atomically: true, encoding: .utf8)
+        do {
+            try await menu.choose(0, store: store)
+            preconditionFailure("Accepted a changed template under the same name and description")
+        } catch ClientError.rejected {}
+        precondition(store.draft?.text == "/rev")
+        try original.write(to: template, atomically: true, encoding: .utf8)
+        store.discardComposer()
+        try await verifyPromptInput(store: store, menu: menu, sample: prompts.appendingPathComponent("review.md"))
+        func show(_ input: String, _ prefix: String? = nil) async {
+            store.draft?.text = input
+            let length = (prefix ?? input).utf16.count
+            let query = PromptQuery(store, cursor: NSRange(location: length, length: 0))
+            await menu.update(query, store: store)
+        }
+        await show("🧇 @ch ok", "🧇 @ch")
+        precondition(!menu.items.contains { $0.kind == "skill" })
+        menu.cancel()
+        precondition(menu.items.isEmpty && store.draft?.text == "🧇 @ch ok")
+        await show("@ch ok", "@ch")
+        precondition(menu.items.contains { $0.name == "check" && $0.kind == "skill" })
+        await show("🧇 @Des tail", "🧇 @Des")
+        precondition(menu.items.first?.document == page.id)
+        let cursor = try await menu.choose(0, store: store)
+        precondition(store.draft?.text == "🧇 @Design  tail" && cursor == "🧇 @Design ".utf16.count)
+        precondition(store.draft?.attachments.count == 1)
+        await show("@des")
+        _ = try await menu.choose(0, store: store)
+        precondition(store.draft?.attachments.count == 1)
+        await show("/rev")
+        precondition(menu.items.map(\.name) == ["review"])
+        _ = try await menu.choose(0, store: store)
+        precondition(store.draft?.text == "/review ")
+        await show("a /rev")
+        precondition(menu.items.isEmpty)
+        await show("/plan")
+        precondition(menu.items.isEmpty && store.draft?.text == "/plan")
+        await show("@")
+        precondition(menu.move(1) && menu.index == 1)
+        store.draft?.audience = .team
+        do {
+            _ = try await menu.choose(0, store: store)
+            preconditionFailure("An outdated suggestion was inserted")
+        } catch ClientError.rejected {}
+        store.discardComposer()
+        _ = try await api.perform(Command(op: "defaults", id: made.id, flag: false, folder: path.path))
+        store.refresh()
+        await show("/rev")
+        precondition(menu.items.isEmpty)
+        await show("@check")
+        precondition(!menu.items.contains { $0.kind == "skill" })
+        await show("/unavailable")
+        precondition(menu.items.isEmpty && menu.query?.term == "unavailable")
+        precondition(menu.key(53) { _ in preconditionFailure("An empty result was selected.") })
+        precondition(menu.query == nil && store.draft?.text == "/unavailable")
+        precondition(store.detail?.events.isEmpty == true)
+
+        let session = try await api.perform(Command(op: "create", id: made.id, name: "Discussion", kind: "session"))
+        store.select(session.id)
+        try await eventually("empty discussion") { store.detail?.selected == session.id }
+        store.insertStarter(.tests)
+        precondition(store.draft?.text == PromptStarter.tests.prompt)
+        store.discardComposer()
+        for n in 1...32 {
+            _ = try await api.perform(Command(op: "message", id: session.id, text: "Message \(n)"))
+        }
+        store.refresh()
+        try await eventually("established discussion") { store.detail?.events.count == 32 }
+        store.draft?.text = "Changed my mind"
+        store.draft?.text = ""
+        store.insertStarter(.review)
+        precondition(store.draft?.text == "")
+        await show("@Des")
+        precondition(menu.items.first?.document == page.id)
+    }
+}

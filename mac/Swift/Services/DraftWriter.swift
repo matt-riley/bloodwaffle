@@ -3,30 +3,30 @@ import Foundation
 // At most one operation in flight, plus the latest version per destination.
 // The lock protects only the pending map. Disk I/O never holds it or calls
 // back synchronously into AppKit.
-final class DraftWriter: @unchecked Sendable {
-    static let shared = DraftWriter()
+package final class DraftWriter: @unchecked Sendable {
+    package static let shared = DraftWriter()
     private let queue = DispatchQueue(label: "bloodwaffle.drafts", qos: .utility)
     private let lock = NSLock()
     private let capacity: Int
     private let beforeWrite: @Sendable () -> Void
     private var pending: [URL: @Sendable () -> Void] = [:]
-    var pendingCount: Int { lock.withLock { pending.count } }
+    package var pendingCount: Int { lock.withLock { pending.count } }
 
-    init(capacity: Int = 128, beforeWrite: @escaping @Sendable () -> Void = {}) {
+    package init(capacity: Int = 128, beforeWrite: @escaping @Sendable () -> Void = {}) {
         self.capacity = capacity
         self.beforeWrite = beforeWrite
     }
 
     // Only the most recent receipt is consumed. A superseded or rejected
     // write must never claim that newer text is safe to close.
-    final class Receipt: @unchecked Sendable {
+    package final class Receipt: @unchecked Sendable {
         private let lock = NSLock()
         private var success = false
-        var succeeded: Bool { lock.withLock { success } }
+        package var succeeded: Bool { lock.withLock { success } }
         fileprivate func markWritten() { lock.withLock { success = true } }
     }
 
-    func submit(_ url: URL, write: @escaping @Sendable () throws -> Void,
+    package func submit(_ url: URL, write: @escaping @Sendable () throws -> Void,
                 completion: @escaping @MainActor @Sendable (Receipt) -> Void) -> Receipt {
         let receipt = Receipt()
         lock.withLock {
@@ -50,5 +50,5 @@ final class DraftWriter: @unchecked Sendable {
     }
 
     // Explicit read, close, discard and quit boundaries only.
-    func drain() { queue.sync {} }
+    package func drain() { queue.sync {} }
 }

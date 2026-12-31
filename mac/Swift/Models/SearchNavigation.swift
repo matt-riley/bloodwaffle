@@ -1,16 +1,16 @@
 import Foundation
 
-enum SearchInput: Equatable {
+package enum SearchInput: Equatable {
     case recent, commands(String), places(String)
 
-    var match: String {
+    package var match: String {
         switch self {
         case .recent: ""
         case .commands(let text), .places(let text): text
         }
     }
 
-    func summary(_ visible: Int, returned: Int) -> String {
+    package func summary(_ visible: Int, returned: Int) -> String {
         let noun: String
         switch self {
         case .recent: noun = "recent place"
@@ -23,7 +23,7 @@ enum SearchInput: Equatable {
         return count
     }
 
-    init(_ input: String) {
+    package init(_ input: String) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
             self = .recent
@@ -37,19 +37,19 @@ enum SearchInput: Equatable {
 
 // A reordered result must retain its identity. If the selected result
 // disappears, require a new selection before Return can open anything.
-struct SearchSelection<ID: Hashable> {
+package struct SearchSelection<ID: Hashable> {
     private var selected: ID?
 
-    func current(in ids: [ID]) -> ID? {
+    package func current(in ids: [ID]) -> ID? {
         guard let selected else { return ids.first }
         return ids.contains(selected) ? selected : nil
     }
 
-    mutating func markInitial(in ids: [ID]) {
+    package mutating func markInitial(in ids: [ID]) {
         if selected == nil { selected = ids.first }
     }
 
-    mutating func move(_ step: Int, in ids: [ID]) {
+    package mutating func move(_ step: Int, in ids: [ID]) {
         guard !ids.isEmpty else { return }
         guard let selected = current(in: ids), let index = ids.firstIndex(of: selected) else {
             self.selected = ids.first
@@ -57,24 +57,29 @@ struct SearchSelection<ID: Hashable> {
         }
         self.selected = ids[min(ids.count - 1, max(0, index + step))]
     }
+    package init() {}
 }
 
-struct ProjectSearchID: Hashable {
-    let path: String
-    let line: Int?
+package struct ProjectSearchID: Hashable {
+    package let path: String
+    package let line: Int?
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.line == rhs.line && lhs.path.utf8.elementsEqual(rhs.path.utf8)
     }
 
-    func hash(into hasher: inout Hasher) {
+    package func hash(into hasher: inout Hasher) {
         hasher.combine(Data(path.utf8))
         hasher.combine(line)
     }
 
-    var subtitle: String {
+    package var subtitle: String {
         let parent = (path as NSString).deletingLastPathComponent
         if let line { return parent.isEmpty ? "Line \(line)" : "\(parent) · Line \(line)" }
         return parent.isEmpty ? "Project folder" : parent
+    }
+    package init(path: String, line: Int?) {
+        self.path = path
+        self.line = line
     }
 }

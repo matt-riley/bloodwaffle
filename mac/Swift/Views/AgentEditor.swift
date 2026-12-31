@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import WaffleCore
 
 struct AgentEditor: View {
     let store: WorkspaceStore

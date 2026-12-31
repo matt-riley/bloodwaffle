@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct DeliveryScope: Hashable {
     let role: UInt64

@@ -1,4 +1,5 @@
 import Foundation
+import WaffleCore
 
 // Keep the launcher's log independent of the server lock. A broken or
 // inaccessible site is one of the conditions the launcher needs to report.

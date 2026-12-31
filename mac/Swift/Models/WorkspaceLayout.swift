@@ -3,24 +3,24 @@ import Foundation
 // Swift String equality normalizes Unicode. The server identifies files by
 // their original UTF-8 bytes, including names with equivalent spellings.
 extension String {
-    var pathBytes: Data { Data(utf8) }
+    package var pathBytes: Data { Data(utf8) }
 }
 
 // Only navigation metadata is Codable. Buffers, undo stacks, server credentials,
 // file edit tokens and terminal state are never part of this archive.
-struct EditorLocation: Codable, Equatable {
-    let path: String
-    let offset: Int
-    let length: Int
-    let scrollY: Double?
-    let draftRevision: UUID?
+package struct EditorLocation: Codable, Equatable {
+    package let path: String
+    package let offset: Int
+    package let length: Int
+    package let scrollY: Double?
+    package let draftRevision: UUID?
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.path.pathBytes == rhs.path.pathBytes && lhs.offset == rhs.offset && lhs.length == rhs.length &&
             lhs.scrollY == rhs.scrollY && lhs.draftRevision == rhs.draftRevision
     }
 
-    init(path: String, range: NSRange, scrollY: Double? = nil, draftRevision: UUID? = nil) {
+    package init(path: String, range: NSRange, scrollY: Double? = nil, draftRevision: UUID? = nil) {
         self.path = path
         offset = range.location
         length = range.length
@@ -28,7 +28,7 @@ struct EditorLocation: Codable, Equatable {
         self.draftRevision = draftRevision
     }
 
-    var isProjectPath: Bool {
+    package var isProjectPath: Bool {
         !path.contains("\0") && path.utf8.count <= 4096 &&
         path.split(separator: "/", omittingEmptySubsequences: false)
             .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
@@ -36,7 +36,7 @@ struct EditorLocation: Codable, Equatable {
 
     // Keep the cursor with unchanged text when an external edit moves
     // a line. Clamp endpoints inside the replaced region independently.
-    func relocated(from old: String, to new: String) -> NSRange {
+    package func relocated(from old: String, to new: String) -> NSRange {
         let before = range(in: old)
         var prefix = 0
         for (a, b) in zip(old.utf16, new.utf16) {
@@ -61,7 +61,7 @@ struct EditorLocation: Codable, Equatable {
 
     // Files can change while the app is closed, or between two history visits.
     // Clamp before adding offsets and avoid landing inside a composed character.
-    func range(in source: String) -> NSRange {
+    package func range(in source: String) -> NSRange {
         let text = source as NSString
         let start = min(max(0, offset), text.length)
         let count = min(max(0, length), text.length - start)
@@ -73,21 +73,21 @@ struct EditorLocation: Codable, Equatable {
     }
 }
 
-struct EditorLayout: Codable, Equatable {
-    let folder: String
-    var tabs: [EditorLocation]
-    let active: String
-    let left: String
-    let right: String?
-    let split: Bool
-    let fraction: Double
-    let back: [EditorLocation]
-    let forward: [EditorLocation]
-    var group: UUID? // Optional for layouts saved before draft recovery.
+package struct EditorLayout: Codable, Equatable {
+    package let folder: String
+    package var tabs: [EditorLocation]
+    package let active: String
+    package let left: String
+    package let right: String?
+    package let split: Bool
+    package let fraction: Double
+    package let back: [EditorLocation]
+    package let forward: [EditorLocation]
+    package var group: UUID? // Optional for layouts saved before draft recovery.
 
     // Reload through the same authenticated, folder-bound endpoint as Quick
     // Open. A single missing file must not prevent the other tabs from opening.
-    func loadFiles(api: WorkspaceAPI, id: UInt64) async throws -> [ProjectDraft] {
+    package func loadFiles(api: WorkspaceAPI, id: UInt64) async throws -> [ProjectDraft] {
         var seen = Set<Data>()
         var files = [ProjectDraft]()
         for location in tabs {
@@ -105,36 +105,55 @@ struct EditorLayout: Codable, Equatable {
         }
         return files
     }
+    package init(folder: String, tabs: [EditorLocation], active: String, left: String, right: String?, split: Bool, fraction: Double, back: [EditorLocation], forward: [EditorLocation], group: UUID? = nil) {
+        self.folder = folder
+        self.tabs = tabs
+        self.active = active
+        self.left = left
+        self.right = right
+        self.split = split
+        self.fraction = fraction
+        self.back = back
+        self.forward = forward
+        self.group = group
+    }
 }
 
-struct WindowLayout: Codable, Equatable {
-    let who: UInt64
-    let selection: UInt64
-    var editor: EditorLayout?
-    var windowID: UUID?
-    var geometry: WorkspaceGeometry?
+package struct WindowLayout: Codable, Equatable {
+    package let who: UInt64
+    package let selection: UInt64
+    package var editor: EditorLayout?
+    package var windowID: UUID?
+    package var geometry: WorkspaceGeometry?
+    package init(who: UInt64, selection: UInt64, editor: EditorLayout? = nil, windowID: UUID? = nil, geometry: WorkspaceGeometry? = nil) {
+        self.who = who
+        self.selection = selection
+        self.editor = editor
+        self.windowID = windowID
+        self.geometry = geometry
+    }
 }
 
 // The launcher signs into the server associated with this private directory.
 // Ports and one-use sign-in links can change every time the app launches.
-struct WorkspaceArchive {
-    let url: URL
-    static let windowLimit = 24
-    var drafts: DraftArchive { DraftArchive(directory: url.deletingLastPathComponent()) }
+package struct WorkspaceArchive {
+    package let url: URL
+    package static let windowLimit = 24
+    package var drafts: DraftArchive { DraftArchive(directory: url.deletingLastPathComponent()) }
     private static let limit = 4 * 1024 * 1024
 
-    init(directory: URL) {
+    package init(directory: URL) {
         url = directory.appendingPathComponent("native-workspace-v1.json")
     }
 
-    static var local: Self {
+    package static var local: Self {
         let env = ProcessInfo.processInfo.environment
         let home = env["HOME"] ?? NSHomeDirectory()
         return Self(directory: URL(fileURLWithPath: env["BLOODWAFFLE_DIR"] ?? home + "/.bloodwaffle",
                                    isDirectory: true))
     }
 
-    func load() -> [WindowLayout] { (try? readLayout()) ?? [] }
+    package func load() -> [WindowLayout] { (try? readLayout()) ?? [] }
 
     private func readLayout() throws -> [WindowLayout] {
         let data = try PrivateRecovery.read(url, limit: Self.limit)
@@ -143,7 +162,7 @@ struct WorkspaceArchive {
         return Array(windows.lazy.filter { $0.selection != 0 && $0.who == 1 }.prefix(Self.windowLimit))
     }
 
-    func restore() -> (windows: [RestoredWindow], warning: String?) {
+    package func restore() -> (windows: [RestoredWindow], warning: String?) {
         do { return drafts.restore(try readLayout()) }
         catch CocoaError.fileReadNoSuchFile { return drafts.restore([]) }
         catch {
@@ -153,7 +172,7 @@ struct WorkspaceArchive {
         }
     }
 
-    func save(_ windows: [WindowLayout]) throws {
+    package func save(_ windows: [WindowLayout]) throws {
         try PrivateRecovery.write(JSONEncoder().encode(windows), to: url, limit: Self.limit)
     }
 }

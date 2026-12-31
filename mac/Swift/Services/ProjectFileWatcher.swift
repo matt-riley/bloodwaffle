@@ -4,7 +4,7 @@ import Foundation
 
 // An event is only a hint. File data and write permissions always come
 // through the authenticated, folder-bound server endpoint.
-enum ProjectFileWatcher {
+package enum ProjectFileWatcher {
     private struct Identity: Equatable, Sendable {
         let device: dev_t
         let inode: ino_t
@@ -24,10 +24,10 @@ enum ProjectFileWatcher {
         }
     }
 
-    static let defaultRetryDelay: Duration = .seconds(3)
-    static let defaultDebounceDelay: Duration = .milliseconds(150)
+    package static let defaultRetryDelay: Duration = .seconds(3)
+    package static let defaultDebounceDelay: Duration = .milliseconds(150)
 
-    static func observe(folder: String, path: String, initial: Bool = true,
+    package static func observe(folder: String, path: String, initial: Bool = true,
                         retryDelay: Duration = defaultRetryDelay,
                         onChange: @escaping @MainActor () async -> Void) async {
         guard !folder.isEmpty, folder.hasPrefix("/"), path.isEmpty ||
@@ -95,13 +95,13 @@ enum ProjectFileWatcher {
 
     // Keep this identity across tab selection, refreshes and paused Git work.
     // An edit changes a directory's ctime, so compare its birth time instead.
-    struct TreeRoot: Sendable {
-        let folder: String
+    package struct TreeRoot: Sendable {
+        package let folder: String
         private let device: dev_t
         private let inode: ino_t
         private let birth: timespec
 
-        init?(_ folder: String) {
+        package init?(_ folder: String) {
             var info = stat()
             guard folder.hasPrefix("/"), !folder.contains("\0"), lstat(folder, &info) == 0,
                   info.st_mode & S_IFMT == S_IFDIR else { return nil }
@@ -111,23 +111,23 @@ enum ProjectFileWatcher {
             birth = info.st_birthtimespec
         }
 
-        var current: Bool {
+        package var current: Bool {
             guard let other = Self(folder) else { return false }
             return device == other.device && inode == other.inode &&
                 birth.tv_sec == other.birth.tv_sec && birth.tv_nsec == other.birth.tv_nsec
         }
     }
 
-    enum TreeStatus { case live, manual, invalidated }
+    package enum TreeStatus { case live, manual, invalidated }
 
     // An open Git review also needs new paths and edits in subdirectories
     // for files that have never had a tab. A single directory-level event
     // stream invalidates that view without traversing the tree or reading
     // contents here. Keep the callback and teardown on the same serial queue.
-    final class TreeEvents {
-        let channel = AsyncStream<TreeStatus>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    package final class TreeEvents {
+        package let channel = AsyncStream<TreeStatus>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
-        func receive(_ changes: UnsafeBufferPointer<FSEventStreamEventFlags>) {
+        package func receive(_ changes: UnsafeBufferPointer<FSEventStreamEventFlags>) {
             if changes.contains(where: { $0 & FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged) != 0 }) {
                 // A later ordinary event must never displace this invalidation
                 // while an authenticated read is still in flight.
@@ -137,10 +137,11 @@ enum ProjectFileWatcher {
                 channel.continuation.yield(.live)
             }
         }
+        package init() {}
     }
 
     @MainActor
-    static func observeTree(_ root: TreeRoot, onChange: @escaping @MainActor (TreeStatus) async -> Void) async {
+    package static func observeTree(_ root: TreeRoot, onChange: @escaping @MainActor (TreeStatus) async -> Void) async {
         guard !Task.isCancelled else { return }
         guard root.current else { await onChange(.invalidated); return }
         let events = TreeEvents()

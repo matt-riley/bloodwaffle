@@ -1,10 +1,10 @@
 import Foundation
 import Observation
 
-enum PromptStarter: String, CaseIterable {
+package enum PromptStarter: String, CaseIterable {
     case explore = "Explore code", review = "Review changes", tests = "Find tests"
 
-    var prompt: String {
+    package var prompt: String {
         switch self {
         case .explore: "Give me a tour of this project. Where does it start, and how do the main pieces fit together?"
         case .review: "Review the uncommitted changes for bugs and missing tests. Point to the relevant files and lines without editing anything."
@@ -14,40 +14,40 @@ enum PromptStarter: String, CaseIterable {
 }
 
 extension WorkspaceStore {
-    var canSuggest: Bool {
+    package var canSuggest: Bool {
         guard let state = detail, let outgoing = draft else { return false }
         return !busy && !closed && !expired && !reviewingClose && offline == nil && state.canReview &&
             !state.models.isEmpty && state.current?.running == false && outgoing.audience == .agent &&
             outgoing.plan == nil && !outgoing.needsPlanReview
     }
 
-    var canStartPrompt: Bool {
+    package var canStartPrompt: Bool {
         canSuggest && detail?.events.isEmpty == true && detail?.current?.pending == 0 &&
             draft?.hasContent == false && draft?.needsAttachmentReview == false
     }
 
-    func insertStarter(_ starter: PromptStarter) {
+    package func insertStarter(_ starter: PromptStarter) {
         guard canStartPrompt else { return }
         draft?.text = starter.prompt
         focusComposer += 1
     }
 }
 
-struct PromptQuery: Equatable {
+package struct PromptQuery: Equatable {
     private struct Document: Equatable {
         let id, version, role: UInt64
         let name: Data
     }
 
-    let source, instance, marker, term: String
-    let item, who, role: UInt64
-    let range: NSRange
-    let visit, draft: UUID
+    package let source, instance, marker, term: String
+    package let item, who, role: UInt64
+    package let range: NSRange
+    package let visit, draft: UUID
     private let connection: ObjectIdentifier
     private let folder, textBytes: Data
     private let documents: [Document]
 
-    @MainActor init?(_ store: WorkspaceStore, cursor: NSRange) {
+    @MainActor package init?(_ store: WorkspaceStore, cursor: NSRange) {
         guard store.canSuggest, let outgoing = store.draft, let state = store.detail,
               let current = state.current, cursor.length == 0,
               let caret = Range(cursor, in: outgoing.text)?.lowerBound else { return nil }
@@ -80,26 +80,26 @@ struct PromptQuery: Equatable {
         range = NSRange(token.startIndex..<caret, in: text)
     }
 
-    @MainActor func current(_ store: WorkspaceStore) -> Bool {
+    @MainActor package func current(_ store: WorkspaceStore) -> Bool {
         self == PromptQuery(store, cursor: NSRange(location: NSMaxRange(range), length: 0))
     }
 }
 
-struct PromptSuggestion: Decodable, Equatable {
-    let name, kind, description: String
-    var document: UInt64?
-    var path, version: String?
+package struct PromptSuggestion: Decodable, Equatable {
+    package let name, kind, description: String
+    package var document: UInt64?
+    package var path, version: String?
 }
 
 @MainActor @Observable
-final class PromptSuggestions {
-    private(set) var items: [PromptSuggestion] = []
-    private(set) var index = 0
-    private(set) var query: PromptQuery?
+package final class PromptSuggestions {
+    package private(set) var items: [PromptSuggestion] = []
+    package private(set) var index = 0
+    package private(set) var query: PromptQuery?
     private var generation = UUID()
-    private(set) var choosing = false
+    package private(set) var choosing = false
 
-    func cancel() {
+    package func cancel() {
         query = nil
         generation = UUID()
         choosing = false
@@ -107,7 +107,7 @@ final class PromptSuggestions {
         index = 0
     }
 
-    func update(_ input: PromptQuery?, store: WorkspaceStore) async {
+    package func update(_ input: PromptQuery?, store: WorkspaceStore) async {
         cancel()
         guard let input, input.current(store) else { return }
         let session = generation
@@ -131,7 +131,7 @@ final class PromptSuggestions {
         catch { /* Ordinary text and plan commands stay editable when offline. */ }
     }
 
-    func key(_ key: UInt16, selected: (Int) -> Void) -> Bool {
+    package func key(_ key: UInt16, selected: (Int) -> Void) -> Bool {
         if key == 53 && query != nil { cancel(); return true }
         guard !items.isEmpty else { return false }
         switch key {
@@ -142,14 +142,14 @@ final class PromptSuggestions {
         }
     }
 
-    func move(_ step: Int) -> Bool {
+    package func move(_ step: Int) -> Bool {
         guard !items.isEmpty else { return false }
         index = (index + step + items.count) % items.count
         return true
     }
 
     @discardableResult
-    func choose(_ position: Int, store: WorkspaceStore) async throws -> Int {
+    package func choose(_ position: Int, store: WorkspaceStore) async throws -> Int {
         guard !choosing else { throw CancellationError() }
         choosing = true
         let session = generation
@@ -173,4 +173,5 @@ final class PromptSuggestions {
         store.draft?.text = (query.source as NSString).replacingCharacters(in: query.range, with: insertion)
         return query.range.location + insertion.utf16.count
     }
+    package init() {}
 }

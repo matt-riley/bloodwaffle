@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 // Presented by the owning workspace so a second window cannot redirect a save.
 struct SettingsView: View {

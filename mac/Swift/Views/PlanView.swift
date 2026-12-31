@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct PlanReviewButton: View {
     let store: WorkspaceStore

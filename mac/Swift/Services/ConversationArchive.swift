@@ -3,13 +3,13 @@ import Observation
 
 // An allowlist, separate from Draft and Command. Never encode a request ID,
 // a model choice, an attachment, a login link or a plan approval here.
-struct ConversationCopy: Codable, Equatable {
-    let text: String
-    let audience: Audience
-    let planning: Bool
-    let hadAttachments: Bool?
+package struct ConversationCopy: Codable, Equatable {
+    package let text: String
+    package let audience: Audience
+    package let planning: Bool
+    package let hadAttachments: Bool?
 
-    init?(_ draft: Draft) {
+    package init?(_ draft: Draft) {
         guard !draft.text.isEmpty, draft.text.utf8.count <= 65536,
               !Self.containsCredential(draft.text) else { return nil }
         text = draft.text
@@ -18,7 +18,7 @@ struct ConversationCopy: Codable, Equatable {
         planning = draft.audience == .agent && (draft.plan != nil || draft.needsPlanReview)
     }
 
-    static func containsCredential(_ text: String) -> Bool {
+    package static func containsCredential(_ text: String) -> Bool {
         text.firstMatch(of: /(?i)(#(?:login|owner|invite)=|bearer\s+)[0-9a-f]{64}/) != nil
     }
 }
@@ -26,13 +26,13 @@ struct ConversationCopy: Codable, Equatable {
 // One store per signed-in local site, shared by its windows. The existence of
 // the private file records opt-in. Deleted files contain no residual setting.
 @MainActor @Observable
-final class ConversationArchive {
-    let url: URL
-    private(set) var enabled = false
-    private(set) var warning: String?
+package final class ConversationArchive {
+    package let url: URL
+    package private(set) var enabled = false
+    package private(set) var warning: String?
     private var receipt: DraftWriter.Receipt?
-    var hasCopies: Bool { contents.windows.values.contains { !$0.isEmpty } }
-    var pending: Bool { receipt != nil }
+    package var hasCopies: Bool { contents.windows.values.contains { !$0.isEmpty } }
+    package var pending: Bool { receipt != nil }
     private nonisolated static let limit = 8 * 1024 * 1024
     private let writer = DraftWriter.shared
     private var contents = Contents()
@@ -46,7 +46,7 @@ final class ConversationArchive {
         }
     }
 
-    init(directory: URL) {
+    package init(directory: URL) {
         url = directory.appendingPathComponent("native-conversations-v1", isDirectory: true)
             .appendingPathComponent("owner.json")
         do {
@@ -66,7 +66,7 @@ final class ConversationArchive {
         }
     }
 
-    func setEnabled(_ active: Bool) {
+    package func setEnabled(_ active: Bool) {
         if active {
             enabled = true
             persist()
@@ -84,13 +84,13 @@ final class ConversationArchive {
         }
     }
 
-    func copies(for window: UUID) -> [UInt64: ConversationCopy] {
+    package func copies(for window: UUID) -> [UInt64: ConversationCopy] {
         contents.windows[window] ?? [:]
     }
 
     // A crash can happen before the layout checkpoint. Never redirect a
     // missing window's unsent text to whichever window happens to open first.
-    func addingOrphans(to windows: [RestoredWindow]) -> [RestoredWindow] {
+    package func addingOrphans(to windows: [RestoredWindow]) -> [RestoredWindow] {
         var result = windows
         let present = Set(windows.compactMap { $0.layout.windowID })
         for (window, copies) in contents.windows where !present.contains(window) {
@@ -101,7 +101,7 @@ final class ConversationArchive {
         return result
     }
 
-    func record(_ draft: Draft?, in window: UUID, item: UInt64) {
+    package func record(_ draft: Draft?, in window: UUID, item: UInt64) {
         guard enabled else { return }
         var values = copies(for: window)
         values[item] = draft.flatMap(ConversationCopy.init)
@@ -109,7 +109,7 @@ final class ConversationArchive {
         persist()
     }
 
-    func erase(_ windows: Set<UUID>) -> Bool {
+    package func erase(_ windows: Set<UUID>) -> Bool {
         guard enabled, !windows.isDisjoint(with: contents.windows.keys) else { return true }
         let previous = contents
         contents.windows = contents.windows.filter { !windows.contains($0.key) }
@@ -119,11 +119,11 @@ final class ConversationArchive {
         return false
     }
 
-    func forget(_ window: UUID) {
+    package func forget(_ window: UUID) {
         if contents.windows.removeValue(forKey: window) != nil { persist() }
     }
 
-    func restrict(to state: Snapshot) {
+    package func restrict(to state: Snapshot) {
         guard enabled, state.who == contents.account else { return }
         let allowed = Set(state.rows.filter(\.canKeepDraft).map(\.id))
         var changed = false
@@ -152,7 +152,7 @@ final class ConversationArchive {
     }
 
     @discardableResult
-    func flush() -> Bool {
+    package func flush() -> Bool {
         if let receipt { writer.drain(); acknowledge(receipt) }
         return warning == nil
     }

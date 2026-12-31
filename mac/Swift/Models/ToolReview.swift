@@ -2,15 +2,15 @@ import Foundation
 
 // Keep the evidence shown when the person opened the review. An updated
 // snapshot may retire that evidence but cannot replace it under the buttons.
-struct ToolDecisionReview: Identifiable {
-    let session, who: UInt64
-    let folder, tool: String
-    let turn: String?
-    let decision: Decision
-    let input: ToolInput?
-    var id: String { decision.id }
+package struct ToolDecisionReview: Identifiable {
+    package let session, who: UInt64
+    package let folder, tool: String
+    package let turn: String?
+    package let decision: Decision
+    package let input: ToolInput?
+    package var id: String { decision.id }
 
-    init?(_ state: Snapshot) {
+    package init?(_ state: Snapshot) {
         guard let decision = state.pendingDecision else { return nil }
         session = state.selected
         who = state.who
@@ -21,7 +21,7 @@ struct ToolDecisionReview: Identifiable {
         input = ToolInput.parse(decision.message)
     }
 
-    func matches(_ state: Snapshot?) -> Bool {
+    package func matches(_ state: Snapshot?) -> Bool {
         guard let state, let pending = state.pendingDecision else { return false }
         return state.selected == session && state.who == who && state.live.turn == turn &&
             state.live.tool == tool && state.folder.utf8.elementsEqual(folder.utf8) &&
@@ -29,7 +29,7 @@ struct ToolDecisionReview: Identifiable {
             state.live.approvalSeconds != 0
     }
 
-    var canSubmit: Bool {
+    package var canSubmit: Bool {
         guard decision.method == "confirm" else { return true }
         guard let input else { return false }
         switch tool {
@@ -40,11 +40,11 @@ struct ToolDecisionReview: Identifiable {
         }
     }
 
-    var canExpandInline: Bool {
+    package var canExpandInline: Bool {
         decision.method == "confirm" && canSubmit && !decision.message.contains("[redacted]")
     }
 
-    var question: String {
+    package var question: String {
         switch tool {
         case "bash": return "Run this command?"
         case "write": return "Write this file?"
@@ -53,34 +53,34 @@ struct ToolDecisionReview: Identifiable {
         }
     }
 
-    var summary: String {
+    package var summary: String {
         input?.path ?? input?.command ?? tool
     }
 }
 
 // Parse only the server's review text. Never read local files or reconstruct
 // redacted values from conversation history to generate an edit preview.
-struct ToolInput: Decodable {
-    struct Edit: Decodable {
-        let oldText, newText: String
+package struct ToolInput: Decodable {
+    package struct Edit: Decodable {
+        package let oldText, newText: String
     }
-    let path, command, content, query, symbol, file: String?
-    let timeout: Int?
-    let edits: [Edit]?
+    package let path, command, content, query, symbol, file: String?
+    package let timeout: Int?
+    package let edits: [Edit]?
     private let oldText, newText: String?
 
-    var replacements: [Edit] {
+    package var replacements: [Edit] {
         if let edits { return edits }
         if let oldText, let newText { return [Edit(oldText: oldText, newText: newText)] }
         return []
     }
 
-    static func parse(_ text: String) -> Self? {
+    package static func parse(_ text: String) -> Self? {
         guard !isWithheld(text) else { return nil }
         return try? JSONDecoder().decode(Self.self, from: Data(text.utf8))
     }
 
-    static func isWithheld(_ text: String) -> Bool {
+    package static func isWithheld(_ text: String) -> Bool {
         guard text.contains("withheld") || text.contains(#"\u"#) else { return false }
         if let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
             return object["withheld"] != nil
@@ -91,7 +91,7 @@ struct ToolInput: Decodable {
 
     // Keep each exact replacement separate. These are snippets and can start
     // mid-line, so assigning file line numbers would be misleading.
-    var editPatch: String {
+    package var editPatch: String {
         replacements.enumerated().map { index, edit in
             "@@ Replacement \(index + 1) @@\n" +
                 Self.lines(edit.oldText, prefix: "-") + Self.lines(edit.newText, prefix: "+")
@@ -108,14 +108,14 @@ struct ToolInput: Decodable {
     }
 }
 
-struct DiffBlock: Identifiable {
-    enum Style { case metadata, context, added, removed, hunk }
-    let id: Int
-    let style: Style
-    var text: String
+package struct DiffBlock: Identifiable {
+    package enum Style { case metadata, context, added, removed, hunk }
+    package let id: Int
+    package let style: Style
+    package var text: String
 
     // Group adjacent lines so large patches don't need a separate view per line.
-    static func blocks(_ patch: String) -> [Self] {
+    package static func blocks(_ patch: String) -> [Self] {
         var result: [Self] = []
         var inHunk = false
         var count = 0

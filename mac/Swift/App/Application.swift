@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WaffleCore
 
 #if compiler(>=6.3)
 @c(waffle_window)

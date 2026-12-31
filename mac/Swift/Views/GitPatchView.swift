@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct GitPatchView: View {
     let store: WorkspaceStore

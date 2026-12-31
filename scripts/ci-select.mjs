@@ -31,7 +31,10 @@ const rules = [
   // Documentation is packaged, but no job depends on what it says.
   [/^(README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$/, meta],
   [/^docs\/.+\.(md|png|jpe?g|svg|webp|gif)$/, meta],
-  [/^tests\/(publish|signing|workflow|build|ci-select)\.test\.mjs$/, meta],
+  [
+    /^tests\/(publish|signing|workflow|build|ci-select|native-inputs)\.test\.mjs$/,
+    meta,
+  ],
   [/^tests\/web-activity\.test\.mjs$/, meta],
   // The Mac job runs these two as well.
   [/^tests\/(toolchain|terminal-dependency)\.test\.mjs$/, mac],
@@ -51,9 +54,8 @@ const rules = [
 
   [/^mac\/.+\.blood$/, [...mac, "blood-scan"]],
   [/^mac\//, mac],
-  [/^tests\/[^/]+\.swift$/, mac],
   // tests/native.c also runs on Linux, so it is deliberately absent.
-  [/^tests\/(mac[^/]*|native(-build)?\.mjs|ci-native\.mjs)$/, mac],
+  [/^tests\/(mac[^/]*|native(-build|-inputs)?\.mjs|ci-native\.mjs)$/, mac],
   [
     /^scripts\/(mac\.sh|macos-credentials\.mjs|icons?\.(sh|mjs)|compile-icon\.sh|check-mac-bundle\.sh|install-mac\.c|select-xcode\.sh|verify-terminal\.mjs)$/,
     mac,

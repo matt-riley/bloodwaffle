@@ -1,8 +1,8 @@
 import Foundation
 
-enum WorkspaceRole: UInt64, CaseIterable {
+package enum WorkspaceRole: UInt64, CaseIterable {
     case none, viewer, participant, editor, admin
-    var title: String {
+    package var title: String {
         switch self {
         case .none: "None"
         case .viewer: "Viewer"
@@ -11,7 +11,7 @@ enum WorkspaceRole: UInt64, CaseIterable {
         case .admin: "Admin"
         }
     }
-    var explanation: String {
+    package var explanation: String {
         switch self {
         case .none: "Block ordinary inherited access here. Ancestor Admins retain access."
         case .viewer: "Read this item and its shared children."
@@ -20,45 +20,49 @@ enum WorkspaceRole: UInt64, CaseIterable {
         case .admin: "Also share this item and manage access, including private descendants."
         }
     }
-    static func label(_ value: UInt64) -> String {
+    package static func label(_ value: UInt64) -> String {
         WorkspaceRole(rawValue: value)?.title ?? "Unknown"
     }
 }
 
-struct AccessPanel: Decodable, Sendable {
-    struct Principal: Decodable, Identifiable, Sendable {
-        let id, role, assigned: UInt64
-        let name: String
-        let direct, work, blocked, isGroup: Bool
-        let members: [UInt64]
+package struct AccessPanel: Decodable, Sendable {
+    package struct Principal: Decodable, Identifiable, Sendable {
+        package let id, role, assigned: UInt64
+        package let name: String
+        package let direct, work, blocked, isGroup: Bool
+        package let members: [UInt64]
 
-        var assignedRole: String { direct ? WorkspaceRole.label(assigned) : "Inherit" }
-        var effectiveRole: String {
+        package var assignedRole: String { direct ? WorkspaceRole.label(assigned) : "Inherit" }
+        package var effectiveRole: String {
             if id == 1 { return "Owner" }
             return blocked ? "Blocked" : WorkspaceRole.label(role)
         }
-        func canEdit(by who: UInt64) -> Bool { id != 1 && id != who }
+        package func canEdit(by who: UInt64) -> Bool { id != 1 && id != who }
     }
-    struct Invitation: Decodable, Identifiable, Sendable {
-        let id, role, expires: UInt64
+    package struct Invitation: Decodable, Identifiable, Sendable {
+        package let id, role, expires: UInt64
     }
 
-    let stamp: String
-    let isolated: Bool
-    let rows: [Principal]
-    let invites: [Invitation]
-    var people: [Principal] { rows.filter { !$0.isGroup } }
-    var groups: [Principal] { rows.filter(\.isGroup) }
-    func entry(_ id: UInt64) -> Principal? { rows.first { $0.id == id } }
+    package let stamp: String
+    package let isolated: Bool
+    package let rows: [Principal]
+    package let invites: [Invitation]
+    package var people: [Principal] { rows.filter { !$0.isGroup } }
+    package var groups: [Principal] { rows.filter(\.isGroup) }
+    package func entry(_ id: UInt64) -> Principal? { rows.first { $0.id == id } }
 }
 
-struct AccountDevice: Decodable, Identifiable, Equatable, Sendable {
-    let id, created, expires: UInt64
-    let current, pending: Bool
-    let name: String
+package struct AccountDevice: Decodable, Identifiable, Equatable, Sendable {
+    package let id, created, expires: UInt64
+    package let current, pending: Bool
+    package let name: String
 }
 
-struct WorkspaceConnection: Sendable {
-    let api: WorkspaceAPI
-    let destination: UInt64?
+package struct WorkspaceConnection: Sendable {
+    package let api: WorkspaceAPI
+    package let destination: UInt64?
+    package init(api: WorkspaceAPI, destination: UInt64?) {
+        self.api = api
+        self.destination = destination
+    }
 }

@@ -2,21 +2,21 @@ import Foundation
 
 // The server projects hidden parents as zero. Keep that boundary when
 // labelling results as well as when following a path through the tree.
-struct SidebarTree {
-    enum Filter { case spaces, working, recent }
+package struct SidebarTree {
+    package enum Filter { case spaces, working, recent }
 
-    struct Node: Identifiable {
-        let place: Place
-        let depth: Int
-        let branch: Bool
-        var id: UInt64 { place.id }
+    package struct Node: Identifiable {
+        package let place: Place
+        package let depth: Int
+        package let branch: Bool
+        package var id: UInt64 { place.id }
     }
 
     private let places: [UInt64: Place]
     private let children: [UInt64: [Place]]
     private let duplicates: Set<String>
 
-    init(_ rows: [Place]) {
+    package init(_ rows: [Place]) {
         let active = rows.filter(\.active)
         places = Dictionary(uniqueKeysWithValues: active.map { ($0.id, $0) })
         children = Dictionary(grouping: active, by: \.parent).mapValues { siblings in
@@ -32,7 +32,7 @@ struct SidebarTree {
         })
     }
 
-    func ancestors(of id: UInt64) -> Set<UInt64> {
+    package func ancestors(of id: UInt64) -> Set<UInt64> {
         var seen = Set<UInt64>()
         var parent = places[id]?.parent ?? 0
         while let item = places[parent], seen.insert(item.id).inserted {
@@ -41,7 +41,7 @@ struct SidebarTree {
         return seen
     }
 
-    func subtitle(for place: Place, flat: Bool) -> String? {
+    package func subtitle(for place: Place, flat: Bool) -> String? {
         let duplicate = duplicates.contains(place.name)
         let direct = place.parent == 0 && place.id != 1
         guard flat || duplicate || direct else { return nil }
@@ -56,12 +56,12 @@ struct SidebarTree {
         return components.isEmpty ? nil : components.reversed().joined(separator: " › ")
     }
 
-    func label(for place: Place) -> String {
+    package func label(for place: Place) -> String {
         guard let subtitle = subtitle(for: place, flat: true) else { return place.name }
         return "\(place.name) · \(subtitle)"
     }
 
-    func visible(folded: Set<UInt64>, query: String = "", filter: Filter = .spaces,
+    package func visible(folded: Set<UInt64>, query: String = "", filter: Filter = .spaces,
                  recent: [UInt64] = []) -> [Node] {
         let flat = filter != .spaces || !query.isEmpty
         var result: [Node] = []
@@ -84,19 +84,19 @@ struct SidebarTree {
 
 // Only the oldest request ID and a tool-wait flag are published outside
 // the selected session. Review each route against fresh session evidence.
-struct ReviewRoute: Identifiable {
-    struct ID: Hashable {
-        let session: UInt64
-        let event: UInt64?
+package struct ReviewRoute: Identifiable {
+    package struct ID: Hashable {
+        package let session: UInt64
+        package let event: UInt64?
     }
 
-    let place: Place
-    let event: UInt64?
-    let decision: String?
-    var id: ID { ID(session: place.id, event: event) }
-    var count: UInt64 { event == nil ? 1 : place.pending }
+    package let place: Place
+    package let event: UInt64?
+    package let decision: String?
+    package var id: ID { ID(session: place.id, event: event) }
+    package var count: UInt64 { event == nil ? 1 : place.pending }
 
-    func matches(_ state: Snapshot) -> Bool {
+    package func matches(_ state: Snapshot) -> Bool {
         guard state.selected == place.id, state.canReview else { return false }
         if let event {
             return state.events.contains { $0.id == event && $0.kind == "request" }
@@ -107,7 +107,7 @@ struct ReviewRoute: Identifiable {
 }
 
 extension Snapshot {
-    var reviewRoutes: [ReviewRoute] {
+    package var reviewRoutes: [ReviewRoute] {
         awaitingReview.sorted { $0.id < $1.id }.flatMap { place -> [ReviewRoute] in
             var routes: [ReviewRoute] = []
             if place.needsToolReview && (place.id != selected || (live.approvalSeconds ?? 0) > 0) {
@@ -121,5 +121,5 @@ extension Snapshot {
         }
     }
 
-    var needsYouCount: UInt64 { reviewRoutes.reduce(0) { $0 + $1.count } }
+    package var needsYouCount: UInt64 { reviewRoutes.reduce(0) { $0 + $1.count } }
 }

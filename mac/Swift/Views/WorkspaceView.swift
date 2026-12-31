@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct WorkspaceView: View {
     @Bindable var store: WorkspaceStore

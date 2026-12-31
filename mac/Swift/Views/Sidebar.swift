@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 struct Sidebar: View {
     let store: WorkspaceStore

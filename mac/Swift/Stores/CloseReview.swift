@@ -2,15 +2,15 @@ import Foundation
 
 // Capture each answer against the exact edit it concerns. No discard can
 // run until every window, every requested save and the server prompt agree.
-@MainActor final class CloseReview {
-    enum Choice { case cancel, save, keep, discard }
-    enum Kind { case document, widget, file, messages, commit }
-    struct Question {
-        let window: Int
-        let workspace: String
-        let kind: Kind
-        let name: String
-        let canKeep: Bool
+@MainActor package final class CloseReview {
+    package enum Choice { case cancel, save, keep, discard }
+    package enum Kind { case document, widget, file, messages, commit }
+    package struct Question {
+        package let window: Int
+        package let workspace: String
+        package let kind: Kind
+        package let name: String
+        package let canKeep: Bool
     }
 
     private struct File {
@@ -56,7 +56,7 @@ import Foundation
 
     private var windows: [Window] = []
 
-    init?(_ stores: [WorkspaceStore], choose: (Question) -> Choice) {
+    package init?(_ stores: [WorkspaceStore], choose: (Question) -> Choice) {
         for (index, store) in stores.enumerated() {
             let window = Window(store)
             func ask(_ kind: Kind, _ name: String, keep: Bool = false) -> Choice {
@@ -87,11 +87,11 @@ import Foundation
         }
     }
 
-    var needsSave: Bool {
+    package var needsSave: Bool {
         windows.contains { $0.saveDocument || $0.files.contains { $0.choice == .save } }
     }
 
-    func save() async throws {
+    package func save() async throws {
         for window in windows {
             let store = window.store
             try window.check()
@@ -115,7 +115,7 @@ import Foundation
         }
     }
 
-    func finish() throws {
+    package func finish() throws {
         for window in windows {
             try window.check()
             guard !window.saveDocument || window.document == nil,

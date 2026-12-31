@@ -43,6 +43,12 @@ swift_package() {
   xcrun swift "$subcommand" --package-path mac/Swift --scratch-path build/ghostty \
     --disable-automatic-resolution "$@"
 }
+# No dSYM ships, so skip debug info. The native harness passes the same flag,
+# which lets the two builds share WaffleCore (tests/native-build.mjs).
+swift_build() {
+  swift_package build -debug-info-format none -c release --arch "$arch" \
+    --product WaffleUI "$@"
+}
 products=
 if [ -n "${BW_SWIFT_CACHE:-}" ] && [ -f "$BW_SWIFT_CACHE/libWaffleUI.a" ] &&
     [ -d "$BW_SWIFT_CACHE/GhosttyKit_GhosttyTerminal.bundle" ]; then
@@ -54,7 +60,7 @@ build_ui() {
     swift_package package resolve
     echo "Reusing compiled WaffleUI"
   else
-    swift_package build -c release --arch "$arch" --product WaffleUI
+    swift_build
   fi
 }
 # The CLI embeds the web assets independently of the Swift build. Wait for
@@ -73,7 +79,7 @@ else
 fi
 node scripts/verify-terminal.mjs
 if [ -z "$products" ]; then
-  products="$(swift_package build -c release --arch "$arch" --product WaffleUI --show-bin-path)"
+  products="$(swift_build --show-bin-path)"
   if [ -n "${BW_SWIFT_CACHE:-}" ]; then
     mkdir -p "$BW_SWIFT_CACHE"
     cp "$products/libWaffleUI.a" "$BW_SWIFT_CACHE/"

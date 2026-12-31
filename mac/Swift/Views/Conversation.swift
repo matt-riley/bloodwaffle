@@ -1,4 +1,5 @@
 import SwiftUI
+import WaffleCore
 
 private struct TranscriptFrames: PreferenceKey {
     static let defaultValue: [UInt64: CGRect] = [:]

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WaffleCore
 
 // The desktop app owns NSWindows directly. Keep each toolbar, its command
 // targets and its current projection with that window, including when inactive.

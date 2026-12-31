@@ -2,31 +2,31 @@ import Foundation
 
 // Encode only the reference or payload intended for the server. In
 // particular, no local URL or Finder path becomes part of a prompt.
-struct PromptFile: Codable, Sendable {
-    var name: String?
-    var data: Data?
-    var path: String?
-    var root: String?
-    var document, version: UInt64?
+package struct PromptFile: Codable, Sendable {
+    package var name: String?
+    package var data: Data?
+    package var path: String?
+    package var root: String?
+    package var document, version: UInt64?
 }
 
-struct AttachmentTarget: Equatable, Sendable {
-    let item: UInt64
-    let window, draft: UUID
-    let folder, instance: String
+package struct AttachmentTarget: Equatable, Sendable {
+    package let item: UInt64
+    package let window, draft: UUID
+    package let folder, instance: String
 }
 
-struct PromptAttachment: Identifiable, Equatable, Sendable {
-    enum Source: Equatable, Sendable {
+package struct PromptAttachment: Identifiable, Equatable, Sendable {
+    package enum Source: Equatable, Sendable {
         case pending, local(Data), project(String, String), document(UInt64, UInt64), inaccessible
     }
-    let id = UUID()
-    var name: String
-    var size: Int
-    var source: Source
-    var pending: Bool { source == .pending }
+    package let id = UUID()
+    package var name: String
+    package var size: Int
+    package var source: Source
+    package var pending: Bool { source == .pending }
 
-    static func validate(_ data: Data) throws {
+    package static func validate(_ data: Data) throws {
         guard data.count <= LocalImport.limit else { throw ClientError.rejected("The file limit is 4 MiB.") }
         if data.count >= 12, data.starts(with: [137,80,78,71,13,10,26,10]) ||
             data.starts(with: [255,216,255]) || data.starts(with: "GIF8".utf8) ||
@@ -37,14 +37,14 @@ struct PromptAttachment: Identifiable, Equatable, Sendable {
         }
     }
 
-    static func validate(_ items: [Self]) throws {
+    package static func validate(_ items: [Self]) throws {
         guard items.count <= 8 else { throw ClientError.rejected("Attach up to eight items.") }
         guard items.reduce(0, { $0 + $1.size }) <= LocalImport.limit else {
             throw ClientError.rejected("Attachments exceed 4 MiB in total.")
         }
     }
 
-    func file(in state: Snapshot) throws -> PromptFile {
+    package func file(in state: Snapshot) throws -> PromptFile {
         switch source {
         case .local(let bytes): return PromptFile(name: name, data: bytes)
         case .project(let path, let root): return PromptFile(path: path, root: root)
@@ -57,12 +57,17 @@ struct PromptAttachment: Identifiable, Equatable, Sendable {
         }
         throw ClientError.rejected("An attachment changed or is no longer available. Remove it and review the prompt.")
     }
+    package init(name: String, size: Int, source: Source) {
+        self.name = name
+        self.size = size
+        self.source = source
+    }
 }
 
 extension Draft {
-    var hasContent: Bool { !text.isEmpty || !attachments.isEmpty }
+    package var hasContent: Bool { !text.isEmpty || !attachments.isEmpty }
 
-    mutating func checkDocuments(_ state: Snapshot) {
+    package mutating func checkDocuments(_ state: Snapshot) {
         for index in attachments.indices {
             guard case .document(let id, _) = attachments[index].source else { continue }
             if state.place(id)?.active != true {
@@ -73,7 +78,7 @@ extension Draft {
         }
     }
 
-    func promptFiles(in state: Snapshot, instance: String) throws -> [PromptFile]? {
+    package func promptFiles(in state: Snapshot, instance: String) throws -> [PromptFile]? {
         guard !attachments.isEmpty else { return nil }
         guard let target = attachmentTarget, target.item == state.selected,
               target.instance == instance, target.folder.utf8.elementsEqual(state.folder.utf8), state.canReview else {

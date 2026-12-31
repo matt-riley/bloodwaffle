@@ -1,30 +1,38 @@
 import Foundation
 import Synchronization
 
-struct ConnectionPolicy: Sendable {
+package struct ConnectionPolicy: Sendable {
     // An 8 MiB history may expand substantially under JSON escaping. Leave
     // room for the remaining rows, document, active turn and pending work.
-    var responseBytes = 128 * 1024 * 1024
-    var patchBytes = 16 * 1024 * 1024
-    var reviewTime: Duration = .seconds(55)
-    var onInvalidation: (@Sendable () -> Void)?
+    package var responseBytes = 128 * 1024 * 1024
+    package var patchBytes = 16 * 1024 * 1024
+    package var reviewTime: Duration = .seconds(55)
+    package var onInvalidation: (@Sendable () -> Void)?
+
+    package init(responseBytes: Int = 128 * 1024 * 1024, patchBytes: Int = 16 * 1024 * 1024,
+                 reviewTime: Duration = .seconds(55), onInvalidation: (@Sendable () -> Void)? = nil) {
+        self.responseBytes = responseBytes
+        self.patchBytes = patchBytes
+        self.reviewTime = reviewTime
+        self.onInvalidation = onInvalidation
+    }
 }
 
 // The session retains this delegate, never the API or a window. Only
 // outstanding requests own buffers. Count bytes delivered after decompression
 // even when a proxy omits Content-Length or sends a smaller wire size.
-final class WorkspaceResponses: NSObject, URLSessionDataDelegate {
+package final class WorkspaceResponses: NSObject, URLSessionDataDelegate {
     private struct Reply {
         let continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>
         var data = Data()
     }
 
     private let pending = Mutex<[Int: Reply]>([:])
-    let policy: ConnectionPolicy
+    package let policy: ConnectionPolicy
 
-    init(_ policy: ConnectionPolicy) { self.policy = policy }
+    package init(_ policy: ConnectionPolicy) { self.policy = policy }
 
-    func read(_ request: URLRequest, using session: URLSession) async throws -> (Data, HTTPURLResponse) {
+    package func read(_ request: URLRequest, using session: URLSession) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         let task = session.dataTask(with: request)
         let id = task.taskIdentifier
@@ -40,18 +48,18 @@ final class WorkspaceResponses: NSObject, URLSessionDataDelegate {
         }
     }
 
-    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+    package func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
         policy.onInvalidation?()
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask,
+    package func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
                     completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+    package func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
         if response.expectedContentLength > policy.responseBytes {
@@ -63,7 +71,7 @@ final class WorkspaceResponses: NSObject, URLSessionDataDelegate {
         }
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    package func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         let id = dataTask.taskIdentifier
         let rejected: Reply? = pending.withLock { requests in
             guard let count = requests[id]?.data.count else { return nil }
@@ -77,7 +85,7 @@ final class WorkspaceResponses: NSObject, URLSessionDataDelegate {
         }
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    package func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let reply = pending.withLock({ $0.removeValue(forKey: task.taskIdentifier) }) else { return }
         if let error {
             let code = (error as? URLError)?.code

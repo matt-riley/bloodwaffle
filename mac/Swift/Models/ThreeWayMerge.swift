@@ -3,23 +3,23 @@ import Foundation
 // Line ranges on both sides are expressed in the same, unmodified base.
 // Lines keep their terminators. Compare UTF-8 bytes even for canonically
 // equivalent Unicode, and never put conflict markers in the user's buffer.
-struct ThreeWayMerge: Sendable {
-    enum Choice: String, CaseIterable, Sendable {
+package struct ThreeWayMerge: Sendable {
+    package enum Choice: String, CaseIterable, Sendable {
         case mine = "Use Mine", disk = "Use Disk", both = "Keep Both", base = "Use Original"
     }
 
-    struct Change: Identifiable, Sendable {
-        let id: Int
-        let jumpID = UUID()
-        let line: Int
-        let original, mine, disk: String
+    package struct Change: Identifiable, Sendable {
+        package let id: Int
+        package let jumpID = UUID()
+        package let line: Int
+        package let original, mine, disk: String
         // UTF-16 ranges in the three complete source views.
-        let originalRange, mineRange, diskRange: NSRange
-        let automatic: Choice?
+        package let originalRange, mineRange, diskRange: NSRange
+        package let automatic: Choice?
         fileprivate let preceding: String
         fileprivate let separator: String
 
-        func resolved(_ choice: Choice) -> String {
+        package func resolved(_ choice: Choice) -> String {
             switch choice {
             case .base: original
             case .mine: mine
@@ -30,17 +30,17 @@ struct ThreeWayMerge: Sendable {
         }
     }
 
-    let changes: [Change]
+    package let changes: [Change]
     private let tail: String
 
-    func unresolved(_ choices: [Int: Choice]) -> [Int] {
+    package func unresolved(_ choices: [Int: Choice]) -> [Int] {
         changes.compactMap { $0.automatic == nil && choices[$0.id] == nil ? $0.id : nil }
     }
 
     // Change numbers and on-disk positions can shift when an agent writes
     // again. Only carry a choice over for the same three inputs at the same
     // original location. Swift String equality would hide Unicode changes.
-    func retained(_ choices: [Int: Choice], from old: ThreeWayMerge) -> [Int: Choice] {
+    package func retained(_ choices: [Int: Choice], from old: ThreeWayMerge) -> [Int: Choice] {
         guard !choices.isEmpty else { return [:] }
         var selected: [NSRange: (Change, Choice)] = [:]
         for (id, choice) in choices where old.changes.indices.contains(id) {
@@ -60,7 +60,7 @@ struct ThreeWayMerge: Sendable {
 
     // The partial preview shows the local text for any unresolved change.
     // Only result() is suitable for applying to the live editor.
-    func preview(_ choices: [Int: Choice], at index: Int) -> (text: String, range: NSRange) {
+    package func preview(_ choices: [Int: Choice], at index: Int) -> (text: String, range: NSRange) {
         var result = ""
         var range = NSRange(location: 0, length: 0)
         for change in changes {
@@ -75,12 +75,12 @@ struct ThreeWayMerge: Sendable {
         return (result, range)
     }
 
-    func result(_ choices: [Int: Choice]) -> String? {
+    package func result(_ choices: [Int: Choice]) -> String? {
         guard unresolved(choices).isEmpty else { return nil }
         return preview(choices, at: -1).text
     }
 
-    init(base: String, mine: String, disk: String) {
+    package init(base: String, mine: String, disk: String) {
         // Only an unterminated final local line needs a separator. Match
         // its nearest line break, including in buffers with mixed endings.
         func lastBreak(_ text: String) -> String? {

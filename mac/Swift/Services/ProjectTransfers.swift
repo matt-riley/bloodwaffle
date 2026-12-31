@@ -1,16 +1,16 @@
 import Darwin
 import Foundation
 
-struct DownloadCollision: LocalizedError {
-    var errorDescription: String? { "This file already exists. Choose a different name to download a new file." }
+package struct DownloadCollision: LocalizedError {
+    package var errorDescription: String? { "This file already exists. Choose a different name to download a new file." }
 }
 
 // Only URLs chosen explicitly by the user go through this loader. Never
 // turn a folder from a remote server into a path to read on this Mac.
-enum LocalImport {
-    static let limit = 4 * 1024 * 1024
+package enum LocalImport {
+    package static let limit = 4 * 1024 * 1024
 
-    static func read(_ url: URL, reserve: (@MainActor @Sendable (Int) throws -> Void)? = nil) async throws -> Data {
+    package static func read(_ url: URL, reserve: (@MainActor @Sendable (Int) throws -> Void)? = nil) async throws -> Data {
         guard url.isFileURL, url.host?.isEmpty != false || url.host == "localhost" else {
             throw ClientError.rejected("Choose a local file.")
         }
@@ -35,7 +35,7 @@ enum LocalImport {
         return data
     }
 
-    static func save(_ data: Data, to url: URL) async throws {
+    package static func save(_ data: Data, to url: URL) async throws {
         guard url.isFileURL, data.count <= limit else { throw ClientError.rejected("Invalid destination or file size.") }
         try Task.checkCancellation()
         // The panel may have been open for a while. Never truncate a file
@@ -47,13 +47,13 @@ enum LocalImport {
 
 // Capture the server's opaque selection while listing the directory. A
 // panel reply cannot silently rebind an old action to a different project.
-struct ProjectSelection: Equatable, Sendable {
-    let id: UInt64
-    let folder, instance, root: String
-    let window, visit: UUID
-    private(set) var path: String
+package struct ProjectSelection: Equatable, Sendable {
+    package let id: UInt64
+    package let folder, instance, root: String
+    package let window, visit: UUID
+    package private(set) var path: String
 
-    @MainActor init?(_ store: WorkspaceStore, directory: String, root: String?) {
+    @MainActor package init?(_ store: WorkspaceStore, directory: String, root: String?) {
         guard let state = store.detail, state.canReview, let root, !root.isEmpty,
               !store.instance.isEmpty, store.offline == nil else { return nil }
         id = state.selected
@@ -65,30 +65,30 @@ struct ProjectSelection: Equatable, Sendable {
         path = directory
     }
 
-    var displayPath: String { path.isEmpty ? folder : (folder == "/" ? "/" : folder + "/") + path }
+    package var displayPath: String { path.isEmpty ? folder : (folder == "/" ? "/" : folder + "/") + path }
 
-    func child(_ name: String) -> Self? {
+    package func child(_ name: String) -> Self? {
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else { return nil }
         var child = self
         child.path = path.isEmpty ? name : path + "/" + name
         return child
     }
 
-    @MainActor func current(in store: WorkspaceStore) -> Bool {
+    @MainActor package func current(in store: WorkspaceStore) -> Bool {
         guard let state = store.detail else { return false }
         return state.canReview && state.selected == id && state.folder.utf8.elementsEqual(folder.utf8)
             && store.windowID == window && store.navigation == visit && store.instance == instance
             && store.offline == nil && !store.expired && !store.closed && !store.reviewingClose
     }
 
-    @MainActor func check(_ store: WorkspaceStore) throws {
+    @MainActor package func check(_ store: WorkspaceStore) throws {
         try Task.checkCancellation()
         guard current(in: store) else {
             throw ClientError.rejected("The workspace or your access changed. Reopen Files and choose the item again.")
         }
     }
 
-    @MainActor func upload(_ url: URL, in store: WorkspaceStore,
+    @MainActor package func upload(_ url: URL, in store: WorkspaceStore,
                            stillSelected: () -> Bool = { true }) async throws {
         try check(store)
         let data = try await LocalImport.read(url)
@@ -97,7 +97,7 @@ struct ProjectSelection: Equatable, Sendable {
         try await store.api.upload(id: id, directory: path, root: root, name: url.lastPathComponent, data: data)
     }
 
-    @MainActor func bytes(in store: WorkspaceStore) async throws -> Data {
+    @MainActor package func bytes(in store: WorkspaceStore) async throws -> Data {
         try check(store)
         let data = try await store.api.download(id: id, path: path, root: root)
         try check(store)
@@ -105,12 +105,12 @@ struct ProjectSelection: Equatable, Sendable {
         return data
     }
 
-    @MainActor func download(to url: URL, in store: WorkspaceStore) async throws {
+    @MainActor package func download(to url: URL, in store: WorkspaceStore) async throws {
         let data = try await bytes(in: store)
         try await LocalImport.save(data, to: url)
     }
 
-    @MainActor func download(in store: WorkspaceStore, choosing: (URL?) -> URL?) async throws -> URL? {
+    @MainActor package func download(in store: WorkspaceStore, choosing: (URL?) -> URL?) async throws -> URL? {
         var collision: URL?
         try check(store)
         while let url = choosing(collision) {
