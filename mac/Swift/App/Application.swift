@@ -30,6 +30,21 @@ public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke:
 private final class WorkspaceWindow: NSWindow {
     weak var store: WorkspaceStore?
     var workspaceToolbar: WorkspaceToolbar?
+    var enteringFullScreen = false
+
+    func recordFrame() {
+        guard let store, store.api.localOwner, (store.snapshot?.who ?? 1) == 1,
+              !enteringFullScreen, !styleMask.contains(.fullScreen), store.windowFrame != frame else { return }
+        store.windowFrame = frame
+        store.workspaceChanged?()
+    }
+
+    func fitToScreens(_ position: NSRect) {
+        guard !enteringFullScreen, !styleMask.contains(.fullScreen),
+              let visible = WorkspaceGeometry.restoredFrame(position, screens: NSScreen.screens.map(\.visibleFrame)),
+              frame != visible else { return }
+        setFrame(visible, display: true)
+    }
 
     // Untargeted menu items travel through the focused control first.
     // The app delegate also handles a widget sheet and offscreen smoke tests.
@@ -71,6 +86,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     var hidden: Bool { smoke && !(mode == 3 && CommandLine.arguments.contains("--show-window")) }
     var status: Int32 = 1
     private var windows: [NSWindow: WorkspaceStore] = [:]
+    private var nextWindowNumber = 1
     private var ready = false
     private var stopping = false
     private var cleanupStarted = false
@@ -216,17 +232,26 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.delegate = self
         window.store = store
         store.window = window
-        window.workspaceToolbar = WorkspaceToolbar(window: window, store: store)
+        window.workspaceToolbar = WorkspaceToolbar(window: window, store: store, number: nextWindowNumber)
+        nextWindowNumber += 1
         window.contentView = NSHostingView(rootView: WorkspaceView(store: store))
-        window.minSize = NSSize(width: 810, height: 520)
-        window.center()
-        if let previous = NSApp.keyWindow {
-            window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX + 22, y: previous.frame.maxY - 22))
+        window.minSize = WorkspaceGeometry.minimumWindow
+        if let saved = store.windowFrame,
+           let restored = WorkspaceGeometry.restoredFrame(saved, screens: NSScreen.screens.map(\.visibleFrame)) {
+            window.setFrame(restored, display: true)
+        } else {
+            window.center()
+            if let previous = NSApp.keyWindow {
+                window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX + 22, y: previous.frame.maxY - 22))
+            }
+            window.fitToScreens(window.frame)
         }
+        window.delegate = self
         windows[window] = store
+        window.workspaceToolbar?.resize()
+        window.recordFrame()
         if !hidden { window.makeKeyAndOrderFront(nil) }
         updatePolling(window)
         if let id = connection?.destination, id != 0 { store.openAccepted(id) }
@@ -276,7 +301,34 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func windowDidResize(_ notification: Notification) {
-        (notification.object as? WorkspaceWindow)?.workspaceToolbar?.resize()
+        guard let window = notification.object as? WorkspaceWindow else { return }
+        window.workspaceToolbar?.resize()
+        window.recordFrame()
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        (notification.object as? WorkspaceWindow)?.recordFrame()
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        (notification.object as? WorkspaceWindow)?.enteringFullScreen = true
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        guard let window = notification.object as? WorkspaceWindow else { return }
+        window.enteringFullScreen = false
+        window.fitToScreens(window.frame)
+        window.recordFrame()
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        (window as? WorkspaceWindow)?.enteringFullScreen = false
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        for case let window as WorkspaceWindow in windows.keys {
+            window.fitToScreens(window.frame)
+        }
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -634,17 +686,49 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
         newWindow()
         guard let second = windows.first(where: { $0.value !== store }) else { throw ClientError.malformed }
+        second.value.select(home)
         for _ in 0..<120 {
-            if second.value.detail != nil { break }
+            if second.value.detail?.selected == home { break }
             try await Task.sleep(for: .milliseconds(50))
         }
-        guard let page = second.value.detail else { throw ClientError.malformed }
+        guard let page = second.value.detail, page.selected == home else { throw ClientError.malformed }
+        guard let first = store.window, let menu = NSApp.windowsMenu else { throw ClientError.malformed }
+        // AppKit only adds ordered windows to its Window menu.
+        for window in [first, second.key] {
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+        }
+        defer { first.orderOut(nil) }
+        func checkWindows(edited: Bool) async throws {
+            for _ in 0..<120 {
+                menu.update()
+                if !first.isDocumentEdited, second.key.isDocumentEdited == edited,
+                   first.title != second.key.title, first.title.contains(page.current?.name ?? ""),
+                   second.key.title.contains(page.current?.name ?? ""),
+                   [first, second.key].allSatisfy({ window in
+                       menu.items.contains {
+                           $0.target === window && $0.title == window.title && $0.action == #selector(NSWindow.makeKeyAndOrderFront(_:))
+                       }
+                   }), !second.key.title.contains("Do not") { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            throw ClientError.rejected("The Window menu did not reflect the title or unsaved work of each window.")
+        }
+        try await checkWindows(edited: false)
         second.value.draft?.text = "Do not send this message"
         second.value.editor = DocumentDraft(id: page.selected, name: "Do not save")
+        try await checkWindows(edited: true)
         smokeAnswers = [.discard, .cancel]
         quitFromMenu()
         guard !stopping, windows.count == 2, second.value.hasUnsent, second.value.editor?.dirty == true,
               smokeAnswers.isEmpty else { throw ClientError.malformed }
+        try await checkWindows(edited: true)
+        second.value.editor = nil
+        second.value.discardComposer()
+        try await checkWindows(edited: false)
+        second.value.draft?.text = "Do not send this message"
+        second.value.editor = DocumentDraft(id: page.selected, name: "Do not save")
         smokeAnswers = [.discard, .discard]
         guard windowShouldClose(second.key), !second.value.hasUnsent, smokeAnswers.isEmpty else {
             throw ClientError.malformed

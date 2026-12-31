@@ -3,6 +3,27 @@ import Foundation
 // Only explicit choices are restored. Width pressure changes the placement,
 // never the user's preferences or the contents of a work surface.
 package struct WorkspaceGeometry: Codable, Equatable {
+    package static let minimumWindow = NSSize(width: 810, height: 520)
+
+    // Choose the display containing most of the old frame. A disconnected
+    // display leaves no overlap, so use the primary screen's visible area.
+    package static func restoredFrame(_ saved: NSRect, screens: [NSRect]) -> NSRect? {
+        guard saved.size.width > 0, saved.size.height > 0,
+              [saved.minX, saved.minY, saved.maxX, saved.maxY].allSatisfy({ abs($0) < 1_000_000 })
+        else { return nil }
+        func overlap(_ screen: NSRect) -> CGFloat {
+            let part = saved.intersection(screen)
+            return part.isNull ? 0 : part.width * part.height
+        }
+        guard let screen = screens.filter({ !$0.isEmpty }).max(by: { overlap($0) < overlap($1) }) else { return nil }
+        let width = max(minimumWindow.width, min(saved.width, screen.width))
+        let height = max(minimumWindow.height, min(saved.height, screen.height))
+        // On a display smaller than the minimum, anchor the traffic lights.
+        let x = max(screen.minX, min(saved.minX, screen.maxX - width))
+        let y = min(screen.maxY - height, max(saved.minY, screen.minY))
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
     package static let sidebarRange: ClosedRange<CGFloat> = 208...300
     package static let detailsRange: ClosedRange<CGFloat> = 240...320
     package static let minimumConversation: CGFloat = 420

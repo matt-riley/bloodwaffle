@@ -8,6 +8,7 @@ import WaffleCore
 final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     private weak var window: NSWindow?
     private let store: WorkspaceStore
+    private let number: Int
     private let toolbar = NSToolbar(identifier: "Workspace")
     private let location: NSHostingView<ToolbarLocation>
     private let more = NSMenuToolbarItem(itemIdentifier: .more)
@@ -17,9 +18,10 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         .search, .files, .quickOpen, .projectSearch, .terminal, .newSession, .newDocument, .checklist, .widget
     ]
 
-    init(window: NSWindow, store: WorkspaceStore) {
+    init(window: NSWindow, store: WorkspaceStore, number: Int) {
         self.window = window
         self.store = store
+        self.number = number
         location = NSHostingView(rootView: ToolbarLocation(store: store, width: 280))
         location.sizingOptions = [.intrinsicContentSize]
         super.init()
@@ -101,10 +103,11 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     }
 
     private func update() {
-        let path = WorkspaceLocation(store.detail)
-        let endpoint = store.api.localOwner ? "Bloodwaffle" : "Bloodwaffle · " + store.api.origin
-        let title = path.description + " · " + endpoint
+        let path = WorkspaceLocation(store.offline == nil ? store.detail : nil)
+        let title = "\(path.description) · Window \(number) · Bloodwaffle"
         if window?.title != title { window?.title = title }
+        let edited = store.hasUnsavedWork
+        if window?.isDocumentEdited != edited { window?.isDocumentEdited = edited }
         let count = store.needsYouCount
         let available: [WorkspaceCommand: Bool] = [
             .sidebar: true, .requests: !store.sidebarVisible && count > 0,

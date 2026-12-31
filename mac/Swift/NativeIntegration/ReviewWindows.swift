@@ -15,6 +15,7 @@ extension NativeIntegration {
         other.select(session)
         try await eventually("close review windows") { first.detail != nil && other.detail != nil }
         first.editor = DocumentDraft(id: session)
+        precondition(!first.hasUnsavedWork && !other.hasUnsavedWork)
         let clean = CloseReview([first]) { _ in preconditionFailure("Clean document asked to save") }
         precondition(clean != nil && !clean!.needsSave)
         try clean!.finish()
@@ -24,10 +25,12 @@ extension NativeIntegration {
         try await eventually("closing document") { first.detail?.current?.id == made.id }
         first.editor = DocumentDraft(id: made.id, version: 1, name: "Closing", text: "v1")
         first.editor?.text = "v2"
+        precondition(first.hasUnsavedWork && !other.hasUnsavedWork)
         let file = try await api.files(id: session, path: "note.txt", folder: project)
         let tabs = EditorTabs(ProjectDraft(id: session, folder: project, path: "note.txt", file: file)!)
         other.fileEditor = tabs
         tabs.active.text = "my local file"
+        precondition(other.hasUnsavedWork)
         other.draft?.text = "do not send"
         var prompts = [Int]()
         let cancelled = CloseReview([first, other]) { question in
@@ -39,6 +42,7 @@ extension NativeIntegration {
             return .discard
         }
         precondition(cancelled == nil && prompts == [1,2,2])
+        precondition(first.hasUnsavedWork && other.hasUnsavedWork)
         precondition(first.editor?.text == "v2" && tabs.active.dirty && other.hasUnsent)
         let stale = CloseReview([other]) { _ in .discard }!
         other.draft?.text = "newer unsent text"
@@ -65,6 +69,7 @@ extension NativeIntegration {
         try approved.finish()
         let current = try await api.history(id: made.id, version: 3)
         precondition(current.text == "v2" && first.editor == nil)
+        precondition(!first.hasUnsavedWork && other.hasUnsavedWork)
         precondition(archive.restore([]).windows.first?.drafts.first?.text == tabs.active.text)
         precondition(ConversationArchive(directory: root).copies(for: other.windowID)[session]?.text == "newer unsent text")
         let log = try await api.read(id: session, frame: "no-send", revision: 0, instance: "")

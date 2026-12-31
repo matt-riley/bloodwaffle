@@ -99,6 +99,7 @@ extension NativeIntegration {
         store.commitMessage = "First window\n\nReview the index"
         peer.openChanges()
         precondition(peer.commitMessage.isEmpty)
+        precondition(store.hasUnsavedWork && !peer.hasUnsavedWork)
         peer.commitMessage = "Second window"
         store.toggleFiles()
         precondition(!store.showChanges && store.showFiles)
@@ -118,6 +119,7 @@ extension NativeIntegration {
         let discard = CloseReview([peer]) { _ in .discard }!
         try discard.finish()
         precondition(peer.commitMessage.isEmpty && !store.commitMessage.isEmpty)
+        precondition(store.hasUnsavedWork && !peer.hasUnsavedWork)
         func review(_ path: String = "", _ kind: String = "local") async throws -> RepositoryReview {
             try await api.changes(id: id, path: path, folder: repo.path, kind: kind)
         }

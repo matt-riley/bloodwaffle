@@ -86,6 +86,7 @@ package final class WorkspaceStore {
     func discardCommitMessages() { commitMessages.removeAll() }
     package var newSessionParent: Place?
     @ObservationIgnored package weak var window: NSWindow?
+    @ObservationIgnored package var windowFrame: NSRect?
     package var sidebarFolded: Set<UInt64> = []
     package var conversationTextSize = ConversationTextSize.standard
     package var retryingSend: Bool { pendingSends[selection] != nil }
@@ -353,20 +354,26 @@ package final class WorkspaceStore {
         self.recovery = api.localOwner ? recovery : nil
         pendingDrafts = api.localOwner && layout?.who == 1 ? drafts : []
         pendingLayout = layout
-        if let layout, layout.who == 1 { geometry = layout.geometry?.clamped ?? WorkspaceGeometry() }
+        if let layout, layout.who == 1 {
+            geometry = layout.geometry?.clamped ?? WorkspaceGeometry()
+            windowFrame = layout.frame
+        }
         selection = layout?.selection ?? 2
     }
 
     package var windowLayout: WindowLayout {
         let preferences = geometry == WorkspaceGeometry() ? nil : geometry.clamped
+        let position = api.localOwner && (snapshot?.who ?? 1) == 1 ? windowFrame : nil
         if var pendingLayout {
             if messages != nil { pendingLayout.windowID = windowID }
             pendingLayout.geometry = preferences
+            pendingLayout.frame = position
             return pendingLayout
         }
         let editor = fileEditor?.active.base.id == selection ? fileEditor?.layout : nil
         return WindowLayout(who: snapshot?.who ?? 1, selection: history.current?.id ?? selection,
-                            editor: editor, windowID: messages == nil ? nil : windowID, geometry: preferences)
+                            editor: editor, windowID: messages == nil ? nil : windowID,
+                            geometry: preferences, frame: position)
     }
 
     package func skipRestore() {
@@ -599,7 +606,10 @@ package final class WorkspaceStore {
                     fileEditor = nil
                     showSearch = false
                 }
-                if snapshot == nil && next.who != 1 { geometry = WorkspaceGeometry() }
+                if snapshot == nil && next.who != 1 {
+                    geometry = WorkspaceGeometry()
+                    windowFrame = nil
+                }
                 if let pane = planPane, next.planDocument?.id != pane.document || instance != server {
                     closePlan()
                 }
@@ -855,6 +865,7 @@ package final class WorkspaceStore {
         reviewSelected = false
         compactDetails = false
         geometry = WorkspaceGeometry()
+        windowFrame = nil
         error = nil
         restoreNotice = nil
     }
