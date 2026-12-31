@@ -71,6 +71,8 @@ const icons = {
     "M14 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 3.4a4 4 0 0 1 0 7.2M17 15a5 5 0 0 1 5 5v1",
   terminal: "M2 4l8 8-8 8M12 20h10",
   chat: "M21 14a4 4 0 0 1-4 4H9l-6 4V6a3 3 0 0 1 3-3h11a4 4 0 0 1 4 4z",
+  keyboard:
+    "M2 5h20v14H2zM5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M7 15h10",
   settings:
     "M9.5 2h5l.6 2.4 2.2 1.3 2.4-.6 2.4 4.3-1.8 1.7v2.2l1.8 1.6-2.5 4.2-2.4-.6-2.2 1.3-.5 2.2h-5L9 19.8l-2.2-1.3-2.4.6-2.5-4.2 1.8-1.6v-2.2L1.9 9.4l2.4-4.3 2.4.6 2.2-1.3zM15.6 12a3.6 3.6 0 1 1-7.2 0 3.6 3.6 0 0 1 7.2 0",
   lock: "M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3",
@@ -380,6 +382,7 @@ modal.addEventListener("close", () => {
 });
 function dialog(title, html, onSubmit = null, wide = false, alertMessage = "") {
   clearTimeout(invitationTimer);
+  hideKeyHint();
   if (!modal.open) returnTarget = choiceMenu?.trigger || document.activeElement;
   closeChooser(false);
   widgetDraft = null;
@@ -1603,6 +1606,16 @@ function filterResults(waiting) {
     sessions.sort((a, b) => b.updated - a.updated || b.id - a.id);
   return sessions.length ? tree(sessions, false) : "<p>No sessions.</p>";
 }
+const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl ";
+const sendKey = () => (touch.matches ? modifier + "Enter" : "Enter");
+const searchCommand = { label: "Search", shortcut: modifier + "K" };
+const helpCommand = {
+  key: "keyboard",
+  label: "Keyboard shortcuts",
+  icon: "keyboard",
+};
+const saveKey = modifier + "S";
+
 function railShortcuts(waiting) {
   const canCreate = state.rows.some(
     (r) => r.active && r.role >= 2 && ["global", "project"].includes(r.kind),
@@ -1619,7 +1632,7 @@ function railShortcuts(waiting) {
       '<button class="row" data-act="search" aria-label="Search" aria-keyshortcuts="Meta+k Control+k">' +
       icon("search") +
       'Search<kbd class="end">' +
-      (/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K") +
+      searchCommand.shortcut +
       "</kbd></button>" +
       Object.entries(railLabels)
         .map(
@@ -1721,7 +1734,8 @@ function renderRail() {
       "<small>" +
       (owner() ? "Owner" : names[item()?.role || 0]) +
       "</small></div>" +
-      ib("settings", "Settings", "settings", "", "end"),
+      ib(helpCommand.key, helpCommand.label, helpCommand.icon, "", "end") +
+      ib("settings", "Settings", "settings"),
   );
   clearTimeout(railDeadline);
   const remaining = state.live?.approvalDeadline - performance.now();
@@ -2021,6 +2035,10 @@ function render(unchangedRows = false, unchangedDocument = false) {
   if (applet) renderWidget(p);
   if (!doc && !applet && canWrite) renderComposer(p);
   if (p.kind === "session") renderChat(p, saved);
+  if (modal.open && $("#keyReference"))
+    setHTML($("#keyReference"), shortcutReference());
+  if (hintOwner && (!hintOwner.isConnected || hintOwner.disabled))
+    hideKeyHint();
 }
 const starters = [
   {
@@ -2273,10 +2291,17 @@ function renderComposer(p) {
   // Replacing Send just to toggle disabled can briefly collapse this row.
   // WebKit then clamps the transcript and treats it as a scroll away.
   const submit = sendActions.querySelector("button[type=submit]");
-  if (submit)
+  if (submit) {
     submit.disabled = Boolean(
       busy || blockedQueue(p) || mode === "choose" || problem || loading,
     );
+    if (submit.disabled) prompt.removeAttribute("aria-keyshortcuts");
+    else
+      prompt.setAttribute(
+        "aria-keyshortcuts",
+        touch.matches ? "Meta+Enter Control+Enter" : "Enter",
+      );
+  } else prompt.removeAttribute("aria-keyshortcuts");
   $("#attachment").hidden = !attachments.length || mode !== "prompt";
   setHTML($("#attachment"), attachments.map(attachmentChip).join(""));
   const settings = canRun && mode === "prompt" && !p.running && !setup;
@@ -2819,7 +2844,13 @@ function renderDocument(p) {
         '<p class="dim">This document is empty.</p>';
     }
   }
-  if (editing) $("#editor").readOnly = !p.active;
+  if (editing) {
+    const editor = $("#editor");
+    editor.readOnly = !p.active;
+    if (canSaveDocument())
+      editor.setAttribute("aria-keyshortcuts", "Meta+s Control+s");
+    else editor.removeAttribute("aria-keyshortcuts");
+  }
   const tab = (view, label) =>
     '<button type="button" role="tab" data-act="doc-tab" data-id="' +
     view +
@@ -2928,17 +2959,20 @@ function showDocumentTab(view) {
     });
 }
 
+function canSaveDocument() {
+  return (
+    !navigation &&
+    edit &&
+    !edit.saving &&
+    !edit.compared &&
+    !docHistory &&
+    edit.id === item()?.id &&
+    item().active &&
+    item().role >= 2
+  );
+}
 async function saveDoc() {
-  if (
-    navigation ||
-    !edit ||
-    edit.saving ||
-    edit.compared ||
-    docHistory ||
-    edit.id !== item()?.id ||
-    !item()?.active
-  )
-    return;
+  if (!canSaveDocument()) return;
   const current = edit;
   current.saving = true;
   renderDocument(item());
@@ -3434,8 +3468,15 @@ $("#composer").onsubmit = (e) => {
   run(send);
 };
 prompt.onkeydown = (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
-  if (!$("#mentions").hidden) {
+  if (
+    e.isComposing ||
+    e.keyCode === 229 ||
+    e.altKey ||
+    e.defaultPrevented ||
+    (e.ctrlKey && e.metaKey)
+  )
+    return;
+  if (!$("#mentions").hidden && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
     if (e.key === "Escape") {
       e.preventDefault();
       clearSuggestions();
@@ -3446,10 +3487,7 @@ prompt.onkeydown = (e) => {
       highlight(e.key === "ArrowDown" ? 1 : -1);
       return;
     }
-    if (
-      choicesAtCursor.length &&
-      (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))
-    ) {
+    if (choicesAtCursor.length && (e.key === "Tab" || e.key === "Enter")) {
       e.preventDefault();
       run(() => selectSuggestion(highlighted));
       return;
@@ -3661,7 +3699,8 @@ function checkChooser() {
   } else placeChooser();
 }
 chooser.addEventListener("keydown", (e) => {
-  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey)
+    return;
   if (
     e.target.matches("input") &&
     !["ArrowDown", "ArrowUp", "Escape", "Tab"].includes(e.key)
@@ -4944,8 +4983,129 @@ function workspaceCommands() {
     commands.push({ key: "inbox", label: "Needs you", icon: "inbox" });
   if (item()?.active && item().role === 4)
     commands.push({ key: "share", label: "Share", icon: "share" });
-  commands.push({ key: "settings", label: "Settings", icon: "settings" });
+  commands.push(
+    { key: "settings", label: "Settings", icon: "settings" },
+    helpCommand,
+  );
   return commands;
+}
+function shortcutReference() {
+  const groups = [];
+  function group(title, rows) {
+    groups.push(
+      "<section><h3>" +
+        title +
+        "</h3><dl>" +
+        rows
+          .map(
+            ([label, keys]) =>
+              "<div><dt>" +
+              label +
+              "</dt><dd><kbd>" +
+              keys +
+              "</kbd></dd></div>",
+          )
+          .join("") +
+        "</dl></section>",
+    );
+  }
+  group("Navigation", [
+    [searchCommand.label, searchCommand.shortcut],
+    ["Close menu or dialog", "Escape"],
+  ]);
+  if (!$("#composer").hidden) {
+    const send = $("#sendActions [type=submit]:enabled");
+    const rows = [
+      ["Insert a line break", touch.matches ? "Enter" : "Shift + Enter"],
+    ];
+    if (send) rows.unshift([send.getAttribute("aria-label"), sendKey()]);
+    group("Composing", rows);
+  }
+  if (worker(item()))
+    group("Review", [
+      ["Terminal controls from shell", "F6"],
+      ["Hide from terminal controls", "Escape"],
+    ]);
+  if (canSaveDocument())
+    group("Editing", [
+      ["Save in the document editor", saveKey],
+      ["Switch tabs in the editor", "← / →"],
+    ]);
+  return groups.join("");
+}
+const keyHint = document.createElement("div");
+keyHint.id = "keyHint";
+keyHint.setAttribute("role", "tooltip");
+keyHint.hidden = true;
+document.body.append(keyHint);
+let hintTimer, hintOwner;
+function hideKeyHint() {
+  clearTimeout(hintTimer);
+  hintOwner?.removeAttribute("aria-describedby");
+  hintOwner = null;
+  keyHint.hidden = true;
+}
+function showKeyHint(e) {
+  const target = e.target.closest?.("button:enabled");
+  if (
+    !target ||
+    target === hintOwner ||
+    modal.open ||
+    (e.type === "focusin"
+      ? !target.matches(":focus-visible")
+      : e.pointerType === "touch")
+  )
+    return;
+  const key =
+    {
+      search: searchCommand.shortcut,
+      "save-doc": saveKey,
+      "term-hide": "Escape",
+    }[target.dataset.act] ||
+    (target.matches("#sendActions [type=submit]") && sendKey());
+  if (!key) return;
+  hideKeyHint();
+  hintOwner = target;
+  hintTimer = setTimeout(() => {
+    if (modal.open || !target.getClientRects().length || target.disabled)
+      return;
+    keyHint.innerHTML =
+      esc(target.getAttribute("aria-label") || target.textContent) +
+      " <kbd>" +
+      key +
+      "</kbd>";
+    keyHint.hidden = false;
+    const rect = target.getBoundingClientRect();
+    const width = keyHint.offsetWidth;
+    const height = keyHint.offsetHeight;
+    keyHint.style.left =
+      Math.max(
+        6,
+        Math.min(innerWidth - width - 6, rect.left + (rect.width - width) / 2),
+      ) + "px";
+    keyHint.style.top =
+      (rect.top > height + 6 ? rect.top - height - 6 : rect.bottom + 6) + "px";
+    target.setAttribute("aria-describedby", keyHint.id);
+  }, 400);
+}
+document.addEventListener("focusin", showKeyHint);
+document.addEventListener("pointerover", showKeyHint);
+document.addEventListener("focusout", (e) => {
+  if (e.target === hintOwner) hideKeyHint();
+});
+document.addEventListener("pointerout", (e) => {
+  if (hintOwner?.contains(e.target) && !hintOwner.contains(e.relatedTarget))
+    hideKeyHint();
+});
+document.addEventListener("pointerdown", hideKeyHint);
+document.addEventListener("scroll", hideKeyHint, true);
+window.addEventListener("resize", hideKeyHint);
+
+function keyboardHelp() {
+  dialog(
+    helpCommand.label,
+    '<div id="keyReference">' + shortcutReference() + "</div>",
+  );
 }
 function search() {
   const place = selected,
@@ -5013,6 +5173,7 @@ function search() {
         toast("This result changed. Reopen search.", true);
         return;
       }
+      if (result.key === helpCommand.key) return keyboardHelp();
       modal.close();
       setDrawer(false);
       if (!result.key)
@@ -6371,6 +6532,7 @@ async function terminal() {
     if (e.key !== "F6" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
       return true;
     if (e.type === "keydown") {
+      if (e.isComposing || e.keyCode === 229 || e.repeat) return false;
       e.preventDefault();
       control("hide").focus();
     }
@@ -6763,6 +6925,9 @@ async function act(key, value, size, trigger) {
         );
       break;
     }
+    case "keyboard":
+      keyboardHelp();
+      break;
     case "search":
       search();
       break;
@@ -7226,37 +7391,88 @@ document.addEventListener("click", (e) => {
     );
   }
 });
+// Some browsers finish an IME session with a keydown that lacks isComposing.
+let composingTarget;
+document.addEventListener("compositionstart", (e) => {
+  composingTarget = e.target;
+});
+document.addEventListener("compositionend", () => {
+  composingTarget = null;
+});
+document.addEventListener("focusout", () => {
+  composingTarget = null;
+});
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.target.closest?.(".xterm")) return;
+    if (e.isComposing || e.keyCode === 229 || e.target === composingTarget)
+      e.stopPropagation();
+    else if (e.repeat && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  },
+  true,
+);
+function accelerator(e, key) {
+  return (
+    e.metaKey !== e.ctrlKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    e.key.toLowerCase() === key
+  );
+}
 document.addEventListener("keydown", (e) => {
   if (
     navigation ||
     !state ||
     app.hidden ||
     e.defaultPrevented ||
-    e.isComposing ||
+    e.repeat ||
     discard.open ||
-    e.target.closest?.('[role="menu"], .xterm')
+    choiceMenu ||
+    $("#sizes").matches(":popover-open") ||
+    e.target.closest?.(".xterm")
   )
     return;
   if (
-    (e.metaKey || e.ctrlKey) &&
+    e.key === "Escape" &&
+    !keyHint.hidden &&
     !e.shiftKey &&
+    !e.metaKey &&
     !e.altKey &&
-    !e.target.closest?.(".xterm,#editor,[contenteditable=true]") &&
-    e.key.toLowerCase() === "k"
+    !e.ctrlKey
   ) {
+    hideKeyHint();
     e.preventDefault();
-    if (!modal.open) search();
-    else $("#query")?.select();
+    return;
   }
-  if (
-    (e.metaKey || e.ctrlKey) &&
-    e.key.toLowerCase() === "s" &&
-    edit &&
-    !modal.open
-  ) {
+  hideKeyHint();
+  if (modal.open) {
+    if (e.target === $("#query") && accelerator(e, "k")) {
+      e.preventDefault();
+      e.target.select();
+    }
+    return;
+  }
+  if (accelerator(e, "k")) {
+    if (
+      e.target.isContentEditable ||
+      e.target.matches?.("input,textarea:not(#prompt),select") ||
+      (e.target === prompt && !$("#mentions").hidden)
+    )
+      return;
+    e.preventDefault();
+    search();
+    return;
+  }
+  if (accelerator(e, "s") && e.target === $("#editor") && canSaveDocument()) {
     e.preventDefault();
     run(saveDoc);
+    return;
   }
+  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
   if (
     e.target.closest?.('#document [role="tab"]') &&
     ["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)
@@ -7272,11 +7488,13 @@ document.addEventListener("keydown", (e) => {
     showDocumentTab(tab.dataset.id);
     tab.focus();
   }
-  if (e.key === "Escape" && !modal.open) {
+  if (e.key === "Escape") {
     if (app.classList.contains("open")) {
       setDrawer(false);
       $("#bar .collapse").focus();
     } else if (shell && $("#terminalDock").contains(e.target)) hideTerminal();
+    else if (docHistory && $("#document").contains(e.target))
+      closeDocumentHistory();
     else if (panel) dismissPanel();
     else if (docHistory) closeDocumentHistory();
   }
@@ -7563,11 +7781,9 @@ function widgetEditor(p, source) {
       !modal.open ||
       discard.open ||
       event.isComposing ||
+      event.keyCode === 229 ||
       event.defaultPrevented ||
-      event.altKey ||
-      event.shiftKey ||
-      !(event.metaKey || event.ctrlKey) ||
-      event.key.toLowerCase() !== "s"
+      !accelerator(event, "s")
     )
       return;
     event.preventDefault();

@@ -190,7 +190,7 @@ export function terminalDock(read, write) {
       "aria-label",
       narrow ? "Return to work" : "Hide terminal",
     );
-    hide.title = "Return to work (F6 from shell). Hidden shells can expire.";
+
     dock.style.height = current + "px";
     grip.setAttribute("aria-valuemin", 140);
     grip.setAttribute("aria-valuemax", limit);
@@ -203,6 +203,7 @@ export function terminalDock(read, write) {
     fit();
   }
   grip.onkeydown = (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     const value = {
       ArrowUp: current + 16,
       ArrowDown: current - 16,

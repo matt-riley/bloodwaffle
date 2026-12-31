@@ -528,6 +528,9 @@ test("terminal dock refits one shell and gives Escape to the foreground program"
       (await readFile(join(folder, "escape"), "utf8").catch(() => "")) ===
       "\u001b",
   );
+  await input.press("Control+k");
+  assert.equal(await page.locator("#modal").isVisible(), false);
+  assert(await input.evaluate((el) => el === document.activeElement));
   await page.keyboard.press("F6");
   assert.equal(
     await btn(page, "Hide terminal").evaluate(
