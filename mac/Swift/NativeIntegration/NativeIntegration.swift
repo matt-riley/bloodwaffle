@@ -10,6 +10,11 @@ struct NativeIntegration {
             try encodeRequests()
             return
         }
+        if scenario == "--handoff-request" {
+            guard let raw = readLine(), let id = UInt64(readLine() ?? "") else { exit(1) }
+            try await requestFromSecondDevice(WorkspaceLink(raw), id: id)
+            return
+        }
         if scenario == "--connections", let link = readLine() {
             try await verifyConnections(link)
             return

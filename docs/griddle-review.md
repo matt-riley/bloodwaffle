@@ -1,6 +1,6 @@
 # Griddle design review
 
-[Roadmap #141](https://github.com/matt-riley/bloodwaffle/issues/141) tracks the work. These are synthetic observations. Each review covers only the named surfaces and conditions.
+[Roadmap #141](https://github.com/matt-riley/bloodwaffle/issues/141) tracks the work. See the [working-day results and outstanding checks](griddle-working-day.md) for the cross-client review. These are synthetic observations. Each review covers only the named surfaces and conditions.
 
 ## 01 · Reading, appearance and activity
 

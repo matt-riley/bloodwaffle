@@ -2,6 +2,30 @@ import Foundation
 import WaffleCore
 
 extension NativeIntegration {
+    // The browser participant pairs a second device. This path has no owner
+    // link and must never be able to run the request or review it itself.
+    static func requestFromSecondDevice(_ link: WorkspaceLink, id: UInt64) async throws {
+        guard link.local, link.kind == .login else { throw ClientError.malformed }
+        let device = try await WorkspaceAPI.connect(link, name: "")
+        let guest = WorkspaceStore(api: device.api)
+        defer { guest.close() }
+        guest.select(id)
+        try await eventually("paired participant session") { guest.detail?.selected == id }
+        guard let state = guest.detail, state.current?.name == "Run the example",
+              !state.work, state.current?.role == 2, state.canRequest, !state.canReview,
+              state.events.isEmpty else { throw ClientError.rejected("Unexpected participant access") }
+        guest.chooseMode(.request)
+        guest.draft?.text = "Run one harmless check"
+        await guest.send()
+        try await eventually("one shared request") {
+            guard let next = guest.detail, let entry = next.events.first else { return false }
+            return next.events.count == 1 && entry.kind == "request" && entry.author == state.who &&
+                next.current?.pending == 1 && next.current?.running == false && next.pendingRequest == nil &&
+                guest.needsYouCount == 0 && !guest.hasUnsent
+        }
+        _ = try await device.api.perform(Command(op: "logout"))
+    }
+
     static func verifyRequests(api: WorkspaceAPI) async throws {
         let project = try await api.perform(Command(op: "create", id: 2, name: "Team work", kind: "project"))
         let a = try await api.perform(Command(op: "create", id: project.id, name: "Suggestion", kind: "session"))
