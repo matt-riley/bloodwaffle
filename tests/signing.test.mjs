@@ -130,6 +130,33 @@ function fixture(
   return { root, calls, run };
 }
 
+test("codesign can find the temporary identity and cleanup restores the search list", (t) => {
+  for (const fail of ["", "codesign --force"]) {
+    const { root, run } = fixture(t, { fail });
+    const original = ["/Users/runner/login.keychain-db", "/tmp/other keychain"];
+    let search = [...original];
+    let signatures = 0;
+    const execute = (program, ...args) => {
+      if (args[0] === "list-keychains") {
+        assert.deepEqual(args.slice(1, 3), ["-d", "user"]);
+        if (args[3] === "-s") search = args.slice(4);
+        return search.map((path) => `    "${path}"`).join("\n");
+      }
+      if (program === "codesign" && args[0] === "--force") {
+        const keychain = args[args.indexOf("--keychain") + 1];
+        assert.deepEqual(search, [keychain, ...original]);
+        signatures++;
+      }
+      return run(program, ...args);
+    };
+    const sign = () => signAndNotarise(root, credentials, execute);
+    if (fail) assert.throws(sign, /simulated failure/);
+    else sign();
+    assert.equal(signatures, fail ? 1 : 3);
+    assert.deepEqual(search, original);
+  }
+});
+
 test("sign the Mac package inside out and staple only after acceptance", (t) => {
   const { root, run, calls } = fixture(t);
   assert.equal(
