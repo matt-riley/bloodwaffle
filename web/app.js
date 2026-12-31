@@ -1091,6 +1091,7 @@ async function refresh(force = false, route = null) {
     if (!connected) {
       connected = true;
       app.classList.remove("offline");
+      widget?.setConnected(true);
       renderWarning();
     }
     if (!next) return;
@@ -1252,6 +1253,7 @@ async function refresh(force = false, route = null) {
     connected = false;
     clock.stop();
     app.classList.add("offline");
+    widget?.setConnected(false);
     if (!app.hidden) renderWarning();
     if (force) throw e;
   } finally {
@@ -7378,6 +7380,34 @@ function widgetEditor(p, source) {
     name = form.elements.namedItem("name"),
     compare = $("#widgetConflict"),
     save = form.querySelector('[type="submit"]');
+  editor.setAttribute("aria-keyshortcuts", "Meta+s Control+s");
+  editor.onkeydown = (event) => {
+    if (
+      widgetDraft !== draft ||
+      !modal.open ||
+      discard.open ||
+      event.isComposing ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.shiftKey ||
+      !(event.metaKey || event.ctrlKey) ||
+      event.key.toLowerCase() !== "s"
+    )
+      return;
+    event.preventDefault();
+    if (
+      !event.repeat &&
+      draft.dirty &&
+      !draft.saving &&
+      !draft.conflict &&
+      !save.disabled &&
+      connected &&
+      selected === p.id &&
+      item()?.active &&
+      item().role >= (creating ? 3 : 2)
+    )
+      form.requestSubmit(save);
+  };
   form.oninput = () => {
     draft.dirty = editor.value !== editor.defaultValue || !!name?.value;
   };

@@ -161,7 +161,7 @@ package struct Snapshot: Decodable {
     package var data: String?
     package var dataVersion: UInt64?
     package var isChecklist: Bool {
-        current?.kind == "widget" && text.utf8.elementsEqual(Checklist.html.utf8)
+        current?.kind == "widget" && Checklist.recognizes(text)
     }
     package let name, model, thinking, folder, status, modelError: String
     package private(set) var text: String

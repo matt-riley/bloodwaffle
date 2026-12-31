@@ -1,5 +1,5 @@
 import test from "node:test";
-import { sampleWidget } from "../web/widgets.js";
+import { sampleWidget, legacyWidget } from "../web/widgets.js";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
@@ -30,6 +30,7 @@ async function unreliableLink(t, base) {
     documentDelta = false,
     recoveredDocument = false,
     checklist,
+    previousChecklist,
     raced = false,
     conflict = false;
   const proxy = createServer(async (req, res) => {
@@ -201,6 +202,8 @@ async function unreliableLink(t, base) {
           body.name === "Native checklist"
         )
           checklist = body.text;
+        if (body.op === "create" && body.name === "Previous checklist")
+          previousChecklist = body.text;
         let target;
         if (body.op === "term") {
           const output = Buffer.from(payload.data, "base64").toString();
@@ -269,6 +272,7 @@ async function unreliableLink(t, base) {
           conflict,
           "The native client must retry a conflicting checklist change",
         );
+        assert.equal(previousChecklist, legacyWidget);
         assert.equal(
           checklist,
           sampleWidget,

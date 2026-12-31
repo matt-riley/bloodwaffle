@@ -83,6 +83,20 @@ extension NativeIntegration {
         let browser = try await WorkspaceAPI.connect(WorkspaceLink(handoff.url.absoluteString), name: "")
         precondition(browser.destination == owner.selection && !browser.api.localOwner)
         _ = try await browser.api.perform(Command(op: "logout"))
+        let legacy = try await api.perform(Command(op: "create", id: 2, name: "Previous checklist",
+                                                   kind: "widget", text: Checklist.legacyHTML))
+        owner.select(legacy.id)
+        try await eventually("previous checklist") { owner.checklistContext?.id == legacy.id }
+        try await owner.changeChecklist(.adding("From the previous widget"), in: owner.checklistContext!)
+        let saved = try await api.read(id: legacy.id, frame: "browser", revision: 0, instance: "")!.0
+        precondition(saved.text.utf8.elementsEqual(Checklist.legacyHTML.utf8))
+        let list = try Checklist(data: saved.data!)
+        precondition(list.items.map(\.name) == ["From the previous widget"])
+        _ = try await api.perform(Command(op: "edit", id: legacy.id, version: 1, text: Checklist.legacyHTML + " "))
+        owner.refresh()
+        try await eventually("modified legacy source") {
+            owner.detail?.current?.version == 2 && owner.checklistContext == nil
+        }
         try await verifyChecklist(api: api, owner: owner, viewer: viewer, id: id, who: who)
     }
 }

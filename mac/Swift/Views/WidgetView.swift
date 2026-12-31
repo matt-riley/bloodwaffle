@@ -39,7 +39,7 @@ struct WidgetView: View {
             ChecklistView(store: store, state: state, context: context, data: data, version: version)
                 .id(context)
         } else {
-            BrowserWidget(store: store, reason: "This widget uses custom HTML. Inspect its source here or run it in the browser sandbox.")
+            BrowserWidget(store: store, reason: "Choose Source to inspect the HTML. Open the web client to run it in a sandbox.")
         }
     }
 }
@@ -74,51 +74,74 @@ private struct ChecklistView: View {
     @State private var input = ""
     @State private var addition: Checklist.Change?
     @State private var failure: String?
+    @State private var pending: [String: Bool] = [:]
+    @State private var adding = false
+    @State private var queue: [Checklist.Change] = []
     @State private var operation: Task<Void, Never>?
 
+    private var unavailable: Bool {
+        store.offline != nil || (store.busy && operation == nil) || !store.canNavigate
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let list {
-                HStack {
-                    Label("Shared checklist", systemImage: "checklist").font(.headline)
-                    Spacer()
-                    Text("\(list.items.filter(\.done).count) of \(list.items.count) done")
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }
-                if !state.people.isEmpty, store.offline == nil {
-                    let names = state.people.map(\.name).joined(separator: ", ")
-                    Label(names, systemImage: "person.2").lineLimit(1).help(names)
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                HStack {
-                    TextField("Add a task", text: $input).textFieldStyle(.roundedBorder)
-                        .onSubmit(add).onChange(of: input) { addition = nil }
-                    Button("Add", action: add).buttonStyle(.borderedProminent)
-                        .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                if let failure {
-                    Text(verbatim: failure).foregroundStyle(.red).textSelection(.enabled)
-                }
-                if list.items.isEmpty {
-                    ContentUnavailableView("No tasks yet", systemImage: "checklist",
-                                           description: Text("Everyone with access can add and check off tasks."))
-                } else {
-                    List(list.items) { item in
-                        Toggle(isOn: Binding(get: { item.done }, set: { submit(.set(item, $0)) })) {
-                            Text(verbatim: item.name).strikethrough(item.done)
-                                .foregroundStyle(item.done ? .secondary : .primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }.toggleStyle(.checkbox).padding(.vertical, 4)
-                    }.listStyle(.inset)
-                }
-                Text("Shared data v\(version) · Visible to everyone with access")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if loaded == version {
-                BrowserWidget(store: store, reason: "This checklist contains custom data. Open the web client to inspect it.")
-            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let list {
+                    Text("Shared checklist").font(.title2.bold())
+                    if !state.people.isEmpty, store.offline == nil {
+                        Text("Viewing · " + state.people.map(\.name).joined(separator: ", "))
+                            .font(.callout).foregroundStyle(Reading.secondary)
+                    }
+                    HStack {
+                        TextField("Add a task", text: $input).textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Add a task").onSubmit(add).onChange(of: input) { addition = nil }
+                        Button(adding ? "Adding…" : "Add", action: add).buttonStyle(.borderedProminent)
+                            .disabled(adding || input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let failure {
+                        Text(verbatim: failure).foregroundStyle(Reading.danger).textSelection(.enabled)
+                    }
+                    if list.items.isEmpty {
+                        Text("No tasks yet. Add the first task to share it with everyone who has access.")
+                            .foregroundStyle(Reading.secondary).readingProse()
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(list.items) { item in
+                                let done = pending[item.id] ?? item.done
+                                Divider()
+                                Toggle(isOn: Binding(get: { done }, set: { submit(.set(item, $0)) })) {
+                                    HStack {
+                                        Text(verbatim: item.name).strikethrough(done)
+                                            .foregroundStyle(done ? Reading.secondary : Reading.text)
+                                            .readingProse().fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 0)
+                                        if pending[item.id] != nil {
+                                            Text("Saving…").font(.callout).foregroundStyle(Reading.running)
+                                        }
+                                    }
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }
+                                .toggleStyle(.checkbox)
+                                .accessibilityLabel(Text(verbatim: item.name))
+                                .disabled(pending[item.id] != nil)
+                            }
+                            Divider()
+                        }
+                    }
+                    Text("Shared data v\(version) · Visible to everyone with access")
+                        .font(.caption).foregroundStyle(Reading.secondary)
+                } else if loaded == version {
+                    BrowserWidget(store: store, reason: "This checklist contains custom data. Open the web client to inspect it.")
+                } else { ProgressView() }
+            }
+            .padding(24)
+            .frame(maxWidth: 720, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
-        .padding(18)
-        .disabled(operation != nil || store.busy || store.offline != nil || loaded != version)
+        .foregroundStyle(Reading.text)
+        .background(Reading.canvas)
+        .disabled(unavailable)
         .task(id: version) {
             list = try? Checklist(data: data)
             loaded = version
@@ -128,25 +151,56 @@ private struct ChecklistView: View {
     }
 
     private func add() {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !adding, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let edit = addition ?? Checklist.Change.adding(input)
         addition = edit
         submit(edit)
     }
 
     private func submit(_ edit: Checklist.Change) {
-        guard active, operation == nil, loaded == version, let window = NSApp.keyWindow,
+        guard active, !unavailable, loaded == version, let window = NSApp.keyWindow,
               window.attachedSheet == nil else { return }
+        switch edit {
+        case .add:
+            adding = true
+        case .set(let item, let done):
+            guard pending[item.id] == nil else { return }
+            pending[item.id] = done
+        }
         failure = nil
+        queue.append(edit)
+        guard operation == nil else { return }
         operation = Task {
-            defer { operation = nil }
-            do {
-                try await store.changeChecklist(edit, in: context) { [weak window] in
-                    NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil
+            defer {
+                operation = nil
+                pending.removeAll()
+                adding = false
+                queue.removeAll()
+            }
+            while !queue.isEmpty, !Task.isCancelled {
+                let next = queue.removeFirst()
+                let item: Checklist.Item
+                switch next {
+                case .set(let task, _): item = task
+                case .add(let task): item = task
                 }
-                if case .add = edit { input = ""; addition = nil }
-            } catch {
-                if !Task.isCancelled { failure = error.localizedDescription }
+                do {
+                    try await store.changeChecklist(next, in: context) { [weak window] in
+                        NSApp.isActive && window?.isKeyWindow == true && window?.attachedSheet == nil
+                    }
+                    if case .add = next, input.trimmingCharacters(in: .whitespacesAndNewlines) == item.name {
+                        input = ""
+                        addition = nil
+                    }
+                    AccessibilityNotification.Announcement("Saved " + item.name).post()
+                } catch {
+                    if Task.isCancelled { return }
+                    let message = "Could not save " + item.name + ". " + error.localizedDescription
+                    failure = message
+                    AccessibilityNotification.Announcement(message).post()
+                }
+                pending[item.id] = nil
+                if case .add = next { adding = false }
             }
         }
     }
