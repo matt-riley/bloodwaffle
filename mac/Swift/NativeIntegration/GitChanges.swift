@@ -142,222 +142,252 @@ extension NativeIntegration {
             precondition(value, "Git integration failed on line \(line)")
         }
 
-        // A worker returns a ticket, then pages the diff by UTF-8 byte offset.
-        // Reviewing a file must include its tail before it can be staged.
-        verifyPatch()
-        let long = String(repeating: "line 🧇\n", count: 16000) + "last line\n"
-        try write("long.txt", long)
-        let paged = try await review("long.txt", "unstaged")
-        check(paged.patch.utf8.count > 131072 && paged.patch.hasSuffix("+last line\n"))
-        check(paged.patch.components(separatedBy: "+line 🧇\n").count == 16001)
-        try fs.removeItem(at: url("long.txt"))
-
         let literal = ":(glob)* [new].txt"
         let other = "-another file"
-        try write(literal, "first\n")
-        try write(other, "untouched\n")
-        let first = try await review(literal, "unstaged")
-        check(first.repository?.index == "missing" && first.repository?.branch == "main" && first.patch.contains("+first"))
-        try await reject("Stage a file") { _ = try await commit("Empty") }
-        var consent = false
-        var prompts = 0
-        store.stagingPrompt = { alert in
-            prompts += 1
-            precondition(alert.buttons[0].title == "Cancel" && alert.informativeText.contains("filters"))
-            precondition(alert.informativeText.contains(repo.path))
-            return consent ? .alertSecondButtonReturn : .alertFirstButtonReturn
-        }
-        let stale = try await toggle(literal, .unstaged)
-        let revision = store.fileRevision
-        let cancelled = try await store.applyGit(stale)
-        check(!exists(".git/index") && !exists(".git/index.lock") && prompts == 1)
-        check(cancelled == .cancelled && store.fileRevision == revision && !store.busy && !store.gitBusy)
-        consent = true
-        try write(literal, "equal\n")
-        try await reject("changed") { _ = try await store.applyGit(stale) }
-        check(!exists(".git/index"))
-        let stage = try await toggle(literal, .unstaged)
-        guard case .toggle(let expected) = stage.action else { preconditionFailure("Expected file") }
-        let priorStage = store.fileRevision
-        let staged = try await store.applyGit(stage)
-        check(staged == .toggled(expected.id) && store.fileRevision == priorStage + 1)
-        check(try await git("diff", "--cached", "--name-only", "-z") == literal + "\0")
-        let beforeCancel = try read(".git/index")
-        consent = false
-        check(try await store.applyGit(toggle(literal, .staged)) == .cancelled)
-        check(try read(".git/index") == beforeCancel && !exists(".git/index.lock") && store.fileRevision == priorStage + 1)
-        consent = true
-        _ = try await store.applyGit(toggle(literal, .staged))
-        check(try await git("ls-files") == "" && read(literal) == Data("equal\n".utf8))
-        _ = try await store.applyGit(toggle(literal, .unstaged))
-        try await reject("commit message") { _ = try await commit("\n ") }
-        let locked = try await commit("Locked")
-        try write(".git/index.lock", "owned elsewhere")
-        try await reject("locked") { _ = try await store.applyGit(locked) }
-        check(try read(".git/index.lock") == Data("owned elsewhere".utf8))
-        try fs.removeItem(at: url(".git/index.lock"))
-        let message = "First local commit 🧇\n\nKeep $HOME and $(touch unexpected) literal."
-        var initial = try await commit(message)
-        try await reject("Git needs your name") { _ = try await store.applyGit(initial) }
-        initial.identity = GitIdentity(name: "Test", email: "test\n@example.org")
-        try await reject("valid name") { _ = try await store.applyGit(initial) }
-        initial.identity = GitIdentity(name: "Waffle Test", email: "test@example.org")
-        guard case .committed(let oid) = try await store.applyGit(initial) else { preconditionFailure("Expected commit") }
-        check(try await git("log", "-1", "--format=%an %ae %cn %ce") == "Waffle Test test@example.org Waffle Test test@example.org\n")
-        check(try await GitProcess(root: repo.path).run(["config", "--local", "--get", "user.email"], allowAbsent: true).isEmpty)
-        try await git("config", "user.name", "Test")
-        try await git("config", "user.email", "fixture@example.org")
-        check(try await git("rev-parse", "HEAD") == oid + "\n")
-        check(try await git("log", "-1", "--format=%B").trimmingCharacters(in: .whitespacesAndNewlines) == message)
-        check(!exists("unexpected") && exists(other))
-
-        try write(literal, "stage me\n")
-        _ = try await store.applyGit(toggle(literal, .unstaged))
-        try write(literal, "disk only\n")
-        let index = try await review(literal, "staged")
-        let disk = try await review(literal, "unstaged")
-        check(index.patch.contains("-equal\n+stage me") && !index.patch.contains("disk only"))
-        check(disk.patch.contains("-stage me\n+disk only"))
-        check(disk.changes(split: true).filter { $0.path == literal }.count == 2)
-        // Even if the file list, statuses, HEAD and branch are identical,
-        // another client can have staged a different version of this file.
-        store.commitMessage = "Same names"
-        let sameNames = try await commit(store.commitMessage)
-        store.otherGitDrafts = { $0 == repo.path }
-        try await reject("draft") { _ = try await store.applyGit(sameNames) }
-        store.otherGitDrafts = nil
-        check(store.commitMessage == "Same names")
-        try write(literal, "also staged\n")
-        try await git("--literal-pathspecs", "add", "--", literal)
-        try write(literal, "disk only\n")
-        try await reject("changed") { _ = try await store.applyGit(sameNames) }
-        check(try await git("show", ":" + literal) == "also staged\n")
-        try write(literal, "stage me\n")
-        try await git("--literal-pathspecs", "add", "--", literal)
-        try write(literal, "disk only\n")
-
-        let changed = try await commit("Old snapshot")
-        try await git("--literal-pathspecs", "add", "--", other)
-        let updatedIndex = try read(".git/index")
-        try await reject("changed") { _ = try await store.applyGit(changed) }
-        check(try read(".git/index") == updatedIndex)
-        _ = try await store.applyGit(toggle(other, .staged))
-        check(try await git("show", ":" + literal) == "stage me\n")
-
-        let previous = try await commit("Check branch")
-        try await git("branch", "-m", "other")
-        try await reject("changed") { _ = try await store.applyGit(previous) }
         let hooks = parent.appendingPathComponent("hooks")
-        try fs.createDirectory(at: hooks, withIntermediateDirectories: false)
-        try await git("config", "core.hooksPath", hooks.path)
-        let hook = hooks.appendingPathComponent("pre-commit")
-        try Data("""
-        #!/bin/sh
-        /usr/bin/git add -- '-another file'
-        printf '%s|%s|%s' "$GIT_ALLOW_PROTOCOL" "$GIT_NO_LAZY_FETCH" "$GIT_NO_REPLACE_OBJECTS" > hook-policy
-        echo 'private fixture hook output' >&2
-        exit 1
 
-        """.utf8).write(to: hook)
-        try fs.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
-        let beforeHook = try read(".git/index")
-        try await reject("signing settings") { _ = try await store.applyGit(commit("Failed")) }
-        check(try read("hook-policy") == Data("|1|1".utf8))
-        try fs.removeItem(at: url("hook-policy"))
-        check(try read(".git/index") == beforeHook && !exists(".git/index.lock"))
-        try fs.removeItem(at: hook)
-        check(store.commitMessage == "Same names")
-        store.commitMessage = "Commit only staged contents"
-        _ = try await store.applyGit(commit(store.commitMessage))
-        check(store.commitMessage.isEmpty)
-        check(try await git("show", "HEAD:" + literal) == "stage me\n")
-        check(try read(literal) == Data("disk only\n".utf8))
-        check(try await git("diff", "--cached", "--name-only").isEmpty)
-        check(try await git("ls-tree", "--name-only", "-z", "HEAD") == literal + "\0")
+        try await verifyPagedDiff()
+        try await verifyStagingConsent()
+        let oid = try await verifyInitialCommit()
+        try await verifyStaleReviews()
+        try await verifyCommitHooks()
+        try await verifyWorktreeChanges(initialCommit: oid)
+        try await verifyDetachedCommit()
+        try await verifyCommitCancellation()
 
-        try fs.removeItem(at: url(literal))
-        _ = try await store.applyGit(toggle(literal, .unstaged))
-        check(try await review(literal, "staged").patch.contains("-stage me"))
-        try write(literal, "replacement\n")
-        let replacement = try await review()
-        check(replacement.changes(split: true).filter { $0.path == literal }.count == 2)
-        _ = try await store.applyGit(toggle(literal, .staged))
-        check(try read(literal) == Data("replacement\n".utf8))
-        try write(".git/MERGE_HEAD", oid + "\n")
-        try await reject("current Git operation") { _ = try await toggle(other, .unstaged) }
-        try fs.removeItem(at: url(".git/MERGE_HEAD"))
-        try fs.createSymbolicLink(atPath: url("outside").path, withDestinationPath: parent.path)
-        let link = try await review("outside", "unstaged")
-        check(!link.changes(split: true).contains(where: { $0.path == "outside" && $0.canToggle }))
+        func verifyPagedDiff() async throws {
+            // A worker returns a ticket, then pages the diff by UTF-8 byte offset.
+            // Reviewing a file must include its tail before it can be staged.
+            verifyPatch()
+            let long = String(repeating: "line 🧇\n", count: 16000) + "last line\n"
+            try write("long.txt", long)
+            let paged = try await review("long.txt", "unstaged")
+            check(paged.patch.utf8.count > 131072 && paged.patch.hasSuffix("+last line\n"))
+            check(paged.patch.components(separatedBy: "+line 🧇\n").count == 16001)
+            try fs.removeItem(at: url("long.txt"))
+        }
 
-        let old = try await toggle(other, .unstaged)
-        let linked = parent.appendingPathComponent("Linked worktree")
-        try await git("worktree", "add", "-q", "-b", "feature/linked", linked.path)
-        store.commitMessage = "Original checkout"
-        repo = linked
-        try await useRepository()
-        check(store.commitMessage.isEmpty)
-        try await reject("no longer available") { _ = try await store.applyGit(old) }
-        try write("new.txt", "linked\n")
-        _ = try await store.applyGit(toggle("new.txt", .unstaged))
-        _ = try await store.applyGit(commit("Linked commit"))
-        check(try await git("show", "HEAD:new.txt") == "linked\n")
-        check(try await git("branch", "--show-current") == "feature/linked\n")
-        check(try await git("rev-list", "--count", "other") == "2\n")
-        check(try await review().files.isEmpty)
-        try await git("switch", "--detach", "--quiet")
-        let path = "résumé 🧇.md"
-        try write(path, "test-only\n")
-        let detached = try await review()
-        check(detached.repository?.branch == "" && detached.repository?.head.isEmpty == false)
-        // The filesystem may return a decomposed spelling. Git identifies
-        // tree entries by the exact path bytes in the reviewed change.
-        let detachedStage = try await toggle(path, .unstaged)
-        guard case .toggle(let selected) = detachedStage.action else { preconditionFailure("Expected file") }
-        _ = try await store.applyGit(detachedStage)
-        _ = try await store.applyGit(commit("Detached commit"))
-        check(try await git("show", "HEAD:" + selected.path) == "test-only\n")
-        check(try await git("ls-tree", "--name-only", "-z", "HEAD", "--", selected.path).utf8.elementsEqual((selected.path + "\0").utf8))
-        check(try await git("branch", "--show-current").isEmpty)
-        check(try await git("rev-list", "--count", "feature/linked") == "3\n")
-
-        // The same cancellation can happen on either side of Git's ref
-        // update. Neither path may replay a commit or publish an unknown index.
-        try write("cancel.txt", "one commit\n")
-        _ = try await store.applyGit(toggle("cancel.txt", .unstaged))
-        for stage in ["pre-commit", "post-commit"] {
-            let script = hooks.appendingPathComponent(stage)
-            // Simulate a helper holding its own candidate-index lock when
-            // the group is interrupted. No candidate files should escape.
-            try Data("#!/bin/sh\ntrap '' TERM\ntouch \"$GIT_INDEX_FILE.lock\"\necho $$ > hook-running\nexec /bin/sleep 15\n".utf8).write(to: script)
-            try fs.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-            store.commitMessage = "Interrupted \(stage)"
-            let request = try await commit(store.commitMessage)
-            let index = URL(fileURLWithPath: request.snapshot.gitDir).appendingPathComponent("index")
-            let lock = index.path + ".lock"
-            let initial = try Data(contentsOf: index)
-            let operation = Task { try await store.applyGit(request) }
-            let deadline = ContinuousClock.now + .seconds(10)
-            while !exists("hook-running") {
-                guard ContinuousClock.now < deadline else { operation.cancel(); preconditionFailure("Hook did not start") }
-                try await Task.sleep(for: .milliseconds(10))
+        func verifyStagingConsent() async throws {
+            try write(literal, "first\n")
+            try write(other, "untouched\n")
+            let first = try await review(literal, "unstaged")
+            check(first.repository?.index == "missing" && first.repository?.branch == "main" && first.patch.contains("+first"))
+            try await reject("Stage a file") { _ = try await commit("Empty") }
+            var consent = false
+            var prompts = 0
+            store.stagingPrompt = { alert in
+                prompts += 1
+                precondition(alert.buttons[0].title == "Cancel" && alert.informativeText.contains("filters"))
+                precondition(alert.informativeText.contains(repo.path))
+                return consent ? .alertSecondButtonReturn : .alertFirstButtonReturn
             }
-            check(fs.fileExists(atPath: lock) && store.gitBusy)
-            operation.cancel()
-            do {
-                _ = try await operation.value
-                preconditionFailure("Interrupted Git command reported success")
-            } catch {
-                let expected = stage == "pre-commit" ? "cancelled" : "HEAD changed"
-                precondition(error.localizedDescription.contains(expected), "Wrong recovery for \(stage): \(error.localizedDescription)")
+            let stale = try await toggle(literal, .unstaged)
+            let revision = store.fileRevision
+            let cancelled = try await store.applyGit(stale)
+            check(!exists(".git/index") && !exists(".git/index.lock") && prompts == 1)
+            check(cancelled == .cancelled && store.fileRevision == revision && !store.busy && !store.gitBusy)
+            consent = true
+            try write(literal, "equal\n")
+            try await reject("changed") { _ = try await store.applyGit(stale) }
+            check(!exists(".git/index"))
+            let stage = try await toggle(literal, .unstaged)
+            guard case .toggle(let expected) = stage.action else { preconditionFailure("Expected file") }
+            let priorStage = store.fileRevision
+            let staged = try await store.applyGit(stage)
+            check(staged == .toggled(expected.id) && store.fileRevision == priorStage + 1)
+            check(try await git("diff", "--cached", "--name-only", "-z") == literal + "\0")
+            let beforeCancel = try read(".git/index")
+            consent = false
+            check(try await store.applyGit(toggle(literal, .staged)) == .cancelled)
+            check(try read(".git/index") == beforeCancel && !exists(".git/index.lock") && store.fileRevision == priorStage + 1)
+            consent = true
+            _ = try await store.applyGit(toggle(literal, .staged))
+            check(try await git("ls-files") == "" && read(literal) == Data("equal\n".utf8))
+            _ = try await store.applyGit(toggle(literal, .unstaged))
+            try await reject("commit message") { _ = try await commit("\n ") }
+            let locked = try await commit("Locked")
+            try write(".git/index.lock", "owned elsewhere")
+            try await reject("locked") { _ = try await store.applyGit(locked) }
+            check(try read(".git/index.lock") == Data("owned elsewhere".utf8))
+            try fs.removeItem(at: url(".git/index.lock"))
+        }
+
+        func verifyInitialCommit() async throws -> String {
+            let message = "First local commit 🧇\n\nKeep $HOME and $(touch unexpected) literal."
+            var initial = try await commit(message)
+            try await reject("Git needs your name") { _ = try await store.applyGit(initial) }
+            initial.identity = GitIdentity(name: "Test", email: "test\n@example.org")
+            try await reject("valid name") { _ = try await store.applyGit(initial) }
+            initial.identity = GitIdentity(name: "Waffle Test", email: "test@example.org")
+            guard case .committed(let oid) = try await store.applyGit(initial) else { preconditionFailure("Expected commit") }
+            check(try await git("log", "-1", "--format=%an %ae %cn %ce") == "Waffle Test test@example.org Waffle Test test@example.org\n")
+            check(try await GitProcess(root: repo.path).run(["config", "--local", "--get", "user.email"], allowAbsent: true).isEmpty)
+            try await git("config", "user.name", "Test")
+            try await git("config", "user.email", "fixture@example.org")
+            check(try await git("rev-parse", "HEAD") == oid + "\n")
+            check(try await git("log", "-1", "--format=%B").trimmingCharacters(in: .whitespacesAndNewlines) == message)
+            check(!exists("unexpected") && exists(other))
+            return oid
+        }
+
+        func verifyStaleReviews() async throws {
+            try write(literal, "stage me\n")
+            _ = try await store.applyGit(toggle(literal, .unstaged))
+            try write(literal, "disk only\n")
+            let index = try await review(literal, "staged")
+            let disk = try await review(literal, "unstaged")
+            check(index.patch.contains("-equal\n+stage me") && !index.patch.contains("disk only"))
+            check(disk.patch.contains("-stage me\n+disk only"))
+            check(disk.changes(split: true).filter { $0.path == literal }.count == 2)
+            // Even if the file list, statuses, HEAD and branch are identical,
+            // another client can have staged a different version of this file.
+            store.commitMessage = "Same names"
+            let sameNames = try await commit(store.commitMessage)
+            store.otherGitDrafts = { $0 == repo.path }
+            try await reject("draft") { _ = try await store.applyGit(sameNames) }
+            store.otherGitDrafts = nil
+            check(store.commitMessage == "Same names")
+            try write(literal, "also staged\n")
+            try await git("--literal-pathspecs", "add", "--", literal)
+            try write(literal, "disk only\n")
+            try await reject("changed") { _ = try await store.applyGit(sameNames) }
+            check(try await git("show", ":" + literal) == "also staged\n")
+            try write(literal, "stage me\n")
+            try await git("--literal-pathspecs", "add", "--", literal)
+            try write(literal, "disk only\n")
+
+            let changed = try await commit("Old snapshot")
+            try await git("--literal-pathspecs", "add", "--", other)
+            let updatedIndex = try read(".git/index")
+            try await reject("changed") { _ = try await store.applyGit(changed) }
+            check(try read(".git/index") == updatedIndex)
+            _ = try await store.applyGit(toggle(other, .staged))
+            check(try await git("show", ":" + literal) == "stage me\n")
+
+            let previous = try await commit("Check branch")
+            try await git("branch", "-m", "other")
+            try await reject("changed") { _ = try await store.applyGit(previous) }
+        }
+
+        func verifyCommitHooks() async throws {
+            try fs.createDirectory(at: hooks, withIntermediateDirectories: false)
+            try await git("config", "core.hooksPath", hooks.path)
+            let hook = hooks.appendingPathComponent("pre-commit")
+            try Data("""
+            #!/bin/sh
+            /usr/bin/git add -- '-another file'
+            printf '%s|%s|%s' "$GIT_ALLOW_PROTOCOL" "$GIT_NO_LAZY_FETCH" "$GIT_NO_REPLACE_OBJECTS" > hook-policy
+            echo 'private fixture hook output' >&2
+            exit 1
+
+            """.utf8).write(to: hook)
+            try fs.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+            let beforeHook = try read(".git/index")
+            try await reject("signing settings") { _ = try await store.applyGit(commit("Failed")) }
+            check(try read("hook-policy") == Data("|1|1".utf8))
+            try fs.removeItem(at: url("hook-policy"))
+            check(try read(".git/index") == beforeHook && !exists(".git/index.lock"))
+            try fs.removeItem(at: hook)
+            check(store.commitMessage == "Same names")
+            store.commitMessage = "Commit only staged contents"
+            _ = try await store.applyGit(commit(store.commitMessage))
+            check(store.commitMessage.isEmpty)
+            check(try await git("show", "HEAD:" + literal) == "stage me\n")
+            check(try read(literal) == Data("disk only\n".utf8))
+            check(try await git("diff", "--cached", "--name-only").isEmpty)
+            check(try await git("ls-tree", "--name-only", "-z", "HEAD") == literal + "\0")
+        }
+
+        func verifyWorktreeChanges(initialCommit oid: String) async throws {
+            try fs.removeItem(at: url(literal))
+            _ = try await store.applyGit(toggle(literal, .unstaged))
+            check(try await review(literal, "staged").patch.contains("-stage me"))
+            try write(literal, "replacement\n")
+            let replacement = try await review()
+            check(replacement.changes(split: true).filter { $0.path == literal }.count == 2)
+            _ = try await store.applyGit(toggle(literal, .staged))
+            check(try read(literal) == Data("replacement\n".utf8))
+            try write(".git/MERGE_HEAD", oid + "\n")
+            try await reject("current Git operation") { _ = try await toggle(other, .unstaged) }
+            try fs.removeItem(at: url(".git/MERGE_HEAD"))
+            try fs.createSymbolicLink(atPath: url("outside").path, withDestinationPath: parent.path)
+            let link = try await review("outside", "unstaged")
+            check(!link.changes(split: true).contains(where: { $0.path == "outside" && $0.canToggle }))
+
+            let old = try await toggle(other, .unstaged)
+            let linked = parent.appendingPathComponent("Linked worktree")
+            try await git("worktree", "add", "-q", "-b", "feature/linked", linked.path)
+            store.commitMessage = "Original checkout"
+            repo = linked
+            try await useRepository()
+            check(store.commitMessage.isEmpty)
+            try await reject("no longer available") { _ = try await store.applyGit(old) }
+            try write("new.txt", "linked\n")
+            _ = try await store.applyGit(toggle("new.txt", .unstaged))
+            _ = try await store.applyGit(commit("Linked commit"))
+            check(try await git("show", "HEAD:new.txt") == "linked\n")
+            check(try await git("branch", "--show-current") == "feature/linked\n")
+            check(try await git("rev-list", "--count", "other") == "2\n")
+            check(try await review().files.isEmpty)
+        }
+
+        func verifyDetachedCommit() async throws {
+            try await git("switch", "--detach", "--quiet")
+            let path = "résumé 🧇.md"
+            try write(path, "test-only\n")
+            let detached = try await review()
+            check(detached.repository?.branch == "" && detached.repository?.head.isEmpty == false)
+            // The filesystem may return a decomposed spelling. Git identifies
+            // tree entries by the exact path bytes in the reviewed change.
+            let detachedStage = try await toggle(path, .unstaged)
+            guard case .toggle(let selected) = detachedStage.action else { preconditionFailure("Expected file") }
+            _ = try await store.applyGit(detachedStage)
+            _ = try await store.applyGit(commit("Detached commit"))
+            check(try await git("show", "HEAD:" + selected.path) == "test-only\n")
+            check(try await git("ls-tree", "--name-only", "-z", "HEAD", "--", selected.path).utf8.elementsEqual((selected.path + "\0").utf8))
+            check(try await git("branch", "--show-current").isEmpty)
+            check(try await git("rev-list", "--count", "feature/linked") == "3\n")
+        }
+
+        func verifyCommitCancellation() async throws {
+            // The same cancellation can happen on either side of Git's ref
+            // update. Neither path may replay a commit or publish an unknown index.
+            try write("cancel.txt", "one commit\n")
+            _ = try await store.applyGit(toggle("cancel.txt", .unstaged))
+            for stage in ["pre-commit", "post-commit"] {
+                let script = hooks.appendingPathComponent(stage)
+                // Simulate a helper holding its own candidate-index lock when
+                // the group is interrupted. No candidate files should escape.
+                try Data("#!/bin/sh\ntrap '' TERM\ntouch \"$GIT_INDEX_FILE.lock\"\necho $$ > hook-running\nexec /bin/sleep 15\n".utf8).write(to: script)
+                try fs.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+                store.commitMessage = "Interrupted \(stage)"
+                let request = try await commit(store.commitMessage)
+                let index = URL(fileURLWithPath: request.snapshot.gitDir).appendingPathComponent("index")
+                let lock = index.path + ".lock"
+                let initial = try Data(contentsOf: index)
+                let operation = Task { try await store.applyGit(request) }
+                let deadline = ContinuousClock.now + .seconds(10)
+                while !exists("hook-running") {
+                    guard ContinuousClock.now < deadline else { operation.cancel(); preconditionFailure("Hook did not start") }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                check(fs.fileExists(atPath: lock) && store.gitBusy)
+                operation.cancel()
+                do {
+                    _ = try await operation.value
+                    preconditionFailure("Interrupted Git command reported success")
+                } catch {
+                    let expected = stage == "pre-commit" ? "cancelled" : "HEAD changed"
+                    precondition(error.localizedDescription.contains(expected), "Wrong recovery for \(stage): \(error.localizedDescription)")
+                }
+                check(store.commitMessage == "Interrupted \(stage)")
+                check(!store.gitBusy && !store.busy && !fs.fileExists(atPath: lock) && !fs.fileExists(atPath: lock + ".lock"))
+                check(try !fs.contentsOfDirectory(atPath: request.snapshot.gitDir).contains(where: { $0.hasPrefix("bw-index-") }))
+                check(try Data(contentsOf: index) == initial)
+                check(try await git("rev-list", "--count", request.snapshot.head + "..HEAD") == (stage == "pre-commit" ? "0\n" : "1\n"))
+                try fs.removeItem(at: script)
+                try fs.removeItem(at: url("hook-running"))
             }
-            check(store.commitMessage == "Interrupted \(stage)")
-            check(!store.gitBusy && !store.busy && !fs.fileExists(atPath: lock) && !fs.fileExists(atPath: lock + ".lock"))
-            check(try !fs.contentsOfDirectory(atPath: request.snapshot.gitDir).contains(where: { $0.hasPrefix("bw-index-") }))
-            check(try Data(contentsOf: index) == initial)
-            check(try await git("rev-list", "--count", request.snapshot.head + "..HEAD") == (stage == "pre-commit" ? "0\n" : "1\n"))
-            try fs.removeItem(at: script)
-            try fs.removeItem(at: url("hook-running"))
         }
     }
 }
