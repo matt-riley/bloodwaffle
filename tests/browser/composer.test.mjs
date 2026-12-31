@@ -659,6 +659,9 @@ test("panel toggles and prompt combobox follow keyboard selection and dismissal"
     "false",
   );
   await page.keyboard.press("Escape");
+  // Escape goes back through history. Wait for the popstate handler to
+  // dismiss the panel before reading its trigger's accessibility state.
+  await page.locator("#panel").waitFor({ state: "hidden" });
   assert.equal(await files.getAttribute("aria-expanded"), "false");
   await page.locator('#actions [data-act="model"]').press("Enter");
   const active = page.locator("#chooser [aria-checked=true]");

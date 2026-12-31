@@ -22,7 +22,7 @@ extension WorkspaceStore {
     }
 
     package var canStartPrompt: Bool {
-        canSuggest && detail?.events.isEmpty == true && detail?.current?.pending == 0 &&
+        canSuggest && detail?.folder.isEmpty == false && detail?.events.isEmpty == true && detail?.current?.pending == 0 &&
             draft?.hasContent == false && draft?.needsAttachmentReview == false
     }
 

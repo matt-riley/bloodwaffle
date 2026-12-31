@@ -39,6 +39,7 @@ extension NativeIntegration {
         visitor.refresh()
         try await eventually("revoked terminal") { terminal.ended && visitor.terminal == nil && visitor.detail?.work == false }
         precondition(visitor.detail?.current?.canWrite == true)
+        precondition(visitor.detail?.conversationStart?.guidance.contains("request an agent run") == true)
         do {
             _ = try await account.perform(Command(op: "group", name: "Forbidden"))
             preconditionFailure("Non-owner made a group")

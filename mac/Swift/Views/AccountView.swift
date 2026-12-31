@@ -130,6 +130,7 @@ struct JoinWorkspace: View {
     @State private var existing = false
     @State private var connecting = false
     @State private var failure: String?
+    @FocusState private var linkFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
     private var link: WorkspaceLink? { try? WorkspaceLink(input) }
@@ -140,9 +141,13 @@ struct JoinWorkspace: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Text("Open a workspace").font(.title2.bold())
-            SecureField("Paste invitation or one-use sign-in link", text: $input)
-                .textFieldStyle(.roundedBorder)
+            Text("Open a workspace").font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
+            Text("Discuss work with your team and supervise a coding agent.")
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Invitation or one-use sign-in link")
+                SecureField("Invitation or one-use sign-in link", text: $input)
+                    .labelsHidden().textFieldStyle(.roundedBorder).focused($linkFocused)
+            }
             if let link {
                 Label(link.origin, systemImage: link.local ? "desktopcomputer" : "network")
                     .font(.headline).textSelection(.enabled)
@@ -151,7 +156,9 @@ struct JoinWorkspace: View {
                         Toggle("Accept as \(store.snapshot?.name ?? "") on this server", isOn: $existing)
                     }
                     if !existing || !canAccept {
-                        TextField("New participant’s display name", text: $name)
+                        LabeledContent("Display name") {
+                            TextField("Display name", text: $name).labelsHidden()
+                        }
                         Text("Create a new account for the shared item. It opens in a separate window.")
                     } else { Text("Add the shared item to this account and open it here.") }
                 } else {
@@ -162,17 +169,23 @@ struct JoinWorkspace: View {
             } else if !input.isEmpty {
                 Text("Use the full HTTPS link, or an HTTP link to localhost or 127.0.0.1 with a port.").foregroundStyle(.orange)
             }
-            if let failure { Text(failure).foregroundStyle(.red) }
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(Reading.danger)
+            }
             HStack {
                 if connecting { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Cancel") { input = ""; dismiss() }.keyboardShortcut(.cancelAction)
-                Button(link?.kind == .login ? "Sign In" : "Accept Invitation") {
+                Button(link?.kind == .invite ? "Accept Invitation" : "Sign In") {
                     if let link { connect(link) }
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 .disabled(link == nil || link?.kind == .invite && !(existing && canAccept) &&
                     name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+        }
+        .onAppear { linkFocused = true }
+        .onChange(of: failure) { _, message in
+            if let message { AccessibilityNotification.Announcement(message).post() }
         }
         .onChange(of: input) { existing = false; failure = nil }
         .disabled(connecting).interactiveDismissDisabled(connecting)
@@ -202,6 +215,8 @@ struct JoinWorkspace: View {
                 if accepting { store.refresh() }
                 failure = accepting ? ClientError.expired.localizedDescription :
                     "This sign-in link is no longer usable. Ask for a new link."
+            } catch ClientError.rejected(let reason) {
+                failure = reason + " Check the account and server, or ask for a new link."
             } catch { failure = error.localizedDescription }
         }
     }

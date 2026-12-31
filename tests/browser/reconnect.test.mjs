@@ -390,6 +390,8 @@ test("history restores the route on refused edits and strips one-use links", asy
   assert.equal(page.url(), base + "/");
   await click(page, "Back to workspace");
   await page.locator("#prompt").waitFor();
+  assert.equal(await page.locator("#currentPlace").innerText(), "Workspace");
+  assert.equal(page.url(), base + "/#2");
   await page.evaluate(() => (location.hash = "1e1"));
   await page.waitForURL(base + "/#2");
 });
