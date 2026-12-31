@@ -49,6 +49,23 @@ swift_build() {
   swift_package build -debug-info-format none -c release --arch "$arch" \
     --product WaffleUI "$@"
 }
+# The app archive alone cannot satisfy 'import WaffleCore' on a fresh runner.
+# Keep just the module and its objects, never SwiftPM's path-dependent build state.
+cache_core() {
+  core="$BW_SWIFT_CACHE/core/$BW_SWIFT_CACHE_KEY"
+  mkdir -p "$core" || return 1
+  if [ -f "$products/Modules/WaffleCore.swiftmodule" ]; then
+    module="$products/Modules/WaffleCore.swiftmodule"
+    set -- "$products"/WaffleCore.build/*.o
+  else
+    # Swift Build emits a module directory and a single object per target.
+    module="$products/WaffleCore.swiftmodule/$arch-apple-macos.swiftmodule"
+    set -- "$products/WaffleCore.o"
+  fi
+  cp "$module" "$core/WaffleCore.swiftmodule" &&
+    xcrun libtool -static -o "$core/libWaffleCore.a" "$@" &&
+    (cd "$core" && shasum -a 256 WaffleCore.swiftmodule libWaffleCore.a > checksums)
+}
 products=
 if [ -n "${BW_SWIFT_CACHE:-}" ] && [ -f "$BW_SWIFT_CACHE/libWaffleUI.a" ] &&
     [ -d "$BW_SWIFT_CACHE/GhosttyKit_GhosttyTerminal.bundle" ]; then
@@ -84,6 +101,9 @@ if [ -z "$products" ]; then
     mkdir -p "$BW_SWIFT_CACHE"
     cp "$products/libWaffleUI.a" "$BW_SWIFT_CACHE/"
     ditto "$products/GhosttyKit_GhosttyTerminal.bundle" "$BW_SWIFT_CACHE/GhosttyKit_GhosttyTerminal.bundle"
+    if [ -n "${BW_SWIFT_CACHE_KEY:-}" ]; then
+      cache_core || echo "WaffleCore export unavailable. The harness will use the source target." >&2
+    fi
   fi
 fi
 ghostty=build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64

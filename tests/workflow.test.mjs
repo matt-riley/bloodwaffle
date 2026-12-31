@@ -874,6 +874,7 @@ test("Mac UI reuse pins Swift sources and tools unless caches are refused", () =
   ])
     assert(inputs.run.includes(input), input);
   assert(inputs.run.includes("BW_SWIFT_CACHE=$RUNNER_TEMP/waffle-ui"));
+  assert(inputs.run.includes("BW_SWIFT_CACHE_KEY=${digest%% *}"));
   assert.equal(caches.length, 2);
   for (const cache of caches) {
     assert.match(cache.if, /steps\.swift-ui\.outputs\.key != ''/);
