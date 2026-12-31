@@ -125,6 +125,7 @@ describe("mac interactions", { concurrency: 3 }, () => {
   });
 
   test("reading a previous prompt survives a streamed fence, another message and interruption", async (t) => {
+    const finalFragment = Promise.withResolvers();
     const site = await agent(t, {
       executable,
       async onModel({ res, turn }) {
@@ -163,6 +164,7 @@ describe("mac interactions", { concurrency: 3 }, () => {
           await delay(310);
         }
         send("\n```\n\nFinal fragment");
+        finalFragment.resolve();
       },
     });
     const { id } = await site.call("prompt", {
@@ -182,6 +184,9 @@ describe("mac interactions", { concurrency: 3 }, () => {
       return state.live.partial && state;
     });
     const interruption = (async () => {
+      // The app asks to interrupt only after reading the last fragment. Keep
+      // launch, prompt navigation and the paced stream out of this deadline.
+      await finalFragment.promise;
       await until(async () =>
         (await site.call("state", { id })).events.some(
           (event) => event.text === "Interrupt now",
