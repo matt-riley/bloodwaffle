@@ -288,6 +288,10 @@ private struct ProjectNavigator: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var fixtureHighlight: Color?
+}
+
 struct SearchResultRow: View {
     let icon: String
     let title: String
@@ -297,17 +301,20 @@ struct SearchResultRow: View {
     var match = ""
     let selected: Bool
     @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.fixtureHighlight) private var fixtureHighlight
+    @Environment(\.colorScheme) private var scheme
 
     private var foreground: Color {
         guard selected else { return .primary }
-        return Color(nsColor: appearsActive ? .selectedTextColor : .unemphasizedSelectedTextColor)
+        return Color(nsColor: appearsActive || fixtureHighlight != nil ? .selectedTextColor : .unemphasizedSelectedTextColor)
     }
 
     private var background: Color {
         guard selected else { return .clear }
-        guard appearsActive else { return Color(nsColor: .unemphasizedSelectedTextBackgroundColor) }
+        guard appearsActive || fixtureHighlight != nil else { return Color(nsColor: .unemphasizedSelectedTextBackgroundColor) }
         // A custom pale highlight can resolve to mid-grey behind white text in Dark Mode.
-        return Color(nsColor: .selectedTextBackgroundColor).mix(with: Color(nsColor: .textBackgroundColor), by: 0.35)
+        let highlight = fixtureHighlight ?? Color(nsColor: .selectedTextBackgroundColor)
+        return highlight.mix(with: Color(nsColor: .textBackgroundColor), by: scheme == .dark ? 0.65 : 0.35)
     }
 
     private func highlighted(_ content: String) -> Text {

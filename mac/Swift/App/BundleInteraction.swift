@@ -4,7 +4,7 @@ import WaffleCore
 
 // In a hidden fixture, mark the bounds of real SwiftUI controls. Events
 // stay inside this process. No screen coordinates or Accessibility access.
-private final class FixtureMarker: NSView {
+final class FixtureMarker: NSView {
     var name = ""
     var enabled = false
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -36,7 +36,7 @@ struct BundleInteraction {
     let window: NSWindow
     let store: WorkspaceStore
 
-    private func wait(_ message: @autoclosure () -> String, until condition: () -> Bool) async throws {
+    func wait(_ message: @autoclosure () -> String, until condition: () -> Bool) async throws {
         for _ in 0..<667 {
             window.contentView?.layoutSubtreeIfNeeded()
             if condition() { return }
@@ -45,12 +45,12 @@ struct BundleInteraction {
         throw ClientError.rejected(message())
     }
 
-    private func find(_ name: String, in view: NSView?) -> FixtureMarker? {
+    func find(_ name: String, in view: NSView?, visible: Bool = true) -> FixtureMarker? {
         guard let view, !view.isHidden else { return nil }
         if let marker = view as? FixtureMarker, marker.name == name, marker.enabled,
-           !marker.visibleRect.isEmpty { return marker }
+           !visible || !marker.visibleRect.isEmpty { return marker }
         for child in view.subviews {
-            if let found = find(name, in: child) { return found }
+            if let found = find(name, in: child, visible: visible) { return found }
         }
         return nil
     }
@@ -83,6 +83,15 @@ struct BundleInteraction {
         if let up = NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true) {
             window.sendEvent(up)
         }
+    }
+
+    func control<T: NSView>(_ type: T.Type, in root: NSView?, matching: (T) -> Bool = { _ in true }) -> T? {
+        guard let root, !root.isHidden else { return nil }
+        if let match = root as? T, (match as? NSTextField)?.isEditable != false, matching(match) { return match }
+        for child in root.subviews {
+            if let match = control(type, in: child, matching: matching) { return match }
+        }
+        return nil
     }
 
     func run(_ scenario: String, cancelClose: () -> Bool) async throws {
@@ -175,6 +184,7 @@ struct BundleInteraction {
                       let clip = row.enclosingScrollView?.contentView else { return false }
                 return row.convert(row.bounds, to: clip).intersects(clip.bounds)
             }
+        case "layout": try await verifyLayout(root: root)
         case "rename": try await verifySessionRename()
         case "composer": try await verifyComposer()
         case "readingAnchor":
@@ -938,15 +948,6 @@ private extension BundleInteraction {
                 throw ClientError.rejected("Changing text size disturbed the prompt or the selected size.")
             }
         }
-    }
-
-    func control<T: NSView>(_ type: T.Type, in root: NSView?, matching: (T) -> Bool = { _ in true }) -> T? {
-        guard let root, !root.isHidden else { return nil }
-        if let match = root as? T, (match as? NSTextField)?.isEditable != false, matching(match) { return match }
-        for child in root.subviews {
-            if let match = control(type, in: child, matching: matching) { return match }
-        }
-        return nil
     }
 
     func edit(_ key: String, in target: WorkspaceTextView) throws {

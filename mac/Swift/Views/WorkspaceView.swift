@@ -100,6 +100,7 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $store.showSearch, onDismiss: { searchFocus.restore(store.selection) }) {
             WorkspaceSearchPanel(store: store)
+                .environment(\.fixtureHighlight, BundleInteraction.layoutHighlight)
         }
         .disabled(store.restoring || store.reviewingClose)
         .overlay {

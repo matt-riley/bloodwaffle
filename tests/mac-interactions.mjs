@@ -2,40 +2,155 @@
 // empty home and synthetic provider. An app failure only ends that case.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { copyFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+import { createHash } from "node:crypto";
+import { arch } from "node:os";
+import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { agent, repository, until } from "./fixture.mjs";
+import { mac, executable, interact } from "./mac-fixture.mjs";
 
-const mac = resolve("build/Bloodwaffle.app/Contents/MacOS");
-const executable = join(mac, "bloodwaffle-server");
-
-async function interact({ dir, folder, base }, scenario, id = 2) {
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    ["tests/mac-smoke.mjs", join(mac, "Bloodwaffle"), "--interaction"],
-    {
-      timeout: 75000,
-      killSignal: "SIGKILL",
-      env: {
-        HOME: dirname(dir),
-        TMPDIR: dirname(dir),
-        PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-        BLOODWAFFLE_DIR: await realpath(dir),
-        BLOODWAFFLE_FOLDER: await realpath(folder),
-        BLOODWAFFLE_PORT: new URL(base).port,
-        BLOODWAFFLE_SMOKE_INTERACTION: scenario,
-        BLOODWAFFLE_SMOKE_SELECTION: String(id),
-      },
-    },
-  );
-  assert(
-    stdout.includes("Desktop interaction passed " + scenario),
-    scenario + " never reached the expected result",
-  );
+async function mixedReply(t) {
+  const site = await agent(t, {
+    executable,
+    respond: () => ({
+      text: [
+        "> Keep the release notes while checking the archive.",
+        "- [x] Read the samples\n- [ ] Rebuild the test project",
+        "Check each example in the same project before publishing. Retain the original until the replacement opens successfully.",
+        "| Language | Result | Count | Notes |\n|---|---|---:|---|\n| Swift | Passed | 32 | Checked the whole workspace |\n| Blood || 4 | New tests |\n| Short |",
+        '```swift\nlet name = "Scratch"\nprint(name)\n```',
+      ].join("\n\n"),
+    }),
+  });
+  const { id } = await site.call("prompt", {
+    id: 2,
+    text: "Which checks passed?",
+  });
+  await site.done(id);
+  return { site, id };
 }
+
+test("native layout checks the live workspace, search and Settings", async (t) => {
+  const { site, id } = await mixedReply(t);
+  await site.call("profile", { name: "Layout owner" });
+  await site.call("create", { id: 2, kind: "session", name: "First draft" });
+  const invite = await site.call("invite", { id, role: 2 });
+  const guest = await site.api("", {
+    op: "join",
+    token: invite.token,
+    name: "Reviewer",
+  });
+  await site.api(guest.token, {
+    op: "request",
+    id,
+    text: "Check the examples",
+  });
+  const report = await interact(site, "layout", id);
+  assert.match(report, /Clipped control rejected/);
+  const contrast = [...report.matchAll(/^Search contrast (\S+) ([\d.]+)$/gm)];
+  assert.equal(contrast.length, 8);
+  for (const [, scene, ratio] of contrast) {
+    assert(Number(ratio) >= 4.5, scene);
+    t.diagnostic(scene + " " + Number(ratio).toFixed(2) + ":1");
+  }
+  for (const line of report.matchAll(/^Frame unavailable .+$/gm))
+    t.diagnostic(line[0]);
+  const ax = report.includes("Accessibility hierarchy unavailable")
+    ? "unavailable"
+    : "checked";
+  if (ax === "unavailable")
+    t.diagnostic(
+      "AX access unavailable. Accessibility hierarchy checks remain open.",
+    );
+  else assert.match(report, /Accessibility hierarchy checked/);
+  const output = process.env.BW_LAYOUT_OUTPUT;
+  if (!output) return;
+  assert(isAbsolute(output), "Use a new absolute capture directory");
+  const source = join(dirname(site.dir), "captures");
+  const frames = JSON.parse(
+    await readFile(join(source, "frames.json"), "utf8"),
+  );
+  const expected = [];
+  for (const appearance of ["light", "dark"]) {
+    for (const width of [810, 876, 1190, 1440]) {
+      for (const scene of ["mixed", "empty"])
+        expected.push(scene + "-" + width + "-" + appearance);
+      if (width === 810 || width === 1190) {
+        expected.push("search-" + width + "-" + appearance);
+        for (const scene of ["mixed", "search"])
+          expected.push(scene + "-" + width + "-" + appearance + "-contrast");
+      }
+    }
+    for (const width of [520, 760]) {
+      for (const page of [
+        "account",
+        "agent",
+        "coding-tools",
+        "drafts",
+        "people-and-groups",
+        "providers",
+      ])
+        expected.push("settings-" + width + "-" + appearance + "-" + page);
+    }
+  }
+  assert.deepEqual(
+    frames.map(({ file }) => file).sort(),
+    expected.map((name) => name + ".png").sort(),
+  );
+  const digest = async (file) =>
+    createHash("sha256")
+      .update(await readFile(join(mac, file)))
+      .digest("hex");
+  const metadata = {
+    revision: process.env.BW_LAYOUT_REVISION ?? "unrecorded",
+    app: await digest("Bloodwaffle"),
+    server: await digest("bloodwaffle-server"),
+    os: execFileSync("/usr/bin/sw_vers", ["-productVersion"], {
+      encoding: "utf8",
+    }).trim(),
+    osBuild: execFileSync("/usr/bin/sw_vers", ["-buildVersion"], {
+      encoding: "utf8",
+    }).trim(),
+    architecture: arch(),
+    locale: "en-GB",
+    timeZone: "UTC",
+    role: "local owner",
+    ax,
+    mode: "hidden AppKit windows",
+    searchHighlight: "simulated pale yellow",
+    markerContrast: Object.fromEntries(
+      contrast.map(([, scene, ratio]) => [scene, Number(ratio)]),
+    ),
+    unavailableFrames: [...report.matchAll(/^Frame unavailable (.+)$/gm)].map(
+      ([, size]) => size,
+    ),
+    increaseContrast: "appearance override",
+    keyWindow: frames.some(({ key }) => key) ? "observed" : "unavailable",
+    unverified: [
+      "VoiceOver",
+      "Full Keyboard Access",
+      "physical displays",
+      "system accent",
+      "system text size",
+      "Increase Contrast",
+      "Reduce Motion",
+      "Reduce Transparency",
+      "other macOS versions",
+    ],
+    frames,
+  };
+  await mkdir(output, { mode: 0o700 });
+  for (const { file } of frames) {
+    assert.match(file, /^[a-z0-9-]+[.]png$/);
+    await copyFile(join(source, file), join(output, file));
+  }
+  await writeFile(
+    join(output, "manifest.json"),
+    JSON.stringify(metadata, null, 2) + "\n",
+  );
+});
 
 describe("mac interactions", { concurrency: 3 }, () => {
   test("Session rename edits the full pinned title without changing its duplicate", async (t) => {
@@ -52,23 +167,7 @@ describe("mac interactions", { concurrency: 3 }, () => {
   });
 
   test("Workspace shows a mixed reply and keeps the selected draft through conversation text size changes", async (t) => {
-    const site = await agent(t, {
-      executable,
-      respond: () => ({
-        text: [
-          "> Keep the release notes while checking the archive.",
-          "- [x] Read the samples\n- [ ] Rebuild the test project",
-          "Check each example in the same project before publishing. Retain the original until the replacement opens successfully.",
-          "| Language | Result | Count | Notes |\n|---|---|---:|---|\n| Swift | Passed | 32 | Checked the whole workspace |\n| Blood || 4 | New tests |\n| Short |",
-          '```swift\nlet name = "Scratch"\nprint(name)\n```',
-        ].join("\n\n"),
-      }),
-    });
-    const { id } = await site.call("prompt", {
-      id: 2,
-      text: "Which checks passed?",
-    });
-    await site.done(id);
+    const { site, id } = await mixedReply(t);
     await interact(site, "reading", id);
   });
 

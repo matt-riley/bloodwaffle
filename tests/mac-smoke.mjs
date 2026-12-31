@@ -1,6 +1,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -9,10 +10,40 @@ import { launchFixtureServer, withDesktopPort } from "./fixture-port.mjs";
 async function smoke(env) {
   // A blocked AppKit main thread can't enforce its own deadline. Sample only
   // the disposable launcher and print the call graph, never process arguments.
-  const app = spawn(process.argv[2], ["--smoke-test"], {
-    stdio: "inherit",
+  const args = ["--smoke-test"];
+  if (env.BLOODWAFFLE_SMOKE_INTERACTION === "layout")
+    args.push("-AppleLanguages", "(en-GB)", "-AppleLocale", "en_GB");
+  const inspect =
+    env.BLOODWAFFLE_SMOKE_INTERACTION === "layout" &&
+    env.BLOODWAFFLE_SMOKE_CAPTURE === "1";
+  const observer = join(env.TMPDIR ?? tmpdir(), "mac-ax");
+  if (inspect)
+    execFileSync("/usr/bin/xcrun", [
+      "swiftc",
+      "tests/mac-ax.swift",
+      "-o",
+      observer,
+    ]);
+  const app = spawn(process.argv[2], args, {
+    stdio: inspect ? ["pipe", "pipe", "inherit"] : "inherit",
     env: { ...env, BLOODWAFFLE_SMOKE_NAVIGATION: "1" },
   });
+  const ax =
+    inspect &&
+    spawn(observer, [String(app.pid)], { stdio: ["pipe", "pipe", "inherit"] });
+  if (ax) {
+    // The launcher pauses at each settled scene. The observer sees only this
+    // child PID. An absent permission is a recorded gap, never an AX pass.
+    ax.once("exit", () => app.stdin.end());
+    const lines = createInterface({ input: app.stdout });
+    lines.on("line", (line) => {
+      if (line.startsWith("inspect ")) ax.stdin.write(line.slice(8) + "\n");
+      else console.log(line);
+    });
+    createInterface({ input: ax.stdout }).on("line", (line) => {
+      app.stdin.write(line + "\n");
+    });
+  }
   const deadline = setTimeout(() => {
     console.error("Mac app smoke test timed out after 60 seconds");
     const dir = mkdtempSync(join(tmpdir(), "bw-sample-"));
@@ -47,6 +78,7 @@ async function smoke(env) {
       );
   } finally {
     clearTimeout(deadline);
+    if (ax) ax.stdin.end();
   }
 }
 

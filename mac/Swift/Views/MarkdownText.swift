@@ -13,11 +13,13 @@ struct MarkdownText: View {
         let blocks = NativeMarkdown(source, streaming: streaming).blocks
         VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
-                switch blocks[index] {
-                case .paragraph(let value): paragraph(value)
-                case .table(let grid): table(grid)
-                case .plain(let text): prose(Text(verbatim: text))
-                }
+                Group {
+                    switch blocks[index] {
+                    case .paragraph(let value): paragraph(value)
+                    case .table(let grid): table(grid)
+                    case .plain(let text): prose(Text(verbatim: text))
+                    }
+                }.fixtureTarget("markdown-\(index)")
             }
         }
         .textSelection(.enabled)

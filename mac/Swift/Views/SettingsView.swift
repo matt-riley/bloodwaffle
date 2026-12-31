@@ -97,6 +97,7 @@ struct SettingsView: View {
                             }
                             HStack {
                                 Text(page.rawValue).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                                    .fixtureTarget("settings-" + page.rawValue)
                                 Spacer()
                                 if scoped {
                                     Picker("Applies to", selection: Binding(
@@ -126,6 +127,7 @@ struct SettingsView: View {
                         Spacer()
                         Button("Done") { navigation.requestClose() }
                             .keyboardShortcut(.cancelAction).disabled(navigation.blocked || store.busy)
+                            .fixtureTarget("settingsDone")
                     }.padding(.horizontal, 20).padding(.vertical, 12)
                 }
                 .onChange(of: state.name) {
