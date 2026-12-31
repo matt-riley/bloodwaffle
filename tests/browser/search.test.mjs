@@ -548,3 +548,137 @@ test("sidebar refresh retains keyboard focus on the same action", async (t) => {
   await page.keyboard.press("Enter");
   await page.getByRole("menu", { name: "Welcome" }).waitFor();
 });
+
+test("keyboard help opens from the workspace and command search and returns to the opener", async (t) => {
+  const { page } = await ownerPage(t);
+  const help = btn(page, "Keyboard shortcuts");
+  const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await help.press("Enter");
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert(await help.evaluate((el) => el === document.activeElement));
+
+  const prompt = page.locator("#prompt");
+  await prompt.fill("My draft");
+  await prompt.press("Control+k");
+  const query = page.locator("#query");
+  await query.fill(">keyboard");
+  await page.getByRole("option", { name: "Keyboard shortcuts" }).waitFor();
+  await query.press("Enter");
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /Search.*(?:Ctrl |⌘)K/s);
+  assert.match(await dialog.innerText(), /Send.*Enter/s);
+  assert.match(await dialog.innerText(), /Terminal.*F6/is);
+  await click(dialog, "Close");
+  assert(await prompt.evaluate((el) => el === document.activeElement));
+  assert.equal(await prompt.inputValue(), "My draft");
+});
+
+test("workspace keys respect modifiers, repeat, IME, suggestions and menus", async (t) => {
+  const { page, requests } = await ownerPage(t);
+  const prompt = page.locator("#prompt");
+  const modal = page.locator("#modal");
+  await prompt.fill("Draft");
+  const reserved = [
+    { key: "ArrowLeft", altKey: true },
+    { key: "k", ctrlKey: true, shiftKey: true },
+    { key: "k", metaKey: true, altKey: true },
+    { key: "ArrowLeft", metaKey: true },
+    ...["l", "r", "t", "w", "Tab"].map((key) => ({ key, ctrlKey: true })),
+  ];
+  for (const chord of reserved) {
+    assert(
+      await prompt.evaluate(
+        (el, init) =>
+          el.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              bubbles: true,
+              cancelable: true,
+              ...init,
+            }),
+          ),
+        chord,
+      ),
+    );
+    assert.equal(await modal.isVisible(), false);
+  }
+  await prompt.dispatchEvent("compositionstart");
+  await prompt.press("Control+k");
+  assert.equal(await modal.isVisible(), false);
+  await prompt.dispatchEvent("compositionend");
+  for (const flags of [
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { metaKey: true },
+  ]) {
+    await prompt.dispatchEvent("keydown", {
+      key: "k",
+      ctrlKey: true,
+      ...flags,
+    });
+    assert.equal(await modal.isVisible(), false);
+  }
+  await prompt.fill("@Wel");
+  const suggestion = page.getByRole("option", { selected: true });
+  await suggestion.waitFor();
+  await prompt.press("Control+k");
+  assert.equal(await modal.isVisible(), false);
+  await prompt.press("Control+Tab");
+  await suggestion.waitFor();
+  await prompt.press("Enter");
+  await suggestion.waitFor({ state: "hidden" });
+  assert.equal(requests.length, 0);
+  await page.locator('#actions [data-act="model"]').press("Enter");
+  const menu = page.getByRole("menu");
+  await menu.waitFor();
+  await page.keyboard.press("Control+k");
+  assert.equal(await modal.isVisible(), false);
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+});
+
+test("shortcut hints appear on keyboard focus and Escape dismisses only the hint", async (t) => {
+  const { page } = await ownerPage(t);
+  const search = btn(page, "Search");
+  await page.keyboard.press("Tab");
+  await search.focus();
+  assert(await search.evaluate((el) => el.matches(":focus-visible")));
+  const tooltip = page.getByRole("tooltip");
+  await tooltip.waitFor();
+  assert.match(await tooltip.innerText(), /Search.*(?:Ctrl |⌘)K/s);
+  await page.keyboard.press("Escape");
+  await tooltip.waitFor({ state: "hidden" });
+  assert(await search.evaluate((el) => el === document.activeElement));
+});
+
+test("document save keys belong only to the current editor", async (t) => {
+  const { page } = await ownerPage(t);
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  const editor = page.locator("#editor");
+  await editor.fill("Unsaved work");
+  const invalid = [
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { metaKey: true },
+    { shiftKey: true },
+    { altKey: true },
+  ];
+  for (const flags of invalid) {
+    await editor.dispatchEvent("keydown", {
+      key: "s",
+      ctrlKey: true,
+      ...flags,
+    });
+    assert.equal(await editor.inputValue(), "Unsaved work");
+  }
+  await editor.press("Control+k");
+  assert.equal(await page.locator("#modal").isVisible(), false);
+  await btn(page, "Search").press("Control+s");
+  assert.equal(await editor.inputValue(), "Unsaved work");
+  await editor.press("Meta+s");
+  await editor.waitFor({ state: "detached" });
+});

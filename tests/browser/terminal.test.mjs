@@ -517,17 +517,19 @@ test("terminal dock refits one shell and gives Escape to the foreground program"
   assert.equal(await toggle.getAttribute("aria-expanded"), "true");
   await input.evaluate((x) => (x.dataset.original = "yes"));
   assert.equal((await dock.boundingBox()).height, 220);
+  // Read both keys in the foreground program. Leaving Ctrl+K in the
+  // shell's input queue can prefix the next command with a vertical tab.
   await page.keyboard.type(
-    "stty -icanon min 1 -echo; printf ready > waiting; dd bs=1 count=1 of=escape 2>/dev/null; stty sane",
+    "stty -icanon min 1 -echo; printf ready > waiting; dd bs=1 count=2 of=keys 2>/dev/null; stty sane; printf ready > resumed",
   );
   await page.keyboard.press("Enter");
   await until(() => readFile(join(folder, "waiting"), "utf8").catch(() => ""));
   await page.keyboard.press("Escape");
-  await until(
-    async () =>
-      (await readFile(join(folder, "escape"), "utf8").catch(() => "")) ===
-      "\u001b",
-  );
+  await input.press("Control+k");
+  assert.equal(await page.locator("#modal").isVisible(), false);
+  assert(await input.evaluate((el) => el === document.activeElement));
+  await until(() => readFile(join(folder, "resumed"), "utf8").catch(() => ""));
+  assert.equal(await readFile(join(folder, "keys"), "utf8"), "\u001b\u000b");
   await page.keyboard.press("F6");
   assert.equal(
     await btn(page, "Hide terminal").evaluate(

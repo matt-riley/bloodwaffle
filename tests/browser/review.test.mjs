@@ -237,6 +237,14 @@ test("workspace commands use normal review and creation routes and honour direct
   await query.press("Enter");
   await page.getByRole("dialog", { name: "New session" }).waitFor();
   await page.keyboard.press("Escape");
+  await page.waitForFunction(() => {
+    const dialog = document.querySelector("#modal");
+    return (
+      !dialog.open &&
+      !dialog.contains(document.activeElement) &&
+      document.activeElement !== document.body
+    );
+  });
   await page.keyboard.press("Control+k");
   await query.fill(">changes");
   await query.press("Enter");
@@ -878,4 +886,40 @@ test("Files discards a delayed preview after a project switch", async (t) => {
   await promise;
   await page.locator("#panel").waitFor({ state: "hidden" });
   assert.equal(await page.locator("#panel").textContent(), "");
+});
+
+test("keyboard help follows live workspace and machine permissions", async (t) => {
+  const { page, base, api } = await ownerPage(t);
+  const owner = await browserToken(page);
+  const { id } = await api(owner, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Shortcut fixture",
+  });
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await api(owner, { op: "invite", id, role: 1 })).token,
+  });
+  const peer = await anotherDevice(t, page, base + "/#" + id, guest.token);
+  const help = peer.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await click(peer, "Keyboard shortcuts");
+  await help.waitFor();
+  assert.match(await help.innerText(), /Search/);
+  assert.doesNotMatch(await help.innerText(), /Composing|Terminal|Editing/i);
+  await api(owner, { op: "grant", id, subject: guest.id, role: 2 });
+  await api(owner, { op: "work", subject: guest.id, flag: true });
+  await help.getByText("Composing").waitFor();
+  await help.getByText("F6").waitFor();
+  await api(owner, { op: "work", subject: guest.id, flag: false });
+  await help.waitFor({ state: "hidden" });
+  await click(peer, "Keyboard shortcuts");
+  await help.getByText("Composing").waitFor();
+  assert.doesNotMatch(await help.innerText(), /Terminal|F6/);
+  await api(owner, { op: "grant", id, subject: guest.id, role: 1 });
+  await help.waitFor({ state: "hidden" });
+  await click(peer, "Keyboard shortcuts");
+  await help.waitFor();
+  assert.doesNotMatch(await help.innerText(), /Composing|Terminal|Editing/i);
 });

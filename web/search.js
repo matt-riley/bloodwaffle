@@ -219,6 +219,7 @@ export function workspaceSearch({
       return;
     if (e.key === "Enter") {
       e.preventDefault();
+      if (e.repeat) return;
       if (active) active.click();
       else openFirst = true;
     } else if (active && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
