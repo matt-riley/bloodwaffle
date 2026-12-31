@@ -8,6 +8,19 @@ let ui = ["App", "Views"]
 // Core and UI share this directory, so each excludes what belongs to the others.
 let others = ["NativeIntegration", "Package.resolved"]
 
+// tests/mac-window.swift has its own entry point and is built with swiftc.
+// Optimising the long test bodies costs minutes and proves nothing.
+let harness = Target.executableTarget(
+    name: "NativeIntegration", dependencies: ["WaffleCore"], path: "NativeIntegration",
+    swiftSettings: [.unsafeFlags(["-Onone"])]
+)
+// Only the harness build opts in, after validating the exact app cache entry.
+if let directory = Context.environment["BW_NATIVE_CORE"] {
+    harness.dependencies = []
+    harness.swiftSettings?.append(.unsafeFlags(["-I", directory]))
+    harness.linkerSettings = [.unsafeFlags(["-L", directory, "-lWaffleCore"])]
+}
+
 let package = Package(
     name: "WaffleUI",
     platforms: [.macOS(.v26)],
@@ -22,9 +35,6 @@ let package = Package(
         .target(name: "WaffleCore", path: ".", exclude: ui + others, sources: core),
         .target(name: "WaffleUI", dependencies: ["WaffleCore", .product(name: "GhosttyTerminal", package: "libghostty-spm")],
                 path: ".", exclude: core + others, sources: ui),
-        // tests/mac-window.swift has its own entry point and is built with swiftc.
-        .executableTarget(name: "NativeIntegration", dependencies: ["WaffleCore"], path: "NativeIntegration",
-                          // Optimising the long test bodies costs minutes and proves nothing.
-                          swiftSettings: [.unsafeFlags(["-Onone"])]),
+        harness,
     ]
 )
