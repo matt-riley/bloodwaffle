@@ -237,6 +237,14 @@ test("workspace commands use normal review and creation routes and honour direct
   await query.press("Enter");
   await page.getByRole("dialog", { name: "New session" }).waitFor();
   await page.keyboard.press("Escape");
+  await page.waitForFunction(() => {
+    const dialog = document.querySelector("#modal");
+    return (
+      !dialog.open &&
+      !dialog.contains(document.activeElement) &&
+      document.activeElement !== document.body
+    );
+  });
   await page.keyboard.press("Control+k");
   await query.fill(">changes");
   await query.press("Enter");

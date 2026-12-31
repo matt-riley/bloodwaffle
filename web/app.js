@@ -364,17 +364,16 @@ modal.addEventListener("close", () => {
     modalSubmit = null;
     settingsPath = [];
   }
-  if (
-    modal.open ||
-    discard.open ||
-    app.hidden ||
-    navigation ||
-    document.activeElement !== document.body
-  )
+  // WebKit can leave the insertion point in a closed dialog until the
+  // next frame, especially when search handed off to another form.
+  const outside = () =>
+    document.activeElement !== document.body &&
+    !modal.contains(document.activeElement);
+  if (modal.open || discard.open || app.hidden || navigation || outside())
     return;
   if (returnTarget?.isConnected && returnTarget !== document.body)
     returnTarget.focus({ preventScroll: true });
-  if (document.activeElement === document.body)
+  if (!outside())
     (app.classList.contains("open")
       ? $("#rail [data-act=rail]")
       : $("#currentPlace")
@@ -7458,8 +7457,9 @@ document.addEventListener("keydown", (e) => {
   }
   if (accelerator(e, "k")) {
     if (
-      e.target.isContentEditable ||
-      e.target.matches?.("input,textarea:not(#prompt),select") ||
+      (!modal.contains(e.target) &&
+        (e.target.isContentEditable ||
+          e.target.matches?.("input,textarea:not(#prompt),select"))) ||
       (e.target === prompt && !$("#mentions").hidden)
     )
       return;
