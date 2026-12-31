@@ -177,7 +177,7 @@ struct Sidebar: View {
             Divider()
             HStack {
                 Button {
-                    store.settingsPage = .account
+                    store.openSettings(.account)
                 } label: {
                     Label(store.snapshot?.name ?? "Account", systemImage: "person.circle")
                         .lineLimit(1).truncationMode(.middle)

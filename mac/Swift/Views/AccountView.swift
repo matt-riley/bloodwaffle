@@ -3,7 +3,9 @@ import WaffleCore
 
 struct AccountView: View {
     let store: WorkspaceStore
+    @Environment(\.settingsNavigation) private var navigation
     @State private var name = ""
+    @State private var original = ""
     @State private var devices: [AccountDevice] = []
     @State private var issued: IssuedLink?
     @State private var failure: String?
@@ -21,9 +23,8 @@ struct AccountView: View {
                     LabeledContent("Server", value: store.api.origin)
                     HStack {
                         TextField("Display name", text: $name)
-                        Button("Save") {
-                            perform(.profile(name.trimmingCharacters(in: .whitespacesAndNewlines)))
-                        }.disabled(name == store.snapshot?.name || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Save") { saveProfile() }
+                            .disabled(name == original || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } footer: {
                     Text("Your name appears in shared items and on future messages.")
@@ -68,7 +69,9 @@ struct AccountView: View {
                     .fixtureTarget("accountError")
             }
         }
-        .onAppear { name = store.snapshot?.name ?? ""; perform(.reload) }
+        .onAppear { original = store.snapshot?.name ?? ""; name = original; perform(.reload) }
+        .onChange(of: name != original) { _, dirty in navigation?.dirty = dirty }
+        .onChange(of: navigation?.saveRequest) { saveProfile() }
         .disabled(store.busy || store.offline != nil)
         .sheet(item: $issued) { CopyLinkSheet(issued: $0) }
         .alert(revoke?.pending == true ? "Revoke this unused link?" : "Sign out this device?",
@@ -94,6 +97,16 @@ struct AccountView: View {
         }
     }
 
+    private func saveProfile() {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else {
+            failure = "Enter a display name to save changes."
+            navigation?.finishSave(success: false)
+            return
+        }
+        perform(.profile(value))
+    }
+
     // Explain the block before offering a destructive confirmation. The
     // store checks every affected window again when the user confirms.
     private func reviewSignOut(_ action: SignOut) {
@@ -108,17 +121,27 @@ struct AccountView: View {
     }
 
     private func perform(_ action: WorkspaceStore.AccountAction) {
-        guard let task = store.accountAction(action) else { return }
+        guard let task = store.accountAction(action) else {
+            navigation?.finishSave(success: false)
+            return
+        }
         failure = nil
         Task {
             do {
                 let result = try await task.value
                 guard !store.closed, let state = store.snapshot else { return }
-                if case .profile(let saved) = action { name = saved }
+                if case .profile(let saved) = action {
+                    original = saved
+                    name = saved
+                    navigation?.finishSave(success: true)
+                }
                 if let current = result.devices { devices = current }
                 if let link = result.link { issued = IssuedLink(link: link, target: state.name) }
                 failure = result.warning
-            } catch { failure = error.localizedDescription }
+            } catch {
+                failure = error.localizedDescription
+                if case .profile = action { navigation?.finishSave(success: false) }
+            }
         }
     }
 }

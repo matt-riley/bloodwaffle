@@ -7,7 +7,7 @@ package enum SettingsPage: String, Identifiable {
     case tools = "Coding tools"
     case recovery = "Drafts"
     case account = "Account"
-    case people = "People"
+    case people = "People and groups"
     package var id: Self { self }
 }
 
@@ -45,7 +45,7 @@ package struct ProviderTarget: Decodable, Identifiable {
     package var id: String { name }
 }
 
-package struct NewProvider {
+package struct NewProvider: Equatable {
     package var name = ""
     package var format = ProviderFormat.chat
     package var baseURL = ProviderFormat.chat.baseURL

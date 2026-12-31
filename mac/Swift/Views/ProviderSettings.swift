@@ -184,6 +184,7 @@ private struct ProviderConnection: View {
 struct ProviderForm: View {
     let store: WorkspaceStore
     let finish: () -> Void
+    @Environment(\.settingsNavigation) private var navigation
     @State private var provider = NewProvider()
     @State private var key = ""
     @State private var failure: String?
@@ -192,7 +193,6 @@ struct ProviderForm: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Add provider").font(.title2.bold())
                 Spacer()
                 Button("Use local server") {
                     provider.format = .chat
@@ -240,23 +240,30 @@ struct ProviderForm: View {
             HStack {
                 if let failure { Text(failure).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true) }
                 Spacer()
-                Button("Cancel") { key = ""; finish() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { finish() }
                 Button("Save provider") { Task { await save() } }
                     .keyboardShortcut(.defaultAction).disabled(!store.canConfigure)
             }.padding(14)
         }
         .disabled(saving)
+        .onChange(of: provider != NewProvider() || !key.isEmpty) { _, dirty in navigation?.dirty = dirty }
+        .onChange(of: navigation?.saveRequest) { Task { await save() } }
     }
 
     private func save() async {
         guard !saving else { return }
         saving = true
+        navigation?.working = true
         defer { saving = false }
         do {
             try await store.configure(provider.command(key: key))
             key = ""
-            finish()
-        } catch { failure = error.localizedDescription }
+            navigation?.finishSave(success: true)
+            if navigation?.page == .add { finish() }
+        } catch {
+            failure = error.localizedDescription + " Check the provider details and try again."
+            navigation?.finishSave(success: false)
+        }
     }
 }
 

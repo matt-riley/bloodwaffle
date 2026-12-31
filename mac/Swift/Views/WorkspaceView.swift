@@ -116,9 +116,6 @@ struct WorkspaceView: View {
         .sheet(item: $store.editor) { draft in
             DocumentEditor(store: store, initial: draft)
         }
-        .sheet(item: $store.settingsPage) { initial in
-            SettingsView(store: store, initial: initial)
-        }
         .sheet(isPresented: $store.showJoin) { JoinWorkspace(store: store) }
         .sheet(item: $store.shareItem) { item in
             AccessPanelView(store: store, item: item).frame(width: 580, height: 610)
@@ -188,7 +185,7 @@ private struct Inspector: View {
                                 field("Token usage", usage.summary, "chart.bar")
                             }
                             if state.who == 1 {
-                                Button("Agent settings…") { store.settingsPage = .defaults }
+                                Button("Agent settings…") { store.openSettings(.defaults) }
                                     .buttonStyle(.link).disabled(!store.canConfigure)
                             }
                         }
@@ -265,7 +262,7 @@ struct RestoreNotice: View {
                     .lineLimit(1).truncationMode(.middle).help(message)
                 Spacer()
                 if store.messages?.warning != nil {
-                    Button("Recovery Settings") { store.settingsPage = .recovery }
+                    Button("Recovery Settings") { store.openSettings(.recovery) }
                 } else { Button("Dismiss") { store.restoreNotice = nil } }
             }.padding(10).foregroundStyle(Reading.text).background(Reading.subtle)
         }

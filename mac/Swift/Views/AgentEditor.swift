@@ -6,7 +6,7 @@ struct AgentEditor: View {
     let store: WorkspaceStore
     let place: Place
     let page: SettingsPage
-    @Binding var dirty: Bool
+    @Environment(\.settingsNavigation) private var navigation
     @State private var original: AgentSettings?
     @State private var edited: AgentSettings?
     @State private var failure: String?
@@ -34,6 +34,7 @@ struct AgentEditor: View {
                     HStack {
                         if let failure {
                             Text(failure).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                                .fixtureTarget("settingsFailure")
                         } else if saved && !changed {
                             Label("Saved", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                         } else {
@@ -41,9 +42,10 @@ struct AgentEditor: View {
                         }
                         Spacer()
                         if changed {
-                            Button("Revert") { reset(original) }
+                            Button("Discard") { reset(original) }.fixtureTarget("settingsDiscard")
                             Button("Save") { Task { await save() } }
                                 .keyboardShortcut(.defaultAction).disabled(!store.canConfigure)
+                                .fixtureTarget("settingsSave")
                         }
                     }.padding(.horizontal, 20).padding(.vertical, 10)
                 }
@@ -58,9 +60,11 @@ struct AgentEditor: View {
         .disabled(store.busy || saving)
         .task { await load() }
         .onChange(of: changed) {
-            dirty = changed
+            navigation?.dirty = changed
             if changed { saved = false }
         }
+        .onChange(of: navigation?.saveRequest) { Task { await save() } }
+        .onChange(of: picking) { navigation?.working = picking }
     }
 
     @ViewBuilder private func defaults(_ value: Binding<AgentSettings>) -> some View {
@@ -80,6 +84,19 @@ struct AgentEditor: View {
                 ForEach(models, id: \.self) { Text($0).tag($0) }
             }
             ThinkingPicker(level: value.thinking, levels: levels, inherited: settings.inheritedThinking)
+            if let state {
+                let effective = state.effectiveModel(model, inherited: parent) ?? "Unavailable"
+                let thinking = state.effectiveThinking(settings.thinking, inherited: settings.inheritedThinking ?? "")
+                let source = !model.isEmpty ? "This item" : parent.isEmpty ? "Server default" : "Inherited from a parent"
+                DisclosureGroup("Effective model and thinking") {
+                    LabeledContent("Model", value: effective).textSelection(.enabled)
+                    LabeledContent("Source", value: source)
+                    LabeledContent("Thinking", value: AgentSettings.label(thinking.isEmpty ? "default" : thinking))
+                    if settings.thinking.isEmpty && !thinking.isEmpty {
+                        Text("Thinking is inherited from a parent.").foregroundStyle(.secondary)
+                    }
+                }
+            }
             if let limits = state?.options(model: model, inherited: parent)?.limits {
                 LabeledContent("Token limits", value: limits)
             }
@@ -145,7 +162,7 @@ struct AgentEditor: View {
                 Text("Even when off, you must still approve changes to control files and dependency manifests, along with commands the server flags as risky. Approval applies once. You cannot override a server block. Bash can access files outside the project.")
             }.disabled(!enabled)
             Section("Tool output limits") {
-                TextField("Maximum lines", text: $lines)
+                TextField("Maximum lines", text: $lines).fixtureTarget("settingsLineLimit")
                 TextField("Maximum bytes", text: $bytes)
             }.disabled(!enabled)
         }
@@ -158,7 +175,7 @@ struct AgentEditor: View {
         bytes = String(settings.coding.maxBytes)
         failure = nil
         saved = false
-        dirty = false
+        navigation?.dirty = false
     }
 
     private func load() async {
@@ -174,7 +191,12 @@ struct AgentEditor: View {
     private func save() async {
         guard !saving, var value = edited else { return }
         saving = true
-        defer { saving = false }
+        navigation?.working = true
+        var committed = false
+        defer {
+            saving = false
+            navigation?.finishSave(success: committed)
+        }
         do {
             if page == .tools {
                 if value.coding.own {
@@ -194,6 +216,7 @@ struct AgentEditor: View {
                 try await store.configure(value.defaultsCommand(for: place))
             }
             // Keep controls bound to the committed values during the read-back.
+            committed = true
             reset(value)
             do {
                 reset(try await store.api.settings(for: place))
@@ -201,7 +224,7 @@ struct AgentEditor: View {
             } catch {
                 failure = "Saved. Reopen settings to refresh the values."
             }
-        } catch { failure = error.localizedDescription }
+        } catch { failure = error.localizedDescription + " Check the values and try again." }
     }
 }
 
