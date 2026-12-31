@@ -1289,8 +1289,12 @@ function resumePolling() {
 document.addEventListener("visibilitychange", resumePolling);
 window.addEventListener("online", resumePolling);
 function fitDraft() {
+  // Measuring the draft briefly makes the transcript taller, which can move
+  // its scroll position. Put the reader back once the draft has its height.
+  const saved = reader.capture();
   prompt.style.height = "auto";
   if (prompt.value) prompt.style.height = prompt.scrollHeight + "px";
+  reader.restore(saved);
 }
 function sizePrompt() {
   fitDraft();

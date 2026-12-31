@@ -7,9 +7,13 @@ export function setupReader(log, navigation) {
     height = 0,
     anchor,
     jumped,
+    end,
     prompts = [];
   const bottom = () => log.scrollHeight - log.scrollTop - log.clientHeight <= 2;
   const top = () => log.getBoundingClientRect().top;
+  // More text or a relayout can leave a gap below a reader who has not moved.
+  // Only a change of position from the end stops following.
+  const stayed = () => following && Math.abs(log.scrollTop - end) < 1;
 
   // Rows are in document order. Only measure the handful needed to find
   // the viewport boundary, even in a long, expanded transcript.
@@ -50,7 +54,8 @@ export function setupReader(log, navigation) {
   // Scroll events may be delivered after a state response. Sample the
   // position before rendering as well as when the reader moves.
   function capture() {
-    if (log.hidden || !log.clientHeight || (following && bottom())) return;
+    if (log.hidden || !log.clientHeight) return;
+    if (following && (bottom() || stayed())) return;
     following = false;
     const y = top();
     const rows = log.firstElementChild?.children;
@@ -72,8 +77,10 @@ export function setupReader(log, navigation) {
     align(saved);
   }
   function align(saved) {
-    if (following) log.scrollTop = log.scrollHeight;
-    else if (saved?.entry.isConnected && !saved.entry.hidden) {
+    if (following) {
+      log.scrollTop = log.scrollHeight;
+      end = log.scrollTop;
+    } else if (saved?.entry.isConnected && !saved.entry.hidden) {
       log.scrollTop +=
         saved.entry.getBoundingClientRect().top - top() - saved.offset;
     }
@@ -107,7 +114,10 @@ export function setupReader(log, navigation) {
       return;
     if (jumped && Math.abs(jumped.at - log.scrollTop) < 1) return;
     jumped = undefined;
-    following = bottom();
+    if (bottom()) {
+      following = true;
+      end = log.scrollTop;
+    } else following = stayed();
     controls();
     anchor = capture();
   });

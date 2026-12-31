@@ -584,6 +584,67 @@ test("a shrinking transcript reveals Latest without a second resize in the same 
   assert.deepEqual(position, [42, false, false]);
 });
 
+test("growth that the reader did not scroll past keeps following", async (t) => {
+  const { page } = await ownerPage(t);
+  const results = await page.evaluate(async () => {
+    const { setupReader } = await import("/reading.js");
+    const room = document.createElement("section");
+    room.style.cssText =
+      "position:fixed;inset:0 auto auto 0;height:300px;width:340px;display:flex;flex-direction:column";
+    room.innerHTML =
+      '<div style="overflow:auto;flex:1;overflow-anchor:none"><div><p style="height:600px">Earlier</p></div></div>' +
+      "<nav hidden><button>Previous</button><button>Next</button><button>Latest</button></nav>";
+    document.body.append(room);
+    const [transcript, navigation] = room.children;
+    const reader = setupReader(transcript, navigation);
+    reader.rendered(undefined, true);
+    const frame = () => new Promise(requestAnimationFrame);
+    await frame();
+    await frame();
+    const grow = () =>
+      (transcript.firstElementChild.firstElementChild.style.height =
+        transcript.scrollHeight + 4 + "px");
+    const gap = () =>
+      transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight;
+    const results = [];
+    // The scroll event for our own alignment can arrive after more text.
+    reader.toLatest();
+    grow();
+    transcript.dispatchEvent(new Event("scroll"));
+    reader.restore(reader.capture());
+    results.push(gap());
+    // So can a render, with no scroll event at all.
+    grow();
+    reader.restore(reader.capture());
+    results.push(gap());
+    return results;
+  });
+  assert.deepEqual(results, [0, 0]);
+});
+
+test("measuring a longer draft does not stop the transcript following", async (t) => {
+  const { page, original, update } = await readingPage(t);
+  const rows = original.rows.map((row) =>
+    row.id === original.selected ? { ...row, running: true } : row,
+  );
+  const live = (lines) => ({
+    ...original.live,
+    partial: "Line\n".repeat(lines),
+    turn: "synthetic:draft",
+  });
+  const gap = () =>
+    page
+      .locator("#transcript")
+      .evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await update({ rows, live: live(60) });
+  const prompt = page.locator("#prompt");
+  await prompt.fill("One\nTwo\nThree\nFour\nFive");
+  assert.ok((await gap()) <= 2);
+  await prompt.press("x");
+  await update({ live: live(90) });
+  assert.ok((await gap()) <= 2);
+});
+
 test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
   const { page, folder } = await ownerPage(t, {
     respond: () => ({
