@@ -5330,6 +5330,20 @@ test("provider errors include redacted detail and never retry a permanent HTTP r
   );
 });
 
+test("a blank streamed provider error retains its category and fallback explanation", async (t) => {
+  const { call, done, requests } = await agent(t, {
+    onModel: ({ res }) => stream(res, { error: { message: "  \t " } }),
+  });
+  const { id } = await call("prompt", { id: 2, text: "Check provider" });
+  const error = (await done(id)).events.at(-1);
+  assert.equal(error.kind, "error");
+  assert.equal(
+    error.text,
+    "Model provider error. The provider refused this request.",
+  );
+  assert.equal(requests.length, 1);
+});
+
 test("provider redirects do not replay a model request", async (t) => {
   const { call, done, requests } = await agent(t, {
     onModel({ res, turn }) {

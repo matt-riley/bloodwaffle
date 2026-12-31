@@ -576,8 +576,9 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
     if n == -200 { end_stream(mut job.flow, job.model.api) }
     db.places[i].usage = reported_usage(job.flow.usage)
     if !job.flow.error.is_empty() {
-        job.error = "Model provider error. ${provider_detail(job.flow.error, job.model.key)}"
-        if job.error.is_empty() { job.error = "The provider refused this request." }
+        let detail = provider_detail(job.flow.error, job.model.key)
+        let reason = if detail.is_empty() { "The provider refused this request." } else { detail }
+        job.error = "Model provider error. ${reason}"
         return true
     }
     if n == -2 { job.error = "Model response exceeded 16 MiB."; return true }
