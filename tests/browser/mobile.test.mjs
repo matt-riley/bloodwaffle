@@ -357,6 +357,8 @@ test("mobile navigation, prompt ideas and draft audience survive resizing", asyn
       .evaluate((el) => el.contains(document.activeElement)),
   );
   await p.keyboard.press("Escape");
+  // Escape goes back through history. Focus returns when popstate closes the pane.
+  await p.locator("#panel").waitFor({ state: "hidden" });
   assert(await btn(p, "Files").evaluate((el) => el === document.activeElement));
   await p.setViewportSize({ width: 320, height: 320 });
   await p.locator("#prompt").fill("@Wel");
