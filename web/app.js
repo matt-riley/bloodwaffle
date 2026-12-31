@@ -486,6 +486,11 @@ modal.addEventListener("click", (e) => {
   }
 });
 
+// A promise can settle during WebKit's resize delivery. Let it finish before
+// changing the size or visibility of the observed prompt and transcript.
+function afterResize() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 function post(op, body, credential) {
   return fetch("/api", {
     method: "POST",
@@ -508,6 +513,7 @@ async function api(op, body = {}) {
     if (r.ok) throw error;
     return { error: "Server returned " + r.status };
   });
+  if (op === "state") await afterResize();
   if (!currentCredential(credential)) {
     throw new DOMException("Account changed.", "AbortError");
   }
@@ -6836,11 +6842,10 @@ async function attachLocal(files, id) {
     pending.add(files);
     attachmentStatus("");
     renderComposer(item());
-    // WebKit can finish reading during the resize caused by the Reading
-    // notice. Update the composer in a new task, after resize delivery.
+    // The Reading notice can still be resizing the transcript.
     const contents = await Promise.all(
       files.map((file) => loadFile(file, true)),
-    ).finally(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    ).finally(afterResize);
     pending.delete(files);
     if (selected === id && target === attachments) {
       if (mode === "prompt" && !item().running) {

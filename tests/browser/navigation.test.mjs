@@ -184,6 +184,37 @@ test("text size preflight preserves a draft, an attached document and permitted 
   assert.equal(await prompt.inputValue(), "Review this");
 });
 
+test("opening a document during a draft resize preserves the draft without a resize loop", async (t) => {
+  const { page, base } = await ownerPage(t);
+  const prompt = page.locator("#prompt");
+  const draft = "First line\nSecond line\nThird line";
+  await prompt.fill(draft);
+  // Deliver the destination while WebKit is reporting the prompt's size.
+  // Switching to the document hides that same prompt.
+  await page.evaluate(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const state = await json.call(this);
+      if (state.selected !== 3) return state;
+      Response.prototype.json = json;
+      await new Promise((resolve) => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(document.querySelector("#prompt"));
+      });
+      return state;
+    };
+  });
+  await click(page, "Welcome");
+  await page.waitForURL(base + "/#3");
+  await btn(page, "Edit").waitFor();
+  await page.goBack();
+  await prompt.waitFor();
+  assert.equal(await prompt.inputValue(), draft);
+});
+
 test("only a loaded destination can receive edits, sends or stop actions", async (t) => {
   const { page, api, base } = await ownerPage(t);
   const token = await browserToken(page);
