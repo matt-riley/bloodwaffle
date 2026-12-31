@@ -37,6 +37,11 @@ export const btn = (page, name) =>
     .or(page.getByRole("menuitem", { name, exact: true }))
     .or(page.getByRole("menuitemradio", { name, exact: true }));
 export const click = (page, name) => btn(page, name).click();
+// The draft preview can show the same text before the save completes.
+export async function saveDocument(page) {
+  await click(page, "Save");
+  await page.locator("#editor").waitFor({ state: "detached" });
+}
 export const toolReview = (page, question) =>
   btn(
     page

@@ -7,6 +7,7 @@ import {
   agent,
   btn,
   click,
+  saveDocument,
   allowApiFailure,
   snap,
   ownerPage,
@@ -54,7 +55,7 @@ test("rapid document saves submit once and keep edits made during the save", asy
   assert.equal(edits.length, 1);
   assert.equal(await editor.inputValue(), "Second version");
   assert.equal(await page.locator("#docState").textContent(), "Unsaved");
-  await click(page, "Save");
+  await saveDocument(page);
   await page.getByText("Second version", { exact: true }).waitFor();
   assert.deepEqual(
     edits.map((e) => [e.version, e.text]),
@@ -520,7 +521,7 @@ for (const status of [200, 503])
       await until(async () => !(await btn(page, "Cancel").isDisabled()));
       assert.equal(await editor.inputValue(), "Still typing");
       await page.unroute("**/api");
-      await click(page, "Save");
+      await saveDocument(page);
       await page
         .locator("#document article")
         .getByText("Still typing")

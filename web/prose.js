@@ -173,3 +173,74 @@ export function markdown(html, source = "") {
   }
   return t.innerHTML;
 }
+
+// The draft never enters an HTML parser. Recognise a small Markdown subset
+// locally and keep unknown syntax, including link targets, as literal text.
+export function draftPreview(source) {
+  const fragment = document.createDocumentFragment();
+  const inline = (parent, text) => {
+    let end = 0;
+    for (const match of text.matchAll(
+      /\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|`([^`\n]+)`/g,
+    )) {
+      parent.append(text.slice(end, match.index));
+      const span = document.createElement(
+        match[1] ? "strong" : match[2] ? "em" : "code",
+      );
+      span.textContent = match[1] || match[2] || match[3];
+      parent.append(span);
+      end = match.index + match[0].length;
+    }
+    parent.append(text.slice(end));
+  };
+  const lines = source.split(/\r?\n/);
+  let group;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) {
+      group = null;
+      continue;
+    }
+    if (/^```[\w+#-]*\s*$/.test(line)) {
+      const start = i;
+      while (++i < lines.length && !/^```\s*$/.test(lines[i])) {}
+      const pre = document.createElement("pre");
+      pre.textContent = lines
+        .slice(i === lines.length ? start : start + 1, i)
+        .join("\n");
+      pre.tabIndex = 0;
+      pre.setAttribute("aria-label", "Source code");
+      fragment.append(pre);
+      group = null;
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    const list = /^(?:[-*+]|(\d+)\.)\s+(.+)$/.exec(line);
+    const quote = /^>\s?(.*)$/.exec(line);
+    const tag = heading
+      ? "h" + Math.min(heading[1].length + 1, 6)
+      : list
+        ? list[1]
+          ? "ol"
+          : "ul"
+        : quote
+          ? "blockquote"
+          : "p";
+    if (group?.localName !== tag || heading) {
+      group = document.createElement(tag);
+      if (list?.[1]) group.start = Number(list[1]);
+      fragment.append(group);
+    } else if (!list) group.append("\n");
+    if (list) {
+      const item = document.createElement("li");
+      inline(
+        item,
+        list[2].replace(/^\[([ xX])\] /, (_, checked) =>
+          checked === " " ? "☐ " : "☑ ",
+        ),
+      );
+      group.append(item);
+    } else inline(group, heading?.[2] ?? quote?.[1] ?? line);
+  }
+  return fragment;
+}

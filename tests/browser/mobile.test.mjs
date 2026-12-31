@@ -9,6 +9,7 @@ import {
   browserName,
   btn,
   click,
+  saveDocument,
   allowApiFailure,
   newPage,
   capture,
@@ -179,7 +180,7 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
     await click(a, "Welcome");
     await click(a, "Edit");
     await a.getByLabel("Edit document").fill("# Changed notes\n\nTeam ready.");
-    await click(a, "Save");
+    await saveDocument(a);
     await click(b, "Show sidebar");
     await click(b, "Welcome");
     await b.getByText("Team ready.").waitFor();
@@ -271,6 +272,8 @@ test("the composer keeps an explicit audience and reachable actions in a short t
   const field = page.locator("#prompt");
   await field.fill("A long draft\n".repeat(20));
   await page.setViewportSize({ width: 320, height: 260 });
+  // Wait for the visual viewport resize handler before measuring the controls.
+  await page.locator("#app.short").waitFor();
   for (const name of ["Ask agent", "Attach files", "Send"]) {
     const control = btn(page, name);
     await control.waitFor();
