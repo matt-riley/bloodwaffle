@@ -189,7 +189,7 @@ test("offline sign out clears local work and distinguishes failed server and sto
   });
   allowApiFailure(page, "logoutAll");
   await click(page, "Settings");
-  await click(page, "Devices and links");
+  await click(page, "Devices");
   await click(page, "Sign out on all devices");
   await click(page, "Sign out everywhere");
   const gate = page.locator("#gate");
@@ -346,7 +346,7 @@ test("cancelling block and sign out everywhere sends no requests", async (t) => 
     .waitFor({ timeout: 1200 });
   await click(p, "Cancel");
   await click(p, "Settings");
-  await click(p, "Devices and links");
+  await click(p, "Devices");
   await click(p, "Sign out on all devices");
   await click(p, "Cancel");
   assert(!actions.includes("block") && !actions.includes("logoutAll"));

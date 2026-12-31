@@ -57,7 +57,9 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await p.keyboard.press("Enter");
     await p.getByRole("dialog").waitFor();
     assert.equal(
-      await p.locator("#dialogTitle").textContent(),
+      await p
+        .getByRole("heading", { name: "Add model provider" })
+        .textContent(),
       "Add model provider",
     );
     await p.keyboard.press("Escape");
@@ -75,10 +77,11 @@ test("blank server setup, project prompts, machine tool approval and device mana
       "Keep this while connecting",
     );
     await click(p, "Settings");
-    await click(p, "Model providers");
+    await click(p, "Providers");
     await p
       .getByRole("dialog")
       .getByText("localtest/test-model", { exact: true })
+      .first()
       .waitFor();
     await click(p, "Limits");
     assert.equal(
@@ -143,7 +146,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
       "Bloodwaffle wrote this file.\n",
     );
     await click(p, "Settings");
-    await click(p, "Devices and links");
+    await click(p, "Devices");
     await click(p, "Sign in on another device");
     const login = await p.getByLabel("Device sign-in link").inputValue();
     await click(p, "Close");
@@ -154,7 +157,7 @@ test("blank server setup, project prompts, machine tool approval and device mana
     await click(mobile, "Sign in on this device");
     await mobile.getByText("What shall we build?").waitFor();
     await click(p, "Settings");
-    await click(p, "Devices and links");
+    await click(p, "Devices");
     allowApiFailure(mobile, "state", 401);
     await click(p, "Sign out");
     await mobile.locator("#gate").waitFor({ state: "visible", timeout: 5400 });

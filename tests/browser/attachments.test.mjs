@@ -239,7 +239,7 @@ test("provider form keeps a custom URL and checks the chosen model only after co
     },
   });
   await click(page, "Settings");
-  await click(page, "Model providers");
+  await click(page, "Providers");
   await click(page, "Add provider");
   await page.getByLabel("Provider name").fill("custom");
   const format = page.getByLabel("API format");
@@ -269,7 +269,7 @@ test("provider form keeps a custom URL and checks the chosen model only after co
   await click(page, "Save provider");
   await page.getByText("Provider added").waitFor();
   await click(page, "Settings");
-  await click(page, "Model providers");
+  await click(page, "Providers");
   await click(page, "Check connection");
   const dialog = page.getByRole("dialog");
   await dialog

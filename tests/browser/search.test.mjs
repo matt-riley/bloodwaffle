@@ -49,6 +49,11 @@ test("search keeps drafts safe and opens only the selected current result", asyn
   await p.keyboard.press("Control+k");
   assert.equal(await name.inputValue(), "Unsaved");
   await p.keyboard.press("Escape");
+  await click(p, "Discard");
+  // The discard dialog resolves before Settings has closed. Wait for both
+  // before resizing and sending the next workspace shortcut.
+  await p.locator("#modal").waitFor({ state: "hidden" });
+  assert.equal(await prompt.inputValue(), "Keep this draft");
 
   await p.setViewportSize({ width: 360, height: 690 });
   await p.keyboard.press("Meta+k");
