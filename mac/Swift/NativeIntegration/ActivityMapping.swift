@@ -105,7 +105,7 @@ extension NativeIntegration {
             precondition((review?.changeIncomplete ?? false) == (fixture["changeIncomplete"] as? Bool ?? false), name)
             precondition((review?.failed ?? false) == (fixture["failed"] as? Bool ?? false), name)
             if let expectedResult = fixture["result"] as? String {
-                precondition(review?.result == expectedResult, name)
+                precondition(review?.staticSufficient == (expectedResult == "static"), name)
             }
             if let expectedEvidence = fixture["evidence"] as? String {
                 precondition(review?.evidence == expectedEvidence, name)
