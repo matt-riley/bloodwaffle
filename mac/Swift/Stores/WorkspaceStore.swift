@@ -1299,7 +1299,7 @@ package final class WorkspaceStore {
 
     package func editForResend(_ entry: Entry) {
         guard canResend(entry) else { return }
-        chooseMode(.agent)
+        chooseMode(entry.purpose == "inspect" && detail?.supportsInspect == true ? .inspect : .agent)
         draft?.text = entry.text
     }
 

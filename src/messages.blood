@@ -41,6 +41,126 @@ struct Coding {
 
 fn q(value: str) -> str { std.json.encode(value) }
 
+@derive(Copy, Eq)
+enum RunPurpose { Code, Inspect, Plan }
+
+fn parse_purpose(raw: str) -> RunPurpose fails { Problem } {
+    match raw {
+        "" | "code" => .Code
+        "inspect" => .Inspect
+        "plan" => .Plan
+        _ => fail invalid("Unknown run mode.")
+    }
+}
+
+fn purpose_name(purpose: RunPurpose) -> str {
+    match purpose {
+        .Code => "code"
+        .Inspect => "inspect"
+        .Plan => "plan"
+    }
+}
+
+fn inspect_command(text: str) -> bool {
+    text == "/inspect" || text.starts_with("/inspect ") || text.starts_with("/inspect\n") ||
+        text.starts_with("/inspect\t") || text.starts_with("/inspect\r")
+}
+
+// Normalise raw human text for read-only intent cues. Never run this on
+// expanded templates, skills or attachments.
+fn normalize_cue_text(raw: str) -> str {
+    let lower = std.text.lower(raw)
+    let out = std.text.Builder.with_capacity(lower.len())
+    let space = false
+    for c in lower.chars() {
+        if std.text.is_whitespace(c) {
+            if !out.is_empty() { space = true }
+            continue
+        }
+        if space { out.push_str(" "); space = false }
+        if c == 8217 || c == 8216 { out.push_str("'") }
+        else { out.push_char(c) }
+    }
+    out.finish()
+}
+
+fn is_word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == 95 }
+
+fn contains_phrase(haystack: str, phrase: str) -> bool {
+    let h: [u8] = haystack
+    let p: [u8] = phrase
+    if p.len == 0 || p.len > h.len { return false }
+    let limit = h.len - p.len + 1
+    for i in 0..limit {
+        if i > 0 && is_word_byte(h[i - 1]) { continue }
+        let end = i + p.len
+        if end < h.len && is_word_byte(h[end]) { continue }
+        let matched = for j in 0..p.len {
+            if h[i + j] != p[j] { break false }
+        } else { true }
+        if matched { return true }
+    }
+    false
+}
+
+fn raw_has_no_edit_constraint(norm: str) -> bool {
+    for phrase in [
+        "read-only", "read only",
+        "without editing", "without modifying", "without changing", "without writing",
+        "without making any changes", "without making changes", "without making edits",
+        "without altering", "without running commands",
+        "do not edit", "don't edit", "do not modify", "don't modify",
+        "do not change", "don't change", "do not write", "don't write",
+        "do not alter", "don't alter", "do not touch",
+        "do not make changes", "don't make changes", "do not make any changes", "don't make any changes",
+        "do not run commands", "don't run commands",
+        "no edits", "no file changes", "no writes", "no modifications", "no shell", "no bash",
+    ] {
+        if contains_phrase(norm, phrase) { return true }
+    }
+    false
+}
+
+fn starts_with_implementation_verb(norm: str) -> bool {
+    for prefix in [
+        "fix ", "implement ", "edit ", "write ", "create ", "update ",
+        "refactor ", "delete ", "remove ", "add ", "apply ", "change ",
+        "modify ", "run ",
+    ] {
+        if norm.starts_with(prefix) { return true }
+    }
+    false
+}
+
+fn raw_requests_inspect(raw: str) -> bool {
+    let trimmed = raw.trim()
+    if inspect_command(trimmed) { return true }
+    let norm = normalize_cue_text(trimmed)
+    if norm.is_empty() { return false }
+    if raw_has_no_edit_constraint(norm) { return true }
+    if starts_with_implementation_verb(norm) { return false }
+    for target in [
+        "code review", "review the changes", "review these changes", "review my changes",
+        "review uncommitted changes", "review the uncommitted changes",
+        "review the diff", "review this diff", "review the patch", "review this patch",
+        "review the pr", "review this pr", "review pull request",
+        "review the code", "review this code",
+    ] {
+        if contains_phrase(norm, target) { return true }
+    }
+    false
+}
+
+fn effective_coding(coding: Coding, purpose: RunPurpose) -> Coding {
+    let out = coding
+    if purpose == .Inspect || purpose == .Plan {
+        out.write = false
+        out.edit = false
+        out.bash = false
+    }
+    out
+}
+
 fn coding_enabled(coding: Coding, name: str) -> bool {
     match name {
         "read" | "repo_map" | "code_search" | "file_outline" | "find_definition" | "find_references" => coding.read
@@ -102,8 +222,47 @@ You are Bloodwaffle, a coding agent in a shared, self-hosted workspace. Inspect 
     if !opts.instructions.is_empty() { text.push("\nWorkspace instructions:\n${opts.instructions}") }
     if opts.planning {
         text.push("\nRead-only planning mode. Inspect relevant files with the available read and search tools. Ask concise questions for significant missing decisions. Never implement, run commands or include proposed file contents. Answer discussion questions in chat. Only draft or revise a plan when requested. Only a person using the review action can start implementation.\nWrite the complete plan in plain Markdown without code fences. Use these headings, each on its own line:\n## Scope\n## Files and steps\n## Verification\nUnder Verification, list specific checks for the planned change.")
+    } else if opts.inspecting && (c.read || c.write || c.edit || c.bash) {
+        text.push("\nRead-only inspection mode. File writes, edits and Bash are disabled. Report findings with file paths and line numbers; if the request might also imply edits, ask for the intended scope before suggesting a coding turn.")
     }
     text
+}
+
+test "purpose selection and effective tool masks enforce read-only inspection" {
+    assert parse_purpose("")? == .Code
+    assert parse_purpose("code")? == .Code
+    assert parse_purpose("inspect")? == .Inspect
+    assert parse_purpose("plan")? == .Plan
+    assert (try parse_purpose("unknown")).is_err()
+
+    assert inspect_command("/inspect check auth")
+    assert inspect_command("/inspect")
+    assert !inspect_command("/inspector")
+
+    assert raw_requests_inspect("Review the uncommitted changes for bugs and missing tests. Point to the relevant files and lines without editing anything.")
+    assert raw_requests_inspect("Please check src/main.blood — don’t edit anything.")
+    assert raw_requests_inspect("Review the changes and maybe fix anything broken")
+    assert raw_requests_inspect("Read-only audit of the parser")
+    assert raw_requests_inspect("/inspect auth flow")
+    assert !raw_requests_inspect("Fix the bug found in review the changes")
+    assert !raw_requests_inspect("Implement the fix in src/workers.blood")
+    assert !raw_requests_inspect("Review incomplete previews")
+    assert !raw_requests_inspect("Preview these changes")
+
+    let full = Coding { own: true, read: true, write: true, edit: true, bash: true }
+    let inspect_mask = effective_coding(full, .Inspect)
+    assert inspect_mask.read && !inspect_mask.write && !inspect_mask.edit && !inspect_mask.bash
+    assert coding_enabled(inspect_mask, "read") && coding_enabled(inspect_mask, "code_search")
+    assert !coding_enabled(inspect_mask, "write") && !coding_enabled(inspect_mask, "edit") && !coding_enabled(inspect_mask, "bash")
+    let specs = specifications(inspect_mask)
+    for spec in specs {
+        assert spec.name != "write" && spec.name != "edit" && spec.name != "bash"
+    }
+
+    let chat_only = Coding { own: true, read: false, write: false, edit: false, bash: false }
+    let inspect_chat = effective_coding(chat_only, .Inspect)
+    assert !inspect_chat.read && !inspect_chat.write && !inspect_chat.edit && !inspect_chat.bash
+    assert specifications(inspect_chat).is_empty()
 }
 
 test "prompts reflect available tools and avoid including the host path" {

@@ -18,26 +18,32 @@ extension Draft {
     package func submission(text: String, item: Place, state: Snapshot, instance: String, requestId: String) throws -> Command {
         if let problem = deliveryProblem(in: state) { throw ClientError.rejected(problem) }
         switch audience {
-        case .request, .requestPlan:
+        case .request, .requestInspect, .requestPlan:
             let message = audience == .requestPlan ? "/plan " + text : text
             guard message.utf8.count <= 65536, attachments.isEmpty else {
                 throw ClientError.rejected("Use up to 64 KiB of text without attachments.")
             }
-            return Command(op: "request", id: item.id, text: message, requestId: requestId)
+            return Command(op: "request", id: item.id, text: message, requestId: requestId,
+                           purpose: audience == .requestInspect ? "inspect" : nil)
         case .team:
             return Command(op: "message", id: item.id, kind: item.isSpace ? "session" : nil,
                            text: text, requestId: requestId)
-        case .steer, .followUp:
+        case .steer, .steerInspect, .followUp:
             guard state.canReview else { throw ClientError.rejected("Agent access changed.") }
-            return try Command.turn(audience == .steer ? "steer" : "follow_up", id: item.id,
-                                    turn: targetTurn, text: text, requestId: requestId)
-        case .agent:
+            return try Command.turn(audience == .followUp ? "follow_up" : "steer", id: item.id,
+                                    turn: targetTurn, text: text, requestId: requestId,
+                                    purpose: audience == .steerInspect ? "inspect" : nil)
+        case .agent, .inspect:
             if !attachments.isEmpty && ["/plan","/plan edit","/plan approve","/plan off","/plan exit","/plan cancel"].contains(text) {
                 throw ClientError.rejected("Remove attachments before using this plan control.")
             }
             let files = try promptFiles(in: state, instance: instance)
             let op = plan == nil ? "prompt" : "plan"
+            let purpose: String? = audience == .inspect ? "inspect" : nil
             guard let catalog = state.modelCatalog else {
+                if purpose != nil {
+                    throw ClientError.rejected("This server does not support read-only inspection. Update the server or choose another mode.")
+                }
                 // Older servers omit the catalogue. Keep their attachment root and explicit overrides.
                 return Command(op: op, id: item.id, subject: plan?.subject, version: plan?.version,
                                text: text, model: selectedModel, thinking: selectedThinking,
@@ -50,7 +56,7 @@ extension Draft {
                     ReviewedRevision(subject: action.subject, version: action.version)
             }
             return try Command.prompt(op, id: item.id, text: text, requestId: requestId, target: target,
-                                      revision: revision, model: selectedModel, thinking: selectedThinking, files: files)
+                                      revision: revision, model: selectedModel, thinking: selectedThinking, files: files, purpose: purpose)
         }
     }
 }
@@ -66,34 +72,40 @@ extension Command {
 
     package static func prompt(_ op: String, id: UInt64, text: String, requestId: String, target: ReviewedModel,
                        revision: ReviewedRevision? = nil, model: String? = nil, thinking: String? = nil,
-                       files: [PromptFile]? = nil) throws -> Command {
+                       files: [PromptFile]? = nil, purpose: String? = nil) throws -> Command {
         guard op == "prompt" || op == "plan" else { throw ClientError.malformed }
+        if let purpose {
+            let allowed = op == "plan" ? ["plan"] : ["code", "inspect"]
+            guard allowed.contains(purpose) else { throw ClientError.malformed }
+        }
         try checkSend(text, requestId)
         try target.validate()
         if let revision, revision.subject == 0 || revision.version == 0 { throw ClientError.malformed }
         guard (files?.count ?? 0) <= 8 else { throw ClientError.rejected("Attach up to eight items.") }
         return Command(op: op, id: id, subject: revision?.subject, version: revision?.version, name: target.model,
                        kind: "reviewed-model", text: text, model: model, thinking: thinking, token: target.catalog,
-                       cursor: target.thinking, folder: target.folder, requestId: requestId, files: files)
+                       cursor: target.thinking, folder: target.folder, requestId: requestId, files: files, purpose: purpose)
     }
 
-    package static func approval(_ target: ApprovalTarget, event: UInt64?) throws -> Command {
+    package static func approval(_ target: ApprovalTarget, event: UInt64?, purpose: String? = nil) throws -> Command {
+        if let purpose, event == nil || !["code", "inspect"].contains(purpose) { throw ClientError.malformed }
         try ReviewedModel(model: target.model, thinking: target.thinking,
                           catalog: target.catalog, folder: target.folder).validate()
         return Command(op: event == nil ? "approve-plan" : "approve", id: target.id,
                        subject: event ?? target.document, version: target.version, name: target.model,
                        kind: "reviewed-model", flag: target.planning, token: target.catalog,
-                       cursor: target.thinking, folder: target.folder, serial: target.document)
+                       cursor: target.thinking, folder: target.folder, serial: target.document, purpose: purpose)
     }
 
     package static func turn(_ op: String, id: UInt64, turn: String?, name: String? = nil, flag: Bool? = nil,
-                     text: String? = nil, requestId: String? = nil) throws -> Command {
+                     text: String? = nil, requestId: String? = nil, purpose: String? = nil) throws -> Command {
         guard let turn, !turn.isEmpty else { throw ClientError.rejected("Review the current turn.") }
         switch op {
         case "steer", "follow_up":
+            if let purpose, !["code", "inspect"].contains(purpose) { throw ClientError.malformed }
             guard let text, let requestId else { throw ClientError.malformed }
             try checkSend(text, requestId)
-            return Command(op: op, id: id, text: text, token: turn, requestId: requestId)
+            return Command(op: op, id: id, text: text, token: turn, requestId: requestId, purpose: purpose)
         case "abort":
             return Command(op: op, id: id, token: turn)
         case "dialog":

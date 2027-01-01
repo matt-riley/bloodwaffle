@@ -56,13 +56,14 @@ struct Runtime {
 const APPROVAL_TTL: u64 = 1800000
 
 @derive(Copy)
-struct QueuedInput { at: u64, login: u64 }
+struct QueuedInput { at: u64, login: u64, inspect: bool = false }
 
 struct Job {
     id: u64
     turn: str = ""
     who: u64
     login: u64 = 0
+    purpose: RunPurpose = .Code
     model: Model
     connection: i32 = 0
     lastByte: u64 = 0
@@ -124,6 +125,7 @@ struct Job {
 @derive(std.Json)
 struct Settings {
     planning: bool = false
+    inspecting: bool = false
     trusted: bool = false
     coding: Coding = Coding {}
     folder: str = ""
@@ -161,9 +163,16 @@ fn inherited_settings(db: Site, id: u64, fallback: str, project: u64 = 0, folder
 fn settings(db: Site, id: u64, fallback: str) -> Settings {
     let out = inherited_settings(db, id, fallback)
     if out.planning {
-        out.coding.write = false
-        out.coding.edit = false
-        out.coding.bash = false
+        out.coding = effective_coding(out.coding, .Plan)
+    }
+    out
+}
+
+fn effective_settings(db: Site, id: u64, fallback: str, purpose: RunPurpose = .Code) -> Settings {
+    let out = settings(db, id, fallback)
+    if purpose == .Inspect {
+        out.inspecting = true
+        out.coding = effective_coding(out.coding, .Inspect)
     }
     out
 }
@@ -175,6 +184,16 @@ fn can_run(db: Site, who: u64, id: u64) -> bool {
 fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Answer needs { Native, std.sys.Fs } fails { Problem } {
     require_storage(rt)?
     if !can_run(rt.db, who, a.id) { fail denied() }
+    let requested_purpose = parse_purpose(a.purpose)?
+    if (a.op == "prompt" || a.op == "approve") && requested_purpose == .Plan {
+        fail invalid("Unknown run mode.")
+    }
+    if a.op == "plan" && !a.purpose.is_empty() && requested_purpose != .Plan {
+        fail invalid("Choose either Inspect or Plan.")
+    }
+    if a.op == "approve-plan" && !a.purpose.is_empty() && requested_purpose != .Code {
+        fail invalid("Plan approval always implements the reviewed plan.")
+    }
     let previous = replay_send(rt.db, who, a, now)?
     if previous is .Some(result) { return result }
     let i = locate(rt.db, a.id)?
@@ -188,6 +207,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     let prompt = a.text.clone()
     let opts = settings(rt.db, a.id, rt.cfg.folder)
     let planning = a.op == "plan"
+    let purpose = if planning { RunPurpose.Plan } else { RunPurpose.Code }
     if draft.is_none() && rt.db.places[i].plan.active && rt.db.places[i].plan.folder != opts.folder {
         fail conflict("The project folder changed. Exit this plan and start a new one.")
     }
@@ -195,7 +215,8 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     if a.op == "approve-plan" { prompt = approved_plan_prompt(rt.db, who, i, a, opts.folder)? }
     if a.op == "approve" {
         request = pending_request(rt.db.places[i], a.subject)?
-        prompt = rt.db.places[i].events[request].text.clone()
+        let req_event = rt.db.places[i].events[request]
+        prompt = req_event.text.clone()
         // A collaborator can ask to plan a task. Approving that request
         // never delegates permission to approve a plan or exit the mode.
         let text = prompt.trim()
@@ -204,6 +225,21 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
             if plan_review(prompt) || plan_exit(prompt) { fail invalid("Use the plan controls directly.") }
             planning = true
         }
+        let req_inspect = req_event.purpose == "inspect" || (!planning && raw_requests_inspect(req_event.text))
+        if req_inspect && a.purpose == "code" {
+            fail conflict("This request is read-only inspection and cannot be widened.")
+        }
+        if req_inspect && planning { fail invalid("Choose either Inspect or Plan.") }
+        if req_inspect || requested_purpose == .Inspect {
+            purpose = .Inspect
+            let trimmed = prompt.trim()
+            if inspect_command(trimmed) {
+                prompt = trimmed[8..].trim()
+                if prompt.is_empty() { fail invalid("Enter a question or review request after /inspect.") }
+            }
+        } else if planning {
+            purpose = .Plan
+        }
         // The request occupies subject. Use serial for the reviewed draft
         // and flag for plan mode, so a discussion cannot silently become
         // a full-permission run after someone exits planning.
@@ -211,6 +247,20 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         if a.flag != plan.active || a.serial != plan.document || (plan.document == 0 && a.version != 0) {
             fail conflict("The plan changed. Review the current request and draft first.")
         }
+    }
+    if a.op == "prompt" {
+        let trimmed = prompt.trim()
+        if inspect_command(trimmed) {
+            prompt = trimmed[8..].trim()
+            if prompt.is_empty() { fail invalid("Start with /inspect and a question or review request.") }
+            purpose = .Inspect
+        } else if requested_purpose == .Inspect || raw_requests_inspect(prompt) {
+            purpose = .Inspect
+        }
+    }
+    if purpose == .Inspect {
+        opts.inspecting = true
+        opts.coding = effective_coding(opts.coding, .Inspect)
     }
     if (a.op == "approve" || a.op == "approve-plan") && a.kind != "reviewed-model" {
         fail conflict("Review the current session settings before approving.")
@@ -282,7 +332,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     } else {
         if a.model is .Some(selected) { db.places[i].model = selected.clone() }
         if a.thinking is .Some(level) { db.places[i].thinking = level.clone() }
-        let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label)
+        let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label, if purpose == .Inspect { "inspect" } else { "" })
     }
     let recovery = db.places[i].recovery.clone()
     let baseline = db.places[i].baseline.clone()
@@ -303,7 +353,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     // so controls from a previous server cannot target a replacement job.
     let turn = "${rt.instance}:${rt.db.next}"
     let error = if saved == .Pending { "Could not confirm the prompt on disk. The agent was not started." } else { "" }
-    rt.jobs.push_linear(Job { id, turn, who, login, model, error, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
+    rt.jobs.push_linear(Job { id, turn, who, login, purpose, model, error, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
         started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     row_changed(mut rt, id)
@@ -333,7 +383,12 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
             "dialog" => {
                 if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
                 if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
-                if !awaiting_tool(j, rt.uptime) || !can_run(rt.db, j.who, j.id) { fail conflict("This approval is no longer available.") }
+                let eff = effective_settings(rt.db, j.id, rt.cfg.folder, j.purpose)
+                let tool_name = if j.next < j.tools.len() { j.tools[j.next].name.clone() } else { j.flow.tool.clone() }
+                if !awaiting_tool(j, rt.uptime) || !can_run(rt.db, j.who, j.id) ||
+                    (!tool_name.is_empty() && !coding_enabled(eff.coding, tool_name)) {
+                    fail conflict("This approval is no longer available.")
+                }
                 j.started += rt.uptime - j.waitingSince
                 j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
                 j.approvedBy = who
@@ -346,9 +401,19 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 operation(rt.cfg, now, who, "tool-approval", if j.decision == 1 { "approved" } else { "declined" }, a.id)
             }
             "steer" | "follow_up" => {
+                let req_purpose = parse_purpose(a.purpose)?
+                if req_purpose == .Plan { fail conflict("Wait for this turn to finish before using plan commands.") }
                 if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
-                if plan_command(a.text.trim()) { fail conflict("Wait for this turn to finish before using plan commands.") }
+                let trimmed = a.text.trim()
+                if plan_command(trimmed) { fail conflict("Wait for this turn to finish before using plan commands.") }
+                if inspect_command(trimmed) && trimmed[8..].trim().is_empty() {
+                    fail invalid("Enter a question or review request after /inspect.")
+                }
+                if j.purpose == .Inspect && a.purpose == "code" {
+                    fail conflict("This turn is read-only. Start a new coding turn to allow edits or commands.")
+                }
                 if j.steer.len() + j.follow.len() >= 16 { fail conflict("The message queue is full.") }
+                let narrow = req_purpose == .Inspect || raw_requests_inspect(a.text)
                 let db = rt.db.clone()
                 // A new task ends the replacement window. Publish the last
                 // complete answer before the steering event, in one snapshot.
@@ -359,7 +424,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 }
                 let at = db.places[i].events.len()
                 let name = db.people[u].name.clone()
-                let _ = append_event(mut db, i, a.op, who, name, a.text, now)
+                let _ = append_event(mut db, i, a.op, who, name, a.text, now, "", if narrow { "inspect" } else { "" })
                 db.places[i].events[at].delivery = "queued"
                 remember_send(mut db, who, a, Answer {}, now)
                 let result = checked_save(rt.cfg, now, who, db)?
@@ -373,8 +438,18 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                         j.reminder = ""
                         j.reminderRevision = ""
                     }
-                    j.steer.push(QueuedInput { at, login })
-                } else { j.follow.push(QueuedInput { at, login }) }
+                    if narrow && j.purpose != .Inspect {
+                        j.purpose = .Inspect
+                        let note = if !j.children.is_empty() {
+                            "Switched remaining turn to read-only inspection. The command already in flight will finish; no further writes, edits or commands will run."
+                        } else {
+                            "Switched remaining turn to read-only inspection."
+                        }
+                        let _ = append_event(mut rt.db, i, "notice", 0, "Bloodwaffle", note, now)
+                        rt.dirty = true
+                    }
+                    j.steer.push(QueuedInput { at, login, inspect: narrow })
+                } else { j.follow.push(QueuedInput { at, login, inspect: narrow }) }
             }
             _ => fail invalid("Unknown agent action.")
         }
@@ -657,7 +732,7 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
         thinking: job.flow.thinking.clone(), prefix: job.flow.prefix.clone() })
     let settling = job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty()
     if settling && !job.gate.edits.is_empty() {
-        if !verdict.reminder.is_empty() && job.round < 80 {
+        if job.purpose != .Inspect && !verdict.reminder.is_empty() && job.round < 80 {
             db.places[i].journal.provisional = db.places[i].conversation.len()
             job.reminder = verdict.reminder.clone()
             job.reminderRevision = verdict.revision.clone()
@@ -671,7 +746,7 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
             let _ = append_event(mut db, i, "verification", 0, "Verification", verdict.report, now)
         }
     }
-    if job.flow.calls.is_empty() && job.steer.is_empty() && db.places[i].plan.active {
+    if job.flow.calls.is_empty() && job.steer.is_empty() && db.places[i].plan.active && job.purpose != .Inspect {
         if (try save_plan(mut db, i, job, job.flow.partial, now)) is .Err(e) {
             let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Draft left in chat. ${e.error}", now)
         }
@@ -712,6 +787,8 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     // the transmitted bytes even if a template changes while the model runs.
     for item in job.sending {
         let raw = place.events[item.at].text.clone()
+        let trimmed = raw.trim()
+        if inspect_command(trimmed) { raw = trimmed[8..].trim() }
         let expansion = expand_prompt(opts, cfg.dir, raw, [])
         place.events[item.at].detail = expansion.label.clone()
         job.prepared.push(expansion.text.clone())
@@ -762,7 +839,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         return true
     }
     if job.connection != 0 { return receive_model(mut db, i, mut job, cfg, now) }
-    let opts = settings(db, job.id, cfg.folder)
+    let opts = effective_settings(db, job.id, cfg.folder, job.purpose)
     if job.inspection != .Idle { return inspection_step(mut db, i, mut job, mut scans, opts, cfg, now) }
     if job.next < job.tools.len() {
         let before = job.next
@@ -779,6 +856,12 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         job.compact = false
     }
     if !job.sending.is_empty() {
+        for item in job.sending {
+            if item.inspect && job.purpose != .Inspect {
+                job.purpose = .Inspect
+                opts = effective_settings(db, job.id, cfg.folder, job.purpose)
+            }
+        }
         if job.revisePlan {
             let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle",
                 "New input switched this revision to discussion. The draft stays unchanged. Choose Revise plan to update it.", now)
@@ -1156,6 +1239,78 @@ test "a saved approval stops authorising work when its login ends before dispatc
             assert job.lastFailed
             assert rt.db.places[i].conversation[0].text.contains("approving device")
             assert !(std.sys.Fs.exists("/work/test.txt") ?? false)
+        }
+    }
+}
+
+test "inspect rejects forged write, edit and bash calls before approval or launch" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            for confirm in [false, true] {
+                let db = fresh("Owner", "/work", 1)
+                let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Inspect" }, 2)?
+                let i = locate(db, id)?
+                db.places[1].coding = Coding { own: true, read: true, write: true, edit: true, bash: true, confirm }
+                let cfg = Config { dir: "/site", folder: "/work" }
+                let scans = Scans {}
+                defer close_scans(move scans)
+                let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+                let calls: Vec<Call> = [
+                    Call { name: "write", id: "c1", args: r#"{"path":"bad.txt","content":"x"}"# },
+                    Call { name: "edit", id: "c2", args: r#"{"path":"bad.txt","edits":[{"oldText":"a","newText":"b"}]}"# },
+                    Call { name: "bash", id: "c3", args: r#"{"command":"touch bad.txt"}"# },
+                ]
+                let job = Job { id, who: OWNER, purpose: .Inspect, model, tools: calls, started: 1,
+                    children: Vec.new_linear<std.sys.IoChild>() }
+                defer close_job(move job)
+                let opts = effective_settings(db, id, cfg.folder, job.purpose)
+                for _ in 0..3 {
+                    assert handle_tool(mut db, i, mut job, mut scans, opts, cfg, 4)
+                    assert job.flow.dialogs.is_empty()
+                    assert job.children.is_empty()
+                    assert job.lastFailed
+                }
+                assert job.next == 3
+                assert db.places[i].conversation.len() == 3
+                for msg in db.places[i].conversation {
+                    assert msg.error && msg.text.contains("disabled")
+                }
+                assert !(std.sys.Fs.exists("/work/bad.txt") ?? false)
+                assert !db.places[i].plan.active && db.places[i].plan.document == 0
+            }
+        }
+    }
+}
+
+test "steering to inspect cancels a waiting approval and refuses widening" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            let db = fresh("Owner", "/work", 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Race" }, 2)?
+            let i = locate(db, id)?
+            db.places[i].running = true
+            begin_login(mut db, OWNER, "desktop", 2)
+            let login = db.logins[0].id
+            std.sys.Fs.make_dir_all("/site")?
+            let cfg = Config { dir: "/site", folder: "/work" }
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: cfg.clone() }
+            defer close_runtime(move rt)
+            let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+            let flow = Flow { tool: "write", dialogs: [Dialog { id: "approval", method: "confirm", title: "Allow write?", message: "Write" }] }
+            let call = Call { name: "write", id: "c1", args: r#"{"path":"raced.txt","content":"x"}"# }
+            rt.jobs.push_linear(Job { id, who: OWNER, purpose: .Code, model, flow, started: 1, tools: [call],
+                children: Vec.new_linear<std.sys.IoChild>() })
+            control(mut rt, OWNER, Action { op: "steer", id, text: "Just review without editing", purpose: "inspect" }, 3, login)?
+            // Old approval dialog must now be rejected.
+            assert (try control(mut rt, OWNER, Action { op: "dialog", id, name: "approval", flag: true }, 4, login)).is_err()
+            // Cannot widen back to code in the same turn.
+            assert (try control(mut rt, OWNER, Action { op: "steer", id, text: "Now edit it", purpose: "code" }, 5, login)).is_err()
+            let job = rt.jobs.pop_linear() ?? fail missing()
+            defer close_job(move job)
+            assert job.purpose == .Inspect
+            assert handle_tool(mut rt.db, i, mut job, mut rt.scans, effective_settings(rt.db, id, cfg.folder, job.purpose), cfg, 6)
+            assert job.lastFailed
+            assert !(std.sys.Fs.exists("/work/raced.txt") ?? false)
         }
     }
 }

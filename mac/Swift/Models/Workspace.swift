@@ -49,6 +49,7 @@ package struct Entry: Decodable, Identifiable {
     package let id, author, time: UInt64
     package let name, kind, text, detail: String
     package var delivery: String?
+    package var purpose: String?
     package var deliveryTitle: String? {
         switch delivery {
         case "queued": "Queued"
@@ -60,7 +61,7 @@ package struct Entry: Decodable, Identifiable {
         }
     }
     package var date: Date { Date(timeIntervalSince1970: Double(time) / 1000) }
-    package init(id: UInt64, author: UInt64, time: UInt64, name: String, kind: String, text: String, detail: String, delivery: String? = nil) {
+    package init(id: UInt64, author: UInt64, time: UInt64, name: String, kind: String, text: String, detail: String, delivery: String? = nil, purpose: String? = nil) {
         self.id = id
         self.author = author
         self.time = time
@@ -69,6 +70,7 @@ package struct Entry: Decodable, Identifiable {
         self.text = text
         self.detail = detail
         self.delivery = delivery
+        self.purpose = purpose
     }
 }
 
@@ -140,11 +142,12 @@ package struct Snapshot: Decodable {
         package let partial, tool, progress: String
         package var turn: String?
         package let model: String?
+        package let purpose: String?
         package let waitingForModel: Bool?
         package let dialogs: [Decision]
         package let approvalMs: UInt64?
         private let received = ContinuousClock.now
-        private enum CodingKeys: String, CodingKey { case partial, tool, progress, turn, dialogs, approvalMs, model, waitingForModel }
+        private enum CodingKeys: String, CodingKey { case partial, tool, progress, turn, dialogs, approvalMs, model, purpose, waitingForModel }
 
         package func waitLabel(seconds: Int) -> String? {
             guard seconds >= 3, turn?.isEmpty == false, dialogs.isEmpty, tool.isEmpty, partial.isEmpty, progress.isEmpty else { return nil }
@@ -220,6 +223,7 @@ package struct Snapshot: Decodable {
     package let append: Bool?
     package let capabilities: [String]?
     package var supportsProjectSearch: Bool { capabilities?.contains("project-search") == true }
+    package var supportsInspect: Bool { capabilities?.contains("inspect") == true }
 
     // Merge only the projection held by this window. A full response replaces
     // the tree, including items removed by a grant or server change.
@@ -336,19 +340,26 @@ package struct Snapshot: Decodable {
 
 package enum Audience: String, Codable {
     case request = "Request a run"
+    case requestInspect = "Request inspection"
     case requestPlan = "Request a plan"
     case agent = "Ask agent"
+    case inspect = "Inspect"
     case team = "Message team"
     case steer = "Steer agent"
+    case steerInspect = "Steer · Inspect"
     case followUp = "Queue follow-up"
-    package var isRequest: Bool { self == .request || self == .requestPlan }
-    package var duringTurn: Bool { self == .steer || self == .followUp }
+    package var isRequest: Bool { self == .request || self == .requestInspect || self == .requestPlan }
+    package var isAgent: Bool { self == .agent || self == .inspect }
+    package var isInspect: Bool { self == .inspect || self == .requestInspect || self == .steerInspect }
+    package var duringTurn: Bool { self == .steer || self == .steerInspect || self == .followUp }
 
     package var hint: String {
         switch self {
         case .agent: "Everyone in the session can read your prompt. Session history may reach the provider."
+        case .inspect, .steerInspect: "Read-only inspection. Writes, edits and Bash are disabled. No plan document is created."
         case .team: "Everyone in the session can read this message. It isn’t sent as a prompt. Session history may reach the provider later."
         case .request: "Everyone in the session can read this request. Someone with machine access must approve it."
+        case .requestInspect: "Everyone in the session can read this request. Someone with machine access must approve read-only inspection (writes, edits and Bash disabled)."
         case .requestPlan: "Everyone in the session can read this request. Someone with machine access must approve read-only planning."
         case .steer: "Guide the next step and skip pending tool calls."
         case .followUp: "Send after the current turn finishes."
@@ -395,15 +406,20 @@ package struct Draft: Equatable {
     }
 
     package func deliveryProblem(in state: Snapshot) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inspectCommand = trimmed == "/inspect" || trimmed.hasPrefix("/inspect ") || trimmed.hasPrefix("/inspect\n") || trimmed.hasPrefix("/inspect\t")
+        if (audience.isInspect || inspectCommand) && !state.supportsInspect {
+            return "This server does not support read-only inspection. Update the server or choose another mode."
+        }
         if audience.isRequest && !state.canRequest { return "Your access changed. Review the destination before sending." }
         if audience.isRequest && !attachments.isEmpty { return "Remove attachments before requesting a run." }
-        if (audience == .agent || audience.duringTurn) && !state.canReview {
+        if (audience.isAgent || audience.duringTurn) && !state.canReview {
             return "Agent access changed. Choose a destination for this draft."
         }
         if audience.duringTurn && (state.current?.running != true || targetTurn != state.live.turn || targetTurn == nil) {
             return "That turn ended. Choose where to send this text."
         }
-        if audience == .agent {
+        if audience.isAgent {
             if state.current?.running == true {
                 return "Wait for the turn to finish, or choose Steer agent or Queue follow-up for text only."
             }

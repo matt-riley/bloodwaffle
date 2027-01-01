@@ -26,9 +26,15 @@ function reviewedModel(target) {
   };
 }
 
+function optionalPurpose(purpose, allowed) {
+  if (purpose === undefined) return {};
+  required(allowed.includes(purpose), "Unknown run mode.");
+  return { purpose };
+}
+
 export function promptRequest(
   op,
-  { id, text, requestId, target, revision, model, thinking, files },
+  { id, text, requestId, target, revision, model, thinking, files, purpose },
 ) {
   required(op === "prompt" || op === "plan");
   required(!files || files.length <= 8, "Attach up to eight items.");
@@ -36,6 +42,7 @@ export function promptRequest(
     op,
     ...sendFields(id, text, requestId),
     ...reviewedModel(target),
+    ...optionalPurpose(purpose, op === "plan" ? ["plan"] : ["code", "inspect"]),
   };
   if (revision) {
     required(revision.subject && revision.version);
@@ -49,7 +56,7 @@ export function promptRequest(
   return body;
 }
 
-export function approvalRequest(target, event) {
+export function approvalRequest(target, event, purpose) {
   return {
     op: event === undefined ? "approve-plan" : "approve",
     ...reviewedModel(target),
@@ -58,16 +65,24 @@ export function approvalRequest(target, event) {
     serial: target.document,
     version: target.version,
     flag: target.planning,
+    ...(event !== undefined && optionalPurpose(purpose, ["code", "inspect"])),
   };
 }
 
-export function turnRequest(op, { id, turn, name, flag, text, requestId }) {
+export function turnRequest(
+  op,
+  { id, turn, name, flag, text, requestId, purpose },
+) {
   required(turn, "Review the current turn.");
   const body = { op, id, token: turn };
   switch (op) {
     case "steer":
     case "follow_up":
-      return { ...body, ...sendFields(id, text, requestId) };
+      return {
+        ...body,
+        ...sendFields(id, text, requestId),
+        ...optionalPurpose(purpose, ["code", "inspect"]),
+      };
     case "abort":
       return body;
     case "dialog":

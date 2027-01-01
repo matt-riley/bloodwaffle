@@ -21,9 +21,17 @@ extension NativeIntegration {
         for starter in PromptStarter.allCases {
             store.insertStarter(starter)
             precondition(store.draft?.text == starter.prompt)
+            precondition(store.draft?.audience == (starter.selectsInspect ? .inspect : .agent))
             store.draft?.text = "keep"
             store.insertStarter(starter)
             precondition(store.draft?.text == "keep")
+            store.discardComposer()
+        }
+        // Verify Inspect submission carries purpose: "inspect" and refuses older servers.
+        if let state = store.detail, let current = state.current {
+            store.insertStarter(.review)
+            let cmd = try store.draft!.submission(text: PromptStarter.review.prompt, item: current, state: state, instance: store.instance, requestId: "inspect-mac-1")
+            precondition(cmd.op == "prompt" && cmd.purpose == "inspect")
             store.discardComposer()
         }
         let menu = PromptSuggestions()

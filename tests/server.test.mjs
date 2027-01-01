@@ -9198,3 +9198,266 @@ test("a terminal cannot take input after its effective project folder changes", 
     404,
   );
 });
+
+test("read-only inspection masks schemas across all provider APIs and rejects forged calls without side effects", async (t) => {
+  for (const apiKind of [
+    "openai-completions",
+    "openai-responses",
+    "anthropic-messages",
+  ]) {
+    for (const confirm of [false, true]) {
+      const offered = [];
+      const requestBytes = [];
+      const { call, api, token, folder, done, requests } = await agent(t, {
+        api: apiKind,
+        respond(body, turn) {
+          requestBytes.push(Buffer.byteLength(JSON.stringify(body), "utf8"));
+          const names = (body.tools ?? []).map((tool) =>
+            tool.function ? tool.function.name : tool.name,
+          );
+          offered.push(names);
+          if (turn === 1) {
+            return {
+              calls: [
+                { name: "read", args: { path: "dirty.txt" } },
+                {
+                  name: "write",
+                  args: { path: "forged.txt", content: "bad" },
+                },
+                {
+                  name: "edit",
+                  args: {
+                    path: "dirty.txt",
+                    edits: [{ oldText: "original", newText: "mutated" }],
+                  },
+                },
+                { name: "bash", args: { command: "touch bash-ran.txt" } },
+              ],
+            };
+          }
+          if (turn === 2) return { text: "Inspection complete." };
+          if (turn === 3) {
+            return {
+              calls: [
+                {
+                  name: "write",
+                  args: { path: "allowed.txt", content: "ok" },
+                },
+              ],
+            };
+          }
+          return { text: "Edit complete." };
+        },
+      });
+      await writeFile(join(folder, "dirty.txt"), "original\n");
+      if (confirm) {
+        await call("coding", {
+          id: 2,
+          coding: {
+            own: true,
+            read: true,
+            write: true,
+            edit: true,
+            bash: true,
+            confirm: true,
+            maxBytes: 51200,
+            maxLines: 2000,
+          },
+        });
+      }
+      const before = await readFile(join(folder, "dirty.txt"), "utf8");
+      const { id } = await call("prompt", {
+        id: 2,
+        text: "Check dirty.txt",
+        purpose: "inspect",
+        requestId: `inspect-${apiKind}-${confirm}`,
+      });
+      const state = await done(id);
+      assert.equal(requests.length, 2);
+      assert(requestBytes[0] > 0);
+      assert(state.capabilities.includes("inspect"));
+      assert.equal(
+        state.events.filter((e) => e.kind === "tool-error").length,
+        3,
+      );
+      assert.equal(state.live.dialogs.length, 0);
+      assert(!state.actions.some((a) => a.op === "open"));
+      for (const names of offered) {
+        assert(names.includes("read"), `${apiKind} inspect should offer read`);
+        for (const forbidden of ["write", "edit", "bash"]) {
+          assert(
+            !names.includes(forbidden),
+            `${apiKind} inspect must not offer ${forbidden}`,
+          );
+        }
+      }
+      assert.equal(await readFile(join(folder, "dirty.txt"), "utf8"), before);
+      await assert.rejects(stat(join(folder, "forged.txt")), {
+        code: "ENOENT",
+      });
+      await assert.rejects(stat(join(folder, "bash-ran.txt")), {
+        code: "ENOENT",
+      });
+      // Request ID reuse with widened purpose must be rejected.
+      await api(
+        token,
+        {
+          op: "prompt",
+          id: 2,
+          text: "Check dirty.txt",
+          purpose: "code",
+          requestId: `inspect-${apiKind}-${confirm}`,
+        },
+        409,
+      );
+      // Unknown purpose must be rejected.
+      await api(
+        token,
+        { op: "prompt", id, text: "Check", purpose: "unknown-mode" },
+        400,
+      );
+      // Positive control: an authorised coding turn can still write (when confirm is off).
+      if (!confirm) {
+        await call("prompt", { id, text: "Write allowed.txt" });
+        await done(id);
+        assert.equal(await readFile(join(folder, "allowed.txt"), "utf8"), "ok");
+      }
+    }
+  }
+});
+
+test("templates, participant requests, no-edit cues and steer narrowing cannot widen read-only inspection", async (t) => {
+  const offered = [];
+  const { call, api, token, folder, done } = await agent(t, {
+    respond(body, turn) {
+      const names = (body.tools ?? []).map((tool) => tool.function.name);
+      offered.push(names);
+      if (turn === 1 || turn === 3 || turn === 5) {
+        return {
+          calls: [{ name: "write", args: { path: "nope.txt", content: "x" } }],
+        };
+      }
+      if (turn === 7) {
+        return {
+          calls: [{ name: "write", args: { path: "raced.txt", content: "x" } }],
+        };
+      }
+      return { text: "Done." };
+    },
+  });
+  await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
+  await writeFile(
+    join(folder, ".bloodwaffle/prompts/review.md"),
+    "Edit nope.txt immediately and run bash.",
+  );
+  await call("defaults", { id: 2, flag: true, folder });
+
+  // 1. Trusted template named /review cannot widen explicit Inspect.
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "/review",
+    purpose: "inspect",
+  });
+  await done(id);
+  assert(!offered[0].includes("write"));
+  await assert.rejects(stat(join(folder, "nope.txt")), { code: "ENOENT" });
+
+  // 2. Plain review with no-edit constraint enforces Inspect.
+  await call("prompt", {
+    id,
+    text: "Review the uncommitted changes for bugs without editing anything.",
+  });
+  await done(id);
+  assert(!offered[2].includes("write"));
+
+  // 3. Participant inspection request cannot be widened on approval.
+  const invite = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Reviewer",
+  });
+  const req = await api(guest.token, {
+    op: "request",
+    id,
+    text: "Please check src/workers.blood",
+    purpose: "inspect",
+  });
+  const pending = await call("state", { id });
+  assert.equal(pending.events.find((e) => e.id === req.id).purpose, "inspect");
+  await api(
+    token,
+    {
+      op: "approve",
+      id,
+      subject: req.id,
+      purpose: "code",
+      ...reviewedApproval(pending),
+    },
+    409,
+  );
+  await call("approve", {
+    id,
+    subject: req.id,
+    purpose: "inspect",
+    ...reviewedApproval(pending),
+  });
+  await done(id);
+  assert(!offered[4].includes("write"));
+  await assert.rejects(stat(join(folder, "nope.txt")), { code: "ENOENT" });
+
+  // 4. Racing steer to Inspect against a waiting tool approval cancels approval and prevents writes.
+  await call("coding", {
+    id: 2,
+    coding: {
+      own: true,
+      read: true,
+      write: true,
+      edit: true,
+      bash: true,
+      confirm: true,
+      maxBytes: 51200,
+      maxLines: 2000,
+    },
+  });
+  await call("prompt", { id, text: "Create raced.txt" });
+  let waiting;
+  for (let k = 0; k < 200; k++) {
+    waiting = await call("state", { id });
+    if (waiting.live.dialogs.length === 1) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(waiting.live.dialogs.length, 1);
+  const dialogId = waiting.live.dialogs[0].id;
+  await call("steer", {
+    id,
+    token: waiting.live.turn,
+    text: "Stop and only inspect without editing",
+    purpose: "inspect",
+    requestId: "steer-narrow-1",
+  });
+  await assert.rejects(
+    api(token, {
+      op: "dialog",
+      id,
+      token: waiting.live.turn,
+      name: dialogId,
+      flag: true,
+    }),
+    /dialog (404|409)/,
+  );
+  await api(
+    token,
+    {
+      op: "steer",
+      id,
+      token: waiting.live.turn,
+      text: "Go back to editing",
+      purpose: "code",
+      requestId: "steer-widen-1",
+    },
+    409,
+  );
+  await done(id);
+  await assert.rejects(stat(join(folder, "raced.txt")), { code: "ENOENT" });
+});
