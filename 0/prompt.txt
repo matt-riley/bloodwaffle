@@ -1,0 +1,95 @@
+[45] tool send_message call: {"target":"shell02","message":"REDACTED"}
+
+[46] tool exec call: await eval(load('write'))('../base/tests/nav02.mjs',`import test from 'node:test';
+import {agent, repository} from './fixture.mjs';
+import * as pw from 'playwright';
+import {join} from 'node:path';
+import {writeFile} from 'node:fs/promises';
+test("synthetic matched navigation and search", async t=>{
+ const {base,token,call,done,folder}=await agent(t,{respond:()=>({text:"## Packaging review\\n\\nTwo checks passed. The archive still needs a local run.\\n\\n- [x] Compare the release notes\\n- [ ] Rebuild the test project\\n\\nPlease confirm the local result before publishing."})});
+ await repository(folder);
+ await writeFile(join(folder,"presentation.md"),"Add the draft release notes.");
+ const spaces = [2];
+ for(const name of ["Design","Distribution"]) spaces.push((await call("create",{id:1,kind:"project",name})).id);
+ for(const id of spaces){
+  for(const name of ["Archive","Publishing notes","Review","Packaging review","Contributors","Type specimens","Documentation","Issue cleanup"]){
+    await call('message',{id,kind:'session',text:name,requestId:crypto.randomUUID()});
+  }
+ }
+ const {id}=await call('prompt',{id:2,text:"Check the packaging notes"});
+ await done(id);
+ const engine=process.env.BW_BROWSER || 'chromium',browser=await pw[engine].launch();
+ t.after(()=>browser.close());
+ const root=join(process.env.BW_SHOTS,engine);
+ const metrics=[];
+ const btn=(p,name)=>p.getByRole("button",{name,exact:true});
+ for(const colorScheme of ['light','dark']){
+ const p=await browser.newPage({colorScheme,locale:'en-GB',timezoneId:'UTC',reducedMotion:'reduce',deviceScaleFactor:1});
+ p.setDefaultTimeout(7500);
+ await p.addInitScript(tok=>localStorage.setItem('bloodwaffle.auth',tok),token);
+ await p.goto(base+'/#'+id);
+ await p.locator('.entry.assistant').first().waitFor();
+ await p.locator('#prompt').fill('Review the archive locally.\\nKeep the original file.');
+ async function snap(state){
+ for (const [width,height] of [[320,568],[390,844],[820,1024],[1024,768],[1200,820],[1440,900]]){
+ await p.setViewportSize({width,height});
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+ metrics.push({width,height,colorScheme,state,...await p.evaluate(()=>Object.fromEntries(['#bar','#rail','#room','#panel','#panelbody','#prompt','#query','#results','#modal'].map(s=>{const el=document.querySelector(s);if(!el)return [s,null];const {x,y,width,height}=el.getBoundingClientRect();return [s,{x,y,width,height,overflow:el.scrollWidth-el.clientWidth}]})))});
+ await p.screenshot({path:join(root,state+'-'+colorScheme+'-'+width+'.png'),animations:'disabled',style:'.author time, .author small { visibility:hidden }'});
+ }}
+ await snap("workspace");
+ await btn(p,"Files").click();
+ await btn(p,"Changes").click();
+ await p.locator('[data-act=patch]').first().waitFor();
+ await snap("review");
+ await btn(p,"Close panel").click();
+ await p.locator("#panel").waitFor({state:"hidden"});
+ await p.keyboard.press("Control+k");
+ await p.locator("#query").fill("Packaging review");
+ await p.locator("#results button").first().waitFor();
+ await snap("search");
+ await p.locator("#query").fill("No matches here");
+ await p.locator("#searchHint").filter({hasText:/No (matches|results)/i}).waitFor();
+ await snap("none");
+ await p.keyboard.press("Escape");
+ await btn(p,"Hide sidebar").click();
+ await snap("hidden");
+ }
+ await writeFile(join(root,"metrics.json"), JSON.stringify({version:browser.version(),metrics},null,2));
+});`)
+await eval(load('probe'))('nav02','nav-pre','../baseline02/bloodwaffle')
+await eval(load('sh'))('head -20 ../pane-red-chromium.log')
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "cd ../base; mkdir -p ../nav-pre; export BW_BINARY=\"$PWD/../baseline02/bloodwaffle\" BW_SHOTS=\"$PWD/../nav-pre\"; for engine in chromium webkit; do BW_BROWSER=$engine node --test tests/nav02.mjs > ../nav-pre-$engine.log 2>&1 & done; wait; grep -E '✖|ℹ pass|ℹ fail|overflow' ../nav-pre-*.log | head -15"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
