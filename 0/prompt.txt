@@ -1,0 +1,182 @@
+[102] assistant: The credential tests now cover saved events, model requests, live progress, approval text, and provider errors. Two malformed-quote cases still fail, so I’ll fix those before opening that PR. I’ll also use the guide bundled with the pinned Blood compiler for the storage and file work.
+
+[103] tool exec call: await eval(load("wd"))("credentials",`cat ~/.local/share/mise/installs/github-anomalyco-blood/0.0.23/share/skill/SKILL.md | head -180; sed -n '3750,3855p' tests/server.test.mjs; sed -n '257,355p' src/credentials.blood; cat src/commands.blood | head -113; rg -n 'credential_label|inspect_credentials\\(|inspect_arguments|obvious_secret|safe_result\\(' src | head -90; ls -la | head -33`)
+
+[104] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+---
+name: blood
+description: Write, test and ship Blood code, or work on the Blood compiler. Use when a task touches `.blood` files, a `package.blood` or `workspace.blood`, a Blood store directory, `@derive`, the compiler under `compiler/`, or a Blood diagnostic that needs decoding.
+---
+
+# Blood
+
+Store-backed `.blood` language (`.blood/store` else `.blood/store-main`; `--db DIR` / `$BLOOD_DB`). Verdicts auto-sync disk edits on the default branch unless `--frozen`.
+
+- **Inner loop:** edit, run `blood test` (skip `check`/`lint`; checks selected tests & what they reach; may skip untested `main()`).
+- **Finish gate (once at end):** `blood check` + `blood lint` (plus `blood build` for binaries).
+- **Compiler/repo work:** see `AGENTS.md`, `docs/compiler-workflow.md`, `docs/style.md`, `docs/invariants.md`.
+
+> **Pre-alpha:** No back-compat before 1.0. Crypto (`std.crypto`, `std.hash` BLAKE3, `pkg/bls`, `pkg/jwt`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`) and TLS (`pkg/tls`, `pkg/tls/io`, `pkg/http/tls`) are unaudited — **not for production**.
+
+The `v0.0.23` snapshot matches the syntax below.
+
+## Write this
+
+| Write | Not |
+|---|---|
+| `pub` exported items/fields; `priv` hidden | bare new items |
+| `@derive(Copy)` / `linear struct` | `copy struct` |
+| `let i: u64 = 0`; `i += 1` | `let mut` |
+| `loop (i: u64 = 0) { ... continue(i + 1) }` | `recur(..)` |
+| `provide { std.mem.Arena } { .. }` | `region { .. }` |
+| `s.len()`, `v.len()`, `m.len()` | `s.len` |
+| `get_view` / `get_cloned` (`get` fails, `[i]` traps) | `v.get(i)?` |
+| `dbg(expr)` (stderr; banned in external deps) | ad-hoc prints |
+| `std.sys.Stdio.write_out(s)?` (in `Host`) | `std.os.print` (needs FFI) |
+| `pub fn main() -> u8`: the exit status | `std.os.exit(1)` (needs FFI) |
+| `std.os.args()[0]`: the first argument, not the program's name | `std.os.<truncated omitted_approx_tokens="8069" />ckerignore
+-rw-r--r--@  1 mattriley  wheel       92 Dec 29 22:12 .git
+-rw-r--r--@  1 mattriley  wheel       33 Dec 29 22:12 .gitattributes
+drwxr-xr-x@  4 mattriley  wheel      128 Dec 29 22:12 .github
+-rw-r--r--@  1 mattriley  wheel      355 Dec 29 22:12 .gitignore
+-rw-r--r--@  1 mattriley  wheel       19 Dec 29 22:12 .release-please-manifest.json
+-rw-r--r--@  1 mattriley  wheel     8077 Dec 29 22:12 CHANGELOG.md
+-rw-r--r--@  1 mattriley  wheel     2421 Dec 29 22:12 Dockerfile
+-rw-r--r--@  1 mattriley  wheel     1067 Dec 29 22:12 LICENSE
+-rw-r--r--@  1 mattriley  wheel    26882 Dec 29 22:12 README.md
+-rwxr-xr-x@  1 mattriley  wheel  5062424 Dec 29 22:15 bloodwaffle
+drwxr-xr-x@  3 mattriley  wheel       96 Dec 29 22:14 build
+-rw-r--r--@  1 mattriley  wheel      599 Dec 29 22:12 compose.yaml
+drwxr-xr-x@  8 mattriley  wheel      256 Dec 29 22:12 docs
+drwxr-xr-x@  8 mattriley  wheel      256 Dec 29 22:12 mac
+-rw-r--r--@  1 mattriley  wheel       44 Dec 29 22:12 mise.toml
+lrwxr-xr-x@  1 mattriley  wheel       69 Dec 29 22:12 node_modules -> /Users/mattriley/Documents/projects/personal/bloodwaffle/node_modules
+drwxr-xr-x@  3 mattriley  wheel       96 Dec 29 22:12 notices
+-rw-r--r--@  1 mattriley  wheel     3354 Dec 29 22:12 package-lock.json
+-rw-r--r--@  1 mattriley  wheel     1194 Dec 29 22:12 package.blood
+-rw-r--r--@  1 mattriley  wheel      718 Dec 29 22:12 package.json
+-rw-r--r--@  1 mattriley  wheel     3872 Dec 29 22:12 package.lock
+-rw-r--r--@  1 mattriley  wheel      480 Dec 29 22:12 release-please-config.json
+drwxr-xr-x@  3 mattriley  wheel       96 Dec 29 22:12 script
+drwxr-xr-x@ 12 mattriley  wheel      384 Dec 29 22:12 scripts
+drwxr-xr-x@ 47 mattriley  wheel     1504 Dec 29 22:16 src
+drwxr-xr-x@ 47 mattriley  wheel     1504 Dec 29 22:12 tests
+-rw-r--r--@  1 mattriley  wheel        6 Dec 29 22:12 version.txt
+drwxr-xr-x@ 10 mattriley  wheel      320 Dec 29 22:15 web
+
+[105] tool exec call: await eval(load('wd'))('credentials',`tail -n +181 ~/.local/share/mise/installs/github-anomalyco-blood/0.0.23/share/skill/SKILL.md | head -68; sed -n '348,430p' src/guardrail.blood; blood test -k 'quoted authentication'`,{yield_time_ms:500,max_output_tokens:1850})
+
+[106] tool exec result: Script completed
+Wall time 0.7 seconds
+Output:
+
+{"chunk_id":"49a3cb","wall_time_seconds":0.509834708,"session_id":74993,"original_token_count":1968,"output":"Warning: truncated output (original token count: 1968)\nTotal output lines: 127\n\n    rm -rf \"$tmp\" || :\n    return \"$rc\"\n  }\n  trap cleanup EXIT\n  archive=\"blood-$ver-$host.tar.gz\"\n  base=\"https://github.com/anomalyco/blood/releases/download/v$ver\"\n  curl -fsSL \"$base/$archive\" -o \"$tmp/$archive\" || exit 1\n  curl -fsSL \"$base/SHA256SUMS.txt\" -o \"$tmp/SHA256SUMS.txt\" || exit 1\n  (\n    cd -- \"$tmp\" || exit 1\n    grep \"  $archive\\$\" SHA256SUMS.txt > archive.sha256 || exit 1\n    if command -v sha256sum >/dev/null; then sha256sum -c archive.sha256 || exit 1\n    else shasum -a 256 -c archive.sha256 || exit 1; fi\n  ) || exit 1\n  mkdir \"$tmp/install\" || exit 1\n  tar -xzf \"$tmp/$archive\" -C \"$tmp/install\" || exit 1\n  if [ ! -x \"$tmp/install/blood\" ] ||\n     [ ! -s \"$tmp/install/std-store/sysroot.k2\" ]; then\n    echo \"expected blood and its standard library at the archive root\" >&2\n    exit 1\n  fi\n  mv \"$tmp/install\" \"$dir\" || exit 1\n); [ $? -eq 0 ] && export PATH=\"$HOME/.local/blood:$PATH\" && \"$HOME/.local/blood/blood\" --version\n```\n\nIntel macOS is a cross-compilation target only. `blood guide` prints a\ncanonical package, the workflow and the core laws on one screen.\n\n## Where to read next\n\n| Need | Read |\n|---|---|\n| One topic, offline | `blood guide packages\\|ffi\\|effects\\|bytes\\|concurrency\\|testing\\|ui\\|perf` |\n| A `std` function | The signatures above first. Then, inside a project, `blood map --sig 'std.text.*'` for a module, or `blood map --sig 'std.*gzip*'` to <truncated omitted_approx_tokens="1132" />ed credentials never reach the history\" {\n    for text in [r#\"const prefix = \"api_key=\"; const param = 'password=';\"#, \"password==value\", \"password=\", \"api_key = REDACTED {\n        assert safe_result(text) == text\n        assert !obvious_secret(text)\n    }\n    let escaped = r#\"{\"path\":\"sample\",\"edits\":[{\"oldText\":\"original\",\"newText\":\"first\\n\\uREDACTED\\nlast\"}]}\"#\n    let filtered = inspect_arguments(escaped)\n    assert filtered.level == REFUSE\n    assert filtered.text == r#\"{\"path\":\"sample\",\"edits\":[{\"oldText\":\"original\",\"newText\":\"first\\n[redacted]\\nlast\"}]}\"#\n    let named = inspect_arguments(r#\"{\"path\":\"sample\",\"content\":\"api_key=REDACTED    assert named.level == REVIEW && !named.text.contains(\"sensitive\")\n    assert safe_result(\"password=example==\") == \"password=[redacted]\"\n    assert safe_result(\"--token=sample --password value\") == \"--token=[redacted] --password [redacted]\"\n    assert safe_result(\"plain\\n-----BEGIN EC PRIVATE KEY-----\\nincomplete\") == \"plain\\n[redacted]\"\n}\nblood: ignoring cache directory \"/Users/mattriley/.cache/blood\" (is not writable); using \"/tmp/blood-cache-501\"\nblood: ignoring cache directory \"/Users/mattriley/.cache/blood/toolchain\" (is not writable); using \"/tmp/blood-cache-501/toolchain\"\nblood: ignoring cache directory \"/Users/mattriley/.cache/blood\" (is not writable); using \"/tmp/blood-cache-501\"\nblood: ignoring cache directory \"/Users/mattriley/.cache/blood\" (is not writable); using \"/tmp/blood-cache-501\"\nblood: ignoring cache directory \"/Users/mattriley/.cache/blood/toolchain\" (is not writable); using \"/tmp/blood-cache-501/toolchain\"\n"}
+
+[107] tool exec call: await eval(load('poll'))(74993,{max_output_tokens:300})
+await eval(load('wd'))('credentials',`sed -n '326,352p' src/guardrail.blood; git rev-parse --show-toplevel; rg -n 'credential|secret|mask' docs/features.md`)
+
+[108] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+[1,"blood: ignoring cache directory \"/Users/mattriley/.cache/blood/toolchain\" (is not writable); using \"/tmp/blood-cache-501/toolchain\"\nblood: ignoring cache directory \"/Users/mattriley/.cache/blood/toolchain\" (is not writable); using \"/tmp/blood-cache-501/toolchain\"\nblood: ignoring cache directory \"/Users/mattriley/.cache/blood/toolchain\" (is not writable); using \"/tmp/blood-cache-501/toolchain\"\nblood: ignoring cache directory \"/Users/mattriley/.cache/blood/toolchain\" (is not writable); using \"/tmp/blood-cache-501/toolchain\"\nquery-v2 test scope=workspace\nbloodwaffle.quoted authentication headers stop at the enclosing quote and mask unterminated values (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in bloodwaffle:bloodwaffle.quoted authentication headers stop at the enclosing quote and mask unterminated values#f16a3cd37630 (src/credentials.blood:339)\n\n  rerun: blood test 'bloodwaffle.quoted authentication headers stop at the enclosing quote and mask unterminated values' --engine native\nlisted=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0\n"]
+        if delimiter || (quote == 0 && (c == 39 || c == 34)) || (quote != 0 && quote == c) {
+            if at < i { token.push(command[at..i]) }
+            at = i+1
+            if delimiter {
+                if !token.is_empty() && !words.contains(token) { words.push(token.clone()) }
+                token = ""
+            } else { quote = if quote == 0 { c } else { 0u8 } }
+        }
+        if words.len() > 256 { break }
+    }
+    if at < bytes.len { token.push(command[at..]) }
+    if !token.is_empty() && !words.contains(token) { words.push(token) }
+    words
+}
+
+fn tool_risk(call: Call, opts: Settings, cfg: Config) -> Risk needs { Native, std.sys.Fs } {
+    let dir = cfg.dir
+    if (canonical(op<truncated omitted_approx_tokens="564" />agent instructions and unfamiliar shell commands require an explicit decision. Inspect the reason and arguments before approving. The agent cannot approve its own call.
+106:The server blocks writes containing recognised key formats. An assignment that might contain a credential prompts for review. Previews and tool results mask sensitive values with `[redacted]`. Decline the request if you cannot verify the intended change. The checks can miss secrets and cannot interpret every shell command. Keep secrets out of the project.
+108:The agent must read an existing file before replacing or editing it. Bloodwaffle compares its content with the session's last observation and checks again before publishing a replacement. If another editor changes it, the agent must read it again. A partial or masked read permits targeted edits only. The agent cannot write a redaction placeholder. A replacement must preserve the file owner, group and permissions or the operation fails. New files use exclusive creation. This protection applies to the built-in file tools. Shell processes can write independently.
+116:After code edits, **Verification** lists relevant check commands and their exit results. Another code edit invalidates earlier checks. A passing syntax check only establishes that the command exited successfully. An unrelated command, a masked failure like `test-command || true` or a command launched in the background cannot establish a pass.
+137:SwiftUI recognizes the exact UTF-8 bytes of the built-in checklist in `web/widgets.js`. Even a whitespace change switches to source inspection. The Mac app never interprets HTML or runs widget scripts. Its controls can only add tasks and change checkboxes. They cannot send messages, request agent work, read credentials, pick paths or save files.
+170:| Planning and tool policy | `src/planning.blood`, `guardrail.blood`, `credentials.blood` |
+
+[109] tool exec call: await eval(load('ap'))('credentials',String.raw`*** Update File: src/credentials.blood
+@@
+-        if quote != 0 && bytes[end] == quote { break }
++        if quote != 0 && bytes[end] == quote {
++            // An unescaped quote in the middle of a parameter is not
++            // a reliable boundary. Withhold the remaining line.
++            if end + 1 == bytes.len { break }
++            let next = bytes[end + 1]
++            if std.text.is_ascii_space(next) || next == ',' || next == '}' || next == ']' || next == ')' || next == ';' { break }
++            quote = 0
++        }
+@@
+-            if quoted { end -= 1 }
++            if quoted {
++                end -= 1
++                // A log line can contain a JSON-encoded header map.
++                // Treat a quoted key inside it as sensitive too.
++                while end > 0 && bytes[end-1] == 92 { end -= 1 }
++            }
+@@
+-            let auth = label == "authorization" || label == "proxy-authorization" || label == "proxy_authorization"
+-            if auth || label == "x-api-key" || label == "x-auth-token" || label == "x-access-token" {
++            let auth = label == "authorization" || label.ends_with("-authorization") || label == "proxy_authorization"
++            if auth || label.starts_with("x-") {`)
+store('cmd',`async(name,cmd,params={})=>{let v=await tools.exec_command({cmd,workdir:eval(load('dir'))(name),...params});text(v.session_id?v:[v.exit_code,v.output]);return v}`)
+store('log',`async(name,checks,label,params={})=>{let log=load('tmp')+'/'+label+'.log';return eval(load('cmd'))(name,'( '+checks+' ) > '+log+' 2>&1; result=$?; grep -v "ignoring cache directory" '+log+' | tail -25; exit "$result"',{yield_time_ms:250,max_output_tokens:900,...params})}`)
+await eval(load("log"))("credentials","blood test -k 'authentication headers'","headers")
+
+[110] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{}
+{"chunk_id":"f9c378","wall_time_seconds":0.25159775,"session_id":26037,"original_token_count":0,"output":""}
+
+[111] tool exec call: store("new",`async(name,branch,ref="origin/main")=>{let path=eval(load('dir'))(name);let git=eval(load("git"));let r=await git('git worktree add --no-track -b '+branch+' '+path+' '+ref,'May I create an isolated local Git worktree for '+branch+'? The sandbox protects shared Git metadata.');if(r.exit_code===0)await eval(load('cmd'))(name,'ln -s '+load('path')+'/node_modules node_modules')}`)
+await Promise.all([eval(load("new"))("catalog","fix/reviewed-model-catalog"),eval(load("status"))([223]),eval(load("poll"))(26037,{max_output_tokens:500})])
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3d8-ca5f-7b63-a929-2f4c4f6457ae
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "git worktree add --no-track -b fix/reviewed-model-catalog /private/tmp/bw66.PVOkSk/catalog origin/main"
+  ],
+  "cwd": "/Users/mattriley/Documents/projects/personal/bloodwaffle",
+  "environment_id": "local",
+  "justification": "May I create an isolated local Git worktree for fix/reviewed-model-catalog? The sandbox protects shared Git metadata.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
