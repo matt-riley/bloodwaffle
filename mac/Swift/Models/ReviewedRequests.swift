@@ -58,7 +58,9 @@ extension Draft {
             var command = try Command.prompt(op, id: item.id, text: text, requestId: requestId, target: target,
                                              revision: revision, model: selectedModel, thinking: selectedThinking, files: files, purpose: purpose)
             if state.supportsDecisions { command.decisions = true }
-            if op == "prompt", purpose == nil, state.jev?.direct == true { command.jevClient = true }
+            if op == "prompt", purpose == nil, !text.hasPrefix("/") {
+                state.jev?.apply(to: &command, optOut: jevOptOut || !attachments.isEmpty)
+            }
             return command
         }
     }

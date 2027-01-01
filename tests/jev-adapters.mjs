@@ -65,7 +65,7 @@ function primaryEvents(responses, ask, id) {
 }
 
 test("Responses and Messages require exact one-shot Jev disclosure and keep service usage separate", async (t) => {
-  const fixture = await jevFixture(t);
+  const fixture = await jevFixture();
   for (const kind of ["openai-responses", "anthropic-messages"]) {
     await t.test(kind, async (t) => {
       const responses = kind === "openai-responses";
@@ -141,6 +141,7 @@ test("Responses and Messages require exact one-shot Jev disclosure and keep serv
       await call("jev-settings", {
         id: 2,
         folder: (await state()).folder,
+        token: (await call("state", { id: 2 })).jev.stamp,
         name: model,
         jev: { direct: true },
       });

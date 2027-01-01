@@ -3,6 +3,18 @@ import WaffleCore
 
 extension NativeIntegration {
     static func verifyJev(api: WorkspaceAPI, project: String, batch: String) async throws {
+        let permissions = try JSONDecoder().decode(JevAccess.self, from: Data("""
+        {"project":2,"configured":true,"trusted":true,"direct":false,"directGrant":false,"disabled":false,
+         "model":"jev-1.14.0","specialist":true,"specialistGrant":true,"categories":["skills"],
+         "available":["skills","specialist"],"grants":["skills"],"stamp":"reviewed-grant"}
+        """.utf8))
+        for skip in [true, false] {
+            var command = Command(op: "prompt", id: 2)
+            permissions.apply(to: &command, optOut: skip)
+            let json = try JSONSerialization.jsonObject(with: Command.encoder().encode(command)) as! [String: Any]
+            precondition(json["jevClient"] as? Bool == true && json["jevStamp"] as? String == "reviewed-grant")
+            precondition(json["jevOptOut"] as? Bool == skip)
+        }
         let store = WorkspaceStore(api: api)
         defer { store.close() }
         _ = try await api.perform(Command(op: "defaults", id: 2, flag: true, folder: project))
@@ -11,6 +23,7 @@ extension NativeIntegration {
         let state = store.detail!
         precondition(state.jev?.direct == false && state.jev?.configured == true)
         var policy = Command(op: "jev-settings", id: 2, name: state.jev?.model, folder: state.folder)
+        policy.token = state.jev?.stamp
         policy.jev = JevPolicy(direct: true, disabled: false)
         try await store.configure(policy)
         try await eventually("enabled Jev") { store.detail?.jev?.direct == true }

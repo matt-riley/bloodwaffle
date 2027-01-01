@@ -185,7 +185,9 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
     let role = resolved.role
     let machine = work && role >= PARTICIPATE
     if machine {
-        out.jev = .Some(jev_access(rt.db, id, rt.cfg))
+        let jev = jev_access(rt.db, id, rt.cfg)
+        jev.stamp = jev_stamp(rt, id, who)
+        out.jev = .Some(jev)
         out.usage = p.usage.clone()
         let current = settings(rt.db, id, rt.cfg.folder)
         out.limits = .Some(current.limits)
@@ -234,6 +236,14 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
         if (!machine && (e.kind == "tool" || e.kind == "tool-error")) || (who != OWNER && e.kind == "error") {
             e.detail = ""
             e.text = if e.kind == "error" { "The agent encountered an error. Ask the host for details." } else { "" }
+        }
+        if machine && e.kind == "jev" {
+            for display in rt.jevDisplays {
+                if display.event != e.id { continue }
+                let lines = e.text.split("\n")
+                e.text = "${display.answer}\n${lines[lines.len()-1]}"
+                break
+            }
         }
         if e.kind == "assistant" { e.detail = md.to_html(e.text) }
         if e.kind == "request" && e.purpose.is_empty() && !plan_command(e.text.trim()) && raw_requests_inspect(e.text) {

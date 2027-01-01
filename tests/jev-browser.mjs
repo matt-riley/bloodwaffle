@@ -7,7 +7,7 @@ import { jevFixture } from "./jev-fixture.mjs";
 test("Ask Jev preserves the coding draft and sends exactly one reviewed batch", async (t) => {
   const captured = [];
   const f = await agent(t, {
-    ...(await jevFixture(t)),
+    ...(await jevFixture()),
     onJev({ body, json, res }) {
       captured.push(json);
       res.end(
@@ -37,6 +37,14 @@ test("Ask Jev preserves the coding draft and sends exactly one reviewed batch", 
   await click("Settings");
   await click("Providers");
   await click("TypeSafe · Ask Jev · Off");
+  for (const name of [
+    "Skill ranking",
+    "Failure triage",
+    "Completion claims",
+    "Context ranking",
+    "Specialist actions",
+  ])
+    assert(await page.getByLabel(name, { exact: true }).isDisabled());
   await page.getByLabel("Enable direct questions for this project").check();
   await click("Save Jev settings");
   await page.goto(f.base + "/#" + id);
@@ -63,4 +71,110 @@ test("Ask Jev preserves the coding draft and sends exactly one reviewed batch", 
     await page.locator("#prompt").inputValue(),
     "Private coding draft",
   );
+});
+
+test("owner permissions and per-turn opt-out bind the displayed Jev policy", async (t) => {
+  const captured = [];
+  const f = await agent(t, {
+    ...(await jevFixture({ triggers: true })),
+    onJev({ body, res }) {
+      captured.push(body);
+      res.end(
+        JSON.stringify({
+          model: body.model,
+          answers: { rank: { type: "choice", choice: "x", confidence: 0.3 } },
+          usage: { input_tokens: 40, output_tokens: 5 },
+        }),
+      );
+    },
+  });
+  await f.call("defaults", { id: 2, folder: f.folder, flag: true });
+  const page = await newPage(t);
+  page.setDefaultTimeout(7500);
+  await page.addInitScript(
+    (token) => localStorage.setItem("bloodwaffle.auth", token),
+    f.token,
+  );
+  const click = (name) =>
+    page.getByRole("button", { name, exact: true }).click();
+  await page.goto(f.base + "/#2");
+  await click("Settings");
+  await click("Providers");
+  await click("TypeSafe · Ask Jev · Off");
+  const dialog = page.getByRole("dialog");
+  assert.match(
+    await dialog.innerText(),
+    /task.*skill names and descriptions/is,
+  );
+  await page.getByLabel("Skill ranking", { exact: true }).check();
+  await page.getByLabel("Specialist actions", { exact: true }).check();
+  await click("Save Jev settings");
+  await dialog.waitFor({ state: "hidden" });
+  const { jev } = await f.call("state", { id: 2 });
+  assert.deepEqual(jev.categories, ["skills"]);
+  assert.equal(jev.specialist, true);
+  assert.equal(jev.direct, false);
+
+  const prompts = [];
+  page.on("request", (req) => {
+    if (req.url().endsWith("/api") && req.postDataJSON()?.op === "prompt")
+      prompts.push(req.postDataJSON());
+  });
+  const optOut = page.getByLabel("Skip automatic Jev for this turn");
+  await optOut.check();
+  await page.locator("#prompt").fill("First task");
+  await click("Send");
+  await page.locator(".entry.assistant").waitFor();
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].jevStamp, jev.stamp);
+  assert.equal(prompts[0].jevClient, true);
+  assert.equal(prompts[0].jevOptOut, true);
+  assert.equal(captured.length, 0);
+  await optOut.waitFor();
+  assert.equal(await optOut.isChecked(), false);
+  await page.locator("#prompt").fill("Next task");
+  await click("Send");
+  await page.locator(".entry.assistant").nth(1).waitFor();
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].jevOptOut, false);
+  assert.equal(
+    prompts[1].jevStamp,
+    (await f.call("state", { id: prompts[1].id })).jev.stamp,
+  );
+  assert.equal(f.requests.length, 2);
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].state.task, "Next task");
+  const advisory = page.locator(".entry.jev");
+  await advisory.waitFor();
+  assert.match(
+    await advisory.innerText(),
+    /Advisory.*skills.*owner opt-in.*revision.*uncertain.*input 40.*output 5.*not used/is,
+  );
+  const invite = await f.call("invite", { id: 2, role: 2 });
+  const guest = await f.api("", {
+    op: "join",
+    name: "Reader",
+    token: invite.token,
+  });
+  const guestPage = await newPage(t);
+  await guestPage.addInitScript(
+    (token) => localStorage.setItem("bloodwaffle.auth", token),
+    guest.token,
+  );
+  await guestPage.goto(f.base + "/#" + prompts[1].id);
+  await guestPage.locator(".entry.assistant").nth(1).waitFor();
+  assert.equal(await guestPage.locator(".entry.jev").count(), 0);
+  assert.equal(
+    await guestPage.getByLabel("Skip automatic Jev for this turn").count(),
+    0,
+  );
+  await page.goto(f.base + "/#2");
+  await click("Settings");
+  await click("Providers");
+  await click("TypeSafe · Ask Jev · On");
+  await click("Disable Jev");
+  await dialog.waitFor({ state: "hidden" });
+  const disabled = (await f.call("state", { id: 2 })).jev;
+  assert.deepEqual(disabled.categories, []);
+  assert.equal(disabled.specialist, false);
 });

@@ -137,13 +137,27 @@ package struct JevAccess: Decodable {
     package let project: UInt64
     package let configured, trusted, direct, directGrant, disabled: Bool
     package let model: String
+    package let stamp: String?
+    package let specialist, specialistGrant: Bool?
+    package let available, categories, grants: [String]?
+
+    package func apply(to command: inout Command, optOut: Bool) {
+        if direct { command.jevClient = true }
+        guard let stamp, !stamp.isEmpty, specialist == true || categories?.isEmpty == false else { return }
+        command.jevClient = true
+        command.jevStamp = stamp
+        command.jevOptOut = optOut
+    }
 }
 
 package struct JevPolicy: Codable, Sendable {
-    package var direct, disabled: Bool
-    package init(direct: Bool, disabled: Bool) {
+    package var direct, disabled, specialist: Bool
+    package var categories: [String]
+    package init(direct: Bool, disabled: Bool, specialist: Bool = false, categories: [String] = []) {
         self.direct = direct
         self.disabled = disabled
+        self.specialist = specialist
+        self.categories = categories
     }
 }
 
@@ -390,6 +404,7 @@ package enum Audience: String, Codable {
 package struct Draft: Equatable {
     package let id = UUID()
     package var attachments: [PromptAttachment] = []
+    package var jevOptOut = false
     package var attachmentTarget: AttachmentTarget?
     package var text = ""
     package var plan: PlanAction?
