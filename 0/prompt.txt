@@ -1,0 +1,217 @@
+[278] tool exec call: await eval(load("bash"))("git log -2 --oneline a809e09; git log -2 --oneline 587ddf7; git merge-base HEAD a809e09; git merge-base HEAD 587ddf7; git diff --stat c0b578c | tail -15; git diff --check; ls -l build/native-integration build/baseline-native; rg -n 'retry <|retrySeconds|drainRetry' tests/native.mjs mac/Swift/Stores/*.swift | head -15");await Promise.all([72218,79429].map(s=>eval(load('poll'))(s,{max_output_tokens:500,yield_time_ms:500})))
+
+[279] tool exec result: Script completed
+Wall time 5.1 seconds
+Output:
+
+a809e09 Merge operations while retaining usage accounting and retry checks
+b518d1b fix: preserve provider defaults and overrides and offer an explicit connection check
+587ddf7 fix(web): bind project panels and widget changes to their reviewed targets
+796185a fix(web): restore routes and require review of recovered draft intent
+4a02636104163637849f38046e3ffe63700c30a2
+57df04418656112e2a271b1352740aceb2bc2423
+ docs/hosting.md                        |   2 +
+ mac/Swift/App/Application.swift        |  12 ++++
+ mac/Swift/Services/WorkspaceAPI.swift  |  19 +++---
+ mac/Swift/Stores/TerminalSession.swift |  35 +++++++----
+ mac/Swift/Stores/WorkspaceStore.swift  |  21 ++++++-
+ mac/Swift/Views/ChangesView.swift      |   3 +-
+ mac/Swift/Views/ProjectNavigator.swift |   6 +-
+ mac/Swift/Views/TerminalPane.swift     |   2 +-
+ src/terminal.blood                     |  29 ++++++++-
+ tests/NativeIntegration.swift          |  14 +++++
+ tests/WorkspaceProjection.swift        |  16 ++++-
+ tests/browser.mjs                      | 106 +++++++++++++++++++++++++++++++++
+ tests/native.mjs                       |  62 +++++++++++++++++++
+ web/app.js                             |  53 +++++++++++++----
+ 14 files changed, 341 insertions(+), 39 deletions(-)
+-rwxr-xr-x@ 1 mattriley  wheel  6413232 Dec 29 23:22 build/baseline-native
+-rwxr-xr-x@ 1 mattriley  wheel  6419328 Dec 29 23:22 build/native-integration
+mac/Swift/Stores/WorkspaceStore.swift:14:    @ObservationIgnored private var retrySeconds = 0
+mac/Swift/Stores/WorkspaceStore.swift:436:            retrySeconds = 0
+mac/Swift/Stores/WorkspaceStore.swift:494:            retrySeconds = min(15, max(3, retrySeconds * 2))
+mac/Swift/Stores/WorkspaceStore.swift:495:            return .seconds(activity.visible ? retrySeconds : max(6, retrySeconds))
+mac/Swift/Stores/TerminalSession.swift:90:                guard !stopped, transient || (retry < 3 && error is DecodingError) else { throw error }
+tests/native.mjs:21:  let phase, phaseStart, echoStart, echoIndex, drainRetry;
+tests/native.mjs:55:        if (drainRetry && body.serial === drainRetry.serial) {
+tests/native.mjs:56:          if (JSON.stringify(body) !== JSON.stringify(drainRetry))
+tests/native.mjs:58:          drainRetry = null;
+tests/native.mjs:158:            drainRetry === undefined
+tests/native.mjs:160:            drainRetry = body;
+tests/native.mjs:219:      assert.equal(drainRetry, null);
+
+{"chunk_id":"92db98","wall_time_seconds":5.0035435,"session_id":72218,"original_token_count":0,"output":""}
+{"chunk_id":"f8568d","wall_time_seconds":5.003473,"session_id":79429,"original_token_count":0,"output":""}
+
+[280] assistant: The Mac client builds with the new visibility callbacks. I’m integrating the latest provider and project-panel changes before handing over the polling branch, since they touch some of the same request and test code.
+
+[281] tool exec call: await eval(load("bash"))("git diff --stat a15ba95 a809e09 | head -24; git diff --stat 57df044 587ddf7 | head -22; git diff -- web/app.js | head -144; rg -n 'applying|terminal only' tests/native.mjs | head -4");await Promise.all([72218,79429].map(s=>eval(load('poll'))(s,{max_output_tokens:500,yield_time_ms:500})))
+
+[282] tool exec result: Script completed
+Wall time 5.1 seconds
+Output:
+
+ docs/hosting.md                        |  12 +-
+ mac/Swift/Models/AgentSettings.swift   |  82 +++++++-
+ mac/Swift/Services/WorkspaceAPI.swift  |  20 ++
+ mac/Swift/Views/Composer.swift         |   8 +-
+ mac/Swift/Views/ProviderSettings.swift | 102 ++++++++-
+ mac/Swift/Views/WorkspaceView.swift    |   2 +-
+ src/checks.blood                       | 131 ++++++++++--
+ src/checks_tests.blood                 |  64 ++++++
+ src/context.blood                      |  73 +++++--
+ src/context_tests.blood                |  24 +++
+ src/main.blood                         |   2 +
+ src/messages.blood                     |  15 +-
+ src/provider_check.blood               |  89 ++++++++
+ src/providers.blood                    |  32 ++-
+ src/server.blood                       |  10 +
+ src/server_tests.blood                 |  12 ++
+ src/verification.blood                 |  32 ++-
+ src/workers.blood                      |  10 +-
+ tests/ModelChoices.swift               |  36 +++-
+ tests/NativeIntegration.swift          |   3 +-
+ tests/browser.mjs                      | 101 ++++++++-
+ tests/native.mjs                       |  25 ++-
+ tests/server.test.mjs                  | 369 ++++++++++++++++++++++++++++++++-
+ web/app.js                             | 163 +++++++++++++--
+ tests/browser.mjs | 571 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ web/app.js        | 410 ++++++++++++++++++++++++++++++++-------
+ web/widgets.js    |   2 +
+ 3 files changed, 914 insertions(+), 69 deletions(-)
+diff --git i/web/app.js w/web/app.js
+index ce9c0b9..40fca75 100644
+--- i/web/app.js
++++ w/web/app.js
+@@ -846,17 +846,30 @@ async function navigate(id, replace = false) {
+   }
+ }
+ window.addEventListener("popstate", () => run(boot));
+-async function poll() {
++let pollTimer,
++  pollGeneration = 0,
++  offlineDelay<truncated omitted_approx_tokens="591" />t = {
+           id,
+           token,
+-          kind: s === shell ? "" : "drain",
++          kind: s === shell && !document.hidden ? "" : "drain",
+           serial: ++serial,
+           text: input,
+           subject: term.cols,
+@@ -3289,12 +3316,14 @@ async function terminal() {
+         toast("Terminal response was out of order.");
+         return;
+       }
++      const busy = r.data || packet.text;
+       packet = null;
+       if (r.data)
+         term.write(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
++      const foreground = s === shell && !document.hidden;
+       timer = setTimeout(
+         () => run(exchange),
+-        input ? 0 : r.data ? 25 : s === shell ? 140 : 1200,
++        input ? 0 : busy ? 25 : foreground ? 140 : 1200,
+       );
+     } catch (e) {
+       if (terminals.get(id) !== s) return;
+
+[0,"✔ a streaming turn leaves another client's document intact without repeated rendering (11400.124125ms)\nℹ Four unrelated updates used 3784 bytes, total document renders 1\n✔ a hidden tab drains a busy PTY without keeping it active and resumes foreground input (8683.377583ms)\nℹ Idle exchanges in 1.7s foreground/hidden 11/4, echo ms 39.26, 42.10, 42.99\n✔ terminal retries a lost acknowledgement in the same shell exactly once (1340.785083ms)\n✔ hiding a terminal keeps its shell through Escape, a file attachment and navigation until explicitly ended (800.744917ms)\n✔ offline state polls back off and an online event refreshes immediately (4620.189417ms)\nℹ Offline state requests over 4.4s 2\n✔ reconnecting with no state changes keeps the last known disk warning (9890.618625ms)\nℹ tests 6\nℹ suites 0\nℹ pass 6\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 36875.905958\n"]
+{"chunk_id":"e81afc","wall_time_seconds":5.003148959,"session_id":72218,"original_token_count":0,"output":""}
+
+[283] tool exec call: await eval(load('bash'))("git diff -- mac/Swift/Stores/WorkspaceStore.swift mac/Swift/Stores/TerminalSession.swift mac/Swift/App/Application.swift mac/Swift/Services/WorkspaceAPI.swift src/terminal.blood | grep -E '^[-+][^-+]' | head -104; git diff --check; git status --short");await eval(load('poll'))(72218,{max_output_tokens:500,yield_time_ms:500})
+
+[284] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
++        updatePolling(window)
++        for window in windows.keys { updatePolling(window) }
++        for window in windows.keys { updatePolling(window) }
++    func windowDidChangeOcclusionState(_ notification: Notification) {
++        if let window = notification.object as? NSWindow { updatePolling(window) }
++    }
++    private func updatePolling(_ window: NSWindow) {
++        guard !smoke else { return }
++        windows[window]?.setVisible(NSApp.isActive && window.occlusionState.contains(.visible))
++    }
+-                       instance: String? = nil) async throws -> ProjectResults {
++                       instance: String? = nil, activity: WindowActivity? = nil) async throws -> ProjectResults {
+-            wholeWord: query.wholeWord, useRegex: query.useRegex))
++            wholeWord: query.wholeWord, useRegex: query.useRegex), activity: activity)
+-    private func projectResult(_ command: Command) async throws -> Data {
++    private func projectResult(_ command: Command, activity: WindowActivity?) async throws -> Data {
+-                    try await Task.sleep(for: .milliseconds(50))
++                    let hidden = await activity?.visible == false
++                    try await Task.sleep(for: .milliseconds(hidden ? 1000 : 50))
+-    private func reviewPage(_ command: Command) async throws -> RepositoryReview {
+-        let data = try await projectResult(command)
++    private func reviewPage(_ command: Command, activity: WindowActivity?) async throws -> RepositoryReview {
++        let data = try await projectResult(command, activity: activity)
+-                 folder: String? = nil, kind: String? = nil) async throws -> RepositoryReview {
++                 folder: String? = nil, kind: String? = nil, activity: WindowActivity? = nil) async throws -> RepositoryReview {
+-      <truncated omitted_approx_tokens="960" />serial: 1, data: "eA==" }
++        let login = rt.db.logins[0].id
++        rt.shells.push(Shell { key: "test", who: OWNER, login, id: 2, pid: -1, fd: -1, last: 10, reply })
++        rt.uptime = 1200009
++        let replay = Action { op: "term", id: 2, token: "test", text: "old input", serial: 1 }
++        assert terminal(mut rt, OWNER, "browser", replay, 5)?.data == "eA=="
++        assert rt.shells[0].last == 10
++        let wrong = Action { op: "term", id: 2, token: "test", serial: 9 }
++        assert (try terminal(mut rt, OWNER, "browser", wrong, 5)).is_err()
++        assert rt.shells[0].last == 10
++        rt.uptime += 1
+ M docs/hosting.md
+ M mac/Swift/App/Application.swift
+ M mac/Swift/Services/WorkspaceAPI.swift
+ M mac/Swift/Stores/TerminalSession.swift
+ M mac/Swift/Stores/WorkspaceStore.swift
+ M mac/Swift/Views/ChangesView.swift
+ M mac/Swift/Views/ProjectNavigator.swift
+ M mac/Swift/Views/TerminalPane.swift
+ M src/terminal.blood
+ M tests/NativeIntegration.swift
+ M tests/WorkspaceProjection.swift
+ M tests/browser.mjs
+ M tests/native.mjs
+ M web/app.js
+?? node_modules
+
+[0,"(node:32296) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw66.PVOkSk/polling/web/widgets.js is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /private/tmp/bw66.PVOkSk/polling/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\nNative offline state requests over 7s 2\nNative idle exchanges in 1.7s foreground/hidden 15 4 echo ms [ '22.88', '23.98', '24.39' ]\n✔ native store drives an isolated Blood server and streaming model (91651.996791ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 91695.074625\n"]
+
+[285] tool exec call: await eval(load('git'))("add docs/hosting.md mac/Swift/App/Application.swift mac/Swift/Services/WorkspaceAPI.swift mac/Swift/Stores/TerminalSession.swift mac/Swift/Stores/WorkspaceStore.swift mac/Swift/Views/ChangesView.swift mac/Swift/Views/ProjectNavigator.swift mac/Swift/Views/TerminalPane.swift src/terminal.blood tests/NativeIntegration.swift tests/WorkspaceProjection.swift tests/browser.mjs tests/native.mjs web/app.js");await eval(load('git'))('commit -m "perf: reduce background polling while draining terminal output" -m "Use window and tab visibility to pace idle reads, wake on return, and back off offline. Keep the existing serial packet while reconnecting. Drain busy PTYs promptly without renewing their idle deadline on background reads or duplicate packets."');await eval(load('bash'))("git rev-parse HEAD; git status --short");await eval(load("git"))("merge --no-edit a809e09");await eval(load("bash"))("git diff --name-only --diff-filter=U; git log -2 --oneline")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "git merge --no-edit a809e09"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/polling",
+  "environment_id": "local",
+  "justification": "Can I stage and commit the isolated Bloodwaffle issue changes in this local Git worktree?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
