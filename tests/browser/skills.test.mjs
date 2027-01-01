@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { repository, until } from "../fixture.mjs";
-import { browserToken, btn, click, ownerPage } from "./helpers.mjs";
+import {
+  allowApiFailure,
+  browserToken,
+  btn,
+  click,
+  ownerPage,
+} from "./helpers.mjs";
 
 async function projectPage(t, { templates = [], skills = [] }) {
   const fixture = await ownerPage(t);
@@ -44,14 +50,15 @@ test("composer lists stay complete, name their source and mark the discovery cei
   const options = page.getByRole("option");
   await input.fill("/");
   await options.first().waitFor();
-  assert.equal(await options.count(), 40);
+  // The four built-ins follow the project list, outside its limit.
+  assert.equal(await options.count(), 44);
   assert.match(await options.first().textContent(), /\/step-000Project · /);
   assert.equal(
     await options.first().getAttribute("title"),
     ".bloodwaffle/prompts/step-000.md",
   );
   await input.press("ArrowUp");
-  assert.equal(await input.getAttribute("aria-activedescendant"), "pick39");
+  assert.equal(await input.getAttribute("aria-activedescendant"), "pick43");
   await input.fill("@skill");
   await page.getByRole("option", { name: /skill-059/ }).waitFor();
   assert.equal(await options.count(), 60);
@@ -135,35 +142,43 @@ test("a spelling hint waits for a choice and ignores paths, quotes and prose", a
 
 test("stale suggestions clear on revoked trust, missing files and navigation without changing the draft", async (t) => {
   const { input, menu, page, prompts, trust, requests, focused } =
-    await projectPage(t, { templates: ["review"] });
+    await projectPage(t, { templates: ["survey"] });
   const option = page.getByRole("option");
-  await input.fill("/rev");
+  await input.fill("/sur");
   await option.waitFor();
-  // A file can vanish after the list opens. The choice stays plain text, and
-  // delivery expands nothing. Input typed right after Enter must survive.
-  await rm(join(prompts, "review.md"));
+  // A file can vanish after the list opens. The choice then needs a fresh
+  // review. Input typed right after Enter must survive.
+  await rm(join(prompts, "survey.md"));
   await input.press("Enter");
   await input.pressSequentially("notes");
-  assert.equal(await input.inputValue(), "/review notes");
+  assert.equal(await input.inputValue(), "/survey notes");
   assert.ok(await focused());
+  allowApiFailure(page, "prompt", 409);
+  await input.press("Enter");
+  await page.getByText("This command changed since you chose it").waitFor();
+  assert.equal(await input.inputValue(), "/survey notes");
+  assert.equal(requests.length, 0);
+  // Typed text names no choice, so it goes out as written.
+  await input.fill("");
+  await input.fill("/survey notes");
   await input.press("Enter");
   await page.locator(".entry.assistant").waitFor();
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].at(-1).content, "/review notes");
+  assert.equal(requests[0].at(-1).content, "/survey notes");
 
-  await writeFile(join(prompts, "review.md"), "Review $1.");
-  await input.fill("/revi");
+  await writeFile(join(prompts, "survey.md"), "Survey $1.");
+  await input.fill("/surv");
   await option.waitFor();
   await trust(false);
   await menu.waitFor({ state: "hidden" });
-  assert.equal(await input.inputValue(), "/revi");
+  assert.equal(await input.inputValue(), "/surv");
   assert.ok(await focused());
-  await input.fill("/reveiw");
+  await input.fill("/survye");
   await menu.getByText("No matching commands").waitFor();
   assert.equal(await option.count(), 0);
 
   await trust(true);
-  await input.fill("/revie");
+  await input.fill("/surve");
   await option.waitFor();
   await click(page, "Welcome");
   await page.locator("#document h2").waitFor();
