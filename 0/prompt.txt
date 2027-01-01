@@ -1,0 +1,202 @@
+[146] tool exec call: await eval(load('sh'))(`sed -n '30,88p;493,548p' mac/Swift/App/BundleInteraction.swift; git -C ../macchecks03 diff --stat; rg -n 'commandSelection|commandResults' mac/Swift |head -12; git -C ../macchecks03 diff |sed -n '1,49p'; rg -n 'software keyboard|visualViewport|emulated keyboard|keyboard inset|keyboard-inset' tests/browser.mjs |head -15; rg -n 'keyboard inset|visualViewport' ../base/tests/*.mjs|head -11`,{max_output_tokens:1640})
+
+[147] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 2481)
+Total output lines: 168
+
+@MainActor
+struct BundleInteraction {
+    static let enabled = CommandLine.arguments.contains("--smoke-test") &&
+        ProcessInfo.processInfo.environment["BLOODWAFFLE_SMOKE_INTERACTION"] != nil
+
+    let window: NSWindow
+    let store: WorkspaceStore
+
+    private func wait(_ message: @autoclosure () -> String, until condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw ClientError.rejected(message())
+    }
+
+    private func find(_ name: String, in view: NSView?) -> FixtureMarker? {
+        guard let view, !view.isHidden else { return nil }
+        if let marker = view as? FixtureMarker, marker.name == name, marker.enabled,
+           !marker.visibleRect.isEmpty { return marker }
+        for child in view.subviews {
+            if let found = find(name, in: child) { return found }
+        }
+        return nil
+    }
+
+    private func host(_ view: some View, width: CGFloat = 940, height: CGFloat = 680) {
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = NSHostingView(rootView: view.frame(width: width, height: height))
+        window.orderBack(nil)
+        window.display()
+    }
+
+    private func press(_ name: String) async throws {
+        try await wait("Control unavailable: " + name) { find(name, in: window.contentView) != nil }
+        // SwiftUI publishes a marker while it is still installing the
+        // enclosing button's event handlers. Wait for the next display pass.
+        try await Task.sleep(for: .milliseconds(100))
+        window.displayIfNeeded()
+<truncated omitted_approx_tokens="737" />rst = marker() else { throw ClientError.malformed }
++        var previous: NSRect?
++        try await wait("The selected command had no visible marker in the focused search field.") {
++            let current = marker()
++            defer { previous = current }
++            return current?.width == 2 && current == previous && field.stringValue == ">" && sheet.firstResponder === editor
++        }
++        guard let first = previous else { throw ClientError.malformed }
+         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+         try await wait("Down did not move the selection while keeping the search field active.") {
+             guard let next = marker() else { return false }
+@@ -585,14 +596,18 @@ private extension BundleInteraction {
+         let source = "\tlet label = \"λ🧇\"\n" + String(repeating: "line", count: 125) + "\n"
+         let markdown = "```swift\n" + source + "\n```\n\n~~~unknown\n" + source + "\n~~~"
+         host(MarkdownText(source: markdown).environment(\.codePasteboard, board.name), width: 420)
++        // A horizontal scroller can reserve space after its marker first appears.
++        // Measure both blocks only after their layout has settled.
++        var previous: [NSSize] = []
+         try await wait("Both code blocks must fit the column.") {
++            window.displayIfNeeded()
+             guard let first = find("code-Swift", in: window.contentView),
+                   let second = find("code-Code", in: window.contentView) else { return false }
+-            return first.bounds.width <= 420 && second.bounds.width <= 420
++            let sizes = [first.bounds.size, second.bounds.size]
++            defer { previous = sizes }
++            return sizes == previous && first.bounds.width <= 420 && second.bounds.width <= 420
+         }
+-        guard let first = find("code-Swift", in: window.contentView),
+
+[148] tool exec call: await eval(load('sh'))(`sed 's/select03/selectkey03/g' ../windows/select03.sh > ../windows/selectkey03.sh; cp ../windows/select03.swift ../windows/selectkey03.swift; sed -n '488,519p' mac/Swift/App/BundleInteraction.swift; rg -n 'touch layouts|review controls|compact touch|long draft|multiline draft|smallest|touch screens|viewport' tests/browser.mjs|head -18`)
+
+[149] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+        guard let sheet = window.attachedSheet,
+              let field = control(NSSearchField.self, in: sheet.contentView),
+              let editor = field.currentEditor() as? NSTextView else { throw ClientError.malformed }
+        editor.insertText(">", replacementRange: NSRange(location: 0, length: 0))
+        func marker() -> NSRect? {
+            guard let mark = find("commandSelection", in: sheet.contentView) else { return nil }
+            let visible = mark.bounds.intersection(mark.visibleRect)
+            return visible.isEmpty ? nil : mark.convert(visible, to: nil)
+        }
+        try await wait("The selected command had no visible marker.") { marker()?.width == 2 }
+        guard let first = marker() else { throw ClientError.malformed }
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await wait("Down did not move the selection while keeping the search field active.") {
+            guard let next = marker() else { return false }
+            return next.midY < first.midY && field.stringValue == ">" && sheet.firstResponder === editor
+        }
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await wait("Escape did not return to the original insertion point.") {
+            !store.showSearch && window.attachedSheet == nil && window.firstResponder === prompt &&
+                prompt.selectedRange() == selection && prompt.string == "Review the examples."
+        }
+    }
+
+    private func verifyStream(_ state: Snapshot) async throws {
+        let prompts = state.events.filter(\.isPrompt)
+        guard prompts.count == 2, state.current?.running == true else { throw ClientError.malformed }
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+        func row(_ id: UInt64) -> FixtureMarker? { find("event-\(id)", in: window.contentView) }
+        try await wait("The initial response was not in view.") {
+210:    viewport: { width: 390, height: 844 },
+355:    const p = await newPage(t, browser, { viewport: { width, height } });
+572:    viewport: { width: 1320, height: 868 },
+686:      viewport: { width: 375, height: 812 },
+717:    viewport: { width: 320, height: 568 },
+836:      viewport: { width: 375, height: 760 },
+1066:    viewport: { width: 1100, height: 780 },
+1166:    viewport: { width: 1024, height: 768 },
+1446:    viewport: { width: 320, height: 568 },
+1496:test("the composer keeps an explicit audience and reachable actions in a short touch viewport", async (t) => {
+1502:    viewport: { width: 320, height: 568 },
+1508:  await field.fill("A long draft\n".repeat(20));
+1524:  assert.equal(await field.inputValue(), "A long draft\n".repeat(20) + "\n");
+1534:    viewport: { width: 320, height: 640 },
+2663:test("two pending decisions and delivery stay usable beside a draft on short touch screens", async (t) => {
+4221:    viewport: { width: 320, height: 568 },
+4730:      viewport: { width: 320, height: 568 },
+5807:    viewport: { width: 1024, height: 768 },
+
+[150] tool exec call: await eval(load('tmpReplace'))('../windows/selectkey03.swift',[`        func event(_ type:NSEvent.EventType, _ offset:CGFloat=0, _ count:Int=1) {
+            let evt=NSEvent.mouseEvent(with:type,location:NSPoint(x:point.x+offset,y:point.y),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:count,pressure:1)!
+            window.sendEvent(evt)
+        }
+        event(.leftMouseDown,0,2); event(.leftMouseUp,0,2)
+        await settle(150)
+        report("double")
+        event(.leftMouseDown)
+        for i in 1...8 { event(.leftMouseDragged,CGFloat(i*10)) }
+        event(.leftMouseUp,80)`, `        func drag(_ pt:NSPoint, steps:Int=9, count:Int=1) {
+            func event(_ type:NSEvent.EventType,_ step:Int) -> NSEvent {
+                NSEvent.mouseEvent(with:type,location:NSPoint(x:pt.x+CGFloat(step*10),y:pt.y),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime+0.001*Double(step),windowNumber:window.windowNumber,context:nil,eventNumber:step+1,clickCount:count,pressure:1)!
+            }
+            NSApp.postEvent(event(.leftMouseUp,steps),atStart:true)
+            for i in (0..<steps).reversed() {NSApp.postEvent(event(.leftMouseDragged,i),atStart:true)}
+            window.sendEvent(event(.leftMouseDown,0))
+            while let next=NSApp.nextEvent(matching:[.leftMouseUp,.leftMouseDragged],until:nil,inMode:.default,dequeue:true){
+                guard next.window === window else {break}
+                window.sendEvent(next)
+                if next.type == .leftMouseUp {break}
+            }
+        }
+        drag(point,steps:0,count:2)
+        await settle(180)
+        report("double")
+        drag(point,steps:11)
+        await settle(160)
+        report("drag original")
+        let p2=row.convert(NSPoint(x:6,y:10),to:nil)
+        drag(p2,steps:9)`]);await eval(load('local'))(`bash ../windows/selectkey03.sh > ../windows/selectkey03.log 2>&1; result=$?; tail -12 ../windows/selectkey03.log|cut -c1-172; exit "$result"`);await eval(load('sh'))(`sed -n '1496,1528p;2663,2738p' tests/browser.mjs`,{max_output_tokens:1020})
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "bash ../windows/selectkey03.sh > ../windows/selectkey03.log 2>&1; result=$?; tail -12 ../windows/selectkey03.log|cut -c1-172; exit \"$result\""
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
