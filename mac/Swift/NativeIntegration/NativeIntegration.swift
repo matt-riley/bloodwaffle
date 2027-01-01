@@ -33,6 +33,7 @@ struct NativeIntegration {
             switch scenario {
             case "--suggestions":
                 try await verifySuggestions(api: api, project: folder)
+                try await verifyWorkflows(api: api, project: folder)
             case "--git-changes":
                 _ = NSApplication.shared
                 try await verifyGitChanges(api: api, project: folder)

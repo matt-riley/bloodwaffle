@@ -93,6 +93,22 @@ export async function contracts(t, encode, executable) {
   const reviewed = (await state()).events.findLast((e) => e.kind === "prompt");
   assert.equal(reviewed.detail, "Reviewing HEAD to working tree");
   assert.equal(reviewed.purpose, "inspect");
+  // The chosen command is part of the request. Its retry must repeat it.
+  const listed = await call("suggestions", { id });
+  const chosen = {
+    ...prompt,
+    requestId: "chosen",
+    text: "/debug the crash",
+    command: listed.find((c) => c.name === "debug").command,
+  };
+  await send({ ...chosen, command: "builtin:debug:0" }, 409);
+  await send(chosen);
+  await done(id);
+  await send(chosen);
+  await send({ ...chosen, command: undefined }, 409);
+  const expanded = (await state()).events.findLast((e) => e.kind === "prompt");
+  assert.equal(expanded.text, chosen.text);
+  assert.equal(expanded.detail, "Expanded built-in /debug");
   // No catalogue field is required on a legacy prompt.
   await call("prompt", { id, text: "Prior client" });
   await done(id);

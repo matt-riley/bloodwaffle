@@ -398,7 +398,10 @@ package struct Draft: Equatable {
     package let id = UUID()
     package var attachments: [PromptAttachment] = []
     package var attachmentTarget: AttachmentTarget?
-    package var text = ""
+    package var text = "" {
+        didSet { if chosen?.covers(text) == false { chosen = nil } }
+    }
+    package var chosen: ChosenCommand?
     package var plan: PlanAction?
     package var needsPlanReview = false
     package var needsAttachmentReview = false
@@ -434,7 +437,8 @@ package struct Draft: Equatable {
 
     package func deliveryProblem(in state: Snapshot) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let inspectCommand = trimmed == "/inspect" || trimmed.hasPrefix("/inspect ") || trimmed.hasPrefix("/inspect\n") || trimmed.hasPrefix("/inspect\t")
+        let inspectCommand = trimmed == "/inspect" || trimmed.hasPrefix("/inspect ") || trimmed.hasPrefix("/inspect\n") || trimmed.hasPrefix("/inspect\t") ||
+            chosen?.inspects == true
         let canInspectText = audience.isAgent || audience == .request || audience.duringTurn
         if (audience.isInspect || (canInspectText && inspectCommand)) && !state.supportsInspect {
             return "This server does not support read-only inspection. Update the server or choose another mode."

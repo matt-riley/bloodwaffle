@@ -157,6 +157,8 @@ struct WorkspaceSearchPanel: View {
     @State private var text = ""
     @State private var selection = SearchSelection<Result.ID>()
     @State private var command: (WorkspaceCommand, String)?
+    @State private var drafts: [PromptSuggestion] = []
+    @State private var chosen: PromptSuggestion?
     @State private var grants: [UInt64: UInt64] = [:]
     @State private var origin: Origin?
     @Environment(\.dismiss) private var dismiss
@@ -177,14 +179,15 @@ struct WorkspaceSearchPanel: View {
 
     private enum Result: Identifiable {
         enum ID: Hashable {
-            case hit(UInt64, UInt64), command(WorkspaceCommand, String)
+            case hit(UInt64, UInt64), command(WorkspaceCommand, String), draft(String)
         }
-        case hit(WorkspaceHit, Place), command(WorkspaceCommand, String)
+        case hit(WorkspaceHit, Place), command(WorkspaceCommand, String), draft(PromptSuggestion)
 
         var id: ID {
             switch self {
             case .hit(let hit, _): .hit(hit.id, hit.event)
             case .command(let action, let label): .command(action, label)
+            case .draft(let item): .draft(item.name)
             }
         }
     }
@@ -200,12 +203,16 @@ struct WorkspaceSearchPanel: View {
                 return .hit(hit, place)
             }
         case .commands(let query):
-            return WorkspaceCommand.allCases.compactMap { action in
+            let commands: [Result] = WorkspaceCommand.allCases.compactMap { action in
                 guard action.enabled(in: store, fromSearch: true) else { return nil }
                 let label = action.label(in: store)
                 guard query.isEmpty || label.localizedCaseInsensitiveContains(query) else { return nil }
                 return .command(action, label)
             }
+            // Choosing one drafts a prompt. It never sends.
+            return commands + (store.canDraftCommand ? drafts : []).filter {
+                query.isEmpty || ("/" + $0.name).localizedCaseInsensitiveContains(query)
+            }.map(Result.draft)
         case .places(let query):
             guard query == results.query else { return [] }
             return results.hits.compactMap { hit in
@@ -222,6 +229,9 @@ struct WorkspaceSearchPanel: View {
         case .command(let action, let label):
             command = (action, label)
             store.showSearch = false
+        case .draft(let item):
+            chosen = item
+            store.showSearch = false
         }
     }
 
@@ -233,6 +243,7 @@ struct WorkspaceSearchPanel: View {
         let title: String
         switch items[index] {
         case .command(_, let label): title = label
+        case .draft(let item): title = "/" + item.name + ", " + item.detail
         case .hit(let hit, let place):
             let location = SidebarTree(store.snapshot?.rows ?? []).label(for: place)
             title = [location, hit.snippet].filter { !$0.isEmpty }.joined(separator: ", ")
@@ -247,6 +258,9 @@ struct WorkspaceSearchPanel: View {
             let shortcut = action.shortcutHint
             content = SearchResultRow(icon: "command", title: label, subtitle: "",
                                       shortcut: shortcut, match: SearchInput(text).match, selected: selected)
+        case .draft(let item):
+            content = SearchResultRow(icon: "text.badge.plus", title: "/" + item.name, subtitle: item.detail,
+                                      match: SearchInput(text).match, selected: selected)
         case .hit(let hit, let place):
             let subtitle = tree.subtitle(for: place, flat: true) ?? ""
             let detail = [subtitle, hit.snippet].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -312,6 +326,8 @@ struct WorkspaceSearchPanel: View {
         .padding(18).frame(width: 580, height: 420)
         .onAppear { origin = owner }
         .onChange(of: active) { if !active { dismiss() } }
+        // Without this list the remaining commands still work.
+        .task { drafts = (try? await store.listedCommands()) ?? [] }
         .task(id: input) {
             selection = SearchSelection()
             if case .places(let query) = input {
@@ -331,7 +347,9 @@ struct WorkspaceSearchPanel: View {
             if active, let (action, label) = command, action.label(in: store) == label {
                 action.perform(in: store)
             }
+            if active, let chosen { Task { await store.draftCommand(chosen) } }
             command = nil
+            chosen = nil
         }
     }
 }

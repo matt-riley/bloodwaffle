@@ -6,6 +6,8 @@ struct MarkdownText: View {
     let source: String
     var streaming = false
     var document = false
+    // Agent replies can hold review findings. Other Markdown never does.
+    var evidence: ((ReviewFinding.Evidence) -> Void)?
     @ScaledMetric(relativeTo: .body) private var documentSize: CGFloat = 16
     private typealias Paragraph = NativeMarkdown.Paragraph
 
@@ -15,7 +17,7 @@ struct MarkdownText: View {
             ForEach(blocks.indices, id: \.self) { index in
                 Group {
                     switch blocks[index] {
-                    case .paragraph(let value): paragraph(value)
+                    case .paragraph(let value): paragraph(value, at: index)
                     case .table(let grid): table(grid)
                     case .plain(let text): prose(Text(verbatim: text))
                     }
@@ -25,7 +27,18 @@ struct MarkdownText: View {
         .textSelection(.enabled)
         .foregroundStyle(Reading.text)
         .tint(Reading.link)
-        .environment(\.openURL, OpenURLAction { NativeMarkdown.canOpen($0) ? .systemAction : .discarded })
+        .environment(\.openURL, OpenURLAction { url in
+            // The parser drops every other scheme, so only a label made here
+            // can carry this one. It holds a position, never model text.
+            if url.scheme == Self.evidenceScheme {
+                if let evidence, let index = Int(url.lastPathComponent), blocks.indices.contains(index),
+                   case .paragraph(let value) = blocks[index], let finding = ReviewFinding(value) {
+                    evidence(finding.evidence)
+                }
+                return .handled
+            }
+            return NativeMarkdown.canOpen(url) ? .systemAction : .discarded
+        })
     }
 
     @ViewBuilder private func prose(_ text: Text) -> some View {
@@ -35,7 +48,9 @@ struct MarkdownText: View {
         } else { text.readingProse() }
     }
 
-    private func paragraph(_ value: Paragraph) -> some View {
+    private static let evidenceScheme = "bloodwaffle-evidence"
+
+    private func paragraph(_ value: Paragraph, at index: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let marker = value.marker { Text(verbatim: marker).monospacedDigit() }
             if let checked = value.checked {
@@ -51,7 +66,7 @@ struct MarkdownText: View {
                         .scaled(by: textSize.scale))
                     .accessibilityAddTraits(.isHeader)
             } else {
-                prose(Text(inline(value.text)))
+                prose(Text(inline(value, at: index)))
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -68,10 +83,21 @@ struct MarkdownText: View {
         .accessibilityElement(children: value.code ? .contain : .combine)
     }
 
-    private func inline(_ text: AttributedString) -> AttributedString {
+    private func inline(_ value: Paragraph, at index: Int) -> AttributedString {
+        let text = value.text
         var result = text
         for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true && run.link == nil {
             result[run.range].foregroundColor = Reading.syntaxName
+        }
+        if evidence != nil, let finding = ReviewFinding(value) {
+            result[finding.label].foregroundColor = switch finding.severity {
+            case .high: Reading.danger
+            case .medium: Reading.attention
+            case .low: Reading.secondary
+            }
+            result[finding.reference].foregroundColor = Reading.link
+            result[finding.reference].underlineStyle = .single
+            result[finding.reference].link = URL(string: Self.evidenceScheme + ":/\(index)")
         }
         return result
     }
