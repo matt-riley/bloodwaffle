@@ -236,12 +236,14 @@ struct AgentEditor: View {
     }
 
     @ViewBuilder private func runLimits(_ settings: AgentSettings) -> some View {
-        if let limits = settings.effectiveLimits {
-            Section {
-                if place.id != 1, let inherited = settings.inheritedLimits {
-                    LabeledContent("Inherited", value: inherited.summary)
+        if settings.limits != nil {
+            if let limits = settings.effectiveLimits {
+                Section {
+                    if place.id != 1, let inherited = settings.inheritedLimits {
+                        LabeledContent("Inherited", value: inherited.summary)
+                    }
+                    LabeledContent("Effective", value: limits.summary)
                 }
-                LabeledContent("Effective", value: limits.summary)
             }
             Section {
                 TextField("Maximum requests", text: $run.requests)
@@ -290,12 +292,8 @@ struct AgentEditor: View {
             if page == .runLimits {
                 let command = try run.command(for: place)
                 try await store.configure(command)
-                committed = true
-                reset(try await store.api.settings(for: place))
-                saved = true
-                return
-            }
-            if page == .tools {
+                value.commitRunLimits(command.limits)
+            } else if page == .tools {
                 if value.coding.own {
                     guard let lineLimit = Int(lines), (100...100000).contains(lineLimit),
                           let byteLimit = Int(bytes), (4096...10485760).contains(byteLimit) else {

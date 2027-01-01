@@ -164,7 +164,14 @@ package struct CheckListing: Decodable, Equatable {
 }
 
 package struct AgentSettings: Decodable, Equatable {
-    package let limits, inheritedLimits, effectiveLimits: RunLimits?
+    package private(set) var limits, effectiveLimits: RunLimits?
+    package let inheritedLimits: RunLimits?
+
+    package mutating func commitRunLimits(_ saved: RunLimits?) {
+        limits = saved
+        // Only a new server snapshot can confirm the effective inherited policy.
+        effectiveLimits = nil
+    }
     package var folder, model, thinking, instructions: String
     package let inheritedModel, inheritedThinking: String?
     package var trusted: Bool
