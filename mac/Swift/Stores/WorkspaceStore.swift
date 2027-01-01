@@ -1394,6 +1394,15 @@ package final class WorkspaceStore {
             !reviewingClose && !busy && offline == nil
     }
 
+    package func askJev(_ id: UInt64, batch: String) async {
+        guard selection == id, detail?.jev?.direct == true, detail?.current?.running == false else { return }
+        await write {
+            var command = Command(op: "ask-jev", id: id, text: batch, purpose: "code")
+            command.jevClient = true
+            _ = try await api.perform(command)
+        }
+    }
+
     package func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil, custom: Bool = false) async {
         guard let detail, let review = ToolDecisionReview(detail), review.session == id, review.decision == decision,
               review.decision.message.utf8.elementsEqual(decision.message.utf8),
@@ -1401,7 +1410,10 @@ package final class WorkspaceStore {
         await write {
             var command = try Command.turn("dialog", id: id, turn: review.turn,
                                            name: decision.id, flag: allow, text: text)
-            if decision.method == "select" {
+            if decision.method == "disclosure" {
+                command.kind = allow ? "send-once" : "cancel"
+                command.text = allow ? decision.message : ""
+            } else if decision.method == "select" {
                 command.kind = allow ? (custom ? "custom" : "answer") : "skip"
                 command.flag = nil
             } else if !allow && detail.supportsDecisions {

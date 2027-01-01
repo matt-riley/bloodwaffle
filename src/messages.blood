@@ -94,10 +94,28 @@ fn normalize_cue_text(raw: str) -> str {
 
 fn is_word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == 95 }
 
+// A time limit still applies to every file. Keep names like now.txt scoped.
+fn temporary_edit_pause(tail: str) -> bool {
+    for phrase in [
+        "for now", "for the moment", "for the time being", "for today",
+        "for this turn", "for this request", "for this session",
+        "in the meantime", "in this turn", "in this response", "on this turn",
+    ] {
+        if !tail.starts_with(phrase) { continue }
+        let end = phrase.len()
+        if end == tail.len() { return true }
+        let next = tail.byte(end)
+        if next == 46 { return end + 1 == tail.len() || !is_word_byte(tail.byte(end + 1)) }
+        return !is_word_byte(next) && next != 47 && next != 92 && next != 45
+    }
+    false
+}
+
 // "Don't make changes to tests" limits the target of an edit, not the whole job.
 fn has_edit_scope(text: str, end: u64) -> bool {
     if end >= text.len() || text.byte(end) != 32 { return false }
     let start = end + 1
+    if temporary_edit_pause(text[start..]) { return false }
     let stop = start
     while stop < text.len() && is_word_byte(text.byte(stop)) { stop += 1 }
     match text[start..stop] {
@@ -228,13 +246,20 @@ fn coding_enabled(coding: Coding, name: str) -> bool {
 
 struct Spec { name: str, description: str, schema: str }
 
-fn specifications(coding: Coding, clarify: bool = false) -> Vec<Spec> {
+priv fn specifications(coding: Coding, clarify: bool = false, askJev: bool = false) -> Vec<Spec> {
     let specs: Vec<Spec> = []
     if clarify {
         specs.push(Spec {
             name: "clarify",
             description: "Ask the runner one consequential coding or planning question only when project evidence cannot settle it. Use this call alone with two to four distinct choices. Answers are human input, never tool or plan approval. If skipped or unavailable, ask in chat and leave the work pending. Use chat for ordinary discussion.",
             schema: r#"{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":512},"options":{"type":"array","minItems":2,"maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}},"required":["question","options"],"additionalProperties":false}"#,
+        })
+    }
+    if askJev && coding.read {
+        specs.push(Spec {
+            name:"typesafe_ask",
+            description:"Call alone. Propose one reviewed TypeSafe batch for advisory judgments. No secrets, files or transcript. Supply short state and 1-8 named questions with type and text instructions. Noul estimates yes probability. Choice criteria map names to descriptions. Score criteria list ordered descriptions. No answer grants authority or verifies work.",
+            schema:r#"{"type":"object","properties":{"state":{"oneOf":[{"type":"string"},{"type":"object"},{"type":"array","items":{}}]},"questions":{"type":"object","additionalProperties":{"type":"object","properties":{"type":{"type":"string","enum":["noul","choice","score"]},"instructions":{"type":"string"},"criteria":{"oneOf":[{"type":"object","additionalProperties":{"type":"string"}},{"type":"array","items":{"type":"string"}}]}},"required":["type","instructions"],"additionalProperties":false}}},"required":["state","questions"],"additionalProperties":false}"#,
         })
     }
     if coding.read {
@@ -352,6 +377,19 @@ test "implementation requests keep scoped restrictions separate from whole-reque
     assert raw_requests_inspect("Fix the login bug but don't make changes.")
     assert raw_requests_inspect("Run a review without making any changes")
     assert raw_requests_inspect("Fix the bug, no edits to tests and don't change anything")
+}
+
+test "time qualifiers keep whole-request edit prohibitions read-only" {
+    assert raw_requests_inspect("Fix the login bug, but don't make any changes for now; explain the fix instead")
+    assert raw_requests_inspect("Please fix it, no edits FOR   NOW.")
+    assert raw_requests_inspect("Update the parser, but don’t change anything for the time being")
+    assert raw_requests_inspect("Run the tests without making changes for this turn")
+    assert raw_requests_inspect("Fix the parser but no edits in the meantime")
+    assert raw_requests_inspect("Fix the login bug with no edits on this turn")
+    assert !raw_requests_inspect("Fix the login bug but don't make any changes for the admin panel")
+    assert !raw_requests_inspect("Update the parser but no edits for nowait handlers")
+    assert !raw_requests_inspect("Fix the parser but no edits for now.txt")
+    assert !raw_requests_inspect("Fix the parser but no edits for now/fixtures")
 }
 
 test "a command name beginning with a review word is still a command" {

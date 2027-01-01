@@ -12,7 +12,7 @@ typedef struct {
     CURL *easy;
     struct curl_slist *headers;
     char *bytes;
-    size_t size, capacity, offset;
+    size_t size, capacity, offset, limit;
     int done;
 } Transfer;
 
@@ -27,13 +27,13 @@ static size_t receive(char *bytes, size_t width, size_t count, void *ctx) {
     Transfer *t = ctx;
     if (!count || !width || count > SIZE_MAX / width) return 0;
     size_t n = width * count;
-    if (n > burst_limit - t->size) {
+    if (n > t->limit - t->size) {
         t->done = -2;
         return 0;
     }
     if (t->capacity < t->size + n) {
         size_t cap = (t->size + n) * 2;
-        if (cap > burst_limit) cap = burst_limit;
+        if (cap > t->limit) cap = t->limit;
         char *buf = realloc(t->bytes, cap);
         if (!buf) return 0;
         t->bytes = buf;
@@ -91,6 +91,8 @@ int32_t bw_connect(const char *url, size_t n, const char *headers, size_t h,
     t->multi = curl_multi_init();
     t->easy = curl_easy_init();
     if (!address || !lines || !t->multi || !t->easy) goto fail;
+    int system_one = !strcmp(address, "https://api.typesafe.ai/v1/systemone");
+    t->limit = system_one ? 65536 : burst_limit;
     while (rest) {
         char *field = strsep(&rest, "\n");
         if (!*field) continue;
@@ -109,7 +111,7 @@ int32_t bw_connect(const char *url, size_t n, const char *headers, size_t h,
     SET(NOSIGNAL, 1L);
     SET(CONNECTTIMEOUT, 15L);
     // Blood tracks inactivity and the remaining turn budget independently.
-    SET(TIMEOUT, 3600L);
+    SET(TIMEOUT, system_one ? 15L : 3600L);
     SET(FOLLOWLOCATION, 0L);
     if (!proxy_policy(t->easy, address)) goto fail;
     SET(WRITEFUNCTION, receive);
