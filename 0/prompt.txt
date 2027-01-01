@@ -1,0 +1,784 @@
+[33] tool exec call: await eval(load("multi"))(["sed -n '236,321p' mac/Swift/Views/WorkspacePanels.swift","rg -n 'struct EntryView|\\.accessibilityLabel|\\.accessibilityValue|\\.accessibilityAddTraits' mac/Swift/Views/Conversation.swift","rg -n 'enum Audience|case agent|case team' mac/Swift/Models | head -8","tail -20 ../mac08-build.log","rg -n 'swift|--build-cli|check' package.json"])
+
+[34] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+        case .hit(let hit, let place):
+            let location = SidebarTree(store.snapshot?.rows ?? []).label(for: place)
+            title = [location, hit.snippet].filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+        AccessibilityNotification.Announcement("\(index + 1) of \(items.count), \(title)").post()
+    }
+
+    private func row(_ item: Result, tree: SidebarTree, selected: Bool) -> some View {
+        let content: SearchResultRow
+        switch item {
+        case .command(let action, let label):
+            let shortcut = action.shortcutHint
+            content = SearchResultRow(icon: "command", title: label, subtitle: "",
+                                      shortcut: shortcut, match: SearchInput(text).match, selected: selected)
+        case .hit(let hit, let place):
+            let subtitle = tree.subtitle(for: place, flat: true) ?? ""
+            let detail = [subtitle, hit.snippet].filter { !$0.isEmpty }.joined(separator: " · ")
+            content = SearchResultRow(icon: hit.event == 0 ? place.icon : "text.bubble",
+                                      title: place.name, subtitle: detail, match: SearchInput(text).match, selected: selected)
+        }
+        return Button { open(item.id) } label: { content }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    var body: some View {
+        let items = visible
+        let ids = items.map(\.id)
+        let current = selection.current(in: ids)
+        let tree = SidebarTree(store.snapshot?.rows ?? [])
+        let input = SearchInput(text)
+        VStack(spacing: 10) {
+            HStack {
+                NavigationField(text: $text, placeholder: "Search places and messages or type > for commands",
+                                move: move, sub<truncated omitted_approx_tokens="528" />.caption).foregroundStyle(.secondary)
+        }
+        .padding(18).frame(width: 580, height: 420)
+        .onAppear { origin = owner }
+        .onChange(of: active) { if !active { dismiss() } }
+        .task(id: input) {
+            selection = SearchSelection()
+            if case .places(let query) = input {
+                let rows = store.snapshot?.rows ?? []
+                grants = Dictionary(uniqueKeysWithValues: rows.filter(\.active).map { ($0.id, $0.role) })
+                await results.update(query, api: store.api)
+            } else {
+
+175:        .labelStyle(.iconOnly).accessibilityLabel(title).help(title).disabled(entry == nil)
+203:                                    .accessibilityLabel("Agent response")
+215:                                            .accessibilityElement(children: .contain).accessibilityLabel("Turn evidence")
+326:                        .font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+378:            Text(verbatim: start.title).font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
+394:private struct EntryView: View {
+
+mac/Swift/Models/Workspace.swift:337:package enum Audience: String, Codable {
+mac/Swift/Models/Workspace.swift:340:    case agent = "Ask agent"
+mac/Swift/Models/Workspace.swift:341:    case team = "Message team"
+
+[145 / 237]
+[152 / 237]
+[157 / 237]
+[162 / 237]
+[167 / 237]
+[168 / 237]
+[169 / 237]
+[179 / 237]
+[188 / 237]
+[194 / 237]
+[196 / 237]
+[202 / 237]
+[204 / 237]
+[206 / 237]
+[208 / 237]
+[210 / 237] DisplayLink
+[217 / 238] GhosttyTerminal
+[219 / 240]
+[220 / 240] GhosttyTerminal
+[226 / 240] WaffleCore
+
+11:    "build:mac": "sh scripts/mac.sh --build-cli",
+13:    "format:check": "prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' 'tests/browser/*.mjs' package.json",
+
+[35] tool exec call: await eval(load("multi"))(["sed -n '394,472p' mac/Swift/Views/Conversation.swift","rg -n 'AX|accessibility|bitmap' ../*/*.swift | rg -i 'accessibilityChildren|accessibilityFrame|NSAccessibility|AXChildren|AXFrame' | head -32","rg -n 'function agent|async function setup' tests/fixture.mjs","tail -14 ../mac08-build.log","rg -n 'swift|--build-cli|check' package.json"])
+
+[36] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+private struct EntryView: View {
+    @Environment(\.conversationTextSize) private var textSize
+    let store: WorkspaceStore
+    let state: Snapshot
+    let entry: Entry
+    let folded: Bool
+    let toggleFold: () -> Void
+    @State private var confirmResend = false
+    @State private var copy = CopyFeedback()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 8) {
+                if entry.author == 0 {
+                    WaffleMark(size: .author).accessibilityHidden(true)
+                } else {
+                    Text(String(entry.name.prefix(1)).uppercased()).font(textSize.label)
+                        .frame(width: 20, height: 20).background(Reading.subtle, in: Circle())
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: entry.name).font(textSize.label).lineLimit(1).help(entry.name)
+                if let role = entry.transcriptRole {
+                    Text(verbatim: role).font(textSize.metadata).foregroundStyle(Reading.secondary)
+                }
+                if let delivery = entry.deliveryTitle {
+                    Text(delivery).font(textSize.metadata.bold())
+                        .foregroundStyle(entry.delivery == "unsent" || entry.delivery == "unconfirmed"
+                                         ? Reading.attention : Reading.secondary)
+                }
+                Spacer()
+                Text(entry.date, style: .time).font(textSize.metadata).foregroundStyle(Reading.muted)
+                    .help(entry.date.formatted())
+            }.accessibilityElement(children: .combine)
+            if entry.kind == "assistant" {
+                MarkdownText(source: entry.text, streaming: entry.text.hasPrefix("[Interrupted response]"))
+            } e<truncated omitted_approx_tokens="929" />ement] {
+../windows/axread4.swift:108:                print("Bridge",view.accessibilityChildren()?.map{String(describing:type(of:$0))} ?? [])
+../windows/long03.swift:172:                print("Bridge",view.accessibilityChildren()?.map{String(describing:type(of:$0))} ?? [])
+../windows/axread.swift:6: let frame = node.accessibilityFrame()
+../windows/axread.swift:9: for child in node.accessibilityChildren() ?? [] { inspect(child,depth:depth+1) }
+../windows/planAccess03.swift:33:    if let children=attribute(node,kAXChildrenAttribute) as? [AXUIElement] {
+../windows/selectkey03.swift:78:                if let text=obj as? NSAccessibilityProtocol, let selected=text.accessibilitySelectedText(),!selected.isEmpty {found.append(selected)}
+../windows/selectkey03.swift:83:                if let node=obj as? NSAccessibilityProtocol, let children=node.accessibilityChildren() {
+../windows/sibling03ax.swift:25:    for child in attribute(node,kAXChildrenAttribute) as? [AXUIElement] ?? [] {scan(child,depth+1,phase,side,&reads)}
+../windows/select03.swift:78:                if let text=obj as? NSAccessibilityProtocol, let selected=text.accessibilitySelectedText(),!selected.isEmpty {found.append(selected)}
+../windows/select03.swift:83:                if let node=obj as? NSAccessibilityProtocol, let children=node.accessibilityChildren() {
+
+50:export async function setup(
+317:export async function agent(t, options) {
+
+[179 / 237]
+[188 / 237]
+[194 / 237]
+[196 / 237]
+[202 / 237]
+[204 / 237]
+[206 / 237]
+[208 / 237]
+[210 / 237] DisplayLink
+[217 / 238] GhosttyTerminal
+[219 / 240]
+[220 / 240] GhosttyTerminal
+[226 / 240] WaffleCore
+[233 / 241] WaffleUI
+
+11:    "build:mac": "sh scripts/mac.sh --build-cli",
+13:    "format:check": "prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' 'tests/browser/*.mjs' package.json",
+
+[37] tool exec call: await eval(load("multi"))(["head -29 ../windows/axread2.swift","sed -n '310,365p' tests/fixture.mjs","rg -n 'NSAccessibility|accessibility|bitmap' ../windows/*settings*swift | head -34","rg -n 'accessibility|bitmap' ../windows/axread4.swift | head -22","sed -n '177,220p' mac/Swift/App/WorkspaceToolbar.swift","tail -18 ../mac08-build.log"])
+
+[38] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+import AppKit
+@MainActor func inspect(_ object:Any,depth:Int){
+ guard depth<24 else {return}
+ guard let node = object as? NSAccessibilityProtocol else {
+     guard let n=object as? NSObject else {print("unhandled",type(of:object));return}
+     let child=n.accessibilityAttributeValue(.children) as? [Any] ?? []
+     let role=n.accessibilityAttributeValue(.role) as? String ?? "?"
+     let label=n.accessibilityAttributeValue(.description) as? String ?? n.accessibilityAttributeValue(.title) as? String ?? n.accessibilityAttributeValue(.value) as? String ?? ""
+     print("additional",depth,type(of:n),role,label.prefix(60),child.count)
+     for c in child {inspect(c,depth:depth+1)}
+     return
+ }
+ let role = node.accessibilityRole()?.rawValue ?? "nil"
+ let frame = node.accessibilityFrame()
+ let title = node.accessibilityLabel() ?? node.accessibilityTitle() ?? (node.accessibilityValue() as? String) ?? ""
+ print(depth,type(of:node),role,title.prefix(65).replacingOccurrences(of:"\n",with:" "),frame)
+ for child in node.accessibilityChildrenInNavigationOrder() as [Any]? ?? node.accessibilityChildren() ?? [] { inspect(child,depth:depth+1) }
+}
+
+import SwiftUI
+@main struct Capture {
+    static func main() throws {
+        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let fixture = """
+        > Check the release notes before publishing.
+        > Keep the original file and a copy of the changes.
+
+        - [x] Reviewed the updated branch and confirmed that the samples match the old results.
+
+    probeStartup: available,
+    stop,
+    cli,
+    providerBase,
+  };
+}
+
+export async function agent(t, options) {
+  const fixture = await setup(t, options);
+  const { api, link } = fixture;
+  const { token } = await api("", { op: "join", kind: "owner<truncated omitted_approx_tokens="463" />                      .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        if !location.activity.isEmpty {
+                            ActivityMarks(labels: location.activity, foreground: Color(nsColor: .labelColor),
+                                          restored: store.restoredSnapshot)
+                                .fixtureTarget("sessionActivity")
+                                .layoutPriority(1)
+                                .onChange(of: location.activity) { _, labels in
+                                    AccessibilityNotification.Announcement(
+                                        labels.map(\.rawValue).joined(separator: ", ")
+                                    ).post()
+                                }
+                                .id(store.selection)
+                        }
+                    }
+                }
+            }
+            .frame(width: width, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color(nsColor: .labelColor))
+        .accessibilityLabel(location.description)
+        .accessibilityValue(location.activity.map(\.rawValue).joined(separator: ", "))
+        .accessibilityHint("Show location")
+        .help(location.description)
+        .popover(isPresented: $showingPath) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+
+[162 / 237]
+[167 / 237]
+[168 / 237]
+[169 / 237]
+[179 / 237]
+[188 / 237]
+[194 / 237]
+[196 / 237]
+[202 / 237]
+[204 / 237]
+[206 / 237]
+[208 / 237]
+[210 / 237] DisplayLink
+[217 / 238] GhosttyTerminal
+[219 / 240]
+[220 / 240] GhosttyTerminal
+[226 / 240] WaffleCore
+[233 / 241] WaffleUI
+
+[39] tool exec call: store("py",`async (script)=>{text(await eval(load("cmd"),)("python3 - <<'PY'\\n"+script+"\\nPY"))}`)
+await eval(load("py"))(`from pathlib import Path
+p=Path("tests/mac-interactions.mjs")
+s=p.read_text()
+a=s.index('    const site = await agent(t, {',s.index('test("Workspace shows a mixed'))
+b=s.index('    await interact(site, "reading", id);',a)
+fixture=s[a:b]
+s=s[:a]+'    const {site, id} = await mixedReply(t);\\n'+s[b:]
+a=s.index('describe("mac interactions"')
+s=s[:a]+'''async function mixedReply(t) {
+'''+fixture+'''    return {site,id};
+}
+
+test("native layout checks the live workspace, search and Settings", async (t) => {
+  const {site,id} = await mixedReply(t);
+  await interact(site, "layout", id);
+});
+
+'''+s[a:]
+p.write_text(s)`)
+await eval(load("multi"))(["tail -20 ../mac08-build.log","ls -lh build/ghostty/arm64-apple-macosx/release/libWaffleUI.a","rg -n 'enum.*Reading|case .standard' mac/Swift/Models/ConversationTextSize.swift","rg -n 'func.*active|var activeWindow|commandTarget' mac/Swift/App/Application.swift"])
+
+[40] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+{"chunk_id":"bfec0f","wall_time_seconds":0.000012708,"exit_code":0,"original_token_count":94,"output":"mise WARN  tracking config: failed to ln -sf /private/tmp/bw141/mac08/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/712f698e38306281: Operation not permitted (os error 1)\nmise WARN  tracking config: failed to ln -sf /private/tmp/bw141/mac08/package.json /Users/mattriley/.local/state/mise/tracked-configs/de99f8e1fc6bae71: Operation not permitted (os error 1)\n"}
+[152 / 237]
+[157 / 237]
+[162 / 237]
+[167 / 237]
+[168 / 237]
+[169 / 237]
+[179 / 237]
+[188 / 237]
+[194 / 237]
+[196 / 237]
+[202 / 237]
+[204 / 237]
+[206 / 237]
+[208 / 237]
+[210 / 237] DisplayLink
+[217 / 238] GhosttyTerminal
+[219 / 240]
+[220 / 240] GhosttyTerminal
+[226 / 240] WaffleCore
+[233 / 241] WaffleUI
+
+ls: build/ghostty/arm64-apple-macosx/release/libWaffleUI.a: No such file or directory
+
+10:        case .standard: "Default"
+
+206:        if let source = commandTarget {
+544:        return commandTarget
+548:        guard let store = commandTarget, !store.busy, !store.closed, !store.reviewingClose else { return }
+554:        if let store = widgetTarget ?? commandTarget, store.editorFocused || store.editor != nil {
+562:        if let store = widgetTarget ?? commandTarget { return !store.closeBlocked && !store.reviewingClose }
+567:    fileprivate var activeWindow: NSWindow? {
+581:    private var commandTarget: WorkspaceStore? {
+592:            return windows.isEmpty || commandTarget?.closed == false && commandTarget?.reviewingClose == false
+598:            let store = commandTarget
+607:            guard let store = commandTarget else { return false }
+612:        let store = action == .save ? widgetTarget ?? commandTarget : commandTarget
+620:              let store = widgetTarget ?? commandTarget else { return }
+625:        guard validateMenuItem(item), let store = commandTarget,
+
+[41] tool exec call: await eval(load("multi"))(["sed -n '563,591p' mac/Swift/App/Application.swift","sed -n '308,347p' mac/Swift/App/BundleInteraction.swift","sed -n '95,162p' mac/Swift/App/WorkspaceToolbar.swift","tail -18 ../mac08-build.log","rg -n 'class.*Window|func.*Window|isKeyWindow' mac/Swift/App/Application.swift | head -32","rg -n 'fixtureTarget\\(' mac/Swift/Views/SettingsView.swift mac/Swift/Views/AgentEditor.swift"])
+
+[42] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+        guard let store = settingsTarget, let settings = store.settings, settings.window === key else { return false }
+        return !store.busy && !settings.blocked
+    }
+
+    fileprivate var activeWindow: NSWindow? {
+        guard !savingToQuit, !stopping, NSApp.modalWindow == nil else { return nil }
+        // Only the single-window archive test runs without a key window.
+        let key = NSApp.keyWindow ?? (mode == 1 && windows.count == 1 ? windows.keys.first : nil)
+        guard let key, (key.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return nil }
+        return key
+    }
+
+    private var widgetTarget: WorkspaceStore? {
+        guard let key = activeWindow, let parent = key.sheetParent, key.attachedSheet == nil,
+              parent.attachedSheet === key, let store = windows[parent], store.editor?.isWidget == true else { return nil }
+        return store
+    }
+
+    private var commandTarget: WorkspaceStore? {
+        guard let window = activeWindow, window.sheetParent == nil, window.attachedSheet == nil else { return nil }
+        return windows[window]
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(quitFromMenu) {
+            return !savingToQuit && !stopping && !windows.keys.contains { blocksClose($0) }
+        }
+        guard ready, !savingToQuit, !stopping else { return false }
+        if item.action == #selector(newWindow) {
+
+            }
+            try await press("backToChanges")
+            try await press("stage")
+            try await wait("Returning from Branches lost the reviewed path.") { cancellations == 2 }
+            try await press("prepareCommit")
+            try await press("backToFiles")
+            store.closeChanges()
+            WorkspaceCommand.changes.perform(in: store)
+<truncated omitted_approx_tokens="1177" />7 / 237]
+[168 / 237]
+[169 / 237]
+[179 / 237]
+[188 / 237]
+[194 / 237]
+[196 / 237]
+[202 / 237]
+[204 / 237]
+[206 / 237]
+[208 / 237]
+[210 / 237] DisplayLink
+[217 / 238] GhosttyTerminal
+[219 / 240]
+[220 / 240] GhosttyTerminal
+[226 / 240] WaffleCore
+[233 / 241] WaffleUI
+
+10:public func waffleWindow(_ bytes: UnsafePointer<UInt8>?, _ count: UInt, _ smoke: Int32, _ owner: Int32) -> Int32 {
+30:private final class WorkspaceWindow: NSWindow {
+70:        guard isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil, let store,
+78:private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+205:    @objc private func newWindow() {
+212:    private func openWindow(restoring windowState: RestoredWindow?, connection: WorkspaceConnection? = nil) {
+324:    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+338:    private func updatePolling(_ window: NSWindow) {
+343:    func windowShouldClose(_ sender: NSWindow) -> Bool {
+432:    private func blocksClose(_ window: NSWindow) -> Bool {
+436:    private func reviewClosing(window: NSWindow?) -> Bool {
+470:    private func complete(_ review: CloseReview, window: NSWindow?) -> Bool {
+552:    @objc private func closeTabOrWindow() {
+561:    private func canClose(_ key: NSWindow) -> Bool {
+703:        func checkWindows(edited: Bool) async throws {
+
+mac/Swift/Views/AgentEditor.swift:37:                                .fixtureTarget("settingsFailure")
+mac/Swift/Views/AgentEditor.swift:45:                            Button("Discard") { reset(original) }.fixtureTarget("settingsDiscard")
+mac/Swift/Views/AgentEditor.swift:48:                                .fixtureTarget("settingsSave")
+mac/Swift/Views/AgentEditor.swift:165:                TextField("Maximum lines", text: $lines).fixtureTarget("settingsLineLimit")
+
+[43] tool exec call: await eval(load("multi"))(["sed -n '680,730p' mac/Swift/App/Application.swift","tail -18 ../mac08-build.log","rg -n 'accessibility|AX' ../windows/axprobe.swift","rg -n 'macOS|desktop' ../batch08/200 | head -15","rg -n 'usedRect|bitmap' ../windows/*swift | head -16"])
+
+[44] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+        try await wait(state.selected)
+        try invoke(.forward)
+        try await wait(other.id)
+        try invoke(.home)
+        try await wait(home)
+        try invoke(.reload)
+
+        newWindow()
+        guard let second = windows.first(where: { $0.value !== store }) else { throw ClientError.malformed }
+        second.value.select(home)
+        for _ in 0..<120 {
+            if second.value.detail?.selected == home { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let page = second.value.detail, page.selected == home else { throw ClientError.malformed }
+        guard let first = store.window, let menu = NSApp.windowsMenu else { throw ClientError.malformed }
+        // AppKit only adds ordered windows to its Window menu.
+        for window in [first, second.key] {
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+        }
+        defer { first.orderOut(nil) }
+        func checkWindows(edited: Bool) async throws {
+            for _ in 0..<120 {
+                menu.update()
+                if !first.isDocumentEdited, second.key.isDocumentEdited == edited,
+                   first.title != second.key.title, first.title.contains(page.current?.name ?? ""),
+                   second.key.title.contains(page.current?.name ?? ""),
+                   [first, second.key].allSatisfy({ window in
+                       menu.items.contains {
+                           $0.target === window && $0.title == window.title && $0.action == #selector(NSWindow.makeKeyAndOrderFront(_:))
+                       }
+                   }), !second.key.title.contains("Do not") { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            throw ClientError.rejected("The Window menu did no<truncated omitted_approx_tokens="578" />results at 1× and 2×. Check the active window, selection materials and VoiceOver order. Include offline launch.
+
+../windows/adapt.swift:99:                let rep=inspect.bitmapImageRepForCachingDisplay(in:inspect.bounds)!
+../windows/icons.swift:7: let rep=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:width,pixelsHigh:width,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+../windows/icons.swift:9: NSGraphicsContext.current=NSGraphicsContext(bitmapImageRep:rep)
+../windows/ordered.swift:90:                let rep = inspect.bitmapImageRepForCachingDisplay(in: inspect.bounds)!
+../windows/inspect.swift:90:                let rep = inspect.bitmapImageRepForCachingDisplay(in: inspect.bounds)!
+../windows/many.swift:109:                    let rep = inspect.bitmapImageRepForCachingDisplay(in: inspect.bounds)!
+../windows/pixels.swift:13:        let l=a.bitmapData!,r=b.bitmapData!
+../windows/review02.swift:90:                let rep = inspect.bitmapImageRepForCachingDisplay(in: inspect.bounds)!
+../windows/review.swift:82:                let rep = inspect.bitmapImageRepForCachingDisplay(in: inspect.bounds)!
+../windows/select03.swift:64:            guard let image = host.bitmapImageRepForCachingDisplay(in:area) else {return nil}
+../windows/search.swift:108:                    let rep = inspect.bitmapImageRepForCachingDisplay(in: inspect.bounds)!
+../windows/varied.swift:109:                    let rep = inspect.bitmapImageRepForCachingDisplay(in: inspect.bounds)!
+../windows/typecheck.swift:100:                let rep=inspect.bitmapImageRepForCachingDisplay(in:inspect.bounds)!
+../windows/typeflip.swift:104:                let rep=inspect.bitmapImageRepForCachingDisplay(in:inspect.bounds)!
+../windows/selectkey03.swift:64:            guard let image = host.bitmapImageRepForCachingDisplay(in:area) else {return nil}
+
+[45] tool exec call: await eval(load("multi"))(["sed -n '55,128p' ../windows/search.swift","rg -n 'search|Selection' mac/Swift/NativeIntegration/ReadingContrast.swift","tail -18 ../mac08-build.log","rg -n 'struct SearchResultRow|appearsActive|var foreground' mac/Swift/Views/ProjectNavigator.swift","rg -n 'func.*active|var.*focus|accessibility' mac/Swift/Views/WorkspacePanels.swift | head -32"])
+
+[46] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+            }
+        }
+        add(35,1,"Review notes","document")
+        add(36,11,"Release notes","document")
+        add(37,21,"Tasks","widget")
+        json["rows"] = rows
+        json["folder"] = "Example Project"
+        var state = try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: json))
+        state.events.insert(Entry(id: 2, author: 0, time: 1715000010000, name: "Agent", kind: "assistant", text: fixture, detail: ""), at: 1)
+        let saved=state.events
+        state.events=(1...81).map { n -> Entry in
+            let sample = saved[(n-1)%3]
+            return Entry(id: UInt64(n),author:sample.author,time:sample.time,name:sample.name,kind:sample.kind,text:"Event \(n)\n\n"+sample.text,detail:sample.detail)
+        }
+        store.reviewSnapshot(state)
+        var draft = Draft(state)
+        draft.text = "Check the last two files before publishing."
+        store.draft = draft
+        let options: NSWindow.StyleMask = [.titled,.closable,.miniaturizable,.resizable]
+        for (width,height) in [(810,520),(1190,780)] {
+            for dark in [false] {
+                let content = WorkspaceView(store: store)
+                    .environment(\.locale, Locale(identifier:"en_GB"))
+                    .environment(\.timeZone, TimeZone(identifier:"UTC")!)
+                let frame = NSRect(x:0,y:0,width:width,height:height)
+                let window = NSWindow(contentRect:NSWindow.contentRect(forFrameRect:frame,styleMask:options),
+                         styleMask:options,backing:.buffered,defer:false)
+                window.title = "Bloodwaffle"
+                window.isReleasedWhenClosed = false
+                let view = NSHostingView(rootView:content)
+                window.contentView = view
+                window.mi<truncated omitted_approx_tokens="297" />get)
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                    let seen=visibleIDs(view)
+                    let inspect = view.superview ?? view
+                    let rep = inspect.bitmapImageRepForCachingDisplay(in: inspect.bounds)!
+                    inspect.cacheDisplay(in: inspect.bounds, to: rep)
+                    let file = CommandLine.arguments[1] + "-\(width)-\(target).png"
+                    try! rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:file))
+                    print(width,"target",target,seen.contains(target) ? "OK" : "FAIL", seen,store.revealedEvent ?? 0)
+                }
+                store.followLatest()
+                window.close()
+            }
+        }
+    }
+}
+
+[162 / 237]
+[167 / 237]
+[168 / 237]
+[169 / 237]
+[179 / 237]
+[188 / 237]
+[194 / 237]
+[196 / 237]
+[202 / 237]
+[204 / 237]
+[206 / 237]
+[208 / 237]
+[210 / 237] DisplayLink
+[217 / 238] GhosttyTerminal
+[219 / 240]
+[220 / 240] GhosttyTerminal
+[226 / 240] WaffleCore
+[233 / 241] WaffleUI
+
+291:struct SearchResultRow: View {
+299:    @Environment(\.appearsActive) private var appearsActive
+301:    private var foreground: Color {
+303:        return Color(nsColor: appearsActive ? .selectedTextColor : .unemphasizedSelectedTextColor)
+308:        guard appearsActive else { return Color(nsColor: .unemphasizedSelectedTextBackgroundColor) }
+
+26:    @FocusState private var focused: Bool
+48:                    .accessibilityLabel(request.action == .rename ? "Rename \(request.place.name)" : "Name")
+258:            .accessibilityAddTraits(selected ? .isSelected : [])
+296:                                Text("No accessible matches").font(.headline).accessibilityAddTraits(.isHeader)
+356:    @FocusState private var focused: Bool
+
+[47] tool exec call: await eval(load("multi"))(["tail -20 ../mac08-build.log","sed -n '286,318p' mac/Swift/Views/ProjectNavigator.swift","rg -n 'Appearance|accent|pale' ../windows/*.swift | head -24","rg -n 'var .*visible|\\bselect\\(' mac/Swift/Stores/WorkspaceStore.swift | head -22","rg -n 'version|BuildInput' mac/Info.plist"])
+
+[48] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[152 / 237]
+[157 / 237]
+[162 / 237]
+[167 / 237]
+[168 / 237]
+[169 / 237]
+[179 / 237]
+[188 / 237]
+[194 / 237]
+[196 / 237]
+[202 / 237]
+[204 / 237]
+[206 / 237]
+[208 / 237]
+[210 / 237] DisplayLink
+[217 / 238] GhosttyTerminal
+[219 / 240]
+[220 / 240] GhosttyTerminal
+[226 / 240] WaffleCore
+[233 / 241] WaffleUI
+
+            }
+        }
+    }
+}
+
+struct SearchResultRow: View {
+    let icon: String
+    let title: String
+    let subtitle: String
+    var snippet: String?
+    var shortcut = ""
+    var match = ""
+    let selected: Bool
+    @Environment(\.appearsActive) private var appearsActive
+
+    private var foreground: Color {
+        guard selected else { return .primary }
+        return Color(nsColor: appearsActive ? .selectedTextColor : .unemphasizedSelectedTextColor)
+    }
+
+    private var background: Color {
+        guard selected else { return .clear }
+        guard appearsActive else { return Color(nsColor: .unemphasizedSelectedTextBackgroundColor) }
+        // A custom pale highlight can resolve to mid-grey behind white text in Dark Mode.
+        return Color(nsColor: .selectedTextBackgroundColor).mix(with: Color(nsColor: .textBackgroundColor), by: 0.35)
+    }
+
+    private func highlighted(_ content: String) -> Text {
+        var literal = AttributedString(content)
+        if !match.isEmpty, let range = literal.range(of: match, options: .caseInsensitive) {
+            literal[range].inlinePresentationIntent = .stronglyEmphasized
+            literal[range].underlineStyle = .single
+        }
+
+../windows/adapt.swift:95:                window.appearance=NSAppearance(named:high ? (dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua) : (dark ? .darkAqua : .aqua))
+../windows/adapt.swift:103:   <truncated omitted_approx_tokens="578" /> ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua) : (dark ? .darkAqua : .aqua))
+../windows/typeflip.swift:108:                window.effectiveAppearance.performAsCurrentDrawingAppearance {
+../windows/tabsStrip.swift:103:                    if tab.dirty { Circle().fill(Color.accentColor).frame(width: 7, height: 7) }
+../windows/tabsStrip.swift:107:                        Image(systemName: "arrow.clockwise").foregroundStyle(Color.accentColor)
+../windows/typecheck.swift:96:                window.appearance=NSAppearance(named:high ? (dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua) : (dark ? .darkAqua : .aqua))
+../windows/typecheck.swift:104:                window.effectiveAppearance.performAsCurrentDrawingAppearance {
+
+7:    package fileprivate(set) var visible = true
+128:    @ObservationIgnored package var offlineBackoffOverride: ((_ visible: Bool, _ attempt: Int) -> Duration)?
+478:        if canNavigate, let place = snapshot?.home { select(place.id) }
+487:    package func select(_ id: UInt64) {
+578:            if origin == navigation, action == .createSpace || action == .restore { select(result.id) }
+614:        if let failedRoute, canNavigate { select(failedRoute) }
+945:            if selection == source { select(created.id) }
+1247:            else if selection != result.id { select(result.id) }
+1266:        case "open": select(action.id)
+1270:                if selection == state.selected { select(result.id) }
+1376:            if destination != 0 { select(destination) }
+1406:            if selection == original && result.id != selection { select(result.id) }
+
+1:<?xml version="1.0" encoding="UTF-8"?>
+3:<plist version="1.0">
+11:  <key>CFBundleShortVersionString</key><string>0.2.8</string> <!-- x-release-please-version -->
+12:  <key>CFBundleVersion</key><string>0.2.8</string> <!-- x-release-please-version -->
+
+[49] tool exec call: await eval(load("py"))(`from pathlib import Path
+p=Path("tests/mac-interactions.mjs")
+s=p.read_text().replace('import { mkdir, readFile, realpath, unlink, writeFile }','import { copyFile, mkdir, readFile, realpath, unlink, writeFile }')
+s=s.replace('import { dirname, join, resolve }','import { dirname, isAbsolute, join, resolve }')
+s=s.replace('import { promisify }','import { createHash } from "node:crypto";\\nimport { promisify }')
+s=s.replace('        HOME: dirname(dir),','''        HOME: dirname(dir),
+        TZ: "UTC",''')
+s=s.replace('        BLOODWAFFLE_SMOKE_SELECTION: String(id),','''        BLOODWAFFLE_SMOKE_SELECTION: String(id),
+        ...(scenario === "layout" && process.env.BW_LAYOUT_OUTPUT
+          ? { BLOODWAFFLE_SMOKE_CAPTURE: "1" } : {}),''')
+s=s.replace('    scenario + " never reached the expected result",','    scenario + " never reached the expected result\\\\n" + stdout,')
+s=s.replace('  );\\n}\\n\\nasync function mixedReply', '  );\\n  return stdout;\\n}\\n\\nasync function mixedReply')
+s=s.replace('  await interact(site, "layout", id);','''  const report = await interact(site, "layout", id);
+  assert.match(report, /Clipped control rejected/);
+  const output = process.env.BW_LAYOUT_OUTPUT;
+  if (!output) return;
+  assert(isAbsolute(output), "Use a new absolute capture directory");
+  const source = join(dirname(site.dir), "captures");
+  const frames = JSON.parse(await readFile(join(source, "frames.json"), "utf8"));
+  assert(frames.length > 0);
+  const digest = async (file) => createHash("sha256").update(await readFile(join(mac, file))).digest("hex");
+  const metadata = {
+    revision: process.env.BW_LAYOUT_REVISION ?? "unrecorded",
+    app: await digest("Bloodwaffle"),
+    server: await digest("bloodwaffle-server"),
+    role: "local owner",
+    mode: "hidden AppKit windows",
+    unverified: ["VoiceOver", "Full Keyboard Access", "physical displays", "system accent", "Reduce Motion", "Reduce Transparency", "other macOS versions"],
+    frames,
+  };
+  await mkdir(output, { mode: 0o700 });
+  for (const {file} of frames) {
+    assert.match(file, /^[a-z0-9-]+[.]png$/);
+    await copyFile(join(source,file),join(output,file));
+  }
+  await writeFile(join(output,"manifest.json"), JSON.stringify(metadata,null,2)+"\\\\n");''')
+p.write_text(s)`)
+await eval(load("multi"))(["tail -20 ../mac08-build.log","ls -lh build/Bloodwaffle.app/Contents/MacOS","rg -n 'app|status|task' tests/mac-smoke.mjs | head -10"])
+
+[50] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+{"chunk_id":"a5eca3","wall_time_seconds":0.280914667,"exit_code":0,"original_token_count":94,"output":"mise WARN  tracking config: failed to ln -sf /private/tmp/bw141/mac08/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/712f698e38306281: Operation not permitted (os error 1)\nmise WARN  tracking config: failed to ln -sf /private/tmp/bw141/mac08/package.json /Users/mattriley/.local/state/mise/tracked-configs/de99f8e1fc6bae71: Operation not permitted (os error 1)\n"}
+[152 / 237]
+[157 / 237]
+[162 / 237]
+[167 / 237]
+[168 / 237]
+[169 / 237]
+[179 / 237]
+[188 / 237]
+[194 / 237]
+[196 / 237]
+[202 / 237]
+[204 / 237]
+[206 / 237]
+[208 / 237]
+[210 / 237] DisplayLink
+[217 / 238] GhosttyTerminal
+[219 / 240]
+[220 / 240] GhosttyTerminal
+[226 / 240] WaffleCore
+[233 / 241] WaffleUI
+
+ls: build/Bloodwaffle.app/Contents/MacOS: No such file or directory
+
+12:  const app = spawn(process.argv[2], ["--smoke-test"], {
+17:    console.error("Mac app smoke test timed out after 60 seconds");
+23:        [String(app.pid), "1", "10", "-file", file],
+26:      if (result.status === 0) {
+37:      app.kill("SIGKILL");
+43:    const [code, signal] = await once(app, "exit");
+70:    const status = execFileSync(
+72:      ["status", "--dir", env.BLOODWAFFLE_DIR],
+76:      status.includes("(pid " + proc.pid + ")") &&
+83:    assert.equal(health.status, 200);
+
+[51] tool exec call: await eval(load("py"))(`from pathlib import Path
+p=Path("../mac08-ax.swift")
+s=Path("../windows/axread2.swift").read_text().split("import SwiftUI")[0]
+p.write_text(s+'''import SwiftUI
+
+@main @MainActor
+struct Probe {
+    static func main() async throws {
+        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let view = NSHostingView(rootView: VStack {
+            Text("Sample").accessibilityAddTraits(.isHeader)
+            Button("Done"){}.accessibilityAddTraits(.isSelected)
+            VStack { Text("Review notes"); Text("Quote") }.accessibilityElement(children: .contain)
+            VStack { Text("Reply"); Text("Task") }.accessibilityElement(children: .contain)
+        })
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled], backing: .buffered, defer:false)
+        window.contentView=view
+        window.alphaValue=0
+        window.ignoresMouseEvents=true
+        window.orderBack(nil)
+        window.makeKey()
+        try await Task.sleep(for:.milliseconds(280))
+        print("key",window.isKeyWindow, NSApp.keyWindow === window,window.backingScaleFactor,window.frame)
+        inspect(view,depth:0)
+        inspect(window,depth:0)
+        print("Rep size",view.bitmapImageRepForCachingDisplay(in:view.bounds)?.size as Any)
+        window.orderOut(nil)
+    }
+}
+''')`)
+await eval(load("run"))(`xcrun swiftc -parse-as-library -target arm64-apple-macosx26.0 -swift-version 6 -o ../mac08-ax ../mac08-ax.swift && ../mac08-ax > ../mac08-ax.log`)
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2cd35-bc16-73c1-b05c-0c87f5933772
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=\"$HOME/.local/share/mise/installs/node/24/bin:$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.28:$PATH\"; xcrun swiftc -parse-as-library -target arm64-apple-macosx26.0 -swift-version 6 -o ../mac08-ax ../mac08-ax.swift && ../mac08-ax > ../mac08-ax.log"
+  ],
+  "cwd": "/private/tmp/bw141/mac08",
+  "environment_id": "local",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
