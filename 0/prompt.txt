@@ -1,0 +1,143 @@
+[140] tool send_message call: {"target":"git04","message":"REDACTED"}
+
+[141] tool exec call: await eval(load('sh'))(`tail -10 ../dock04fix-webkit.log|cut -c1-160; tail -10 ../dock04fix-chromium.log|cut -c1-160; git -C ../edit04 write-tree; git -C ../git04 diff --cached -- mac/Swift/Stores/WorkspaceStore.swift |head -115; sed -n '346,352p' mac/Swift/Stores/WorkspaceStore.swift; head -25 ../work04/mac/Swift/Stores/WorkspaceStore.swift; rg '^import|terminal' mac/Swift/Stores/WorkspaceStore.swift|head -13; cat ../git04/mac/Swift/Models/GitPatch.swift|head -84`)
+
+[142] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+✔ terminal dock refits one shell and gives Escape to the foreground program (5210.406625ms)
+✔ terminal input failure stays visible and does not replay the failed command (2287.801792ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7934.73825
+✔ terminal dock refits one shell and gives Escape to the foreground program (3812.274ms)
+✔ terminal input failure stays visible and does not replay the failed command (1398.123583ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5647.993291
+b72ae530605491fa98a8abba216d438b1cf463ac
+diff --git c/mac/Swift/Stores/WorkspaceStore.swift i/mac/Swift/Stores/WorkspaceStore.swift
+index d7d6c8b..267d22a 100644
+--- c/mac/Swift/Stores/WorkspaceStore.swift
++++ i/mac/Swift/Stores/WorkspaceStore.swift
+@@ -62,6 +62,28 @@ final class WorkspaceStore {
+     @ObservationIgnored let detailsFocus = WorkspaceFocus()
+     var projectSearch: ProjectSearchMode?
+     var showChanges = false
++
++    // The same space can contain several conversations. Keep the draft in
++    // this window, bound to the exact project and checkout, never on disk.
++    struct CommitProject: Hashable {
++        let space: UInt64
++        let folder: Data
++        let instance: String
++    }
++    private(set) var commitMessages: [CommitProject: String] = [:]
++    private var commitProject: CommitProject? {
++        guard canUseLocalFiles, let state = detail, state.canReview, !state.folder.isEmpty else { return nil }
++        return CommitProject(space: state.space?.id ?? state.selected, folder: state.folder.pathBytes, instance: instance)
++    }
++    var commitMessage: String {
++        get { commitProject.flatMap { commitMessages[$0] } ?? "" }
++        set {
++            gua<truncated omitted_approx_tokens="2069" />              let count = parts.count == 1 ? 1 : Int(parts[1]), count >= 0,
+              start > 0 || count == 0, start <= Int.max - count else { return nil }
+        return start..<start + count
+    }
+
+    init?(_ raw: String, incomplete: Bool = false) {
+        guard !incomplete, !raw.contains("\u{fffd}"), !raw.contains("\0") else { return nil }
+        var headers = [String]()
+        var hunks = [Hunk]()
+        var old = 0..<0, new = 0..<0
+        // Split on the LF byte, not a Swift grapheme. A CR can be part
+        // of a source line and must survive copying.
+        for bytes in raw.utf8.split(separator: 10, omittingEmptySubsequences: false).dropLast(raw.hasSuffix("\n") ? 1 : 0) {
+            let line = String(decoding: bytes, as: UTF8.self)
+            if line.hasPrefix("@@") {
+                guard old.isEmpty, new.isEmpty,
+                      let match = line.wholeMatch(of: #/@@ -([0-9]+(?:,[0-9]+)?) \+([0-9]+(?:,[0-9]+)?) @@.*/#),
+                      let before = Self.range(match.1), let after = Self.range(match.2),
+                      !before.isEmpty || !after.isEmpty else { return nil }
+                old = before
+                new = after
+                hunks.append(Hunk(id: hunks.count, heading: line))
+            } else if hunks.isEmpty {
+                headers.append(line)
+            } else {
+                let index = hunks.count - 1
+                if line == "\\ No newline at end of file" {
+                    let last = hunks[index].rows.count - 1
+                    guard last >= 0, !hunks[index].rows[last].missingNewline else { return nil }
+                    hunks[index].rows[last].missingNewline = true
+                    continue
+                }
+                guard let sign = bytes.first, sign == 32 || sign == 43 || sign == 45 else { return nil }
+                let left = sign == 43 ? nil : old.popFirst()
+
+[143] tool exec call: await eval(load('tmpReplace'))('../work04/tests/NativeIntegration.swift', ['        precondition(output().contains(shell.folder) && shell.connected)', String.raw`        precondition(output().contains(shell.folder) && shell.connected && shell.status == "Connected")
+        precondition(shell.dockHeight(in: 700) == 220)
+        shell.preferredHeight = 100
+        precondition(shell.dockHeight(in: 600) == 140)
+        shell.preferredHeight = 300
+        precondition(shell.dockHeight(in: 400) < 200 && shell.dockHeight(in: 750) == 300)
+        shell.maximised = true
+        store.openTerminal()
+        precondition(store.terminal === shell && shell.dockHeight(in: 750) == 750)
+        shell.confirmEnd = true
+        shell.confirmEnd = false
+        precondition(store.terminal === shell && !shell.ended)
+        shell.send("stty -icanon min 1 -echo; printf 'escape=%s\\n' ready; od -An -tu1 -N1; stty sane\r")
+        try await wait("raw input") { output().contains("escape=ready") }
+        shell.send("\u{1b}")
+        try await wait("Escape delivered as a byte") { output().contains(" 27\r") }
+        shell.maximised = false`],['        precondition(shell.failure == nil && output()', '        precondition(shell.status == "Exited")\n        precondition(shell.failure == nil && output()'])
+await eval(load('testNative'))("../work04","macdock04red","../baseline04cli")
+await eval(load('img'))("dock-final/webkit/dock-light-320.png")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "cd ../work04; export DEVELOPER_DIR=\"$(sh scripts/select-xcode.sh)\"; BW_NATIVE_SERVER=\"$PWD/../baseline04cli\" node --test tests/native.mjs > ../macdock04red.log 2>&1; code=$?; tail -13 ../macdock04red.log |cut -c1-160; exit $code"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
