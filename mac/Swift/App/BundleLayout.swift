@@ -294,9 +294,14 @@ extension BundleInteraction {
             for size in [NSSize(width: 520, height: 400), NSSize(width: 760, height: 560)] {
                 settings.setContentSize(size)
                 for page in pages {
-                    navigation.select(page, scope: 1)
                     let scene = "settings-\(Int(size.width))-\(color)-" + page.rawValue.lowercased()
                         .replacingOccurrences(of: " ", with: "-")
+                    // People and groups can still be loading when its header appears.
+                    // Settings ignores section changes while navigation is disabled.
+                    try await wait("Settings navigation blocked before " + scene) {
+                        !navigation.blocked && !store.busy && !store.reviewingClose
+                    }
+                    navigation.select(page, scope: 1)
                     try await wait("Settings unavailable: " + scene) {
                         settings.contentView?.layoutSubtreeIfNeeded()
                         return navigation.page == page && !store.busy &&
