@@ -48,6 +48,11 @@ struct SendPayloadV3<F> {
     purpose: str
 }
 
+// Only a current-changes review has this field, so every earlier wire shape
+// keeps its digest and a retry cannot add or remove the activation.
+@derive(std.Json)
+struct ReviewSend { request: str, review: str }
+
 fn send_payload<F>(a: Action, move files: Vec<F>) -> SendPayload<F> {
     SendPayload<F> {
         op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
@@ -73,7 +78,15 @@ fn send_digest_v3<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Nat
 }
 
 fn receipt_hash(a: Action) -> str needs { Native } {
-    if a.jevClient { return "jev1:${a.decisions}:${send_digest_v3(a, a.files.clone())}" }
+    // Keep the existing v4 receipts for review or decisions alone.
+    // A request with both fields must replay with both fields.
+    if !a.review.is_empty() || a.jevClient {
+        let request = send_digest_v3(a, a.files.clone())
+        if a.jevClient { request = "jev1:${a.decisions}:$request" }
+        if a.review.is_empty() { return request }
+        let digest = fingerprint(std.json.encode(ReviewSend { request, review: a.review.clone() }))
+        return if a.decisions { "v5:$digest" } else { "v4:$digest" }
+    }
     if a.decisions { return "v4:${fingerprint(send_digest_v3(a, a.files.clone()))}" }
     if a.purpose.is_empty() { send_digest(a, a.files.clone()) }
     else { send_digest_v3(a, a.files.clone()) }
@@ -88,7 +101,10 @@ fn preview_digest(a: Action) -> str needs { Native } {
 }
 
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
-    if a.jevClient || hash.starts_with("jev1:") || a.decisions || hash.starts_with("v4:") { return hash == receipt_hash(a) }
+    if a.jevClient || a.decisions || !a.review.is_empty() ||
+        hash.starts_with("jev1:") || hash.starts_with("v4:") || hash.starts_with("v5:") {
+        return hash == receipt_hash(a)
+    }
     if hash.starts_with("v3:") {
         return !a.purpose.is_empty() && hash == send_digest_v3(a, a.files.clone())
     }
@@ -170,5 +186,24 @@ test "receipts bind purpose and remain compatible with legacy v2 receipts" {
         assert matches_receipt(v2, plain)
         assert !matches_receipt(v2, inspect)
         assert !matches_receipt(v2, code)
+
+        let review = Action { op: "prompt", id: 2, text: "Check auth", requestId: "req-1", purpose: "inspect", review: "changes" }
+        let v4 = receipt_hash(review)
+        assert v4.starts_with("v4:") && matches_receipt(v4, review)
+        assert !matches_receipt(v4, inspect) && !matches_receipt(v4, plain)
+        assert !matches_receipt(h_inspect, review) && !matches_receipt(v2, review)
+        let combined = review.clone()
+        combined.decisions = true
+        let both = receipt_hash(combined)
+        assert matches_receipt(both, combined) && !matches_receipt(both, review)
+        assert !matches_receipt(v4, combined)
+        let typed = inspect.clone()
+        typed.decisions = true
+        let typed_hash = receipt_hash(typed)
+        assert matches_receipt(typed_hash, typed) && !matches_receipt(typed_hash, combined)
+        assert !matches_receipt(both, typed) && !matches_receipt(typed_hash, review)
+        assert !matches_receipt(v4, typed) && !matches_receipt(h_inspect, typed)
+        review.purpose = ""
+        assert !matches_receipt(v4, review)
     }
 }

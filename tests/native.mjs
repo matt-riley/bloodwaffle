@@ -780,13 +780,17 @@ async function streamingStore(t, suite) {
     !turns.at(-1).tools.includes("write") &&
       !turns.at(-1).tools.includes("bash"),
   );
+  assert.equal(prompts.pop(), "Review once");
+  const reviewTools = turns[prompts.length].tools;
+  assert.ok(reviewTools.includes("review_changes"));
+  assert.ok(!reviewTools.includes("write") && !reviewTools.includes("clarify"));
   assert.ok(!prompts.includes("Team suggestion"));
   assert.equal(prompts.pop(), "Choose format");
-  assert.ok(turns.at(-2).tools.includes("clarify"));
+  assert.ok(turns[prompts.length].tools.includes("clarify"));
   assert.doesNotMatch(JSON.stringify(requests), /unsent draft/);
   assert.match(prompts.pop(), /Matt.*JSON/);
   assert.equal(prompts.pop(), "Choose format");
-  assert.ok(turns.at(-4).tools.includes("clarify"));
+  assert.ok(turns[prompts.length].tools.includes("clarify"));
   assert.equal(prompts.length, planning + 10);
   assert.deepEqual(prompts.slice(-4), [
     "Review steering",

@@ -44,7 +44,7 @@ struct ModelOptions { name: str, levels: Vec<str>, contextWindow: u64, maxTokens
 @derive(std.Json)
 struct Snapshot {
     jev: Option<JevAccess> = .None
-    capabilities: Vec<str> = ["project-search", "inspect", "decisions", "jev"]
+    capabilities: Vec<str> = ["project-search", "inspect", "review-changes", "decisions", "jev"]
     revision: u64
     who: u64
     accessSource: str = ""
@@ -246,7 +246,9 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
         if job.id != id { continue }
         out.live.partial = job.flow.partial.clone()
         out.live.purpose = purpose_name(job.purpose)
-        if out.status.is_empty() && job.purpose == .Inspect { out.status = "Inspecting · Read-only tools" }
+        if out.status.is_empty() && job.purpose == .Inspect {
+            out.status = if job.review { "Reviewing current changes · Read-only tools" } else { "Inspecting · Read-only tools" }
+        }
         if machine && (job.flow.tool != "clarify" || who == job.who) { out.live.tool = job.flow.tool.clone() }
         if out.live.partial.is_empty() && p.journal.provisional != 0 {
             out.live.partial = provisional_answer(p)

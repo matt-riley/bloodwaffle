@@ -1378,6 +1378,8 @@ package final class WorkspaceStore {
             }
             drafts[item.id]?.text = ""
             drafts[item.id]?.plan = nil
+            // Stay read-only until the person picks a mode that can edit.
+            if current.audience == .review { drafts[item.id]?.audience = .inspect }
             messages?.record(nil, in: windowID, item: item.id)
             guard origin == navigation, selection == item.id else { return }
             let destination = command.op == "message" || command.op == "request" ? answer.destination ?? 0 : answer.id
@@ -1530,7 +1532,7 @@ extension WorkspaceStore {
         try PromptAttachment.validate(value.attachments + [item])
         value.attachmentTarget = target
         value.attachments.append(item)
-        if value.audience != .inspect {
+        if value.audience != .inspect && value.audience != .review {
             value.audience = .agent
         }
         value.targetTurn = nil

@@ -16,7 +16,7 @@ On Mac, choose **View → Conversation Text Size** to enlarge messages, code blo
 
 ## Coding
 
-With a model configured and machine access, choose **Explore code**, **Review changes** or **Find tests** to draft a prompt. Edit it before sending. Use the paperclip to attach files or switch to a team message. During a run, open the menu beside the prompt to steer the agent or queue a follow-up. Stopping a run leaves completed changes in place.
+With a model configured and machine access, choose **Explore code**, **Review changes** or **Find tests** to draft a prompt. Edit it before sending. **Review changes** compares `HEAD` with your working tree without using Bash. The composer names the model that may receive the selected changes. You can also choose **Review changes · Read-only** from the menu beside the prompt (**Review · Inspect** on Mac). Each choice covers one prompt. The composer then stays in **Inspect** until you choose another mode. Use the paperclip to attach files or switch to a team message. During a run, open the menu beside the prompt to steer the agent or queue a follow-up. Stopping a run leaves completed changes in place.
 
 **Steer agent** lets a running command finish, skips any tools in the batch that have yet to start (including calls awaiting approval) and sends your instructions on the next model request. **Queue follow-up** waits for a reply with no further tool calls. Steering takes priority. On a trusted project, steering and follow-ups expand templates and explicitly named skills at delivery. The transcript keeps what you typed. If trust is off when a message is sent, the model receives the literal text.
 
@@ -36,6 +36,7 @@ When all four tool settings are off, the agent uses a brief chat prompt. Workspa
 | `find_references` | Find likely uses or importers by symbol, file or both |
 | `edit` | Apply a batch of unique, non-overlapping replacements together, preserving line endings and file mode |
 | `write` | Write an entire UTF-8 file and create missing parent directories |
+| `review_changes` | Only in a review you start. List uncommitted changes, then read one masked patch at a time. Private, ignored and linked paths are left out. Binary, non-UTF-8 and files over 256 KiB are reported as unavailable |
 | `bash` | Run a command in the selected project with a timeout, combined output and exit status |
 
 All four settings are initially on for machine users. **Read files and search code** controls `read` and all five navigation tools. Enable confirmation before writes, edits and commands in **Coding tools**. The server rechecks tool policy and machine access. Bash and the interactive terminal run with the operating system user's authority. Review [access and sharing](hosting.md#access-and-sharing) before granting machine access.
@@ -216,7 +217,7 @@ One Blood server owns a site. Its [runtime](../src/workers.blood) holds live job
 | Prompt context and planning | [project](../src/project.blood), [skills](../src/skills.blood), [messages](../src/messages.blood), [context](../src/context.blood), [planning](../src/planning.blood) |
 | Project navigation | [catalog](../src/catalog.blood), [scans](../src/scans.blood), [search](../src/search.blood), [symbols](../src/symbols.blood), [imports](../src/imports.blood) |
 | Tool calls and policy | [tools](../src/tools.blood), [commands](../src/commands.blood), [guardrail](../src/guardrail.blood), [credentials](../src/credentials.blood) |
-| Files, terminals and background project reviews | [files](../src/files.blood), [terminal](../src/terminal.blood), [reviews](../src/reviews.blood), [changes](../src/changes.blood) |
+| Files, terminals and background project reviews | [files](../src/files.blood), [terminal](../src/terminal.blood), [reviews](../src/reviews.blood), [changes](../src/changes.blood), [agent review tool](../src/review_tool.blood) |
 | Change detection and verification | [drift](../src/drift.blood), [sampling](../src/sampling.blood), [checks](../src/checks.blood), [verification](../src/verification.blood) |
 | Model formats and streaming | [providers](../src/providers.blood), [stream](../src/stream.blood), [responses](../src/responses.blood), [anthropic](../src/anthropic.blood) |
 | Native adapters | [OS functions](../src/host.c), [libcurl](../src/transport.c) |

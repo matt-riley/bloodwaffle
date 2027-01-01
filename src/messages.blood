@@ -307,6 +307,7 @@ You are Bloodwaffle, a coding agent in a shared, self-hosted workspace. Inspect 
     if opts.inspecting {
         if c.read || c.write || c.edit || c.bash {
             text.push("\nRead-only inspection mode. File writes, edits and Bash are disabled. Report findings with file paths and line numbers; if the request might also imply edits, ask for the intended scope before suggesting a coding turn.")
+            text.push(review_prompt(opts))
         }
     } else if opts.planning {
         text.push("\nRead-only planning mode. Inspect relevant files with the available read and search tools. Ask concise questions for significant missing decisions. Never implement, run commands or include proposed file contents. Answer discussion questions in chat. Only draft or revise a plan when requested. Only a person using the review action can start implementation.\nWrite the complete plan in plain Markdown without code fences. Use these headings, each on its own line:\n## Scope\n## Files and steps\n## Verification\nUnder Verification, list specific checks for the planned change.")
@@ -463,7 +464,7 @@ fn chat_body(m: Model, opts: Settings, history: Vec<Message>) -> str {
     for message in history { list.push(chat_message(message)) }
     let body = "{\"model\":${q(m.id)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":${m.maxTokens},\"messages\":[${std.text.join(list, ",")}]"
     let tools: Vec<str> = []
-    for spec in specifications(opts.coding, opts.clarify, opts.askJev) {
+    for spec in task_specifications(opts) {
         tools.push("{\"type\":\"function\",\"function\":{\"name\":${q(spec.name)},\"description\":${q(spec.description)},\"parameters\":${spec.schema}}}")
     }
     if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, ",")}]") }

@@ -33,13 +33,13 @@ extension Draft {
             return try Command.turn(audience == .followUp ? "follow_up" : "steer", id: item.id,
                                     turn: targetTurn, text: text, requestId: requestId,
                                     purpose: audience == .steerInspect ? "inspect" : nil)
-        case .agent, .inspect:
+        case .agent, .inspect, .review:
             if !attachments.isEmpty && ["/plan","/plan edit","/plan approve","/plan off","/plan exit","/plan cancel"].contains(text) {
                 throw ClientError.rejected("Remove attachments before using this plan control.")
             }
             let files = try promptFiles(in: state, instance: instance)
             let op = plan == nil ? "prompt" : "plan"
-            let purpose: String? = audience == .inspect ? "inspect" : nil
+            let purpose: String? = audience == .inspect || audience == .review ? "inspect" : nil
             guard let catalog = state.modelCatalog else {
                 if purpose != nil {
                     throw ClientError.rejected("This server does not support read-only inspection. Update the server or choose another mode.")
@@ -56,7 +56,8 @@ extension Draft {
                     ReviewedRevision(subject: action.subject, version: action.version)
             }
             var command = try Command.prompt(op, id: item.id, text: text, requestId: requestId, target: target,
-                                             revision: revision, model: selectedModel, thinking: selectedThinking, files: files, purpose: purpose)
+                                             revision: revision, model: selectedModel, thinking: selectedThinking, files: files, purpose: purpose,
+                                             review: audience == .review ? "changes" : nil)
             if state.supportsDecisions { command.decisions = true }
             if op == "prompt", purpose == nil, state.jev?.direct == true { command.jevClient = true }
             return command
@@ -75,19 +76,21 @@ extension Command {
 
     package static func prompt(_ op: String, id: UInt64, text: String, requestId: String, target: ReviewedModel,
                        revision: ReviewedRevision? = nil, model: String? = nil, thinking: String? = nil,
-                       files: [PromptFile]? = nil, purpose: String? = nil) throws -> Command {
+                       files: [PromptFile]? = nil, purpose: String? = nil, review: String? = nil) throws -> Command {
         guard op == "prompt" || op == "plan" else { throw ClientError.malformed }
         if let purpose {
             let allowed = op == "plan" ? ["plan"] : ["code", "inspect"]
             guard allowed.contains(purpose) else { throw ClientError.malformed }
         }
+        // Keep this activation separate from the text, which a person can edit.
+        if let review, review != "changes" || op != "prompt" || purpose != "inspect" { throw ClientError.malformed }
         try checkSend(text, requestId)
         try target.validate()
         if let revision, revision.subject == 0 || revision.version == 0 { throw ClientError.malformed }
         guard (files?.count ?? 0) <= 8 else { throw ClientError.rejected("Attach up to eight items.") }
         return Command(op: op, id: id, subject: revision?.subject, version: revision?.version, name: target.model,
                        kind: "reviewed-model", text: text, model: model, thinking: thinking, token: target.catalog,
-                       cursor: target.thinking, folder: target.folder, requestId: requestId, files: files, purpose: purpose)
+                       cursor: target.thinking, folder: target.folder, requestId: requestId, files: files, purpose: purpose, review: review)
     }
 
     package static func approval(_ target: ApprovalTarget, event: UInt64?, purpose: String? = nil) throws -> Command {

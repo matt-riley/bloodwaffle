@@ -111,5 +111,16 @@ extension NativeIntegration {
         try await eventually("skip discards the draft and returns to chat") {
             store.detail?.pendingDecision == nil && store.detail?.events.last?.text == "Which format?"
         }
+        // A review covers one prompt, and the next one stays read-only.
+        store.discardComposer()
+        store.chooseMode(.review)
+        precondition(store.draft?.audience == .review)
+        store.draft?.text = "Review once"
+        await store.send()
+        try await eventually("reviewed once") {
+            store.detail?.current?.running == false && store.detail?.events.contains { $0.text == "Review once" } == true
+        }
+        precondition(store.detail!.events.contains { $0.detail.contains("Reviewing HEAD to working tree") })
+        precondition(store.draft?.audience == .inspect && store.draft?.text == "")
     }
 }

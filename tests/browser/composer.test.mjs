@@ -23,6 +23,7 @@ import {
   pairedTurn,
   prepareProjectChange,
 } from "./helpers.mjs";
+import { repository } from "../fixture.mjs";
 
 test("blank server setup, project prompts, machine tool approval and device management", async (t) => {
   const { base, link, providerBase, folder, requests } = await setup(t, {
@@ -814,6 +815,108 @@ test("the audience menu discards an out-of-date destination when a peer switches
   await menu.getByText("Project folder · " + other, { exact: true }).waitFor();
 });
 
+test("a changes review follows its mode, shows unavailable patches and falls back on older servers", async (t) => {
+  let listed;
+  const { page, folder } = await ownerPage(t, {
+    respond(body) {
+      const last = body.messages.at(-1);
+      if (!body.tools?.some((tool) => tool.function.name === "review_changes"))
+        return { text: "Ordinary inspection." };
+      if (last.role !== "tool")
+        return { calls: [{ name: "review_changes", args: {} }] };
+      const cursor = last.content.match(/^listing cursor: (\S+)$/m)?.[1];
+      if (!cursor) return { text: "Reviewed the changes." };
+      listed = last.content;
+      return {
+        calls: ["picture.bin", "only.yml"].map((path) => ({
+          name: "review_changes",
+          args: { path, cursor },
+        })),
+      };
+    },
+  });
+  const git = await repository(folder);
+  await writeFile(join(folder, "picture.bin"), Buffer.from([1, 0, 2]));
+  await writeFile(
+    join(folder, "only.yml"),
+    "password: synthetic-browser-value\n",
+  );
+  git("add", "only.yml");
+  git(
+    "-c",
+    "user.name=T",
+    "-c",
+    "user.email=t@example.org",
+    "commit",
+    "-qm",
+    "Base",
+    "--",
+    "only.yml",
+  );
+  await writeFile(
+    join(folder, "only.yml"),
+    "password: synthetic-changed-value\n",
+  );
+  const note = page.locator("#composeNote");
+  const sentBody = async () => {
+    const sent = apiResponse(page, "prompt");
+    await click(page, "Send");
+    return (await sent).request().postDataJSON();
+  };
+  // Project instructions and the prompt text do not activate a review.
+  await click(page, "Review changes");
+  await page.locator("#prompt").fill("/plan Review");
+  await note.getByText(/Remove \/plan to review changes/).waitFor();
+  assert.ok(await btn(page, "Send").isDisabled());
+  await page.locator("#prompt").fill("Check these changes");
+  await btn(page, "Review · Inspect").click();
+  const menu = page.getByRole("menu", { name: "Audience" });
+  await click(menu, "Inspect · Read-only");
+  assert.equal(Object.hasOwn(await sentBody(), "review"), false);
+  await page.getByText("Ordinary inspection.", { exact: true }).waitFor();
+
+  await btn(page, "Ask agent").click();
+  await click(menu, "Review changes · Read-only");
+  await page.locator("#prompt").fill("Check these changes");
+  assert.equal((await sentBody()).review, "changes");
+  await page.getByText("Reviewed the changes.", { exact: true }).waitFor();
+  assert.match(listed, /picture\.bin/);
+  // Each review is chosen for one task.
+  await btn(page, "Inspect").waitFor();
+  await page
+    .locator(".failure")
+    .getByText("Patch unavailable · this is a binary file.")
+    .first()
+    .waitFor();
+  await page
+    .locator(".failure")
+    .getByText("Incomplete patch. The only text differences are masked.")
+    .first()
+    .waitFor();
+  assert.doesNotMatch(
+    await page.content(),
+    /synthetic-(?:browser|changed)-value/,
+  );
+  await snap(page, "changes-review");
+
+  // A server without this comparison still gets an ordinary inspection.
+  await page.route("**/api", async (route) => {
+    if (route.request().postDataJSON().op !== "state") return route.continue();
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const json = await response.json();
+    json.capabilities = ["project-search", "inspect"];
+    return route.fulfill({ response, json });
+  });
+  await page.goto(page.url().replace(/#.*$/, "#2"));
+  await page.reload();
+  await click(page, "Review changes");
+  await btn(page, "Inspect").waitFor();
+  const older = await sentBody();
+  assert.equal(older.purpose, "inspect");
+  assert.equal(Object.hasOwn(older, "review"), false);
+});
+
 test("review starters select Inspect mode, enforce read-only tools, and refuse downgrade on older servers", async (t) => {
   const offered = [];
   const { page, api } = await ownerPage(t, {
@@ -853,16 +956,18 @@ test("review starters select Inspect mode, enforce read-only tools, and refuse d
   await page.unroute("**/api");
   await page.reload();
 
-  // Review changes starter selects Inspect mode and sends purpose: "inspect".
+  // The review starter names what is compared and who receives it.
   await click(page, "Review changes");
-  await btn(page, "Inspect").waitFor();
+  await btn(page, "Review · Inspect").waitFor();
   assert.match(
     await page.locator("#composeNote").textContent(),
-    /Inspect · Read-only tools/,
+    /HEAD to working tree · Selected changes may reach localtest\/test-model · Read-only tools/,
   );
   const sent = apiResponse(page, "prompt");
   await click(page, "Send");
-  assert.equal((await sent).request().postDataJSON().purpose, "inspect");
+  const submitted = (await sent).request().postDataJSON();
+  assert.equal(submitted.purpose, "inspect");
+  assert.equal(submitted.review, "changes");
   await page.getByText("Checked without edits.", { exact: true }).waitFor();
   assert(!offered[0].includes("write"));
   assert(!offered[0].includes("edit"));

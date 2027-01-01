@@ -52,6 +52,13 @@ package struct TranscriptRow: Identifiable {
 
 extension Entry {
     package var isTool: Bool { kind == "tool" || kind == "tool-error" }
+    // Patch lines start with a number, so this can only be the server's label.
+    package var reviewGap: String? {
+        guard name == "review_changes", kind == "tool" else { return nil }
+        return text.split(separator: "\n").first {
+            $0.hasPrefix("Incomplete patch.") || $0.hasPrefix("Incomplete listing.")
+        }.map(String.init)
+    }
     package var isPrompt: Bool { ["prompt", "steer", "follow_up"].contains(kind) && author != 0 }
 
     package var transcriptRole: String? {

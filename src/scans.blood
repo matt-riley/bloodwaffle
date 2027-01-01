@@ -3,8 +3,11 @@ namespace bloodwaffle
 // Bound concurrent filesystem work across all sessions, including cancelled
 // scans. Workers own just the query and its project boundary. No reference
 // to the server, model, credentials or session state crosses the thread.
-struct ScanTask { serial: u64, call: Call, folder: str, dir: str, coding: Coding }
-struct ScanResult { serial: u64, text: str, failed: bool, coding: Coding }
+struct ScanTask { serial: u64, call: Call, folder: str, dir: str, coding: Coding, turn: str = "" }
+struct ScanResult {
+    serial: u64, text: str, failed: bool, coding: Coding
+    review: Option<ReviewResultGuard> = .None
+}
 
 struct ProjectWork<T> { input: T, flag: std.sync.Shared<std.sync.Atomic<bool>> }
 struct ProjectWorker<T> {
@@ -18,16 +21,22 @@ struct Scans {
     threads: Vec<ProjectWorker<ScanResult>> = Vec.new_linear<ProjectWorker<ScanResult>>()
 }
 
-fn scan_project(task: ScanTask, cancelled: std.sync.Atomic<bool>) -> str needs { Native, std.sys.Fs } fails { Problem } {
+fn scan_project(task: ScanTask, cancelled: std.sync.Atomic<bool>) -> ScanResult needs { Native, std.sys.Fs } fails { Problem } {
     let opts = Settings { folder: task.folder.clone(), coding: task.coding }
     let doc = std.json.Doc.parse(task.call.args) ?? fail invalid("Malformed tool arguments.")
-    search_project(task.call.name, doc.root(), opts, task.dir, cancelled)?
+    let out = ScanResult { serial: task.serial, text: "", failed: false, coding: task.coding }
+    if task.call.name == REVIEW_TOOL {
+        let result = inspect_changes(doc.root(), opts, task.dir, task.turn, cancelled)?
+        out.text = result.text
+        out.review = .Some(result.guard)
+    } else { out.text = search_project(task.call.name, doc.root(), opts, task.dir, cancelled)? }
+    out
 }
 
-fn start_scan(mut scans: Scans, call: Call, opts: Settings, dir: str) -> u64 needs { Native, std.sys.Fs, std.sys.Threads } {
+fn start_scan(mut scans: Scans, call: Call, opts: Settings, dir: str, turn: str = "") -> u64 needs { Native, std.sys.Fs, std.sys.Threads } {
     scans.serial += 1
     let task = ScanTask { serial: scans.serial, call: call.clone(), folder: opts.folder.clone(),
-        dir: dir.clone(), coding: opts.coding }
+        dir: dir.clone(), coding: opts.coding, turn: turn.clone() }
     let flag = std.sync.Shared.new_atomic(false)
     let work = ProjectWork { input: move task, flag: flag.share() }
     let spawned = std.sys.Thread.spawn(move work, { move item =>
@@ -35,7 +44,7 @@ fn start_scan(mut scans: Scans, call: Call, opts: Settings, dir: str) -> u64 nee
         let result = signal.with { cell => try scan_project(input, cell) }
         std.sync.Shared.release_atomic(move signal)
         match result {
-            .Ok(text) => ScanResult { serial: input.serial, text, failed: false, coding: input.coding }
+            .Ok(done) => done
             .Err(e) => ScanResult { serial: input.serial, text: e.error, failed: true, coding: input.coding }
         }
     })

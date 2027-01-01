@@ -185,6 +185,10 @@ struct Composer: View {
                         .allowsHitTesting(false)
                 }
             }
+            if draft.audience == .review {
+                Text(verbatim: Audience.reviewNotice(state.effectiveModel(draft.model)))
+                    .font(textSize.metadata).foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
                 Label(ModelMenu.warning, systemImage: "person.2").font(textSize.metadata).foregroundStyle(Reading.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -239,6 +243,7 @@ struct Composer: View {
             if state.canReview {
                 mode(.agent, draft)
                 if state.supportsInspect { mode(.inspect, draft) }
+                if state.supportsReview { mode(.review, draft) }
                 if let plan = state.actions.first(where: { $0.op == "compose" }) {
                     Button {
                         guard store.selection == place.id else { return }
@@ -415,6 +420,7 @@ private extension Audience {
         switch self {
         case .agent: "Ask about your code, @mention a document or type /…"
         case .inspect: "Inspect code or request a read-only review…"
+        case .review: "Review current changes without editing…"
         case .team: "Message everyone in this session…"
         case .request: "Ask a teammate to run the agent…"
         case .requestInspect: "Ask a teammate for a read-only inspection…"
