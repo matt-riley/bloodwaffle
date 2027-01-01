@@ -1,0 +1,295 @@
+[111] tool exec call: await eval(load('runner'))(['rg -n "Git|Inspection|disable|command|workspace" mac/Swift/Views/ChangesView.swift | head -40','rg -n "Swift/Views|ChangesView|GitSync|ReadingStyle" scripts tests/mac* | head -48','rg -n "struct .*Navigation|keyboardShortcut\\(.upArrow|onKeyPress\\(.upArrow|scrollPosition\\(id:" mac/Swift/Views | head -38','sed -n "135,204p" mac/Swift/Models/GitSync.swift'])
+
+[112] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+11:            .buttonStyle(.borderless).keyboardShortcut("g", modifiers: [.command, .shift])
+12:            .help("Review, commit and sync Git changes (⇧⌘G)")
+13:            .disabled(store.offline != nil || store.detail?.canReview != true || store.gitBusy)
+26:    @State private var selected: GitChange.ID?
+27:    @State private var preferred: GitChange.ID?
+30:    @State private var rows: [GitChange] = []
+44:    @State private var confirmation: GitRequest?
+54:        let selection: GitChange.ID?
+69:    private var repository: GitSnapshot? {
+74:    private var current: GitChange? { rows.first { $0.id == selected } }
+75:    private var staged: [GitChange] { rows.filter { $0.scope == .staged } }
+114:                    Button("Cancel Git Operation") { operation.cancel() }
+115:                        .help("Stop Git and refresh the index. A commit may already exist.")
+160:                        .buttonStyle(.borderless).accessibilityLabel("Dismiss Git error")
+188:            GitSyncView(store: store, project: id, folder: folder)
+273:                .keyboardShortcut("b", modifiers: [.command, .shift])
+274:                .help("Inspect the local Git repository and manage branches, fetch, pull and push (⇧⌘B)")
+275:                .disabled(!store.canConfigure || !active || repository.root != folder)
+288:        }.disabled(writing)
+307:            }.listStyle(.sidebar).disabled(writing)
+314:    private func section(_ title: String, _ files: [GitChange]) -> some View {
+352:                            .disabled(!canWrite || !current.canToggle)
+354:                                    "Stage the saved file, including all its changes. Git filters may run.")
+393:                    .textFieldStyle(.roundedBorder).lineLimit(2...4).disabled(writing)
+407:            .ke<truncated omitted_approx_tokens="402" />(let b), .track(let b): b
+        default: nil
+        }
+    }
+    var remote: GitRemote? {
+        switch self {
+        case .fetch(let r), .pull(let r), .push(let r): r
+        default: nil
+        }
+    }
+    var updatesFiles: Bool {
+        switch self {
+        case .switchTo, .checkout, .pull: true
+        default: false
+        }
+    }
+    var title: String {
+        switch self {
+        case .create: "Create and Switch"
+        case .addRemote: "Add Remote"
+        case .switchTo: "Switch Branch"
+        case .rename: "Rename Branch"
+        case .delete: "Delete Local Branch"
+        case .checkout: "Check Out"
+        case .track: "Set Upstream"
+        case .fetch: "Fetch"
+        case .pull: "Pull"
+        case .push: "Push"
+        }
+    }
+    var needsName: Bool {
+        switch self {
+        case .create, .rename, .checkout: true
+        default: false
+        }
+    }
+}
+
+struct GitSyncRequest: Identifiable, Sendable {
+    struct Transfer: Sendable {
+        let target: GitTarget
+        let tip: String?
+        let count: Int
+        let subjects: [String]
+    }
+
+    let id = UUID()
+    let state: GitSyncState
+    let action: GitSyncAction
+    var name = ""
+    var address = ""
+    var transfer: Transfer?
+
+    var nameIssue: String? {
+        if case .addRemote = action {
+            guard GitRemote.validName(name) else {
+                return "Use letters, numbers, dots, underscores or dashes for the remote name."
+            }
+            guard !state.remotes.contains(where: { $0.name == name }) else { return "This remote already exists." }
+            guard GitSyncRepository.validAddress(address) else {
+                return "Enter a Git URL or an absolute folder path. Leave passwords, tokens and query strings out."
+            }
+            return nil
+        }
+        guard action.needsName else { return nil }
+
+[113] tool exec call: await eval(load('py'))(`Path("mac/Swift/Views/GitPatchView.swift").write_text(r'''import SwiftUI
+
+struct GitPatchView: View {
+    let store: WorkspaceStore
+    let file: GitChange
+    let comparison: GitComparison
+    let patch: GitPatch?
+    let raw: String
+    let visit: UUID
+    let canReference: Bool
+    @Environment(\\.codePasteboard) private var pasteboard
+    @State private var hunk: Int?
+    @State private var line: Int?
+    @State private var showRaw = false
+    @State private var message: String?
+
+    private var current: GitPatch.Hunk? {
+        guard let patch, patch.hunks.indices.contains(hunk ?? 0) else { return nil }
+        return patch.hunks[hunk ?? 0]
+    }
+
+    private var selected: GitPatch.Row? {
+        guard let current else { return nil }
+        return current.rows.first { $0.id == line } ?? current.rows.first { $0.old == nil || $0.new == nil }
+    }
+
+    private var reference: GitReference? {
+        guard canReference, let selected else { return nil }
+        return GitReference(file: file, comparison: comparison, line: selected, visit: visit)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let patch, !showRaw {
+                controls(patch)
+                Divider()
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(patch.hunks) { part in
+                            section(part)
+                        }
+                    }.scrollTargetLayout()
+                }
+                .scrollPosition(id: $hunk, anchor: .top)
+                .onChange(of: hunk) { line = nil; message = nil }
+                .onChange(of: raw) {
+                    if current == nil { hunk = 0 }
+                    line = nil
+                    message = nil
+                }
+            } else {
+                if<truncated omitted_approx_tokens="844" />me View {
+        let background = row.old == nil ? Reading.addBg : row.new == nil ? Reading.removeBg : Reading.canvas
+        return HStack(spacing: 8) {
+            Button(action: select) {
+                HStack(spacing: 8) {
+                    gutter(row.old)
+                    gutter(row.new)
+                    Text(row.sign).foregroundStyle(row.old == nil ? Reading.pass : Reading.danger)
+                }
+                .foregroundStyle(Reading.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\\(row.change), old line \\(row.old.map(String.init) ?? "none"), new line \\(row.new.map(String.init) ?? "none")")
+            .accessibilityAddTraits(active ? .isSelected : [])
+            Text(emphasized(row)).textSelection(.enabled).fixedSize()
+            if row.missingNewline {
+                Image(systemName: "return.left").foregroundStyle(Reading.secondary)
+                    .help("No newline at end of file").accessibilityLabel("No newline at end of file")
+            }
+        }
+        .readingCode().padding(.horizontal, 8).padding(.vertical, 1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(background)
+        .overlay(alignment: .leading) {
+            if active { Rectangle().fill(Reading.link).frame(width: 3).accessibilityHidden(true) }
+        }
+    }
+
+    private func gutter(_ number: Int?) -> some View {
+        Text(number.map(String.init) ?? "").monospacedDigit()
+            .frame(minWidth: 42, alignment: .trailing)
+    }
+
+    private func emphasized(_ row: GitPatch.Row) -> AttributedString {
+        var result = AttributedString(row.source)
+        if let range = row.emphasis, let emphasis = Range(range, in: result) {
+            result[emphasis].font = .system(size: 13, weight: .semibold, design: .monospaced)
+        }
+        return result
+    }
+}
+''')`)
+
+[114] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[115] tool exec call: await eval(load('runner'))(['ls -l build','git status --short','rg -n "GitPatch|GitReference|commitMessage|isProjectPath" mac/Swift/Models/GitReview.swift','rg -n "active|state|selected|review|Reveal|cancel" mac/Swift/Views/ChangesView.swift | head -38','rg -n "xcrun|swift" scripts/mac* tests/mac.sh | head -30'])
+
+[116] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+total 17320
+-rwxr-xr-x@ 1 mattriley  wheel  8864064 Dec 30 20:26 native-integration
+
+ M mac/Swift/App/Application.swift
+ M mac/Swift/Models/GitReview.swift
+ M mac/Swift/Models/WorkspaceNavigation.swift
+ M mac/Swift/Stores/CloseReview.swift
+ M mac/Swift/Stores/WorkspaceFocus.swift
+ M mac/Swift/Stores/WorkspaceStore.swift
+ M mac/Swift/Views/Conversation.swift
+ M mac/Swift/Views/WorkspaceView.swift
+ M mac/Swift/Views/WorkspaceWork.swift
+ M tests/GitChanges.swift
+?? mac/Swift/Models/GitPatch.swift
+?? mac/Swift/Views/GitPatchView.swift
+
+96:    var isProjectPath: Bool {
+97:        guard EditorLocation(path: path, range: NSRange()).isProjectPath, !path.contains("\u{fffd}") else { return false }
+102:        isProjectPath && (scope == .staged || (scope == .unstaged && !version.isEmpty))
+193:struct GitReference {
+197:    init?(file: GitChange, comparison: GitComparison, line: GitPatch.Row, visit: UUID) {
+198:        guard file.isProjectPath, !file.path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+
+26:    @State private var selected: GitChange.ID?
+28:    @State private var review: RepositoryReview?
+60:    private var active: Bool {
+66:        Query(comparison: comparison, selection: selected, reload: reload,
+67:              paused: !active || staleRoot || writing || syncing || confirmation != nil, local: store.canUseLocalFiles)
+70:        guard store.canUseLocalFiles, let state = review?.repository, !state.root.isEmpty else { return nil }
+71:        return state
+74:    private var current: GitChange? { rows.first { $0.id == selected } }
+76:    private var restriction: String? { store.canUseLocalFiles && comparison == .local ? review?.writeRestriction(folder: folder) : nil }
+78:        active && store.canConfigure && split && loaded == query && failure == nil && restri<truncated omitted_approx_tokens="222" />98:            List(selection: $selected) {
+336:        } else if review == nil || loaded?.selection != selected {
+368:                if let warning = review?.warning, !warning.isEmpty {
+369:                    ContentUnavailableView("Preview unavailable", systemImage: "doc",
+371:                } else if let patch = review?.patch, !patch.isEmpty {
+414:        guard canWrite, let review else { return }
+416:            let request = try GitRequest(project: id, folder: folder, review: review, action: action)
+427:        guard active, !writing, operation == nil else { return }
+433:                case .cancelled:
+445:                actionFailure = error is CancellationError ? "Git cancelled. Review the refreshed changes." : error.localizedDescription
+447:            if active { reload += 1 } else { dismiss() }
+454:        guard active, !Task.isCancelled else { return }
+
+tests/mac.sh:18:  xcrun swiftc -target arm64-apple-macosx26.0 -swift-version 6 -parse-as-library mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o "$BW_WINDOW_TEST"
+scripts/macos-credentials.mjs:198:    "/usr/bin/xcrun",
+scripts/mac.sh:22:SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+scripts/mac.sh:40:swift_package() {
+scripts/mac.sh:43:  xcrun swift "$subcommand" --package-path mac/Swift --scratch-path build/ghostty \
+scripts/mac.sh:54:    swift_package package resolve
+scripts/mac.sh:57:    swift_package build -c release --arch "$arch" --product WaffleUI
+scripts/mac.sh:76:  products="$(swift_package build -c release --arch "$arch" --product WaffleUI --show-bin-path)"
+scripts/mac.sh:93:swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
+scripts/mac.sh:94:(cd mac && LIBRARY_PATH="$swift_lib${LIBRARY_PATH:+:$LIBRARY_PATH}" blood build "$@" -o "../$contents/MacOS/Bloodwaffle")
+scripts/mac.sh:115:xcrun clang -Wall -Wextra -Werror scripts/install-mac.c -o "$stage/install"
+
+[117] tool exec call: store('native',`async(pattern='native Git')=>await (${load('swift')})("env BW_NATIVE_SERVER=../delivery/build/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server BW_NATIVE_EXECUTABLE=build/native-integration node --test --test-name-pattern='"+pattern+"' tests/native.mjs",{yield_time_ms:1000,max_output_tokens:500,justification:'Can I run the native Git fixtures against the packaged server in disposable repositories and local loopback connections?'})`)
+await Promise.allSettled([eval(load('wait'))(84705,{max_output_tokens:500}),eval(load('native'))()])
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c89d-b16b-7332-bc38-2f951b98b1a7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "env BW_NATIVE_SERVER=../delivery/build/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server BW_NATIVE_EXECUTABLE=build/native-integration node --test --test-name-pattern='native Git' tests/native.mjs"
+  ],
+  "cwd": "/private/tmp/bw141/git04",
+  "environment_id": "local",
+  "justification": "Can I run the native Git fixtures against the packaged server in disposable repositories and local loopback connections?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
