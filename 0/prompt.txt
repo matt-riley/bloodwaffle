@@ -1,0 +1,244 @@
+[186] tool exec call: await eval(load('wd'))('policy',`rg -n '^(<<<<|====|>>>>)' -C 6 src/workers.blood; git rev-parse HEAD; git diff --name-only --diff-filter=U; rg 'fn (expand_prompt|prepare_prompt|prepare_attachments)|expand_prompt\\(' src/{project,workers,files}.blood`)
+
+[187] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+771-        if !job_checkpoint(db, mut job, cfg.dir, .Queue) {
+772-            if job.pendingSave.is_none() { mark_unsent(mut db.places[i], job.sending) }
+773-            return true
+774-        }
+775-    }
+776-    job.round += 1
+777:<<<<<<< HEAD
+778-    if opts.trusted && (try add_instructions(mut opts, cfg.dir)) is .Err(e) {
+779-        job.error = e.error
+780-        return true
+781-    }
+782-    if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
+783-    if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
+--
+819-        db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
+820-    }
+821-    let result = try request_model(job.model, opts, db.places[i].conversation, job.activeFrom, job.compact, mut job.flow, mut job.delivered)
+822-    db.places[i].conversation.truncate(history)
+823-    match result {
+824-        .Ok(handle) => { job.connection = handle; job.lastByte = job.uptime }
+825:=======
+826-    let role = access(db, job.who, job.id)
+827-    match try dispatch_model(mut db.places[i], mut job, move opts, cfg, role, retrying) {
+828-        .Ok(handle) => {
+829-            job.connection = handle
+830-            job.lastByte = job.uptime
+831-            db.places[i].usage = job.flow.usage.clone()
+832-        }
+833:>>>>>>> eb0fca1
+834-        .Err(e) => {
+835-            mark_unsent(mut db.places[i], job.sending)
+836-            job.error = e.error
+837-        }
+838-    }
+839-    true
+--
+941-    let remaining = rt.jobs.len()
+942-    while remaining > 0 {
+943-        remaining -= 1
+944-        let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
+945-        job.uptime = uptime
+946-        let prior = row_stamp(rt.db, job.id)
+947:<<<<<<< HEAD
+948-        let waiting = awaiting_tool(job, uptime)
+949-||||||| 776f490
+950:=======
+951-        if job.retryAt != 0 && uptime >= job.retryAt && !job.stopping && job.error.is_empty() {
+952-            let selected = settings(rt.db, job.id, rt.cfg.folder).model
+953-            let same = (try choose_model(rt, selected)) is .Ok(model) && model == job.model
+954-            if !same { job.error = "The provider changed while waiting to retry. Choose the model again." }
+955-        }
+956:>>>>>>> eb0fca1
+957-        if !job.stopping && job.error.is_empty() && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
+958-            rt.revision += 1
+959-            let current = row_stamp(rt.db, job.id)
+960-            if prior != current || waiting != awaiting_tool(job, uptime) {
+961-                row_changed(mut rt, job.id)
+962-                if current.plan != 0 { row_changed(mut rt, current.plan) }
+47a33f51f9627ed561527cc60ae68d321b5239bf
+src/workers.blood
+src/project.blood:fn expand_prompt(opts: Settings, dir: str, text: str, documents: Vec<str>) -> Expansion needs { Native, std.sys.Fs } {
+src/files.blood:fn prepare_attachments(rt: Runtime, who: u64, a: Action) -> Prepared needs { Native, std.sys.Fs } fails { Problem } {
+src/workers.blood:    } else { expand_prompt(opts, rt.cfg.dir, prompt, input.documentTokens) }
+src/workers.blood:        job.prepared.push(if opts.trusted { expand_prompt(opts, cfg.dir, raw) } else { raw.clone() })
+src/workers.blood:        let expansion = expand_prompt(opts, cfg.dir, raw, [])
+src/workers.blood:        job.prepared.push(if opts.trusted { expand_prompt(opts, cfg.dir, raw) } else { raw.clone() })
+
+[188] tool exec call: await eval(load("wd"))("policy","rg -n 'fn dispatch_model' -A 53 src/workers.blood; rg -n '^\\|{7}' src/workers.blood; rg -n 'class App|static func main' tests/NativeIntegration.swift; git show 57df044:src/workers.blood | rg 'fn (approve|dialog)|\\.waiting' | head -8")
+
+[189] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+683:fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Config, role: u64, retrying: bool) -> i32
+684-    needs { Native, HostControl, std.sys.Fs } fails { Problem } {
+685-    if opts.trusted { add_instructions(mut opts, cfg.dir)? }
+686-    if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
+687-    if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
+688-    let history = place.conversation.len()
+689-    // History stays append-only and untrimmed while this job owns the
+690-    // session. Re-read mutable settings and trusted files for every attempt.
+691-    let inputs = fingerprint("$role:$history:${job.activeFrom}:${std.json.encode(opts)}:${job.reminder}")
+692-    if retrying && inputs != job.retryInputs {
+693-        fail conflict("The model request changed while waiting to retry. Review the current settings and instructions.")
+694-    }
+695-    job.retryInputs = inputs
+696-    // Resolve the command once, against current project trust at delivery.
+697-    // The transcript keeps the user's text. The private history must match
+698-    // the transmitted bytes even if a template changes while the model runs.
+699-    for item in job.sending {
+700-        let raw = place.events[item.at].text.clone()
+701-        job.prepared.push(if opts.trusted { expand_prompt(opts, cfg.dir, raw) } else { raw.clone() })
+702-    }
+703-    append_inputs(mut place, job.prepared)
+704-    if !job.reminder.is_empty() {
+705-        place.conversation.push(Message { role: "user", text: job.reminder.clone() })
+706-    }
+707-    let result = try request_model(job.model, opts, place.conversation, job.activeFrom, job.compact, mut job.flow, mut job.delivered)
+708-    place.conversation.truncate(history)
+709-    match result {
+710-        .Ok(handle) => handle
+711-        .Err(e) => fail e
+712-    }
+713-}
+714-
+715-// Each tick advances one bounded action in a session. Requests, tool batches,
+716-// steering and follow-ups run in order without blocking other sessions.
+717-fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> bool needs { Native, HostControl, std.sys.Process, std.sys.Fs, std.sys.Threads, std.sys.Random } {
+718-    let i = locate(db, job.id) ?? 0
+719-    if !can_run(db, job.who, job.id) {
+720-        job.error = "Machine access was revoked or this space was archived."
+721-        return true
+722-    }
+723-    if !job.flow.dialogs.is_empty() {
+724-        if job.uptime >= job.waitingSince + APPROVAL_TTL {
+725-            job.error = "Approval expired after 30 minutes. The tool was not started."
+726-            return true
+727-        }
+728-    } else if job.uptime >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
+729-    let retrying = job.retryAt != 0
+730-    if retrying {
+731-        if !job.steer.is_empty() || !job.follow.is_empty() {
+732-            job.error = job.retryReason.clone()
+733-            return true
+734-        }
+735-        if job.uptime < job.retryAt { return false }
+736-        job.retryAt = 0
+802:||||||| 776f490
+949:||||||| 776f490
+6:    static func main() async throws {
+        && job.steer.is_empty() && uptime < job.waitingSince + APPROVAL_TTL
+                if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
+                j.started += rt.uptime - j.waitingSince
+    if !job.flow.dialogs.is_empty() { job.started += job.uptime - job.waitingSince }
+            job.waitingSince = job.uptime
+        if job.uptime >= job.waitingSince + APPROVAL_TTL {
+
+[190] tool exec call: await eval(load("cmd"))("policy",`node --input-type=module <<'JS'
+import fs from 'node:fs';
+const path='src/workers.blood';
+const raw=fs.readFileSync(path,'utf8');
+let i=0;
+const fixed=raw.replace(/^<<<<<<< HEAD\\n([\\s\\S]*?)^\\|{7} .*?\\n[\\s\\S]*?^=======\\n([\\s\\S]*?)^>>>>>>> eb0fca1\\n/gm,(_,one,two)=>++i===1?two:one+two);
+if(i!==2)throw Error(i);
+fs.writeFileSync(path,fixed);
+JS
+rg -n 'expand_prompt|waiting = awaiting_tool' src/workers.blood`)
+await eval(load("ap"))("policy",`*** Update File: src/workers.blood
+@@
+-        job.prepared.push(if opts.trusted { expand_prompt(opts, cfg.dir, raw) } else { raw.clone() })
++        let expansion = expand_prompt(opts, cfg.dir, raw, [])
++        place.events[item.at].detail = expansion.label.clone()
++        job.prepared.push(expansion.text.clone())`)
+await eval(load("log"))("policy","git diff --check && npm run build && blood check && blood lint && blood test && blood test --release && npm run format:check","integrated89")
+
+[191] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+[0,"252:    } else { expand_prompt(opts, rt.cfg.dir, prompt, input.documentTokens) }\n701:        job.prepared.push(if opts.trusted { expand_prompt(opts, cfg.dir, raw) } else { raw.clone() })\n897:        let waiting = awaiting_tool(job, uptime)\n"]
+{}
+{"chunk_id":"e593ea","wall_time_seconds":0.253585083,"session_id":94458,"original_token_count":0,"output":""}
+
+[192] tool exec call: await eval(load('write'))("recovery","tests/PrivateRecords.swift",String.raw`import Darwin
+import Foundation
+
+enum PrivateRecordChecks {
+    static func run() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: root) }
+        let url = root.appendingPathComponent("record"), other = root.appendingPathComponent("other")
+        let first = Data("original".utf8), second = Data("edited".utf8)
+        func read() -> Data? { try? PrivateRecovery.read(url, limit: 8) }
+        func listing() throws -> [String] { try fm.contentsOfDirectory(atPath: root.path) }
+        try PrivateRecovery.write(first, to: url, limit: 8)
+        precondition(read() == first && (try? PrivateRecovery.read(url, limit: 7)) == nil)
+
+        // Replacing a named record after validation cannot redirect its open descriptor.
+        let handle = try PrivateRecovery.openRecord(url, limit: 8)
+        try PrivateRecovery.write(second, to: url, limit: 8)
+        let bytes = try handle.readToEnd()
+        try handle.close()
+        precondition(bytes == first && read() == second)
+
+        try fm.linkItem(at: url, to: other)
+        precondition(read() == nil)
+        try fm.removeItem(at: other)
+        try fm.moveItem(at: url, to: other)
+        try fm.createSymbolicLink(at: url, withDestinationURL: other)
+        precondition(read() == nil)
+        precondition((try? PrivateRecovery.write(first, to: url, limit: 8)) == nil)
+        try fm.removeItem(at: url)
+        precondition(mkfifo(url.path, 0o600) == 0 && read() == nil)
+        try fm.removeItem(at: url)
+        try fm.moveItem(at: other, to: url)
+        precondition(read() == second)
+
+        /<truncated omitted_approx_tokens="328" />        precondition((try? listing()) == [])
+    }
+}`)
+await eval(load("ap"))("recovery",`*** Update File: tests/WorkspaceRestoration.swift
+@@
+-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++        try PrivateRecordChecks.run()
++        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+*** Update File: docs/hosting.md
+@@
+-The Mac app stores navigation details, project folders and relative filenames in \`native-workspace-v1.json\` under the private data directory (\`~/.bloodwaffle\` by default). Automatic restoration opens up to 24 windows, matching the server’s presence limit.
++The Mac app stores navigation details, project folders and relative filenames in \`native-workspace-v1.json\` under the private data directory (\`~/.bloodwaffle\` by default). Automatic restoration opens up to 24 windows, matching the server’s presence limit.
++
++The layout and both kinds of drafts are plaintext. Keep their backups private too. Recovery requires owner-only directories (0700) and regular, individually owned files (0600) without links. On a warning, close the app and check the owner and permissions before restoring a trusted copy. The app writes a private temporary file, syncs it, replaces the record and syncs its directory. A failed final sync can leave the new copy visible. Keep the editor open and retry until it confirms the checkpoint. Removing a local record leaves any copies in backups.`)
+store("recordchecks",`async ()=>eval(load('cmd'))('recovery',"printf '%s\\n' 'try PrivateRecordChecks.run()' > ../main.swift && xcrun swiftc -swift-version 6 -module-cache-path ../swift-cache mac/Swift/Services/{PrivateRecovery,DraftWriter}.swift tests/PrivateRecords.swift ../main.swift -o ../recordchecks && ../recordchecks",{max_output_tokens:380})`)
+await eval(load("recordchecks"))()
+
+[193] tool exec result: Script completed
+Wall time 4.0 seconds
+Output:
+
+{}
+{}
+[0,""]
+
+[194] tool exec call: await eval(load("wd"))("policy","grep -v 'ignoring cache' ../integrated89.log | tail -9; git status --short | grep -E '^U|^\\?'; rg -n 'if \\(a.op == \"approve\"' src/workers.blood; rg -n 'v?0.1.7' .release-please-manifest.json")
+
+[195] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+npm notice run build
+npm notice run node scripts/build.mjs
+ok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/policy/bloodwaffle
+ok: check
+ok: 0 lint findings
+UU src/workers.blood
+?? node_modules
+212:    if (a.op == "approve" || a.op == "approve-plan") && a.kind != "reviewed-model" {
