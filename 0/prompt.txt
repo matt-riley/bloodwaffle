@@ -1,0 +1,94 @@
+[142] tool exec call: await eval(load("py"))(`from pathlib import Path
+p=Path("mac/Swift/Models/WorkspaceGeometry.swift")
+s=p.read_text()
+s=s.replace("    var sidebarVisible = true", """    static let sidebarRange: ClosedRange<CGFloat> = 208...300
+    static let detailsRange: ClosedRange<CGFloat> = 240...320
+    static let minimumConversation: CGFloat = 420
+    static let minimumReview: CGFloat = 360
+
+    var sidebarVisible = true""")
+s=s.replace("        result.sidebarWidth = max(208, min(300, sidebarWidth))\\n        result.detailsWidth = max(240, min(320, detailsWidth))", """        result.sidebarWidth = max(Self.sidebarRange.lowerBound, min(Self.sidebarRange.upperBound, sidebarWidth))
+        result.detailsWidth = max(Self.detailsRange.lowerBound, min(Self.detailsRange.upperBound, detailsWidth))""")
+s=s.replace("""        let sidebar = options.sidebarVisible && width >= 420 + 208 + 1
+            ? min(options.sidebarWidth, width - 421) : 0
+        let available = width - (sidebar > 0 ? sidebar + 1 : 0)
+        let minimum = files ? 420 + 360 + 1 : 420
+        let details = options.detailsVisible && available >= minimum + 240 + 1
+            ? min(options.detailsWidth, available - minimum - 1) : 0
+        let work = available - (details > 0 ? details + 1 : 0)
+        let review = files && work >= minimum ? max(360, min(work * 0.44, work - 421)) : 0""", """        let width = max(0, width)
+        let minimumConversation = Self.minimumConversation
+        let minimumReview = Self.minimumReview
+        let sidebarRoom = width - minimumConversation - 1
+        let sidebar = options.sidebarVisible && sidebarRoom >= Self.sidebarRange.lowerBound
+            ? min(options.sidebarWidth, sidebarRoom) : 0
+        let available = width - (sidebar > 0 ? sidebar + 1 : 0)
+        let minimum = files ? minimumConversation + minimumReview + 1 : minimumConversation
+      <truncated omitted_approx_tokens="389" />files: true)
+        precondition(compact.sidebar == 240 && compact.details == 0 && compact.review == 0)
+        precondition(geometry.placement(width: 1440, files: true) == regular)
+        precondition(geometry.placement(width: 628, files: true).sidebar == 0)
+        precondition(geometry.placement(width: 629, files: true).sidebar == 208)
+        precondition(geometry.placement(width: 1021, files: true).review == 0)
+        precondition(geometry.placement(width: 1022, files: true).review == 360)
+        precondition(geometry.placement(width: 1262, files: true).details == 0)
+        precondition(geometry.placement(width: 1263, files: true).details == 240)
+
+        let custom = WorkspaceGeometry(sidebarVisible: false, detailsVisible: true,
+                                       sidebarWidth: 276, detailsWidth: 312)
+        fresh.geometry = custom
+        fresh.showFiles = true
+        let bytes = try JSONEncoder().encode(fresh.windowLayout)
+        let restored = WorkspaceStore(api: api, restoring: try JSONDecoder().decode(WindowLayout.self, from: bytes))
+        defer { restored.close() }
+        precondition(restored.geometry == custom && !restored.showFiles)
+        fresh.geometry.sidebarVisible = true
+        precondition(!restored.sidebarVisible && fresh.sidebarVisible)
+        let unsafe = WindowLayout(who: 1, selection: 2, geometry: WorkspaceGeometry(sidebarWidth: -10, detailsWidth: 10000))
+        let clamped = WorkspaceStore(api: api, restoring: unsafe)
+        defer { clamped.close() }
+        precondition(clamped.geometry.sidebarWidth == 208 && clamped.geometry.detailsWidth == 320)
+        let other = WorkspaceStore(api: api, restoring: WindowLayout(who: 9, selection: 2, geometry: custom))
+        defer { other.close() }
+        precondition(other.geometry == WorkspaceGeometry())
+    }
+}
+'''
+p.write_text(s)`)
+await eval(load("esc"))(load("check"))
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c7d3-6993-7763-ae9a-9da525df4bfa
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "setopt extendedglob\nxcrun swiftc -module-cache-path /private/tmp/bw141/shell02/.cache -typecheck -swift-version 6 -parse-as-library -target arm64-apple-macosx26.0 mac/Swift/{App,Models,Services,Stores}/*.swift mac/Swift/Views/*.swift~*TerminalPane.swift /private/tmp/bw141/reading/TerminalStub.swift"
+  ],
+  "cwd": "/private/tmp/bw141/shell02",
+  "environment_id": "local",
+  "justification": "Run compiler macro plugins and validate the native shell in its isolated worktree.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
