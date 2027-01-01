@@ -27,6 +27,7 @@ package struct Command: Encodable, Sendable {
     package var contextWindow: Int?
     package var maxTokens: Int?
     package var purpose: String?
+    package var review: String?
 
     package static func encoder() -> JSONEncoder {
         // Keep retries byte-identical and avoid doubling slash-heavy base64
@@ -35,7 +36,7 @@ package struct Command: Encodable, Sendable {
         encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
         return encoder
     }
-    package init(op: String, id: UInt64? = nil, subject: UInt64? = nil, version: UInt64? = nil, name: String? = nil, kind: String? = nil, text: String? = nil, model: String? = nil, thinking: String? = nil, flag: Bool? = nil, token: String? = nil, after: UInt64? = nil, cursor: String? = nil, folder: String? = nil, root: String? = nil, coding: ToolPolicy? = nil, caseSensitive: Bool? = nil, wholeWord: Bool? = nil, useRegex: Bool? = nil, serial: UInt64? = nil, requestId: String? = nil, role: UInt64? = nil, files: [PromptFile]? = nil, contextWindow: Int? = nil, maxTokens: Int? = nil, purpose: String? = nil) {
+    package init(op: String, id: UInt64? = nil, subject: UInt64? = nil, version: UInt64? = nil, name: String? = nil, kind: String? = nil, text: String? = nil, model: String? = nil, thinking: String? = nil, flag: Bool? = nil, token: String? = nil, after: UInt64? = nil, cursor: String? = nil, folder: String? = nil, root: String? = nil, coding: ToolPolicy? = nil, caseSensitive: Bool? = nil, wholeWord: Bool? = nil, useRegex: Bool? = nil, serial: UInt64? = nil, requestId: String? = nil, role: UInt64? = nil, files: [PromptFile]? = nil, contextWindow: Int? = nil, maxTokens: Int? = nil, purpose: String? = nil, review: String? = nil) {
         self.op = op
         self.id = id
         self.subject = subject
@@ -62,6 +63,7 @@ package struct Command: Encodable, Sendable {
         self.contextWindow = contextWindow
         self.maxTokens = maxTokens
         self.purpose = purpose
+        self.review = review
     }
 }
 

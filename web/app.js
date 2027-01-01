@@ -703,6 +703,7 @@ function loadTabDrafts() {
         [
           "prompt",
           "inspect",
+          "review",
           "message",
           "request",
           "request_inspect",
@@ -2293,7 +2294,7 @@ const starters = [
   {
     label: "Review changes",
     icon: "git",
-    mode: "inspect",
+    mode: "review",
     text: "Review the uncommitted changes for bugs and missing tests. Point to the relevant files and lines without editing anything.",
   },
   {
@@ -2341,15 +2342,19 @@ function renderWelcome(p, canRun, setup) {
       : "",
   );
 }
-const promptMode = (m = mode) => m === "prompt" || m === "inspect";
+const promptMode = (m = mode) =>
+  m === "prompt" || m === "inspect" || m === "review";
 const requestMode = (m = mode) => m === "request" || m === "request_inspect";
 const supportsInspect = () => !!state?.capabilities?.includes("inspect");
+const supportsReview = () =>
+  supportsInspect() && !!state?.capabilities?.includes("review-changes");
 const planningDraft = () => /^\/plan(?:\s|$)/.test(prompt.value.trim());
 const inspectTextMode = (m = mode) =>
   promptMode(m) || requestMode(m) || queuedMode(m);
 const inspectCommand = (text) => /^\/inspect(?:\s|$)/.test(text.trim());
 const inspectDraft = (m = mode, text = prompt.value) =>
   m === "inspect" ||
+  m === "review" ||
   m === "request_inspect" ||
   m === "steer_inspect" ||
   (inspectTextMode(m) && inspectCommand(text));
@@ -2363,8 +2368,18 @@ const audienceLabel = (p) =>
     follow_up: "Queue follow-up",
     prompt: p.running ? "Queue follow-up" : "Ask agent",
     inspect: p.running ? "Queue follow-up" : "Inspect",
+    review: "Review · Inspect",
     choose: "Choose audience",
   })[mode];
+// Name both sides and the recipient before any changed content can leave.
+function reviewHint() {
+  const { model } = destination(state, overrides);
+  return (
+    "Review · HEAD to working tree · Selected changes may reach " +
+    (model || "the chosen model") +
+    " · Read-only tools"
+  );
+}
 function audienceHint(p) {
   if (mode === "choose")
     return "Machine access changed. Choose an audience for this draft.";
@@ -2376,6 +2391,11 @@ function audienceHint(p) {
     return (
       "Everyone in the session can read this request. Someone with machine access must approve " +
       (planningDraft() ? "read-only planning." : "it.")
+    );
+  if (mode === "review")
+    return (
+      reviewHint() +
+      ". Staged, unstaged and untracked changes are compared together. Everyone in the session can read your prompt. Writes, edits and Bash are disabled."
     );
   if (mode === "inspect" || mode === "steer_inspect")
     return "Read-only inspection. Writes, edits and Bash are disabled. No plan document is created.";
@@ -2401,6 +2421,13 @@ function thinkingSummary(target) {
 function modelProblem(p) {
   if (inspectDraft() && !supportsInspect())
     return "This server does not support read-only inspection. Update the server or choose another mode.";
+  if (mode === "review") {
+    if (!supportsReview())
+      return "This server cannot compare current changes. Update the server or choose another mode.";
+    if (p.running) return "Wait for the turn to finish to review changes.";
+    if (planningDraft())
+      return "Remove /plan to review changes, or choose Ask agent.";
+  }
   if (!promptMode() || p.running) return "";
   const target = destination(state, overrides);
   if (!state.models.length)
@@ -2486,6 +2513,7 @@ function composerNotice(p, problem) {
   )
     return "A document changed or is unavailable. Remove it and review the current revision.";
   if (planningDraft()) return "Planning · Read-only tools";
+  if (mode === "review") return reviewHint();
   if (inspectDraft())
     return "Inspect · Read-only tools (writes, edits and Bash disabled)";
   return "";
@@ -2528,6 +2556,7 @@ function renderComposer(p) {
     inspect: setup
       ? "Draft a read-only inspection to send after setup…"
       : "Inspect code or request a read-only review…",
+    review: "Review current changes without editing…",
     steer: "Guide the next step…",
     steer_inspect: "Narrow the remaining turn to read-only inspection…",
     follow_up: "Queue a follow-up…",
@@ -3692,7 +3721,7 @@ function newSend(p, text) {
   const op =
     p.running && promptMode()
       ? "follow_up"
-      : mode === "inspect"
+      : mode === "inspect" || mode === "review"
         ? "prompt"
         : mode === "request_inspect"
           ? "request"
@@ -3700,7 +3729,10 @@ function newSend(p, text) {
             ? "steer"
             : mode;
   const purpose =
-    mode === "inspect" || mode === "request_inspect" || mode === "steer_inspect"
+    mode === "inspect" ||
+    mode === "review" ||
+    mode === "request_inspect" ||
+    mode === "steer_inspect"
       ? "inspect"
       : undefined;
   const revision =
@@ -3729,6 +3761,7 @@ function newSend(p, text) {
         ...overrides,
         files: attachments,
         purpose,
+        review: mode === "review" ? "changes" : undefined,
       })
     : queuedMode(op)
       ? turnRequest(op, { ...message, turn: token, purpose })
@@ -3853,6 +3886,8 @@ async function send(original = null) {
     }
     attachmentStatus("");
     if (sentPrompt) attachments = [];
+    // Each changes review is chosen for one task.
+    if (mode === "review") mode = "inspect";
     saveTabDrafts();
     sizePrompt();
     if (id !== selected) await navigate(id);
@@ -5872,6 +5907,15 @@ function choices(trigger) {
         "row",
         mode === "inspect",
       );
+    if (supportsReview())
+      list += button(
+        "mode",
+        "Review changes · Read-only",
+        "git",
+        "review",
+        "row",
+        mode === "review",
+      );
   }
   if (p.kind === "session") {
     list +=
@@ -7752,7 +7796,11 @@ async function act(key, value, size, trigger) {
     case "starter": {
       const starter = starters[id];
       if (starter && !$("#starters").hidden && !prompt.value) {
-        if (starter.mode === "inspect") mode = "inspect";
+        // Older servers can still inspect, but they cannot read the diff.
+        if (starter.mode === "review")
+          mode = supportsReview() ? "review" : "inspect";
+        else if (starter.mode) mode = starter.mode;
+        else if (mode === "review") mode = "prompt";
         prompt.value = starter.text;
         saveTabDrafts();
         sizePrompt();

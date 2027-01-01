@@ -21,19 +21,34 @@ extension NativeIntegration {
         for starter in PromptStarter.allCases {
             store.insertStarter(starter)
             precondition(store.draft?.text == starter.prompt)
-            precondition(store.draft?.audience == (starter.selectsInspect ? .inspect : .agent))
+            precondition(store.draft?.audience == (starter == .review ? .review : starter.selectsInspect ? .inspect : .agent))
             store.draft?.text = "keep"
             store.insertStarter(starter)
             precondition(store.draft?.text == "keep")
             store.discardComposer()
         }
-        // Verify Inspect submission carries purpose: "inspect" and preserves .inspect when attaching a document.
+        // Verify Inspect submission carries purpose: "inspect" and keeps its mode when attaching a document.
         if let state = store.detail, let current = state.current {
             store.insertStarter(.review)
             try store.attachDocument(page.id)
-            precondition(store.draft?.audience == .inspect && store.draft?.attachments.count == 1)
+            precondition(store.draft?.audience == .review && store.draft?.attachments.count == 1)
             let cmd = try store.draft!.submission(text: "Check this attachment", item: current, state: state, instance: store.instance, requestId: "inspect-mac-1")
-            precondition(cmd.op == "prompt" && cmd.purpose == "inspect" && cmd.files?.count == 1)
+            precondition(cmd.op == "prompt" && cmd.purpose == "inspect" && cmd.review == "changes" && cmd.files?.count == 1)
+            // Editing the suggestion keeps the activation. Another mode or an
+            // older server must not send it.
+            store.draft?.text = "Check only the tests"
+            let edited = try store.draft!.submission(text: "Check only the tests", item: current, state: state, instance: store.instance, requestId: "inspect-mac-2")
+            precondition(edited.review == "changes")
+            store.draft?.text = "/plan Review"
+            precondition(store.draft?.deliveryProblem(in: state)?.contains("/plan") == true)
+            store.chooseMode(.inspect)
+            store.draft?.text = "Inspect"
+            let plain = try store.draft!.submission(text: "Inspect", item: current, state: state, instance: store.instance, requestId: "inspect-mac-3")
+            precondition(plain.review == nil)
+            store.discardComposer()
+            store.chooseMode(.inspect)
+            try store.attachDocument(page.id)
+            precondition(store.draft?.audience == .inspect)
             store.discardComposer()
         }
         let menu = PromptSuggestions()

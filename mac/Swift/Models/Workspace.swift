@@ -225,6 +225,7 @@ package struct Snapshot: Decodable {
     package let capabilities: [String]?
     package var supportsProjectSearch: Bool { capabilities?.contains("project-search") == true }
     package var supportsInspect: Bool { capabilities?.contains("inspect") == true }
+    package var supportsReview: Bool { supportsInspect && capabilities?.contains("review-changes") == true }
 
     // Merge only the projection held by this window. A full response replaces
     // the tree, including items removed by a grant or server change.
@@ -345,19 +346,21 @@ package enum Audience: String, Codable {
     case requestPlan = "Request a plan"
     case agent = "Ask agent"
     case inspect = "Inspect"
+    case review = "Review · Inspect"
     case team = "Message team"
     case steer = "Steer agent"
     case steerInspect = "Steer · Inspect"
     case followUp = "Queue follow-up"
     package var isRequest: Bool { self == .request || self == .requestInspect || self == .requestPlan }
-    package var isAgent: Bool { self == .agent || self == .inspect }
-    package var isInspect: Bool { self == .inspect || self == .requestInspect || self == .steerInspect }
+    package var isAgent: Bool { self == .agent || self == .inspect || self == .review }
+    package var isInspect: Bool { self == .inspect || self == .review || self == .requestInspect || self == .steerInspect }
     package var duringTurn: Bool { self == .steer || self == .steerInspect || self == .followUp }
 
     package var hint: String {
         switch self {
         case .agent: "Everyone in the session can read your prompt. Session history may reach the provider."
         case .inspect, .steerInspect: "Read-only inspection. Writes, edits and Bash are disabled. No plan document is created."
+        case .review: "Compares HEAD with staged, unstaged and untracked changes together. Selected content may reach the chosen model. Writes, edits and Bash are disabled."
         case .team: "Everyone in the session can read this message. It isn’t sent as a prompt. Session history may reach the provider later."
         case .request: "Everyone in the session can read this request. Someone with machine access must approve it."
         case .requestInspect: "Everyone in the session can read this request. Someone with machine access must approve read-only inspection (writes, edits and Bash disabled)."
@@ -412,6 +415,12 @@ package struct Draft: Equatable {
         let canInspectText = audience.isAgent || audience == .request || audience.duringTurn
         if (audience.isInspect || (canInspectText && inspectCommand)) && !state.supportsInspect {
             return "This server does not support read-only inspection. Update the server or choose another mode."
+        }
+        if audience == .review {
+            if !state.supportsReview { return "This server cannot compare current changes. Update the server or choose another mode." }
+            if trimmed == "/plan" || trimmed.hasPrefix("/plan ") || trimmed.hasPrefix("/plan\n") {
+                return "Remove /plan to review changes, or choose Ask agent."
+            }
         }
         if audience.isRequest && !state.canRequest { return "Your access changed. Review the destination before sending." }
         if audience.isRequest && !attachments.isEmpty { return "Remove attachments before requesting a run." }

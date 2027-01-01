@@ -31,8 +31,11 @@ extension WorkspaceStore {
     package func insertStarter(_ starter: PromptStarter) {
         guard canStartPrompt else { return }
         if starter.selectsInspect {
-            draft?.audience = .inspect
+            // Older servers can still inspect, but they cannot read the diff.
+            draft?.audience = starter == .review && detail?.supportsReview == true ? .review : .inspect
             draft?.plan = nil
+        } else if draft?.audience == .review {
+            draft?.audience = .agent
         }
         draft?.text = starter.prompt
         focusComposer += 1

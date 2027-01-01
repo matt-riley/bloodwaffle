@@ -42,6 +42,9 @@ struct ToolCallView: View {
 
     private var status: (String, String, Color) {
         if entry.kind != "tool-error" { return ("Completed", "checkmark.circle", Reading.pass) }
+        if entry.name == "review_changes" && entry.text.contains(" unavailable · ") {
+            return ("Unavailable", "minus.circle", Reading.attention)
+        }
         if entry.text.hasPrefix("A person declined") { return ("Declined", "xmark.circle", Reading.secondary) }
         if entry.text.hasPrefix("Blocked.") { return ("Blocked", "hand.raised", Reading.attention) }
         return ("Failed", "exclamationmark.triangle", Reading.danger)
@@ -51,7 +54,7 @@ struct ToolCallView: View {
         let input = ToolInput.parse(entry.detail)
         let target = input?.path ?? input?.command ?? input?.query ?? input?.symbol ?? input?.file
         VStack(alignment: .leading, spacing: 8) {
-            ToolDisclosure(title: entry.name, target: target, status: status, expanded: $expanded)
+            ToolDisclosure(title: entry.name == "review_changes" ? "Review changes" : entry.name, target: target, status: status, expanded: $expanded)
                 .fixtureTarget("tool-\(entry.id)")
             if expanded {
                 if entry.detail.isEmpty && entry.text.isEmpty {
@@ -76,6 +79,9 @@ struct ToolCallView: View {
                 if entry.kind == "tool-error" && !entry.text.isEmpty {
                     Text(verbatim: entry.text).readingProse().lineLimit(3).foregroundStyle(Reading.secondary)
                         .textSelection(.enabled)
+                }
+                if let gap = entry.reviewGap {
+                    Text(verbatim: gap).readingProse().lineLimit(2).foregroundStyle(Reading.secondary)
                 }
                 if entry.name == "edit", let input, !input.replacements.isEmpty {
                     Text(verbatim: input.editPatch).readingCode().lineLimit(4)
