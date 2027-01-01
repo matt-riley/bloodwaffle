@@ -1,0 +1,294 @@
+[137] assistant: Agent message from /root/commands06:
+Message Type: FINAL_ANSWER
+Task name: /root
+Sender: /root/commands06
+Payload:
+Staged #192 in `/private/tmp/bw141/commands06`. The package built successfully, all 22 Mac tests and four selected native suites passed, and the staged diff passed `git diff --cached --check`.
+
+All 12 matched capture pairs were byte-identical across both sizes and appearances. The [capture directory](/private/tmp/bw141/commands06-review) includes toolbar tooltip logs.
+
+Panel tests used simulated responses. Live panel switching, VoiceOver order, Full Keyboard Access, Increase Contrast and reduced transparency remain unverified.
+
+[138] tool followup_task call: {"target":"windows06","message":"REDACTED"}
+
+[139] tool exec call: await eval(load('p6'))(String.raw`*** Update File: mac/Swift/Models/Workspace.swift
+@@
+     package struct Live: Decodable {
+         package let partial, tool, progress: String
+         package var turn: String?
++        package let model: String?
++        package let waitingForModel: Bool?
+@@
+-        private enum CodingKeys: String, CodingKey { case partial, tool, progress, turn, dialogs, approvalMs }
++        private enum CodingKeys: String, CodingKey { case partial, tool, progress, turn, dialogs, approvalMs, model, waitingForModel }
++
++        package func waitLabel(seconds: Int) -> String? {
++            guard seconds >= 3, turn?.isEmpty == false, dialogs.isEmpty, tool.isEmpty, partial.isEmpty, progress.isEmpty else { return nil }
++            if seconds >= 10, waitingForModel == true, let model, !model.isEmpty { return "Waiting for " + model }
++            return "No reply yet"
++        }
+@@
+-    package let name, model, thinking, folder, status, modelError: String
++    package let name, model, thinking, folder, status: String
++    package private(set) var modelError: String
++    package var providerProblem: String? {
++        guard work else { return nil }
++        if !modelError.isEmpty && !modelError.hasPrefix("Add a provider") { return modelError }
++        guard let last = events.last(where: { ["error", "assistant", "prompt"].contains($0.kind) }),
++              last.kind == "error", last.text == Self.providerMessage else { return nil }
++        return last.text
++    }
++
++    private static let providerMessage = "The model provider couldn’t complete the reply."
++
++    // Keep untrusted provider text out of views, the clipboard and spoken
++    // announcements. Only a three-digit response status is useful here.
++    package mutating func prepareRecovery() {
++        if !modelError.isEmpty && !modelError.hasPrefix("Add a<truncated omitted_approx_tokens="347" />try JSONDecoder().decode(Snapshot.self, from: data)
++        snapshot.prepareRecovery()
+*** Update File: mac/Swift/Views/LiveStep.swift
+@@
+-        if seconds >= 10 && state.live.turn?.isEmpty == false && state.live.progress.isEmpty &&
+-            (activity == "Working" || activity == "Planning") {
+-            return "Waiting for the model"
+-        }
+-        return activity
++        visible ? state.live.waitLabel(seconds: seconds) ?? activity : "Updates paused"
+*** Update File: mac/Swift/Views/WorkspaceView.swift
+@@
+-            if let warning = store.offline ?? store.snapshot?.storageWarning {
+-                HStack {
+-                    Label(warning, systemImage: "exclamationmark.triangle")
+-                    Spacer()
+-                    if store.canSkipRestore { Button("Skip Restore") { store.skipRestore() } }
+-                    if !store.expired { Button("Retry") { store.refresh() } }
+-                }.padding(10).foregroundStyle(Reading.attention).background(Reading.attentionBg)
+-            }
++            WorkspaceNotices(store: store)
+@@
+-                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
++                            OpeningWorkspace(name: state.place(store.selection)?.name).id(store.navigation)
+@@
+-                        if layout.details > 0 {
++                        if layout.details > 0 && !store.navigating {
+@@
+-                        if let current = store.snapshot {
++                        if let current = store.detail {
+@@
+-                ProgressView("Opening workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
++                OpeningWorkspace(name: nil).id(store.navigation)`)
+await eval(load('r6'))(`rg -n '^(private )?struct ' mac/Swift/Views/WorkspaceView.swift;tail -13 ../retry06b-chromium.log |cut -c1-144;head -25 mac/Swift/NativeIntegration/ActivityMapping.swift`)
+
+[140] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+{}
+4:struct WorkspaceView: View {
+144:private struct WorkspaceScope: Hashable {
+150:private struct Inspector: View {
+250:struct RestoreNotice: View {
+
+✖ failing tests:
+
+test at tests/browser/attachments.test.mjs:306:1
+✖ the model picker explains an unavailable default and still offers working providers (7009.622042ms)
+  locator.waitFor: Timeout 6500ms exceeded.
+  Call log:
+  [2m  - waiting for locator('#warning').getByRole('button', { name: 'Providers', exact: true }).or(locator('#warning').getByRole('menuitem', {
+  
+      at TestContext.<anonymous> (/private/tmp/bw141/recovery06/tests/browser/attachments.test.mjs:317:35) {
+    name: 'TimeoutError',
+    log: [ "  - waiting for locator('#warning').getByRole('button', { name: 'Providers', exact: true }).or(locator('#warning').getByRole('menuit
+  }
+import Foundation
+import WaffleCore
+
+extension NativeIntegration {
+    static func verifyActivity() throws {
+        try verifyTurnReviews()
+        let data = try Data(contentsOf: URL(fileURLWithPath: "tests/activity.json"))
+        let fixtures = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+        for fixture in fixtures {
+            let expected = fixture["expected"] as! [String]
+            var row: [String: Any] = [
+                "id": 3, "parent": 2, "role": 4, "name": "Session", "kind": "session",
+                "active": true, "running": false, "pinned": false, "archived": false,
+                "updated": 0, "pending": 0, "version": 1
+            ]
+            row.merge(fixture["row"] as? [String: Any] ?? [:], uniquingKeysWith: { _, value in value })
+            if row["running"] is NSNull {
+                precondition(Activity.labels(running: nil, planning: false, waiting: false,
+                                             request: false, result: nil).map(\.rawValue) == expected)
+                continue
+            }
+            let snapshot = try activityProjection(fixture, row: row)
+            let labels = snapshot.activity(for: snapshot.rows[0])
+            precondition(labels.map(\.rawValue) == expected, "Activity mismatch for \(fixture["name"] ?? "")")
+        }
+
+[141] tool exec call: await eval(load('poll'))(85283,1000,90);await eval(load('r6'))(`rg '^[✖✔]' ../retry06b-chromium.log|head -11;sed -n '5290,5311p' web/app.js;rg -n 'case "model"|async function .*odel|refresh\\(true\\)' web/app.js |grep -E '5[0-5][0-9][0-9]|case "model"' |head -12;sed -n '31,60p' mac/Swift/NativeIntegration/ActivityMapping.swift`)
+
+[142] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{"chunk_id":"dda993","wall_time_seconds":0.00001225,"exit_code":1,"original_token_count":322,"output":"Warning: truncated output (original token count: 322)\nTotal output lines: 26\n\n✔ only a loaded destination can receive edits, sends or stop actions (3741.311542ms)\n✔ a gateway timeout retains the committed prompt's request id (4217.684917ms)\n✔ offline r…232 tokens truncated…',\n    log: [ \"  - waiting for locator('#warning').getByRole('button', { name: 'Providers', exact: true }).or(locator('#warning').getByRole('menuitem', { name: 'Providers', ex\n  }\n"}
+✖ the model picker explains an unavailable default and still offers working providers (7009.622042ms)
+✔ the composer reviews a lost team message before retrying without creating a second session (862.581875ms)
+✔ an ambiguous queue response keeps the original body for an explicit retry after a replacement starts (4424.0045ms)
+✔ pending routes suppress both send audiences and stop actions (4161.572584ms)
+✔ only a loaded destination can receive edits, sends or stop actions (3741.311542ms)
+✔ a gateway timeout retains the committed prompt's request id (4217.684917ms)
+✔ offline reading keeps the partial answer and draft, and retry only reads (4001.390417ms)
+✔ provider faults use a scoped action and only disclose the HTTP status (811.917208ms)
+✔ a quiet turn explains only the observed delay once and stops timing on completion (598.541292ms)
+✖ failing tests:
+✖ the model picker explains an unavailable default and still offers working providers (7009.622042ms)
+      : "";
+  const choices = [...groups]
+    .map(
+      ([provider, options]) =>
+        '<p class="providerName">' + esc(provider) + "</p>" + options.join(""),
+    )
+    .join("");
+  <truncated omitted_approx_tokens="193" />"title": "", "reason": "", "message": "", "method": "", "options": []]]
+        }
+        var list = fixture["events"] as? [[String: Any]] ?? []
+        if let event = fixture["event"] as? [String: Any] { list.append(event) }
+        let events = list.enumerated().map { index, event in
+            let base: [String: Any] = ["id": index * 2 + 1, "author": 0, "name": "", "text": "", "detail": "", "time": 0]
+            return base.merging(event, uniquingKeysWith: { _, value in value })
+        }
+        var projected: [String: Any] = [
+            "revision": 1, "selected": fixture["selected"] ?? 3, "who": 1, "work": fixture["work"] ?? true,
+            "name": "Owner", "model": "", "thinking": "", "folder": fixture["folder"] ?? "", "status": fixture["status"] ?? "",
+            "modelError": "", "text": "", "failed": false, "loading": false, "rows": [row], "events": events,
+            "models": [], "actions": [], "online": [], "live": live
+        ]
+        if let run = fixture["lastRun"] { projected["lastRun"] = run }
+        return try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: projected))
+    }
+
+    static func verifyTurnReviews() throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: "tests/turn-review.json"))
+        let fixtures = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+        for fixture in fixtures {
+            let row: [String: Any] = [
+                "id": 3, "parent": 2, "role": fixture["role"] ?? 4, "name": "Session", "kind": "session",
+                "active": true, "running": false, "pinned": false, "archived": false,
+                "updated": 0, "pending": 0, "version": 1
+            ]
+            let snapshot = try activityProjection(fixture, row: row)
+            let review = snapshot.turnReview
+
+[143] tool exec call: await eval(load('p6'))(String.raw`*** Update File: mac/Swift/Views/WorkspaceView.swift
+@@
+-private struct WorkspaceScope: Hashable {
++private struct OpeningWorkspace: View {
++    let name: String?
++    @State private var visible = false
++    @State private var delayed = false
++
++    var body: some View {
++        ZStack {
++            if visible {
++                ProgressView(delayed ? "Still waiting for \(name ?? "the workspace") to load…" : "Opening…")
++                    .accessibilityAddTraits(.updatesFrequently)
++            }
++        }
++        .frame(maxWidth: .infinity, maxHeight: .infinity)
++        .task {
++            do {
++                try await Task.sleep(for: .milliseconds(250))
++                visible = true
++                try await Task.sleep(for: .milliseconds(2750))
++                delayed = true
++                AccessibilityNotification.Announcement("Still waiting for \(name ?? "the workspace") to load.").post()
++            } catch { return }
++        }
++    }
++}
++
++private struct WorkspaceNotices: View {
++    let store: WorkspaceStore
++
++    private var connection: String? {
++        if let route = store.failedRoute {
++            let target = store.snapshot?.place(route)?.name ?? "the requested item"
++            return "Couldn’t open \(target). Still viewing \(store.detail?.current?.name ?? "the workspace")."
++        }
++        guard let message = store.offline else { return nil }
++        if let name = store.detail?.current?.name { return name + " · " + message }
++        return message
++    }
++
++    var body: some View {
++        VStack(alignment: .leading, spacing: 0) {
++            if let connection, !store.navigating {
++                HStack {
++                    VStack(alignment: .leading, spacing: 4) {
++                        Label(connection, systemImage: "exclamat<truncated omitted_approx_tokens="1107" />     Text("Review message").font(.title2.bold())
++                    Text(verbatim: pending.audience + " · " + place.name).font(.headline)
++                    Text("Check the conversation first. Retrying uses the original message and request ID.")
++                    ScrollView {
++                        Text(verbatim: pending.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
++                        ForEach(pending.files.indices, id: \.self) { i in
++                            Label(pending.files[i], systemImage: "paperclip")
++                        }
++                    }.frame(maxHeight: 180)
++                    DisclosureGroup("Technical details") { Text(verbatim: pending.detail) }
++                    HStack {
++                        Button("Dismiss warning") { store.dismissDelivery(pending.id); review = nil }
++                        Spacer()
++                        Button("Cancel") { review = nil }.keyboardShortcut(.cancelAction)
++                        Button("Retry original send") {
++                            review = nil
++                            Task { await store.send(displayed: state, retryID: pending.id); focus.request() }
++                        }.disabled(store.offline != nil || store.busy)
++                    }
++                }.padding(20).frame(width: 490)
++            }
++        }
+*** Update File: tests/browser/attachments.test.mjs
+@@
+   await writeFile(path, JSON.stringify(config));
++  await page.locator('#actions [data-act="model"]').click();
+   const warning = page.locator("#warning");
+@@
+-  await page.locator('#actions [data-act="model"]').click();
+   const dialog = page.getByRole("menu");`)
+await eval(load("r6"))(`sed -n '313,328p' tests/browser/attachments.test.mjs; rg -n 'struct OpeningWorkspace|\\.sheet\\(' mac/Swift/Views/{WorkspaceView,Composer}.swift |head -13`)
+
+[144] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+{}
+    apiKey: "$MISSING",
+  };
+  await writeFile(path, JSON.stringify(config));
+  await page.locator('#actions [data-act="model"]').click();
+  const warning = page.locator("#warning");
+  await btn(warning, "Providers").waitFor();
+  assert.match(await warning.innerText(), /unavailable.*environment/i);
+  assert.doesNotMatch(await warning.textContent(), /MISSING/);
+  const dialog = page.getByRole("menu");
+  await btn(dialog, "localtest/test-model").waitFor();
+  assert.match(await dialog.innerText(), /unavailable.*environment/i);
+  assert.equal(await btn(dialog, "Default model").count(), 0);
+  await click(dialog, "localtest/test-model");
+  await page.locator("#prompt").fill("Ready");
+  await click(page, "Send");
+  await page.locator(".entry.assistant").waitFor();
+mac/Swift/Views/Composer.swift:191:        .sheet(item: $review) { pending in
+mac/Swift/Views/WorkspaceView.swift:101:        .sheet(isPresented: $store.showSearch, onDismiss: { searchFocus.restore(store.selection) }) {
+mac/Swift/Views/WorkspaceView.swift:114:        .sheet(item: Binding(get: { store.editor?.isWidget == true ? store.editor : nil },
+mac/Swift/Views/WorkspaceView.swift:118:        .sheet(isPresented: $store.showJoin) { JoinWorkspace(store: store) }
+mac/Swift/Views/WorkspaceView.swift:119:        .sheet(item: $store.shareItem) { item in
+mac/Swift/Views/WorkspaceView.swift:123:        .sheet(isPresented: $store.showRequests) { AwaitingApproval(store: store) }
+mac/Swift/Views/WorkspaceView.swift:124:        .sheet(item: $store.planReview, onDismiss: {
+mac/Swift/Views/WorkspaceView.swift:131:        .sheet(item: $store.newSessionParent) { parent in
+mac/Swift/Views/WorkspaceView.swift:144:private struct OpeningWorkspace: View {
+
+[145] tool send_message call: {"target":"windows06","message":"REDACTED"}
