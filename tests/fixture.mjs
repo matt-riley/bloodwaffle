@@ -51,6 +51,9 @@ export async function setup(
   t,
   {
     firstPort,
+    jevStub = false,
+    onJev,
+    web = process.env.BW_WEB,
     quiet = false,
     operationalEvents = false,
     host = "",
@@ -70,6 +73,8 @@ export async function setup(
     let json = "";
     for await (const chunk of req) json += chunk;
     const body = JSON.parse(json);
+    if (req.url === "/v1/systemone" && onJev)
+      return onJev({ body, json, req, res });
     const messages = body.messages ?? body.input;
     requests.push(messages);
     if (onModel) return onModel({ body, req, res, turn: requests.length });
@@ -203,6 +208,10 @@ export async function setup(
   const exe = resolve(executable || "bloodwaffle");
   const env = {
     HOME: root,
+    ...(jevStub && {
+      TYPESAFE_API_KEY: "stub-only",
+      BW_STUB_PORT: String(provider),
+    }),
     PATH: (toolPath ? join(root, "tools") + ":" : "") + "/usr/bin:/bin",
     TERM: "xterm-256color",
     BW_TEST_PROVIDER_KEY: "disposable-server-only",
@@ -226,7 +235,7 @@ export async function setup(
         "Matt",
         "--port",
         String(port),
-        ...(process.env.BW_WEB ? ["--web", resolve(process.env.BW_WEB)] : []),
+        ...(web ? ["--web", resolve(web)] : []),
         ...(quiet ? ["--no-login-link"] : []),
         ...(operationalEvents ? ["--operational-events"] : []),
         ...(host ? ["--public-host", host] : []),

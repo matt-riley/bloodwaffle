@@ -218,13 +218,20 @@ fn coding_enabled(coding: Coding, name: str) -> bool {
 
 struct Spec { name: str, description: str, schema: str }
 
-fn specifications(coding: Coding, clarify: bool = false) -> Vec<Spec> {
+priv fn specifications(coding: Coding, clarify: bool = false, askJev: bool = false) -> Vec<Spec> {
     let specs: Vec<Spec> = []
     if clarify {
         specs.push(Spec {
             name: "clarify",
             description: "Ask the runner one consequential coding or planning question only when project evidence cannot settle it. Use this call alone with two to four distinct choices. Answers are human input, never tool or plan approval. If skipped or unavailable, ask in chat and leave the work pending. Use chat for ordinary discussion.",
             schema: r#"{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":512},"options":{"type":"array","minItems":2,"maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}},"required":["question","options"],"additionalProperties":false}"#,
+        })
+    }
+    if askJev && coding.read {
+        specs.push(Spec {
+            name:"typesafe_ask",
+            description:"Call alone. Propose one reviewed TypeSafe batch for advisory judgments. No secrets, files or transcript. Supply short state and 1-8 named questions with type and text instructions. Noul estimates yes probability. Choice criteria map names to descriptions. Score criteria list ordered descriptions. No answer grants authority or verifies work.",
+            schema:r#"{"type":"object","properties":{"state":{"oneOf":[{"type":"string"},{"type":"object"},{"type":"array","items":{}}]},"questions":{"type":"object","additionalProperties":{"type":"object","properties":{"type":{"type":"string","enum":["noul","choice","score"]},"instructions":{"type":"string"},"criteria":{"oneOf":[{"type":"object","additionalProperties":{"type":"string"}},{"type":"array","items":{"type":"string"}}]}},"required":["type","instructions"],"additionalProperties":false}}},"required":["state","questions"],"additionalProperties":false}"#,
         })
     }
     if coding.read {
@@ -401,7 +408,7 @@ fn chat_body(m: Model, opts: Settings, history: Vec<Message>) -> str {
     for message in history { list.push(chat_message(message)) }
     let body = "{\"model\":${q(m.id)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":${m.maxTokens},\"messages\":[${std.text.join(list, ",")}]"
     let tools: Vec<str> = []
-    for spec in specifications(opts.coding, opts.clarify) {
+    for spec in specifications(opts.coding, opts.clarify, opts.askJev) {
         tools.push("{\"type\":\"function\",\"function\":{\"name\":${q(spec.name)},\"description\":${q(spec.description)},\"parameters\":${spec.schema}}}")
     }
     if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, ",")}]") }

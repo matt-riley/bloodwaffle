@@ -405,3 +405,7 @@ services:
 ```
 
 Run `docker compose config` to confirm the loopback mapping, user restrictions and intended mount. Then run `docker compose build`, check ownership as above and try `docker compose run --rm --no-deps --entrypoint python3 bloodwaffle -m pytest` before starting the service.
+
+## TypeSafe System One
+
+See [Ask Jev](jev.md) for the dedicated server credential, per-project setup, disclosure and local verification.
