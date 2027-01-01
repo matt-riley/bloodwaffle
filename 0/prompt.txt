@@ -1,0 +1,363 @@
+[231] tool exec call: await eval(load('bash'))("git diff --cached -- tests/workflow.test.mjs | head -110; diff -u tests/workflow.test.mjs ../toolchain-ci/tests/workflow.test.mjs | head -218; diff -u tests/toolchain.test.mjs ../toolchain-ci/tests/toolchain.test.mjs | head -93; diff -u .github/workflows/mac-host.yml ../toolchain-ci/.github/workflows/mac-host.yml | head -110",{max_output_tokens:2920})
+
+[232] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 3121)
+Total output lines: 320
+
+diff --git c/tests/workflow.test.mjs i/tests/workflow.test.mjs
+index d190a16..f756b0e 100644
+--- c/tests/workflow.test.mjs
++++ i/tests/workflow.test.mjs
+@@ -373,7 +373,7 @@ test("the browser and Mac checks depend only on their own builds", () => {
+     "test published downloads on the same hardware and OS as the Mac archives",
+   );
+   for (const name of ["mac", "linux"]) {
+-    assert.equal(jobs[name].needs, "request");
++    assert([jobs[name].needs].flat().includes("request"));
+     assert.deepEqual(
+       jobs[name].strategy.matrix.include.map((row) => row.platform).sort(),
+       ["amd64", "arm64"].map(
+@@ -508,3 +508,63 @@ test("both archive jobs exercise the bundled server and Intel downloads its nati
+   assert.match(launch, /tests\/mac-smoke.mjs/);
+   assert.doesNotMatch(launch, /BLOODWAFFLE_PORT=\d/);
+ });
++
++test("draft and documentation pull requests skip only the Mac jobs", () => {
++  const pr = (draft, mac) => {
++    const context = release(false, false);
++    context.github.event_name = "pull_request";
++    context.github.event = { pull_request: { draft } };
++    context.needs.changes = { result: "success", outputs: { mac } };
++    return context;
++  };
++  assert(workflow.on.pull_request.types.includes("ready_for_review"));
++  assert(jobs.mac.needs.includes("changes"));
++  // An empty output means that the file check itself failed.
++  for (const [draft, mac, runs] of [
++    [false, "true", true],
++    [false, "", true],
++    [false, "false", false],
++    [true, "", false],
++  ]) {
++    const context = pr(draft, mac);
++    assert.equal(allows("changes", context), !draft);
++    assert.equal(allows("mac", context, false, false), runs);
++    for (const job of ["linu<truncated omitted_approx_tokens="2026" />Dockerfile",
+     "mac/**",
+     "src/**",
+     "web/**",
+--- .github/workflows/mac-host.yml	2026-12-30 00:50:18
++++ ../toolchain-ci/.github/workflows/mac-host.yml	2026-12-30 00:49:19
+@@ -52,14 +52,6 @@
+         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+         with:
+           persist-credentials: false
+-<<<<<<< HEAD
+-      - &xcode
+-        name: Select a compatible Xcode
+-        run: |
+-          developer="$(sh scripts/select-xcode.sh)"
+-          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+-||||||| merged common ancestors
+-=======
+       - id: lookup
+         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+         with:
+@@ -77,7 +69,11 @@
+     timeout-minutes: 20
+     steps:
+       - *checkout
+->>>>>>> f448cc0cdf5d507784ff7e65fbea9535797c0a47
++      - &xcode
++        name: Select a compatible Xcode
++        run: |
++          developer="$(sh scripts/select-xcode.sh)"
++          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+       - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5
+         with:
+           github_token: ${{ github.token }}
+@@ -128,18 +124,12 @@
+       BLOOD_CPU: generic
+     steps:
+       - *checkout
+-<<<<<<< HEAD
+       - *xcode
+       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+         with:
+           node-version: 24
+           package-manager-cache: false
+-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+-||||||| merged common ancestors
+-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+-=======
+       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+->>>>>>> f448cc0cdf5d507784ff7e65fbea9535797c0a47
+         with:
+           path: toolchain
+           key: ${{ needs.cache.outputs.key }}
+
+[233] tool exec call: await eval(load('bash'))("mkdir -p build && cp ../toolchain-ci/.github/workflows/mac-host.yml .github/workflows/mac-host.yml && node --test tests/{workflow,toolchain}.test.mjs >build/host-red.log 2>&1; grep -E '^✖|^ℹ fail|^    actual|^    expected' build/host-red.log |head -15; cat scripts/check-mac-bundle.sh; sed -n '56,100p' scripts/mac.sh; cat tests/mac-rebuild.sh | tail -26; git status --short; cat .gitignore |head -20",{max_output_tokens:900})
+
+[234] tool exec result: Script completed
+Wall time 0.4 seconds
+Output:
+
+Warning: truncated output (original token count: 1190)
+Total output lines: 123
+
+✖ the Intel host check and tap only run for their intended events (0.914959ms)
+ℹ fail 1
+✖ failing tests:
+✖ the Intel host check and tap only run for their intended events (0.914959ms)
+    actual: [ 'pull_request', 'push', 'workflow_dispatch' ],
+    expected: [ 'pull_request' ],
+#!/bin/sh
+set -eu
+contents=$1/Contents
+resources=$contents/Resources
+arch=$2
+cli=$3
+notice=$4
+for key in CFBundleShortVersionString CFBundleVersion; do
+  test "$(plutil -extract "$key" raw "$contents/Info.plist")" = "$(cat version.txt)"
+done
+for binary in "$cli" "$contents/MacOS/Bloodwaffle" "$contents/MacOS/bloodwaffle-server"; do
+  lipo "$binary" -verify_arch "$arch"
+done
+if [ "$(shasum -a 256 "$cli" | cut -d' ' -f1)" != "$(cat "$resources/BuildInput.sha256")" ]; then
+  echo "CLI does not match the bundle. Run npm run build:mac." >&2
+  exit 1
+fi
+cmp "$notice" "$resources/NOTICE.txt"
+cmp mac/Bloodwaffle.icns "$resources/Bloodwaffle.icns"
+for path in Licenses/manifest.json Licenses/DisplayLink.txt Licenses/ghostty/LICENSE \
+  Licenses/libghostty-spm/LICENSE GhosttyKit_GhosttyTerminal.bundle/Contents/Info.plist \
+  GhosttyKit_GhosttyTerminal.bundle/Contents/Resources/en.lproj/Localizable.strings; do
+  if [ ! -s "$resources/$path" ]; then
+    echo "Missing Mac resource $path. Run npm run build:mac." >&2
+    exit 1
+  fi
+done
+codesign --verify --strict --deep "$1"
+if [ "$mode" = --build-cli ]; then
+  build_ui &
+  ui_pid=$!
+  cli_status=0
+  npm run build || cli_status=$?
+  wait "$ui_pid"
+  if [ "$cli_status" -ne 0 ]; then exit "$cli_status"; fi
+  stage_server
+else
+  stage_server
+  build_ui
+fi
+products="$(build_ui --show-bin-path)"
+ghostty=build/ghostty/artifact<truncated omitted_approx_tokens="26" />kens truncated… [ "$(plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist")" != me.mattriley.bloodwaffle ]; }; then
+  echo "Refusing to replace an unexpected app at $dest" >&2
+  exit 1
+fi
+xcrun clang -Wall -Wextra -Werror scripts/install-mac.c -o "$stage/install"
+"$stage/install" "$app" "$dest"
+echo "Built $dest"
+test -f "$stage/started"
+if sh scripts/mac.sh >"$stage/second" 2>&1; then
+  echo "Concurrent build reached shared staging" >&2
+  exit 1
+fi
+grep -q 'already in progress' "$stage/second"
+kill -TERM "$builder"
+touch "$stage/stop"
+if wait "$builder"; then exit 1; fi
+test "$before" = "$(shasum -a 256 "$app/Contents/MacOS/"*)"
+codesign --verify --deep --strict "$app"
+cp -R "$app" "$stage/incomplete.app"
+mv "$stage/incomplete.app/Contents/Resources/Licenses/DisplayLink.txt" "$stage/held-license"
+if sh scripts/check-mac-bundle.sh "$stage/incomplete.app" "$(uname -m)" bloodwaffle \
+  "$app/Contents/Resources/NOTICE.txt" >"$stage/resources" 2>&1; then
+  echo "Accepted an incomplete resource set" >&2
+  exit 1
+fi
+grep -q 'Missing Mac resource Licenses/DisplayLink.txt' "$stage/resources"
+if sh scripts/check-mac-bundle.sh "$app" "$(uname -m)" "$stage/stale" \
+  "$app/Contents/Resources/NOTICE.txt" >"$stage/mixed" 2>&1; then
+  echo "Accepted mixed CLI and app builds" >&2
+  exit 1
+fi
+grep -q 'CLI does not match' "$stage/mixed"
+echo "Rejected stale, incomplete and overlapping Mac builds without changing the app"
+UU .github/workflows/mac-host.yml
+M  .github/workflows/release.yml
+M  tests/workflow.test.mjs
+?? node_modules
+.blood/
+.bloodwaffle-build-*/
+.cache/
+build/
+bloodwaffle
+*.o
+*.jsonl
+.DS_Store
+.bloodwaffle/
+node_modules/
+web/vendor/
+dist/
+bloodwaffle_*.tar.gz
+providers.json
+models.json
+site.json
+history-[0-2].json
+pre-upgrade-*.json
+backup-*-????????????????.json
+server.lock
+
+[235] tool exec call: await eval(load('bash'))(`git show HEAD:scripts/check-mac-bundle.sh > build/original-bundle-check.sh
+git show e8eb5c2:scripts/check-mac-bundle.sh > scripts/check-mac-bundle.sh
+cp ../toolchain-ci/tests/toolchain.test.mjs tests/toolchain.test.mjs
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import {readFileSync, writeFileSync} from "node:fs";
+const file = 'tests/workflow.test.mjs';
+let here = readFileSync(file, 'utf8');
+const theirs = readFileSync('../toolchain-ci/' + file, 'utf8');
+for (const [left, right] of [
+  ['const host = parse(', 'test("a bad tap dispatch'],
+  ['function allows(', 'function release('],
+  ['test("every Mac host job', ''],
+]) {
+  const alt = left === 'function allows(' ? 'function jobAllows(' : right ? left : 'test("Intel verification runs';
+  const i = here.indexOf(left), j = right ? here.indexOf(right, i) : here.length;
+  const a = theirs.indexOf(alt), b = right ? theirs.indexOf(right, a) : theirs.length;
+  assert(i > 0 && j > i && a > 0 && b > a, left);
+  here = here.slice(0, i) + theirs.slice(a, b) + here.slice(j);
+}
+writeFileSync(file, here);
+JS
+git diff --stat; git diff -- tests/workflow.test.mjs | head -92; git diff -- tests/toolchain.test.mjs |head -61; git status --short`,{max_output_tokens:1180})
+
+[236] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 1512)
+Total output lines: 140
+
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/bundle-host/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/baf336641a44d099: Operation not permitted (os error 1)
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/bundle-host/package.json /Users/mattriley/.local/state/mise/tracked-configs/e5ea8a0dc1343ed0: Operation not permitted (os error 1)
+ .github/workflows/mac-host.yml | Unmerged
+ .github/workflows/mac-host.yml | 65 ++++++++++++++++++++++++++++++------------
+ scripts/check-mac-bundle.sh    | 16 +++++++++--
+ tests/toolchain.test.mjs       | 21 +++++++++++++-
+ tests/workflow.test.mjs        | 61 +++++++++++++++++++++++++++++++++------
+ 4 files changed, 132 insertions(+), 31 deletions(-)
+diff --git i/tests/workflow.test.mjs w/tests/workflow.test.mjs
+index f756b0e..f497257 100644
+--- i/tests/workflow.test.mjs
++++ w/tests/workflow.test.mjs
+@@ -14,9 +14,16 @@ const repo = "matt-riley/bloodwaffle";
+ const homebrew = parse(readFileSync(".github/workflows/homebrew.yml", "utf8"));
+ const host = parse(readFileSync(".github/workflows/mac-host.yml", "utf8"));
+ 
+-test("the Intel host check and tap only run for their intended events", () => {
+-  assert.deepEqual(Object.keys(host.on), ["pull_request"]);
+-  assert.equal(host.jobs.intel.needs, "compiler");
++test("the Intel host and tap workflows use the intended events and permissions", () => {
++  assert.deepEqual(Object.keys(host.on).sort(), [
++    "pull_request",
++    "push",
++    "workflow_dispatch",
++  ]);
++  assert.deepEqual(host.on.push.branches, ["main"]);
++  assert.equal(host.jobs.cache["runs-on"], "ubuntu-24.04");
++  assert.equal(host.jobs.compiler.needs, "cache");
++  assert.d<truncated omitted_approx_tokens="286" />t.equal(steps.length, 3);
++  const [lookup, save, restore] = steps;
++  assert.equal(lookup.with["lookup-only"], true);
++  assert.match(
++    lookup.with.key,
++    /hashFiles\('mise\.toml', '\.github\/workflows\/mac-host\.yml'\)/,
++  );
++  assert.match(save.uses, /^actions\/cache\/save@/);
++  assert.equal(restore.with["fail-on-cache-miss"], true);
+diff --git i/tests/toolchain.test.mjs w/tests/toolchain.test.mjs
+index a697259..e501d01 100644
+--- i/tests/toolchain.test.mjs
++++ w/tests/toolchain.test.mjs
+@@ -132,9 +132,28 @@ test("Node has an explicit local floor and a tested major in CI", () => {
+   }
+ });
+ 
++test("both Mac host jobs select Xcode before compiling", () => {
++  const { cache, compiler, intel } = workflow("mac-host").jobs;
++  const selector = (step) => step.run?.includes("sh scripts/select-xcode.sh");
++  assert(!cache.steps.some(selector));
++  for (const { steps } of [compiler, intel]) {
++    const select = steps.findIndex(selector);
++    const build = steps.findIndex((step) => step.run?.includes("blood build"));
++    assert(select >= 0 && !steps[select].if && select < build);
++    assert.match(steps[select].run, /DEVELOPER_DIR=.*GITHUB_ENV/);
++  }
++});
++
+ test("the Intel developer path tracks its direct inputs", () => {
+-  const paths = workflow("mac-host").on.pull_request.paths;
++  const { on } = workflow("mac-host");
++  const paths = on.pull_request.paths;
++  assert.deepEqual(on.push.paths, paths);
+   for (const path of [
++    ".github/workflows/mac-host.yml",
++    ".github/workflows/release.yml",
++    ".github/workflows/homebrew.yml",
++    ".github/workflows/storage-benchmark.yml",
++    "Dockerfile",
+     "mac/**",
+     "src/**",
+     "web/**",
+UU .github/workflows/mac-host.yml
+M  .github/workflows/release.yml
+ M scripts/check-mac-bundle.sh
+ M tests/toolchain.test.mjs
+MM tests/workflow.test.mjs
+?? node_modules
+
+[237] tool exec call: store("run261",`async(cmd,params={})=>eval(load('runbuild'))("set -o pipefail; "+cmd,{sandbox_permissions:'require_escalated',justification:'Can I verify the Mac host backport with the existing locked dependencies and disposable build fixtures in the isolated #261 worktree?',yield_time_ms:500,max_output_tokens:550,...params})`)
+await eval(load('run261'))("blood pkg fetch >build/fetch.log 2>&1 && npm run build:mac >build/build-host.log 2>&1 && sh tests/mac-rebuild.sh >build/rebuild-host.log 2>&1 && TARGET=darwin_arm64 sh scripts/package.sh >build/package-host.log 2>&1 && sh tests/homebrew.sh >build/brew-host.log 2>&1 || { tail -7 build/fetch.log; tail -14 build/build-host.log; tail -11 build/rebuild-host.log; tail -6 build/package-host.log; tail -8 build/brew-host.log; exit 1; }; tail -3 build/build-host.log; tail -4 build/rebuild-host.log; tail -3 build/brew-host.log")
+await eval(load('run261'))("node --test tests/{workflow,toolchain,build,fixture-port,publish,signing,storage-bench}.test.mjs >build/host-green.log 2>&1 && npm run format:check >build/format.log 2>&1 && shellcheck script/*.sh scripts/*.sh tests/*.sh && actionlint .github/workflows/*.yml || { tail -25 build/host-green.log; tail -8 build/format.log; exit 1; }; tail -8 build/host-green.log; tail -2 build/format.log")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=/Users/mattriley/.local/share/mise/installs/node/24.21.0/bin:/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$PATH; set -o pipefail; blood pkg fetch >build/fetch.log 2>&1 && npm run build:mac >build/build-host.log 2>&1 && sh tests/mac-rebuild.sh >build/rebuild-host.log 2>&1 && TARGET=darwin_arm64 sh scripts/package.sh >build/package-host.log 2>&1 && sh tests/homebrew.sh >build/brew-host.log 2>&1 || { tail -7 build/fetch.log; tail -14 build/build-host.log; tail -11 build/rebuild-host.log; tail -6 build/package-host.log; tail -8 build/brew-host.log; exit 1; }; tail -3 build/build-host.log; tail -4 build/rebuild-host.log; tail -3 build/brew-host.log"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/bundle-host",
+  "environment_id": "local",
+  "justification": "Can I verify the Mac host backport with the existing locked dependencies and disposable build fixtures in the isolated #261 worktree?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
