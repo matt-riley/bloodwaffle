@@ -10298,3 +10298,51 @@ test("a clarification continuation obeys the live request limit", async (t) => {
   assert.match(final.usage.run.reason, /1-request limit/);
   assert.deepEqual(final.live.dialogs, []);
 });
+
+test("each decline reason belongs only to its call in a mixed tool batch", async (t) => {
+  const { call, done, folder, requests } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              { name: "write", args: { path: "first.txt", content: "One" } },
+              { name: "read", args: { path: "input.txt" } },
+              { name: "write", args: { path: "last.txt", content: "Two" } },
+            ],
+          }
+        : { text: "Done." },
+  });
+  await writeFile(join(folder, "input.txt"), "Original data");
+  await call("coding", { id: 2, coding: { own: true, confirm: true } });
+  const { id } = await call("prompt", { id: 2, text: "Create two files" });
+  for (const reason of ["Keep the first", "Keep the last"]) {
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs[0] && current;
+    });
+    await call("dialog", {
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "decline",
+      text: reason,
+    });
+  }
+  const state = await done(id);
+  assert.equal(requests.length, 2);
+  const results = requests[1].filter((m) => m.role === "tool");
+  assert.deepEqual(
+    results.map((m) => m.tool_call_id),
+    ["call_1_0", "call_1_1", "call_1_2"],
+  );
+  assert.match(results[0].content, /Matt.*Keep the first/);
+  assert.match(results[1].content, /Original data/);
+  assert.match(results[2].content, /Matt.*Keep the last/);
+  assert.doesNotMatch(results[1].content, /declined|Keep the/);
+  assert.ok(
+    state.events.some(
+      (e) => e.kind === "tool" && e.text.includes("Original data"),
+    ),
+  );
+  assert.ok(!state.events.some((e) => e.text.includes("Keep the")));
+});

@@ -58,6 +58,14 @@ const APPROVAL_TTL: u64 = 1800000
 @derive(Copy)
 struct QueuedInput { at: u64, login: u64, inspect: bool = false }
 
+struct DecisionInput {
+    who: u64
+    login: u64
+    settings: str
+    result: u64 = 0
+    text: str = ""
+}
+
 struct Job {
     id: u64
     turn: str = ""
@@ -107,11 +115,8 @@ struct Job {
     withheld: bool = false
     decisions: bool = false
     questions: u64 = 0
-    decisionSettings: str = ""
-    decisionActor: u64 = 0
-    decisionLogin: u64 = 0
+    decisionInputs: Vec<DecisionInput> = []
     humanInput: str = ""
-    decisionResult: u64 = 0
     skippedQuestion: bool = false
     decision: i32 = 0
     approvedBy: u64 = 0
@@ -386,19 +391,21 @@ fn can_clarify(job: Job, opts: Settings) -> bool {
         (c.read || c.write || c.edit || c.bash)
 }
 
-fn decision_context(db: Site, job: Job, opts: Settings) -> str {
-    "${access(db, job.who, job.id)}:${access(db, job.decisionActor, job.id)}:${std.json.encode(opts)}"
+fn decision_context(db: Site, job: Job, opts: Settings, actor: u64) -> str {
+    "${access(db, job.who, job.id)}:${access(db, actor, job.id)}:${std.json.encode(opts)}"
 }
 
 fn bind_decision(db: Site, mut job: Job, opts: Settings, who: u64, login: u64) {
-    job.decisionActor = who
-    job.decisionLogin = login
-    job.decisionSettings = decision_context(db, job, opts)
+    let settings = decision_context(db, job, opts, who)
+    job.decisionInputs.push(DecisionInput { who, login, settings })
 }
 
 fn decision_valid(db: Site, job: Job, opts: Settings, now: u64) -> bool {
-    job.decisionSettings.is_empty() || (can_run(db, job.decisionActor, job.id) &&
-        has_login(db, job.decisionActor, job.decisionLogin, now) && job.decisionSettings == decision_context(db, job, opts))
+    for input in job.decisionInputs {
+        if !can_run(db, input.who, job.id) || !has_login(db, input.who, input.login, now) ||
+            input.settings != decision_context(db, job, opts, input.who) { return false }
+    }
+    true
 }
 
 fn clarification(call: Call, id: str, recipient: str) -> Dialog fails { Problem } {
@@ -439,7 +446,8 @@ fn clarify(mut db: Site, i: u64, mut job: Job, opts: Settings, now: u64) -> bool
         // A provider can still produce an unadvertised call. End in chat
         // instead of starting another round or guessing the missing choice.
         let reason = if job.skippedQuestion { job.humanInput.clone() } else { "Clarification unavailable." }
-        job.decisionSettings = ""
+        job.decisionInputs.clear()
+        job.humanInput = ""
         record_tool(mut db, i, mut job, reason, true, now)
         let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", dialog.title, now, job.model.name)
         job.ended = true
@@ -623,11 +631,13 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     // Until transport accepts the continuation, keep private input in the
     // live job only. A checkpoint or restart must not replay a stale answer.
     let text = safe.text.clone()
-    if !job.decisionSettings.is_empty() {
-        job.decisionResult = db.places[i].conversation.len()
-        job.humanInput = safe.text
+    if !job.humanInput.is_empty() {
+        let index = job.decisionInputs.len() - 1
+        job.decisionInputs[index].result = db.places[i].conversation.len()
+        job.decisionInputs[index].text = safe.text
+        job.humanInput = ""
         text = "Human input was not delivered."
-    } else { job.humanInput = "" }
+    }
     db.places[i].conversation.push(Message { role: "tool", ref: call.id, text, error: failed, readId })
     record_finish(mut db.places[i].journal, failed)
     job.lastFailed = failed
@@ -667,7 +677,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
     }
     if job.children.is_empty() {
         if !job.steer.is_empty() {
-            job.decisionSettings = ""
+            job.decisionInputs.clear()
             job.humanInput = ""
             record_tool(mut db, i, mut job, "Skipped before execution because a person steered the agent.", true, now)
             return true
@@ -980,13 +990,13 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     if !job.diagnosis.pendingNote.is_empty() {
         place.conversation.push(Message { role: "user", text: job.diagnosis.pendingNote.clone() })
     }
-    if !job.decisionSettings.is_empty() { place.conversation[job.decisionResult].text = job.humanInput.clone() }
+    for input in job.decisionInputs { place.conversation[input.result].text = input.text.clone() }
     let result = try request_model(mut job, mut place.usage, opts, place.conversation)
     place.conversation.truncate(history)
     match result {
         .Ok(handle) => handle
         .Err(e) => {
-            if !job.decisionSettings.is_empty() { place.conversation[job.decisionResult].text = "Human input was not delivered." }
+            for input in job.decisionInputs { place.conversation[input.result].text = "Human input was not delivered." }
             fail e
         }
     }
@@ -1051,7 +1061,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     }
     if limit_reached(mut job, db.places[i].usage) { return true }
     if !job.steer.is_empty() {
-        job.decisionSettings = ""
+        job.decisionInputs.clear()
         job.humanInput = ""
         job.sending = std.mem.take(mut job.steer)
         job.diagnosis = Diagnosis {}
@@ -1082,7 +1092,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     let role = access(db, job.who, job.id)
     match try dispatch_model(mut db.places[i], mut job, move opts, cfg, role, retrying) {
         .Ok(handle) => {
-            job.decisionSettings = ""
+            job.decisionInputs.clear()
             job.humanInput = ""
             job.connection = handle
             job.lastByte = job.uptime
@@ -1219,7 +1229,7 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
         job.uptime = uptime
         let prior = row_stamp(rt.db, job.id)
         let waiting = awaiting_tool(job, uptime)
-        if (job.retryAt != 0 && uptime >= job.retryAt || !job.decisionSettings.is_empty()) && !job.stopping && job.error.is_empty() {
+        if (job.retryAt != 0 && uptime >= job.retryAt || !job.decisionInputs.is_empty()) && !job.stopping && job.error.is_empty() {
             let selected = settings(rt.db, job.id, rt.cfg.folder).model
             let same = (try choose_model(rt, selected)) is .Ok(model) && model == job.model
             if !same { job.error = "The provider changed while waiting. Choose the model again." }
