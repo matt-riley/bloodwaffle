@@ -1,0 +1,52 @@
+[7] tool exec call: text(load("runmap"));text(load('merge'));text(load('logs'));text(load('tree'));text(load("prcommit"));text(load("commit"));text(load("gitwd"));text(load("group"))
+
+[8] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"223":52625588232,"224":52626265324,"225":52626550566,"227":52627003178,"237":52628580172,"238":52629094246,"239":52629175894,"240":52629352366,"241":52629629618,"242":52629738409,"243":52629917964,"244":52630337459,"245":52632419607,"246":52631602920,"247":52633467370,"248":52633465227,"249":52634075891,"250":52634544183,"251":52635002812,"252":52635043730,"253":52635544242,"254":52636887732,"255":52637009721,"256":52637999660,"257":52639098088,"258":52638333874,"259":52639826658,"260":52639838815}
+async(n,expected,closes,method="squash")=>{let v=await eval(load('roll'))(n);if(!v||!v.headRefOid.startsWith(expected)||v.baseRefName!=='main'||v.state!=='OPEN'||v.isDraft||v.mergeStateStatus!=='CLEAN'||(v.reviewDecision && v.reviewDecision!=='APPROVED')||v.checks.some(([name,c])=>!["SUCCESS","SKIPPED"].includes(c))||v.checks.filter(([name,c])=>c==='SUCCESS').length<9){text('Held for review');return}let result=await eval(load('init'))('merge_pull_request',{repository_full_name:load('repo'),pr_number:n,expected_head_sha:v.headRefOid,merge_method:method,...(method==='squash'?{commit_title:v.title+' (#'+n+')',commit_message:closes}:{})});text(result);if(result.merged&&result.sha){store("merged"+n,result.sha)}return result}
+async(job_id,re=/✖|not ok|failureType|Error:|error::|Expected|assertion|timed out|^[^ ]* +actual:|^\S+ +expected:|ℹ fail /i,limit=2500)=>{let r=await eval(load('init'))('fetch_workflow_job_logs',{repo_full_name:load('repo'),job_id});let l=r.content||JSON.stringify(r);store('logs'+job_id,l);text(l.split('\n').filter(x=>re.test(x)).join('\n').slice(-limit)||l.slice(-400))}
+async (a,b)=>{let r=await eval(load('git'))("git merge-tree --write-tree --name-only "+a+" "+b,"May I check for integration conflicts between the dependent PRs without changing any working files?",{max_output_tokens:320});return r.exit_code===0?r.output.split("\n")[0]:null}
+async(sha,branch,title,body)=>{let r=await eval(load("git"))('git push origin '+sha+':refs/heads/'+branch,'May I push the tested commits for '+branch+' and open the requested pull request?'); if(r.exit_code===0) return eval(load("create"))(branch,title,body)}
+async(name,files,title,refs="")=>eval(load('gitwd'))(name,'git add -- '+files+' && git diff --cached --check && git commit -m '+JSON.stringify(title)+(refs?' -m '+JSON.stringify(refs):'')+' && git rev-parse HEAD')
+(name,cmd,reason,params={})=>eval(load('git'))(cmd,reason,{workdir:eval(load('dir'))(name),...params})
+async(nums)=>eval(load('compactjobs'))(nums.map(n=>load("runmap")[n]))
+
+[9] tool exec call: await Promise.all([...[162887669241,162897366454].map(j=>eval(load('logs'))(j,undefined,1300)), eval(load("commit"))("packaging",".dockerignore Dockerfile docs/mac-releases.md scripts/check-mac-bundle.sh scripts/notices.sh scripts/publish.mjs scripts/sign-macos.mjs tests/compose.sh tests/publish.test.mjs tests/signing.test.mjs tests/terminal-dependency.test.mjs","fix(release): verify native resources and notices before staging and publication","Closes #130"),eval(load('tree'))("8d569a3","045251b"), (async()=>text(await eval(load("api"))("releases/tags/v0.1.7","{tag_name,target_commitish,draft,published_at,assets:[.assets[]|{name,size}]}")))()])
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3d8-ca5f-7b63-a929-2f4c4f6457ae
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "git add -- .dockerignore Dockerfile docs/mac-releases.md scripts/check-mac-bundle.sh scripts/notices.sh scripts/publish.mjs scripts/sign-macos.mjs tests/compose.sh tests/publish.test.mjs tests/signing.test.mjs tests/terminal-dependency.test.mjs && git diff --cached --check && git commit -m \"fix(release): verify native resources and notices before staging and publication\" -m \"Closes #130\" && git rev-parse HEAD"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/packaging",
+  "environment_id": "local",
+  "justification": "May I update the task branches and GitHub refs for the requested PRs? The sandbox restricts Git metadata and network access.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
