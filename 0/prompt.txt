@@ -1,0 +1,68 @@
+[232] tool exec call: text((await tools.exec_command({cmd:`nl -ba mac/Swift/Stores/WorkspaceStore.swift | sed -n '424,509p'; nl -ba mac/Swift/Models/WorkspaceNavigation.swift | sed -n '58,112p'; rg -n 'var home:|func home\\(' mac/Swift/Models/; nl -ba src/rows.blood | sed -n '54,78p'; sed -n '148,227p' tests/WorkspaceRoutes.swift`,max_output_tokens:2020})).output);await eval(load("voProgress"))(load('voReleaseHead'))
+
+[233] tool exec result: Script completed
+Wall time 2.9 seconds
+Output:
+
+Warning: truncated output (original token count: 3561)
+Total output lines: 239
+
+   424	        guard activity.visible != visible, !closed else { return }
+   425	        activity.visible = visible
+   426	        terminal?.setVisible(visible)
+   427	        if visible { refresh() }
+   428	    }
+   429	
+   430	    // Only one read loop owns the selection. Cancelling also invalidates any
+   431	    // response already decoded when the user switches between conversations.
+   432	    func refresh() {
+   433	        guard !expired, !closed else { return }
+   434	        poll?.cancel()
+   435	        poll = Task { [weak self] in
+   436	            var force = true
+   437	            while !Task.isCancelled {
+   438	                guard let delay = await self?.read(force: force) else { return }
+   439	                force = false
+   440	                do { try await Task.sleep(for: delay) } catch { return }
+   441	            }
+   442	        }
+   443	    }
+   444	
+   445	    private func read(force: Bool) async -> Duration? {
+   446	        do {
+   447	            let revision = force || offline != nil || pendingLayout != nil ? 0 : detail?.revision ?? 0
+   448	            let result = try await api.read(id: selection, frame: frame, revision: revision, instance: instance,
+   449	                                            previous: offline == nil ? detail : nil)
+   450	            guard !Task.isCancelled else { return nil }
+   451	            let reconnecting = offline != nil
+   452	            offline = nil
+   453	            retrySeconds = 0
+   454	            if let (next, server) = result {
+   455	                if let terminal, !next.canReview || next.folder.pathBytes != terminal.folder.pathBytes ||
+   456	                    next.selected != terminal.id || <truncated omitted_approx_tokens="1222" />.restore([]).windows.isEmpty)
+        _ = try await api.perform(Command(op: "grant", id: nested.id, subject: viewer.snapshot!.who, role: 0))
+        viewer.refresh()
+        try await eventually("viewer revoked") { viewer.snapshot?.rows.isEmpty == true && viewer.detail == nil }
+        viewer.go(to: hit)
+        try await eventually("inaccessible search hit") { !viewer.navigating && viewer.detail == nil }
+        precondition(!viewer.canGoBack && viewer.draft == nil)
+        editor.select(session.id)
+        try await eventually("editor session") { editor.detail?.selected == session.id }
+        editor.draft?.text = "Remove on loss of access"
+        editor.select(space.id)
+        try await eventually("independent draft") { editor.detail?.selected == space.id }
+        editor.draft?.text = "Keep this authorized message"
+        precondition(editor.unsentDrafts.count == 2)
+        _ = try await api.perform(Command(op: "grant", id: session.id, subject: editor.snapshot!.who, role: 0))
+        editor.refresh()
+        try await eventually("remove only revoked text") { editor.unsentDrafts.count == 1 }
+        precondition(editor.draft?.text == "Keep this authorized message" && editor.restoreNotice != nil)
+        _ = try await collaborator.perform(Command(op: "logout"))
+        editor.refresh()
+        try await eventually("expired guest") { editor.expired }
+        precondition(!editor.hasUnsent && editor.offline?.contains("drafts") == true)
+    }
+}
+
+[[52746275494,"CI and release","in_progress",null,null,null],[52746274732,"Blood scan","completed","success",null,null]]
+[52746275494,"10 passed","2 skipped",[[163259217664,"Test the web client in webkit","in_progress","Test the packaged Linux server in the browser"],[163259218295,"Verify the Apple silicon Mac archive","in_progress","Test the release binary with local model streams"]]]
