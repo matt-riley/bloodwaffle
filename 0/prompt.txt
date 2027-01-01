@@ -1,0 +1,115 @@
+[302] tool exec call: await eval(load('poll'))(79430,{max_output_tokens:230});await eval(load("wd"))("interaction",`rg -n '^(✖|✔|ℹ |  error:|  AssertionError|  Error:|  Expected)|^.*stdout:.*failed' ../it123-2.log |head -12;git diff --cached --stat;git rev-parse HEAD;git show -s --format=%s 125d044; git show -s --format=%s e9cf6d2;git status --short|head -18`)
+
+[303] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[1,"Warning: truncated output (original token count: 442)\nTotal output lines: 25\n\n  file:///private/tmp/bw66.PVOkSk/interaction/tests/mac-smoke.mjs:45\n        throw new Error(\n              ^\n  \n  Error: Desktop exited during smoke test (1)\n      at smoke (file:///private/tmp/bw66.PVOkSk/interaction/tests/mac-smoke.mjs:45:13)\n      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n      at async file:///private/tmp/bw66.PVOkSk/interaction/tests/mac-smoke.mjs:55:3\n  \n  Node.js v26.15.1\n  \n      at genericNode…212 tokens truncated… complete\\n',\n    stderr: 'file:///private/tmp/bw66.PVOkSk/interaction/tests/mac-smoke.mjs:45\\n      throw new Error(\\n            ^\\n\\nError: Desktop exited during smoke test (1)\\n    at smoke (file:///private/tmp/bw66.PVOkSk/interaction/tests/mac-smoke.mjs:45:13)\\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\\n    at async file:///private/tmp/bw66.PVOkSk/interaction/tests/mac-smoke.mjs:55:3\\n\\nNode.js v26.15.1\\n'\n  }\n"]
+11:✖ ApprovalView declines a pending command and keeps the file absent (11645.896833ms)
+12:✔ ChangesView cancels staging with the same selection and index (998.437375ms)
+13:✔ WorkspaceWindow cancels close with both drafts intact (374.461042ms)
+14:✔ AccountView blocks sign-out while a draft is open (541.679792ms)
+15:ℹ tests 4
+16:ℹ suites 0
+17:ℹ pass 3
+18:ℹ fail 1
+19:ℹ cancelled 0
+20:ℹ skipped 0
+21:ℹ todo 0
+22:ℹ duration_ms 13603.387458
+ docs/features.md                            |  2 +
+ mac/Swift/Services/ProjectFileWatcher.swift | 63 +++++++++++++++++----
+ mac/Swift/Views/ChangesView.swift           | 85 ++++++++++++++++++++++++-----
+ tests/FileWatching.swift                    | 83 ++++++++++++++++++++++++++++
+ tests/NativeIntegration.swift               |  5 +-
+ 5 files changed, 211 insertions(+), 27 deletions(-)
+15e3fa4b48b92aa004365ad7d5d547c57cc8f2c9
+fix(mac): bind highlights and Find to the active editor buffer
+fix(mac): invalidate live Git review when watched roots move
+ M .github/workflows/release.yml
+M  docs/features.md
+ M mac/Swift/App/Application.swift
+M  mac/Swift/Services/ProjectFileWatcher.swift
+ M mac/Swift/Stores/WorkspaceStore.swift
+ M mac/Swift/Views/AccountView.swift
+ M mac/Swift/Views/ApprovalView.swift
+MM mac/Swift/Views/ChangesView.swift
+M  tests/FileWatching.swift
+M  tests/NativeIntegration.swift
+ M tests/mac-smoke.mjs
+?? mac/Swift/App/BundleInteraction.swift
+?? node_modules
+?? tests/mac-interactions.mjs
+
+[304] tool send_message call: {"target":"durability","message":"REDACTED"}
+
+[305] tool exec call: await eval(load('write'))("interaction","../verified-index.mjs",String.raw`import {execFileSync} from "node:child_process"
+import assert from "node:assert/strict"
+const [branchName,expectedHeadOid,headline,body,...paths] = process.argv.slice(2)
+const repositoryNameWithOwner="matt-riley/bloodwaffle"
+const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim()
+assert.equal(git("rev-parse","HEAD"),expectedHeadOid)
+git("diff","--cached","--check")
+const staged = git("diff","--cached","--name-only","--no-renames").split("\n")
+assert.deepEqual([...staged].sort(),paths.sort())
+const tree = git("write-tree")
+const additions=[],deletions=[]
+for(const path of staged){
+  const entry=git("ls-files","-s","--",path)
+  if(!entry) { deletions.push({path}); continue }
+  assert(entry.startsWith("100644 "),entry)
+  const contents=execFileSync("git",["show",":"+path],{maxBuffer:5*1024*1024}).toString("base64")
+  additions.push({path,contents})
+}
+const query="mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid tree{oid} signature{isValid state}}}}"
+const variables={ input:{ branch:{repositoryNameWithOwner,branchName},expectedHeadOid,message:{headline,body},fileChanges:{additions,deletions}}}
+const response=JSON.parse(execFileSync("gh",["api","graphql","--input","-"],{input:JSON.stringify({query,variables}),encoding:"utf8"}))
+const commit = response.data.createCommitOnBranch.commit
+console.log(JSON.stringify({branchName,commit,expected:tree,staged}))
+assert.equal(commit.tree.oid,tree)
+assert.equal(commit.signature?.isValid,true)`)
+store("verified",`async (name,branch,sha,title,body,files)=>{let args=[branch,sha,title,body,...files.split(' ')].map(v=>"'"+v.replaceAll("'","'\\\\''")+"'").join(" ");let v=await eval(load("gitwd"))(name,"node ../verified-index.mjs "+args,"May I create a GitHub-signed commit from these staged files for "+branch+" and verify the resulting tree and signature? The local 1Password helper is unavailable.",{yield_time_ms:25000,max_output_tokens:500});if(v.exit_code===0){let obj=JSON.parse(v.output.trim().split("\\n").at(-1));store('signed'+name,obj);return obj.commit.oid}}`)
+store('watchParams',['interaction',load("signBranch"),'15e3fa4b48b92aa004365ad7d5d547c57cc8f2c9','fix(mac): invalidate live Git review when watched roots move','Closes #122','docs/features.md mac/Swift/Services/ProjectFileWatcher.swift mac/Swift/Views/ChangesView.swift tests/FileWatching.swift tests/NativeIntegration.swift'])
+
+[306] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
+
+[307] tool exec call: // @exec: {"yield_time_ms": 1}
+let v=await eval(load("verified"))(...load("watchParams")); if(v)store("watchTip",v)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3d8-ca5f-7b63-a929-2f4c4f6457ae
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "node ../verified-index.mjs 'fix/mac-editor-live-state' '15e3fa4b48b92aa004365ad7d5d547c57cc8f2c9' 'fix(mac): invalidate live Git review when watched roots move' 'Closes #122' 'docs/features.md' 'mac/Swift/Services/ProjectFileWatcher.swift' 'mac/Swift/Views/ChangesView.swift' 'tests/FileWatching.swift' 'tests/NativeIntegration.swift'"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/interaction",
+  "environment_id": "local",
+  "justification": "May I create a GitHub-signed commit from these staged files for fix/mac-editor-live-state and verify the resulting tree and signature? The local 1Password helper is unavailable.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
