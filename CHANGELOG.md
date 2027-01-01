@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.10](https://github.com/matt-riley/bloodwaffle/compare/v0.2.9...v0.2.10) (2027-01-01)
+
+
+### Bug Fixes
+
+* **web:** preserve literal action names in keyboard help ([#432](https://github.com/matt-riley/bloodwaffle/issues/432)) ([198f3c3](https://github.com/matt-riley/bloodwaffle/commit/198f3c3bb24f7d12f58d731f26d2df15f9ec22a6))
+
 ## [0.2.9](https://github.com/matt-riley/bloodwaffle/compare/v0.2.8...v0.2.9) (2026-12-31)
 
 
