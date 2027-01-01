@@ -339,6 +339,43 @@ test("a trusted project keeps its plain name and cannot take the built-in one", 
   }
 });
 
+test("an approved request that names built-in Review stays read-only and unexpanded", async (t) => {
+  const fx = await project(t);
+  await fx.coding();
+  const { token: invite } = await fx.call("invite", { id: 2, role: 2 });
+  const mate = await fx.apiCall("", {
+    op: "join",
+    token: invite,
+    name: "Mate",
+  });
+  const text = "/builtin:review the parser";
+  const { id } = await fx.call("create", {
+    id: 2,
+    kind: "session",
+    name: "Shared",
+  });
+  await fx.apiCall(mate.token, { op: "request", id, text });
+  const shared = await fx.call("state", { id });
+  const event = shared.events.find((e) => e.kind === "request");
+  const target = shared.approval;
+  await fx.call("approve", {
+    id,
+    subject: event.id,
+    kind: "reviewed-model",
+    token: target.catalog,
+    name: target.model,
+    cursor: target.thinking,
+    folder: target.folder,
+    serial: target.document,
+    version: target.version,
+    flag: target.planning,
+  });
+  await fx.done(id);
+  assert.equal(lastUser(fx.sent[0].body), text);
+  for (const name of WRITERS)
+    assert.ok(!toolNames(fx.sent[0].body).includes(name));
+});
+
 test("a stale choice needs a fresh one, while receipts and old clients keep working", async (t) => {
   const fx = await project(t);
   await fx.template("debug", "Ours $1.");
