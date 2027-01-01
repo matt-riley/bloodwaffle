@@ -60,7 +60,7 @@ struct TurnReviewView: View {
                     ? "No confirmed tests for some changes"
                     : "No confirmed behavioural tests"
             )
-        } else if result.result == "static" {
+        } else if result.staticSufficient {
             labels.append("Static check passed")
         }
         labels.append(result.reports.isEmpty ? "No recorded checks" : "Current status unknown")
