@@ -63,6 +63,7 @@ extension Draft {
                 let slash = text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
                 state.jev?.apply(to: &command, optOut: jevOptOut || !attachments.isEmpty || slash)
             }
+            if state.supportsRepeatChecks { command.repeatChecks = true }
             return command
         }
     }
@@ -107,7 +108,7 @@ extension Command {
     }
 
     package static func turn(_ op: String, id: UInt64, turn: String?, name: String? = nil, flag: Bool? = nil,
-                     text: String? = nil, requestId: String? = nil, purpose: String? = nil) throws -> Command {
+                     text: String? = nil, requestId: String? = nil, purpose: String? = nil, repeatCheck: Bool = false) throws -> Command {
         guard let turn, !turn.isEmpty else { throw ClientError.rejected("Review the current turn.") }
         switch op {
         case "steer", "follow_up":
@@ -117,9 +118,12 @@ extension Command {
             return Command(op: op, id: id, text: text, token: turn, requestId: requestId, purpose: purpose)
         case "abort":
             return Command(op: op, id: id, token: turn)
+        case "revoke_repeat":
+            guard let name, !name.isEmpty else { throw ClientError.malformed }
+            return Command(op: op, id: id, name: name, token: turn)
         case "dialog":
             guard let name, !name.isEmpty, let flag else { throw ClientError.malformed }
-            return Command(op: op, id: id, name: name, kind: flag ? nil : "cancel",
+            return Command(op: op, id: id, name: name, kind: flag ? (repeatCheck ? "repeat" : nil) : "cancel",
                            text: flag ? text ?? "" : "", flag: flag, token: turn)
         default:
             throw ClientError.malformed

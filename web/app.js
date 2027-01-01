@@ -597,6 +597,11 @@ async function api(op, body = {}) {
   ) {
     body = { ...body, decisions: true };
   }
+  if (
+    ["prompt", "approve", "approve-plan"].includes(op) &&
+    state?.capabilities?.includes("repeatChecks")
+  )
+    body = { ...body, repeatChecks: true };
   const r = await post(op, body, credential);
   if (r.status === 204) return null;
   const data = await r.json().catch((error) => {
@@ -1296,6 +1301,9 @@ async function refresh(force = false, route = null) {
     if (!next) return;
     if (next.live?.approvalMs)
       next.live.approvalDeadline = performance.now() + next.live.approvalMs;
+    if (next.live?.repeatGrant)
+      next.live.repeatGrant.deadline =
+        performance.now() + next.live.repeatGrant.expiresMs;
     indexRows(next);
     if (next.unchangedContent) {
       const current = next.byId.get(target);
@@ -5902,6 +5910,11 @@ const checkRow = (recipe = {}, index = 0) =>
   '">' +
   checkKinds.map((kind) => opt(kind, kind, recipe.kind || "test")).join("") +
   "</select></label>" +
+  (state.capabilities?.includes("repeatChecks")
+    ? '<label class="line"><input type="checkbox" data-repeat-check ' +
+      (recipe.repeatable ? "checked" : "") +
+      ">Offer repeat approval for this test</label>"
+    : "") +
   button("remove-check", "Remove check", "close", "", "row danger") +
   "</fieldset>";
 function checksEditor(data) {
@@ -5912,6 +5925,9 @@ function checksEditor(data) {
   return (
     "<h3>Project checks</h3>" +
     '<p class="dim">Literal foreground commands for this trusted project folder, scoped by directory and affected path prefix. They are suggestions and match completed runs only; nothing is started automatically.</p>' +
+    (state.capabilities?.includes("repeatChecks")
+      ? "<p>Choose one trusted root test such as node --test item.test.mjs for repeat approval. Each turn needs a separate choice. Edited code can run with your host account’s authority.</p>"
+      : "") +
     (data.checksError
       ? '<p class="error" role="alert">' + esc(data.checksError) + "</p>"
       : "") +
@@ -5951,6 +5967,9 @@ function readChecks(form) {
     directory: row.querySelector('[name^="check-directory-"]').value,
     prefix: row.querySelector('[name^="check-prefix-"]').value,
     kind: row.querySelector('[name^="check-kind-"]').value,
+    ...(state.capabilities?.includes("repeatChecks") && {
+      repeatable: row.querySelector("[data-repeat-check]").checked,
+    }),
   }));
 }
 async function defaults(p, form) {
@@ -6070,16 +6089,47 @@ async function defaults(p, form) {
   if (folder)
     folder.oninput = () => {
       modal.querySelector('[name="trust"]').checked = false;
+      for (const check of modal.querySelectorAll("[data-repeat-check]"))
+        check.checked = false;
     };
   const checkRows = modal.querySelector("[data-check-rows]");
   if (checkRows) {
+    const refreshRepeats = () => {
+      for (const check of checkRows.querySelectorAll("[data-repeat-check]")) {
+        const row = check.closest("[data-check-row]");
+        check.disabled =
+          !data.trusted ||
+          !modal.querySelector('[name="trust"]').checked ||
+          row.querySelector('[name^="check-kind-"]').value !== "test" ||
+          !!row.querySelector('[name^="check-directory-"]').value ||
+          !!row.querySelector('[name^="check-prefix-"]').value ||
+          !row
+            .querySelector('[name^="check-command-"]')
+            .value.startsWith("node --test ");
+        if (check.disabled) check.checked = false;
+      }
+    };
+    refreshRepeats();
+    modal.querySelector('[name="trust"]').onchange = refreshRepeats;
     const add = modal.querySelector('[data-act="add-check"]');
     add.onclick = () => {
       checkRows.insertAdjacentHTML(
         "beforeend",
         checkRow({}, checkRows.querySelectorAll("[data-check-row]").length),
       );
+      refreshRepeats();
       $("#dialogForm").dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    checkRows.oninput = ({ target }) => {
+      const row = target.closest("[data-check-row]");
+      if (!row) return;
+      const check = row.querySelector("[data-repeat-check]");
+      if (!check) return;
+      refreshRepeats();
+      if (target !== check) check.checked = false;
+      else if (check.checked)
+        for (const other of checkRows.querySelectorAll("[data-repeat-check]"))
+          if (other !== check) other.checked = false;
     };
     checkRows.onclick = (event) => {
       const remove = event.target.closest('[data-act="remove-check"]');
@@ -6890,6 +6940,30 @@ function renderPendingReview(p) {
         button("approve", "Review request", "", request.id, "outline") +
         "</div>";
     }
+    const grant = state.live.repeatGrant;
+    if (grant && grant.deadline > performance.now()) {
+      html +=
+        '<div class="line"><div class="summary"><strong>' +
+        esc(
+          grant.reviewer +
+            " · " +
+            grant.remaining +
+            " start" +
+            (grant.remaining === 1 ? "" : "s") +
+            " remaining",
+        ) +
+        '</strong><span class="approvalTime repeatTime" role="timer"></span>' +
+        ell(grant.preview.split("\n")[0]) +
+        "</div>" +
+        button(
+          "revoke-repeat",
+          "Revoke",
+          "",
+          turnControl(p.id, grant.id),
+          "outline",
+        ) +
+        "</div>";
+    }
     if (waitingTool(p)) {
       const d = state.live.dialogs[0];
       const target =
@@ -6924,16 +6998,20 @@ function renderPendingReview(p) {
   }
   if (focused && !strip.contains(document.activeElement))
     prompt.focus({ preventScroll: true });
-  const timer = strip.querySelector(".approvalTime");
-  if (!timer) return;
+  const timers = strip.querySelectorAll(".approvalTime");
+  if (!timers.length) return;
   function tick() {
-    const deadline = state.live.approvalDeadline;
-    if (deadline <= performance.now()) return render();
-    timer.textContent = remainingTime(deadline);
-    decisionTimer = setTimeout(
-      tick,
-      Math.min(1000, deadline - performance.now()),
-    );
+    const now = performance.now();
+    let wait = 1000;
+    for (const timer of timers) {
+      const deadline = timer.classList.contains("repeatTime")
+        ? state.live.repeatGrant?.deadline
+        : state.live.approvalDeadline;
+      if (!deadline || deadline <= now) return render();
+      timer.textContent = remainingTime(deadline);
+      wait = Math.min(wait, deadline - now);
+    }
+    decisionTimer = setTimeout(tick, wait);
   }
   tick();
 }
@@ -6989,6 +7067,7 @@ function agentDialog(turn, review = null) {
     JSON.stringify(entry.options) === JSON.stringify(d.options) &&
     entry.message === d.message &&
     entry.reason === d.reason &&
+    entry.repeatCheck === d.repeatCheck &&
     entry.title === d.title;
   const current = () =>
     credential === auth &&
@@ -7024,6 +7103,7 @@ function agentDialog(turn, review = null) {
     : confirm
       ? toolPreview(d)
       : [];
+  const repeat = confirm && preview && d.repeatCheck;
   const key = JSON.stringify([turn.id, turn.token, turn.name]);
   // Escape can dismiss the review while its response is still in flight.
   if (pendingApprovals.has(key)) return toast("Updating approvals…");
@@ -7040,6 +7120,7 @@ function agentDialog(turn, review = null) {
       "</p>" +
       (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
       '<div class="toolPreview"></div>' +
+      (repeat ? '<p class="review">' + esc(repeat) + "</p>" : "") +
       control,
     button(
       "agent-dialog-cancel",
@@ -7048,6 +7129,15 @@ function agentDialog(turn, review = null) {
       "",
       question ? "outline" : "outline danger",
     ) +
+      (repeat
+        ? button(
+            "agent-dialog-repeat",
+            "Allow up to 3 starts",
+            "",
+            "",
+            "outline",
+          )
+        : "") +
       (preview
         ? button(
             "agent-dialog-accept",
@@ -7128,6 +7218,11 @@ function agentDialog(turn, review = null) {
             )
           : respond(true),
       );
+    };
+  if (repeat)
+    form.querySelector("[data-act=agent-dialog-repeat]").onclick = (e) => {
+      e.stopPropagation();
+      run(() => respond(true, "repeat"));
     };
   async function respond(flag, kind, text = "") {
     if (form.inert || !form.isConnected || !modal.open || credential !== auth)
@@ -8633,6 +8728,24 @@ async function act(key, value, size, trigger) {
         trigger?.focus({ preventScroll: true });
         reviewApproval({ op: key, id: selected, subject: id }, request);
       }
+      break;
+    }
+    case "revoke-repeat": {
+      const turn = JSON.parse(value);
+      if (
+        !connected ||
+        !currentTurn(turn) ||
+        state.live.repeatGrant?.id !== turn.name
+      )
+        return toast("This repeat approval has ended.");
+      await execute(
+        turnRequest("revoke_repeat", {
+          id: turn.id,
+          turn: turn.token,
+          name: turn.name,
+        }),
+      );
+      await refresh(true);
       break;
     }
     case "agent-dialog":

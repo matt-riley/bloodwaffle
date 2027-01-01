@@ -43,6 +43,18 @@ All four settings are initially on for machine users. **Read files and search co
 
 When a tool needs approval, reviewers see it in the session list and in **Inbox** on the web or **Awaiting approval** on Mac. Open the session to review the tool and the time left. Each decision expires after 30 minutes. Requests from teammates are counted separately.
 
+### Repeat approvals for a local test
+
+**Allow once** is the default. Save trust for the project folder first. To offer **Allow up to 3 starts**, the owner can select **Offer repeat approval for this test** on one reviewed command such as `node --test tests/item.test.mjs` in **Project checks**. Use kind **test** and leave the directory and path prefix blank. Use a single named `.test` or `.spec` file ending in `.js`, `.mjs` or `.cjs`. Reading and Bash must be enabled and **Review every write, edit and Bash command** must be off.
+
+Only the person and device that started the coding turn can choose repeat approval. Each start needs a separate model request for the same command and timeout. The session shows who approved each start, the remaining uses and the time left. Any eligible operator can choose **Revoke** to prevent further starts. **Stop agent** ends the run. The grant ends after two repeats, ten minutes, new input, a change to the session’s effective policy, another human decision, loss of access, the end of the task or a restart. A timeout, signal or uncertain result also ends the grant.
+
+A queued follow-up ends permission for future starts while preserving the result of a check already running. Changing settings in an unrelated project leaves the grant intact.
+
+**Changed source and test code can run with the host account’s authority and have side effects.** The server checks the folder identity, Node executable and project controls before each start. A changed manifest or an unsupported project requires fresh review. The control scan supports up to 512 entries, 64 directories and 1 MiB of UTF-8 controls outside the root `.git` directory. Symlinks, credential paths and dependency directories such as `node_modules` rule out repeat approvals.
+
+### Reviewing tools while working
+
 While editing or reviewing Git changes, choose **Review waiting tool** in the browser or **Review in New Window** on the Mac. The browser keeps the editor and panel open. The Mac opens the waiting session in another window using the same account. Choose **Review…** there. Closing a preview leaves the decision pending.
 
 For a consequential choice the project cannot settle, the agent can ask the runner up to three questions per coding or planning turn. Choose an option or enter your own answer, then choose **Answer**. **Skip** ends the turn with the question in chat. **Review later** keeps the question open and the draft in this window. A question expires after 30 minutes. Older clients receive questions in chat.

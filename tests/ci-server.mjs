@@ -19,6 +19,7 @@ const concurrency = resolveConcurrency();
 // Keep the serial entry point for local debugging and older release tags.
 describe("server integration", { concurrency }, async () => {
   await import("./server.test.mjs");
+  await import("./repeat-checks.test.mjs");
   await import("./run-limits.test.mjs");
 });
 

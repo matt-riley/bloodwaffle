@@ -54,10 +54,13 @@ fn command_tail(raw: [u8], max_lines: u64, clipped: bool) -> str {
     if at > 0 || clipped { "[Showing the end of the output]\n$s" } else { s }
 }
 
-fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bool needs { std.sys.Process } {
+fn poll_bash(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, now: u64)
+    -> bool needs { Native, std.sys.Fs, std.sys.Process } {
+    let policy = opts.coding
     let .Ok(child) = try job.children.pop_linear() else { return false }
     let error = ""
     let complete = false
+    let reliableExit = false
     let eof = false
     let changed = false
     if job.uptime >= job.deadline && job.drainUntil == 0 {
@@ -96,7 +99,10 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bo
             if job.drainUntil == 0 { job.drainUntil = job.uptime + 150 }
             if eof || job.uptime >= job.drainUntil {
                 match exit {
-                    .Code { code } => { if code != 0 { error = "Command exited with code $code." } }
+                    .Code { code } => {
+                        reliableExit = eof
+                        if code != 0 { error = "Command exited with code $code." }
+                    }
                     .Signal { number } => error = "Command stopped by signal $number."
                     .Unknown => error = "Unknown command status."
                 }
@@ -111,6 +117,18 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, policy: Coding, now: u64) -> bo
         return changed
     }
     std.sys.IoChild.abort(move child)
+    if !job.repeatFlight.is_empty() {
+        // An ordinary failing suite can be fixed and rerun. Missing status,
+        // timeout, signals and incomplete output leave side effects uncertain.
+        if !reliableExit { clear_repeat(mut job) }
+        let call = job.tools[job.next]
+        if repeat_signature(db, job, opts, cfg, now, tool_risk(call, opts, cfg)) != job.repeatFlight {
+            clear_repeat(mut job)
+            job.output.clear()
+            record_tool(mut db, i, mut job, "Check result discarded because the project or authority changed.", true, now)
+            return true
+        }
+    }
     let text = command_tail(job.output, policy.maxLines, job.clipped)
     if !error.is_empty() { text.push("\n$error") }
     if text.is_empty() { text = "(No output)" }

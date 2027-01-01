@@ -21,11 +21,13 @@ When the snapshot advertises `decisions`, send `decisions: true` on a run start 
 
 The first valid response consumes the dialog. Steering, Stop, expiry, loss of access and restart invalidate it. The model receives the attributed answer or refusal as a tool result. The public transcript records the outcome without the private text.
 
+A client supporting `repeatChecks` sends `repeatChecks: true` when starting a coding turn. The owner marks one trusted project test with `repeatable: true` in the `checks` list. When a confirmation includes a complete `repeatCheck` preview, only the starting login can select `kind: "repeat"` with `flag: true`, the current turn token and the decision ID. Revoke a visible grant with `op: "revoke_repeat"`, the current turn token and `live.repeatGrant.id` in `name`. A repeat choice cannot answer a clarification or a Jev disclosure.
+
 ## Compatibility and retries
 
 Save the original command before delivery. A lost response can be retried with that same command. A changed payload requires a new request ID. The server compares its [existing receipt projection](../src/sends.blood) before a live-turn check, so a replay can succeed even after the turn ends. It retains up to 256 receipts per sender for one day. The legacy and first native receipt formats remain readable.
 
-Send `review` only if the session's `capabilities` include `review-changes`. Keep `review`, `decisions` and the Jev settings (`jevClient`, `jevStamp` and `jevOptOut`) unchanged when retrying a request. Changing any of these settings under the same request ID returns a conflict. Read-only reviews never offer interactive questions or Ask Jev, even when the client supports them. Earlier receipts remain valid.
+Send `review` only if the session's `capabilities` include `review-changes`. Keep `review`, `decisions`, `repeatChecks` and the Jev settings (`jevClient`, `jevStamp` and `jevOptOut`) unchanged when retrying a request. Changing any of these settings under the same request ID returns a conflict. Read-only reviews never offer interactive questions or Ask Jev, even when the client supports them. Earlier receipts remain valid.
 
 Older clients can omit optional model, turn and access guards on ordinary sends, controls and access edits. A reviewed approval requires its model evidence. The current builders require the appropriate guards. If a reviewed action conflicts, reload the relevant view and ask for another action. Never replace a stale token on a pending command.
 

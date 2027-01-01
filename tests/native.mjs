@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
 import { setup, repository } from "./fixture.mjs";
+import { repeatModel, repeatRunner } from "./repeat-fixture.mjs";
 import { contracts } from "./request-contract.mjs";
 
 // Deliberately lose replies *after* the real server commits input. Never
@@ -421,6 +422,24 @@ async function runNative(
     child.stdin.end([base + "/#owner=" + link, input, ""].join("\n"));
   });
 }
+
+test("native repeat approval covers three starts and can be revoked", async (t) => {
+  const fixture = await setup(t, {
+    executable: process.env.BW_NATIVE_SERVER,
+    ...repeatModel,
+  });
+  const { folder, requests } = fixture;
+  const { starts } = await repeatRunner(fixture);
+  await runNative(fixture, ["--repeat-checks"], folder, 60000);
+  assert.deepEqual(await starts(), Array(4).fill("--test item.test.mjs"));
+  assert.equal(requests.length, 4);
+  assert.deepEqual(
+    requests.map(
+      (messages) => messages.filter((m) => m.role === "tool").length,
+    ),
+    [0, 4, 0, 2],
+  );
+});
 
 test("native suggestions stay scoped to the current source", async (t) => {
   const { base, link, folder } = await setup(t, {

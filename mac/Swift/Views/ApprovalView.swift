@@ -97,6 +97,39 @@ struct ApprovalPrompt: View {
     }
 }
 
+struct RepeatChecks: View {
+    let store: WorkspaceStore
+    let state: Snapshot
+
+    var body: some View {
+        if let grant = state.live.repeatGrant {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let seconds = grant.seconds
+                if seconds > 0 {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: "\(grant.reviewer) · \(grant.remaining) remaining").font(.headline)
+                            Text(verbatim: grant.preview.components(separatedBy: "\n").first ?? "")
+                                .readingCode().lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer()
+                        Text(String(format: "%d:%02d left", seconds / 60, seconds % 60))
+                            .font(.callout.monospacedDigit()).fixedSize()
+                        Button("Revoke") {
+                            Task { await store.revokeRepeats(in: state.selected, turn: state.live.turn, grant: grant.id) }
+                        }
+                        .disabled(store.offline != nil || store.busy)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .foregroundStyle(Reading.attention)
+                    .background(Reading.attentionBg, in: RoundedRectangle(cornerRadius: 10))
+                    .readingColumn(inset: 12)
+                }
+            }
+        }
+    }
+}
+
 private struct ApprovalTime: View {
     let live: Snapshot.Live
 
@@ -201,6 +234,9 @@ struct ApprovalView: View {
             } else {
                 ToolArguments(name: review.tool, raw: review.decision.message, input: review.input)
             }
+            if let repeatCheck = review.decision.repeatCheck, !repeatCheck.isEmpty {
+                Text(verbatim: repeatCheck).fixedSize(horizontal: false, vertical: true)
+            }
             if review.decision.method != "disclosure", store.detail?.supportsDecisions == true {
                 TextField(question ? "Or enter your own answer (optional)" : "Reason for declining (optional)",
                           text: $response, axis: .vertical)
@@ -224,6 +260,10 @@ struct ApprovalView: View {
                 ReviewAction(title: review.decision.method == "disclosure" ? "Cancel" : question ? "Skip" : "Decline", destructive: !question) { submit(false) }
                     .fixtureTarget("decline").disabled(!question && response.utf8.count > 1024)
                 if review.canSubmit {
+                    if review.decision.repeatCheck?.isEmpty == false {
+                        ReviewAction(title: "Allow up to 3 starts") { submit(true, repeatCheck: true) }
+                            .fixtureTarget("approveRepeats")
+                    }
                     ReviewAction(title: review.decision.method == "disclosure" ? "Send once" : question ? "Answer" : "Allow once") { submit(true) }
                         .fixtureTarget("approve")
                         .disabled(question && (response.utf8.count > 1024 ||
@@ -240,12 +280,12 @@ struct ApprovalView: View {
         else { dismiss() }
     }
 
-    private func submit(_ allow: Bool) {
+    private func submit(_ allow: Bool, repeatCheck: Bool = false) {
         Task {
             guard store.canAnswer(review) else { return }
             let text = question && !choice.isEmpty ? choice : response
             await store.respond(in: review.session, to: review.decision, allow: allow, text: text,
-                                turn: review.turn, custom: question && choice.isEmpty)
+                                turn: review.turn, custom: question && choice.isEmpty, repeatCheck: repeatCheck)
             close()
         }
     }

@@ -79,6 +79,7 @@ package struct Decision: Decodable, Identifiable, Equatable {
     package let id, title, reason, message, method: String
     package let options: [String]
     package let recipient: String?
+    package let repeatCheck: String?
 }
 
 package struct DocumentDraft: Identifiable, Equatable {
@@ -187,8 +188,20 @@ package struct Snapshot: Decodable {
         package let waitingForModel: Bool?
         package let dialogs: [Decision]
         package let approvalMs: UInt64?
+        package struct RepeatGrant: Decodable {
+            package let id, preview, reviewer: String
+            package let remaining, expiresMs: UInt64
+            private let received = ContinuousClock.now
+            private enum CodingKeys: String, CodingKey { case id, preview, reviewer, remaining, expiresMs }
+
+            package var seconds: Int {
+                let left = Duration.milliseconds(expiresMs) - received.duration(to: .now)
+                return max(0, Int((left + .milliseconds(999)).components.seconds))
+            }
+        }
+        package let repeatGrant: RepeatGrant?
         private let received = ContinuousClock.now
-        private enum CodingKeys: String, CodingKey { case partial, tool, progress, advisory, turn, dialogs, approvalMs, model, purpose, waitingForModel }
+        private enum CodingKeys: String, CodingKey { case partial, tool, progress, advisory, turn, dialogs, approvalMs, model, purpose, waitingForModel, repeatGrant }
 
         package func waitLabel(seconds: Int) -> String? {
             guard seconds >= 3, turn?.isEmpty == false, dialogs.isEmpty, tool.isEmpty, partial.isEmpty, progress.isEmpty else { return nil }
@@ -267,6 +280,7 @@ package struct Snapshot: Decodable {
     package var supportsInspect: Bool { capabilities?.contains("inspect") == true }
     package var supportsReview: Bool { supportsInspect && capabilities?.contains("review-changes") == true }
     package var supportsDecisions: Bool { capabilities?.contains("decisions") == true }
+    package var supportsRepeatChecks: Bool { capabilities?.contains("repeatChecks") == true }
 
     // Merge only the projection held by this window. A full response replaces
     // the tree, including items removed by a grant or server change.

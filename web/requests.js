@@ -104,7 +104,14 @@ export function turnRequest(
       };
     case "abort":
       return body;
+    case "revoke_repeat":
+      required(name);
+      return { ...body, name };
     case "dialog":
+      if (kind === "repeat") {
+        required(name && flag === true && !text);
+        return { ...body, name, flag, kind, text: "" };
+      }
       if (kind) {
         required(
           name &&
