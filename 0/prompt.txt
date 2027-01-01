@@ -1,0 +1,554 @@
+[23] tool exec call: text([load("dir"),load("run"),load("check"),load("patch"),load("issue85")]); text(await tools.write_stdin({session_id:27228,chars:"",yield_time_ms:1000,max_output_tokens:300}))
+
+[24] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+["/private/tmp/bw66.PVOkSk/web-chat","async(cmd,yield_time_ms=10000,extra={})=>{const r=await tools.exec_command({cmd,workdir:load(\"dir\"),yield_time_ms,...extra}); if(r.session_id)text(r); else text(r.output)}","async(cmd,yield_time_ms=500)=>await eval(load(\"run\"))(load(\"env\")+\"\\n\"+cmd,yield_time_ms,{sandbox_permissions:\"require_escalated\",justification:\"Can I run the isolated Bloodwaffle regression checks outside the sandbox so Chromium and WebKit can launch and reach their disposable loopback fixtures?\"})","async(source)=>text(await tools.apply_patch(source.replaceAll(\"*** Update File: \",\"*** Update File: \"+load(\"dir\")+\"/\")))","[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P1** · Effort **M** · `G16` `G17` `G18`\n\nMixed streamed and completed items can lose text. Some adapters continue processing data after completion, and compatible endpoints can send ambiguous call fragments.\n\n## Scope\n\nTrack message and call identity per item. Reconcile streamed text with completed outputs exactly once. Select raw JSON or SSE at the start. Reject contradictory or ambiguous calls before dispatch, while accepting legitimate protocol trailers.\n\n**Boundary and regression risk** — Preserve provider-specific semantics, existing complete-argument checks, size limits and signed history.\n\n**Dependencies** — Independent. Can start in parallel with the other workstreams.\n\n## Acceptance and verification\n\n- [ ] Multiple messages, refusals and mixed delta/final formats produce the expected ordered text exactly once.\n- [ ] Late conflicting events, incomplete arguments or ambiguous identities dispatch no tools. Valid repeated fragments and plain JSON replies still work.\n- [ ] Add fragmented synthetic fixtures for all three adapters. Compare text, calls, completion status and tool counts across chunk boundaries, errors, duplicate terminal frames and length stops.\n\n## Source at 5d204d7\n\n- [src/responses.blood:50-110](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/responses.blood#L50-L110)\n- [src/stream.blood:48-56](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/stream.blood#L48-L56)\n- [src/stream.blood:89-119](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/stream.blood#L89-L119)\n- [src/stream.blood:130-153](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/stream.blood#L130-L153)\n- [src/workers.blood:504-536](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/workers.blood#L504-L536)"]
+{"chunk_id":"ca1c58","wall_time_seconds":0.000005834,"exit_code":0,"original_token_count":65,"output":"pkg: 11 verified dependencies\n  diff: ffi (0 c_sources, 0 libs)\n  walk: ffi (0 c_sources, 0 libs)\nnpm notice run build\nnpm notice run node scripts/build.mjs\nok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/web-chat/.bloodwaffle-build-drF6Sq/bloodwaffle\n"}
+
+[25] tool exec call: await eval(load("run"))(`sed -n '1,180p' src/stream.blood; head -23 src/stream_tests.blood; sed -n '4403,4455p;6795,6834p' tests/server.test.mjs; rg -n 'const (chatEvent|chatTool|stream|agent)|function (chatEvent|chatTool|stream)|\\bmessage: \\{ (content|role)|\\brefusal:|reasoning_content:' tests/server.test.mjs | head -32`)
+
+[26] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+namespace bloodwaffle
+
+@derive(std.Json)
+struct Dialog {
+    id: str
+    method: str
+    title: str
+    message: str
+    reason: str = ""
+    options: Vec<str> = []
+}
+
+@derive(Copy)
+enum Framing { Unknown, Sse, Json }
+
+struct Flow {
+    usage: Usage = Usage {}
+    partial: str = ""
+    calls: Vec<Call> = []
+    outputs: Outputs = Outputs {}
+    inputs: Vec<ToolInput> = []
+    textBlocks: std.Map<u64, bool> = std.Map.new<u64, bool>()
+    openText: u64 = 0
+    thinking: Vec<Thought> = []
+    thoughtBlocks: Vec<ToolInput> = []
+    stopReason: str = ""
+    truncatedInput: bool = false
+    reasoning: Vec<str> = []
+    chatField: str = ""
+    prefix: str = ""
+    tool: str = ""
+    progress: str = ""
+    dialogs: Vec<Dialog> = []
+    buffer: Vec<u8> = []
+    data: str = ""
+    framing: Framing = .Unknown
+    skipLF: bool = false
+    done: bool = false
+    bytes: u64 = 0
+    finish: str = ""
+    error: str = ""
+}
+
+fn field(n: std.json.DocNode, key: str) -> str {
+    let .Some(x) = n.get(key) else { return "" }
+    x.as_str() ?? ""
+}
+
+fn yes(n: std.json.DocNode, key: str) -> bool {
+    let .Some(x) = n.get(key) else { return false }
+    x.as_bool() ?? false
+}
+
+fn call_delta(mut f: Flow, index: u64, id: str, name: str, args: str) {
+    if index >= 64 { f.error = "Too many tool calls in one turn."; return }
+    if f.calls.len() <= index {
+        f.calls.reserve(index + 1 - f.calls.len())
+        while f.calls.len() <= index { f.calls.push(Call {}) }
+    }
+    if !id.is_empty() {
+        for i in 0..f.calls.len() {
+            if (i == index && !f.calls[i].id.is_empty() && f.calls[i].id != id) || (i != index && f.calls[i].id == id) {
+                f.error = "Conflicting tool call identity."
+                return
+            }
+      <truncated omitted_approx_tokens="1924" />ices before dispatch and accepts usage trailers", async (t) => {
+  let reply;
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, body }) {
+      if (body.messages.at(-1).role === "tool")
+        return stream(res, chatEvent({ content: "Executed" }, "stop"));
+      stream(res, ...reply);
+    },
+  });
+  for (const frames of [
+    [chatEvent(chatTool("repo_map", "{}"), "stop")],
+    [chatEvent({ content: "Incomplete" }, "tool_calls")],
+    [
+      chatEvent(chatTool("repo_map", "{"), "tool_calls"),
+      chatEvent(chatTool("repo_map", "}")),
+    ],
+    [
+      chatEvent({ content: "Ended" }, "stop"),
+      chatEvent({ content: "Too late" }),
+    ],
+    [chatEvent(chatTool("read", ""), "tool_calls")],
+    [chatEvent(chatTool("repo_map", "{"), "tool_calls")],
+  ]) {
+    reply = frames;
+    const before = requests.length;
+    const { id } = await call("prompt", { id: 2, text: "Validate stream" });
+    const state = await done(id);
+    assert.equal(state.events.at(-1).kind, "error");
+    assert.equal(requests.length, before + 1);
+    assert(!state.events.some((e) => e.kind === "tool"));
+  }
+  reply = [
+    chatEvent({ content: "Accepted" }, "stop"),
+    { choices: [], usage: { completion_tokens: 7 }, error: null },
+  ];
+  const { id } = await call("prompt", { id: 2, text: "Read final usage" });
+  assert.equal((await done(id)).events.at(-1).text, "Accepted");
+});
+
+for (const kind of [
+1841:      event("message_start", { message: { role: "assistant", content: [] } });
+4394:const stream = (res, ...events) => {
+4399:const chatEvent = (delta, finish_reason = null) => ({
+4419:            reasoning_content: "fixture-",
+4427:              reasoning_content: "metadata",
+6792:const chatTool = (name, args, id = "map") => ({
+6887:                  content: [{ type: "refusal", refusal: "ne" }],
+
+[27] tool exec call: await eval(load("run"))(`sed -n '4388,4403p;4451,4485p;6788,6795p;6834,6926p' tests/server.test.mjs; sed -n '60,166p' src/stream_tests.blood; rg -n 'fn (complete_arguments|completed)|reasoning|chatField|f\\.partial' src/{workers,stream}.blood`)
+
+[28] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+  });
+  assert.deepEqual(next.live.dialogs, []);
+  assert.doesNotMatch(requests[1][0].content, /Interrupted run/);
+  assert.equal(await readFile(join(folder, "later.txt"), "utf8"), "ok");
+});
+
+const stream = (res, ...events) => {
+  res.writeHead(200, { "Content-Type": "text/event-stream" });
+  for (const e of events) res.write("data: " + JSON.stringify(e) + "\n\n");
+  res.end();
+};
+const chatEvent = (delta, finish_reason = null) => ({
+  choices: [{ delta, finish_reason }],
+});
+
+test("chat handles repeated and split tool names and keeps reasoning private to its model", async (t) => {
+    model: "first,other",
+    flag: true,
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Read twice",
+    model: "local/first",
+    thinking: "high",
+  });
+  const state = await done(id);
+  assert.deepEqual(
+    state.events.filter((e) => e.kind === "tool").map((e) => e.name),
+    ["read", "read"],
+  );
+  assert.equal(
+    seen[1].messages.find((m) => m.tool_calls).reasoning_content,
+    "fixture-metadata",
+  );
+  assert(!JSON.stringify(state).includes("fixture-metadata"));
+  await call("prompt", {
+    id,
+    model: "local/other",
+    text: "Check history",
+    thinking: "high",
+  });
+  await done(id);
+  assert(!JSON.stringify(seen[2]).includes("fixture-metadata"));
+  assert(!JSON.stringify(seen[2]).includes("malformed"));
+});
+
+test("cross-provider history preserves paired tool IDs and isolates protocol metadata in both directions", async (t) => {
+  const seen = [];
+  const ids = ["call:1.2/3", "call/1:2.3", "bw_1", "long".repeat(24)];
+  const { call, done, providerBase } = await agent(t, {
+    onModel({ body, res, turn }) {
+      new RegExp(name + ".*(contextWindow|maxTokens)"),
+    );
+});
+
+const chatTool = (name, args, <truncated omitted_approx_tokens="2324" />penai-responses", "anthropic-messages"] {
+            let failed = fragmented(api, frames([
+                r#"{"error":{"message":"first"}}"#,
+                r#"{"error":{"message":"second"}}"#,
+            ]), width)
+            assert failed.finish.is_empty() && failed.error == "first" && failed.calls.is_empty()
+        }
+    }
+}
+
+test "Responses binds an anonymous prefix to its identified item without stealing another position" {
+    let anonymous = frames([
+        r#"{"type":"response.output_text.delta","delta":"Hi"}"#,
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"a","type":"message","content":[{"type":"output_text","text":"Hi!"}]}}"#,
+src/stream.blood:28:    reasoning: Vec<str> = []
+src/stream.blood:29:    chatField: str = ""
+src/stream.blood:100:    f.partial.push(field(delta, "content"))
+src/stream.blood:101:    f.partial.push(field(delta, "refusal"))
+src/stream.blood:104:    for key in ["reasoning_content", "reasoning"] {
+src/stream.blood:106:        if part.is_empty() || (!f.chatField.is_empty() && f.chatField != key) { continue }
+src/stream.blood:107:        if f.chatField.is_empty() { f.chatField = key.clone(); f.reasoning.push("") }
+src/stream.blood:108:        f.reasoning[0].push(part)
+src/stream.blood:234:fn complete_arguments(mut call: Call) -> bool {
+src/stream.blood:261:    assert f.partial == "Hi 👋"
+src/stream.blood:272:    assert f.error == "First reason" && f.partial.is_empty()
+src/workers.blood:650:    if !job.flow.chatField.is_empty() && (!job.model.reasoning || calls.is_empty()) {
+src/workers.blood:651:        job.flow.chatField = ""
+src/workers.blood:652:        job.flow.reasoning.clear()
+src/workers.blood:655:        provider: job.model.scope.clone(), reasoning: job.flow.reasoning.clone(), chatField: job.flow.chatField.clone(),
+
+[29] tool exec call: await eval(load("run"))(`sed -n '224,294p' src/stream.blood; sed -n '6920,6988p' tests/server.test.mjs; sed -n '565,665p' src/workers.blood; rg -n 'function agent\\(' tests/*.mjs; rg -n 'starts_with\\(|partial|\\.is_none\\(' src/responses.blood | head -29`)
+
+[30] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+            stream_field(mut f, api)
+            if !f.error.is_empty() { return }
+        }
+        start = j + 1
+    }
+    f.buffer.push_bytes(chunk[start..chunk.len()])
+}
+
+// Only repo_map has a meaningful empty input. Validate the entire batch
+// before recording or authorising any call, regardless of provider.
+fn complete_arguments(mut call: Call) -> bool {
+    if call.args.is_empty() && call.name == "repo_map" { call.args = "{}" }
+    let .Ok(doc) = try std.json.Doc.parse(call.args) else { return false }
+    let args = doc.root()
+    if !args.is_object() { return false }
+    match call.name {
+        "read" | "file_outline" => args.get("path").is_some()
+        "write" => args.get("path").is_some() && args.get("content").is_some()
+        "edit" => args.get("path").is_some() && (args.get("edits").is_some() || (args.get("oldText").is_some() && args.get("newText").is_some()))
+        "bash" => args.get("command").is_some()
+        "find_references" => args.get("symbol").is_some() || args.get("file").is_some()
+        "find_definition" => args.get("symbol").is_some()
+        "code_search" => args.get("query").is_some()
+        _ => true
+    }
+}
+
+fn model_timeout(start: u64, last: u64, now: u64) -> str {
+    if now >= start + 3600000 { return "The agent reached its one-hour limit." }
+    if now >= last + 90000 { return "The model stream stalled for 90 seconds." }
+    ""
+}
+
+test "SSE splits UTF-8 text and tool arguments across arbitrary reads" {
+    let f = Flow {}
+    let stream = std.bytes.of_str("data: {\"choices\":[{\"delta\":{\"content\":\"Hi 👋\"}}]}\r\n\r\n")
+    for i in 0..stream.len() { feed(mut f, "openai-completions", stream.view_of()[i..i+1]) }
+    assert f.partial == "Hi 👋"
+    stream_line(mut f, "openai-completions", r#"data: {"choi<truncated omitted_approx_tokens="2017" />{
+        job.flow.chatField = ""
+        job.flow.reasoning.clear()
+    }
+    db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls,
+        provider: job.model.scope.clone(), reasoning: job.flow.reasoning.clone(), chatField: job.flow.chatField.clone(),
+        thinking: job.flow.thinking.clone(), prefix: job.flow.prefix.clone() })
+    let settling = job.flow.calls.is_empty() && job.steer.is_empty() && job.follow.is_empty()
+    if settling && !job.gate.edits.is_empty() {
+        if !verdict.reminder.is_empty() && job.round < 80 {
+            db.places[i].journal.provisional = db.places[i].conversation.len()
+            job.reminder = verdict.reminder.clone()
+            job.reminderRevision = verdict.revision.clone()
+            job.flow = Flow {}
+            job.tools.clear()
+            job.next = 0
+tests/fixture.mjs:340:export async function agent(t, options) {
+99:            ((index.is_none() && id.is_empty() && call.is_empty()) ||
+100:                (out.items[count-1].index.is_none() && out.items[count-1].id.is_empty() && out.items[count-1].call.id.is_empty())) {
+132:    if n.get("arguments") is .Some(args) && args.as_str().is_none() { fail invalid("Invalid tool arguments.") }
+160:        if text.starts_with(item.parts[at].text) { preview.push(text[item.parts[at].text.len()..text.len()]) }
+196:                if final.is_none() && text.starts_with(f.outputs.items[at].text) {
+197:                    f.partial.push(text[f.outputs.items[at].text.len()..text.len()])
+226:    f.partial.clear()
+229:        f.partial.push(item.text)
+253:        if index.is_none() { fail invalid("Invalid output index.") }
+258:            output_text(mut f.outputs.items[at], mut f.partial, n, kind)?
+261:            if index.is_none() && field(n, "item_id").is_empty() && f.outputs.calls.len() > 1 {
+
+[31] tool exec call: await eval(load("run"))(`sed -n '139,216p' src/responses.blood; sed -n '340,384p' tests/fixture.mjs; cat package.json | head -55; sed -n '176,217p' src/stream.blood`)
+
+[32] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+    if (item.argsDone || !item.call.args.is_empty()) && args != item.call.args {
+        fail invalid("Conflicting tool arguments.")
+    }
+    item.call.args = args
+    item.argsDone = done
+}
+
+fn output_text(mut item: OutputItem, mut preview: str, n: std.json.DocNode, kind: str) fails { Problem } {
+    let index = number(n, "content_index")
+    let at = item.partSlots.get(index) ?? item.parts.len()
+    if at == item.parts.len() {
+        item.partSlots.insert(index, at)
+        item.parts.push(OutputPart { index })
+    }
+    if item.parts[at].done { fail invalid("Unexpected data after a completed output part.") }
+    if kind.ends_with(".delta") {
+        let delta = field(n, "delta")
+        item.parts[at].text.push(delta)
+        preview.push(delta)
+    } else {
+        let text = if kind == "response.refusal.done" { field(n, "refusal") } else { field(n, "text") }
+        if text.starts_with(item.parts[at].text) { preview.push(text[item.parts[at].text.len()..text.len()]) }
+        item.parts[at].text = text
+        item.parts[at].done = true
+    }
+}
+
+fn collect_parts(mut item: OutputItem) {
+    let parts = std.mem.take(mut item.parts)
+    parts.sort_by_key { part => part.index }
+    for part in parts { item.text.push(part.text) }
+}
+
+fn responses_item(mut f: Flow, n: std.json.DocNode, index: Option<u64>, final: Option<u64>, done: bool) fails { Problem } {
+    let kind = field(n, "type")
+    let call = field(n, "call_id")
+    let at = output_slot(mut f.outputs, kind, field(n, "id"), call, index, final)?
+    match kind {
+        "function_call" => {
+            if done && (call.is_empty() || field(n, "name").is_empty()) { fail invalid("Incomplete tool call identity.") }
+            output_arguments(mut f.outputs.items[at], n, done)?
+            f.<truncated omitted_approx_tokens="697" />,
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "devDependencies": {
+    "@actions/expressions": "0.3.62",
+    "playwright": "1.63.0",
+    "prettier": "3.10.3",
+    "yaml": "2.9.1"
+  }
+}
+    if api == "openai-responses" && (try responses_chunk(mut f, root)) is .Err(e) { f.error = e.error }
+    if api == "anthropic-messages" { anthropic_chunk(mut f, root) }
+}
+
+// An SSE event ends at a blank line. Keep the event and the current byte
+// line separate so CRLF, UTF-8 and JSON tokens can cross network reads.
+fn flush_event(mut f: Flow, api: str) {
+    if f.data.is_empty() { return }
+    let data = std.mem.take(mut f.data)
+    stream_line(mut f, api, data)
+}
+
+fn stream_field(mut f: Flow, api: str) {
+    let .Ok(line) = try std.text.from_utf8(f.buffer) else { f.error = "Invalid UTF-8 in model stream."; return }
+    f.buffer.clear()
+    if f.framing is .Unknown {
+        if line.trim().is_empty() { return }
+        f.framing = if line.trim().starts_with("{") { .Json } else { .Sse }
+    }
+    if f.framing is .Json {
+        f.data.push(line)
+    } else if line.is_empty() { flush_event(mut f, api); return }
+    else if line.trim().starts_with("{") {
+        f.error = "Unexpected JSON body in an event stream."
+        return
+    } else if line.starts_with("data:") {
+        let value = line[5..line.len()]
+        f.data.push(std.text.strip_prefix(value, " ") ?? value.clone())
+    } else if line != "data" { return }
+    f.data.push("\n")
+}
+
+fn end_stream(mut f: Flow, api: str) {
+    if !f.buffer.is_empty() { stream_field(mut f, api) }
+    flush_event(mut f, api)
+}
+
+fn feed(mut f: Flow, api: str, chunk: [u8]) {
+    if !f.error.is_empty() { return }
+    f.bytes += chunk.len()
+    if f.bytes > 16 * 1024 * 1024 { f.error = "Model response exceeded 16 MiB."; return }
+    let start: u64 = 0
+
+[33] assistant: I’m adding regression tests for a streamed prefix followed by a complete Chat message. They’ll check that text and refusals appear once, and that conflicting messages can’t trigger a file write.
+
+[34] tool exec call: await eval(load("patch"))(String.raw`*** Begin Patch
+*** Update File: src/stream_tests.blood
+@@
+-test "chat rejects ambiguous fragments and mixed framing" {
++test "chat reconciles a complete message with the streamed choice exactly once" {
++    let text = r#"{"choices":[{"delta":{"content":"Ha"}}]}"#
++    let refusal = r#"{"choices":[{"delta":{"refusal":"No"}}]}"#
++    let prefix = r#"{"choices":[{"delta":{"reasoning_content":"think","tool_calls":[{"index":0,"id":"a","function":{"name":"repo_","arguments":"{"}}]}}]}"#
++    let final = r#"{"choices":[{"message":{"content":"HaHa!","reasoning_content":"thinking","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}},{"id":"b","function":{"name":"repo_map","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
++    for width in [1u64, 13u64, 4096u64] {
++        let f = fragmented("openai-completions", frames([text.clone(), text.clone(), prefix.clone(), final.clone(), "[DONE]"]), width)
++        assert f.error.is_empty() && f.finish == "tool_calls" && f.partial == "HaHa!"
++        assert f.chatField == "reasoning_content" && f.reasoning.len() == 1 && f.reasoning[0] == "thinking"
++        assert f.calls.len() == 2 && f.calls[0].name == "repo_map" && f.calls[0].args == "{}"
++        assert f.calls[0].id == "a" && f.calls[1].id == "b"
++        let denied = fragmented("openai-completions", frames([
++            refusal.clone(),
++            r#"{"choices":[{"message":{"content":null,"refusal":"No 🦋"}}]}"#,
++            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
++        ]), width)
++        assert denied.error.is_empty() && denied.finish == "stop" && denied.partial == "No 🦋"
++        let m<truncated omitted_approx_tokens="103" />why","tool_calls":[{"index":0,"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#
++    let full = r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#
++    for width in [1u64, 13u64, 4096u64] {
++        for final in [
++            r#"{"choices":[{"message":{"content":"Bye","refusal":"No","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#,
++            r#"{"choices":[{"message":{"content":"HiNo","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#,
++            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","reasoning":"what","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#,
++            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[]}}]}"#,
++            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[{"id":"b","function":{"name":"repo_map","arguments":"{}"}}]}}]}"#,
++            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[{"id":"a","function":{"name":"write","arguments":"{}"}}]}}]}"#,
++            r#"{"choices":[{"message":{"content":"Hi","refusal":"No","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{"}}]}}]}"#,
++        ] {
++            let bad = fragmented("openai-completions", frames([prefix.clone(), final.clone()]), width)
++            assert !bad.error.is_empty()
++        }
++        let late = fragmented("openai-completions", frames([full.clone(), prefix.clone()]), width)
++        assert !late.error.is_empty()
++    }
++}
++
++test "chat rejects ambiguous fragments and mixed framing" {
+*** End Patch`)
+
+[35] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{}
+
+[36] tool exec call: await eval(load("patch"))(String.raw`*** Begin Patch
+*** Update File: tests/server.test.mjs
+@@
+ const chatTool = (name, args, id = "map") => ({
+   tool_calls: [{ index: 0, id, function: { name, arguments: args } }],
+ });
++const chatMessage = (message, finish_reason = "stop") => ({
++  choices: [{ message, finish_reason }],
++});
++
++test("chat reconciles streamed text, tool arguments and refusals with a final message", async (t) => {
++  const { call, done, requests } = await agent(t, {
++    onModel({ res, turn }) {
++      if (turn === 1)
++        return stream(
++          res,
++          chatEvent({ content: "Hel", ...chatTool("repo_", "{") }),
++          chatMessage({ content: "Hello", ...chatTool("repo_map", "{}") }, "tool_calls"),
++        );
++      stream(
++        res,
++        chatEvent({ refusal: "Not" }),
++        chatMessage({ content: null, refusal: "Not today." }),
++      );
++    },
++  });
++  const { id } = await call("prompt", { id: 2, text: "Read the map" });
++  const state = await done(id);
++  assert.equal(state.events.at(-1).text, "Not today.");
++  assert.equal(state.events.filter((e) => e.kind === "tool").length, 1);
++  assert.equal(requests.length, 2);
++  const previous = requests[1].messages.find((m) => m.tool_calls);
++  assert.equal(previous.content, "Hello");
++  assert.equal(previous.tool_calls[0].function.arguments, "{}");
++});
++
++test("chat refuses to write when a final message contradicts a delta", async (t) => {
++  let reply;
++  const { call, done, requests, folder } = await agent(t, {
++    onModel({ res }) {
++      const events = reply;
++      reply = [chatEvent({ content: "Executed" }, "stop")];
++      stream(res, ...events);
++    },
++  });
++  const path = "chat-final.txt";
++  const args = JSON.stringify({ path, content: "unexpected" });
++  const write = chatTool("write", args, "final");
++  const complete = chatMessage({ content: "Yes", ...write }, "tool_calls");
++  for (const delta of [
++    { content: "No" },
++    { refusal: "Yes" },
++    chatTool("write", "", "changed"),
++    chatTool("read", "", "final"),
++    chatTool("write", '{"path":"other', "final"),
++  ]) {
++    reply = [chatEvent(delta), complete];
++    const before = requests.length;
++    const { id } = await call("prompt", { id: 2, text: "Check the message" });
++    const state = await done(id);
++    assert.equal(state.events.at(-1).kind, "error");
++    assert(!state.events.some((e) => e.kind === "tool"));
++    assert.equal(requests.length, before + 1);
++    await assert.rejects(readFile(join(folder, path)), { code: "ENOENT" });
++  }
++});
++
+ test("chat rejects contradictory and late choices before dispatch and accepts usage trailers", async (t) => {
+*** End Patch`)
+await eval(load("check"))(`node_modules/.bin/prettier --write tests/server.test.mjs
+(blood test >"$probe"/chatred-blood.log 2>&1) & unit=$!
+node --test --test-name-pattern='chat reconciles|chat refuses.*final' tests/server.test.mjs >"$probe"/chatred-server.log 2>&1; wait $unit; for log in "$probe"/chatred-{blood,server}.log; do head -24 "$log"; done`)
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3e6-6fb2-7fd3-9a16-a2ecf866f5c0
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_BINARY=\"$PWD/bloodwaffle\" BW_WEB=\"$PWD/web\" probe=/private/tmp/bw66.PVOkSk/web-probe\nnode_modules/.bin/prettier --write tests/server.test.mjs\n(blood test >\"$probe\"/chatred-blood.log 2>&1) & unit=$!\nnode --test --test-name-pattern='chat reconciles|chat refuses.*final' tests/server.test.mjs >\"$probe\"/chatred-server.log 2>&1; wait $unit; for log in \"$probe\"/chatred-{blood,server}.log; do head -24 \"$log\"; done"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/web-chat",
+  "environment_id": "local",
+  "justification": "Can I run the isolated Bloodwaffle regression checks outside the sandbox so Chromium and WebKit can launch and reach their disposable loopback fixtures?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
