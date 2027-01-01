@@ -1,0 +1,112 @@
+[226] assistant: Agent message from /root/preflight:
+Message Type: FINAL_ANSWER
+Task name: /root
+Sender: /root/preflight
+Payload:
+Fixed the Git exit race in `GitChild.swift` and added a deterministic regression in `GitProcessLifecycle.swift`. The original logic timed out five times in 1,800 fast commands. The fix passed 5,800 commands, 20 regression runs and all four native tests. The Intel fixture cross-compiled but wasn’t run on Intel hardware.
+
+Both files remain unstaged in `/private/tmp/bw66.PVOkSk/git-timeout` for integration.
+
+[227] tool exec call: await eval(load('wd'))('auth-check','sed -n \'139,186p\' src/credentials.blood; tail -2 build/generic*.log 2>/dev/null |tail -18; git status --short; tail -4 ../recheckAggregate.log; grep -c "✖" ../finalBrowser*.log');await eval(load('reviewProgress'))()
+
+[228] tool exec result: Script completed
+Wall time 1.7 seconds
+Output:
+
+}
+
+// Use the key's indentation, including sequence markers. With an explicit
+// indentation indicator the first line can be deeper than later content.
+// Leave the line break before a sibling for the source pager.
+fn block_end(bytes: [u8], key: u64, start: u64, standalone: bool = false) -> u64 {
+    let line = key
+    while line > 0 && bytes[line-1] != 10 && bytes[line-1] != 13 { line -= 1 }
+    let column = skip_blanks(bytes, line)
+    while column+1 < key && bytes[column] == 45 && (bytes[column+1] == 32 || bytes[column+1] == 9) {
+        column = skip_blanks(bytes, column+1)
+    }
+    if standalone && column != key { return start }
+    let indent = column - line
+    let end = start
+    while end < bytes.len {
+        while end < bytes.len && bytes[end] != 10 && bytes[end] != 13 { end += 1 }
+        let next = end
+        if next < bytes.len && bytes[next] == 13 { next += 1 }
+        if next < bytes.len && bytes[next] == 10 { next += 1 }
+        let content = skip_blanks(bytes, next)
+        if content == bytes.len { return end }
+        if bytes[content] != 10 && bytes[content] != 13 && content - next <= indent { return end }
+        end = content
+    }
+    end
+}
+
+// A plain YAML scalar can span multiple words and lines. Only extend a
+// normal value if the key starts a field and we actually find a continuation.
+// Keep inline source, JSON separators and single-line log messages intact.
+priv fn folded_value_end(bytes: [u8], key: u64, start: u64) -> u64 {
+    if start == bytes.len || !std.text.is_ascii_space(bytes[start]) { return start }
+    let next = start
+    while next < bytes.len && std.text.is_ascii_space(bytes[next]) { next += 1 }
+    if next == bytes.len || bytes[next] == ',' || bytes[next] == '}' || bytes[next] == ']' { return start }
+    let line = start
+    while line < bytes.len && bytes[line] != 10 && bytes[line] != 13 {
+        if bytes[line] == 35 && std.text.is_ascii_space(bytes[line-1]) { return start }
+        line += 1
+    }
+    let end = block_end(bytes, key, line, true)
+    if end > line { end } else { start }
+}
+
+// Authentication schemes may have multiple comma-separated parameters,
+// embedded spaces and quoted strings. YAML may fold indented lines into
+// an inline value. Stop at a closing quote or the next sibling field.
+==> build/generic-green.log <==
+ok listed=0 picked=128 executed=128 passed=128 failed=0 skipped=0 refused=0
+
+==> build/generic-red.log <==
+  rerun: blood test 'bloodwaffle.indented continuations of inline credential fields stay private' --engine native
+listed=0 picked=128 executed=128 passed=127 failed=1 skipped=0 refused=0
+
+==> build/generic-server-red.log <==
+    diff: 'simple'
+  }
+ M src/credentials.blood
+ M src/retries.blood
+ M tests/server.test.mjs
+?? node_modules
+✔ an expired device cannot accidentally redeem a guest invitation (32.034958ms)
+✔ omitted prompt options retain saved session settings, empty strings reset them (968.305458ms)
+✔ a whole-file write needs the read in the request that proposed it (902.440625ms)
+✔ shortened and omitted reads cannot replace files, even after restart (2283.194167ms)
+../finalBrowserchromium.log:0
+../finalBrowserwebkit.log:0
+
+[13,13,[[260,"darwin_arm64","darwin_amd64"],[261,"Bootstrap the Intel Blood compiler","darwin_amd64"],[268,"Bootstrap the Intel Blood compiler"],[274,"chromium","webkit"]]]
+
+[229] tool exec call: store("mergeGroups",[270,261,264,269,274,276]);store("ready",`async (display=true)=>{let candidates=[];for(let n of load("mergeGroups")){let pr=load("fresh"+n);let deps=await eval(load("ancestors"))(n);if(n===276&&deps.length!==load("pendingNumbers").length)throw Error("Missing required history");let actual=pr.commits.nodes[0].commit.statusCheckRollup;let notReady=deps.filter(k=>{let p=load("fresh"+k);let r=p.commits.nodes[0].commit.statusCheckRollup;return r?.state!=='SUCCESS'||!p.headRefOid.startsWith(load('mheads')[k])||p.isDraft||!['OPEN','MERGED'].includes(p.state)||p.reviewDecision==='CHANGES_REQUESTED'});let available=pr.state==='OPEN'&&!notReady.length&&pr.mergeStateStatus==='CLEAN';if(display)text([n,pr.state,pr.mergeStateStatus,deps.length,notReady,available]);if(available)candidates.push(n)}return candidates}`);await eval(load("ready"))();text(load("mheads")[270]);text(load("p270").body.slice(0,460));text(load("p261").body.slice(0,350))
+
+[230] tool exec result: Script completed
+Wall time 1.9 seconds
+Output:
+
+[270,"OPEN","UNSTABLE",6,[270],false]
+[261,"OPEN","UNSTABLE",10,[261],false]
+[264,"OPEN","UNSTABLE",12,[261,264],false]
+[269,"OPEN","UNSTABLE",18,[260,261,263,264,265,269],false]
+[274,"OPEN","UNSTABLE",21,[255,260,263,265,267,268,273,274],false]
+[276,"OPEN","UNSTABLE",26,[255,260,261,263,264,265,267,268,269,270,273,274,276],false]
+6d5c1101057474907a408e8e67918e4b67aa6084
+Refs #68, #77 and #87, part of #66. Follow-up to #249.
+
+Mask the entire YAML scalar before taking the header-specific path. Handle line endings, indentation, modifiers, tags, anchors and sequence markers. Trim orphaned continuations from clipped command output while keeping later sibling fields visible.
+
+Reproduced with synthetic data in the shared Blood corpus, paged reads, provider history, Chromium and WebKit. Verified 98 Blood tests, 12 server cases an
+Closes #133
+Closes #134
+Closes #135
+Closes #136
+Part of #66. Builds on #251, #254 and #257. Merge after those.
+
+- Validate the compiler pins, Node major, compatible Xcode selection, Mac host inputs and release markers. Check tap files at their exact revision and reject invalid dispatches.
+- Isolate generated inputs and verify a local CLI and bundle
