@@ -25,6 +25,9 @@ struct Message {
     chatField: str = ""
     thinking: Vec<Thought> = []
     prefix: str = ""
+    // The event a person's input came from, within the current task. Zero
+    // for everything else. Keep this field last. See bound_message.
+    origin: u64 = 0
 }
 
 @derive(std.Json, Copy)
@@ -457,10 +460,11 @@ fn model_headers(m: Model) -> str {
 }
 
 fn request_model(m: Model, settings: Settings, original: Vec<Message>, active: u64, compact: bool,
-    mut flow: Flow, mut delivered: Vec<DeliveredRead>) -> i32 needs { HostControl, Native } fails { Problem } {
+    mut flow: Flow, mut delivered: Vec<DeliveredRead>, recall: Continuity = Continuity {}) -> i32 needs { HostControl, Native } fails { Problem } {
     let opts = settings.clone()
     check_thinking(m, opts.thinking)?
-    let history = request_history(m, mut opts, original, active, compact, mut flow.usage)?
+    let history = request_history(m, mut opts, original, active, compact, mut flow.usage, recall)?
+    for msg in history { if msg.origin != 0 { flow.origins.push(msg.origin) } }
     let body = ""
     if m.api == "openai-completions" || m.api == "openai-responses" {
         body = if m.api == "openai-responses" { responses_body(m, opts, history) } else { chat_body(m, opts, history) }

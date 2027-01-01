@@ -5785,7 +5785,11 @@ test("context budgeting preserves recent prompts and complete tool pairs without
     assert.deepEqual(results, calls);
   }
   const last = seen.at(-1).messages;
-  assert(!JSON.stringify(last).includes("First prompt"));
+  // The first turn is gone. Its request can only appear as an attributed quote.
+  assert(!last.some((m) => m.content === "First prompt"));
+  for (const m of last)
+    if (JSON.stringify(m).includes("First prompt"))
+      assert.match(m.content, /Task as first requested, event \d+/);
   assert.match(last[0].content, /omitted/i);
   assert.match(last.find((m) => m.role === "tool").content, /shortened/i);
   assert.equal(last.filter((m) => m.role === "tool").length, 2);

@@ -33,6 +33,7 @@ struct Usage {
     omitted: u64 = 0
     shortened: u64 = 0
     previous: u64 = 0
+    recall: Recall = Recall {}
 }
 
 fn usage_count(n: std.json.DocNode, key: str) -> Option<u64> {
@@ -257,8 +258,44 @@ fn context_notice(omitted: u64, shortened: u64) -> str {
     "\nContext limits omitted $omitted older messages and shortened $shortened tool results. Check current project state before relying on missing details."
 }
 
+// Everything mandatory has been fitted. Quote omitted instructions only from
+// spare room, or from older complete turns and tool batches. Never shorten
+// another tool result for them.
+fn fit_brief(model: Model, opts: Settings, history: Vec<Message>, active: u64, compact: bool, recall: Continuity,
+    spare: u64, mut result: Vec<Message>, mut usage: Usage) -> str {
+    usage.recall = Recall { unclear: recall.unclear }
+    let budget = model.context - model.maxTokens
+    let reserve = std.num.min(1024u64, budget / 20)
+    let missing = missing_facts(recall, result)
+    let notice = opts.clone()
+    notice.instructions.push(context_notice(history.len(), history.len()))
+    let fixed = fixed_cost(notice)
+    if recall.ceiling != 0 {
+        let least = fixed + history_cost(result, 0, result.len(), model).tokens
+        reserve = if recall.ceiling > least + 1 { std.num.min(reserve, recall.ceiling - least - 1) } else { 0 }
+    }
+    let text = compose_brief(missing, std.num.min(reserve, spare), mut usage.recall)
+    let complete = for note in usage.recall.sources { if note.state == "omitted" { break false } } else { true }
+    if !complete && spare < reserve && recall.ceiling == 0 && fixed + reserve < budget {
+        let room = Cost { tokens: budget - fixed - reserve, images: 16 * 1024 * 1024 }
+        let next = usage.clone()
+        if (try fit_history(model, history, active, compact, mut room, mut next)) is .Ok(smaller) {
+            let wider = compose_brief(missing_facts(recall, smaller), reserve, mut next.recall)
+            if next.shortened <= usage.shortened && quoted(next.recall) > quoted(usage.recall) {
+                result = smaller
+                usage = next
+                text = wider
+            }
+        }
+    }
+    if recall.interrupted != 0 && (usage.omitted > 0 || usage.shortened > 0) {
+        usage.recall.sources.push(SourceNote { event: recall.interrupted, kind: "interrupted", state: "included" })
+    }
+    text
+}
+
 fn request_history(model: Model, mut opts: Settings, history: Vec<Message>, active: u64, compact: bool,
-    mut usage: Usage) -> Vec<Message> fails { Problem } {
+    mut usage: Usage, recall: Continuity = Continuity {}) -> Vec<Message> fails { Problem } {
     usage.contextWindow = model.context
     usage.outputLimit = model.maxTokens
     let fixed = fixed_cost(opts)
@@ -268,6 +305,7 @@ fn request_history(model: Model, mut opts: Settings, history: Vec<Message>, acti
     let budget = model.context - model.maxTokens
     let room = Cost { tokens: budget - fixed, images: 16 * 1024 * 1024 }
     let result = fit_history(model, history, active, compact, mut room, mut usage)?
+    let noticed: u64 = 0
     if usage.omitted > 0 || usage.shortened > 0 {
         // Only shortened requests pay for the notice and any new system
         // heading. Reserve enough digits even if fitting drops another turn.
@@ -275,11 +313,21 @@ fn request_history(model: Model, mut opts: Settings, history: Vec<Message>, acti
         reserved.instructions.push(context_notice(history.len(), history.len()))
         let withNotice = fixed_cost(reserved)
         if withNotice >= budget { fail invalid("The context window cannot fit the instructions and omission notice.") }
-        if room.tokens < withNotice - fixed {
+        noticed = withNotice - fixed
+        if room.tokens < noticed {
             room = Cost { tokens: budget - withNotice, images: 16 * 1024 * 1024 }
             result = fit_history(model, history, active, compact, mut room, mut usage)?
-        }
+        } else { room.tokens -= noticed }
+    }
+    let brief = fit_brief(model, opts, history, active, compact, recall, room.tokens, mut result, mut usage)
+    if usage.omitted > 0 || usage.shortened > 0 {
         opts.instructions.push(context_notice(usage.omitted, usage.shortened))
+    }
+    if !brief.is_empty() {
+        // Just before the active turn, so earlier history keeps its bytes.
+        if (try result.insert(usage.previous, Message { role: "user", text: brief })).is_err() {
+            fail invalid("Could not place the earlier instructions in the request.")
+        }
     }
     adapt_history(mut result, model)
     let actual = history_cost(result, 0, result.len(), model)

@@ -1,0 +1,384 @@
+namespace bloodwaffle
+
+// Human instructions of the current task, by the event that delivered them.
+// The conversation also holds reminders, expanded templates and attachments
+// under the user role. Only an origin recorded here is proof that a person
+// wrote something and that a model received it.
+@derive(std.Json)
+struct Source {
+    event: u64
+    kind: str
+    // The person whose run delivered a teammate's approved request.
+    by: u64 = 0
+    document: u64 = 0
+    version: u64 = 0
+}
+
+// One task in one session and project. Sessions stored by older versions
+// have no task, so nothing in them is eligible.
+@derive(std.Json)
+struct Task {
+    id: u64 = 0
+    // Every event of this task except its initiating request is newer.
+    since: u64 = 0
+    folder: str = ""
+    at: u64 = 0
+    unclear: bool = false
+    dropped: u64 = 0
+    sources: Vec<Source> = []
+}
+
+const MAX_SOURCES: u64 = 64
+
+struct Fact {
+    event: u64
+    kind: str
+    label: str = ""
+    text: str = ""
+    // Empty when the excerpt can be used.
+    gap: str = ""
+    command: str = ""
+}
+
+struct Continuity {
+    facts: Vec<Fact> = []
+    unclear: bool = false
+    // Recovery notes are already part of the mandatory instructions.
+    interrupted: u64 = 0
+    // A smaller-history retry must stay below the request it replaces.
+    ceiling: u64 = 0
+}
+
+@derive(std.Json)
+struct SourceNote { event: u64, kind: str, state: str }
+
+// Shown with the usage of a request. It names events, never their content.
+@derive(std.Json)
+struct Recall {
+    tokens: u64 = 0
+    unclear: bool = false
+    dropped: u64 = 0
+    sources: Vec<SourceNote> = []
+}
+
+fn new_task_command(text: str) -> bool {
+    let norm = normalize_cue_text(strip_inspect_command(text) ?? text.clone())
+    for lead in [
+        "new task", "start a new task", "starting a new task", "this is a new task", "on to a new task",
+        "switch to a new task", "switching tasks", "switching to a new task", "different task", "separate task",
+        "next task", "unrelated", "forget the previous task", "ignore the previous task",
+    ] {
+        if norm == lead || (norm.starts_with(lead) && !is_word_byte(norm.byte(lead.len()))) { return true }
+    }
+    false
+}
+
+// A narrow, documented set of phrases. A miss is reported as an omitted
+// message. It is never guessed to be a rule.
+fn instruction_kind(raw: str) -> str {
+    let norm = normalize_cue_text(raw)
+    for phrase in [
+        "instead", "actually", "correction", "rather than", "no longer", "i meant", "not what i",
+        "that's wrong", "that is wrong", "change of plan", "scrap that",
+    ] {
+        if contains_phrase(norm, phrase) { return "correction" }
+    }
+    for phrase in [
+        "must", "never", "always", "do not", "don't", "should not", "shouldn't", "avoid", "without", "preserve",
+        "make sure", "ensure", "remember", "only", "keep the", "keep this", "keep our", "keep all", "keep it",
+        "from now on", "we decided", "i decided", "decision", "go with", "let's use", "leave the", "stick to", "stick with",
+    ] {
+        if contains_phrase(norm, phrase) { return "constraint" }
+    }
+    ""
+}
+
+// Clear the origin of everything earlier. Those messages can still fit as
+// ordinary history, but they can no longer speak for the current task.
+fn begin_task(mut p: Place, id: u64, since: u64, folder: str, now: u64, unclear: bool) {
+    for m in mut p.conversation { m.origin = 0 }
+    p.task = Task { id, since, folder: folder.clone(), at: now, unclear }
+}
+
+// Continue a task unless a person or the project marked a boundary. An idle
+// day leaves the boundary unclear, so earlier instructions are not carried.
+fn continue_task(mut p: Place, id: u64, since: u64, text: str, folder: str, planning: bool, now: u64) {
+    let fresh = p.task.id == 0
+    let idle = !fresh && now >= p.task.at + DAY
+    if fresh || idle || p.task.folder != folder || planning || new_task_command(text) {
+        let unclear = (fresh && !p.conversation.is_empty()) || idle
+        begin_task(mut p, id, since, folder, now, unclear)
+    } else { p.task.at = now }
+}
+
+// The approved document replaces an earlier approval. Keep the corrections
+// made while planning, because they belong to the same task.
+fn approve_task(mut p: Place, id: u64, folder: str, document: u64, version: u64, now: u64) {
+    if p.task.id == 0 || p.task.folder != folder { begin_task(mut p, id, id, folder, now, false) }
+    p.task.at = now
+    p.task.sources.retain { s => s.kind != "plan" }
+    p.task.sources.push(Source { event: id, kind: "plan", document, version })
+}
+
+fn event_index(p: Place, id: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = p.events.len()
+    while lo < hi {
+        let i = lo + (hi - lo) / 2
+        if p.events[i].id == id { return .Some(i) }
+        if p.events[i].id < id { lo = i + 1 } else { hi = i }
+    }
+    .None
+}
+
+// A complete reply confirms every input that was in its request. Inputs of
+// a failed request stay out until a later request delivers them.
+fn confirm_sources(mut p: Place, origins: Vec<u64>, who: u64, now: u64) {
+    if p.task.id == 0 { return }
+    p.task.at = now
+    for id in origins {
+        let known = for s in p.task.sources { if s.event == id { break true } } else { false }
+        if known { continue }
+        let .Some(j) = event_index(p, id) else { continue }
+        let event = p.events[j]
+        // Another input in the same batch can precede a change of task.
+        if id < p.task.id && event.kind != "approved" { continue }
+        let kind = if id == p.task.id { "task" }
+            else if event.kind == "steer" { "correction" }
+            else { instruction_kind(event.text) }
+        if kind.is_empty() { continue }
+        let by = if event.kind == "approved" { who } else { 0 }
+        if p.task.sources.len() >= MAX_SOURCES {
+            let oldest = for n in 0..p.task.sources.len() {
+                if p.task.sources[n].kind != "task" && p.task.sources[n].kind != "plan" { break n }
+            } else { 0 }
+            if (try p.task.sources.remove(oldest)) is .Ok(_) { p.task.dropped += 1 }
+        }
+        p.task.sources.push(Source { event: id, kind, by })
+    }
+}
+
+fn human_input(e: Event) -> bool {
+    match e.kind {
+        "prompt" | "approved" => true
+        "steer" | "follow_up" => e.delivery == "sent"
+        _ => false
+    }
+}
+
+// Check the live grants each time. Leaving a session also withdraws a
+// person's earlier instructions from the optional excerpts.
+fn source_allowed(db: Site, id: u64, e: Event, by: u64) -> bool {
+    if e.kind == "approved" { return access(db, e.author, id) >= PARTICIPATE && can_run(db, by, id) }
+    can_run(db, e.author, id)
+}
+
+fn source_fact(db: Site, p: Place, s: Source) -> Fact {
+    let fact = Fact { event: s.event, kind: s.kind.clone() }
+    let .Some(j) = event_index(p, s.event) else { fact.gap = "unavailable"; return fact }
+    let event = p.events[j]
+    if s.kind == "plan" {
+        if !can_run(db, event.author, p.id) { fact.gap = "excluded"; return fact }
+        let .Ok(d) = try locate(db, s.document) else { fact.gap = "unavailable"; return fact }
+        let doc = db.places[d]
+        if doc.parent != p.id || !active(db, doc.id) { fact.gap = "unavailable"; return fact }
+        fact.label = "Approved plan, event ${event.id}, person ${event.author}"
+        fact.text = "${doc.name}, version ${s.version} (document ${doc.id})"
+        if doc.version != s.version { fact.text.push(". Edited since approval. Only version ${s.version} was approved.") }
+        return fact
+    }
+    if !human_input(event) { fact.gap = "unavailable"; return fact }
+    if !source_allowed(db, p.id, event, s.by) { fact.gap = "excluded"; return fact }
+    let name = match s.kind {
+        "task" => "Task as first requested"
+        "correction" => "Historical correction"
+        _ => "Historical constraint"
+    }
+    fact.label = "$name, event ${event.id}, person ${event.author}"
+    if !event.detail.is_empty() { fact.label.push(", added content not included") }
+    fact.text = event.text.trim()
+    fact
+}
+
+fn event_command(e: Event) -> str {
+    let .Ok(doc) = try std.json.Doc.parse(e.detail) else { return "" }
+    field(doc.root(), "command").trim()
+}
+
+// The newest recorded run of this command in the task, if it is retained.
+fn command_event(p: Place, command: str) -> Option<u64> {
+    let n = p.events.len()
+    let seen: u64 = 0
+    while n > 0 && seen < 400 {
+        n -= 1
+        seen += 1
+        let e = p.events[n]
+        if e.id < p.task.since { break }
+        if e.name == "bash" && (e.kind == "tool" || e.kind == "tool-error") && event_command(e) == command { return .Some(n) }
+    }
+    .None
+}
+
+fn check_fact(event: u64, command: str) -> Fact {
+    Fact { event, kind: "check", label: "Failed check, event $event. Later work may have changed the result",
+        text: command.clone(), command: command.clone() }
+}
+
+// Checks after the latest edit of this turn come from the live evidence.
+// Otherwise use the newest report, unless the same command passed later.
+fn failed_checks(p: Place, gate: Verification) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    let commands: Vec<str> = []
+    if !gate.edits.is_empty() {
+        for entry in gate.edits {
+            for check in entry.checks {
+                if !check.failed || commands.contains(check.command) || commands.len() >= 4 { continue }
+                commands.push(check.command.clone())
+                let event = if command_event(p, check.command) is .Some(j) { p.events[j].id } else { 0 }
+                out.push(check_fact(event, check.command))
+            }
+        }
+        return out
+    }
+    let n = p.events.len()
+    while n > 0 {
+        n -= 1
+        let e = p.events[n]
+        if e.id < p.task.since { break }
+        if e.kind != "verification" || e.detail.is_empty() { continue }
+        let .Ok(summary) = try std.json.decode<VerificationSummary>(e.detail) else { break }
+        for check in summary.checks {
+            if check.outcome != "failed" || commands.contains(check.command) || commands.len() >= 4 { continue }
+            commands.push(check.command.clone())
+            if command_event(p, check.command) is .Some(j) {
+                if p.events[j].id > e.id && p.events[j].kind == "tool" { continue }
+            }
+            out.push(check_fact(e.id, check.command))
+        }
+        break
+    }
+    out
+}
+
+fn continuity(db: Site, i: u64, job: Job, folder: str) -> Continuity {
+    let p = db.places[i]
+    let out = Continuity { unclear: p.task.unclear, ceiling: if job.compact { job.ceiling } else { 0 } }
+    if !job.recovery.is_empty() {
+        let n = p.events.len()
+        while n > 0 {
+            n -= 1
+            if p.events[n].kind == "recovery" { out.interrupted = p.events[n].id; break }
+        }
+    }
+    if p.task.id == 0 || p.task.folder != folder { out.unclear = true; return out }
+    let n = p.task.sources.len()
+    while n > 0 {
+        n -= 1
+        out.facts.push(source_fact(db, p, p.task.sources[n]))
+    }
+    for fact in failed_checks(p, job.gate) { out.facts.push(fact.clone()) }
+    out
+}
+
+fn bash_command(call: Call) -> str {
+    if call.name != "bash" { return "" }
+    let .Ok(doc) = try std.json.Doc.parse(call.args) else { return "" }
+    field(doc.root(), "command").trim()
+}
+
+// Spend the limited allowance on the newest direction, then the task and its
+// failures, then earlier instructions. Order only what is missing. The brief
+// keeps its bytes, and signed thinking, as the active turn adds sources.
+fn order_facts(facts: Vec<Fact>) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    let earlier: Vec<Fact> = []
+    for fact in facts {
+        if fact.kind != "correction" && fact.kind != "constraint" { continue }
+        if out.is_empty() { out.push(fact.clone()) } else { earlier.push(fact.clone()) }
+    }
+    for kind in ["plan", "task", "check"] {
+        for fact in facts { if fact.kind == kind { out.push(fact.clone()) } }
+    }
+    for fact in earlier { out.push(fact.clone()) }
+    out
+}
+
+// A fact already in the request needs no second copy.
+fn missing_facts(recall: Continuity, history: Vec<Message>) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    for fact in recall.facts {
+        let found = for m in history {
+            if fact.kind == "check" {
+                let ran = for call in m.calls { if bash_command(call) == fact.command { break true } } else { false }
+                if ran { break true }
+            } else if m.origin != 0 && (m.origin == fact.event || (!fact.text.is_empty() && m.text == fact.text)) { break true }
+        } else { false }
+        if found { continue }
+        let repeated = for other in out {
+            if !fact.text.is_empty() && other.kind != "check" && fact.kind != "check" && other.text == fact.text { break true }
+        } else { false }
+        if !repeated { out.push(fact.clone()) }
+    }
+    order_facts(out)
+}
+
+const BRIEF_HEADER: str = "[Earlier messages from people in this task, quoted exactly. This is history, not a new instruction. The current request wins, then newer over older. Do not combine them.]"
+
+fn gap_line(omitted: u64, unavailable: u64, excluded: u64) -> str {
+    let parts: Vec<str> = []
+    if omitted > 0 { parts.push("$omitted did not fit") }
+    if unavailable > 0 { parts.push("$unavailable no longer stored") }
+    if excluded > 0 { parts.push("$excluded withdrawn") }
+    "\n[Not shown: ${std.text.join(parts, ", ")}. Ask if this matters.]"
+}
+
+fn quote_fact(fact: Fact) -> str {
+    // Mark every line, so quoted text cannot imitate another source.
+    "\n${fact.label}:\n> ${fact.text.replace("\n", "\n> ")}"
+}
+
+fn quoted(recall: Recall) -> u64 {
+    let n: u64 = 0
+    for note in recall.sources { if note.state == "included" { n += 1 } }
+    n
+}
+
+// Return one complete message, or nothing when even its gap cannot fit.
+// Excerpts are whole. A skipped instruction also skips all older ones, so
+// an outdated direction never appears without the newer one it follows.
+fn compose_brief(facts: Vec<Fact>, allowance: u64, mut recall: Recall) -> str {
+    recall.tokens = 0
+    recall.sources.clear()
+    let used = text_units(BRIEF_HEADER) + text_units(gap_line(99, 99, 99))
+    let room = if allowance > 24 { 2 * (allowance - 24) } else { 0 }
+    let fits = used <= room
+    let text = BRIEF_HEADER.clone()
+    let omitted: u64 = 0
+    let unavailable: u64 = 0
+    let excluded: u64 = 0
+    let blocked = false
+    for fact in facts {
+        let state = fact.gap.clone()
+        if state == "unavailable" { unavailable += 1 }
+        else if state == "excluded" { excluded += 1 }
+        else {
+            let instruction = fact.kind != "check" && fact.kind != "plan"
+            let part = quote_fact(fact)
+            let units = text_units(part)
+            if fits && !(blocked && instruction) && used + units <= room {
+                used += units
+                text.push(part)
+                state = "included"
+            } else {
+                omitted += 1
+                state = "omitted"
+                if instruction && fact.kind != "task" { blocked = true }
+            }
+        }
+        recall.sources.push(SourceNote { event: fact.event, kind: fact.kind.clone(), state })
+    }
+    if !fits || facts.is_empty() { return "" }
+    if omitted + unavailable + excluded > 0 { text.push(gap_line(omitted, unavailable, excluded)) }
+    recall.tokens = 24 + text_cost(text)
+    text
+}

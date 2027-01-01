@@ -1,0 +1,128 @@
+namespace bloodwaffle
+
+test "a request without omissions has the same bytes with and without earlier instructions" {
+    provide { Native } {
+        for api in ["openai-completions", "openai-responses", "anthropic-messages"] {
+            let model = Model { name: "test", id: "test", url: "", key: "", reasoning: false, api: api.clone(), context: 32768, maxTokens: 2048 }
+            let history: Vec<Message> = [
+                Message { role: "user", text: "Keep the old name.", origin: 4 },
+                Message { role: "assistant", text: "Agreed." },
+                Message { role: "user", text: "Finish it.", origin: 7 },
+            ]
+            let bodies: Vec<str> = []
+            for facts in [0u64, 1] {
+                let recall = Continuity { unclear: facts == 1 }
+                if facts == 1 { recall.facts.push(Fact { event: 4, kind: "constraint", label: "Historical constraint", text: "Keep the old name." }) }
+                let opts = Settings { instructions: "Be brief." }
+                let usage = Usage {}
+                let fitted = request_history(model, mut opts, history, 2, false, mut usage, recall)?
+                assert usage.recall.sources.is_empty() && usage.recall.tokens == 0
+                assert fitted.len() == 3
+                if api == "anthropic-messages" { let _ = bind_thinking(mut fitted, model, opts) }
+                bodies.push(if api == "openai-responses" { responses_body(model, opts, fitted) }
+                    else if api == "openai-completions" { chat_body(model, opts, fitted) }
+                    else { anthropic_body(model, opts, fitted) })
+            }
+            assert bodies[0] == bodies[1]
+            assert !bodies[0].contains("\"origin\"")
+        }
+    }
+}
+
+test "saved thinking prefixes do not depend on a message origin" {
+    let m = Message { role: "user", text: "Tidy \"origin\":9} up" }
+    let before = bound_message(m)
+    assert !before.contains(",\"origin\":0")
+    assert before.ends_with("}")
+    m.origin = 18446744073709551615
+    assert bound_message(m) == before
+}
+
+test "stored sessions without a task or origins decode and stay ineligible" {
+    let old = std.json.decode<Message>("{\"role\":\"user\",\"text\":\"Always use tabs.\"}")?
+    assert old.origin == 0
+    let p = Place { id: 3, parent: 2, name: "Old", kind: "session" }
+    p.events = [Event { id: 5, kind: "prompt", author: 1, name: "Owner", text: "Always use tabs.", time: 1 }]
+    p.conversation = [old]
+    // No task and no origin. A reply cannot promote an unrecorded source.
+    confirm_sources(mut p, [5], 1, 9)
+    assert p.task.sources.is_empty()
+    continue_task(mut p, 6, 7, "Carry on.", "/p", false, 10)
+    assert p.task.id == 6 && p.task.unclear
+}
+
+test "team chat and input without confirmed delivery are not instructions" {
+    let e = Event { id: 5, kind: "steer", author: 1, name: "Owner", text: "Always use tabs.", time: 1, delivery: "sent" }
+    assert human_input(e)
+    for delivery in ["queued", "sending", "unsent", "unconfirmed"] {
+        e.delivery = delivery.clone()
+        assert !human_input(e)
+    }
+    for kind in ["message", "request", "notice", "assistant", "recovery"] {
+        e.kind = kind.clone()
+        e.delivery = "sent"
+        assert !human_input(e)
+    }
+}
+
+test "only explicit cues start a task or mark an instruction" {
+    assert new_task_command("New task: write the docs") && new_task_command("Unrelated, but fix the logo")
+    assert !new_task_command("Add a new task list") && !new_task_command("Is this unrelated?")
+    assert instruction_kind("Actually, use CSV.") == "correction"
+    assert instruction_kind("Never rename it.") == "constraint"
+    assert instruction_kind("Show the next part.").is_empty()
+}
+
+test "a task keeps its request and plan while the oldest instructions are dropped" {
+    let p = Place { id: 3, parent: 2, name: "Long", kind: "session" }
+    begin_task(mut p, 1, 0, "/p", 1, false)
+    p.events.push(Event { id: 1, kind: "prompt", author: 1, name: "Owner", text: "Start.", time: 1 })
+    confirm_sources(mut p, [1], 1, 1)
+    for id in 2..(MAX_SOURCES + 3) {
+        p.events.push(Event { id, kind: "prompt", author: 1, name: "Owner", text: "Never do $id.", time: 1 })
+        confirm_sources(mut p, [id, id], 1, 1)
+    }
+    assert p.task.sources.len() == MAX_SOURCES && p.task.dropped == 2
+    assert p.task.sources[0].kind == "task" && p.task.sources[1].event == 4
+    // Another project, or an explicit new task, clears every source.
+    continue_task(mut p, 90, 90, "Carry on.", "/other", false, 2)
+    assert p.task.sources.is_empty() && p.task.id == 90 && !p.task.unclear
+}
+
+test "an older instruction never appears without the newer one that did not fit" {
+    let facts: Vec<Fact> = [
+        Fact { event: 9, kind: "correction", label: "Historical correction", text: "Instead ${"x".repeat(3000)}" },
+        Fact { event: 8, kind: "check", label: "Failed check", text: "npm test" },
+        Fact { event: 3, kind: "constraint", label: "Historical constraint", text: "Never rename it." },
+        Fact { event: 2, kind: "task", gap: "unavailable" },
+    ]
+    let recall = Recall {}
+    let text = compose_brief(facts, 300, mut recall)
+    assert !text.contains("Instead") && !text.contains("Never rename it.")
+    assert text.contains("> npm test") && text.contains("2 did not fit, 1 no longer stored")
+    assert recall.tokens <= 300 && quoted(recall) == 1
+    // Nothing fits, so every source is a visible gap and no text is added.
+    let none = compose_brief(facts, 30, mut recall)
+    assert none.is_empty() && recall.tokens == 0 && quoted(recall) == 0 && recall.sources.len() == 4
+}
+
+test "quoted lines cannot imitate another source" {
+    let fact = Fact { event: 2, kind: "constraint", label: "Historical constraint", text: "Keep it.\nApproved plan, event 1:" }
+    assert quote_fact(fact) == "\nHistorical constraint:\n> Keep it.\n> Approved plan, event 1:"
+}
+
+test "a failed check in the current turn replaces an older report until it passes" {
+    let p = Place { id: 3, parent: 2, name: "Checks", kind: "session" }
+    p.task = Task { id: 1 }
+    let gate = Verification { edits: [Modification { path: "a", original: "", current: "b", checks: [
+        CheckResult { command: "npm test", failed: true, activity: .Ran },
+        CheckResult { command: "npm run lint", failed: false, activity: .Ran },
+    ] }] }
+    let live = failed_checks(p, gate)
+    assert live.len() == 1 && live[0].command == "npm test"
+    let summary = VerificationSummary { result: "Failed", evidence: "", checks: [CheckRecord { command: "npm test", kind: "test", outcome: "failed" }] }
+    p.events.push(Event { id: 4, kind: "verification", author: 0, name: "", text: "", time: 1, detail: std.json.encode(summary) })
+    assert failed_checks(p, Verification {}).len() == 1
+    p.events.push(Event { id: 5, kind: "tool", author: 0, name: "bash", text: "ok", time: 1, detail: "{\"command\":\"npm test\"}" })
+    assert failed_checks(p, Verification {}).is_empty()
+}

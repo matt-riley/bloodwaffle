@@ -34,6 +34,13 @@ fn thinking_options(model: Model, level: str) -> str {
     ",\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":${q(level)}}"
 }
 
+// The origin is a local reference that no provider sees. Leave it out of the
+// chain, which must also match prefixes saved before origins existed.
+fn bound_message(m: Message) -> str {
+    let encoded = std.json.encode(m)
+    "${encoded[0..encoded.len() - ",\"origin\":${m.origin}}".len()]}}"
+}
+
 // The signature on each thinking block also depends on the earlier input.
 // Compute the chain on the fitted, adapted copy. Removing one invalid block
 // changes the chain for all later blocks, including after a restart.
@@ -45,7 +52,7 @@ fn bind_thinking(mut history: Vec<Message>, model: Model, opts: Settings) -> str
     for m in mut history {
         if m.provider != model.scope || opts.thinking == "off" || m.prefix != prefix { m.thinking.clear() }
         m.prefix = ""
-        prefix = fingerprint("$prefix${std.json.encode(m)}")
+        prefix = fingerprint("$prefix${bound_message(m)}")
     }
     prefix
 }
