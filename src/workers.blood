@@ -587,8 +587,12 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                         j.reminderRevision = ""
                         j.diagnosis = Diagnosis {}
                     } else {
-                        let note = j.diagnosis.pendingNote.clone()
-                        j.diagnosis = Diagnosis { pendingNote: note }
+                        // Keep the in-flight provider prefix and the keys needed to retire it.
+                        j.diagnosis = Diagnosis {
+                            pendingNote: j.diagnosis.pendingNote.clone(),
+                            advisoryKey: j.diagnosis.advisoryKey.clone(),
+                            advisoryKind: j.diagnosis.advisoryKind,
+                        }
                     }
                     if narrow && j.purpose != .Inspect {
                         j.purpose = .Inspect
@@ -655,6 +659,11 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     job.flow.progress = ""
 }
 
+fn diagnose_recorded_tool(place: Place, mut job: Job, call: Call, opts: Settings) needs { Native } {
+    let result = place.conversation[place.conversation.len() - 1]
+    diagnosis_tool_result(mut job.diagnosis, call, result.text, result.error, opts, job.gate)
+}
+
 fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random } {
     let call = job.tools[job.next].clone()
     job.flow.tool = call.name.clone()
@@ -673,8 +682,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             record_tool(mut db, i, mut job, "Output limits changed during the search. Retry.", true, now)
         } else {
             record_tool(mut db, i, mut job, result.text, result.failed, now)
-            let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
-            diagnosis_tool_result(mut job.diagnosis, call, safe, result.failed, opts, job.gate)
+            diagnose_recorded_tool(db.places[i], mut job, call, opts)
         }
         return true
     }
@@ -764,17 +772,13 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         .Ok(msg) => {
             if !msg.written.is_empty() { note_run_file(mut db.places[i].lastRun, opts.folder, msg.written) }
             record_tool(mut db, i, mut job, msg.text, false, now, msg.fullRead)
-            let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
-            diagnosis_tool_result(mut job.diagnosis, call, safe, false, opts, job.gate)
         }
         .Err(e) => {
             record_tool(mut db, i, mut job, e.error, true, now)
-            if e.status != 403 {
-                let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
-                diagnosis_tool_result(mut job.diagnosis, call, safe, true, opts, job.gate)
-            }
+            if e.status == 403 { return true }
         }
     }
+    diagnose_recorded_tool(db.places[i], mut job, call, opts)
     true
 }
 

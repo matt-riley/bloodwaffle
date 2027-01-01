@@ -4,6 +4,7 @@ namespace bloodwaffle
 // edit and cover the affected path. An exit code never proves correctness.
 struct CheckResult {
     command: str
+    manifestHash: str = ""
     kind: str = ""
     source: str = ""
     reason: str = ""
@@ -163,6 +164,45 @@ fn go_package(path: str, files: Vec<str>, opts: Settings, dir: str) -> str needs
     ""
 }
 
+// A script name alone says nothing about which config ran. Inspect only the
+// manifest sampled on both sides of this command. Never run or report its text.
+fn config_manifest(command: str) -> str {
+    if command.len() > 1024 || command.contains("\n") || command.contains("\r") { return "" }
+    let text = command.clone()
+    if text.starts_with("cd ") {
+        let .Ok(parts) = try std.text.split_once(text, "&&") else { return "" }
+        text = parts.after.trim()
+    }
+    let words = std.text.split_whitespace(text)
+    if !pkg_script(words, "lint") && !pkg_script(words, "check") && !pkg_script(words, "format:check") { return "" }
+    let scope = check_scope(command)
+    if scope.is_empty() { "package.json" } else { "$scope/package.json" }
+}
+
+fn sampled_manifest_hash(manifest: str, start: Sample, now: Sample) -> str {
+    if manifest.is_empty() { return "" }
+    let hash = for stamp in start.files {
+        if stamp.path == manifest { break stamp.hash.clone() }
+    } else { return "" }
+    let stable = for stamp in now.files {
+        if stamp.path == manifest { break stamp.hash == hash }
+    } else { false }
+    if stable { hash } else { "" }
+}
+
+fn config_script(command: str, opts: Settings, dir: str, hash: str) -> str needs { Native, std.sys.Fs } {
+    if !opts.coding.read || hash.is_empty() { return "" }
+    let manifest = config_manifest(command)
+    if manifest.is_empty() { return "" }
+    let words = std.text.split_whitespace(command)
+    let .Some(body) = source_text(opts.folder, manifest, dir) else { return "" }
+    if fingerprint(body) != hash { return "" }
+    let .Ok(doc) = try std.json.Doc.parse(body) else { return "" }
+    let .Some(scripts) = doc.root().get("scripts") else { return "" }
+    let script = field(scripts, words[words.len()-1])
+    if script.len() <= 1024 { script } else { "" }
+}
+
 fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Settings, dir: str, call: Call, output: str,
     mut observed: Vec<Observation>, cancelled: std.sync.Atomic<bool>) -> ShellOutcome needs { Native, std.sys.Fs } {
     let outcome = ShellOutcome { callKey: diag_call_key(call), failed }
@@ -203,12 +243,14 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
         let uncertain = !broken && tests && !(summary is .Ran)
         outcome.failed = broken
         outcome.uncertain = uncertain
-        if !broken && !uncertain && !command.is_empty() {
+        if !command.is_empty() {
             outcome.recognised = true
             outcome.commandKey = diag_command_key(command)
         }
         return outcome
     }
+    let manifestHash = sampled_manifest_hash(config_manifest(command), start, now)
+    let script = config_script(command, opts, dir, manifestHash)
     let files: Vec<str> = []
     for file in now.files { files.push(file.path.clone()) }
     // Config files can be outside the set of changed code files.
@@ -219,7 +261,7 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
     let relevantParts: Vec<str> = []
     for entry in mut gate.edits {
         if cancelled.load(.Relaxed) { outcome.partial = true; return outcome }
-        let matched = match_check(command, entry.path, files, opts.checks, opts.trusted)
+        let matched = match_check(command, entry.path, files, opts.checks, opts.trusted, script)
         if matched.kind.is_empty() { continue }
         let hash = disk_hash("${opts.folder}/${entry.path}") ?? ""
         if hash != entry.current { continue }
@@ -240,6 +282,9 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
             continue
         }
         entry.checks.push(CheckResult { command: command.clone(), kind: matched.kind.clone(),
+            manifestHash: if matched.source == "builtin" && !script.is_empty() && !tool_config_kind(entry.path).is_empty() {
+                manifestHash.clone()
+            } else { "" },
             source: matched.source.clone(), reason: matched.reason.clone(),
             identity: matched.identity.clone(), matched: matched.matched.clone(),
             failed: unsuccessful, activity })
@@ -260,6 +305,12 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
 fn add_summary(mut list: Vec<str>, value: str) {
     if list.len() >= 16 || list.contains(value) { return }
     list.push(clip(value, 256))
+}
+
+fn quoted_paths(paths: Vec<str>) -> str {
+    let quoted: Vec<str> = []
+    for path in paths { quoted.push(q(path)) }
+    std.text.join(quoted, ", ")
 }
 
 fn add_check_record(mut list: Vec<CheckRecord>, rec: CheckRecord) {
@@ -316,11 +367,8 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
     let reports: Vec<str> = []
     let records: Vec<CheckRecord> = []
     let unsupported: Vec<str> = []
-    let unsupportedRaw: Vec<str> = []
     let pending: Vec<str> = []
-    let pendingRaw: Vec<str> = []
     let staticOnly: Vec<str> = []
-    let staticOnlyRaw: Vec<str> = []
     let debug: Vec<str> = []
     let review: Vec<ReviewRecord> = []
     let reviewCases: Vec<ReviewCase> = []
@@ -349,7 +397,9 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
         let broken = false
         let validChecks: Vec<CheckResult> = []
         for check in entry.checks.clone() {
-            let current = match_check(check.command, path, catalog.files, opts.checks, opts.trusted)
+            let script = config_script(check.command, opts, dir, check.manifestHash)
+            if !check.manifestHash.is_empty() && script.is_empty() { continue }
+            let current = match_check(check.command, path, catalog.files, opts.checks, opts.trusted, script)
             let legacy = check.identity.is_empty() && check.kind.is_empty()
             if current.kind.is_empty() && !(!opts.coding.read && check.source == "builtin") { continue }
             if !legacy && !current.kind.is_empty() &&
@@ -359,7 +409,7 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
             let reason = if current.reason.is_empty() { check.reason.clone() } else { current.reason.clone() }
             let identity = if current.identity.is_empty() { check.identity.clone() } else { current.identity.clone() }
             let matched = if current.matched.is_empty() { check.matched.clone() } else { current.matched.clone() }
-            validChecks.push(CheckResult { command: check.command.clone(), kind, source, reason,
+            validChecks.push(CheckResult { command: check.command.clone(), manifestHash: check.manifestHash.clone(), kind, source, reason,
                 identity, matched, failed: check.failed, activity: check.activity })
         }
         entry.checks = validChecks
@@ -402,6 +452,8 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
                 add_check_record(mut records, record)
             }
         }
+        // A syntax pass can change the next reminder without changing the file.
+        revisions.push(":$tested:$staticPassed:$broken")
         if broken { failed = true }
         if review_file(path) {
             if !entry.baselineKnown { gate.partial = true }
@@ -436,8 +488,7 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
                 continue
             }
             staticGap += 1
-            add_summary(mut staticOnly, q(path))
-            add_summary(mut staticOnlyRaw, path)
+            add_summary(mut staticOnly, path)
             if !affectedPaths.contains(path) { affectedPaths.push(path.clone()) }
             let hint = check_hint(path, catalog.files, opts.checks, opts.trusted)
             if !hint.is_empty() {
@@ -453,13 +504,11 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
         }
         let hint = check_hint(path, catalog.files, opts.checks, opts.trusted)
         if hint.is_empty() && !broken {
-            add_summary(mut unsupported, q(path))
-            add_summary(mut unsupportedRaw, path)
+            add_summary(mut unsupported, path)
             continue
         }
         remaining += 1
-        add_summary(mut pending, q(path))
-        add_summary(mut pendingRaw, path)
+        add_summary(mut pending, path)
         if !affectedPaths.contains(path) { affectedPaths.push(path.clone()) }
         if !hint.is_empty() {
             add_summary(mut hints, hint.clone())
@@ -481,16 +530,16 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
             add_affected_suggestions(mut suggestions, mut hints, graph, catalog, opts)
         }
     }
-    if !unsupported.is_empty() { reports.push("No recognised check · ${std.text.join(unsupported, ", ")}") }
+    if !unsupported.is_empty() { reports.push("No recognised check · ${quoted_paths(unsupported)}") }
     let report = std.text.join(reports, "\n")
     if staticGap > 0 {
         if !report.is_empty() { report.push("\n") }
-        report.push("Static checks only, no tests ran · ${std.text.join(staticOnly, ", ")}")
+        report.push("Static checks only, no confirmed test results · ${quoted_paths(staticOnly)}")
         if staticGap > staticOnly.len() { report.push(" and ${staticGap - staticOnly.len()} more") }
     }
     if remaining > 0 {
         if !report.is_empty() { report.push("\n") }
-        report.push("Unverified · ${std.text.join(pending, ", ")}")
+        report.push("Unverified · ${quoted_paths(pending)}")
         if remaining > pending.len() { report.push(" and ${remaining - pending.len()} more") }
     }
     if !debug.is_empty() { report.push("\nReview debug markers · ${std.text.join(debug, ", ")}") }
@@ -516,9 +565,9 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
         evidence,
         checks: records,
         suggestions: suggestions,
-        unverified: pendingRaw,
-        staticOnly: staticOnlyRaw,
-        unsupported: unsupportedRaw,
+        unverified: pending.clone(),
+        staticOnly: staticOnly.clone(),
+        unsupported,
         debug: debug.clone(),
         review: review.clone(),
         partial: isPartial,
