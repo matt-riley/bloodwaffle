@@ -178,6 +178,30 @@ test("attachment totals below, at and above 4 MiB include reads still in flight"
   ]);
 });
 
+test("Inspect attaches a project file without changing the audience", async (t) => {
+  const { page, folder } = await ownerPage(t);
+  await writeFile(join(folder, "note.txt"), "A project note");
+  await click(page, "Ask agent");
+  await click(
+    page.getByRole("menu", { name: "Audience" }),
+    "Inspect · Read-only",
+  );
+  await click(page, "Attach files");
+  await click(page, "Browse project files");
+  await click(page, "note.txt");
+  await click(page, "Attach to prompt");
+  await page.locator("#attachment button").waitFor();
+  await page.locator("#prompt").fill("Read the note");
+  const sent = apiResponse(page, "prompt");
+  await click(page, "Send");
+  const body = (await sent).request().postDataJSON();
+  assert.equal(body.purpose, "inspect");
+  assert.deepEqual(
+    body.files.map((file) => file.path),
+    ["note.txt"],
+  );
+});
+
 test("attachment limit covers earlier selections and concurrent file reads", async (t) => {
   const { page, folder } = await ownerPage(t);
   await writeFile(join(folder, "project.png"), Buffer.alloc(1800 * 1024));

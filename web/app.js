@@ -6906,7 +6906,7 @@ async function changes(commit = "", path = "") {
         !pendingSends.has(selected) &&
         !$("#composer").hidden &&
         !item().running &&
-        mode === "prompt" &&
+        promptMode() &&
         !modeTurn;
       updateReference = patchReview(el, r, {
         read,
@@ -7057,7 +7057,7 @@ function files() {
       controls.className = "file-actions";
       controls.innerHTML =
         button("download", "Download", "down", path, "outline") +
-        (!$("#composer").hidden && !item()?.running && mode === "prompt"
+        (!$("#composer").hidden && !item()?.running && promptMode()
           ? button("attach-path", "Attach to prompt", "plus", path, "outline")
           : "");
       preview.append(controls);
@@ -9167,7 +9167,7 @@ prompt.addEventListener("blur", clearSuggestions);
 $("#mentions").onpointerdown = (e) => e.preventDefault();
 prompt.addEventListener("input", () => {
   clearSuggestions();
-  if (!worker(item()) || item().running || mode !== "prompt") return;
+  if (!worker(item()) || item().running || !promptMode()) return;
   const value = prompt.value.slice(0, prompt.selectionStart);
   const match =
     /^\/([^\s/]*)$/.exec(value) || /(?:^|\s)@([^\s@]*)$/.exec(value);
