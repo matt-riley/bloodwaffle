@@ -1,0 +1,295 @@
+[20] tool exec call: await eval(load("r"))(["cat mac/Swift/Services/ProjectTransfers.swift","cat mac/Swift/NativeIntegration/PromptFiles.swift","rg -n 'struct AttachmentTarget|func attachmentTarget|func attachLocal|func openChanges|var showingEditor|var editorFocused|var window:|var canUseWorkSurface|var editing|var closeBlocked|var canConfigure' mac/Swift/Stores -A14","rg -n 'ChangesButton|ChangesView\\(|\\.sheet\\(|settings\\.window|window\\?' mac/Swift/Views/{Workspace*,SettingsView,ProjectFileEditor}.swift","cat package.json","ls mac/Swift","head -100 tests/ci-native.mjs","ls ../windows | rg 'sh$'"])
+
+[21] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+import Darwin
+import Foundation
+
+package struct DownloadCollision: LocalizedError {
+    package var errorDescription: String? { "This file already exists. Choose a different name to download a new file." }
+}
+
+// Only URLs chosen explicitly by the user go through this loader. Never
+// turn a folder from a remote server into a path to read on this Mac.
+package enum LocalImport {
+    package static let limit = 4 * 1024 * 1024
+
+    package static func read(_ url: URL, reserve: (@MainActor @Sendable (Int) throws -> Void)? = nil) async throws -> Data {
+        guard url.isFileURL, url.host?.isEmpty != false || url.host == "localhost" else {
+            throw ClientError.rejected("Choose a local file.")
+        }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw ClientError.rejected("Choose a readable file without links.") }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? input.close() }
+        var attributes = stat()
+        guard fstat(fd, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFREG,
+              (0...Int64(limit)).contains(attributes.st_size) else {
+            throw ClientError.rejected("Choose a regular file of up to 4 MiB.")
+        }
+        try await reserve?(Int(attributes.st_size))
+        try Task.checkCancellation()
+        let data = try input.read(upToCount: limit + 1) ?? Data()
+        guard data.count == attributes.st_size else {
+            throw ClientError.rejected("The file changed while reading. Choose it again.")
+        }
+        if reserve != nil { <truncated omitted_approx_tokens="6999" /> integration tests for Bloodwaffle",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "build": "node scripts/build.mjs",
+    "build:mac": "sh scripts/mac.sh --build-cli",
+    "test:browser": "node --test tests/browser/*.test.mjs",
+    "format:check": "prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' 'tests/browser/*.mjs' package.json",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "devDependencies": {
+    "@actions/expressions": "0.3.62",
+    "playwright": "1.63.0",
+    "prettier": "3.10.3",
+    "yaml": "2.9.1"
+  }
+}
+
+App
+Editing
+Models
+NativeIntegration
+Package.resolved
+Package.swift
+Services
+Stores
+Views
+
+import { describe } from "node:test";
+
+// Compile once before any fixture starts its deadlines. Each test owns its
+// server, workspace and proxy. Keep the local native entry point serial.
+if (!process.env.BW_NATIVE_EXECUTABLE) await import("./native-build.mjs");
+describe("native integration", { concurrency: 3 }, async () => {
+  await import("./native.mjs");
+});
+
+adapt.sh
+anchor.sh
+ax02.sh
+ax03.sh
+axInt02.sh
+axread.sh
+axread2.sh
+axread3.sh
+axread4.sh
+axsmall.sh
+bottom.sh
+build.sh
+build02.sh
+byedge.sh
+captureHit.sh
+chunk.sh
+direct.sh
+eager.sh
+edge.sh
+editor04.sh
+editor04exact.sh
+file04.sh
+fixed.sh
+frame.sh
+front.sh
+frontsmall.sh
+git04.sh
+initial.sh
+inspect.sh
+isolate.sh
+jump.sh
+layout.sh
+long03.sh
+marker.sh
+markerDiag.sh
+middle.sh
+noanchor.sh
+observe.sh
+observed.sh
+ordered.sh
+pair.sh
+pair04.sh
+pairterm04.sh
+perrow.sh
+planAx03.sh
+precise.sh
+prefix.sh
+prefixsmall.sh
+prime.sh
+relinquish.sh
+results.sh
+search.sh
+select03.sh
+selectkey03.sh
+sentinel.sh
+short.sh
+sibling03.sh
+tabs04.sh
+term04.sh
+term04probe.sh
+timed.sh
+triple.sh
+twin.sh
+typebase.sh
+typecheck.sh
+typed.sh
+typeflip.sh
+
+[22] tool exec call: await eval(load("r"))(["cat tests/native-build.mjs","cat mac/Swift/Package.swift","cat ../windows/editor04exact.sh | head -55","cat mac/Swift/NativeIntegration/FileTransfers.swift | head -172","sed -n '1358,1428p' mac/Swift/Stores/WorkspaceStore.swift","rg -n 'struct AttachmentTarget|var draft:' mac/Swift -A14","rg -n 'navigation|attachment|transfer|route' tests/native.mjs","head -90 scripts/mac.sh"])
+
+[23] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { join, resolve } from "node:path";
+import { swiftInputs } from "./native-inputs.mjs";
+
+// Always discover inputs from the source graph, even on a cache hit.
+const sourceEnv = { ...process.env };
+delete sourceEnv.BW_NATIVE_CORE;
+
+// The NativeIntegration product links its tests with WaffleCore.
+const args = [
+  "--sdk",
+  "macosx",
+  "swift",
+  "build",
+  "--package-path",
+  "mac/Swift",
+  "--disable-automatic-resolution",
+  "--configuration",
+  "release",
+  "--arch",
+  "arm64",
+  "--product",
+  "NativeIntegration",
+  // Debug info for the long test bodies more than doubles their compile.
+  // scripts/mac.sh passes the same, so neither build invalidates WaffleCore.
+  "-debug-info-format",
+  "none",
+];
+
+// Package.swift decides which files these are, so ask SwiftPM. App-only views
+// are not inputs.
+function inputs() {
+  const manifest = JSON.parse(
+    execFileSync(
+      "xcrun",
+      ["swift", "package", "--package-path", "mac/Swift", "dump-package"],
+      { encoding: "utf8", env: sourceEnv },
+    ),
+  );
+  return [
+    "mac/Swift/Package.swift",
+    "mac/Swift/Package.resolved",
+    ...swiftInputs(manifest, "mac/Swift", "NativeIntegration"),
+  ];
+}
+
+// scripts/mac.sh exports the module and its archive together. The UI key
+// covers the app sources and toolchain, independently of harness edits.
+function cachedCore() {
+  const { BW_SWIFT_CACHE: cache, BW_SWIFT_CACHE_KEY: key } = sourceEnv;
+  if (!cache || !/^[a-f0-9]{64}$/.test(key)) return;
+  const dir = resolve(cache, "core", key);
+  try {
+    const <truncated omitted_approx_tokens="6124" />th build/ghostty \
+    --disable-automatic-resolution "$@"
+}
+# No dSYM ships, so skip debug info. The native harness passes the same flag,
+# which lets the two builds share WaffleCore (tests/native-build.mjs).
+swift_build() {
+  swift_package build -debug-info-format none -c release --arch "$arch" \
+    --product WaffleUI "$@"
+}
+# The app archive alone cannot satisfy 'import WaffleCore' on a fresh runner.
+# Keep just the module and its objects, never SwiftPM's path-dependent build state.
+cache_core() {
+  core="$BW_SWIFT_CACHE/core/$BW_SWIFT_CACHE_KEY"
+  mkdir -p "$core" || return 1
+  if [ -f "$products/Modules/WaffleCore.swiftmodule" ]; then
+    module="$products/Modules/WaffleCore.swiftmodule"
+    set -- "$products"/WaffleCore.build/*.o
+  else
+    # Swift Build emits a module directory and a single object per target.
+    module="$products/WaffleCore.swiftmodule/$arch-apple-macos.swiftmodule"
+    set -- "$products/WaffleCore.o"
+  fi
+  cp "$module" "$core/WaffleCore.swiftmodule" &&
+    xcrun libtool -static -o "$core/libWaffleCore.a" "$@" &&
+    (cd "$core" && shasum -a 256 WaffleCore.swiftmodule libWaffleCore.a > checksums)
+}
+products=
+if [ -n "${BW_SWIFT_CACHE:-}" ] && [ -f "$BW_SWIFT_CACHE/libWaffleUI.a" ] &&
+    [ -d "$BW_SWIFT_CACHE/GhosttyKit_GhosttyTerminal.bundle" ]; then
+  products=$BW_SWIFT_CACHE
+fi
+build_ui() {
+  if [ -n "$products" ]; then
+    # Always resolve the pinned sources, licences and XCFramework for verification.
+    swift_package package resolve
+    echo "Reusing compiled WaffleUI"
+  else
+    swift_build
+  fi
+}
+# The CLI embeds the web assets independently of the Swift build. Wait for
+# both compilers to succeed before staging anything from either one.
+if [ "$mode" = --build-cli ]; then
+  build_ui &
+  ui_pid=$!
+  cli_status=0
+  npm run build || cli_status=$?
+  wait "$ui_pid"
+
+[24] tool exec call: store("cmd",`async (cmd,yield_time_ms=1000)=>text(await tools.exec_command({cmd:"export PATH=\\"$HOME/.local/share/mise/installs/node/24/bin:$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.28:$PATH\\"\\n"+cmd,workdir:"/private/tmp/bw141/commands06",yield_time_ms,sandbox_permissions:"require_escalated",justification:"Build and run the requested native regression checks in the disposable commands worktree with Swift caches and local fixtures."}))`);await eval(load("cmd"))("npm run build:mac > ../commands06-build.log 2>&1")
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2cc98-b92f-7dc1-9ae9-cbc7a4ebbe2c
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=\"$HOME/.local/share/mise/installs/node/24/bin:$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.28:$PATH\"\nnpm run build:mac > ../commands06-build.log 2>&1"
+  ],
+  "cwd": "/private/tmp/bw141/commands06",
+  "environment_id": "local",
+  "justification": "Build and run the requested native regression checks in the disposable commands worktree with Swift caches and local fixtures.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
