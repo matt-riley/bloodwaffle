@@ -1,0 +1,187 @@
+[157] tool exec call: await eval(load('sh'))(`rg -n 'fn lstat\\(|fn Fs.lstat\\(' /Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23 | head -15; nl -ba src/worker_barrier_tests.blood | tail -58; git log -1 --oneline 1c55b9a; git log -1 --oneline 27db6df`)
+
+[158] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+   283	                assert all_signalled(proof)
+   284	                assert !std.sys.Fs.exists("$root/visited-0")?
+   285	            }
+   286	            .Err(e) => {
+   287	                let std.sys.Thread.SpawnError { arg: original, .. } = move e
+   288	                release_observer(move original)
+   289	                assert false
+   290	            }
+   291	        }
+   292	    }
+   293	}
+   294	
+   295	// Pause the index stamp in review(), before the packed-refs stamp.
+   296	priv layer HeldIndex: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+   297	    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+   298	        let name = path.to_str() ?? ""
+   299	        if name.ends_with("/project/.git/index") || name.ends_with("/project/.git/packed-refs") {
+   300	            let root = directory(directory(directory(name)))
+   301	            if name.ends_with("/index") {
+   302	                std.sys.Fs.write_atomic("$root/index", "")?
+   303	                let deadline = monotonic_ms() + 10000
+   304	                while !std.sys.Fs.exists("$root/release")? {
+   305	                    if monotonic_ms() >= deadline { fail std.sys.IoError { path: name.clone(), kind: .TimedOut } }
+   306	                }
+   307	            } else if std.sys.Fs.exists("$root/release")? {
+   308	                std.sys.Fs.write_atomic("$root/continued", "")?
+   309	            }
+   310	        }
+   311	        std.sys.Fs.stat_os(path)?
+   312	    }
+   313	    ..
+   314	}
+   315	
+   316	test "an outdated Git review stops between metadata reads" {
+   317	    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live, HeldIndex } {
+   318	        let root = project_fixture()?
+   319	        defer { std.sys.Fs.remove_tree(root) ?? () }
+   320	        let folder = "$root/project"
+   321	        std.sys.Fs.make_dir_all("$folder/.git/objects")?
+   322	        std.sys.Fs.make_dir_all("$folder/.git/refs/heads")?
+   323	        std.sys.Fs.write_atomic("$folder/.git/HEAD", "ref: refs/heads/main\n")?
+   324	        let rt = Runtime { db: fresh("Owner", folder, 1), cfg: Config { dir: "$root/site", folder }, jobs: Vec.new_linear<Job>() }
+   325	        defer close_runtime(move rt)
+   326	        let _ = review_request(mut rt, OWNER, 1, Action { op: "changes", id: 2 })?
+   327	        poll_reviews(mut rt.reviews, rt.uptime)
+   328	        let deadline = monotonic_ms() + 10000
+   329	        while !std.sys.Fs.exists("$root/index")? { assert monotonic_ms() < deadline }
+   330	        rt.reviews.epoch += 1
+   331	        poll_reviews(mut rt.reviews, rt.uptime)
+   332	        assert rt.reviews.queue.is_empty() && rt.reviews.workers.len() == 1
+   333	        std.sys.Fs.write_atomic("$root/release", "")?
+   334	        while !rt.reviews.workers.is_empty() {
+   335	            assert monotonic_ms() < deadline
+   336	            poll_reviews(mut rt.reviews, rt.uptime)
+   337	        }
+   338	        assert !std.sys.Fs.exists("$root/continued")?
+   339	    }
+   340	}
+1c55b9a Merge adaptive polling and retain the unavailable restoration fixture
+27db6df Merge commit '8d569a3' into refactor/reviewed-requests
+
+[159] tool exec call: await eval(load('patch'))(`*** Update File: src/worker_barrier_tests.blood
+@@
+ priv layer HeldIndex: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+-    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+-        let name = path.to_str() ?? ""
++    fn stat(name: str) -> std.sys.Stat fails { std.sys.IoError } {
+@@
+-        std.sys.Fs.stat_os(path)?
++        std.sys.Fs.stat(name)?
+@@
+-        while !std.sys.Fs.exists("$root/index")? { assert monotonic_ms() < deadline }
++        while !std.sys.Fs.exists("$root/index")? {
++            assert monotonic_ms() < deadline && !std.sys.Thread.is_finished(rt.reviews.workers.view_linear()[0].thread)
++        }`)
+await eval(load('bsh'))("blood test -k 'outdated Git review'")
+
+[160] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{}
+{"chunk_id":"d8f1c2","wall_time_seconds":0.302018958,"session_id":75255,"original_token_count":0,"output":""}
+
+[161] tool exec call: await eval(load('sh'))(`git merge-base 1c55b9a 27db6df; git diff --name-only 1c55b9a...27db6df | head -50; git diff --name-only 1c55b9a...HEAD | rg '^(mac|tests/native|tests/Native|tests/Git|tests/File|src/search|src/reviews)' | head -55; git branch --contains 1c55b9a`)
+await eval(load('poll'))(75255,{yield_time_ms:1000,max_output_tokens:500})
+
+[162] tool exec result: Script completed
+Wall time 0.7 seconds
+Output:
+
+8d569a3b49004ea806744b8a1a1dd8b555d2fc8f
+warning: 1c55b9a...27db6df: multiple merge bases, using 8d569a3b49004ea806744b8a1a1dd8b555d2fc8f
+README.md
+docs/request-contract.md
+mac/Swift/Models/PromptAttachment.swift
+mac/Swift/Models/ReviewedRequests.swift
+mac/Swift/Models/RunApproval.swift
+mac/Swift/Services/WorkspaceAPI.swift
+mac/Swift/Stores/AccessEditor.swift
+mac/Swift/Stores/WorkspaceStore.swift
+scripts/build.mjs
+src/server.blood
+tests/NativeIntegration.swift
+tests/RequestContract.swift
+tests/native.mjs
+tests/request-contract.json
+tests/request-contract.mjs
+tests/server.test.mjs
+web/app.js
+web/requests.js
+mac/Swift/Models/ProjectNavigation.swift
+mac/Swift/Views/ProjectNavigator.swift
+src/search.blood
++ fix/mac-connection-scope
+
+{"chunk_id":"96eef5","wall_time_seconds":0.477568042,"exit_code":0,"original_token_count":18,"output":"ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0\n"}
+
+[163] tool exec call: await eval(load('patch'))(`*** Update File: src/scans.blood
+@@
+-test "a failed worker spawn never consumes a search slot" {
+-    provide { Native, std.sys.Host, std.sys.Threads.Denied } {
++test "a failed worker spawn never consumes a search or inspection slot" {
++    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+@@
+         assert start_scan(mut scans, call, Settings { folder: "/project" }, "/data") == 0
+         assert scans.threads.is_empty()
++        let db = fresh("Owner", "/project", 1)
++        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
++        let job = Job { id: 2, who: OWNER, login: 1, model, started: 1, inspection: .BeforeShell,
++            children: Vec.new_linear<std.sys.IoChild>() }
++        defer close_job(move job)
++        assert start_inspection(mut scans, job, db.places[1], Settings { folder: "/project" }, "/data") == 0
++        assert scans.inspections.is_empty()`)
+await eval(load("bsh"))("blood check && blood lint && blood test && blood test --release",{max_output_tokens:500});await eval(load('poll'))(90389,{yield_time_ms:1000,max_output_tokens:450})
+
+[164] tool exec result: Script completed
+Wall time 3.5 seconds
+Output:
+
+{}
+{"chunk_id":"081f0b","wall_time_seconds":0.300900333,"session_id":96225,"original_token_count":0,"output":""}
+{"chunk_id":"3f8482","wall_time_seconds":2.965600125,"exit_code":0,"original_token_count":4879,"output":"Warning: truncated output (original token count: 4879)\nTotal output lines: 199\n\n▶ server integration\n  ✔ operational events are opt-in (313.598792ms)\n  ✔ operational events keep private access changes, approval decisions and failed saves across restart (2468.367417ms)\n  ✔ operational event failures cannot block a commit or shutdown cleanup (367.775542ms)\n  ✔ operational events report a failed snapshot load without copying diagnostics (325.418166ms)\n  ✔ Git review compares a mixed worktree with HEAD and shows committed patches (822.813708ms)\n  ✔ folder-bound native review distinguishes the index, disk and HEAD without writing (816.529209ms)\n  ✔ live Git review accepts Git's optional index checksum without changing the index (721.031458ms)\n  ✔ a concurrent listener can take the fixture port without losing the test or changing the restart address (149.299583ms)\n  ✔ an occupied port leaves first-run defaults and owner bootstrap until retry (128.19583…4429 tokens truncated…reeing access but preserving authors (356.795708ms)\n  ✔ full membership limits preserve older access and permit removal, replacement and redemption (294.108833ms)\n  ✔ another user's traffic cannot evict a valid send receipt (186.925917ms)\n  ✔ unknown site metadata blocks startup and backup without changing the snapshots (247.485208ms)\n  ✔ project search tickets coalesce by panel, cancel and recheck machine access (203.785584ms)\n  ✔ nested private data and credential paths stay out of listings, edits, search and Git (1051.781458ms)\n  ✔ a terminal cannot take input after its effective project folder changes (173.143333ms)\n✔ server integration (54923.129125ms)\n✔ revoking a pending shell leaves the project untouched and saves a final sample (1172.384792ms)\nℹ tests 189\nℹ suites 1\nℹ pass 189\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 55013.331666\n"}
+
+[165] tool exec call: store("cwdStreams",load("cwd"));store("cwdGit","/private/tmp/bw66.PVOkSk/macgit");store("cwdEditor","/private/tmp/bw66.PVOkSk/maceditor");store("addTree",`async (branch,dir,sha)=>eval(load('sh'))("git worktree add -b "+branch+" "+dir+" "+sha,{sandbox_permissions:'require_escalated',justification:'May I create a dedicated local worktree for the assigned native Mac fixes while keeping the main checkout untouched?'})`);await eval(load("addTree"))("fix/mac-git-consent",load("cwdGit"),"1c55b9a")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3dc-ee1c-7b33-9e26-4f3e861794c3
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "git worktree add -b fix/mac-git-consent /private/tmp/bw66.PVOkSk/macgit 1c55b9a"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/streams",
+  "environment_id": "local",
+  "justification": "May I create a dedicated local worktree for the assigned native Mac fixes while keeping the main checkout untouched?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
