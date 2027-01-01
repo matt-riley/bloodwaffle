@@ -2988,7 +2988,17 @@ function reviewHTML(p) {
       ? '<div role="group" aria-label="Turn evidence">Turn linkage unknown</div>' +
           changes
       : "";
-  const { outcome, failed, incomplete, reports, drift, run } = review;
+  const {
+    outcome,
+    result,
+    evidence,
+    staticOnly,
+    failed,
+    incomplete,
+    reports,
+    drift,
+    run,
+  } = review;
   const observed = run?.paths.length || run?.partial || drift.length;
   const details =
     reports.length || observed
@@ -3023,7 +3033,17 @@ function reviewHTML(p) {
     (incomplete
       ? '<span class="attention">Verification incomplete</span> · '
       : "") +
-    (failed ? '<span class="failure">Check failed</span> · ' : "") +
+    (failed
+      ? '<span class="failure">Check failed</span> · '
+      : staticOnly
+        ? '<span>Static check passed</span> · <span class="attention">' +
+          (evidence === "tests"
+            ? "No confirmed tests for some changes"
+            : "No confirmed behavioural tests") +
+          "</span> · "
+        : result === "static"
+          ? "<span>Static check passed</span> · "
+          : "") +
     (reports.length
       ? "<span>Current status unknown</span>"
       : "<span>No recorded checks</span>") +

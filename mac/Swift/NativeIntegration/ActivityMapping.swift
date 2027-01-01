@@ -90,6 +90,15 @@ extension NativeIntegration {
             precondition((review?.run?.paths ?? []) == (fixture["paths"] as? [String] ?? []), name)
             precondition((review?.incomplete ?? false) == (fixture["incomplete"] as? Bool ?? false), name)
             precondition((review?.failed ?? false) == (fixture["failed"] as? Bool ?? false), name)
+            if let expectedResult = fixture["result"] as? String {
+                precondition(review?.staticSufficient == (expectedResult == "static"), name)
+            }
+            if let expectedEvidence = fixture["evidence"] as? String {
+                precondition(review?.evidence == expectedEvidence, name)
+            }
+            if let expectedStaticOnly = fixture["staticOnly"] as? Bool {
+                precondition(review?.staticOnly == expectedStaticOnly, name)
+            }
         }
     }
 }

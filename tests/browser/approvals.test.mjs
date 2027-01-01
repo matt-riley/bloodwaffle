@@ -627,8 +627,10 @@ test("the turn outcome and recorded evidence stay separate from the current chec
   ).text;
   await writeFile(join(folder, "proof.sh"), "if then\n");
   await evidence.getByText("Current status unknown", { exact: true }).waitFor();
-  assert.match(await evidence.innerText(), /Current status unknown/);
-  assert.doesNotMatch(await evidence.innerText(), /Verification incomplete/);
+  assert.match(
+    await evidence.innerText(),
+    /Verification incomplete.*Static check passed.*No confirmed behavioural tests.*Current status unknown/,
+  );
   const disclosure = evidence.getByText("Evidence", { exact: true });
   await disclosure.focus();
   await page.keyboard.press("Enter");

@@ -109,9 +109,63 @@ export function transcriptGroups(events) {
   return groups;
 }
 
-// The server records checks as text. Keep the report intact and surface
-// its warnings ahead of it. Neither the report nor the write list binds
-// a check to the checkout as it exists now.
+// Keep the same precedence as the shared web and Mac review fixtures.
+const RESULT_PRIORITY = [
+  "failed",
+  "unverified",
+  "static_only",
+  "unsupported",
+  "partial",
+  "tested",
+  "static",
+];
+const VALID_EVIDENCE = new Set(["tests", "static", "none"]);
+
+function verificationSummary(event) {
+  if (typeof event.detail === "string" && event.detail.trim()) {
+    try {
+      const parsed = JSON.parse(event.detail);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        RESULT_PRIORITY.includes(parsed.result) &&
+        VALID_EVIDENCE.has(parsed.evidence)
+      ) {
+        const failed = parsed.failed === true || parsed.result === "failed";
+        const staticOnly =
+          parsed.result === "static_only" ||
+          (Array.isArray(parsed.staticOnly) && parsed.staticOnly.length > 0);
+        return {
+          result: parsed.result,
+          evidence: parsed.evidence,
+          failed,
+          staticOnly,
+          incomplete: parsed.incomplete === true || failed || staticOnly,
+        };
+      }
+    } catch {
+      // Fall back to legacy warning prefixes for older verification events without JSON detail.
+    }
+  }
+  const text = event.text ?? "";
+  const failed = /^Failed · /m.test(text);
+  const gap =
+    /^(Unverified · |No tests ran · |Exited successfully, test count unknown · |No recognised check · |Review debug markers · |Partial scan\.)/m.test(
+      text,
+    );
+  return {
+    result: "none",
+    evidence: "none",
+    failed,
+    staticOnly: false,
+    incomplete: failed || gap,
+  };
+}
+
+// The server records checks as text and structured detail. Keep the report
+// intact and surface its warnings ahead of it. Neither the report nor the
+// write list binds a check to the checkout as it exists now.
 export function turnReview(snapshot, row) {
   if (
     snapshot.work !== true ||
@@ -134,13 +188,23 @@ export function turnReview(snapshot, row) {
   const machine = events.filter((e) => e.author === 0);
   const [outcome] = activity(row, { selected: row.id, events });
   if (!["Finished", "Stopped", "Failed"].includes(outcome)) return;
-  const reports = machine
-    .filter((e) => e.kind === "verification")
-    .map((e) => e.text);
+  const verifications = machine.filter((e) => e.kind === "verification");
+  const reports = verifications.map((e) => e.text);
+  const summaries = verifications.map(verificationSummary);
   const drift = machine.filter((e) => e.kind === "drift").map((e) => e.text);
   const run =
     snapshot.lastRun?.folder === snapshot.folder ? snapshot.lastRun : undefined;
-  const failed = reports.some((text) => /^Failed · /m.test(text));
+  const failed = summaries.some((s) => s.failed);
+  const staticOnly = summaries.some((s) => s.staticOnly);
+  const evidence = summaries.some((s) => s.evidence === "tests")
+    ? "tests"
+    : summaries.some((s) => s.evidence === "static")
+      ? "static"
+      : "none";
+  const results = new Set(summaries.map((s) => s.result));
+  if (failed) results.add("failed");
+  if (staticOnly) results.add("static_only");
+  const result = RESULT_PRIORITY.find((name) => results.has(name)) ?? "none";
   const lastReport = machine.findLastIndex((e) => e.kind === "verification");
   const laterActivity =
     lastReport >= 0 &&
@@ -150,11 +214,7 @@ export function turnReview(snapshot, row) {
   const incomplete =
     outcome !== "Finished" ||
     failed ||
-    reports.some((text) =>
-      /^(Unverified · |No tests ran · |Exited successfully, test count unknown · |No recognised check · |Review debug markers · |Partial scan\.)/m.test(
-        text,
-      ),
-    ) ||
+    summaries.some((s) => s.incomplete) ||
     machine.some(
       (e) =>
         e.kind === "notice" &&
@@ -162,7 +222,17 @@ export function turnReview(snapshot, row) {
           "Verification was interrupted. This is the last complete answer.",
     ) ||
     laterActivity;
-  return { outcome, failed, incomplete, reports, drift, run };
+  return {
+    outcome,
+    result,
+    evidence,
+    staticOnly,
+    failed,
+    incomplete,
+    reports,
+    drift,
+    run,
+  };
 }
 
 function textPart(tag, value, cls) {
