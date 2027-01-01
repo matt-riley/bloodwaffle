@@ -182,6 +182,8 @@ struct ApprovalView: View {
                     ForEach(review.decision.options, id: \.self) { Text(verbatim: $0).tag($0) }
                 }
                 .disabled(!response.isEmpty)
+            } else if review.decision.method == "disclosure" {
+                CodeSection(title: "Exact outbound JSON", text: review.decision.message)
             } else if review.decision.message.isEmpty || ToolInput.isWithheld(review.decision.message) {
                 Label("Arguments withheld", systemImage: "lock")
             } else if !review.canSubmit {
@@ -199,7 +201,7 @@ struct ApprovalView: View {
             } else {
                 ToolArguments(name: review.tool, raw: review.decision.message, input: review.input)
             }
-            if store.detail?.supportsDecisions == true {
+            if review.decision.method != "disclosure", store.detail?.supportsDecisions == true {
                 TextField(question ? "Or enter your own answer (optional)" : "Reason for declining (optional)",
                           text: $response, axis: .vertical)
                     .disabled(!choice.isEmpty)
@@ -219,10 +221,10 @@ struct ApprovalView: View {
             Spacer()
             if store.offline != nil { Text("Offline").foregroundStyle(Reading.secondary) }
             Group {
-                ReviewAction(title: question ? "Skip" : "Decline", destructive: !question) { submit(false) }
+                ReviewAction(title: review.decision.method == "disclosure" ? "Cancel" : question ? "Skip" : "Decline", destructive: !question) { submit(false) }
                     .fixtureTarget("decline").disabled(!question && response.utf8.count > 1024)
                 if review.canSubmit {
-                    ReviewAction(title: question ? "Answer" : "Allow once") { submit(true) }
+                    ReviewAction(title: review.decision.method == "disclosure" ? "Send once" : question ? "Answer" : "Allow once") { submit(true) }
                         .fixtureTarget("approve")
                         .disabled(question && (response.utf8.count > 1024 ||
                             (choice.isEmpty && response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))

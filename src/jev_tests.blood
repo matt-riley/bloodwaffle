@@ -1,0 +1,93 @@
+namespace bloodwaffle
+
+const JEV_EXAMPLE: str = r#"{"state":{"symptom":"no response"},"questions":{"likely":{"type":"noul","instructions":"Is a timeout plausible?"},"cause":{"type":"choice","instructions":"Best explanation?","criteria":{"slow":"Slow network","unknown":"Insufficient evidence"}},"impact":{"type":"score","instructions":"How severe?","criteria":["Cosmetic","Blocking"]}}}"#
+
+test "Jev validates the entire disclosure and rejects secrets and ambiguous criteria" {
+    let batch = jev_batch("jev-1.14.0", JEV_EXAMPLE)?
+    assert batch.count == 3 && batch.body.starts_with(r#"{"model":"jev-1.14.0","state":"#)
+    for bad in [
+        r#"{"state":"text","questions":{"a":{"type":"noul","instructions":"Authorization: Bearer abcdef1234567890"}}}"#,
+        r#"{"state":"text","questions":{"a":{"type":"choice","instructions":"Which?","criteria":{"only":"one"}}}}"#,
+        r#"{"state":"text","questions":{"a":{"type":"score","instructions":"Which?","criteria":["low","high","low"]}}}"#,
+        r#"{"state":"text","questions":{"a":{"type":"noul","instructions":"Is it valid?"}},"purpose":"automatic"}"#,
+        r#"{"state":"text","state":"other","questions":{"a":{"type":"noul","instructions":"Yes?"}}}"#,
+        r#"{"state":{"x":1},"questions":{"a":{"type":"noul","instructions":"Is `missing` correct?"}}}"#,
+    ] { assert (try jev_batch("jev-1.14.0", bad)).is_err() }
+}
+
+const JEV_REPLY: str = r#"{"model":"jev-1.14.0","answers":{"likely":{"type":"noul","noul":0.51},"cause":{"type":"choice","choice":"slow","confidence":0.24,"probabilities":{"slow":0.8,"unknown":0.2}},"impact":{"type":"score","score":0.75,"confidence":0.1,"legend":{"0":"never echo this"},"probabilities":{"0":0.25,"1":0.75}}},"usage":{"input_tokens":42,"output_tokens":12}}"#
+
+test "Jev returns typed advisory answers and coverage without echoed provider context" {
+    let batch = jev_batch(JEV_MODEL, JEV_EXAMPLE)?
+    let result = jev_result(batch, JEV_REPLY)?
+    assert result.usage.inputTokens == 42 && result.usage.outputTokens == 12
+    assert result.text.contains("0.51") && result.text.contains("slow") && result.text.contains("0.75")
+    assert result.text.contains("uncertain") && !result.text.contains("echo")
+    let partial = jev_result(batch, r#"{"model":"jev-1.14.0","answers":{"likely":{"type":"noul","noul":0}}}"#)?
+    assert partial.text.contains("unanswered") && !partial.usage.outputKnown
+    for bad in ["{", r#"{"likely":{"type":"noul","noul":1.1}}"#, r#"{"cause":{"type":"choice","choice":"yes"}}"#,
+        r#"{"impact":{"type":"score","score":2}}"#, r#"{"unknown":{"type":"noul","noul":0}}"#,
+        r#"{"impact":{"type":"score","score":0.1,"probabilities":{"0":0.2,"2":0.8}}}"#] {
+        assert (try jev_result(batch, "{\"model\":\"jev-1.14.0\",\"answers\":$bad}")).is_err()
+    }
+}
+
+test "Jev permissions require the same trusted project and dedicated credential" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            let folder = canonical("/tmp")?
+            let cfg = Config { dir: "/site", folder: folder.clone(), jevKey: "synthetic-only" }
+            std.sys.Fs.make_dir_all(cfg.dir)?
+            let rt = Runtime { db: fresh("Owner", folder, 1), cfg, jobs: Vec.new_linear<Job>() }
+            defer close_runtime(move rt)
+            let id = new_place(mut rt.db, OWNER, Action { op:"create", id:2, kind:"session", name:"Here" }, 2)?
+            let other = new_place(mut rt.db, OWNER, Action { op:"create", id:ROOT, kind:"project", name:"Other", folder:folder.clone() }, 3)?
+            let enable = Action { op:"jev-settings", id:2, folder:folder.clone(), name:JEV_MODEL, jev:JevPolicy { direct:true } }
+            assert (try set_jev(mut rt, OWNER, enable, 4)).is_err()
+            rt.db.places[1].trusted = true
+            assert !jev_access(rt.db, id, rt.cfg).direct
+            assert (try set_jev(mut rt, 999, enable, 4)).is_err()
+            set_jev(mut rt, OWNER, enable, 4)?
+            assert jev_access(rt.db, id, rt.cfg).direct
+            assert !jev_access(rt.db, other, rt.cfg).direct
+            assert !std.json.encode(rt.db).contains("synthetic-only")
+            rt.cfg.jevKey = "rotated"
+            assert !jev_access(rt.db, id, rt.cfg).direct
+        }
+    }
+}
+
+test "Jev disclosure binds login, turn, bytes and audience before a one-shot decision" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            let folder = canonical("/tmp")?
+            let cfg = Config { dir: "/site", folder: folder.clone(), jevKey: "synthetic-only" }
+            std.sys.Fs.make_dir_all(cfg.dir)?
+            let rt = Runtime { db: fresh("Owner", folder, 1), cfg, instance:"test", jobs: Vec.new_linear<Job>() }
+            defer close_runtime(move rt)
+            rt.db.places[1].trusted = true
+            begin_login(mut rt.db, OWNER, "test", 2)
+            let login = rt.db.logins[0].id
+            let id = new_place(mut rt.db, OWNER, Action { op:"create", id:2, kind:"session", name:"Here" }, 2)?
+            let ask = Action { op:"ask-jev", id, purpose:"code", jevClient:true, text:JEV_EXAMPLE }
+            assert (try start_jev(mut rt, OWNER, ask, 4, login)).is_err()
+            set_jev(mut rt, OWNER, Action { op:"jev-settings", id:2, folder:folder.clone(), name:JEV_MODEL, jev:JevPolicy { direct:true } }, 4)?
+            start_jev(mut rt, OWNER, ask, 5, login)?
+            let live = snapshot(rt, OWNER, id, "", 0, .Rendered, login)?.live
+            assert live.dialogs.len() == 1 && live.dialogs[0].method == "disclosure"
+            assert snapshot(rt, OWNER, id)?.live.dialogs.is_empty()
+            let decision = Action { op:"dialog", id, token:live.turn.clone(), name:live.dialogs[0].id.clone(), flag:true, kind:"send-once", text:"altered" }
+            assert (try control(mut rt, OWNER, decision, 6, login)).is_err()
+            decision.text = live.dialogs[0].message.clone()
+            assert (try control(mut rt, OWNER, decision, 6, login + 1)).is_err()
+            control(mut rt, OWNER, decision, 6, login)?
+            assert (try control(mut rt, OWNER, decision, 6, login)).is_err()
+            set_jev(mut rt, OWNER, Action { op:"jev-settings", id:2 }, 7)?
+            tick(mut rt, 8)
+            assert rt.jobs.is_empty()
+            let state = snapshot(rt, OWNER, id)?
+            assert state.usage.jev.requests == 0 && state.usage.turn.requests == 0
+            assert !std.json.encode(rt.db).contains("no response")
+        }
+    }
+}

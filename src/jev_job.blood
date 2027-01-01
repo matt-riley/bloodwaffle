@@ -1,0 +1,174 @@
+namespace bloodwaffle
+
+// Only live jobs own disclosure bytes or receipts. Restart reconstructs
+// attribution from the event, never an executable request.
+struct JevRun {
+    enabled: bool = false
+    standalone: bool = false
+    epoch: u64 = 0
+    batch: JevBatch = JevBatch {}
+    sent: bool = false
+    event: u64 = 0
+    began: u64 = 0
+    bytes: Vec<u8> = []
+}
+
+fn jev_review(mut job: Job, move batch: JevBatch) needs { Native } {
+    let audience = if job.jev.standalone { "Local result only. No coding model call." }
+        else { "The coding model will receive the advisory answers." }
+    let id = fingerprint("${job.turn}:${job.login}:${job.next}:$audience:${batch.body}")
+    job.flow.tool = "typesafe_ask"
+    job.flow.dialogs = [Dialog { id, method:"disclosure", title:"Send this batch to TypeSafe?",
+        reason:"$JEV_URL · $JEV_MODEL · ${batch.count} question(s) · ${batch.body.len()} bytes · May incur charges. $audience",
+        message:batch.body.clone() }]
+    job.jev.batch = move batch
+    job.waitingSince = job.uptime
+}
+
+fn start_jev(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) needs { Native, std.sys.Fs } fails { Problem } {
+    require_storage(rt)?
+    if !a.jevClient || a.purpose != "code" || !a.kind.is_empty() || !a.files.is_empty() || !can_run(rt.db, who, a.id) ||
+        !has_login(rt.db, who, login, now) || !jev_access(rt.db, a.id, rt.cfg).direct { fail denied() }
+    let i = locate(rt.db, a.id)?
+    if rt.db.places[i].kind != "session" || rt.db.places[i].running || rt.jobs.len() >= 12 { fail conflict("Choose an idle coding session.") }
+    let batch = jev_batch(JEV_MODEL, a.text)?
+    let db = rt.db.clone()
+    let turn = "${rt.instance}:jev:${mint(mut db)}"
+    let opts = settings(db, a.id, rt.cfg.folder)
+    db.places[i].running = true
+    db.places[i].usage = Usage { session: db.places[i].usage.session.clone(), run: .Some(RunStatus { limits: opts.limits }) }
+    let saved = checked_save(rt.cfg, now, who, db)?
+    rt.db = move db
+    rt.contentCache = ContentCache {}
+    let model = Model { name:JEV_MODEL, id:JEV_MODEL, api:"systemone", url:JEV_URL }
+    let job = Job { id:a.id, turn, who, login, model, limits:opts.limits, started:rt.uptime, uptime:rt.uptime,
+        jev:JevRun { enabled:true, standalone:true, epoch:rt.scans.epoch }, children:Vec.new_linear<std.sys.IoChild>() }
+    jev_review(mut job, move batch)
+    if saved == .Pending { job.stopping = true }
+    rt.jobs.push_linear(move job)
+    rt.revision += 1
+    row_changed(mut rt, a.id)
+    saved_site(mut rt, saved)
+    if saved == .Pending { fail sync_warning() }
+}
+
+fn jev_decide(mut job: Job, a: Action, who: u64, login: u64, uptime: u64) fails { Problem } {
+    if job.who != who || job.login != login || a.token != job.turn || !awaiting_tool(job, uptime) { fail denied() }
+    if a.flag {
+        if a.kind != "send-once" || a.text != job.jev.batch.body { fail conflict("Review the exact Jev request again.") }
+        job.decision = 1
+    } else {
+        if a.kind != "cancel" { fail denied() }
+        job.decision = -1
+    }
+    job.started += uptime - job.waitingSince
+    job.flow.dialogs.clear()
+}
+
+fn jev_available(db: Site, job: Job, cfg: Config, epoch: u64, now: u64) -> bool needs { Native } {
+    job.jev.enabled && job.jev.epoch == epoch && job.purpose == .Code && job.steer.is_empty() &&
+        has_login(db, job.who, job.login, now) && can_run(db, job.who, job.id) && jev_access(db, job.id, cfg).direct
+}
+
+fn jev_done(mut db: Site, i: u64, mut job: Job, now: u64, text: str, failed: bool, usage: Usage = Usage {}) {
+    let sent = job.jev.event != 0
+    let input = if usage.inputKnown { "${usage.inputTokens}" } else { "unknown" }
+    let output = if usage.outputKnown { "${usage.outputTokens}" } else { "unknown" }
+    let note = if sent { "Send once · ${job.uptime - job.jev.began} ms · input $input · output $output" } else { "Not sent" }
+    if sent {
+        record_jev_usage(mut db.places[i].usage, usage)
+        for e in mut db.places[i].events {
+            if e.id != job.jev.event { continue }
+            e.text = "$text\n$note"
+            break
+        }
+        db.places[i].eventVersion += 1
+    } else {
+        let _ = append_event(mut db, i, "jev", job.who, "Ask Jev", "$text\n$note", now, JEV_MODEL)
+    }
+    if job.jev.standalone { job.ended = true }
+    else {
+        let call = job.tools[job.next]
+        db.places[i].conversation.push(Message { role:"tool", ref:call.id.clone(), text:text.clone(), error:failed })
+        if sent { record_finish(mut db.places[i].journal, failed) }
+        job.next += 1
+    }
+    job.flow = Flow {}
+    job.decision = 0
+    job.jev.batch = JevBatch {}
+    job.jev.event = 0
+    job.jev.bytes.clear()
+    job.unsaved = true
+}
+
+fn jev_receive(mut db: Site, i: u64, mut job: Job, now: u64, allowed: bool) -> bool needs { HostControl } {
+    let error = ""
+    if !allowed { error = "Access changed. Answer discarded." }
+    else if job.uptime >= job.jev.began + 15000 { error = "TypeSafe timed out." }
+    else {
+        let chunk = Vec.filled(8192, 0u8)
+        let n = HostControl.receive(job.connection, mut chunk)
+        if n == 0 { return false }
+        if n > 0 && job.jev.bytes.len() + n.to_u64() <= 65536 {
+            for b in chunk.view_of()[0..n.to_u64()] { job.jev.bytes.push(b) }
+            return false
+        }
+        if n != -200 {
+            error = if n < -199 && n > -600 { "TypeSafe returned HTTP ${-n}." }
+                else { "TypeSafe response unavailable or too large." }
+        }
+    }
+    HostControl.disconnect(job.connection)
+    job.connection = 0
+    if error.is_empty() {
+        let raw = std.text.from_utf8_slice(job.jev.bytes.view_of()) ?? ""
+        if (try jev_result(job.jev.batch, raw)) is .Ok(result) {
+            jev_done(mut db, i, mut job, now, result.text, false, result.usage)
+            return true
+        }
+        error = "Invalid TypeSafe answer."
+    }
+    jev_done(mut db, i, mut job, now, "$error Possible charge. No retry.", true)
+    true
+}
+
+fn jev_step(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u64) -> bool needs { Native, HostControl, std.sys.Fs } {
+    let allowed = jev_available(db, job, cfg, epoch, now)
+    if job.connection != 0 { return jev_receive(mut db, i, mut job, now, allowed) }
+    if !allowed || job.jev.sent || job.decision < 0 {
+        let reason = if job.decision < 0 { "Disclosure cancelled." } else { "Direct Jev access unavailable for this turn." }
+        jev_done(mut db, i, mut job, now, reason, true)
+        return true
+    }
+    if !job.flow.dialogs.is_empty() { return false }
+    if job.decision == 0 {
+        match try jev_batch(JEV_MODEL, job.tools[job.next].args) {
+            .Ok(batch) => jev_review(mut job, move batch)
+            .Err(e) => jev_done(mut db, i, mut job, now, e.error, true)
+        }
+        return true
+    }
+    let primary = !job.jev.standalone
+    let input = if primary { db.places[i].usage.estimatedInput + 65536 } else { 0u64 }
+    let output = if primary { job.model.maxTokens } else { 0u64 }
+    let limits = job.limits
+    let size = job.jev.batch.body.len()
+    let reason = reserve_request(mut job, mut db.places[i].usage, limits, size, 65536, true, input, output, primary)
+    if !reason.is_empty() {
+        jev_done(mut db, i, mut job, now, reason, true)
+        return true
+    }
+    job.jev.sent = true
+    job.jev.began = job.uptime
+    if primary {
+        db.places[i].journal.pending.push(ToolMark { name:"typesafe_ask", id:job.tools[job.next].id.clone() })
+    }
+    let audience = if primary { "coding model" } else { "local" }
+    job.jev.event = append_event(mut db, i, "jev", job.who, "Ask Jev", "Send once · delivery uncertain · possible charge · usage unknown", now,
+        "$JEV_MODEL · ${job.jev.batch.count} question(s) · $audience · ${job.turn}")
+    if !job_checkpoint(db, mut job, cfg, .Attempt, now) { return true }
+    job.flow.progress = "Asking Jev…"
+    job.connection = HostControl.connect(JEV_URL, "Content-Type: application/json\nAuthorization: Bearer ${cfg.jevKey}", job.jev.batch.body)
+    if job.connection == 0 { jev_done(mut db, i, mut job, now, "Could not start TypeSafe. No retry.", true) }
+    true
+}

@@ -1,6 +1,7 @@
 namespace bloodwaffle
 
 struct Config {
+    jevKey: str = ""
     dir: str
     folder: str
     port: u16 = 8798
@@ -67,6 +68,7 @@ struct DecisionInput {
 }
 
 struct Job {
+    jev: JevRun = JevRun {}
     id: u64
     turn: str = ""
     who: u64
@@ -142,6 +144,7 @@ struct Job {
 
 @derive(std.Json)
 struct Settings {
+    askJev: bool = false
     limits: RunLimits = RunLimits {}
     planning: bool = false
     inspecting: bool = false
@@ -370,7 +373,9 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     // so controls from a previous server cannot target a replacement job.
     let turn = "${rt.instance}:${rt.db.next}"
     let error = if saved == .Pending { "Could not confirm the prompt on disk. The agent was not started." } else { "" }
-    rt.jobs.push_linear(Job { id, turn, who, login, purpose, model, decisions:a.decisions, error, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
+    let jev = JevRun { epoch:rt.scans.epoch, enabled:a.jevClient && a.op == "prompt" && purpose == .Code &&
+        jev_access(rt.db, id, rt.cfg).direct }
+    rt.jobs.push_linear(Job { id, turn, who, login, purpose, model, decisions:a.decisions, error, jev, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
         limits: opts.limits, started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     row_changed(mut rt, id)
@@ -494,6 +499,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
         if j.id != a.id || j.ended || j.stopping { continue }
         let saved: Option<Publication> = .None
         if !a.token.is_empty() && j.turn != a.token { fail conflict("This turn has finished. Review the current turn.") }
+        if j.jev.standalone && a.op != "dialog" && a.op != "abort" { fail conflict("Finish Ask Jev first.") }
         match a.op {
             "abort" => j.stopping = true
             "dialog" => {
@@ -515,6 +521,13 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                     return
                 }
                 if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
+                if j.flow.dialogs[0].method == "disclosure" {
+                    jev_decide(mut j, a, who, login, rt.uptime)?
+                    rt.revision += 1
+                    row_changed(mut rt, a.id)
+                    return
+                }
+                if a.kind == "send-once" { fail denied() }
                 if j.flow.dialogs[0].method != "confirm" || (a.kind != "" && a.kind != "cancel" && a.kind != "decline") ||
                     (a.kind == "decline" && a.flag) { fail invalid("Expected a tool decision.") }
                 let eff = effective_settings(rt.db, j.id, rt.cfg.folder, j.purpose)
@@ -904,7 +917,7 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
     }
     let calls = job.flow.calls.clone()
     for c in mut calls {
-        c.args = inspect_arguments(c.args).text
+        c.args = if c.name == "typesafe_ask" { "{}" } else { inspect_arguments(c.args).text }
     }
     if !job.flow.chatField.is_empty() && (!job.model.reasoning || calls.is_empty()) {
         job.flow.chatField = ""
@@ -1024,6 +1037,13 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         job.error = job.limitReason.clone()
         return true
     }
+    if job.jev.standalone || job.jev.event != 0 ||
+        (job.next < job.tools.len() && job.tools[job.next].name == "typesafe_ask") {
+        let before = job.next
+        let changed = jev_step(mut db, i, mut job, cfg, scans.epoch, now)
+        if before != job.next { let _ = job_checkpoint(db, mut job, cfg, .Result, now) }
+        return changed
+    }
     if job.connection == 0 && (job.retryAt != 0 ||
         (job.next < job.tools.len() && job.children.is_empty() && job.scan == 0)) {
         if limit_reached(mut job, db.places[i].usage) { return true }
@@ -1089,6 +1109,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
             return true
         }
     }
+    opts.askJev = !job.jev.sent && jev_available(db, job, cfg, scans.epoch, now)
     let role = access(db, job.who, job.id)
     match try dispatch_model(mut db.places[i], mut job, move opts, cfg, role, retrying) {
         .Ok(handle) => {
@@ -1159,6 +1180,16 @@ fn finish_in_memory(mut rt: Runtime, move job: Job, now: u64) -> Option<u64> nee
         let reason = if job.stopping { "Stopped." } else if !job.limitReason.is_empty() { job.limitReason.clone() }
             else if !job.error.is_empty() { "The turn ended with an error." } else { "" }
         rt.db.places[i].usage.run = .Some(RunStatus { limits: job.limits, elapsedMs: active_ms(job), reason })
+        if job.jev.standalone {
+            if job.stopping || !job.error.is_empty() {
+                let note = if job.stopping { "Cancelled." } else { job.error.clone() }
+                let _ = append_event(mut rt.db, i, "jev", job.who, "Ask Jev", note, now, JEV_MODEL)
+            }
+            rt.revision += 1
+            row_changed(mut rt, job.id)
+            close_job(move job)
+            return changed
+        }
         // The live job knows these calls never left the server. A crash
         // before this point conservatively leaves recovery to the journal.
         if job.pendingSave is .Some(.Intent) { rt.db.places[i].journal.pending.clear() }

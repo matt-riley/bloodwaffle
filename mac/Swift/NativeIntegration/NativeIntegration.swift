@@ -24,6 +24,10 @@ struct NativeIntegration {
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
+        if scenario == "--jev", let project = readLine(), let batch = readLine() {
+            try await verifyJev(api: api, project: project, batch: batch)
+            return
+        }
         if let scenario, ["--suggestions", "--git-changes", "--git-sync"].contains(scenario) {
             guard let folder = readLine() else { exit(1) }
             switch scenario {

@@ -43,7 +43,8 @@ struct ModelOptions { name: str, levels: Vec<str>, contextWindow: u64, maxTokens
 
 @derive(std.Json)
 struct Snapshot {
-    capabilities: Vec<str> = ["project-search", "inspect", "decisions"]
+    jev: Option<JevAccess> = .None
+    capabilities: Vec<str> = ["project-search", "inspect", "decisions", "jev"]
     revision: u64
     who: u64
     accessSource: str = ""
@@ -84,7 +85,7 @@ struct Snapshot {
     syncPending: bool = false
 }
 
-fn machine_event(kind: str) -> bool { kind == "recovery" || kind == "drift" || kind == "verification" }
+fn machine_event(kind: str) -> bool { kind == "jev" || kind == "recovery" || kind == "drift" || kind == "verification" }
 
 fn visible_row(db: Site, u: u64, i: u64, role: u64, parent: u64, active: bool) -> Row {
     let p = db.places[i]
@@ -123,13 +124,14 @@ fn same_document(rt: Runtime, who: u64, a: Action) -> bool {
 enum DocumentBody { Rendered, Text, Unchanged }
 
 // Deliberately project fields. Never serialize Site, Job, Person or Ticket over HTTP.
-fn visible_decision(rt: Runtime, job: Job, who: u64) -> bool {
+fn visible_decision(rt: Runtime, job: Job, who: u64, login: u64 = 0) -> bool {
     awaiting_tool(job, rt.uptime) && can_run(rt.db, job.who, job.id) && can_run(rt.db, who, job.id) &&
-        (job.flow.dialogs[0].method == "confirm" || who == job.who)
+        (job.flow.dialogs[0].method == "confirm" || who == job.who) &&
+        (job.flow.dialogs[0].method != "disclosure" || job.login == login)
 }
 
 fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
-    body: DocumentBody = .Rendered) -> Snapshot fails { Problem } {
+    body: DocumentBody = .Rendered, login: u64 = 0) -> Snapshot needs { Native } fails { Problem } {
     let u = person(rt.db, who)?
     let work = has_work(rt.db, who)
     let out = Snapshot { revision: rt.revision, who, name: rt.db.people[u].name.clone(), work, failed: rt.failed, syncPending: rt.syncPending }
@@ -142,7 +144,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
         // Job state is transient. Only eligible reviewers need the flag.
         // Neither the dialog nor its deadline belongs in the shared tree.
         for job in rt.jobs.view_linear() {
-            if !visible_decision(rt, job, who) { continue }
+            if !visible_decision(rt, job, who, login) { continue }
             for row in mut out.rows {
                 if row.id == job.id && row.active && row.role >= PARTICIPATE {
                     row.awaitingTool = true
@@ -181,6 +183,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
     let role = resolved.role
     let machine = work && role >= PARTICIPATE
     if machine {
+        out.jev = .Some(jev_access(rt.db, id, rt.cfg))
         out.usage = p.usage.clone()
         let current = settings(rt.db, id, rt.cfg.folder)
         out.limits = .Some(current.limits)
@@ -253,7 +256,7 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
             out.live.waitingForModel = job.connection != 0 && !job.stopping && !job.ended
             out.live.progress = safe_result(job.flow.progress)
             if active(rt.db, id) { out.live.advisory = safe_result(job.diagnosis.reason) }
-            if visible_decision(rt, job, who) {
+            if visible_decision(rt, job, who, login) {
                 out.live.dialogs = job.flow.dialogs.clone()
                 out.live.approvalMs = job.waitingSince + APPROVAL_TTL - rt.uptime
             }

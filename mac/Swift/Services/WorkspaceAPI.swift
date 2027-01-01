@@ -29,6 +29,8 @@ package struct Command: Encodable, Sendable {
     package var maxTokens: Int?
     package var purpose: String?
     package var decisions: Bool?
+    package var jev: JevPolicy?
+    package var jevClient: Bool?
 
     package static func encoder() -> JSONEncoder {
         // Keep retries byte-identical and avoid doubling slash-heavy base64

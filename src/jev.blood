@@ -1,0 +1,180 @@
+namespace bloodwaffle
+
+const JEV_URL: str = "https://api.typesafe.ai/v1/systemone"
+const JEV_MODEL: str = "jev-1.14.0"
+
+struct JevBatch { body: str = "", count: u64 = 0 }
+
+// Inspect decoded keys and values, including criteria. A scrubbed approximation
+// isn't what the sender wrote and must never become an outbound request.
+fn jev_safe(node: std.json.DocNode, depth: u64 = 0) -> bool {
+    if depth > 16 { return false }
+    if node.is_object() {
+        let it = node.fields()
+        let seen = std.Map.new<str, bool>()
+        while it.next(node) is .Some(entry) {
+            let key = entry.key_str()
+            if seen.contains(key) || private_path(key) || !jev_safe(entry.value, depth + 1) { return false }
+            seen.insert(key, true)
+        }
+    } else if node.is_array() {
+        for i in 0..node.len() {
+            let .Some(child) = node.at(i) else { return false }
+            if !jev_safe(child, depth + 1) { return false }
+        }
+    } else if node.as_str() is .Some(value) {
+        if private_path(value) || value.contains("\u{0}") { return false }
+    }
+    true
+}
+
+fn jev_reference(value: std.json.DocNode, parts: Vec<str>, index: u64) -> bool {
+    if index == parts.len() { return true }
+    if index >= 16 || parts[index].is_empty() { return false }
+    let .Some(child) = value.get(parts[index]) else { return false }
+    jev_reference(child, parts, index + 1)
+}
+
+fn jev_instruction(state: std.json.DocNode, text: str) -> bool {
+    if text.trim().is_empty() { return false }
+    let parts = text.split("`")
+    if parts.len() % 2 == 0 { return false }
+    let i: u64 = 1
+    while i < parts.len() {
+        if !jev_reference(state, parts[i].split("."), 0) { return false }
+        i += 2
+    }
+    true
+}
+
+fn jev_question(state: std.json.DocNode, item: std.json.DocNode) -> bool {
+    if !item.is_object() || !jev_instruction(state, field(item, "instructions")) { return false }
+    let kind = field(item, "type")
+    if kind == "noul" { return item.len() == 2 }
+    let .Some(criteria) = item.get("criteria") else { return false }
+    if item.len() != 3 || criteria.len() < 2 || criteria.len() > 32 { return false }
+    if kind == "choice" && criteria.is_object() {
+        let it = criteria.fields()
+        while it.next(criteria) is .Some(entry) {
+            if !portable_id(entry.key_str()) || !jev_instruction(state, entry.value.as_str() ?? "") { return false }
+        }
+        return true
+    }
+    if kind == "score" && criteria.is_array() {
+        let seen: Vec<str> = []
+        for i in 0..criteria.len() {
+            let .Some(level) = criteria.at(i) else { return false }
+            let text = (level.as_str() ?? "").trim()
+            if !jev_instruction(state, text) || seen.contains(text) { return false }
+            seen.push(text)
+        }
+        return true
+    }
+    false
+}
+
+fn jev_batch(model: str, raw: str) -> JevBatch fails { Problem } {
+    let bad = invalid("Supply state and 1–8 named Noul, Choice or Score questions with instructions and valid criteria.")
+    if model != JEV_MODEL || raw.len() > 32768 { fail invalid("Check the Jev model and 32 KiB limit.") }
+    let doc = std.json.Doc.parse(raw) ?? fail bad
+    let root = doc.root()
+    let state = root.get("state") ?? fail bad
+    let questions = root.get("questions") ?? fail bad
+    if root.len() != 2 || !questions.is_object() || questions.len() == 0 || questions.len() > 8 { fail bad }
+    if state.as_str() is .Some(text) {
+        if text.trim().is_empty() { fail bad }
+    } else if (!state.is_object() && !state.is_array()) || state.len() == 0 { fail bad }
+    if !jev_safe(root) || inspect_value(root, 0).level != 0 { fail invalid("Remove private or ambiguous data before asking Jev.") }
+    let it = questions.fields()
+    while it.next(questions) is .Some(entry) {
+        if !portable_id(entry.key_str()) || !jev_question(state, entry.value) { fail bad }
+    }
+    let body = "{\"model\":${q(model)},\"state\":${state.encode()},\"questions\":${questions.encode()}}"
+    if body.len() > 32768 { fail invalid("Jev requests are limited to 32 KiB.") }
+    JevBatch { body, count: questions.len() }
+}
+
+struct JevResult { text: str = "", usage: Usage = Usage {} }
+
+fn jev_number(node: std.json.DocNode, key: str, high: f64 = 1.0) -> f64 fails { Problem } {
+    let bad = invalid("Invalid Jev probability or score.")
+    let item = node.get(key) ?? fail bad
+    let value = item.as_f64() ?? fail bad
+    if !(value >= 0.0 && value <= high) { fail bad }
+    value
+}
+
+// Whitelist typed values. In particular score legends can echo the original
+// criteria, and error bodies and extra provider fields are never user output.
+fn jev_answer(question: std.json.DocNode, answer: std.json.DocNode) -> str fails { Problem } {
+    let kind = field(question, "type")
+    let bad = invalid("Unexpected Jev answer.")
+    if field(answer, "type") != kind { fail bad }
+    if kind == "noul" {
+        let p = jev_number(answer, "noul")?
+        let note = if p > 0.4 && p < 0.6 { " (uncertain)" } else { "" }
+        return "Noul · probability of yes $p$note"
+    }
+    let criteria = question.get("criteria") ?? fail bad
+    let text = ""
+    if kind == "choice" {
+        let choice = field(answer, "choice")
+        if criteria.get(choice).is_none() { fail bad }
+        text = "Choice · $choice"
+    } else {
+        let high = criteria.len() - 1
+        let score = jev_number(answer, "score", high.to_f64())?
+        text = "Score · $score / $high"
+    }
+    if answer.get("confidence").is_some() {
+        let confidence = jev_number(answer, "confidence")?
+        text.push(" · confidence $confidence")
+        if confidence < 0.5 { text.push(" (uncertain)") }
+    } else { text.push(" · confidence unavailable") }
+    if answer.get("probabilities") is .Some(dist) {
+        if !dist.is_object() || dist.len() != criteria.len() { fail bad }
+        let total = 0.0
+        let it = dist.fields()
+        let values: Vec<str> = []
+        while it.next(dist) is .Some(entry) {
+            let key = entry.key_str()
+            if kind == "choice" {
+                if criteria.get(key).is_none() { fail bad }
+            } else {
+                let index = std.num.parse_u64(key) ?? fail bad
+                if index >= criteria.len() || "$index" != key { fail bad }
+            }
+            let p = jev_number(dist, key)?
+            total += p
+            values.push("$key $p")
+        }
+        if total < 0.999 || total > 1.001 { fail bad }
+        text.push(" · probabilities: ${std.text.join(values, ", ")}")
+    }
+    text
+}
+
+fn jev_result(batch: JevBatch, raw: str) -> JevResult fails { Problem } {
+    let bad = invalid("Invalid Jev response.")
+    if raw.len() > 65536 { fail bad }
+    let request = std.json.Doc.parse(batch.body) ?? fail bad
+    let questions = request.root().get("questions") ?? fail bad
+    let doc = std.json.Doc.parse(raw) ?? fail bad
+    let root = doc.root()
+    if field(root, "model") != JEV_MODEL || !jev_safe(root) { fail bad }
+    let answers = root.get("answers") ?? fail bad
+    if !answers.is_object() { fail bad }
+    let fields = answers.fields()
+    while fields.next(answers) is .Some(entry) {
+        if questions.get(entry.key_str()).is_none() { fail bad }
+    }
+    let result = JevResult { text: "Advisory only · $JEV_MODEL" }
+    read_usage(mut result.usage, "systemone", root)
+    let it = questions.fields()
+    while it.next(questions) is .Some(entry) {
+        let id = entry.key_str()
+        let value = if answers.get(id) is .Some(answer) { jev_answer(entry.value, answer)? } else { "unanswered (incomplete)" }
+        result.text.push("\n$id: $value")
+    }
+    result
+}

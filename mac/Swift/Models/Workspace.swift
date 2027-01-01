@@ -133,7 +133,22 @@ package struct PlanAction: Decodable, Equatable {
     package let id, subject, version: UInt64
 }
 
+package struct JevAccess: Decodable {
+    package let project: UInt64
+    package let configured, trusted, direct, disabled: Bool
+    package let model: String
+}
+
+package struct JevPolicy: Codable, Sendable {
+    package var direct, disabled: Bool
+    package init(direct: Bool, disabled: Bool) {
+        self.direct = direct
+        self.disabled = disabled
+    }
+}
+
 package struct Snapshot: Decodable {
+    package let jev: JevAccess?
     package struct RunFiles: Decodable {
         package let folder: String
         package let paths: [String]
