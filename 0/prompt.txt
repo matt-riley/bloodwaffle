@@ -1,0 +1,88 @@
+[370] tool exec call: store("abortProbe",`#!/usr/bin/env node
+import {createServer, request} from 'node:http'
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {appendFileSync} from 'node:fs'
+import {strict as assert} from 'node:assert'
+let input = ''
+for await (const chunk of process.stdin) input += chunk
+const url = new URL(input.trim())
+assert.equal(url.hostname,'127.0.0.1')
+let count=0, interrupted = false
+const observed = []
+const control = process.env.BW_PROBE_MODE ?? 'partial'
+const clock = () => Math.round(performance.now())
+const proxy = createServer(async (req,res)=>{
+ let raw=''
+ for await(const piece of req)raw+=piece
+ const body=JSON.parse(raw)
+ const poll=body.id===3 && body.kind!=='cancel'
+ if(poll)count++
+ if(body.id===3)observed.push([body.kind==='cancel'?'cancel':count,clock()])
+ const cut = control==='early' ? !interrupted && body.op==='devices' : poll && count===Number(process.env.BW_DROP_COUNT||5)
+ const next=request({hostname:'127.0.0.1',port:url.port,method:req.method,path:req.url,headers:{'content-type':'application/json','content-length':Buffer.byteLength(raw)},agent:false}, reply=>{
+  res.writeHead(reply.statusCode,reply.headers)
+  reply.pipe(res)
+ })
+ next.on('error',()=>{if(!res.destroyed)res.destroy()})
+ res.once('close',()=>{if(!res.writableFinished||!next.writableFinished)next.destroy()})
+ if (cut) {
+  interrupted=true
+  next.write(raw.slice(0,1))
+  if(control==='early')setTimeout(()=>next.destroy(),15)
+  return
+ }
+ next.end(raw)
+})
+proxy.listen(0,'127.0.0.1')
+await once(proxy,'listening')
+const child=spawn('build/native-integration',['--connections'],{stdio:['pipe','inherit','inherit']})
+url.port=String(proxy.address().port)
+child.stdin.end(url.toString()+'\\n')
+const [code]=await once(child,'close')
+proxy.closeAllConnections()
+proxy.close()
+appendFileSync('../aborts-observed.log',JSON.stringify({control,count,interrupted,observed,code})+'\\n')
+process.exitCode=code??1`)
+await eval(load("patch"))("*** Add File: "+load("tmp")+"/abort-probe.mjs\n"+load("abortProbe").split("\n").map(l=>"+"+l).join("\n"))
+store("abortVerify",String(async(label,mode="partial",n=5,original=false)=>{
+let env=load("node24")+`export BW_NATIVE_EXECUTABLE=../abort-probe.mjs BW_PROBE_MODE=${mode} BW_DROP_COUNT=${n}; `
+let command=env+`chmod u+x ../abort-probe.mjs && node --test --test-name-pattern='native connection lifetime' ${original?"tests/abort-control.mjs":"tests/native.mjs"}`
+return eval(load("log"))("intel-ready",command,label,{sandbox_permissions:'require_escalated',justification:'May I reproduce the interrupted local test upload by pausing a request at the cancellation deadline in a temporary loopback proxy? This uses the real Swift test client with synthetic fixtures only.'})
+}));let r=await eval(load('abortVerify'))('abort278Before');store("abortBefore",r.session_id)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3d8-ca5f-7b63-a929-2f4c4f6457ae
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "( export PATH=\"$HOME/.local/share/mise/installs/node/24.21.0/bin:$PATH\"; export BW_NATIVE_EXECUTABLE=../abort-probe.mjs BW_PROBE_MODE=partial BW_DROP_COUNT=5; chmod u+x ../abort-probe.mjs && node --test --test-name-pattern='native connection lifetime' tests/native.mjs ) > /private/tmp/bw66.PVOkSk/abort278Before.log 2>&1; result=$?; grep -v \"ignoring cache directory\" /private/tmp/bw66.PVOkSk/abort278Before.log | tail -25; exit \"$result\""
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/intel-ready",
+  "environment_id": "local",
+  "justification": "May I reproduce the interrupted local test upload by pausing a request at the cancellation deadline in a temporary loopback proxy? This uses the real Swift test client with synthetic fixtures only.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
