@@ -1,0 +1,149 @@
+[79] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[80] tool exec call: await eval(load("poll"))(load("loss"));await eval(load("run"))(["sed -n '220,251p;5430,5509p' tests/browser.mjs","rg -n 'mode\\b|model.*thinking' web/app.js | head -68","sed -n '132,157p;216,234p' src/workers.blood","rg -n 'limits|models\\.len|models.*(32|64|128|256)|provider.*(limit|len)' src/provider*.blood"])
+
+[81] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"a0a309","wall_time_seconds":0.000006833,"exit_code":0,"original_token_count":126,"output":"✔ mobile navigation, prompt ideas and draft audience survive resizing (831.464125ms)\n✔ lost machine access requires a fresh audience and discards private attachments (2351.52525ms)\n✔ an opted-in request retains its audience when machine access changes before reload (494.711458ms)\n✔ the chooser wraps long names and stays reachable across keyboard-sized viewports (324.036875ms)\nℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 4512.31725\n"}
+  await owner.waitFor({ state: "visible" });
+});
+
+test("desktop workspace geometry stays stable across the former magnification threshold", async (t) => {
+  const { base, call, done, token } = await agent(t, {
+    respond: () => ({
+      text:
+        "Checks complete.\n\n| Check | Result |\n| --- | --- |\n| Build | Passed |\n\n```\ngit status\n```\n\n" +
+        "Details.\n\n".repeat(20),
+    }),
+  });
+  const { id } = await call("prompt", { id: 2, text: "Check the build" });
+  await done(id);
+  const title = "Build verification and release notes ".repeat(3).trim();
+  await call("rename", { id, name: title });
+  const browser = await pw[browserName].launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await newPage(t, browser, { reducedMotion: "reduce" });
+  page.setDefaultTimeout(6500);
+  await page.addInitScript(
+    (token) => localStorage.setItem("bloodwaffle.auth", token),
+    token,
+  );
+  await page.goto(base + "/#" + id);
+  await page.locator(".entry .prose table").waitFor();
+  const prompt = page.locator("#prompt");
+  assert.equal(await prompt.inputValue(), "");
+  const measure = async (width, height) => {
+    awai<truncated omitted_approx_tokens="1985" />g.is_empty() { out.thinking = p.thinking.clone() }
+        if !p.instructions.is_empty() { out.instructions = "${p.instructions}\n${out.instructions}" }
+        current = p.parent
+        if current == 0 { break }
+    }
+    if out.folder.is_empty() { out.folder = fallback.clone() }
+    out
+}
+        fail conflict("Review the current session settings before approving.")
+    }
+    if prompt.trim().is_empty() || (a.op != "approve-plan" && prompt.len() > 65536) { fail invalid("Enter a prompt of up to 64 KiB.") }
+    validate_model(a.model ?? "", a.thinking ?? "")?
+    if a.op != "approve" && a.op != "approve-plan" {
+        // Omitted fields keep the current setting. An explicit empty string
+        // selects inheritance again.
+        let parent = if draft.is_some() { a.id } else { rt.db.places[i].parent }
+        if a.model is .Some(model) {
+            opts.model = if model.is_empty() { settings(rt.db, parent, rt.cfg.folder).model } else { model.clone() }
+        }
+        if a.thinking is .Some(level) {
+            opts.thinking = if level.is_empty() { settings(rt.db, parent, rt.cfg.folder).thinking } else { level.clone() }
+        }
+    }
+    let u = person(rt.db, who)?
+    let name = rt.db.people[u].name.clone()
+    let planPrefix = ""
+    let planVersion: u64 = 0
+
+src/providers.blood:130:fn validate_limits(context: u64, output: u64) fails { Problem } {
+src/providers.blood:165:        validate_limits(context, maxTokens)?
+src/providers.blood:202:    for i in 0..list.models.len() {
+src/providers.blood:316:    validate_limits(p.contextWindow, p.maxTokens)?
+src/providers.blood:365:    } else if a.op == "provider-limits" {
+src/providers.blood:366:        validate_limits(a.contextWindow, a.maxTokens)?
+src/providers.blood:388:        if models.is_empty() || models.len() > 64 { fail invalid("List one to 64 models per provider.") }
+
+[82] tool exec call: await eval(load("patch"))(`*** Update File: tests/browser.mjs
+@@
+-test("the model picker explains an unavailable default and still offers working providers", async (t) => {
++test("the model picker searches providers and blocks unsupported inherited thinking", async (t) => {
++  const { page, dir, api, requests } = await ownerPage(t, { reasoning: true });
++  const token = await browserToken(page);
++  const path = join(dir, "models.json");
++  const config = JSON.parse(await readFile(path, "utf8"));
++  config.providers.alternate = {
++    ...config.providers.localtest,
++    models: Array.from({ length: 32 }, (_, i) => ({ id: "plain-" + i })),
++  };
++  await writeFile(path, JSON.stringify(config));
++  await api(token, { op: "defaults", id: 2, thinking: "high" });
++  await btn(page, "high").waitFor();
++  await page.locator("#prompt").fill("Check this");
++  await page.setViewportSize({ width: 320, height: 568 });
++  await click(page, "Ask agent");
++  await click(page.getByRole("menu"), "Model · localtest/test-model");
++  const menu = page.getByRole("menu", { name: "Choose a model" });
++  const search = menu.getByRole("searchbox", { name: "Search models" });
++  await search.fill("unknown");
++  await menu.getByText("No matching models").waitFor();
++  await search.fill("plain-31");
++  assert.equal(await menu.getByRole("menuitemradio").count(), 1);
++  await menu.getByText("alternate", { exact: true }).waitFor();
++  await search.press("ArrowDown");
++  await page.keyboard.press("Enter");
++  await page.getByText(/does not support high/i).waitFor();
++  assert.equal(await btn(page, "Send").isDisabled(), true);
++  await page.locator("#prompt").press("Enter");
++  assert.equal(requests.length, 0);
++  await click(page, "Ask agent");
++  await click(page.getByRole("menu"), "Thinking · high");
++  await click(page.getByRole("menu"), "Provider default");
++  assert.equal(await btn(page, "Send").isDisabled(), false);
++  assert.equal(await page.locator("#prompt").inputValue(), "Check this");
++});
++
++test("the model picker explains an unavailable default and still offers working providers", async (t) => {`);store("catalog",await eval(load("test"))("model picker searches")||0)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c831-c9c2-7423-9866-952f19925f30
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-c",
+    "env BW_BROWSER=chromium BW_WEB=web BW_BINARY=../pv-native-02w/bloodwaffle node --test --test-name-pattern='model picker searches' tests/browser.mjs"
+  ],
+  "cwd": "/private/tmp/bw141/draft03",
+  "environment_id": "local",
+  "justification": "Run the isolated local browser fixtures in chromium against the detached worktree.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
