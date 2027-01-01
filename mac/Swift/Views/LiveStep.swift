@@ -19,6 +19,7 @@ struct LiveStep: View {
         case "write": return "Writing a file"
         case "bash": return "Running a command"
         case "code_search", "find_definition", "find_references": return "Searching"
+        case "review_changes": return "Comparing changes"
         case "repo_map", "file_outline": return "Inspecting the project"
         case "":
             if !state.live.partial.isEmpty { return "Replying" }

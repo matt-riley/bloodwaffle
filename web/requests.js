@@ -34,7 +34,18 @@ function optionalPurpose(purpose, allowed) {
 
 export function promptRequest(
   op,
-  { id, text, requestId, target, revision, model, thinking, files, purpose },
+  {
+    id,
+    text,
+    requestId,
+    target,
+    revision,
+    model,
+    thinking,
+    files,
+    purpose,
+    review,
+  },
 ) {
   required(op === "prompt" || op === "plan");
   required(!files || files.length <= 8, "Attach up to eight items.");
@@ -44,6 +55,14 @@ export function promptRequest(
     ...reviewedModel(target),
     ...optionalPurpose(purpose, op === "plan" ? ["plan"] : ["code", "inspect"]),
   };
+  // Keep this activation separate from the text, which a person can edit.
+  if (review !== undefined) {
+    required(
+      op === "prompt" && purpose === "inspect" && review === "changes",
+      "Unknown review scope.",
+    );
+    body.review = review;
+  }
   if (revision) {
     required(revision.subject && revision.version);
     body.subject = revision.subject;

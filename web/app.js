@@ -710,6 +710,7 @@ function loadTabDrafts() {
         [
           "prompt",
           "inspect",
+          "review",
           "message",
           "request",
           "request_inspect",
@@ -1326,6 +1327,8 @@ async function refresh(force = false, route = null) {
     const lost = purgeRevoked(next);
     if (route || selected !== next.selected || state?.folder !== next.folder)
       knownChanges.clear();
+    if (state && suggestionScope(state) !== suggestionScope(next))
+      clearSuggestions();
     if (route || selected !== next.selected) {
       clearCopy();
       clearToast();
@@ -2325,7 +2328,7 @@ const starters = [
   {
     label: "Review changes",
     icon: "git",
-    mode: "inspect",
+    mode: "review",
     text: "Review the uncommitted changes for bugs and missing tests. Point to the relevant files and lines without editing anything.",
   },
   {
@@ -2373,15 +2376,19 @@ function renderWelcome(p, canRun, setup) {
       : "",
   );
 }
-const promptMode = (m = mode) => m === "prompt" || m === "inspect";
+const promptMode = (m = mode) =>
+  m === "prompt" || m === "inspect" || m === "review";
 const requestMode = (m = mode) => m === "request" || m === "request_inspect";
 const supportsInspect = () => !!state?.capabilities?.includes("inspect");
+const supportsReview = () =>
+  supportsInspect() && !!state?.capabilities?.includes("review-changes");
 const planningDraft = () => /^\/plan(?:\s|$)/.test(prompt.value.trim());
 const inspectTextMode = (m = mode) =>
   promptMode(m) || requestMode(m) || queuedMode(m);
 const inspectCommand = (text) => /^\/inspect(?:\s|$)/.test(text.trim());
 const inspectDraft = (m = mode, text = prompt.value) =>
   m === "inspect" ||
+  m === "review" ||
   m === "request_inspect" ||
   m === "steer_inspect" ||
   (inspectTextMode(m) && inspectCommand(text));
@@ -2395,8 +2402,17 @@ const audienceLabel = (p) =>
     follow_up: "Queue follow-up",
     prompt: p.running ? "Queue follow-up" : "Ask agent",
     inspect: p.running ? "Queue follow-up" : "Inspect",
+    review: "Review · Inspect",
     choose: "Choose audience",
   })[mode];
+function reviewHint() {
+  const { model } = destination(state, overrides);
+  return (
+    "Review · HEAD to working tree · Selected changes may reach " +
+    (model || "the chosen model") +
+    " · Read-only tools"
+  );
+}
 function audienceHint(p) {
   if (mode === "choose")
     return "Machine access changed. Choose an audience for this draft.";
@@ -2408,6 +2424,11 @@ function audienceHint(p) {
     return (
       "Everyone in the session can read this request. Someone with machine access must approve " +
       (planningDraft() ? "read-only planning." : "it.")
+    );
+  if (mode === "review")
+    return (
+      reviewHint() +
+      ". Staged, unstaged and untracked changes are compared together. Everyone in the session can read your prompt. Writes, edits and Bash are disabled."
     );
   if (mode === "inspect" || mode === "steer_inspect")
     return "Read-only inspection. Writes, edits and Bash are disabled. No plan document is created.";
@@ -2433,6 +2454,13 @@ function thinkingSummary(target) {
 function modelProblem(p) {
   if (inspectDraft() && !supportsInspect())
     return "This server does not support read-only inspection. Update the server or choose another mode.";
+  if (mode === "review") {
+    if (!supportsReview())
+      return "This server cannot compare current changes. Update the server or choose another mode.";
+    if (p.running) return "Wait for the turn to finish to review changes.";
+    if (planningDraft())
+      return "Remove /plan to review changes, or choose Ask agent.";
+  }
   if (!promptMode() || p.running) return "";
   const target = destination(state, overrides);
   if (!state.models.length)
@@ -2518,6 +2546,7 @@ function composerNotice(p, problem) {
   )
     return "A document changed or is unavailable. Remove it and review the current revision.";
   if (planningDraft()) return "Planning · Read-only tools";
+  if (mode === "review") return reviewHint();
   if (inspectDraft())
     return "Inspect · Read-only tools (writes, edits and Bash disabled)";
   return "";
@@ -2785,6 +2814,7 @@ function renderComposer(p) {
     inspect: setup
       ? "Draft a read-only inspection to send after setup…"
       : "Inspect code or request a read-only review…",
+    review: "Review current changes without editing…",
     steer: "Guide the next step…",
     steer_inspect: "Narrow the remaining turn to read-only inspection…",
     follow_up: "Queue a follow-up…",
@@ -4064,7 +4094,7 @@ function newSend(p, text) {
   const op =
     p.running && promptMode()
       ? "follow_up"
-      : mode === "inspect"
+      : mode === "inspect" || mode === "review"
         ? "prompt"
         : mode === "request_inspect"
           ? "request"
@@ -4072,7 +4102,10 @@ function newSend(p, text) {
             ? "steer"
             : mode;
   const purpose =
-    mode === "inspect" || mode === "request_inspect" || mode === "steer_inspect"
+    mode === "inspect" ||
+    mode === "review" ||
+    mode === "request_inspect" ||
+    mode === "steer_inspect"
       ? "inspect"
       : undefined;
   const revision =
@@ -4101,6 +4134,7 @@ function newSend(p, text) {
         ...overrides,
         files: attachments,
         purpose,
+        review: mode === "review" ? "changes" : undefined,
       })
     : queuedMode(op)
       ? turnRequest(op, { ...message, turn: token, purpose })
@@ -4239,6 +4273,8 @@ async function send(original = null) {
     }
     attachmentStatus("");
     if (sentPrompt) attachments = [];
+    // Stay read-only until the person picks a mode that can edit.
+    if (mode === "review") mode = "inspect";
     saveTabDrafts();
     sizePrompt();
     if (id !== selected) await navigate(id);
@@ -4274,7 +4310,12 @@ prompt.onkeydown = (e) => {
       highlight(e.key === "ArrowDown" ? 1 : -1);
       return;
     }
-    if (choicesAtCursor.length && (e.key === "Tab" || e.key === "Enter")) {
+    // A spelling hint starts unselected, so Enter and Tab keep their meaning.
+    if (
+      choicesAtCursor.length &&
+      highlighted >= 0 &&
+      (e.key === "Tab" || e.key === "Enter")
+    ) {
       e.preventDefault();
       run(() => selectSuggestion(highlighted));
       return;
@@ -6362,6 +6403,15 @@ function choices(trigger) {
         "row",
         mode === "inspect",
       );
+    if (supportsReview())
+      list += button(
+        "mode",
+        "Review changes · Read-only",
+        "git",
+        "review",
+        "row",
+        mode === "review",
+      );
   }
   if (p.kind === "session") {
     list +=
@@ -6513,9 +6563,133 @@ function usageNote() {
   if (u.shortened)
     budget.push(quantity(u.shortened, "tool result") + " shortened");
   if (u.contextWindow || u.estimatedInput) lines.push(budget.join(" · "));
-  return lines
-    .map((line) => '<p class="dim usage">' + esc(line) + "</p>")
-    .join("");
+  return (
+    lines.map((line) => '<p class="dim usage">' + esc(line) + "</p>").join("") +
+    (shortenedContext(u)
+      ? button("context", "Context shortened", "list", "", "row")
+      : "")
+  );
+}
+// Servers without this record still report the counts.
+const shortenedContext = (u) =>
+  !!(u?.omitted || u?.shortened || u?.recall?.sources?.length);
+const sourceKinds = {
+  task: "Task as first requested",
+  plan: "Approved plan",
+  correction: "Correction",
+  constraint: "Instruction",
+  check: "Failed check",
+  interrupted: "Interrupted work",
+};
+const sourceStates = {
+  included: "Included for the model",
+  omitted: "Did not fit",
+  unavailable: "No longer stored",
+  excluded: "Left out after an access change",
+};
+function showContext() {
+  const u = state.usage;
+  if (!shortenedContext(u)) return;
+  const recall = u.recall || {};
+  const sources = recall.sources || [];
+  const counts = [];
+  if (u.omitted) counts.push(quantity(u.omitted, "older message") + " omitted");
+  if (u.shortened)
+    counts.push(quantity(u.shortened, "tool result") + " shortened");
+  const notes = [
+    (counts.length ? counts.join(" and ") + " in the last request. " : "") +
+      "The conversation here is unchanged.",
+  ];
+  if (recall.unclear)
+    notes.push(
+      "The start of this task is unclear, so some earlier instructions may not have been carried over.",
+    );
+  if (recall.dropped)
+    notes.push(
+      quantity(recall.dropped, "earlier instruction") + " no longer tracked.",
+    );
+  if (recall.tokens)
+    notes.push(
+      "Earlier messages quoted for the model · about " +
+        quantity(recall.tokens, "token"),
+    );
+  const canQuote = item()?.role >= 2 && !$("#composer").hidden;
+  const rows = sources.map((source) => {
+    // Event zero means that no message records this source.
+    const e = source.event && state.events.find((e) => e.id === source.event);
+    const preview = e
+      ? Array.from(e.text.slice(0, 400).trim().replace(/\s+/g, " "))
+      : [];
+    return (
+      '<div role="listitem" class="contextSource"><strong>' +
+      esc(sourceKinds[source.kind] || "Earlier message") +
+      '</strong><span class="dim">' +
+      esc(sourceStates[source.state] || "Not included") +
+      "</span>" +
+      (e
+        ? "<span>" +
+          esc(
+            (e.name ? e.name + " · " : "") +
+              preview.slice(0, 160).join("") +
+              (preview.length > 160 ? "…" : ""),
+          ) +
+          '</span><div class="line">' +
+          button("context-open", "Open message", "", e.id) +
+          (canQuote && source.state !== "excluded"
+            ? button("context-quote", "Quote in draft", "", e.id)
+            : "") +
+          "</div>"
+        : source.event
+          ? "<span>Original message unavailable.</span>"
+          : "<span>No message records this.</span>") +
+      "</div>"
+    );
+  });
+  dialog(
+    "Context shortened",
+    notes.map((note) => "<p>" + esc(note) + "</p>").join("") +
+      (rows.length
+        ? '<div id="contextSources" role="list" aria-label="Earlier messages">' +
+          rows.join("") +
+          "</div>"
+        : ""),
+  );
+  modal.dataset.context = selected;
+}
+// Resolve against the current snapshot. The dialog can outlive a message
+// or the reader's access to it.
+function contextEvent(trigger, id) {
+  if (
+    !modal.open ||
+    !modal.contains(trigger) ||
+    Number(modal.dataset.context) !== selected ||
+    !state.usage?.contextWindow
+  )
+    return;
+  const e = state.events.find((e) => e.id === id);
+  if (!e) {
+    const status = $("#modalError");
+    status.textContent = "This message is no longer available.";
+    status.hidden = false;
+  }
+  return e;
+}
+function quoteText(e) {
+  const when = new Date(e.time).toLocaleString();
+  return (
+    "Quoted from " +
+    (e.name || "Bloodwaffle") +
+    " · message " +
+    e.id +
+    " · " +
+    when +
+    "\n" +
+    e.text
+      .split(/\r\n|\r|\n/)
+      .map((line) => "> " + line)
+      .join("\n") +
+    "\n\n"
+  );
 }
 function catalogue() {
   const groups = new Map();
@@ -7536,7 +7710,7 @@ async function changes(commit = "", path = "") {
         !pendingSends.has(selected) &&
         !$("#composer").hidden &&
         !item().running &&
-        mode === "prompt" &&
+        promptMode() &&
         !modeTurn;
       updateReference = patchReview(el, r, {
         read,
@@ -7687,7 +7861,7 @@ function files() {
       controls.className = "file-actions";
       controls.innerHTML =
         button("download", "Download", "down", path, "outline") +
-        (!$("#composer").hidden && !item()?.running && mode === "prompt"
+        (!$("#composer").hidden && !item()?.running && promptMode()
           ? button("attach-path", "Attach to prompt", "plus", path, "outline")
           : "");
       preview.append(controls);
@@ -8363,7 +8537,11 @@ async function act(key, value, size, trigger) {
     case "starter": {
       const starter = starters[id];
       if (starter && !$("#starters").hidden && !prompt.value) {
-        if (starter.mode === "inspect") mode = "inspect";
+        // Older servers can still inspect, but they cannot read the diff.
+        if (starter.mode === "review")
+          mode = supportsReview() ? "review" : "inspect";
+        else if (starter.mode) mode = starter.mode;
+        else if (mode === "review") mode = "prompt";
         prompt.value = starter.text;
         saveTabDrafts();
         sizePrompt();
@@ -8512,6 +8690,48 @@ async function act(key, value, size, trigger) {
       );
       modal.close();
       reader.reveal(original);
+      break;
+    }
+    case "context":
+      showContext();
+      break;
+    case "context-open": {
+      if (!contextEvent(trigger, id)) break;
+      const original = transcript.querySelector('[data-event="' + id + '"]');
+      modal.close();
+      for (
+        let parent = original;
+        (parent = parent?.parentElement?.closest("details"));
+      )
+        parent.open = true;
+      original?.querySelector('.promptToggle[aria-expanded="false"]')?.click();
+      reader.reveal(original);
+      break;
+    }
+    case "context-quote": {
+      const source = contextEvent(trigger, id);
+      if (!source || !(item()?.role >= 2)) break;
+      // Add to the draft. The person decides whether and where to send it.
+      const gap =
+        !prompt.value || prompt.value.endsWith("\n\n")
+          ? ""
+          : prompt.value.endsWith("\n")
+            ? "\n"
+            : "\n\n";
+      const text = prompt.value + gap + quoteText(source);
+      if (new TextEncoder().encode(text).length > 65536) {
+        const status = $("#modalError");
+        status.textContent = "This quote does not fit in the draft.";
+        status.hidden = false;
+        break;
+      }
+      modal.close();
+      prompt.value = text;
+      saveTabDrafts();
+      clearSuggestions();
+      sizePrompt();
+      prompt.focus();
+      prompt.setSelectionRange(text.length, text.length);
       break;
     }
     case "fold-prompt": {
@@ -9833,9 +10053,49 @@ function clearSuggestions() {
   prompt.setAttribute("aria-expanded", "false");
   prompt.removeAttribute("aria-activedescendant");
 }
+// Project settings, including trust, update the project row. Access and folder
+// changes alter the same key, so an open list cannot outlive either.
+function suggestionScope(source) {
+  let place = source.byId.get(source.selected);
+  while (place && place.kind !== "project")
+    place = source.byId.get(place.parent);
+  return source.folder + "\n" + (place?.id || 0) + "\n" + (place?.updated || 0);
+}
+// One insertion, deletion, substitution or adjacent swap, ignoring case.
+function nearName(a, b) {
+  a = a.toLowerCase();
+  b = b.toLowerCase();
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return (
+    a.slice(i + 1) === b.slice(i + 1) ||
+    a.slice(i) === b.slice(i + 1) ||
+    a.slice(i + 1) === b.slice(i) ||
+    (a[i] === b[i + 1] &&
+      a[i + 1] === b[i] &&
+      a.slice(i + 2) === b.slice(i + 2))
+  );
+}
+const sourceLabels = { project: "Project" };
+const sourceLabel = (source = "project") => sourceLabels[source] || source;
+const knownCommands = ["plan", "inspect"];
+// A lone first path segment looks like a command. Never correct common roots.
+const pathRoots =
+  /^(?:applications|bin|boot|dev|etc|home|lib|library|media|mnt|opt|private|proc|root|run|sbin|srv|sys|system|tmp|users|usr|var|volumes)$/i;
+function spellingHints(text, caret, names) {
+  const match = /^([/@])([a-z0-9][\w.-]{2,119})(?=\s|$)/i.exec(text);
+  // Wait for the whole token, so choosing a name replaces all of it.
+  if (match?.[0].length !== caret) return [];
+  const [, prefix, name] = match;
+  if (prefix === "/" && (knownCommands.includes(name) || pathRoots.test(name)))
+    return [];
+  return names.filter((other) => nearName(name, other)).slice(0, 3);
+}
 function highlight(step) {
-  const rows = $("#mentions").children;
+  const rows = $("#mentions").querySelectorAll("button");
   if (!rows.length) return;
+  if (highlighted < 0 && step < 0) highlighted = 0;
   highlighted = (highlighted + step + rows.length) % rows.length;
   [...rows].forEach((el, i) => {
     el.classList.toggle("chosen", i === highlighted);
@@ -9861,7 +10121,7 @@ prompt.addEventListener("blur", clearSuggestions);
 $("#mentions").onpointerdown = (e) => e.preventDefault();
 prompt.addEventListener("input", () => {
   clearSuggestions();
-  if (!worker(item()) || item().running || mode !== "prompt") return;
+  if (!worker(item()) || item().running || !promptMode()) return;
   const value = prompt.value.slice(0, prompt.selectionStart);
   const match =
     /^\/([^\s/]*)$/.exec(value) || /(?:^|\s)@([^\s@]*)$/.exec(value);
@@ -9880,51 +10140,75 @@ prompt.addEventListener("input", () => {
             (p) => p.kind === "document" && p.active,
           ))
             picks.push({ ...d, description: "Attach document" });
-        choicesAtCursor = picks
-          .filter(
-            (c) =>
-              (c.kind === "template") === (prefix === "/") &&
-              (c.kind !== "skill" || pos === 0) &&
-              c.name.toLowerCase().includes(term),
-          )
-          .slice(0, 12);
+        const eligible = picks.filter(
+          (c) =>
+            (c.kind === "template") === (prefix === "/") &&
+            (c.kind !== "skill" || pos === 0),
+        );
+        choicesAtCursor = eligible.filter((c) =>
+          c.name.toLowerCase().includes(term),
+        );
+        const unknown = !choicesAtCursor.length;
+        if (unknown && pos === 0) {
+          const commands = eligible.filter((c) => c.kind !== "document");
+          const near = spellingHints(
+            prompt.value,
+            value.length,
+            commands.map((c) => c.name),
+          );
+          choicesAtCursor = commands.filter((c) => near.includes(c.name));
+        }
         mentionStart = pos;
-        highlighted = 0;
+        highlighted = unknown ? -1 : 0;
         const box = $("#mentions");
+        const missing =
+          prefix === "/" ? "No matching commands" : "No matching mentions";
+        const capped = picks.some((c) => c.capped)
+          ? '<p role="status">First 100 project entries. Others may not be listed.</p>'
+          : "";
         if (!choicesAtCursor.length) {
-          box.innerHTML =
-            '<p role="status">' +
-            (prefix === "/" ? "No matching commands" : "No matching mentions") +
-            "</p>";
+          box.innerHTML = '<p role="status">' + missing + "</p>" + capped;
           box.hidden = false;
           prompt.setAttribute("aria-expanded", "true");
           return;
         }
-        box.innerHTML = choicesAtCursor
-          .map(
-            (c, i) =>
-              '<button type="button" class="row" data-act="suggestion" data-id="' +
-              i +
-              '" id="pick' +
-              i +
-              '" role="option" tabindex="-1">' +
-              icon(
-                c.kind === "document"
-                  ? "file"
-                  : c.kind === "template"
-                    ? "chat"
-                    : "terminal",
-              ) +
-              '<div class="user">' +
-              ell(prefix + c.name) +
-              '<small class="ellipsis">' +
-              esc(c.description) +
-              "</small></div></button>",
-          )
-          .join("");
+        box.innerHTML =
+          (unknown
+            ? '<p role="status">' + missing + ". Did you mean?</p>"
+            : "") +
+          choicesAtCursor
+            .map(
+              (c, i) =>
+                '<button type="button" class="row" data-act="suggestion" data-id="' +
+                i +
+                '" id="pick' +
+                i +
+                '" role="option" aria-selected="false" tabindex="-1" title="' +
+                esc(c.path || "") +
+                '">' +
+                icon(
+                  c.kind === "document"
+                    ? "file"
+                    : c.kind === "template"
+                      ? "chat"
+                      : "terminal",
+                ) +
+                '<div class="user">' +
+                ell(prefix + c.name) +
+                '<small class="ellipsis">' +
+                esc(
+                  c.kind === "document"
+                    ? c.description
+                    : sourceLabel(c.source) +
+                        (c.description ? " · " + c.description : ""),
+                ) +
+                "</small></div></button>",
+            )
+            .join("") +
+          capped;
         box.hidden = false;
         prompt.setAttribute("aria-expanded", "true");
-        highlight(0);
+        if (!unknown) highlight(0);
       }),
     90,
   );

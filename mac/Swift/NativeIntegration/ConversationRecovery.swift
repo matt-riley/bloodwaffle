@@ -17,6 +17,11 @@ extension NativeIntegration {
         precondition(report.transcriptRole == nil, "A system report should identify itself once")
         precondition(person.transcriptRole == "Team message", "A display name must not hide a person's role")
         precondition(prompt.transcriptRole == "Prompt")
+        func comparison(_ text: String, kind: String = "tool") -> Entry {
+            Entry(id: 9, author: 0, time: 9, name: "review_changes", kind: kind, text: text, detail: "{}")
+        }
+        precondition(comparison("Comparison\nIncomplete patch. Only masked.\n").reviewGap == "Incomplete patch. Only masked.")
+        precondition(comparison("Comparison\n\n1 + Incomplete patch. Project text").reviewGap == nil)
         let reads = (1...20).map { read(UInt64($0 * 2)) }
         let rows = TranscriptRow.rows([prompt] + reads)
         precondition(rows.count == 2 && rows[1].summary == "20 reads")

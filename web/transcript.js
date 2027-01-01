@@ -12,6 +12,7 @@ const verbs = new Map([
   ["edit", "Edit"],
   ["write", "Write"],
   ["bash", "Run command"],
+  ["review_changes", "Review changes"],
 ]);
 
 function toolFields(event) {
@@ -399,11 +400,17 @@ export function toolRecord(event, preview, renderBlocks, copy) {
     summary.append(" ", textPart("code", short, "toolTarget"));
   }
   summary.append(" ", textPart("small", failed ? "Failed" : "Finished"));
-  if (failed)
+  // Patch lines start with a number, so this can only be the server's label.
+  const gap =
+    event.name === "review_changes" &&
+    event.text.match(/^Incomplete (?:listing|patch)\..*$/m)?.[0];
+  if (failed || gap)
     summary.append(
       textPart(
         "span",
-        event.text.split("\n", 1)[0].slice(0, 200) || "Details unavailable.",
+        gap ||
+          event.text.split("\n", 1)[0].slice(0, 200) ||
+          "Details unavailable.",
         "failure",
       ),
     );
