@@ -1,0 +1,940 @@
+[9] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+// The tree has no turn history. Only the selected session has a transcript,
+// a planning status and the current approval deadline.
+export function activity(row, snapshot, now = performance.now()) {
+  if (row?.kind !== "session") return [];
+  const selected = row.id === snapshot.selected;
+  const reviewer =
+    snapshot.work === true && row.active === true && row.role >= 2;
+  const waiting =
+    reviewer &&
+    row.running === true &&
+    row.awaitingTool === true &&
+    (!selected ||
+      (snapshot.live?.dialogs?.length > 0 &&
+        snapshot.live.approvalDeadline > now));
+  const request = reviewer && row.pending > 0 && row.pendingEvent > 0;
+  let label = "Unknown";
+  if (waiting) label = "Needs you";
+  else if (row.running === true)
+    label =
+      selected && snapshot.status === "Planning · Read-only tools"
+        ? "Planning"
+        : "Working";
+  else if (row.running === false) {
+    label = "Ready";
+    if (selected) {
+      const result = snapshot.events?.findLast(
+        (event) =>
+          event.author === 0 &&
+          (["error", "recovery", "assistant"].includes(event.kind) ||
+            (event.kind === "notice" && event.text === "Stopped.")),
+      );
+      if (result?.kind === "notice") label = "Stopped";
+      else if (
+        result?.kind === "assistant" &&
+        !result.text?.startsWith("[Interrupted response]")
+      )
+        label = "Finished";
+      else if (result) label = "Failed";
+      else if (!snapshot.events) label = "Unknown";
+    }
+  }
+  return request && !waiting ? [label, "Needs you"] : [label];
+}
+
+// A request can accompany a failed or stopped turn. Never treat a second
+// label as evidence of completion, or read an interrupted reply as complete.
+export function replyAnnouncement(labels, r<truncated omitted_approx_tokens="8965" /> -eu
+root="$(mktemp -d)"
+export BLOODWAFFLE_FOLDER="$root/project" BLOODWAFFLE_DIR="$root/data"
+unset BLOODWAFFLE_PORT
+app=build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle
+trap 'rm -rf "$root"' EXIT
+otool -L "$app" >"$root/libraries"
+grep -q 'SwiftUI.framework/' "$root/libraries"
+# Ghostty is linked statically. Its SwiftPM resources must also ship in the app.
+nm -gU "$app" >"$root/symbols"
+grep -q ' _ghostty_surface_write_buffer$' "$root/symbols"
+test -d build/Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle
+test -f build/Bloodwaffle.app/Contents/Resources/Licenses/manifest.json
+if grep -q 'WebKit.framework/' "$root/libraries"; then exit 1; fi
+if [ -z "${BW_WINDOW_TEST:-}" ]; then
+  BW_WINDOW_TEST="$root/mac-window"
+  xcrun swiftc -target arm64-apple-macosx26.0 -swift-version 6 -parse-as-library mac/Swift/App/ServerQuit.swift tests/mac-window.swift -o "$BW_WINDOW_TEST"
+fi
+echo "Checking quit choices with AppKit"
+"$BW_WINDOW_TEST"
+echo "Launching the SwiftUI workspace with its bundled server"
+node tests/mac-smoke.mjs "$app"
+test -f "$root/data/site.json"
+test ! -e "$root/data/native-workspace-v1.json"
+test ! -e "$root/data/native-drafts-v1"
+test ! -e "$root/data/server.json"
+echo "SwiftUI signed in to the bundled server and it exited cleanly"
+# A launcher check must never replace the user's saved editor session.
+printf '%s' '[{"selection":1,"who":1}]' > "$root/data/native-workspace-v1.json"
+mkdir -m 700 "$root/data/native-drafts-v1"
+printf '%s' 'untouched' > "$root/data/native-drafts-v1/sentinel.json"
+node tests/mac-smoke.mjs "$app" --attached
+test "$(cat "$root/data/native-drafts-v1/sentinel.json")" = 'untouched'
+test "$(cat "$root/data/native-workspace-v1.json")" = '[{"selection":1,"who":1}]'
+echo "An independently started server survived app exit"
+node --test tests/mac-lifecycle.mjs
+
+[10] tool exec call: await eval(load("run"))("ls -la","cat package.json","rg -n 'activity|transcript|reading|\\.js' src/server.blood scripts/build.mjs tests/*test.mjs | head -100","cat mac/Swift/Models/Workspace.swift | head -188","rg -n 'activity\\(|Activity\\.|\\.activity|TranscriptRow|transcriptGroups|runReview' tests","sed -n '4570,4770p' web/app.js","sed -n '1080,1150p' web/style.css","sed -n '1,150p' tests/browser.mjs","rg -n 'verification|drift' src/*.blood | rg 'append_event'","cat ../124")
+
+[11] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+total 216
+drwxr-xr-x@  32 mattriley  wheel   1024 Dec 30 18:47 .
+drwxr-xr-x@ 827 mattriley  wheel  26464 Dec 30 18:47 ..
+drwxr-xr-x@   3 mattriley  wheel     96 Dec 30 18:47 .codex
+-rw-r--r--@   1 mattriley  wheel    337 Dec 30 18:47 .dockerignore
+-rw-r--r--@   1 mattriley  wheel     59 Dec 30 18:47 .git
+-rw-r--r--@   1 mattriley  wheel     33 Dec 30 18:47 .gitattributes
+drwxr-xr-x@   4 mattriley  wheel    128 Dec 30 18:47 .github
+-rw-r--r--@   1 mattriley  wheel    396 Dec 30 18:47 .gitignore
+-rw-r--r--@   1 mattriley  wheel     19 Dec 30 18:47 .release-please-manifest.json
+-rw-r--r--@   1 mattriley  wheel  21252 Dec 30 18:47 CHANGELOG.md
+-rw-r--r--@   1 mattriley  wheel   8353 Dec 30 18:47 CONTRIBUTING.md
+-rw-r--r--@   1 mattriley  wheel   2334 Dec 30 18:47 Dockerfile
+-rw-r--r--@   1 mattriley  wheel   1067 Dec 30 18:47 LICENSE
+-rw-r--r--@   1 mattriley  wheel   8008 Dec 30 18:47 README.md
+-rw-r--r--@   1 mattriley  wheel    650 Dec 30 18:47 SECURITY.md
+-rw-r--r--@   1 mattriley  wheel    493 Dec 30 18:47 compose.yaml
+drwxr-xr-x@  16 mattriley  wheel    512 Dec 30 18:47 docs
+drwxr-xr-x@   9 mattriley  wheel    288 Dec 30 18:47 mac
+-rw-r--r--@   1 mattriley  wheel     44 Dec 30 18:47 mise.toml
+lrwxr-xr-x@   1 mattriley  wheel     38 Dec 30 18:47 node_modules -> /private/tmp/bw141/layers/node_modules
+drwxr-xr-x@   3 mattriley  wheel     96 Dec 30 18:47 notices
+-rw-r--r--@   1 mattriley  wheel   3405 Dec 30 18:47 package-lock.json
+-rw-r--r--@   1 mattriley  wheel   1194 Dec 30 18:47 package.blood
+-rw-r--r--@   1 mattriley  wheel    757 Dec 30 18:47 package.json
+-rw-r--r--@   1 mattriley  wheel   3872 Dec 30 18:47 package.lock
+-rw-r--r--@   1 mattriley  wheel    480 Dec 30 18:47 release-please-config.json
+drwxr-xr-x@   3 mattriley  wheel     96 Dec 30 18:47 script
+drwxr-xr-x@  20 mattriley  wheel    640 Dec <truncated omitted_approx_tokens="7895" />espond to an agent or review the result of a turn. Existing Changes views already provide most of the required inspection surface.
+
+## Scope
+
+Add a visible route from a completed turn to existing Changes views and an in-context way to reopen a waiting decision while preserving edits. Use a separate workspace window if needed. Label current project changes and distinguish known agent-touched paths from unrelated work.
+
+**Boundary and regression risk** — No automatic undo, blanket reset, new Git backend or replacement of the whole editor window model.
+
+**Dependencies** — #81
+
+## Acceptance and verification
+
+- [ ] A user can reach a pending approval from an editing workflow without losing any buffer, and inspect current changes after a run in either client.
+- [ ] Concurrent human edits, pre-existing changes and partial inspection are never presented as a guaranteed per-turn diff.
+- [ ] Run a scripted task with a dirty checkout, an external edit, an open Mac draft and a blocked tool. Compare both clients and verify all unsaved work survives.
+
+## Source at 5d204d7
+
+- [mac/Swift/Views/WorkspaceView.swift:141-167](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/mac/Swift/Views/WorkspaceView.swift#L141-L167)
+- [mac/Swift/Views/ProjectFileEditor.swift:103](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/mac/Swift/Views/ProjectFileEditor.swift#L103)
+- [mac/Swift/Views/ChangesView.swift:122-126](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/mac/Swift/Views/ChangesView.swift#L122-L126)
+- [web/app.js:2429-2462](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/web/app.js#L2429-L2462)
+- [src/workers.blood:703-738](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/workers.blood#L703-L738)
+
+[12] tool exec call: await eval(load("run"))("sed -n '618,690p' src/workers.blood","sed -n '195,230p' mac/Swift/Models/Workspace.swift","cat tests/ActivityMapping.swift tests/ConversationRecovery.swift | head -118","head -160 tests/native.mjs","rg -n 'worker\\(|function eventHTML|function setHTML|function button|review-project' web/app.js | head -40","rg -n 'note|report|Changes|Review project changes|\\.entry.verification' tests/browser.mjs | head -57","rg -n 'pass|attention|danger|metadata' ../142 web/style.css mac/Swift/Views/Reading*","cat tests/fixture.mjs | head -95","which blood","ls ../ | rg 'build|server|mac|proof|embed|before|test|baseline|shots|fixture'")
+
+[13] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+        job.flow.progress = "Checking project changes…"
+        return true
+    }
+    complete_response(mut db, i, mut job, cfg, now, Verdict {})
+}
+
+fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, verdict: Verdict) -> bool needs { std.sys.Fs } {
+    // A complete provider reply confirms the queued inputs made it into
+    // this request. Earlier failures leave them out of future model history.
+    append_inputs(mut db.places[i], job.prepared)
+    job.prepared.clear()
+    for item in job.sending { set_delivery(mut db.places[i], item.at, "sent") }
+    job.sending.clear()
+    // Messages must replay exactly the input that preceded signed blocks.
+    // Keep verification context private and append-only for that adapter.
+    let preserve = job.model.api == "anthropic-messages"
+    if preserve && !job.reminder.is_empty() {
+        db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
+    }
+    job.reminder = ""
+    let prior = db.places[i].journal.provisional
+    if job.flow.calls.is_empty() && prior != 0 {
+        if !preserve && (try db.places[i].conversation.remove(prior - 1)).is_err() {
+            job.error = "Could not replace the saved answer."
+            return true
+        }
+        db.places[i].journal.provisional = 0
+    }
+    let calls = job.flow.calls.clone()
+    for c in mut calls {
+        c.args = inspect_arguments(c.args).text
+    }
+    if !job.flow.chatField.is_empty() && (!job.model.reasoning || calls.is_empty()) {
+        job.flow.chatField = ""
+        job.flow.reasoning.clear()
+    }
+    db.places[i].conversation.push(Message { role: "assistant", text: job.flow.partial.clone(), calls,
+        provider: job.model.scope.clone(), reasoning: job.flow.reasoning.clone(), chatField: jo<truncated omitted_approx_tokens="7194" />x01test.log
+ax02finalbuild.log
+ax02finaltest.log
+base02build.log
+baseline-build.log
+baseline-test.log
+baseline02
+before
+before-size
+buildanchor03.log
+buildcode03.log
+buildhistory03.log
+catalog02build.log
+catalog02test.log
+choices02build.log
+compactbuild01.log
+compactmac01.log
+compacttest01.log
+dirty02build.log
+errorlarge01-before
+errorlarge01-before-chromium.log
+errorlarge01-before-webkit.log
+final-build01.log
+icon-alternating-before.log
+integrated-mac01.log
+legacy01test.log
+link01build.log
+mac01.log
+mac02
+merged02build.log
+merged02test.log
+pane-build.log
+panebuild.log
+passed-mac-163433407291.json
+passed-mac-163433418981.json
+passed-mac-163433440348.json
+passed-mac-163433443402.json
+passed-mac-163433513200.json
+passed-mac-163433542497.json
+passed-mac-163433595633.json
+passed-mac-163433626104.json
+passed-mac-163445586667.json
+passed-mac-163445830710.json
+passed-mac-163447464886.json
+passed-mac-163452482516.json
+passed-mac-163454256948.json
+passed-mac-163468564541.json
+passed-mac-163468572711.json
+plain01build.log
+plain01test.log
+preview02ubuild.log
+preview02userver.log
+proof03
+pvn-02v-build.log
+pvn-02v-mac.log
+pvn-02w-build.log
+pvn-02w-mac.log
+race01-baseline.log
+read02build.log
+read02test.log
+rebased01build.log
+rebased01test.log
+reflow01-before
+reflow01-before-chromium.log
+reflow01-before-webkit.log
+retest-chromium.log
+retest-webkit.log
+reviewbuild01.log
+screen02build.log
+screen02test.log
+searchbuild.log
+select02build.log
+select02test.log
+shell02finalbuild.log
+shell02finaltest.log
+shell02prebuild.log
+shell02pretest.log
+short02afterbuild.log
+short02controlbuild.log
+short02rbuild.log
+size-red-build.log
+size-red-test.log
+size01build.log
+size01test.log
+state-mac
+state-tests
+swift02build.log
+swift02test.log
+target01build.log
+target01test.log
+testloop01.log
+theme-build.log
+web02drawerbuild.log
+web02finalbuild.log
+web02guardsbuild.log
+
+[14] tool exec call: await eval(load("run"))("sed -n '303,336p;2120,2198p;5553,5566p' web/app.js","rg -n 'const worker|const button|import .*activity|class=\"entry' web/app.js","cat tests/ActivityMapping.swift","rg -n 'verifyActivity|swiftc|swiftFiles' tests/native.mjs tests/NativeIntegration.swift","cat mac/Swift/Models/Activity.swift","cat mac/Swift/Views/ReadingStyle.swift","rg -n 'function.*state|append|partialRows|state.events' web/app.js | head -40","cat scripts/assets.mjs","ls ../layers","ls ../before","ls ../state-tests")
+
+[15] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+    next.children.get(p.parent).push(p);
+  }
+  const order = { document: 1, widget: 2, session: 3, project: 4 };
+  for (const group of next.children.values())
+    group.sort(
+      (a, b) =>
+        order[a.kind] - order[b.kind] ||
+        (a.kind === "session" ? a.id - b.id : a.name.localeCompare(b.name)),
+    );
+}
+const item = () => row(selected);
+const owner = () => state?.who === 1;
+const worker = (p) => state.work && p?.role >= 2 && p.active;
+function space(p = item()) {
+  while (p && p.kind !== "project" && p.kind !== "global") p = row(p.parent);
+  return p;
+}
+function setHTML(el, markup) {
+  if (el._markup !== markup) {
+    el.innerHTML = markup;
+    el._markup = markup;
+  }
+}
+function toast(message, error = false) {
+  let el = $("#toast");
+  if (modal.open) {
+    $(error ? "#modalStatus" : "#modalError").hidden = true;
+    el = $(error ? "#modalError" : "#modalStatus");
+  } else el.setAttribute("role", error ? "alert" : "status");
+  el.textContent = message;
+  el.hidden = false;
+  if (!modal.open) {
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (el.hidden = true), 4500);
+  unconfirmed: "Delivery unconfirmed",
+};
+function canResend(e, p) {
+  return (
+    e?.author === state.who &&
+    (e.delivery === "unsent" || e.delivery === "unconfirmed") &&
+    worker(p) &&
+    !p.running
+  );
+}
+function eventHTML(e, p) {
+  const canFold =
+    e.kind === "prompt" &&
+    (e.text.length > 800 || e.text.split("\n", 10).length >= 10);
+  const tag = {
+    message: "Message to team",
+    prompt: "Prompt to agent",
+    assistant: "Agent reply",
+    steer: "Steer",
+    follow_up: "Follow-up",
+    request: "Run request · Awaiting approval",
+    approved: "Approved",
+    dismissed: "Declined",
+  }[e.kind];
+  const meta =<truncated omitted_approx_tokens="3022" />ockerfile
+LICENSE
+README.md
+SECURITY.md
+bloodwaffle
+build
+compose.yaml
+docs
+mac
+mise.toml
+node_modules
+notices
+package-lock.json
+package.blood
+package.json
+package.lock
+release-please-config.json
+script
+scripts
+src
+tests
+version.txt
+web
+
+chat.png
+compact.png
+desktop.png
+diff.png
+files.png
+guest.png
+invite.png
+mobile.png
+participant-start.png
+sharing.png
+terminal.png
+widget.png
+
+AccessDirectory.swift
+AccountDevices.swift
+AgentTurns.swift
+ChecklistIntegration.swift
+ConversationRecovery.swift
+DraftRecovery.swift
+EditorNavigation.swift
+FileTransfers.swift
+FileWatching.swift
+GitChanges.swift
+GitProcessLifecycle.swift
+GitSyncIntegration.swift
+Markdown.swift
+ModelChoices.swift
+NativeConnections.swift
+NativeIntegration.swift
+PrivateRecords.swift
+PromptFiles.swift
+PromptInput.swift
+PromptSuggestions.swift
+RequestContract.swift
+ReviewWindows.swift
+VimOperators.swift
+WidgetWorkflows.swift
+WorkspaceAccounts.swift
+WorkspaceProjection.swift
+WorkspaceRequests.swift
+WorkspaceRestoration.swift
+WorkspaceRoutes.swift
+browser.mjs
+build.test.mjs
+ci-server.mjs
+compose.sh
+direct-image.sh
+fixture-port.mjs
+fixture-port.test.mjs
+fixture-toolchain.sh
+fixture.mjs
+homebrew.sh
+icons.test.mjs
+linux-archive.sh
+linux-runtime.Dockerfile
+mac-interactions.mjs
+mac-lifecycle.mjs
+mac-noise.sh
+mac-quit.m
+mac-rebuild.sh
+mac-release-smoke.mjs
+mac-smoke.mjs
+mac-startup.mjs
+mac-window.swift
+mac.sh
+native-build.mjs
+native.c
+native.mjs
+publish.test.mjs
+request-contract.json
+request-contract.mjs
+sampling.test.mjs
+server.test.mjs
+shared-pilot-report.mjs
+shared-pilot.mjs
+shared-pilot.sh
+shared-pilot.test.mjs
+signing.test.mjs
+storage-bench-report.mjs
+storage-bench.mjs
+storage-bench.sh
+storage-bench.test.mjs
+storage-memory.c
+storage-probe.blood
+terminal-dependency.test.mjs
+terminal.h
+toolchain.test.mjs
+upgrade.mjs
+upgrade.sh
+workflow.test.mjs
+
+[16] tool exec call: await eval(load("run"))("cat scripts/build.mjs tests/native-build.mjs | head -150","ls -la ../layers/bloodwaffle ../layers/build","ls -la ~/.local/share/mise/installs | head -30","cat tests/build.test.mjs | head -130","sed -n '95,134p' web/app.js","rg -n 'async function agent|const agent|const done|executable|BW_BINARY' tests/fixture.mjs","rg -n 'Verification|activity|.entry\\.verification|Current project' mac/Swift/App/BundleInteraction.swift tests/NativeIntegration.swift","cat ../142 | head -76")
+
+[17] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+import { execFileSync } from "node:child_process";
+import { cp, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+if (Number(process.versions.node.split(".")[0]) < 22) {
+  throw new Error("Use Node.js 22 or newer to build Bloodwaffle.");
+}
+const host =
+  process.platform + "_" + (process.arch === "x64" ? "amd64" : process.arch);
+const target = process.env.TARGET || host;
+if (process.platform === "darwin") {
+  if (host !== "darwin_arm64")
+    throw new Error("Mac builds require Apple silicon.");
+  process.env.MACOSX_DEPLOYMENT_TARGET = "26.0";
+}
+if (target !== host)
+  throw new Error("Unsupported TARGET " + target + " on " + host);
+await import("./assets.mjs");
+
+// Keep the working tree usable for development, even after an interrupted build.
+// The asset names are the same allowlist the HTTP router serves.
+const files = [
+  "index.html",
+  "app.js",
+  "style.css",
+  "icon.svg",
+  "manifest.webmanifest",
+  "vendor/xterm.js",
+  "vendor/fit.js",
+  "vendor/xterm.css",
+  "frame.html",
+  "widgets.js",
+  "requests.js",
+  "appearance.js",
+  "waffle-20.svg",
+  "waffle-24.svg",
+  "activity.js",
+  "panes.js",
+  "search.js",
+  "transcript.js",
+  "prose.js",
+  "reading.js",
+];
+const source = [
+  "namespace bloodwaffle",
+  "",
+  "fn embedded_asset(file: str) -> str {",
+  "    match file {",
+];
+for (const file of files) {
+  const body = await readFile(join("web", file), "utf8");
+  if (!body.length || body.includes('"###') || body.includes("\0")) {
+    throw new Error("Cannot embed " + file + " as a Blood raw string");
+  }
+  source.push('        "' + file + '" => r###"' + body + '"###');
+}
+source.push('        _ => ""', "    }", "}", "");
+
+const staging = awai<truncated omitted_approx_tokens="3834" />high, inputs 36, rows 30, toolbar 48, Send 36 square and coarse pointer targets 44 square. Use 8 between icon and label and 12 on action edges. One filled everyday action. Neutral secondary buttons, explicit outlined danger with verb. Give labelled inputs permanent names, visible boundaries, adjacent validation and a reason when blocked.
+- Web symbols use a 16 square on a consistent 1.5 stroke, 18 in the toolbar, centred optically. Use SF Symbols at matching optical weight. Match meaning across clients. Person, group, processor, device, clock/history, download and sidebar each get a distinct symbol. Reserve the 24 px flat waffle for product identity and 20 px for agent attribution. Keep all nine pockets on-grid. Use a separate system-composed Mac app icon with an inset golden mark on plum.
+- Use lines to separate content. Reserve a framed surface for decisions. Only floating elements get a shadow on web, 0 8px 24px at 14% plum for menus and 0 20px 52px at 22% for dialogs. Keep dense reading surfaces opaque on both platforms. Use native materials in navigation and controls, on Apple silicon from macOS 26 as adopted in #291. Use system glass where available.
+
+## Review criteria
+
+- [x] Compare one populated desktop view and its compact equivalent in each client against this reference.
+- [x] Record any deliberate platform exceptions on the consuming issue and reconcile contradictory guidance before copying it into another surface.
+
+Use [WCAG 2.2](https://www.w3.org/TR/WCAG22/) as the web AA target and Apple’s [toolbar guidance](https://developer.apple.com/design/human-interface-guidelines/toolbars), [sidebar guidance](https://developer.apple.com/design/human-interface-guidelines/sidebars) and [Liquid Glass guidance](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass) for native chrome.
+
+[18] tool exec call: await eval(load("run"))("cat mise.toml","rg -n 'struct RunFiles|fn note_run_file' src/ -A22","sed -n '310,365p' tests/fixture.mjs","cat src/embedded.blood | head -10","ls ~/.local/share/mise/installs/github-anomalyco-blood/*/bin","rg -n 'dev|embedded' src/server.blood","head -68 mac/Swift/Views/Conversation.swift","cat tests/activity.json")
+
+[19] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[tools]
+"github:anomalyco/blood" = "0.0.23"
+
+src/model.blood:70:struct RunFiles { folder: str = "", paths: Vec<str> = [], partial: bool = false }
+src/model.blood-71-
+src/model.blood:72:fn note_run_file(mut run: RunFiles, folder: str, path: str) {
+src/model.blood-73-    if run.folder != folder || path.is_empty() || path.starts_with("/") ||
+src/model.blood-74-        path.len() > 512 || inspect_credentials(path).level != 0 || private_path(path) {
+src/model.blood-75-        run.partial = true
+src/model.blood-76-        return
+src/model.blood-77-    }
+src/model.blood-78-    if run.paths.contains(path) { return }
+src/model.blood-79-    if run.paths.len() >= 16 { run.partial = true; return }
+src/model.blood-80-    run.paths.push(path.clone())
+src/model.blood-81-}
+src/model.blood-82-
+src/model.blood-83-@derive(std.Json)
+src/model.blood-84-struct Place {
+src/model.blood-85-    id: u64
+src/model.blood-86-    parent: u64
+src/model.blood-87-    kind: str
+src/model.blood-88-    name: str
+src/model.blood-89-    folder: str = ""
+src/model.blood-90-    trusted: bool = false
+src/model.blood-91-    model: str = ""
+src/model.blood-92-    thinking: str = ""
+src/model.blood-93-    instructions: str = ""
+src/model.blood-94-    isolated: bool = false
+
+  };
+}
+
+export async function agent(t, options) {
+  const fixture = await setup(t, options);
+  const { api, link } = fixture;
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const call = (op, opts = {}) => api(token, { op, ...opts });
+  const done = (id) =>
+    until(async () => {
+      const s = await call("state", { id });
+      return !s.rows.find((r) => r.id === id)?.running && s;
+    });
+  <truncated omitted_approx_tokens="1114" />g",
+    "row": { "running": true, "awaitingTool": true },
+    "approvalMs": 0,
+    "expected": ["Working"]
+  },
+  {
+    "name": "concurrent request",
+    "row": { "running": true, "pending": 1, "pendingEvent": 5 },
+    "expected": ["Working", "Needs you"]
+  },
+  {
+    "name": "viewer",
+    "row": {
+      "running": true,
+      "role": 1,
+      "pending": 1,
+      "pendingEvent": 5,
+      "awaitingTool": true
+    },
+    "approvalMs": 60000,
+    "expected": ["Working"]
+  },
+  {
+    "name": "revoked machine access",
+    "work": false,
+    "row": {
+      "running": true,
+      "pending": 1,
+      "pendingEvent": 5,
+      "awaitingTool": true
+    },
+    "approvalMs": 60000,
+    "expected": ["Working"]
+  },
+  {
+    "name": "missing request target",
+    "row": { "pending": 1 },
+    "expected": ["Ready"]
+  },
+  {
+    "name": "finished",
+    "event": { "kind": "assistant", "text": "Done" },
+    "expected": ["Finished"]
+  },
+  { "name": "failed", "event": { "kind": "error" }, "expected": ["Failed"] },
+  {
+    "name": "interrupted",
+    "event": { "kind": "recovery" },
+    "expected": ["Failed"]
+  },
+  {
+    "name": "partial answer",
+    "event": {
+      "kind": "assistant",
+      "text": "[Interrupted response]\n\nPartial"
+    },
+    "expected": ["Failed"]
+  },
+  {
+    "name": "stopped",
+    "event": { "kind": "notice", "text": "Stopped." },
+    "expected": ["Stopped"]
+  },
+  {
+    "name": "user message",
+    "event": { "kind": "message", "author": 1, "text": "Stopped." },
+    "expected": ["Ready"]
+  },
+  {
+    "name": "unselected",
+    "selected": 4,
+    "row": { "running": true },
+    "status": "Planning · Read-only tools",
+    "expected": ["Working"]
+  },
+  { "name": "document", "row": { "kind": "document" }, "expected": [] }
+]
+
+[20] tool exec call: await eval(load("run"))("cat ../86","ls -la ~/.local/share/mise/installs/github-anomalyco-blood/0.0.23","cat tests/fixture-toolchain.sh | head -70","rg -n 'script|web' tests/fixture.mjs","rg -n 'name=\"|aria-label|summary' web/style.css | rg 'summary|focus'","rg -n 'swiftc|swift build' scripts/mac.sh","cat ../169 | head -50")
+
+[21] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+closed Preserve queue delivery and verification state around interrupted turns
+[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **S** · `G19` `G21` `G22`
+
+Local preparation failures can show unsent input as unconfirmed. Input arriving during a final check can consume a reminder that was never delivered. A completed plan revision can leave a stale switch-to-discussion notice.
+
+## Scope
+
+Use one pre-dispatch failure path. Commit reminder bookkeeping only when the reminder is accepted, and end revision intent at its actual completion. Keep the last complete answer available during interrupted verification.
+
+**Boundary and regression risk** — Preserve append-only history where required and the current three-reminder ceiling. Avoid replacing the entire job state machine.
+
+**Dependencies** — Independent. Can start in parallel with the other workstreams.
+
+## Acceptance and verification
+
+- [ ] A local failure before dispatch yields unsent. Uncertain transport outcomes remain unconfirmed.
+- [ ] Queued input during a final check neither loses nor repeats a due reminder. A successful revision followed by a question produces no stale notice.
+- [ ] Use deterministic barriers around preparation and inspection. Cover steering, follow-up, cancellation, failure, restart and successful replacement of the provisional answer.
+
+## Source at 5d204d7
+
+- [src/workers.blood:539-599](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/workers.blood#L539-L599)
+- [src/workers.blood:646-694](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/workers.blood#L646-L694)
+- [src/inspections.blood:128-131](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/inspections.blood#L1<truncated omitted_approx_tokens="982" />cccf36/mac/Swift/Stores/WorkspaceStore.swift) · [`tests/ConversationRecovery.swift`](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/tests/ConversationRecovery.swift) · [`tests/AgentTurns.swift`](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/tests/AgentTurns.swift)
+
+## Scope
+
+Native tail presentation, scroll anchoring, prompt jumps, disclosure and timing. Preserve existing interruption and restoration semantics.
+
+## Out of scope
+
+A second Latest control, new transport, automatic prompt collapse or changes to server-side stream handling.
+
+## Acceptance criteria
+
+- [ ] A reader at the bottom sees new output. Scrolling away then receiving twenty updates preserves the selected text and visible event.
+- [ ] Returning with Latest resumes following. A jump to a previous question does not resume following until intended.
+- [ ] Partial code, concurrent messages, an interruption and final Markdown retain text and event identity. Stop remains associated with the correct live turn.
+- [ ] Check the relevant #144 states in both appearances at constrained and regular sizes. Keep focus visible, text readable and actions reachable.
+
+## Accessibility
+
+Expose prompt navigation as named actions. Keep VoiceOver at the current message during updates and announce state changes without speaking tokens or elapsed seconds. Verify keyboard and VoiceOver order, non-colour cues, text scaling, contrast and reduced motion.
+
+## Validation
+
+Extend native turn and recovery cases. Resize while receiving mixed Markdown, select earlier text and interrupt the turn from a second client. Compare visible anchors before and after.
+
+Compare matched synthetic before/after captures at 810×520 and 1190×780 pt. Check Full Keyboard Access, Increase Contrast and reduced transparency. Record checks run and gaps under #144.
+
+## Dependencies
+
+[22] tool exec call: await eval(load("run"))("rg -n 'append_event\\(.*\"notice\"|append_event\\(.*\"assistant\"' src/","rg -n 'entry\\.verification|Review project changes|fixtureTarget\\(\"latest\"\\)' tests","sed -n '1147,1227p' web/style.css","rg -n 'stage|node_modules|swift' tests/native.mjs | head -55","node scripts/assets.mjs")
+
+[23] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+src/model.blood:523:            let _ = append_event(mut db, i, "notice", who, name, "Exited planning without implementing the plan.", now)
+src/recovery.blood:146:        let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", answer, now)
+src/recovery.blood:147:        let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Verification was interrupted. This is the last complete answer.", now)
+src/workers.blood:278:        let _ = append_event(mut db, i, "notice", who, name, "Approved the request to run the agent.", now)
+src/workers.blood:281:        let _ = append_event(mut db, i, "notice", who, name, "Approved plan version ${a.version} for implementation.", now)
+src/workers.blood:344:                let _ = append_event(mut rt.db, i, "notice", who, name, "$label ${j.flow.tool}.", now)
+src/workers.blood:357:                    let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", answer, now, j.model.name)
+src/workers.blood:675:            let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Draft left in chat. ${e.error}", now)
+src/workers.blood:680:        let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now, job.model.name)
+src/workers.blood:782:            let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle",
+src/workers.blood:871:                let _ = append_event(mut rt.db, i, "assistant", 0, "Bloodwaffle", text, now)
+src/workers.blood:880:            let _ = append_event(mut rt.db, i, "notice", 0, "Bloodwaffle", "Stopped.", now)
+
+tests/browser.mjs:917:    const report = page.locator(".entry.verification");
+tests/browser.mjs:3891:  await click(page, "Review project changes");
+
+    monospace;
+  font-variant-ligatures: none;
+}
+.entry .author h2 {
+  font: inherit;
+  fon<truncated omitted_approx_tokens="46" />;
+}
+.toolGroup .tool {
+  margin-left: 16px;
+}
+.tool > summary,
+.toolGroup > summary {
+  padding: 6px 0;
+  min-height: var(--control-size);
+}
+.toolGroup > summary,
+.tool strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.toolGroup > summary {
+  font-variant-numeric: tabular-nums;
+}
+.tool summary small {
+  margin-inline-start: 4px;
+}
+.tool.error summary small,
+.tool.error .failure {
+  color: var(--danger);
+}
+.tool .failure {
+  display: block;
+  margin-top: 4px;
+}
+.toolTarget {
+  margin-inline-start: 4px;
+  white-space: pre-wrap;
+}
+.tool h3 {
+  margin: 4px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.875rem;
+}
+.tool pre {
+  color: var(--text);
+  margin-bottom: 12px;
+}
+.tool pre:empty::after {
+  content: "Empty";
+  color: var(--muted);
+}
+.tool pre:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+summary {
+  cursor: pointer;
+}
+details pre,
+.prose pre,
+#panel pre {
+  padding: 14px;
+  background: var(--subtle);
+  border-radius: 6px;
+  max-width: 100%;
+  overflow: auto;
+}
+details pre {
+  margin-top: 8px;
+
+597:    join(samples, "edit.swift"),
+600:  await writeFile(join(folder, "recovery.swift"), "let original = true\r\n");
+601:  await writeFile(join(folder, "watch.swift"), "original\r\n");
+626:    await readFile(join(samples, "edit.swift"), "utf8"),
+630:    await readFile(join(folder, "recovery.swift"), "utf8"),
+634:    await readFile(join(folder, "watch.swift"), "utf8"),
+
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw141/proof03/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/d0136a639ac424e6: Operation not permitted (os error 1)
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw141/proof03/package.json /Users/mattriley/.local/state/mise/tracked-configs/ee3042a7ec40304e: Operation not permitted (os error 1)
+
+[24] tool exec call: store("patch",`async (patch)=>text(await tools.apply_patch("*** Begin Patch\\n"+patch.replace(/(\\*\\*\\* (?:Update|Add|Delete) File: )/g,"$1"+load('w')+"/")+"\\n*** End Patch"))`); await eval(load("patch"))(`*** Update File: tests/browser.mjs
+@@
+-test("editor review leaves the draft and Changes panel open and separates recorded writes from the checkout", async (t) => {
++test("the turn outcome and recorded evidence stay separate from the current checkout", async (t) => {
++  const { base, folder, token, call, done, api } = await agent(t, {
++    respond: (_, turn) =>
++      turn === 1
++        ? { text: "**All checks passed.**" }
++        : turn === 2
++          ? {
++              calls: [
++                { name: "write", args: { path: "proof.sh", content: "echo OK\\n" } },
++                { name: "bash", args: { command: "bash -n proof.sh" } },
++              ],
++            }
++          : { text: "Done." },
++  });
++  await repository(folder);
++  const { id } = await call("prompt", { id: 2, text: "Report progress" });
++  await done(id);
++  const browser = await pw[browserName].launch({ headless: true });
++  t.after(() => browser.close());
++  const open = async (credential) => {
++    const page = await newPage(t, browser, {
++      viewport: { width: 320, height: 568 },
++      reducedMotion: "reduce",
++    });
++    page.setDefaultTimeout(5000);
++    await page.addInitScript((key) => localStorage.setItem("bloodwaffle.auth", key), credential);
++    await page.goto(base + "/#" + id);
++    return page;
++  };
++  const page = await open(token);
++  const outcome = page.getByRole("group", { name: "Turn outcome" });
++  const evidence = page.getByRole("group", { name: "Turn evidence" });
++  await outcome.getByText("Finished", { exact: true }).waitFor();
++  assert.match(await evidence.innerText(), /No r<truncated omitted_approx_tokens="3" />vidence.innerText(), /passed/i);
++  await call("prompt", { id, text: "Check the script" });
++  const state = await done(id);
++  const source = state.events.find((event) => event.kind === "verification").text;
++  await writeFile(join(folder, "proof.sh"), "if then\\n");
++  await evidence.getByText("Recorded checks", { exact: true }).waitFor();
++  assert.match(await evidence.innerText(), /Current status unknown/);
++  const disclosure = evidence.getByText("Evidence", { exact: true });
++  await disclosure.focus();
++  await page.keyboard.press("Enter");
++  assert.ok((await evidence.innerText()).includes(source));
++  assert.match(await evidence.innerText(), /Observed activity.*proof\\.sh/s);
++  assert.ok(await evidence.evaluate((el) => el.scrollWidth <= el.clientWidth));
++  await page.keyboard.press("Tab");
++  const review = btn(page, "Review project changes");
++  assert.ok(await review.evaluate((el) => el === document.activeElement));
++  await page.keyboard.press("Enter");
++  await page.getByText("Current project changes", { exact: true }).waitFor();
++  await page.locator('[data-act="patch"][data-id="note.txt"]').waitFor();
++  await page.locator('[data-act="patch"][data-id="proof.sh"]').waitFor();
++  const guest = await api("", {
++    op: "join",
++    name: "Reader",
++    token: (await call("invite", { id, role: 1 })).token,
++  });
++  const viewer = await open(guest.token);
++  await viewer.locator(".entry.assistant").last().waitFor();
++  assert.equal(await viewer.getByRole("group", { name: "Turn evidence" }).count(), 0);
++  assert.equal(await btn(viewer, "Review project changes").count(), 0);
++  assert.doesNotMatch(await viewer.locator("#transcript").innerText(), /proof\\.sh|bash -n/);
++});
++
++test("editor review leaves the draft and Changes panel open and separates recorded writes from the checkout", async (t) => {`)
+
+[25] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{}
+
+[26] tool exec call: store("test", `env BW_BINARY=/private/tmp/bw141/layers/bloodwaffle BW_WEB=web node --test --test-name-pattern='the turn outcome' tests/browser.mjs`);store("exec",`async (cmd,yield_time_ms=1000,sandbox_permissions="require_escalated")=>text(await tools.exec_command({cmd,workdir:load("w"),sandbox_permissions,justification:"Run the isolated project build and local regression checks in proof03.",yield_time_ms}))`); await eval(load("exec"))(load("test"))
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c847-2edc-7871-8d2a-393d05eea023
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "env BW_BINARY=/private/tmp/bw141/layers/bloodwaffle BW_WEB=web node --test --test-name-pattern='the turn outcome' tests/browser.mjs"
+  ],
+  "cwd": "/private/tmp/bw141/proof03",
+  "environment_id": "local",
+  "justification": "Run the isolated project build and local regression checks in proof03.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
