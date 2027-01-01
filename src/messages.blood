@@ -91,7 +91,38 @@ fn normalize_cue_text(raw: str) -> str {
 
 fn is_word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == 95 }
 
-fn contains_phrase(haystack: str, phrase: str) -> bool {
+// A time limit still applies to every file. Keep names like now.txt scoped.
+fn temporary_edit_pause(tail: str) -> bool {
+    for phrase in [
+        "for now", "for the moment", "for the time being", "for today",
+        "for this turn", "for this request", "for this session",
+        "in the meantime", "in this turn", "in this response", "on this turn",
+    ] {
+        if !tail.starts_with(phrase) { continue }
+        let end = phrase.len()
+        if end == tail.len() { return true }
+        let next = tail.byte(end)
+        if next == 46 { return end + 1 == tail.len() || !is_word_byte(tail.byte(end + 1)) }
+        return !is_word_byte(next) && next != 47 && next != 92 && next != 45
+    }
+    false
+}
+
+// "Don't make changes to tests" limits the target of an edit, not the whole job.
+fn has_edit_scope(text: str, end: u64) -> bool {
+    if end >= text.len() || text.byte(end) != 32 { return false }
+    let start = end + 1
+    if temporary_edit_pause(text[start..]) { return false }
+    let stop = start
+    while stop < text.len() && is_word_byte(text.byte(stop)) { stop += 1 }
+    match text[start..stop] {
+        "to" | "in" | "on" | "for" | "under" | "within" | "inside" | "outside" |
+        "beyond" | "except" | "other" | "related" | "affecting" => true
+        _ => false
+    }
+}
+
+fn contains_phrase(haystack: str, phrase: str, unscoped: bool = false) -> bool {
     let h: [u8] = haystack
     let p: [u8] = phrase
     if p.len == 0 || p.len > h.len { return false }
@@ -103,17 +134,16 @@ fn contains_phrase(haystack: str, phrase: str) -> bool {
         let matched = for j in 0..p.len {
             if h[i + j] != p[j] { break false }
         } else { true }
-        if matched { return true }
+        if matched && (!unscoped || !has_edit_scope(haystack, end)) { return true }
     }
     false
 }
 
-fn raw_has_whole_request_no_edit_constraint(norm: str) -> bool {
+fn raw_has_no_edit_constraint(norm: str, implementing: bool) -> bool {
     for phrase in [
         "without editing anything", "without modifying anything", "without changing anything",
         "without writing anything", "without altering anything",
         "without making any changes", "without making changes", "without making edits",
-        "without running commands",
         "do not edit anything", "don't edit anything",
         "do not modify anything", "don't modify anything",
         "do not change anything", "don't change anything",
@@ -121,16 +151,11 @@ fn raw_has_whole_request_no_edit_constraint(norm: str) -> bool {
         "do not alter anything", "don't alter anything",
         "do not touch anything", "don't touch anything",
         "do not make changes", "don't make changes", "do not make any changes", "don't make any changes",
-        "do not run commands", "don't run commands",
-        "no edits", "no file changes", "no writes", "no modifications", "no shell", "no bash",
+        "no edits", "no file changes", "no writes", "no modifications",
     ] {
-        if contains_phrase(norm, phrase) { return true }
+        if contains_phrase(norm, phrase, implementing) { return true }
     }
-    false
-}
-
-fn raw_has_no_edit_constraint(norm: str) -> bool {
-    if raw_has_whole_request_no_edit_constraint(norm) { return true }
+    if implementing { return false }
     for phrase in [
         "read-only", "read only",
         "without editing", "without modifying", "without changing", "without writing",
@@ -150,7 +175,7 @@ fn starts_with_run_review(body: str) -> bool {
         "run an audit", "run a security review", "run a security audit",
         "run a read-only", "run a read only", "run inspection", "run an inspection",
     ] {
-        if body.starts_with(prefix) { return true }
+        if body.starts_with(prefix) && (body.len() == prefix.len() || !is_word_byte(body.byte(prefix.len()))) { return true }
     }
     false
 }
@@ -179,9 +204,9 @@ fn raw_requests_inspect(raw: str) -> bool {
     if inspect_command(trimmed) { return true }
     let norm = normalize_cue_text(trimmed)
     if norm.is_empty() { return false }
-    if raw_has_whole_request_no_edit_constraint(norm) { return true }
-    if starts_with_implementation_verb(norm) { return false }
-    if raw_has_no_edit_constraint(norm) { return true }
+    let implementing = starts_with_implementation_verb(norm)
+    if raw_has_no_edit_constraint(norm, implementing) { return true }
+    if implementing { return false }
     for target in [
         "code review", "review the changes", "review these changes", "review my changes",
         "review of the changes", "review of these changes", "review of my changes",
@@ -337,6 +362,36 @@ test "purpose selection and effective tool masks enforce read-only inspection" {
     let inspect_chat = effective_coding(chat_only, .Inspect)
     assert !inspect_chat.read && !inspect_chat.write && !inspect_chat.edit && !inspect_chat.bash
     assert specifications(inspect_chat).is_empty()
+}
+
+test "implementation requests keep scoped restrictions separate from whole-request inspection" {
+    assert !raw_requests_inspect("Fix the login bug without running commands")
+    assert !raw_requests_inspect("Update the docs, no Bash")
+    assert !raw_requests_inspect("Fix the login bug but don't make changes to the tests")
+    assert !raw_requests_inspect("Implement the fix without changing anything in the fixtures")
+    assert !raw_requests_inspect("Fix the bug with no edits outside src")
+    assert raw_requests_inspect("Fix the login bug but don't make changes.")
+    assert raw_requests_inspect("Run a review without making any changes")
+    assert raw_requests_inspect("Fix the bug, no edits to tests and don't change anything")
+}
+
+test "time qualifiers keep whole-request edit prohibitions read-only" {
+    assert raw_requests_inspect("Fix the login bug, but don't make any changes for now; explain the fix instead")
+    assert raw_requests_inspect("Please fix it, no edits FOR   NOW.")
+    assert raw_requests_inspect("Update the parser, but don’t change anything for the time being")
+    assert raw_requests_inspect("Run the tests without making changes for this turn")
+    assert raw_requests_inspect("Fix the parser but no edits in the meantime")
+    assert raw_requests_inspect("Fix the login bug with no edits on this turn")
+    assert !raw_requests_inspect("Fix the login bug but don't make any changes for the admin panel")
+    assert !raw_requests_inspect("Update the parser but no edits for nowait handlers")
+    assert !raw_requests_inspect("Fix the parser but no edits for now.txt")
+    assert !raw_requests_inspect("Fix the parser but no edits for now/fixtures")
+}
+
+test "a command name beginning with a review word is still a command" {
+    assert !raw_requests_inspect("Run a reviewdog check then review the changes")
+    assert !raw_requests_inspect("Please run an audit_tool then review the code")
+    assert raw_requests_inspect("Run a code review: check the latest diff")
 }
 
 test "prompts reflect available tools and avoid including the host path" {
