@@ -1,0 +1,366 @@
+[16] assistant: The Git cancellation tests pass in isolation. I’m tracing a failure in the full native fixture before I finish the commit recovery work.
+
+[17] tool exec call: text([load("cwd"),load("sh"),load("native"),load("swiftbuild"),load("issue120")?.body]);await eval(load("sh"))("rg -n 'verifyAgentCommit|verifyGitSync|verifyGitChanges|@main|static func main|WorkspaceAPI|\\.connect\\(' tests/NativeIntegration.swift; head -50 tests/NativeIntegration.swift; sed -n '350,395p' tests/native.mjs; sed -n '1,56p' tests/GitChanges.swift; cat mac/Swift/Services/GitProcess.swift");
+
+[18] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+["/private/tmp/bw66.PVOkSk/macgit","async(cmd,params={})=>{let v=await tools.exec_command({cmd,workdir:load(\"cwd\"),...params});text(v.session_id?v:v.output)}","async (params={})=>eval(load('sh'))(\"node --test tests/native.mjs\",{sandbox_permissions:'require_escalated',justification:'May I compile and run the native Git child cancellation, index locks and commit recovery integration tests against the isolated local server, model fixture and temporary account?',yield_time_ms:300,max_output_tokens:500,...params})","async ()=>eval(load('sh'))(\"xcrun swift build --package-path mac/Swift --scratch-path build/ghostty --disable-automatic-resolution -c release --arch arm64 --product WaffleUI\",{sandbox_permissions:'require_escalated',justification:'May I compile the Mac UI inside this isolated worktree using the pinned Swift dependencies to verify Git consent, staging and branch controls?',yield_time_ms:300,max_output_tokens:500})","[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **M** · `N02`\n\nSynchronous waits can occupy a cooperative executor thread for minutes. Stopping only the immediate child does not establish that its helpers have exited.\n\n## Scope\n\nAdapt the process lifetime through an asynchronous completion path with one owner, timeout, cancellation and exactly one completion. Use a safely owned process group when supported. Reconcile uncertain transfers and index state before offering retry.\n\n**Boundary and regression risk** — Never signal an unverified group or assume cancelling a task undoes a commit or push.\n\n**Dependencies** — #119\n\n## Acceptance and verification\n\n- [ ] A slow local helper does not prevent unrelated Swift work. Cancellation, timeout and normal exit release the lock and all owned test processes once.\n- <truncated omitted_approx_tokens="3131" />     do {
+            status = try await GitChild(timeout: timeout, grace: grace).run(root: root, arguments: arguments,
+                environment: env, input: input, output: output, errors: errors)
+        } catch let reason as GitChild.Stop {
+            if network { throw ClientError.rejected("Git transfer \(reason.rawValue). The remote may have changed. Fetch and review its state before retrying.") }
+            throw ClientError.rejected("Git \(reason.rawValue). Review the current branch and staged files before retrying.")
+        }
+        if message != nil && status == 0 { return Data() }
+        try errors.seek(toOffset: 0)
+        try output.seek(toOffset: 0)
+        guard status == 0 else {
+            let diagnostic = try errors.read(upToCount: 4096) ?? Data()
+            if allowAbsent && status == 1 && diagnostic.isEmpty { return Data() }
+            let text = try diagnostic.isEmpty ? output.read(upToCount: 4096) ?? Data() : diagnostic
+            let detail = String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if message != nil && (detail.contains("identity unknown") || detail.contains("empty ident name")) {
+                throw ClientError.rejected("Git needs your name and email. Choose Review Commit and set them for this commit.")
+            }
+            if message != nil {
+                throw ClientError.rejected("Git could not create the commit. Check staged files, hooks and signing settings.")
+            }
+            throw GitSyncError.diagnostic(detail, network: network)
+        }
+        // Bound both the staged-path check and the branch inventory.
+        let limit = 10 * 1024 * 1024
+        let data = try output.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw ClientError.rejected("Git output was too large to verify.") }
+        return data
+    }
+}
+
+[19] tool exec call: text([load("patch"),load("nativeType"),load("gitLifecycle")]);await eval(load("sh"))("cat mac/Swift/Services/GitChild.swift; cat mac/Swift/Services/GitRepository.swift; tail -100 tests/GitChanges.swift; cat tests/native-build.mjs")
+
+[20] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+["async input=>text(await tools.apply_patch('*** Begin Patch\\n'+input.trim().replace(/\\*\\*\\* (Update|Add|Delete) File: /g,\"*** $1 File: \"+load(\"cwd\")+\"/\")+'\\n*** End Patch'))","async ()=>eval(load('sh'))(\"xcrun swiftc -swift-version 6 -module-cache-path build/swift-cache -parse-as-library -typecheck mac/Swift/Models/*.swift mac/Swift/Services/*.swift mac/Swift/Stores/*.swift mac/Swift/Views/{EditorTextView,PromptEditor,ProjectEditorHost,DownloadPanel}.swift $(find tests -maxdepth 1 -name '*.swift' ! -name mac-window.swift)\",{sandbox_permissions:'require_escalated',justification:'May I type-check the Mac native integration target with Xcode macros outside the sandbox? The compiler’s nested macro sandbox was blocked.',yield_time_ms:300,max_output_tokens:500})","mkdir -p build/git-home build/swift-cache\n(\n  printf '%s\\n' 'import Foundation'\n  sed -n '/^enum ClientError/,/^}/p' mac/Swift/Services/WorkspaceAPI.swift\n  sed -n '/^struct GitIdentity/,/^}/p' mac/Swift/Models/GitReview.swift\n  sed -n '/^enum GitSyncError/,/^}/p' mac/Swift/Services/GitSyncRepository.swift\n  cat <<'SWIFT'\n@main @MainActor struct NativeIntegration {\n    static func main() async throws {\n        let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment[\"HOME\"]!)\n        let path = home.appendingPathComponent(UUID().uuidString)\n        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)\n        defer { try? FileManager.default.removeItem(at: path) }\n        try await verifyGitProcess(in: path)\n        print(\"Lifecycle passed\")\n    }\n}\nSWIFT\n) > build/git-lifecycle.swift\nxcrun swiftc -swift-version 6 -module-cache-path build/swift-cache -parse-as-library mac/Swift/Services/GitProcess.sw<truncated omitted_approx_tokens="4610" />       _ = try await operation.value
+                preconditionFailure("Interrupted Git command reported success")
+            } catch {
+                check(error.localizedDescription.contains(stage == "pre-commit" ? "cancelled" : "HEAD changed"))
+            }
+            check(!store.gitBusy && !store.busy && !fs.fileExists(atPath: lock) && !fs.fileExists(atPath: lock + ".lock"))
+            check(try Data(contentsOf: index) == initial)
+            check(try await git("rev-list", "--count", request.snapshot.head + "..HEAD") == (stage == "pre-commit" ? "0\n" : "1\n"))
+            try fs.removeItem(at: script)
+            try fs.removeItem(at: url("hook-running"))
+        }
+    }
+}
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync } from "node:fs";
+
+// The Intel runner can execute the same checks without needing the build
+// machine's Swift compiler. Test code is never added to a release archive.
+mkdirSync("build", { recursive: true });
+const files = (dir) =>
+  readdirSync(dir)
+    .filter((file) => file.endsWith(".swift"))
+    .sort()
+    .map((file) => dir + "/" + file);
+execFileSync(
+  "xcrun",
+  [
+    "--sdk",
+    "macosx",
+    "swiftc",
+    "-swift-version",
+    "6",
+    "-parse-as-library",
+    ...(process.env.TARGET === "darwin_amd64"
+      ? ["-target", "x86_64-apple-macosx15.0"]
+      : []),
+    "-whole-module-optimization",
+    "-Onone",
+    ...files("mac/Swift/Models"),
+    ...files("mac/Swift/Services"),
+    ...files("mac/Swift/Stores"),
+    "mac/Swift/Views/EditorTextView.swift",
+    "mac/Swift/Views/PromptEditor.swift",
+    "mac/Swift/Views/ProjectEditorHost.swift",
+    "mac/Swift/Views/DownloadPanel.swift",
+    ...files("tests").filter((file) => file !== "tests/mac-window.swift"),
+    "-o",
+    "build/native-integration",
+  ],
+  { stdio: "inherit" },
+);
+
+[21] tool exec call: await eval(load("sh"))("head -65 tests/native.mjs; sed -n '220,281p' tests/native.mjs; head -100 tests/fixture.mjs; rg -n 'project =' tests/NativeIntegration.swift; cat tests/GitProcessLifecycle.swift; git status --short")
+
+[22] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+import test from "node:test";
+import { sampleWidget } from "../web/widgets.js";
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { join } from "node:path";
+import { setup, repository } from "./fixture.mjs";
+import { contracts } from "./request-contract.mjs";
+
+// Deliberately lose replies *after* the real server commits input. Never
+// log the forwarded bearer token or any prompt or shell data.
+async function unreliableLink(t, base) {
+  const dropped = new Map(),
+    recovered = new Set();
+  const wire = new Map();
+  const idle = { foreground: [], hidden: [] },
+    echo = [];
+  let disconnected,
+    offlineReads = 0;
+  let phase, phaseStart, echoStart, echoIndex, drainRetry;
+  let appended = false,
+    documentDelta = false,
+    recoveredDocument = false,
+    checklist,
+    raced = false,
+    conflict = false;
+  const proxy = createServer(async (req, res) => {
+    try {
+      let raw = "";
+      for await (const part of req) raw += part;
+      const body = JSON.parse(raw);
+      if (body.op === "state" && body.id === 99116) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Recovery destination unavailable" }));
+        return;
+      }
+      if (body.op === "state") {
+        if (body.name === "disconnected") disconnected = body.id;
+        else if (body.name === "reconnected") disconnected = null;
+        else if (disconnected && body.id === disconnected) {
+          offlineReads++;
+          res.writeHead(503, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ error: "Co<truncated omitted_approx_tokens="1906" /> try String(contentsOf: ready, encoding: .utf8).split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+            precondition(group.count == 2 && group[0] > 1 && group[1] > 1)
+            let owned = getpgid(group[0])
+            precondition(owned > 1 && owned != getpgrp() && getpgid(group[1]) == owned)
+            // This must progress while the helper is still waiting.
+            let output = try await git.run(["--version"])
+            precondition(!output.isEmpty && kill(group[0], 0) == 0)
+            if reason == "cancelled" { run.cancel() }
+            do {
+                _ = try await run.value
+                preconditionFailure("The Git helper completed without interruption")
+            } catch {
+                precondition(error.localizedDescription.contains(reason))
+                precondition(error.localizedDescription.contains("remote may have changed"))
+            }
+            let end = ContinuousClock.now + .seconds(3)
+            while group.contains(where: { kill($0, 0) == 0 }) && ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(group.allSatisfy { kill($0, 0) == -1 && errno == ESRCH })
+            try files.removeItem(at: ready)
+        }
+        for _ in 0..<12 {
+            let raced = Task { try await git.run(["--version"]) }
+            await Task.yield()
+            raced.cancel()
+            _ = await raced.result
+        }
+    }
+}
+ M mac/Swift/Services/GitProcess.swift
+ M mac/Swift/Services/GitRepository.swift
+ M mac/Swift/Services/GitSyncActions.swift
+ M mac/Swift/Services/GitSyncRepository.swift
+ M mac/Swift/Views/ChangesView.swift
+ M mac/Swift/Views/GitSyncView.swift
+ M tests/GitChanges.swift
+ M tests/GitSyncIntegration.swift
+?? mac/Swift/Services/GitChild.swift
+?? node_modules
+?? tests/GitProcessLifecycle.swift
+
+[23] tool exec call: await eval(load("sh"))("tail -80 tests/fixture.mjs; head -125 tests/GitSyncIntegration.swift; head -125 tests/GitChanges.swift")
+
+[24] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+        extra,
+        polls + 1,
+      );
+    }
+    assert.equal(
+      r.status,
+      status,
+      body.op + " " + r.status + " " + (r.ok ? "" : text.slice(0, 280)),
+    );
+    return r.ok && text ? JSON.parse(text) : null;
+  }
+  // The CLI needs a concrete port. Probe immediately before spawning,
+  // but a sibling fixture (or any process) can still bind it first.
+  // Change ports only on that exact failure during initial startup.
+  // Restarts keep their original address and every other error propagates.
+  let link;
+  for (let attempt = 0; ; attempt++) {
+    if (attempt === 0 && firstPort) port = firstPort;
+    else {
+      const probe = createServer();
+      port = await listen(probe);
+      await new Promise((resolve) => probe.close(resolve));
+    }
+    base = "http://127.0.0.1:" + port;
+    try {
+      link = await start();
+      break;
+    } catch (error) {
+      if (
+        attempt >= 3 ||
+        proc.exitCode === null ||
+        error.message.trim() !==
+          "server startup: bloodwaffle: Cannot listen on " +
+            base +
+            ". Check the port."
+      )
+        throw error;
+    }
+  }
+  return {
+    async crash() {
+      const exited = once(proc, "exit");
+      proc.kill("SIGKILL");
+      assert.equal((await exited)[1], "SIGKILL");
+    },
+    dir,
+    folder,
+    requests,
+    base,
+    link,
+    api,
+    start,
+    stop,
+    cli,
+    providerBase,
+  };
+}
+
+export async function agent(t, options) {
+  const fixture = await setup(t, options);
+  const { api, link } = fixture;
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const call = (op, opts = {}) => api(token, { op, ...opts });
+  const done = (id) =>
+    until(async () => {
+      const s = await call("state", { id });
+      retu<truncated omitted_approx_tokens="3512" />
+        try fs.removeItem(at: url("long.txt"))
+
+        let literal = ":(glob)* [new].txt"
+        let other = "-another file"
+        try write(literal, "first\n")
+        try write(other, "untouched\n")
+        let first = try await review(literal, "unstaged")
+        check(first.repository?.index == "missing" && first.repository?.branch == "main" && first.patch.contains("+first"))
+        try await reject("Stage a file") { _ = try await commit("Empty") }
+        var consent = false
+        var prompts = 0
+        store.stagingPrompt = { alert in
+            prompts += 1
+            precondition(alert.buttons[0].title == "Cancel" && alert.informativeText.contains("filters"))
+            precondition(alert.informativeText.contains(repo.path))
+            return consent ? .alertSecondButtonReturn : .alertFirstButtonReturn
+        }
+        let stale = try await toggle(literal, .unstaged)
+        let revision = store.fileRevision
+        let cancelled = try await store.applyGit(stale)
+        check(!exists(".git/index") && !exists(".git/index.lock") && prompts == 1)
+        check(cancelled == .cancelled && store.fileRevision == revision && !store.busy && !store.gitBusy)
+        consent = true
+        try write(literal, "equal\n")
+        try await reject("changed") { _ = try await store.applyGit(stale) }
+        check(!exists(".git/index"))
+        let stage = try await toggle(literal, .unstaged)
+        guard case .toggle(let expected) = stage.action else { preconditionFailure("Expected file") }
+        let priorStage = store.fileRevision
+        let staged = try await store.applyGit(stage)
+        check(staged == .toggled(expected.id) && store.fileRevision == priorStage + 1)
+        check(try await git("diff", "--cached", "--name-only", "-z") == literal + "\0")
+        let beforeCancel = try read(".git/index")
+
+[25] tool exec call: store("gitQuick",String.raw`cat > build/NativeGit.swift <<'SWIFT'
+import Foundation
+import AppKit
+@main @MainActor
+struct NativeIntegration {
+    static func main() async throws {
+        guard let link = readLine(), let api = WorkspaceAPI(link: link), let project = readLine() else { exit(1) }
+        try await api.signIn()
+        try await verifyGitChanges(api: api, project: project)
+        try await verifyGitSync(api: api, project: project)
+    }
+}
+SWIFT
+cat > build/check-git.mjs <<'MJS'
+import test from "node:test";
+import { setup } from "../tests/fixture.mjs";
+import { execFile } from "node:child_process";
+import { join } from 'node:path';
+test("native Git", async t => {
+  const {base, link, folder} = await setup(t,{blank:true});
+  await new Promise((resolve,reject) => {
+    const child=execFile('build/native-git', {timeout:140000,env:{...process.env,HOME:join(folder,'..'),XDG_CONFIG_HOME:join(folder,'..','config')}},(err, stdout, stderr) => {
+      if(err) reject(new Error(stderr || stdout || err.message)); else resolve();
+    })
+    child.stdin.end([base + '/#owner=' + link,folder,""].join('\n'));
+  });
+});
+MJS
+sed '/throw GitSyncError.diagnostic/i\
+            FileHandle.standardError.write(Data("Git failed \\(args[0]), status \\(status), \\(detail)\\n".utf8))
+' mac/Swift/Services/GitProcess.swift > build/GitProcess.swift
+xcrun swiftc -swift-version 6 -module-cache-path build/swift-cache -parse-as-library -whole-module-optimization -Onone mac/Swift/Models/*.swift $(find mac/Swift/Services -maxdepth 1 -name '*.swift' ! -name GitProcess.swift) mac/Swift/Stores/*.swift mac/Swift/Views/{EditorTextView,PromptEditor,ProjectEditorHost,DownloadPanel}.swift build/NativeGit.swift build/GitProcess.swift tests/Git*.swift -o build/native-git && node --test build/check-git.mjs`)
+store("quick",`async (params={})=>eval(load('sh'))(load('gitQuick'),{sandbox_permissions:'require_escalated',justification:'May I compile and rerun only the isolated Git integration fixtures with local test diagnostics to pinpoint which local operation fails?',yield_time_ms:300,max_output_tokens:600,...params})`)
+await eval(load("quick"))()
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-ee1c-7b33-9e26-4f3e861794c3
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "cat > build/NativeGit.swift <<'SWIFT'\nimport Foundation\nimport AppKit\n@main @MainActor\nstruct NativeIntegration {\n    static func main() async throws {\n        guard let link = readLine(), let api = WorkspaceAPI(link: link), let project = readLine() else { exit(1) }\n        try await api.signIn()\n        try await verifyGitChanges(api: api, project: project)\n        try await verifyGitSync(api: api, project: project)\n    }\n}\nSWIFT\ncat > build/check-git.mjs <<'MJS'\nimport test from \"node:test\";\nimport { setup } from \"../tests/fixture.mjs\";\nimport { execFile } from \"node:child_process\";\nimport { join } from 'node:path';\ntest(\"native Git\", async t => {\n  const {base, link, folder} = await setup(t,{blank:true});\n  await new Promise((resolve,reject) => {\n    const child=execFile('build/native-git', {timeout:140000,env:{...process.env,HOME:join(folder,'..'),XDG_CONFIG_HOME:join(folder,'..','config')}},(err, stdout, stderr) => {\n      if(err) reject(new Error(stderr || stdout || err.message)); else resolve();\n    })\n    child.stdin.end([base + '/#owner=' + link,folder,\"\"].join('\\n'));\n  });\n});\nMJS\nsed '/throw GitSyncError.diagnostic/i\\\n            FileHandle.standardError.write(Data(\"Git failed \\\\(args[0]), status \\\\(status), \\\\(detail)\\\\n\".utf8))\n' mac/Swift/Services/GitProcess.swift > build/GitProcess.swift\nxcrun swiftc -swift-version 6 -module-cache-path build/swift-cache -parse-as-library -whole-module-optimization -Onone mac/Swift/Models/*.swift $(find mac/Swift/Services -maxdepth 1 -name '*.swift' ! -name GitProcess.swift) mac/Swift/Stores/*.swift mac/Swift/Views/{EditorTextView,PromptEditor,ProjectEditorHost,DownloadPanel}.swift build/NativeGit.swift build/GitProcess.swift tests/Git*.swift -o build/native-git && node --test build/check-git.mjs"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/macgit",
+  "environment_id": "local",
+  "justification": "May I compile and rerun only the isolated Git integration fixtures with local test diagnostics to pinpoint which local operation fails?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
