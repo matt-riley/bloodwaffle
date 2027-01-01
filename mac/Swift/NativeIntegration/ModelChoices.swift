@@ -123,5 +123,6 @@ extension NativeIntegration {
         precondition(partial.summary.contains("Turn · 1 request · unknown input tokens · unknown output tokens"))
         precondition(partial.summary.contains("Session · 2 requests · 220 input tokens (1/2 reported) · 11 output tokens (1/2 reported)"))
         _ = try await api.perform(Command(op: "remove-provider", name: "plain"))
+        try await verifyContextSources(api: api)
     }
 }

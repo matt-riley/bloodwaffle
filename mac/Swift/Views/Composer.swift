@@ -141,7 +141,7 @@ struct Composer: View {
                     }
                     deliveryMenu(draft).layoutPriority(1)
                     if agent && !place.running {
-                        ModelMenu(state: state, model: binding(\.model), thinking: binding(\.thinking))
+                        ModelMenu(store: store, state: state, model: binding(\.model), thinking: binding(\.thinking))
                     }
                     Spacer(minLength: 0)
                     if !place.running {
@@ -431,6 +431,7 @@ private extension Audience {
 }
 
 private struct ModelMenu: View {
+    let store: WorkspaceStore
     let state: Snapshot
     @Binding var model: String
     @Binding var thinking: String
@@ -480,6 +481,7 @@ private struct ModelMenu: View {
                             ForEach(group.items, id: \.self) { Text(verbatim: $0) }
                         }
                     }
+                    if usage.contextShortened { shortened(usage) }
                 }
             }
             Divider()
@@ -510,6 +512,28 @@ private struct ModelMenu: View {
                 Text(Self.warning).foregroundStyle(Reading.secondary)
             }
             .padding(12).frame(width: 360, height: 330)
+        }
+    }
+
+    private func shortened(_ usage: ModelUsage) -> some View {
+        Menu("Context shortened") {
+            Section("Last request. The conversation is unchanged.") {
+                ForEach(usage.contextNotes(), id: \.self) { Text(verbatim: $0) }
+            }
+            let sources = usage.recall?.sources ?? []
+            ForEach(sources.indices, id: \.self) { i in
+                let source = sources[i]
+                let entry = state.events.first { $0.id == source.event }
+                Menu(source.title + " · " + source.status) {
+                    if let entry {
+                        Text(verbatim: entry.name + " · " + entry.text.prefix(80).split(whereSeparator: \.isNewline).joined(separator: " "))
+                        Button("Open message") { store.openSource(source.event, displayed: state) }
+                        if source.canQuote {
+                            Button("Quote in draft") { store.quoteSource(source, displayed: state) }
+                        }
+                    } else { Text("Original message unavailable") }
+                }
+            }
         }
     }
 
