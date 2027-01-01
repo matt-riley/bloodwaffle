@@ -1,0 +1,391 @@
+[297] tool exec call: await eval(load("poll"))(71925,1000,112);await eval(load("sh"))(`sed -n '245,322p' src/view*.blood ;cat mac/Swift/Models/Sharing.swift|head -140;sed -n '1,150p' mac/Swift/Stores/AccessEditor.swift;tail -6 ../welcome05shared-webkit.log|cut -c1-143;rg '^✖|^ℹ fail' ../welcome05shared-*.log |head -7|cut -c1-149;tail -6 ../start05native.log|cut -c1-150`,{max_output_tokens:2220})
+
+[298] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+{"chunk_id":"3e3872","wall_time_seconds":0.00001575,"exit_code":0,"original_token_count":110,"output":"Xcode 27.3\nBuild version 27C47\nApple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)\nTarget: arm64-apple-macosx27.3.0\nowner-810-light (810.0, 520.0) (810.0, 520.0) 8194\nowner-810-dark (810.0, 520.0) (810.0, 520.0) 8194\nready-810-light (810.0, 520.0) (810.0, 520.0) 8194\nready-810-dark (810.0, 520.0) (810.0, 520.0) 8194\nready-1190-light (1190.0, 780.0) (1190.0, 780.0) 8194\nready-1190-dark (1190.0, 780.0) (1190.0, 780.0) 8194\n"}
+    for p in mut rt.online {
+        if p.who == who {
+            count += 1
+            if p.frame != frame { continue }
+            if p.id != current { rt.revision += 1; p.since = now; p.value = "null" }
+            p.id = current
+            p.seen = rt.uptime
+            return
+        }
+    }
+    if count >= 24 { return }
+    rt.online.push(Presence { who, id: current, seen: rt.uptime, since: now, frame: frame.clone() })
+    rt.revision += 1
+}
+
+@derive(std.Json)
+struct AccessRow {
+    id: u64
+    name: str
+    role: u64
+    direct: bool = false
+    assigned: u64 = 0
+    work: bool = false
+    blocked: bool = false
+    isGroup: bool = false
+    members: Vec<u64> = []
+}
+
+@derive(std.Json, Copy)
+struct Pending { id: u64, role: u64, expires: u64, person: u64 }
+
+@derive(std.Json)
+struct Sharing {
+    stamp: str = ""
+    isolated: bool = false
+    capacity: Option<Capacity> = .None
+    trusted: bool = false
+    coding: Coding = Coding {}
+    effective: Coding = Coding {}
+    rows: Vec<AccessRow> = []
+    invites: Vec<Pending> = []
+    folder: str = ""
+    model: str = ""
+    inheritedModel: str = ""
+    inheritedThinking: str = ""
+    thinking: str = ""
+    instructions: str = ""
+}
+
+// Include only the caller's visibl<truncated omitted_approx_tokens="928" />pdated() async throws -> AccessPanel {
+        let fresh = try await api.sharing(id)
+        try Task.checkCancellation()
+        guard !fresh.stamp.isEmpty else { throw ClientError.malformed }
+        return fresh
+    }
+
+    func load() async throws {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do { panel = try await updated() }
+        catch { panel = nil; throw error }
+    }
+
+    private func apply<T: Sendable>(_ operation: (String) async throws -> T) async throws -> T {
+        guard !busy, let current = panel else { throw ClientError.rejected("Reload the access list.") }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await operation(current.stamp)
+            panel = try await updated()
+            return result
+        } catch {
+            panel = try? await updated()
+            throw error
+        }
+    }
+
+    @discardableResult
+    func change(_ command: Command) async throws -> Answer {
+        try await apply { stamp in
+            try await api.perform(command.reviewedAccess(stamp))
+        }
+    }
+
+    func issue(_ kind: WorkspaceLink.Kind, for target: UInt64, role: UInt64 = 0, host: String) async throws -> WorkspaceLink {
+        try await apply { stamp in
+            try await api.issueLink(kind, id: target, role: role, stamp: stamp, host: host)
+        }
+    }
+}
+✔ privacy and invitations require a separate review after each conflict (1113.971792ms)
+✔ sign out asks before losing work and forced expiry purges it (2608.015667ms)
+✔ review width controls support a coarse pointer with storage blocked (1014.311167ms)
+✔ a gateway timeout retains the committed prompt's request id (4314.503792ms)
+✔ offline state polls back off and an online event refreshes immediately (5102.78675ms)
+ℹ Offline state requests over 4.4s 2
+
+[299] tool exec call: await eval(load('sh'))(`sed -n '322,362p' src/views.blood 2>/dev/null || sed -n '322,360p' src/view.blood; rg -n '^fn (access|inherited.*role|.*access|grant|member|is_member|.*role|can_run|has_work)' src/*.blood|head -39; head -23 ../187 |tail -7;rg '✖|^ℹ fail' ../welcome05shared-*.log|cut -c1-140; rg -n 'error:|failed|Precondition' ../start05native.log|head -3|cut -c1-131`)
+
+[300] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+    for p in db.people {
+        let .Some(role) = share_role(db, who, id, p.id) else { continue }
+        let row = AccessRow { id: p.id, name: p.name.clone(), role: role.effective,
+            direct: role.direct.is_some(), assigned: role.direct ?? 0 }
+        if who == OWNER {
+            row.work = p.work
+            row.blocked = p.blocked
+        }
+        out.rows.push(row)
+    }
+    for team in db.groups {
+        let .Some(role) = share_role(db, who, id, team.id) else { continue }
+        let row = AccessRow { id: team.id, name: team.name.clone(), role: 0, isGroup: true,
+            direct: role.direct.is_some(), assigned: role.direct ?? 0 }
+        if who == OWNER { row.members = team.members.clone() }
+        out.rows.push(row)
+    }
+    for t in db.tickets {
+        if visible_invite(t, who, id, now) {
+            out.invites.push(Pending { id: t.id, role: t.role, expires: t.expires, person: t.person })
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+struct Hit { id: u64, name: str, kind: str, snippet: str, event: u64 = 0 }
+
+fn search(db: Site, who: u64, query: str) -> Vec<Hit> fails { Problem } {
+    let q = std.text.lower(query.trim())
+    if q.len() > 256 { fail invalid("Search for up to 256 bytes.") }
+    let hits: Vec<Hit> = []
+    for p in db.places {
+        if access(db, who, p.id) == 0 { continue }
+        if std.text.lower(p.name).contains(q) || (!q.is_empty() && std.text.lower(p.text).contains(q)) {
+            hits.push(Hit { id: p.id, name: p.name.clone(), kind: p.kind.clone(), snippet: clip(p.text, 100) })
+        }
+        if hits.len() >= 100 { break }
+        if q.is_empty() { continue }
+        for e in p.events {
+            if e.kind == "tool" || e.kind == "tool-error" || e.kind == "error" || machine_event(e.kind) { continue }
+src/anthropic.blood:55:fn anthropic_message(role: str, parts: Vec<str>) -> str {
+src/model.blood:238:fn has_work(db: Site, who: u64) -> bool {
+src/model.blood:246:fn access(db: Site, who: u64, id: u64) -> u64 {
+src/model.blood:376:fn share_role(db: Site, who: u64, id: u64, subject: u64) -> Option<ShareRole> {
+src/model.blood:387:fn check_grant(db: Site, id: u64, subject: u64, role: u64, remove: bool) fails { Problem } {
+src/model.blood:396:fn apply_grant(mut db: Site, id: u64, subject: u64, role: u64, remove: bool) {
+src/directory.blood:23:fn grant_space(db: Site) fails { Problem } {
+src/model_tests.blood:11:fn set_grant(mut db: Site, id: u64, subject: u64, role: u64, remove: bool) fails { Problem } {
+src/model_tests.blood:152:fn role_case(rows: Vec<Grant>, expected: u64, private_child: bool = false) {
+src/model_tests.blood:160:fn grant_at(place: u64, subject: u64, role: u64) -> Grant { Grant { place, subject, role } }
+src/views.blood:83:fn visible_row(db: Site, u: u64, i: u64, role: u64, parent: u64, active: bool) -> Row {
+src/views.blood:99:fn cursor_prefix(who: u64, p: Place, role: u64, work: bool) -> str {
+src/views.blood:296:fn access_panel(db: Site, who: u64, id: u64, now: u64) -> Sharing needs { Native } fails { Problem } {
+src/workers.blood:171:fn can_run(db: Site, who: u64, id: u64) -> bool {
+src/workers.blood:696:fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Config, role: u64, retrying: bool) -> i32
+
+Show Copy for a newly issued link only. List pending status, known expiry and withdrawal later without redisplaying a secret. Keep limits visible when consequential. Label presence only from live authorised reports. Differentiate loading, no people, no matches and failure.
+
+## Relevant implementation areas
+
+Start from the 0.1.6 baseline and check current ownership before editing.
+
+[301] tool exec call: await eval(load('sh'))(`sed -n '232,292p;347,391p' src/model.blood;rg -n 'visible_invite|expired.*invitation' src/*.blood|head -13; rg -n 'share.*(private|group|Admin)|"share"|role.*(ancestor|inherits)' tests/server.test.mjs |head -28;tail -9 ../welcome05shared-webkit.log|cut -c1-143`)
+
+[302] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+
+fn group(db: Site, id: u64) -> u64 fails { Problem } {
+    for i in 0..db.groups.len() { if db.groups[i].id == id { return i } }
+    fail missing()
+}
+
+fn has_work(db: Site, who: u64) -> bool {
+    let .Ok(i) = try person(db, who) else { return false }
+    !db.people[i].blocked && db.people[i].work
+}
+
+// Resolve personal and group rows separately.
+// A None row for one group masks only that group's more distant grants. An Admin
+// grant always passes Privacy and None, which is why we must walk the entire path.
+fn access(db: Site, who: u64, id: u64) -> u64 {
+    let .Ok(u) = try person(db, who) else { return 0 }
+    if db.people[u].blocked { return 0 }
+    let current = id
+    let own: Option<u64> = .None
+    let groups: u64 = 0
+    let stopped: Vec<u64> = []
+    let private_boundary = false
+    for _ in 0..db.places.len() {
+        let .Ok(i) = try locate(db, current) else { return 0 }
+        if who == OWNER { return ADMIN }
+        let here: u64 = 0
+        for g in db.grants {
+            if g.place != current { continue }
+            if g.subject == who {
+                if g.role == ADMIN { return ADMIN }
+                if !private_boundary && own.is_none() { own = .Some(g.role) }
+                continue
+            }
+            let .Ok(j) = try group(db, g.subject) else { continue }
+            if !db.groups[j].members.contains(who) { continue }
+            if g.role == ADMIN { return ADMIN }
+            if private_boundary || stopped.contains(g.subject) { continue }
+            if g.role == 0 { stopped.push(g.subject) }
+            here = std.num.max(here, g.role)
+        }
+        if own.is_none() && groups == 0 { groups = here }
+        if db.places[i].isolated { private_boundary = true }
+        current = db.places[i].parent
+        if current == 0 { break }
+    }
+  <truncated omitted_approx_tokens="770" />all("share", { id: child })).rows.find(
+3727:    const row = (await call("share", { id })).rows.find((r) => r.id === member);
+3756:  const before = (await call("share", { id })).capacity.grants;
+3758:  assert.equal((await call("share", { id })).capacity.grants, before);
+6205:test("project writes share only within group writable folders and preserve existing modes", async (t) => {
+6345:    (await api(second.token, { op: "share", id: 2 })).invites.length,
+6352:    (await api(first.token, { op: "share", id: 2 })).invites.map((x) => x.id),
+6367:  const visible = (await call("share", { id: 2 })).invites;
+6427:  const directory = await call("share", { id: 1 });
+6428:  const item = await call("share", { id: 2 });
+6438:    (await call("share", { id: 2 })).rows.find((row) => row.id === guest.id)
+6451:    (await call("share", { id: 1 })).rows.find((row) => row.id === guest.id)
+8758:  const shared = await api(guest.token, { op: "share", id: 2 });
+8765:  const directory = await call("share", { id: 1 });
+8846:  const { capacity } = await call("share", { id: 1 });
+8866:    (await call("share", { id: 2 })).rows.find((r) => r.id === member.id).role,
+✔ a stale invitation login can retry in place with a name (737.038875ms)
+✔ privacy and invitations require a separate review after each conflict (1113.971792ms)
+✔ sign out asks before losing work and forced expiry purges it (2608.015667ms)
+✔ review width controls support a coarse pointer with storage blocked (1014.311167ms)
+✔ a gateway timeout retains the committed prompt's request id (4314.503792ms)
+✔ offline state polls back off and an online event refreshes immediately (5102.78675ms)
+ℹ Offline state requests over 4.4s 2
+✔ reconnecting with no state changes keeps the last known disk warning (10198.428708ms)
+✔ appearance resolves before the app loads and follows only the selected source (3716.886333ms)
+
+[303] tool exec call: await eval(load('sh'))(`cat ../187|sed -n '1,46p'|cut -c1-244;sed -n '1,29p;82,96p' src/views.blood;sed -n '94,108p' src/auth.blood;rg -n 'fn (all_rows|changed_rows|visible_row)|visible_row\\(' src/views.blood;rg -n 'role|accessible|private|access' ../75|head -18|cut -c1-212;sed -n '3680,3718p' tests/server.test.mjs;rg '✖|^ℹ fail' ../welcome05shared-*.log |head -7|cut -c1-147;tail -7 ../start05native.log|cut -c1-135`)
+
+[304] tool exec result: Script completed
+Wall time 0.7 seconds
+Output:
+
+open [Web + Mac] Explain effective access and the consequence of each invitation or permission change
+## Objective
+
+Help a small team share intentionally and distinguish ordinary participation from control over the host.
+
+## Current experience
+
+Role names, group access, inherited grants, invitation state and machine access answer different questions. Dense controls and uniformly destructive confirmation styling can obscure the actual consequence.
+
+## Proposed experience
+
+Use the same order in both clients. Name the item and recipient, explain effective access and its known source, then show exact role and available changes. Separate invitations from current members and machine access from item permissions. Keep
+
+## Design specification
+
+Retain Admin, Editor, Participant, Viewer, Inherit and None where applicable. Explain ancestor Admins, direct grants and unknown inherited results honestly. Show that shell access can act with the operating system user’s authority. Reserve dang
+
+Show Copy for a newly issued link only. List pending status, known expiry and withdrawal later without redisplaying a secret. Keep limits visible when consequential. Label presence only from live authorised reports. Differentiate loading, no pe
+
+## Relevant implementation areas
+
+Start from the 0.1.6 baseline and check current ownership before editing.
+
+[`web/app.js`](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/web/app.js) · [`web/style.css`](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/web/style.css) · [`ma
+
+## Scope
+
+Align presentation and copy in existing sharing, people and invitation surfaces, including effective role, group context, appropriate actions and scoped warnings. Use reviewed authority from existing work.
+<truncated omitted_approx_tokens="811" /> Preserve self-service device pairing for people who cannot open the root access panel. Never fetch a fresh stamp silently to retry a stale choice.
+16:- [ ] Two windows changing the same access list receive a conflict and fresh review before the later change. Unrelated presence does not invalidate review.
+    ["nearer personal role", 0, null, null, 1, false, 1],
+    ["private child", null, null, null, null, true, 0],
+    ["grant on private child", null, null, 2, null, true, 2],
+  ]) {
+    await set(2, member, parentPersonal);
+    await set(child, build, childBuild);
+    await set(child, docs, childDocs);
+    await set(child, member, childPersonal);
+    await call("privacy", { id: child, flag: isolated });
+    const shared = (await call("share", { id: child })).rows.find(
+      (r) => r.id === member,
+    );
+    const tree = (await api(token, { op: "state", id: child })).rows;
+    assert.equal(shared.role, expected, label);
+    assert.equal(shared.direct, childPersonal !== null, label);
+    assert.equal(shared.assigned, childPersonal ?? 0, label);
+    assert.equal(tree.find((r) => r.id === child)?.role ?? 0, expected, label);
+  }
+  await set(2, build, 4);
+  await set(child, member, 0);
+  await set(child, build, 0);
+  await set(child, docs, null);
+  const row = (await call("share", { id: child })).rows.find(
+    (r) => r.id === member,
+  );
+  assert.deepEqual(
+    [row.assigned, row.role],
+    [0, 4],
+    "ancestor Admin through privacy and None",
+  );
+  const tree = (await api(token, { op: "state", id: child })).rows;
+  assert.equal(tree.find((r) => r.id === child).role, 4);
+});
+
+test("creator access survives membership removal and machine access gates direct file edits", async (t) => {
+  const { call, api, folder } = await agent(t);
+  const { id: member, token } = await api("", {
+    op: "join",
+    name: "Casey",
+../welcome05shared-webkit.log:ℹ fail 0
+
+[305] tool send_message call: {"target":"native05","message":"REDACTED"}
+
+[306] tool exec call: store("agentPatch",`async(...names)=>eval(load('sh'))("set -e;for n in "+names.join(" ")+";do git -C ../$n diff --cached --check; git -C ../$n diff --cached --binary >../$n.patch; git -C ../$n diff --cached --shortstat; done")`);await eval(load("scratch"))("permissions05");await eval(load('agentPatch'))('native05','settings05','widget05');await eval(load("sh"))(`git -C ../permissions05 apply --index ../native05.patch;git -C ../permissions05 write-tree > ../nativeref05.tree; git -C ../permissions05 status --short|head -13; tail -7 ../start05native.log|cut -c1-144;tail -9 ../welcome05shared-webkit.log|cut -c1-121;sed -n '18,41p' scripts/ci-select.mjs;rg -n 'settingsPage|isPresent|dialog' mac/Swift/Views/AccountView.swift|head -9;rg -n 'no model|No model|Start a session|Start the conversation|Message team' tests/mac* |head -14`)
+
+[307] tool exec result: Script completed
+Wall time 1.7 seconds
+Output:
+
+Preparing worktree (detached HEAD 86752a1)
+HEAD is now at 86752a1 fix(web): keep following the transcript unless the reader scrolls (#397)
+
+ 13 files changed, 474 insertions(+), 111 deletions(-)
+ 9 files changed, 796 insertions(+), 99 deletions(-)
+ 9 files changed, 588 insertions(+), 80 deletions(-)
+
+M  mac/Swift/App/Application.swift
+M  mac/Swift/App/BundleInteraction.swift
+M  mac/Swift/Models/AgentSettings.swift
+A  mac/Swift/Stores/SettingsNavigation.swift
+M  mac/Swift/Stores/WorkspaceStore.swift
+M  mac/Swift/Views/AccountView.swift
+M  mac/Swift/Views/AgentEditor.swift
+M  mac/Swift/Views/Composer.swift
+M  mac/Swift/Views/ProviderSettings.swift
+M  mac/Swift/Views/SettingsView.swift
+M  mac/Swift/Views/Sidebar.swift
+M  mac/Swift/Views/WorkspaceView.swift
+M  tests/mac-interactions.mjs
+✔ denied local storage leaves appearance usable in memory (1601.311125ms)
+ℹ tests 47
+ℹ suites 0
+ℹ pass 47
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 117669.021958
+  "linux_arm64",
+  "mac",
+  "container",
+  "blood-scan",
+];
+
+const meta = ["lint-meta"];
+const web = [...meta, "build-linux-amd64", "web"];
+const widgets = [...web, "test-linux-amd64", "mac"];
+const mac = [...meta, "mac"];
+const container = [...meta, "container"];
+
+const rules = [
+  // Documentation is packaged, but no job depends on what it says.
+  [/^(README|CHANGELOG|CONTRIBUTING|SECURITY)\.md$/, meta],
+  [/^docs\/.+\.(md|png|jpe?g|svg|webp|gif)$/, meta],
+  [/^tests\/(publish|signing|workflow|build|ci-select)\.test\.mjs$/, meta],
+  [/^tests\/web-activity\.test\.mjs$/, meta],
+  // The Mac job runs these two as well.
+  [/^tests\/(toolchain|terminal-dependency)\.test\.mjs$/, mac],
+
+  // Only files that nothing but the browser tests reads. The server tests read
+  // index.html, requests.js, review.js, the manifest and the
+  // icons, so those run everything.
+74:               isPresented: Binding(get: { revoke != nil }, set: { if !$0 { revoke = nil } }), presenting: revoke) { device in
+84:               isPresented: Binding(get: { signOut != nil }, set: { if !$0 { signOut = nil } }), presenting: signOut) { action in
