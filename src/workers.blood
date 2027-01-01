@@ -125,6 +125,7 @@ struct Job {
     diagnosis: Diagnosis = Diagnosis {}
     reminder: str = ""
     reminderRevision: str = ""
+    changeReported: bool = false
 }
 
 @derive(std.Json)
@@ -134,6 +135,7 @@ struct Settings {
     inspecting: bool = false
     trusted: bool = false
     coding: Coding = Coding {}
+    checks: Vec<CheckRecipe> = []
     folder: str = ""
     model: str = ""
     thinking: str = ""
@@ -154,6 +156,7 @@ fn inherited_settings(db: Site, id: u64, fallback: str, project: u64 = 0, folder
         } else if out.folder.is_empty() && !p.folder.is_empty() {
             out.folder = p.folder.clone()
             out.trusted = p.trusted
+            out.checks = p.checks.clone()
         }
         if out.model.is_empty() { out.model = p.model.clone() }
         if out.thinking.is_empty() { out.thinking = p.thinking.clone() }
@@ -769,6 +772,14 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
         }
         if !verdict.report.is_empty() {
             let _ = append_event(mut db, i, "verification", 0, "Verification", verdict.report, now, verdict.detail)
+        }
+    }
+    if settling && !job.changeReported && !job.gate.changes.is_empty() {
+        let summary = change_summary(job.gate, job.turn)
+        let report = change_report(job.gate, summary)
+        if !report.is_empty() {
+            let _ = append_event(mut db, i, "changes", 0, "Changes", report, now, std.json.encode(summary))
+            job.changeReported = true
         }
     }
     if job.flow.calls.is_empty() && job.steer.is_empty() && db.places[i].plan.active && job.purpose != .Inspect {

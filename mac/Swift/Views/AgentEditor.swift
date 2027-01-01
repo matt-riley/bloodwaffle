@@ -137,6 +137,7 @@ struct AgentEditor: View {
             }
         }
 
+        if place.kind == "project" { projectChecks(value) }
         Section {
             TextEditor(text: value.instructions).font(.body).frame(minHeight: 80)
                 .accessibilityLabel("Instructions")
@@ -144,6 +145,69 @@ struct AgentEditor: View {
             Text("Instructions")
         } footer: {
             Text("The agent uses these alongside inherited instructions on its next turn.")
+        }
+    }
+
+    @ViewBuilder private func projectChecks(_ value: Binding<AgentSettings>) -> some View {
+        let settings = value.wrappedValue
+        Section {
+            if !settings.checksError.isEmpty {
+                Text(settings.checksError).font(.callout).foregroundStyle(.red)
+            }
+            ForEach(Array(settings.checks.indices), id: \.self) { index in
+                let recipe = Binding(
+                    get: { value.wrappedValue.checks[index] },
+                    set: { value.wrappedValue.checks[index] = $0 }
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("Command", text: recipe.command, prompt: Text("npm test"))
+                    TextField("Directory", text: recipe.directory, prompt: Text("Project root"))
+                    TextField("Path prefix", text: recipe.prefix, prompt: Text("Whole project"))
+                    Picker("Kind", selection: recipe.kind) {
+                        ForEach(["test", "static", "lint", "syntax", "build", "check"], id: \.self) {
+                            Text($0).tag($0)
+                        }
+                    }
+                    Button("Remove check", role: .destructive) {
+                        value.wrappedValue.checks.remove(at: index)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            Button("Add check") {
+                value.wrappedValue.checks.append(CheckRecipe())
+            }
+            .disabled(settings.checks.count >= 16)
+        } header: {
+            Text("Project checks")
+        } footer: {
+            Text("Literal foreground commands scoped by directory and affected path prefix. They only suggest or match completed runs; nothing starts automatically. Up to 16 entries.")
+        }
+        Section {
+            if settings.effectiveChecks.isEmpty {
+                Text("No configured project checks. Built-in hints still apply.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(settings.effectiveChecks, id: \.identity) { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.command).fontDesign(.monospaced).textSelection(.enabled)
+                        Text("Kind: \(entry.kind) · Source: \(entry.source)")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Text("Directory: \(entry.directory.isEmpty ? "project root" : entry.directory) · Path prefix: \(entry.prefix.isEmpty ? "whole project" : entry.prefix)")
+                            .font(.callout).foregroundStyle(.secondary)
+                        if let reason = entry.reason, !reason.isEmpty {
+                            Text(reason + " · " + entry.identity)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 2)
+                }
+            }
+        } header: {
+            Text("Effective checks")
+        } footer: {
+            if !settings.checksActive && !settings.checks.isEmpty {
+                Text("Saved checks stay inactive until this project is trusted.")
+            }
         }
     }
 
@@ -245,6 +309,9 @@ struct AgentEditor: View {
                 if let state = store.snapshot, let message = value.choiceError(in: state),
                    value.model != original?.model || value.thinking != original?.thinking {
                     throw ClientError.rejected(message)
+                }
+                if place.kind == "project" && value.checks != original?.checks {
+                    try await store.configure(value.checksCommand(for: place))
                 }
                 try await store.configure(value.defaultsCommand(for: place))
             }
