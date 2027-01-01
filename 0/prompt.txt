@@ -1,0 +1,124 @@
+[125] tool exec call: await eval(load("wd"))("connections",`git log -5 --oneline 8d569a3; git diff --stat a809e09..8d569a3 | tail -28; git diff a809e09..8d569a3 -- mac/Swift/Services/WorkspaceAPI.swift | head -55; git status --short`)
+
+[126] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+8d569a3 Merge commit '587ddf7' into perf/client-polling
+49bf6e5 Merge commit 'a809e09' into perf/client-polling
+a97230f perf: reduce background polling while draining terminal output
+a809e09 Merge operations while retaining usage accounting and retry checks
+c0b578c perf: reuse unchanged document bodies and native workspace rows
+ docs/hosting.md                        |   6 +-
+ mac/Swift/App/Application.swift        |  12 +
+ mac/Swift/Models/Workspace.swift       |  38 +-
+ mac/Swift/Services/WorkspaceAPI.swift  |  36 +-
+ mac/Swift/Stores/TerminalSession.swift |  35 +-
+ mac/Swift/Stores/WorkspaceStore.swift  |  21 +-
+ mac/Swift/Views/ChangesView.swift      |   3 +-
+ mac/Swift/Views/ProjectNavigator.swift |   6 +-
+ mac/Swift/Views/TerminalPane.swift     |   2 +-
+ src/server.blood                       |  14 +-
+ src/terminal.blood                     |  29 +-
+ src/views.blood                        |  33 +-
+ tests/NativeIntegration.swift          |  15 +
+ tests/WorkspaceProjection.swift        |  46 ++
+ tests/browser.mjs                      | 763 ++++++++++++++++++++++++++++++++-
+ tests/native.mjs                       |  79 ++++
+ tests/server.test.mjs                  |  78 +++-
+ web/app.js                             | 490 +++++++++++++++++----
+ web/widgets.js                         |   2 +
+ 19 files changed, 1580 insertions(+), 128 deletions(-)
+diff --git a/mac/Swift/Services/WorkspaceAPI.swift b/mac/Swift/Services/WorkspaceAPI.swift
+index f726e14..c268042 100644
+--- a/mac/Swift/Services/WorkspaceAPI.swift
++++ b/mac/Swift/Services/WorkspaceAPI.swift
+@@ -168,10 +168,10 @@ actor WorkspaceAPI {
+     }
+ 
+     func searchProject(id: UInt64, folder: String, query: ProjectQuery, panel: String = "",
+-                       instance: String? = nil) async throws -> ProjectResults {
++                   <truncated omitted_approx_tokens="171" />and) async throws -> Data {
++    private func projectResult(_ command: Command, activity: WindowActivity?) async throws -> Data {
+         struct Ticket: Decodable { let pending: String }
+         var (data, response) = try await request(command)
+         if response.statusCode == 202 {
+@@ -213,7 +213,8 @@ actor WorkspaceAPI {
+             let poll = Command(op: command.op, id: command.id, token: ticket)
+             do {
+                 repeat {
+-                    try await Task.sleep(for: .milliseconds(50))
++                    let hidden = await activity?.visible == false
++                    try await Task.sleep(for: .milliseconds(hidden ? 1000 : 50))
+                     (data, response) = try await request(poll)
+                 } while response.statusCode == 202
+             } catch {
+@@ -226,15 +227,15 @@ actor WorkspaceAPI {
+         return data
+     }
+ 
+-    private func reviewPage(_ command: Command) async throws -> RepositoryReview {
+-        let data = try await projectResult(command)
++    private func reviewPage(_ command: Command, activity: WindowActivity?) async throws -> RepositoryReview {
++        let data = try await projectResult(command, activity: activity)
+         return try JSONDecoder().decode(RepositoryReview.self, from: data)
+     }
+ 
+     func changes(id: UInt64, commit: String = "", path: String = "",
+-                 folder: String? = nil, kind: String? = nil) async throws -> RepositoryReview {
++                 folder: String? = nil, kind: String? = nil, activity: WindowActivity? = nil) async throws -> RepositoryReview {
+         var query = Command(op: "changes", id: id, name: commit, kind: kind, text: path, folder: folder)
+-        var page = try await reviewPage(query)
++        var page = try await reviewPage(query, activity: activity)
+         var patch = page.patch
+         while page.patchTruncated == true {
+?? node_modules
+
+[127] tool exec call: // @exec: {"yield_time_ms": 1}
+store("pollTip","8d569a3b49004ea806744b8a1a1dd8b555d2fc8f")
+await Promise.all([eval(load("prcommit"))(load('pollTip'),"perf/client-polling","perf: reuse unchanged workspace content and pace background polling",`Closes #101
+Closes #102
+
+Depends on #252 and #253, with measurements following #245. Review c0b578c and a97230f.
+
+Reuse a document only when its item, version and server identity still match. Keep unchanged rows stable, back off when a window is hidden or unreachable, and drain pending terminal output without losing bytes on retry.
+
+With the same four unrelated stream updates, the browser received 1,155,964 bytes before and 5,508 bytes on the integrated branch. Document renders fell from five to one including the initial render. Hidden terminal exchanges over 1.7 seconds fell from 14 to 4 in Chromium and from 13 to 4 in the native fixture. The native test drives activity changes synthetically. Both drained the 128 KiB fixture after losing a response.
+
+Passed local Blood check, lint and 109 tests in each profile, 190 integration cases, 10 targeted Chromium checks, the Swift build, native integration and formatting.`),eval(load("gitwd"))("connections","git -c merge.conflictStyle=diff3 merge --no-edit 8d569a3","May I integrate the latest tested request polling and document changes before implementing lifetime bounds?",{max_output_tokens:250}),eval(load('jobs'))(52632419607)])
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3d8-ca5f-7b63-a929-2f4c4f6457ae
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "git -c merge.conflictStyle=diff3 merge --no-edit 8d569a3"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/connections",
+  "environment_id": "local",
+  "justification": "May I integrate the latest tested request polling and document changes before implementing lifetime bounds?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
