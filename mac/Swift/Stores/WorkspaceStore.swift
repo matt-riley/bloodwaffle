@@ -686,7 +686,7 @@ package final class WorkspaceStore {
                 }
                 if !next.work {
                     for id in drafts.keys {
-                        guard let draft = drafts[id], draft.audience == .agent || draft.audience.duringTurn else { continue }
+                        guard let draft = drafts[id], draft.audience.isAgent || draft.audience.duringTurn else { continue }
                         drafts[id] = draft.withoutMachineAccess(next)
                         pendingSends[id] = nil
                     }
@@ -954,7 +954,7 @@ package final class WorkspaceStore {
     package var canInsertReference: Bool {
         guard canUseLocalFiles, !closed, !busy, !reviewingClose, !retryingSend, offline == nil, showChanges,
               let state = detail, state.canReview, state.current?.kind == "session", state.current?.running == false,
-              let draft, draft.audience == .agent else { return false }
+              let draft, draft.audience.isAgent else { return false }
         return draft.text.utf8.count < 65536
     }
 
@@ -1299,7 +1299,7 @@ package final class WorkspaceStore {
 
     package func editForResend(_ entry: Entry) {
         guard canResend(entry) else { return }
-        chooseMode(.agent)
+        chooseMode(entry.purpose == "inspect" ? .inspect : .agent)
         draft?.text = entry.text
     }
 
@@ -1499,7 +1499,9 @@ extension WorkspaceStore {
         try PromptAttachment.validate(value.attachments + [item])
         value.attachmentTarget = target
         value.attachments.append(item)
-        value.audience = .agent
+        if value.audience != .inspect {
+            value.audience = .agent
+        }
         value.targetTurn = nil
         draft = value
     }

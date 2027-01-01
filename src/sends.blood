@@ -35,29 +35,64 @@ struct SendPayload<F> {
     op: str, coding: Coding, id: u64, subject: u64, role: u64, version: u64
     name: str, kind: str, text: str, folder: str, model: Option<str>, thinking: Option<str>
     flag: bool, token: str, attachment: u64, files: Vec<F>
+    // Only the first native preview encoded these fields, even when false.
+    @std.Json(omit_empty) caseSensitive: Option<bool> = .None
+    @std.Json(omit_empty) wholeWord: Option<bool> = .None
+    @std.Json(omit_empty) useRegex: Option<bool> = .None
     after: u64, cursor: str, serial: u64, requestId: str, root: str, maxTokens: u64, contextWindow: u64
 }
 
-fn send_digest<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Native } {
-    let payload = SendPayload<F> {
+@derive(std.Json)
+struct SendPayloadV3<F> {
+    base: SendPayload<F>
+    purpose: str
+}
+
+fn send_payload<F>(a: Action, move files: Vec<F>) -> SendPayload<F> {
+    SendPayload<F> {
         op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
         name: a.name.clone(), kind: a.kind.clone(), text: a.text.clone(), folder: a.folder.clone(),
         model: a.model.clone(), thinking: a.thinking.clone(), flag: a.flag, token: a.token.clone(),
         attachment: a.attachment, files, after: a.after, cursor: a.cursor.clone(),
         serial: a.serial, requestId: a.requestId.clone(), root: a.root.clone(), maxTokens: a.maxTokens, contextWindow: a.contextWindow,
     }
-    let digest = fingerprint(std.json.encode(payload))
+}
+
+fn send_digest<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Native } {
+    let digest = fingerprint(std.json.encode(send_payload(a, move files)))
     "v2:$digest"
 }
 
+fn send_digest_v3<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Native } {
+    let payload = SendPayloadV3<F> {
+        base: send_payload(a, move files),
+        purpose: a.purpose.clone(),
+    }
+    let digest = fingerprint(std.json.encode(payload))
+    "v3:$digest"
+}
+
 fn receipt_hash(a: Action) -> str needs { Native } {
-    send_digest(a, a.files.clone())
+    if a.purpose.is_empty() { send_digest(a, a.files.clone()) }
+    else { send_digest_v3(a, a.files.clone()) }
+}
+
+fn preview_digest(a: Action) -> str needs { Native } {
+    let preview = send_payload(a, a.files.clone())
+    preview.caseSensitive = .Some(a.caseSensitive)
+    preview.wholeWord = .Some(a.wholeWord)
+    preview.useRegex = .Some(a.useRegex)
+    "v2:${fingerprint(std.json.encode(preview))}"
 }
 
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
+    if hash.starts_with("v3:") {
+        return !a.purpose.is_empty() && hash == send_digest_v3(a, a.files.clone())
+    }
+    if !a.purpose.is_empty() { return false }
     if hash.starts_with("v2:") {
         // The first native preview included three project search flags.
-        if hash == receipt_hash(a) || hash == "v2:${fingerprint(std.json.encode(a))}" { return true }
+        if hash == send_digest(a, a.files.clone()) || hash == preview_digest(a) { return true }
         if a.files.is_empty() { return false }
         let files: Vec<UnversionedFile> = []
         for f in a.files {
@@ -115,4 +150,22 @@ fn remember_send(mut db: Site, who: u64, a: Action, answer: Answer, now: u64) ne
     }
     db.sends.push(SendReceipt { who, key: a.requestId.clone(), hash: receipt_hash(a),
         expires: now + DAY, answer: answer.clone() })
+}
+
+test "receipts bind purpose and remain compatible with legacy v2 receipts" {
+    provide { Native } {
+        let inspect = Action { op: "prompt", id: 2, text: "Check auth", requestId: "req-1", purpose: "inspect" }
+        let code = Action { op: "prompt", id: 2, text: "Check auth", requestId: "req-1", purpose: "code" }
+        let plain = Action { op: "prompt", id: 2, text: "Check auth", requestId: "req-1" }
+        let h_inspect = receipt_hash(inspect)
+        assert h_inspect.starts_with("v3:")
+        assert matches_receipt(h_inspect, inspect)
+        assert !matches_receipt(h_inspect, code)
+        assert !matches_receipt(h_inspect, plain)
+
+        let v2 = send_digest(plain, plain.files.clone())
+        assert matches_receipt(v2, plain)
+        assert !matches_receipt(v2, inspect)
+        assert !matches_receipt(v2, code)
+    }
 }

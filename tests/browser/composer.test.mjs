@@ -813,3 +813,82 @@ test("the audience menu discards an out-of-date destination when a peer switches
   await trigger.click();
   await menu.getByText("Project folder · " + other, { exact: true }).waitFor();
 });
+
+test("review starters select Inspect mode, enforce read-only tools, and refuse downgrade on older servers", async (t) => {
+  const offered = [];
+  const { page, api } = await ownerPage(t, {
+    respond(body) {
+      offered.push((body.tools ?? []).map((tool) => tool.function.name));
+      return { text: "Checked without edits." };
+    },
+  });
+  // Simulate an older server without the inspect capability: refuse send and keep draft.
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "state") {
+      const response = await route.fetch();
+      if (response.status() !== 200) return route.fulfill({ response });
+      const json = await response.json();
+      json.capabilities = ["project-search"];
+      return route.fulfill({ response, json });
+    }
+    return route.continue();
+  });
+  await page.reload();
+  await btn(page, "Ask agent").click();
+  await click(
+    page.getByRole("menu", { name: "Audience" }),
+    "Inspect · Read-only",
+  );
+  await page.locator("#prompt").fill("Inspect without edits");
+  await page
+    .locator("#composeNote")
+    .getByText(/does not support read-only inspection/)
+    .waitFor();
+  assert.ok(await btn(page, "Send").isDisabled());
+  assert.equal(
+    await page.locator("#prompt").inputValue(),
+    "Inspect without edits",
+  );
+  await page.unroute("**/api");
+  await page.reload();
+
+  // Review changes starter selects Inspect mode and sends purpose: "inspect".
+  await click(page, "Review changes");
+  await btn(page, "Inspect").waitFor();
+  assert.match(
+    await page.locator("#composeNote").textContent(),
+    /Inspect · Read-only tools/,
+  );
+  const sent = apiResponse(page, "prompt");
+  await click(page, "Send");
+  assert.equal((await sent).request().postDataJSON().purpose, "inspect");
+  await page.getByText("Checked without edits.", { exact: true }).waitFor();
+  assert(!offered[0].includes("write"));
+  assert(!offered[0].includes("edit"));
+  assert(!offered[0].includes("bash"));
+
+  // Participant inspection request shows read-only wording in confirmation dialog.
+  const token = await browserToken(page);
+  const id = Number(new URL(page.url()).hash.slice(1));
+  const invite = await api(token, { op: "invite", id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    token: invite.token,
+    name: "Teammate",
+  });
+  await api(guest.token, {
+    op: "request",
+    id,
+    text: "Check the auth logic",
+    purpose: "inspect",
+  });
+  await click(page, "Review request");
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByText(/Read-only inspection\. Writes, edits and Bash are disabled\./)
+    .waitFor();
+  const approved = apiResponse(page, "approve");
+  await click(dialog, "Run inspection");
+  assert.equal((await approved).request().postDataJSON().purpose, "inspect");
+});

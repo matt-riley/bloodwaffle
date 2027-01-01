@@ -702,9 +702,12 @@ function loadTabDrafts() {
         typeof text === "string" &&
         [
           "prompt",
+          "inspect",
           "message",
           "request",
+          "request_inspect",
           "steer",
+          "steer_inspect",
           "follow_up",
           "choose",
         ].includes(mode)
@@ -712,7 +715,7 @@ function loadTabDrafts() {
         drafts.set(id, {
           text,
           mode:
-            !worker(row(id)) && mode !== "message" && mode !== "request"
+            !worker(row(id)) && mode !== "message" && !requestMode(mode)
               ? "choose"
               : mode,
           restored: {
@@ -728,7 +731,7 @@ function loadTabDrafts() {
 }
 prompt.addEventListener("input", () => {
   if (!prompt.value) restored = null;
-  if (mode === "prompt") {
+  if (promptMode()) {
     if (!prompt.value) modeTurn = "";
     else if (item()?.running) modeTurn ||= state.live.turn;
   }
@@ -1066,7 +1069,7 @@ function purgeRevoked(next) {
   for (const [id, draft] of drafts) {
     if (lost(id)) drafts.delete(id);
     else if (machine) {
-      if (draft.mode !== "message" && draft.mode !== "request")
+      if (draft.mode !== "message" && !requestMode(draft.mode))
         draft.mode = "choose";
       if (
         draft.attachments?.length ||
@@ -1119,7 +1122,7 @@ function purgeRevoked(next) {
     prompt.value = "";
     restored = null;
   } else if (machine) {
-    if (mode !== "message" && mode !== "request")
+    if (mode !== "message" && !requestMode(mode))
       mode = prompt.value ? "choose" : "message";
     if (attachments.length || pendingFiles.get(attachments)?.size)
       restored = { ...restored, files: true };
@@ -2282,11 +2285,13 @@ const starters = [
   {
     label: "Explore code",
     icon: "code",
+    mode: "inspect",
     text: "Give me a tour of this project. Where does it start, and how do the main pieces fit together?",
   },
   {
     label: "Review changes",
     icon: "git",
+    mode: "inspect",
     text: "Review the uncommitted changes for bugs and missing tests. Point to the relevant files and lines without editing anything.",
   },
   {
@@ -2334,14 +2339,28 @@ function renderWelcome(p, canRun, setup) {
       : "",
   );
 }
+const promptMode = (m = mode) => m === "prompt" || m === "inspect";
+const requestMode = (m = mode) => m === "request" || m === "request_inspect";
+const supportsInspect = () => !!state?.capabilities?.includes("inspect");
 const planningDraft = () => /^\/plan(?:\s|$)/.test(prompt.value.trim());
+const inspectTextMode = (m = mode) =>
+  promptMode(m) || requestMode(m) || queuedMode(m);
+const inspectCommand = (text) => /^\/inspect(?:\s|$)/.test(text.trim());
+const inspectDraft = (m = mode, text = prompt.value) =>
+  m === "inspect" ||
+  m === "request_inspect" ||
+  m === "steer_inspect" ||
+  (inspectTextMode(m) && inspectCommand(text));
 const audienceLabel = (p) =>
   ({
     message: "Message team",
     request: planningDraft() ? "Request a plan" : "Request a run",
+    request_inspect: "Request inspection",
     steer: "Steer agent",
+    steer_inspect: "Steer · Inspect",
     follow_up: "Queue follow-up",
     prompt: p.running ? "Queue follow-up" : "Ask agent",
+    inspect: p.running ? "Queue follow-up" : "Inspect",
     choose: "Choose audience",
   })[mode];
 function audienceHint(p) {
@@ -2349,11 +2368,15 @@ function audienceHint(p) {
     return "Machine access changed. Choose an audience for this draft.";
   if (mode === "message")
     return "Everyone in the session can read this message. It isn’t sent as a prompt. Session history may reach the provider later.";
+  if (mode === "request_inspect")
+    return "Everyone in the session can read this request. Someone with machine access must approve read-only inspection (writes, edits and Bash disabled).";
   if (mode === "request")
     return (
       "Everyone in the session can read this request. Someone with machine access must approve " +
       (planningDraft() ? "read-only planning." : "it.")
     );
+  if (mode === "inspect" || mode === "steer_inspect")
+    return "Read-only inspection. Writes, edits and Bash are disabled. No plan document is created.";
   const target = p.running
     ? state.live.model
     : destination(state, overrides).model;
@@ -2374,7 +2397,9 @@ function thinkingSummary(target) {
   return !level && target.thinking ? "Inherited · " + label : label;
 }
 function modelProblem(p) {
-  if (mode !== "prompt" || p.running) return "";
+  if (inspectDraft() && !supportsInspect())
+    return "This server does not support read-only inspection. Update the server or choose another mode.";
+  if (!promptMode() || p.running) return "";
   const target = destination(state, overrides);
   if (!state.models.length)
     return owner()
@@ -2401,7 +2426,8 @@ const currentTurn = ({ id, token }) =>
   item()?.running &&
   worker(item()) &&
   token === state.live.turn;
-const queuedMode = (mode) => mode === "steer" || mode === "follow_up";
+const queuedMode = (mode) =>
+  mode === "steer" || mode === "steer_inspect" || mode === "follow_up";
 const attachmentLabel = (file) =>
   file.path || file.name || row(file.document)?.name || "Unavailable document";
 function attachmentChip(file, index) {
@@ -2437,9 +2463,11 @@ function composerNotice(p, problem) {
   if (mode === "choose") return audienceHint(p);
   if (blockedQueue(p))
     return "Attachments stay with your next prompt. Choose Queue follow-up to send text only.";
-  if (mode !== "prompt" && mode !== "request") return "";
+  if (mode === "steer_inspect")
+    return "Inspect · Read-only tools (writes, edits and Bash disabled)";
+  if (!promptMode() && !requestMode()) return "";
   const pending = pendingFiles.get(attachments);
-  if (mode === "prompt" && pending?.size)
+  if (promptMode() && pending?.size)
     return (
       "Reading " +
       [...pending]
@@ -2449,28 +2477,30 @@ function composerNotice(p, problem) {
       "…"
     );
   if (
-    mode === "prompt" &&
+    promptMode() &&
     attachments.some(
       (file) => file.document && row(file.document)?.version !== file.version,
     )
   )
     return "A document changed or is unavailable. Remove it and review the current revision.";
   if (planningDraft()) return "Planning · Read-only tools";
+  if (inspectDraft())
+    return "Inspect · Read-only tools (writes, edits and Bash disabled)";
   return "";
 }
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
-  if (!canRun && mode !== "message" && mode !== "request" && mode !== "choose")
+  if (!canRun && mode !== "message" && !requestMode() && mode !== "choose")
     mode = prompt.value ? "choose" : "message";
   if (!p.running && queuedMode(mode) && !prompt.value) mode = "prompt";
-  if (!prompt.value && mode === "prompt") modeTurn = "";
+  if (!prompt.value && promptMode()) modeTurn = "";
   trackPrompt();
-  const setup = mode === "prompt" && !p.running && !state.models.length;
+  const setup = promptMode() && !p.running && !state.models.length;
   if (!isRoom) renderWelcome(p, canRun, setup);
   const ideas = $("#starters");
   ideas.hidden =
-    mode !== "prompt" ||
+    !promptMode() ||
     setup ||
     !canRun ||
     !state.folder ||
@@ -2489,23 +2519,28 @@ function renderComposer(p) {
       ? "Write to everyone in this session…"
       : "Write a message to your team…",
     request: "Ask the host to run this prompt…",
+    request_inspect: "Ask the host for a read-only inspection…",
     prompt: setup
       ? "Draft a task to send after setup…"
       : "Ask about your code…",
+    inspect: setup
+      ? "Draft a read-only inspection to send after setup…"
+      : "Inspect code or request a read-only review…",
     steer: "Guide the next step…",
+    steer_inspect: "Narrow the remaining turn to read-only inspection…",
     follow_up: "Queue a follow-up…",
     choose: "Choose an audience before sending…",
   }[mode];
   updateReference?.();
   const label = audienceLabel(p);
   const problem = modelProblem(p);
-  const loading = mode === "prompt" && pendingFiles.get(attachments)?.size;
+  const loading = promptMode() && pendingFiles.get(attachments)?.size;
   setHTML(
     $("#audience"),
     (canRun || isRoom || mode === "choose"
       ? composerChoice("compose-menu", label)
       : "<strong>" + esc(label) + "</strong>") +
-      (canRun && mode === "prompt" && !p.running && !setup
+      (canRun && promptMode() && !p.running && !setup
         ? ib("attach-menu", "Attach files", "clip")
         : ""),
   );
@@ -2513,7 +2548,7 @@ function renderComposer(p) {
     ? "Use Send."
     : "Enter sends. Shift+Enter inserts a line break.";
   const project =
-    canRun && mode === "prompt" && !p.running && state.folder
+    canRun && promptMode() && !p.running && state.folder
       ? " Project folder · " + state.folder + "."
       : "";
   setHTML(
@@ -2534,7 +2569,7 @@ function renderComposer(p) {
   } else
     actions +=
       '<button class="primary" type="submit" aria-label="' +
-      (p.running && mode === "prompt" ? "Queue text" : "Send") +
+      (p.running && promptMode() ? "Queue text" : "Send") +
       '">' +
       icon("up") +
       "</button>";
@@ -2561,9 +2596,9 @@ function renderComposer(p) {
         touch.matches ? "Meta+Enter Control+Enter" : "Enter",
       );
   } else prompt.removeAttribute("aria-keyshortcuts");
-  $("#attachment").hidden = !attachments.length || mode !== "prompt";
+  $("#attachment").hidden = !attachments.length || !promptMode();
   setHTML($("#attachment"), attachments.map(attachmentChip).join(""));
-  const settings = canRun && mode === "prompt" && !p.running && !setup;
+  const settings = canRun && promptMode() && !p.running && !setup;
   const target = destination(state, overrides);
   setHTML(
     $("#where"),
@@ -3292,7 +3327,7 @@ window.addEventListener("beforeunload", (e) => {
 function blockedQueue(p) {
   return (
     p.running &&
-    mode === "prompt" &&
+    promptMode() &&
     (attachments.length || pendingFiles.get(attachments)?.size)
   );
 }
@@ -3320,7 +3355,7 @@ function trackPrompt() {
   else if (
     state &&
     !promptReview &&
-    mode === "prompt" &&
+    promptMode() &&
     worker(item()) &&
     !item().running &&
     state.models.length
@@ -3390,11 +3425,14 @@ function reviewApproval(action, request, view) {
         ? view.current()
         : sameTarget(state));
   const planning = request && /^\/plan(?:\s|$)/.test(request.text.trim());
+  const inspecting = request && !planning && request.purpose === "inspect";
   const access = planning
     ? "Read-only planning. Implementation needs separate approval."
-    : request && target?.planning
-      ? "Read-only discussion. The draft stays unchanged."
-      : "This run uses the session’s normal tool permissions.";
+    : inspecting
+      ? "Read-only inspection. Writes, edits and Bash are disabled. No plan document is created."
+      : request && target?.planning
+        ? "Read-only discussion. The draft stays unchanged."
+        : "This run uses the session’s normal tool permissions.";
   const preview = (label, text) =>
     "<strong>" +
     esc(label) +
@@ -3418,7 +3456,7 @@ function reviewApproval(action, request, view) {
     if (!current())
       return toast("The review changed. Close this dialog and review again.");
     const body = approve
-      ? approvalRequest(target, request?.id)
+      ? approvalRequest(target, request?.id, inspecting ? "inspect" : undefined)
       : { op: "dismiss", id, subject: request.id };
     modal.close();
     try {
@@ -3433,7 +3471,12 @@ function reviewApproval(action, request, view) {
   };
   if (request) {
     const form = decisionDialog(
-      request.name + (planning ? " requested a plan" : " requested a run"),
+      request.name +
+        (planning
+          ? " requested a plan"
+          : inspecting
+            ? " requested an inspection"
+            : " requested a run"),
       evidence +
         (valid
           ? "<p>The provider receives this request and may receive session history.</p>"
@@ -3442,7 +3485,11 @@ function reviewApproval(action, request, view) {
         (valid
           ? button(
               "run-request",
-              planning ? "Run plan request" : "Run request",
+              planning
+                ? "Run plan request"
+                : inspecting
+                  ? "Run inspection"
+                  : "Run request",
               "",
               "",
               "allow",
@@ -3613,19 +3660,36 @@ async function deliver(id, request) {
   }
 }
 function newSend(p, text) {
-  const op = p.running && mode === "prompt" ? "follow_up" : mode;
+  if (inspectDraft(mode, text) && !supportsInspect())
+    throw new Error(
+      "This server does not support read-only inspection. Update the server or choose another mode.",
+    );
+  const op =
+    p.running && promptMode()
+      ? "follow_up"
+      : mode === "inspect"
+        ? "prompt"
+        : mode === "request_inspect"
+          ? "request"
+          : mode === "steer_inspect"
+            ? "steer"
+            : mode;
+  const purpose =
+    mode === "inspect" || mode === "request_inspect" || mode === "steer_inspect"
+      ? "inspect"
+      : undefined;
   const revision =
     op === "prompt" && /^\/plan\s/.test(text) ? revisions.get(p.id) : undefined;
   if (op === "prompt") checkAttachments([]);
-  const token = mode === "prompt" ? modeTurn || state.live.turn : modeTurn;
+  const token = promptMode() ? modeTurn || state.live.turn : modeTurn;
   if (
-    (queuedMode(op) || (mode === "prompt" && modeTurn)) &&
+    (queuedMode(op) || (promptMode() && modeTurn)) &&
     !currentTurn({ id: p.id, token })
   )
     throw new Error(
       "This turn has finished. Choose a message mode for your draft.",
     );
-  if (mode === "prompt" && queuedMode(op) && changedQueueDestination()) {
+  if (promptMode() && queuedMode(op) && changedQueueDestination()) {
     choices();
     return null;
   }
@@ -3639,14 +3703,16 @@ function newSend(p, text) {
         revision,
         ...overrides,
         files: attachments,
+        purpose,
       })
     : queuedMode(op)
-      ? turnRequest(op, { ...message, turn: token })
+      ? turnRequest(op, { ...message, turn: token, purpose })
       : {
           op,
           ...message,
           kind: op === "message" && p.kind !== "session" ? "session" : "",
           files: [],
+          ...(purpose && { purpose }),
         };
   return {
     mode,
@@ -3656,7 +3722,7 @@ function newSend(p, text) {
   };
 }
 function needsDraftReview() {
-  if (!restored || mode === "message" || mode === "request") return false;
+  if (!restored || mode === "message" || requestMode()) return false;
   if (restored.turn) {
     toast("Choose a message mode for your restored draft before sending.");
     return true;
@@ -3708,11 +3774,11 @@ async function send(original = null) {
       return toast(
         "Follow-ups are text only. Keep the attachments for the next prompt or choose Queue follow-up explicitly.",
       );
-    if (mode === "prompt" && pendingFiles.get(attachments)?.size)
+    if (promptMode() && pendingFiles.get(attachments)?.size)
       return toast("Wait for your files to finish loading.");
     if (modelProblem(p)) return;
     if (needsDraftReview()) return;
-    if (mode === "prompt" && !p.running && !state.models.length) {
+    if (promptMode() && !p.running && !state.models.length) {
       if (owner()) addProvider();
       else toast("Ask the owner to configure a model provider.");
       return;
@@ -3720,7 +3786,6 @@ async function send(original = null) {
   }
   const request = original || newSend(p, text);
   if (!request) return;
-  const sentMode = request.mode;
   busy = true;
   if (!$("#composer").hidden) renderComposer(p);
   try {
@@ -3741,14 +3806,15 @@ async function send(original = null) {
       await refresh(true);
       return;
     }
+    const sentPrompt = request.body.op === "prompt";
     revisions.delete(p.id);
     if (p.id !== selected || navigation) {
       const draft = drafts.get(p.id);
       if (p.id === selected) {
         if (prompt.value.trim() === text) prompt.value = "";
-        if (sentMode === "prompt" && !p.running) attachments = [];
+        if (sentPrompt) attachments = [];
       } else if (draft?.text.trim() === text) {
-        if (sentMode !== "prompt" && draft.attachments?.length) draft.text = "";
+        if (!sentPrompt && draft.attachments?.length) draft.text = "";
         else drafts.delete(p.id);
       }
       saveTabDrafts();
@@ -3761,7 +3827,7 @@ async function send(original = null) {
       restored = null;
     }
     attachmentStatus("");
-    if (sentMode === "prompt" && !p.running) attachments = [];
+    if (sentPrompt) attachments = [];
     saveTabDrafts();
     sizePrompt();
     if (id !== selected) await navigate(id);
@@ -5702,7 +5768,7 @@ function search() {
 }
 function attachmentChoices(trigger) {
   const p = item();
-  if (!worker(p) || p.running || mode !== "prompt") return;
+  if (!worker(p) || p.running || !promptMode()) return;
   const docs = state.rows.filter((r) => r.active && r.kind === "document");
   let list =
     button("attach-device", "Attach from this device", "up") +
@@ -5724,7 +5790,7 @@ function attachmentChoices(trigger) {
       selected === p.id &&
       worker(item()) &&
       !item().running &&
-      mode === "prompt" &&
+      promptMode() &&
       docs.every((d) => row(d.id)?.active && row(d.id).version === d.version),
   );
 }
@@ -5741,28 +5807,41 @@ function choices(trigger) {
     mode === "message",
   );
   if (canRun && p.running) {
-    for (const [name, label] of [
-      ["steer", "Steer agent"],
-      ["follow_up", "Queue follow-up"],
-    ]) {
+    const queueChoices = [
+      ["steer", "Steer agent", "right"],
+      ...(supportsInspect()
+        ? [["steer_inspect", "Steer · Inspect", "search"]]
+        : []),
+      ["follow_up", "Queue follow-up", "plus"],
+    ];
+    for (const [name, label, glyph] of queueChoices) {
       list += button(
         "queue-mode",
         label,
-        name === "steer" ? "right" : "plus",
+        glyph,
         turnControl(p.id, name),
         "row",
         audienceLabel(p) === label,
       );
     }
   } else if (canRun) {
-    list += button(
-      "mode",
-      "Ask agent",
-      "terminal",
-      "prompt",
-      "row",
-      mode === "prompt",
-    );
+    list +=
+      button(
+        "mode",
+        "Ask agent",
+        "terminal",
+        "prompt",
+        "row",
+        mode === "prompt",
+      ) +
+      button(
+        "mode",
+        "Inspect · Read-only",
+        "search",
+        "inspect",
+        "row",
+        mode === "inspect",
+      );
   }
   if (p.kind === "session") {
     list +=
@@ -5773,6 +5852,14 @@ function choices(trigger) {
         "request",
         "row",
         mode === "request" && !planningDraft(),
+      ) +
+      button(
+        "mode",
+        "Request inspection",
+        "search",
+        "request_inspect",
+        "row",
+        mode === "request_inspect",
       ) +
       button(
         "mode",
@@ -5797,7 +5884,7 @@ function choices(trigger) {
   list += '<p class="dim">' + esc(audienceHint(p)) + "</p>";
   if (!touch.matches)
     list += '<p class="dim">Enter sends. Shift+Enter inserts a line break.</p>';
-  if (canRun && mode === "prompt" && !p.running) {
+  if (canRun && promptMode() && !p.running) {
     const target = destination(state, overrides);
     list +=
       "<hr>" +
@@ -5918,7 +6005,7 @@ async function models(trigger) {
   const id = selected;
   const title = "Choose a model";
   const valid = () =>
-    selected === id && worker(item()) && !item().running && mode === "prompt";
+    selected === id && worker(item()) && !item().running && promptMode();
   const compact = !!trigger.closest("#audience");
   const loading = chooseFrom(
     trigger,
@@ -6819,7 +6906,7 @@ async function changes(commit = "", path = "") {
         !pendingSends.has(selected) &&
         !$("#composer").hidden &&
         !item().running &&
-        mode === "prompt" &&
+        promptMode() &&
         !modeTurn;
       updateReference = patchReview(el, r, {
         read,
@@ -6970,7 +7057,7 @@ function files() {
       controls.className = "file-actions";
       controls.innerHTML =
         button("download", "Download", "down", path, "outline") +
-        (!$("#composer").hidden && !item()?.running && mode === "prompt"
+        (!$("#composer").hidden && !item()?.running && promptMode()
           ? button("attach-path", "Attach to prompt", "plus", path, "outline")
           : "");
       preview.append(controls);
@@ -7635,8 +7722,11 @@ async function act(key, value, size, trigger) {
     case "starter": {
       const starter = starters[id];
       if (starter && !$("#starters").hidden && !prompt.value) {
+        if (starter.mode === "inspect") mode = "inspect";
         prompt.value = starter.text;
+        saveTabDrafts();
         sizePrompt();
+        renderComposer(item());
         prompt.focus();
       }
       break;
@@ -7758,7 +7848,7 @@ async function act(key, value, size, trigger) {
         toast("Send or clear the current draft before restoring a message.");
         break;
       }
-      mode = "prompt";
+      mode = entry.purpose === "inspect" ? "inspect" : "prompt";
       prompt.value = entry.text;
       saveTabDrafts();
       clearSuggestions();
@@ -8585,13 +8675,7 @@ function checkAttachments(files) {
 }
 function attach(files, announce = true) {
   const p = item();
-  if (
-    !worker(p) ||
-    p.running ||
-    busy ||
-    $("#composer").hidden ||
-    mode !== "prompt"
-  )
+  if (!worker(p) || p.running || busy || $("#composer").hidden || !promptMode())
     return;
   checkAttachments(files);
   attachments.push(...files);
@@ -8679,9 +8763,9 @@ function chooseFiles(upload) {
 }
 async function attachLocal(files, id) {
   if (id !== selected || busy) return;
-  if (!worker(item()) || item().running || mode !== "prompt")
+  if (!worker(item()) || item().running || !promptMode())
     return attachmentStatus(
-      "Choose Ask agent when the session is idle to attach files.",
+      "Choose Ask agent or Inspect when the session is idle to attach files.",
       true,
     );
   const target = attachments,
@@ -8698,12 +8782,15 @@ async function attachLocal(files, id) {
     ).finally(afterResize);
     pending.delete(files);
     if (selected === id && target === attachments) {
-      if (mode === "prompt" && !item().running) {
+      if (promptMode() && !item().running) {
         // A later drop can fail preflight while this batch is still reading.
         // Keep its error visible when the earlier files finish.
         attach(contents, !$("#attachmentStatus").classList.contains("error"));
       } else
-        attachmentStatus("Choose Ask agent and attach the files again.", true);
+        attachmentStatus(
+          "Choose Ask agent or Inspect and attach the files again.",
+          true,
+        );
     } else if (drafts.get(id)?.attachments === target && worker(row(id))) {
       target.push(...contents);
       saveTabDrafts();
@@ -8740,8 +8827,7 @@ prompt.addEventListener("paste", (e) => {
 $("#composer").addEventListener("dragover", (e) => {
   if (!e.dataTransfer.types.includes("Files")) return;
   e.preventDefault();
-  const allowed =
-    worker(item()) && !item().running && mode === "prompt" && !busy;
+  const allowed = worker(item()) && !item().running && promptMode() && !busy;
   e.dataTransfer.dropEffect = allowed ? "copy" : "none";
   $("#composer").classList.toggle("dropping", allowed);
   attachmentStatus(
@@ -9081,7 +9167,7 @@ prompt.addEventListener("blur", clearSuggestions);
 $("#mentions").onpointerdown = (e) => e.preventDefault();
 prompt.addEventListener("input", () => {
   clearSuggestions();
-  if (!worker(item()) || item().running || mode !== "prompt") return;
+  if (!worker(item()) || item().running || !promptMode()) return;
   const value = prompt.value.slice(0, prompt.selectionStart);
   const match =
     /^\/([^\s/]*)$/.exec(value) || /(?:^|\s)@([^\s@]*)$/.exec(value);

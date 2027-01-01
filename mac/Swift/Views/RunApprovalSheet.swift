@@ -86,6 +86,9 @@ struct RunApprovalSheet: View {
             if request.text.split(whereSeparator: \.isWhitespace).first == "/plan" {
                 return "Read-only planning. Implementation needs separate approval."
             }
+            if review.isInspect {
+                return "Read-only inspection. Writes, edits and Bash are disabled. No plan document is created."
+            }
             if review.target.planning { return "Read-only discussion. The draft stays unchanged." }
             return "This run uses the session’s normal tool permissions."
         }

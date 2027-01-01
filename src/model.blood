@@ -59,6 +59,7 @@ struct Event {
     time: u64
     detail: str = ""
     delivery: str = ""
+    purpose: str = ""
 }
 
 @derive(std.Json)
@@ -157,6 +158,7 @@ struct Action {
     root: str = ""
     maxTokens: u64 = 8192
     contextWindow: u64 = 32768
+    purpose: str = ""
 }
 
 @derive(std.Json)
@@ -402,11 +404,11 @@ fn new_place(mut db: Site, who: u64, a: Action, now: u64) -> u64 fails { Problem
     insert_place(mut db, who, move draft)
 }
 
-fn append_event(mut db: Site, i: u64, kind: str, who: u64, name: str, text: str, time: u64, detail: str = "") -> u64 {
+fn append_event(mut db: Site, i: u64, kind: str, who: u64, name: str, text: str, time: u64, detail: str = "", purpose: str = "") -> u64 {
     let id = mint(mut db)
     if kind == "request" { db.places[i].pending += 1 }
     db.places[i].events.push(Event { id, kind: kind.clone(), author: who, name: name.clone(),
-        text: text.clone(), time, detail: detail.clone() })
+        text: text.clone(), time, detail: detail.clone(), purpose: purpose.clone() })
     db.places[i].updated = time
     id
 }
@@ -540,6 +542,17 @@ fn prepare_change(db: Site, who: u64, a: Action, now: u64) -> WorkspaceChange fa
         "message" | "request" => {
             let i = check(db, who, a.id, PARTICIPATE)?
             if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
+            if a.op == "request" {
+                let req_purpose = parse_purpose(a.purpose)?
+                if req_purpose == .Plan { fail invalid("Use /plan to request a plan.") }
+                let trimmed = a.text.trim()
+                if req_purpose == .Inspect && plan_command(trimmed) { fail invalid("Choose either Inspect or Plan.") }
+                if strip_inspect_command(trimmed) is .Some(rest) && rest.is_empty() {
+                    fail invalid("Enter a question or review request after /inspect.")
+                }
+            } else if !a.purpose.is_empty() {
+                fail invalid("Unknown run mode.")
+            }
             if db.places[i].kind != "session" && a.kind == "session" {
                 let label = session_title(a.text)
                 let session = prepare_place(db, who, Action { op:"create", kind:"session", name:label, id:a.id }, now)?
@@ -609,7 +622,10 @@ fn apply_change(mut db: Site, who: u64, a: Action, now: u64, move change: Worksp
         .Send(i, u, draft) => {
             if move draft is .Some(session) { let _ = insert_place(mut db, who, move session) }
             let name = db.people[u].name.clone()
-            let id = append_event(mut db, i, a.op, who, name, a.text, now)
+            let purpose = if a.op == "request" && (a.purpose == "inspect" || (!plan_command(a.text.trim()) && raw_requests_inspect(a.text))) {
+                "inspect"
+            } else { "" }
+            let id = append_event(mut db, i, a.op, who, name, a.text, now, "", purpose)
             return Answer { id, destination: db.places[i].id }
         }
         .Update(i, name) => {

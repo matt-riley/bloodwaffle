@@ -16,8 +16,17 @@ package struct RunApproval: Identifiable {
     package let draft: String
     package var id: UInt64 { request?.id ?? target.document }
 
+    package var isInspect: Bool {
+        guard let request else { return false }
+        let trimmed = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "/plan" || trimmed.hasPrefix("/plan ") || trimmed.hasPrefix("/plan\n") || trimmed.hasPrefix("/plan\t") {
+            return false
+        }
+        return request.purpose == "inspect"
+    }
+
     package var command: Command {
-        get throws { try Command.approval(target, event: request?.id) }
+        get throws { try Command.approval(target, event: request?.id, purpose: isInspect ? "inspect" : nil) }
     }
 
     package func matches(_ state: Snapshot?) -> Bool {
@@ -57,6 +66,7 @@ extension Snapshot {
     package func matchesRequest(_ request: Entry, in session: UInt64) -> Bool {
         canReview && selected == session && events.contains {
             $0.id == request.id && $0.author == request.author && $0.kind == "request" &&
+            $0.purpose == request.purpose &&
             $0.name.utf8.elementsEqual(request.name.utf8) && $0.text.utf8.elementsEqual(request.text.utf8)
         }
     }

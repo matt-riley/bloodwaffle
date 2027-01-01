@@ -4,6 +4,8 @@ import Observation
 package enum PromptStarter: String, CaseIterable {
     case explore = "Explore code", review = "Review changes", tests = "Find tests"
 
+    package var selectsInspect: Bool { self == .explore || self == .review }
+
     package var prompt: String {
         switch self {
         case .explore: "Give me a tour of this project. Where does it start, and how do the main pieces fit together?"
@@ -17,7 +19,7 @@ extension WorkspaceStore {
     package var canSuggest: Bool {
         guard let state = detail, let outgoing = draft else { return false }
         return !busy && !closed && !expired && !reviewingClose && offline == nil && state.canReview &&
-            !state.models.isEmpty && state.current?.running == false && outgoing.audience == .agent &&
+            !state.models.isEmpty && state.current?.running == false && outgoing.audience.isAgent &&
             outgoing.plan == nil && !outgoing.needsPlanReview
     }
 
@@ -28,6 +30,10 @@ extension WorkspaceStore {
 
     package func insertStarter(_ starter: PromptStarter) {
         guard canStartPrompt else { return }
+        if starter.selectsInspect {
+            draft?.audience = .inspect
+            draft?.plan = nil
+        }
         draft?.text = starter.prompt
         focusComposer += 1
     }

@@ -22,7 +22,7 @@ struct Composer: View {
 
     var body: some View {
         let draft = store.draft ?? Draft(state)
-        let agent = draft.audience == .agent
+        let agent = draft.audience.isAgent
         let available = state.work && !state.models.isEmpty
         let problem = draft.deliveryProblem(in: state)
         let plan = agent ? draft.plan : nil
@@ -179,6 +179,8 @@ struct Composer: View {
             if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
                 Label(ModelMenu.warning, systemImage: "person.2").font(textSize.metadata).foregroundStyle(Reading.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if draft.audience == .inspect {
+                Text("Inspect · Read-only tools (writes, edits and Bash disabled)").font(textSize.metadata).foregroundStyle(Reading.secondary)
             } else if !agent {
                 Text(draft.audience.hint).font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
@@ -221,11 +223,13 @@ struct Composer: View {
         return Menu {
             if state.canReview && place.running && state.live.turn?.isEmpty == false {
                 mode(.steer, draft)
+                if state.supportsInspect { mode(.steerInspect, draft) }
                 mode(.followUp, draft)
                 Divider()
             }
             if state.canReview {
                 mode(.agent, draft)
+                if state.supportsInspect { mode(.inspect, draft) }
                 if let plan = state.actions.first(where: { $0.op == "compose" }) {
                     Button {
                         guard store.selection == place.id else { return }
@@ -238,6 +242,7 @@ struct Composer: View {
             }
             if state.canRequest {
                 mode(.request, draft)
+                if state.supportsInspect { mode(.requestInspect, draft) }
                 mode(.requestPlan, draft)
             }
             mode(.team, draft)
@@ -343,7 +348,7 @@ struct Composer: View {
                     }
                 }
             }
-            Text(draft.audience != .agent || place.running ?
+            Text(!draft.audience.isAgent || place.running ?
                  "These files stay here for the next prompt. Steering, follow-ups and team messages send text only." :
                  "The model receives these files. Everyone with session access can see your prompt and replies. Attachments stay in memory until sent or removed.")
                 .font(textSize.metadata).foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
@@ -400,10 +405,13 @@ private extension Audience {
     var placeholder: String {
         switch self {
         case .agent: "Ask about your code, @mention a document or type /…"
+        case .inspect: "Inspect code or request a read-only review…"
         case .team: "Message everyone in this session…"
         case .request: "Ask a teammate to run the agent…"
+        case .requestInspect: "Ask a teammate for a read-only inspection…"
         case .requestPlan: "Ask for a read-only plan…"
         case .steer: "Guide the next step…"
+        case .steerInspect: "Narrow the remaining turn to read-only inspection…"
         case .followUp: "Queue a follow-up…"
         }
     }
