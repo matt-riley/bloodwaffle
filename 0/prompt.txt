@@ -1,0 +1,127 @@
+[87] tool exec call: await eval(load('p6'))(`*** Update File: src/views.blood
+@@
+-        out.modelError = rt.modelError.clone()
++        // Machine access lets a participant run a model, not inspect the
++        // host's provider configuration or a provider's response body.
++        if who == OWNER { out.modelError = rt.modelError.clone() }
++        else if !rt.modelError.is_empty() && !rt.modelError.starts_with("Add a provider") {
++            out.modelError = "A model provider is unavailable. Ask the host for help."
++        }
+@@
+-        if !machine && (e.kind == "tool" || e.kind == "tool-error" || e.kind == "error") {
++        if (!machine && (e.kind == "tool" || e.kind == "tool-error")) || (who != OWNER && e.kind == "error") {
+*** Update File: web/style.css
+@@
+ #warning summary {
+   cursor: pointer;
+   text-decoration: underline;
+ }
++.reviewMessage {
++  white-space: pre-wrap;
++  overflow-wrap: anywhere;
++  max-height: 36vh;
++  overflow: auto;
++}
+*** Update File: tests/browser/reconnect.test.mjs
+@@
+   ownerPage,
++  runningSession,
+@@
+-test("offline state polls back off and an online event refreshes immediately", async (t) => {
++test("offline reading keeps the partial answer and draft, and retry only reads", async (t) => {
++  const { page, api, token, id } = await runningSession(t);
++  let outage = true;
++  const writes = [];
++  await page.route("**/api", (route) => {
++    const { op } = route.request().postDataJSON();
++    if (op !== "state") writes.push(op);
++    if (op !== "state" || !outage) return route.continue();
++    allowApiFailure(page, "state", 503);
++    return route.fulfill({ status: 503, json: { error: "private-offline-sentinel" } });
++  });
++  await page.evaluate(() => window.dispatchEvent(new Event("online")));
++  const warning = page.getByRole("alert", { name: "Workspace notices" });
++  await warning.filter({hasText: "Connection interrupted"}).waitFor();
++  assert.match(await warning.innerText(), /Live chat.*unsaved/i);
++  await warning.getByText("Technical details").click();
++  assert.match(await warning.innerText(), /HTTP 503/);
++  assert.doesNotMatch(await page.locator("body").textContent(), /private-offline-sentinel/);
++  await page.getByText("Waiting", {exact:true}).waitFor();
++  await page.locator("#prompt").press("Enter");
++  assert.equal(await page.locator("#prompt").inputValue(), "My next prompt");
++  outage = false;
++  await click(page, "Retry connection");
++  await warning.waitFor({state:"hidden"});
++  await page.getByText("Waiting", {exact:true}).waitFor();
++  assert.equal(await page.locator("#prompt").inputValue(), "My next prompt");
++  assert.deepEqual(writes, []);
++  await api(token, { op:"abort", id });
++});
++
++test("offline state polls back off and an online event refreshes immediately", async (t) => {
+*** Update File: tests/browser/navigation.test.mjs
+@@
+     await Promise.all([nextState(page, id), click(page, "Another note")]);
+     assert.equal(page.url(), previous);
++    assert.equal(await page.locator("#work").isVisible(), false);
++    await page.locator("#opening").getByText("Opening…").waitFor();
++    await page.locator("#opening").getByText(/Still waiting for Another note/).waitFor();`)
+await eval(load('r6'))(`rg -n 'build:|build"|release|build-cli' package.json scripts/mac.sh |head -12;tail -9 ../mac06red.log|cut -c1-144`)
+
+[88] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+{}
+scripts/mac.sh:24:set -- --release
+scripts/mac.sh:33:    echo "Wrong server version. Run npm run build:mac for $version." >&2
+scripts/mac.sh:49:  swift_package build -debug-info-format none -c release --arch "$arch" \
+scripts/mac.sh:85:if [ "$mode" = --build-cli ]; then
+package.json:10:    "build": "node scripts/build.mjs",
+package.json:11:    "build:mac": "sh scripts/mac.sh --build-cli",
+[146 / 170]
+[157 / 170]
+[159 / 170]
+[160 / 170]
+[163 / 170]
+[165 / 170]
+[167 / 170] NativeIntegration-product
+[169 / 170] NativeIntegration-product
+Build complete! (72.55 secs)
+
+[89] tool exec call: store('srv6','/private/tmp/bw141/recovery06/bloodwaffle')
+await eval(load('local'))(load('toolenv')+`cd ../recovery06 && (blood check && blood lint && npm run build && BW_BINARY="$PWD/bloodwaffle" BW_WEB=$PWD/web node --test --test-name-pattern='provider errors include' tests/server.test.mjs && blood test && blood test --release) >../server06.log 2>&1; ok=$?;tail -12 ../server06.log|cut -c1-172;exit $ok`)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=\"$HOME/.local/share/mise/installs/node/24/bin:$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.28:$PATH\"; cd ../recovery06 && (blood check && blood lint && npm run build && BW_BINARY=\"$PWD/bloodwaffle\" BW_WEB=$PWD/web node --test --test-name-pattern='provider errors include' tests/server.test.mjs && blood test && blood test --release) >../server06.log 2>&1; ok=$?;tail -12 ../server06.log|cut -c1-172;exit $ok"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use local Blood and Swift caches, disposable loopback test servers and test browsers to validate batch 06?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
