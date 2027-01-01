@@ -20,7 +20,7 @@ To set up the agent, choose **Set up provider** or press **⌘,** and select **P
 
 In **Settings → Agent**, choose a space, session or Global under **Applies to**. Set the default model, thinking level and instructions, then save. Choose a folder for a space and review its files before enabling project instructions. **Coding tools** controls file access, Bash, confirmations and output limits. A session inherits its parent’s tools until you override them.
 
-The model menu shows the effective model and thinking level. Choose **Inherit** to follow the parent or **Provider default** to send no explicit effort. Switching providers may share earlier messages and tool results with the new provider. Open Details to see context limits and the last request’s usage. Under **Providers → Limits**, adjust limits for a managed provider.
+The model menu shows the effective model and thinking level. Choose **Inherit** to follow the parent or **Provider default** to send no explicit effort. Switching providers may share earlier messages and tool results with the new provider. Open Details for the current [run limits](hosting.md#run-limits), usage and stop reason. Owners can change the limits under **Settings → Run limits**. Under **Providers → Limits**, adjust limits for a managed provider.
 
 Choose a starter in an empty agent composer, type `@` for documents and trusted project skills, or type `/` at the start for templates. Use the arrow keys to select, Return or Tab to insert and Escape to dismiss. Edit the text before sending.
 

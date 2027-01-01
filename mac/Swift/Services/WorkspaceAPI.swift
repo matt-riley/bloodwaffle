@@ -17,6 +17,7 @@ package struct Command: Encodable, Sendable {
     package var folder: String?
     package var root: String?
     package var coding: ToolPolicy?
+    package var limits: RunLimits?
     package var checks: [CheckRecipe]?
     package var caseSensitive: Bool?
     package var wholeWord: Bool?

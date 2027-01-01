@@ -79,6 +79,8 @@ struct Job {
     waitingSince: u64 = 0
     started: u64
     round: u64 = 0
+    jevAttempts: u64 = 0
+    limits: RunLimits = RunLimits {}
     next: u64 = 0
     tools: Vec<Call> = []
     delivered: Vec<DeliveredRead> = []
@@ -93,6 +95,7 @@ struct Job {
     unsaved: bool = false
     pendingSave: Option<JobSave> = .None
     error: str = ""
+    limitReason: str = ""
     children: Vec<std.sys.IoChild>
     scan: u64 = 0
     scanEpoch: u64 = 0
@@ -127,6 +130,7 @@ struct Job {
 
 @derive(std.Json)
 struct Settings {
+    limits: RunLimits = RunLimits {}
     planning: bool = false
     inspecting: bool = false
     trusted: bool = false
@@ -144,6 +148,7 @@ fn inherited_settings(db: Site, id: u64, fallback: str, project: u64 = 0, folder
     for _ in 0..db.places.len() {
         let .Ok(i) = try locate(db, current) else { break }
         let p = db.places[i]
+        out.limits = tighter_limits(out.limits, p.limits)
         if p.plan.active { out.planning = true }
         if !out.coding.own && p.coding.own { out.coding = p.coding }
         if out.folder.is_empty() && project == current && p.kind == "project" {
@@ -341,6 +346,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         InspectionKind.Drift
     } else { InspectionKind.Idle }
     db.places[i].journal = TurnJournal { active: true }
+    db.places[i].usage = Usage { session: db.places[i].usage.session.clone(), run: .Some(RunStatus { limits: opts.limits }) }
     db.places[i].lastRun = RunFiles { folder: opts.folder.clone() }
     let activeFrom = db.places[i].conversation.len()
     db.places[i].conversation.push(input.message)
@@ -354,7 +360,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     let turn = "${rt.instance}:${rt.db.next}"
     let error = if saved == .Pending { "Could not confirm the prompt on disk. The agent was not started." } else { "" }
     rt.jobs.push_linear(Job { id, turn, who, login, purpose, model, error, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
-        started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
+        limits: opts.limits, started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     row_changed(mut rt, id)
     saved_site(mut rt, saved)
@@ -642,6 +648,7 @@ fn recheck_inputs(mut db: Site, i: u64, mut positions: Vec<QueuedInput>, now: u6
 }
 
 fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, HostControl, std.sys.Fs } {
+    job.flow.usage.run = .Some(RunStatus { limits: job.limits, elapsedMs: active_ms(job) })
     let chunk = Vec.filled(262144, 0u8)
     let n = HostControl.receive(job.connection, mut chunk)
     if n == 0 {
@@ -806,6 +813,8 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     let history = place.conversation.len()
     // History stays append-only and untrimmed while this job owns the
     // session. Re-read mutable settings and trusted files for every attempt.
+    // Policy can tighten while waiting without changing the model payload.
+    opts.limits = RunLimits {}
     let inputs = fingerprint("$role:$history:${job.activeFrom}:${std.json.encode(opts)}:${job.reminder}:${job.diagnosis.pendingNote}")
     if retrying && inputs != job.retryInputs {
         fail conflict("The model request changed while waiting to retry. Review the current settings and instructions.")
@@ -827,7 +836,7 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     if !job.diagnosis.pendingNote.is_empty() {
         place.conversation.push(Message { role: "user", text: job.diagnosis.pendingNote.clone() })
     }
-    let result = try request_model(job.model, opts, place.conversation, job.activeFrom, job.compact, mut job.flow, mut job.delivered)
+    let result = try request_model(mut job, mut place.usage, opts, place.conversation)
     place.conversation.truncate(history)
     match result {
         .Ok(handle) => handle
@@ -843,13 +852,23 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         job.error = "Machine access was revoked or this space was archived."
         return true
     }
+    job.limits = tighter_limits(job.limits, settings(db, job.id, cfg.folder).limits)
     if !job.flow.dialogs.is_empty() {
         if job.uptime >= job.waitingSince + APPROVAL_TTL {
             operation(cfg, now, 0, "tool-approval", "expired", job.id)
             job.error = "Approval expired after 30 minutes. The tool was not started."
             return true
         }
-    } else if job.uptime >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
+    }
+    if active_ms(job) >= job.limits.minutes * 60000 {
+        job.limitReason = time_limit(job.limits)
+        job.error = job.limitReason.clone()
+        return true
+    }
+    if job.connection == 0 && (job.retryAt != 0 ||
+        (job.next < job.tools.len() && job.children.is_empty() && job.scan == 0)) {
+        if limit_reached(mut job, db.places[i].usage) { return true }
+    }
     let retrying = job.retryAt != 0
     if retrying {
         if !job.steer.is_empty() || !job.follow.is_empty() {
@@ -877,7 +896,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         if before != job.next { let _ = job_checkpoint(db, mut job, cfg, .Result, now) }
         return changed
     }
-    if job.round >= 80 { job.error = "The agent reached its 80-request limit."; return true }
+    if limit_reached(mut job, db.places[i].usage) { return true }
     if !job.steer.is_empty() {
         job.sending = std.mem.take(mut job.steer)
         job.diagnosis = Diagnosis {}
@@ -905,15 +924,12 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
             return true
         }
     }
-    job.round += 1
     let role = access(db, job.who, job.id)
     match try dispatch_model(mut db.places[i], mut job, move opts, cfg, role, retrying) {
         .Ok(handle) => {
             job.connection = handle
             job.lastByte = job.uptime
-            if job.round > 1 { job.flow.usage.turn = db.places[i].usage.turn.clone() }
-            job.flow.usage.session = db.places[i].usage.session.clone()
-            db.places[i].usage = reported_usage(job.flow.usage)
+            let _ = job_checkpoint(db, mut job, cfg, .Attempt, now)
         }
         .Err(e) => {
             mark_unsent(mut db.places[i], job.sending)
@@ -972,6 +988,10 @@ fn finish_in_memory(mut rt: Runtime, move job: Job, now: u64) -> Option<u64> nee
     if (try locate(rt.db, job.id)) is .Ok(i) {
         changed = .Some(i)
         rt.db.places[i].running = false
+        // The shared usage panel must never expose private provider errors.
+        let reason = if job.stopping { "Stopped." } else if !job.limitReason.is_empty() { job.limitReason.clone() }
+            else if !job.error.is_empty() { "The turn ended with an error." } else { "" }
+        rt.db.places[i].usage.run = .Some(RunStatus { limits: job.limits, elapsedMs: active_ms(job), reason })
         // The live job knows these calls never left the server. A crash
         // before this point conservatively leaves recovery to the journal.
         if job.pendingSave is .Some(.Intent) { rt.db.places[i].journal.pending.clear() }

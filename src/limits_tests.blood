@@ -1,0 +1,53 @@
+namespace bloodwaffle
+
+test "run admission charges attempts only when admitted" {
+    provide { Native, HostControl, std.sys.Host } {
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        let job = Job { id: 2, who: OWNER, model, started: 100, uptime: 100, children: Vec.new_linear<std.sys.IoChild>() }
+        defer close_job(move job)
+        let usage = Usage {}
+        let limits = RunLimits { requests: 1 }
+        assert reserve_request(mut job, mut usage, limits, 5, 10).is_empty()
+        assert reserve_request(mut job, mut usage, RunLimits {}, 5, 10).contains("1-request")
+        assert job.round == 1 && usage.turn.requests == 1
+    }
+}
+
+test "run admission accounts for both services and requires complete usage under a threshold" {
+    provide { Native, HostControl, std.sys.Host } {
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        let job = Job { id: 2, who: OWNER, model, started: 100, uptime: 100, children: Vec.new_linear<std.sys.IoChild>() }
+        defer close_job(move job)
+        let usage = Usage {}
+        let limits = RunLimits { requests: 3, minutes: 1, tokens: 100 }
+        assert reserve_request(mut job, mut usage, limits, 0, 5).contains("estimate")
+        assert reserve_request(mut job, mut usage, limits, 80, 21).contains("threshold")
+        assert reserve_request(mut job, mut usage, limits, 30, 20, true, 31, 20, true).contains("threshold")
+        assert reserve_request(mut job, mut usage, limits, 30, 20, true, 30, 20, true).is_empty()
+        assert reserve_request(mut job, mut usage, limits, 30, 20).contains("incomplete")
+        record_jev_usage(mut usage, Usage { inputKnown: true, outputKnown: true, inputTokens: 25, outputTokens: 5, cachedTokens: 10, cachedKnown: true })
+        assert reserve_request(mut job, mut usage, limits, 50, 20).is_empty()
+        assert usage.jev.requests == 1 && usage.jev.cachedTokens == 10 && usage.turn.requests == 1
+        job.uptime = 60100
+        assert reserve_request(mut job, mut usage, RunLimits {}, 1, 1).contains("1-minute")
+    }
+}
+
+test "run policy is owner-only and intersects every ancestor" {
+    let db = fixture()
+    set_grant(mut db, 2, 4, ADMIN, false)?
+    let parent = Action { op: "run-limits", id: 2, limits: .Some(RunLimits { requests: 2, minutes: 5, tokens: 200 }) }
+    assert (try change(mut db, 4, parent, 1)).is_err()
+    let _ = change(mut db, OWNER, parent, 1)?
+    let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Review" }, 1)?
+    let child = Action { op: "run-limits", id, limits: .Some(RunLimits { requests: 10, minutes: 3 }) }
+    let _ = change(mut db, OWNER, child, 1)?
+    assert settings(db, id, "/work").limits == RunLimits { requests: 2, minutes: 3, tokens: 200 }
+    for bad in [RunLimits { requests: 0 }, RunLimits { minutes: 0 }, RunLimits { requests: 81 }, RunLimits { minutes: 61 },
+        RunLimits { tokens: 9007199254740992 }] {
+        assert (try change(mut db, OWNER, Action { op: "run-limits", id, limits: .Some(bad) }, 1)).is_err()
+    }
+    assert (try change(mut db, OWNER, Action { op: "run-limits", id }, 1)).is_err()
+    let restored = std.json.decode<Site>(std.json.encode(db))?
+    assert settings(restored, id, "/work").limits == RunLimits { requests: 2, minutes: 3, tokens: 200 }
+}

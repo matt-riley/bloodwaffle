@@ -15,9 +15,11 @@ struct AgentEditor: View {
     @State private var picking = false
     @State private var lines = ""
     @State private var bytes = ""
+    @State private var run = RunLimitFields(nil)
 
     private var changed: Bool {
         guard let original, let edited else { return false }
+        if page == .runLimits { return run != RunLimitFields(original.limits) }
         return original != edited || lines != String(original.coding.maxLines) || bytes != String(original.coding.maxBytes)
     }
 
@@ -27,6 +29,7 @@ struct AgentEditor: View {
                 let value = Binding(get: { edited ?? original }, set: { edited = $0 })
                 Form {
                     if page == .defaults { defaults(value) }
+                    else if page == .runLimits { runLimits(original) }
                     else { tools(value.coding) }
                 }
                 .formStyle(.grouped)
@@ -232,7 +235,29 @@ struct AgentEditor: View {
         }
     }
 
+    @ViewBuilder private func runLimits(_ settings: AgentSettings) -> some View {
+        if let limits = settings.effectiveLimits {
+            Section {
+                if place.id != 1, let inherited = settings.inheritedLimits {
+                    LabeledContent("Inherited", value: inherited.summary)
+                }
+                LabeledContent("Effective", value: limits.summary)
+            }
+            Section {
+                TextField("Maximum requests", text: $run.requests)
+                TextField("Active minutes", text: $run.minutes)
+                TextField("Token threshold", text: $run.tokens, prompt: Text("Optional"))
+            } footer: {
+                Text("The lowest limits apply. Retries and verification count. Approval pauses active time. Lower limits apply to running turns. Increases apply to new turns.")
+                Text("Leave tokens blank to inherit. The agent checks reported usage, estimated input and reserved output before sending. Missing counts stop further requests. Actual usage can exceed the threshold.")
+            }
+        } else {
+            Text("This server does not support run limits.")
+        }
+    }
+
     private func reset(_ settings: AgentSettings) {
+        run = RunLimitFields(settings.limits)
         edited = settings
         original = settings
         lines = String(settings.coding.maxLines)
@@ -262,6 +287,14 @@ struct AgentEditor: View {
             navigation?.finishSave(success: committed)
         }
         do {
+            if page == .runLimits {
+                let command = try run.command(for: place)
+                try await store.configure(command)
+                committed = true
+                reset(try await store.api.settings(for: place))
+                saved = true
+                return
+            }
             if page == .tools {
                 if value.coding.own {
                     guard let lineLimit = Int(lines), (100...100000).contains(lineLimit),

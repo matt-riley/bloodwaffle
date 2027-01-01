@@ -75,6 +75,14 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         .Account(plan) => account(mut db, who, cmd, digest, now, move plan)?
     }
     if sending { remember_send(mut db, who, a, result, now) }
+    // A lower ceiling must survive even a second edit before the next tick.
+    if a.op == "run-limits" {
+        for job in rt.jobs.view_linear() {
+            let i = locate(db, job.id)?
+            let limits = tighter_limits(job.limits, settings(db, job.id, rt.cfg.folder).limits)
+            db.places[i].usage.run = .Some(RunStatus { limits, elapsedMs: active_ms(job) })
+        }
+    }
     let saved = if sending {
         let i = locate(db, result.destination)?
         match try save_history(mut db, rt.cfg.dir, i) {
@@ -94,6 +102,12 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         "retire" | "work" | "block" | "member" | "grant" | "inherit" | "archive" | "privacy" | "defaults" => { rt.reviews.epoch += 1; rt.scans.epoch += 1 }
         "coding" => { rt.scans.epoch += 1; rt.reviews.epoch += 1 }
         "checks" => { rt.scans.epoch += 1; rt.reviews.epoch += 1 }
+        "run-limits" => {
+            for job in mut rt.jobs {
+                let i = locate(rt.db, job.id)?
+                if rt.db.places[i].usage.run is .Some(run) { job.limits = run.limits }
+            }
+        }
         _ => ()
     }
     if a.op == "retire" || (a.op == "block" && a.flag) { rt.online.retain { p => p.who != a.subject } }

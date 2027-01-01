@@ -98,11 +98,23 @@ Streaming providers should separate SSE records with a blank line. The server jo
 
 The transport honours libcurl’s proxy settings and `NO_PROXY` or `no_proxy` exclusions for remote providers. Localhost, 127.0.0.1, ::1 and host.docker.internal connections always bypass the proxy. The workspace API accepts `application/json` with an optional UTF-8 charset.
 
-A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget.
+### Run limits
+
+The owner can open **Settings → Run limits** for the workspace, a space or a session. In the browser, use the space or session’s options menu for local settings. On Mac, use **Applies to**. Each limit uses the lowest value across the workspace, all parent spaces and the session. Tightening takes effect at the next safe boundary. Raising a limit applies to new turns.
+
+- **Maximum requests** accepts 1–80 attempts. The server counts each transport start once, including retries, tools, queued messages and verification continuations. A failed or timed-out start still counts. A ceiling of one permits the first response and blocks a second request.
+- **Active minutes** accepts 1–60. The server checks elapsed monotonic time before starting more work. Waiting for approval pauses this clock. The separate 30-minute approval expiry still applies.
+- **Token threshold** is optional. Leave the field blank to inherit. Before each request the server checks reported input and output so far, the fitted input estimate and the full output reservation. Cache counts already included in input count once. Missing usage or estimates block further requests when a threshold applies. This conservative check can stop early. Actual usage can exceed the threshold because the provider counts tokens differently.
+
+The model menu shows the current policy and the last turn’s limits, attempts, elapsed time and stop reason. A stopped turn keeps the last complete answer and the delivery status of queued messages. Review any unfinished checks before sending a new prompt. Restart never resumes the turn.
+
+### Transport and retries
+
+A provider has 15 seconds to connect. Each received chunk, including a stream heartbeat, resets the 90-second inactivity timer. An agent turn has at most one hour of active time. Waiting for tool approval pauses that budget. An unanswered request expires after 30 minutes and ends the turn. Elapsed timers use a monotonic clock, so adjusting the system date does not change the budget.
 
 The native adapter buffers at most 16 MiB per transfer between reads. Draining the buffer frees space for the next burst. The stream parser separately counts the entire response body, including framing and heartbeats, and closes invalid streams and responses over 16 MiB. Provider redirects are never followed.
 
-Bloodwaffle allows two automatic retries across the entire turn, within the 80-request and one-hour limits. Delays start at 0.5 and 1 second. The server honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user.
+Bloodwaffle allows two automatic retries across the entire turn, within the effective run limits. Delays start at 0.5 and 1 second. The server honours longer `Retry-After` values up to 30 seconds and leaves longer waits to the user.
 
 The opening request can retry selected connection failures before headers and HTTP 408, 429, 500, 502, 503, 504 or 529. Later rounds require a complete HTTP 429, 502, 503 or 529 rejection or an explicit context-limit rejection before model output. A later timeout (including HTTP 408 or 504), a broken connection or an empty stream ends the turn. Connection and stream inactivity timeouts also end the opening request. Structured errors include a short explanation with the configured key and recognised credentials redacted.
 
