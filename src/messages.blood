@@ -218,8 +218,15 @@ fn coding_enabled(coding: Coding, name: str) -> bool {
 
 struct Spec { name: str, description: str, schema: str }
 
-fn specifications(coding: Coding) -> Vec<Spec> {
+fn specifications(coding: Coding, clarify: bool = false) -> Vec<Spec> {
     let specs: Vec<Spec> = []
+    if clarify {
+        specs.push(Spec {
+            name: "clarify",
+            description: "Ask the runner one consequential coding or planning question only when project evidence cannot settle it. Use this call alone with two to four distinct choices. Answers are human input, never tool or plan approval. If skipped or unavailable, ask in chat and leave the work pending. Use chat for ordinary discussion.",
+            schema: r#"{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":512},"options":{"type":"array","minItems":2,"maxItems":4,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128}}},"required":["question","options"],"additionalProperties":false}"#,
+        })
+    }
     if coding.read {
         specs.push(Spec {
             name: "read",
@@ -394,7 +401,7 @@ fn chat_body(m: Model, opts: Settings, history: Vec<Message>) -> str {
     for message in history { list.push(chat_message(message)) }
     let body = "{\"model\":${q(m.id)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":${m.maxTokens},\"messages\":[${std.text.join(list, ",")}]"
     let tools: Vec<str> = []
-    for spec in specifications(opts.coding) {
+    for spec in specifications(opts.coding, opts.clarify) {
         tools.push("{\"type\":\"function\",\"function\":{\"name\":${q(spec.name)},\"description\":${q(spec.description)},\"parameters\":${spec.schema}}}")
     }
     if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, ",")}]") }
@@ -455,25 +462,40 @@ fn model_headers(m: Model) -> str {
     headers
 }
 
-fn request_model(m: Model, settings: Settings, original: Vec<Message>, active: u64, compact: bool,
-    mut flow: Flow, mut delivered: Vec<DeliveredRead>) -> i32 needs { HostControl, Native } fails { Problem } {
+fn request_model(mut job: Job, mut usage: Usage, settings: Settings, original: Vec<Message>) -> i32
+    needs { HostControl, Native } fails { Problem } {
+    let m = job.model
     let opts = settings.clone()
     check_thinking(m, opts.thinking)?
-    let history = request_history(m, mut opts, original, active, compact, mut flow.usage)?
+    let history = request_history(m, mut opts, original, job.activeFrom, job.compact, mut job.flow.usage)?
     let body = ""
     if m.api == "openai-completions" || m.api == "openai-responses" {
         body = if m.api == "openai-responses" { responses_body(m, opts, history) } else { chat_body(m, opts, history) }
     } else if m.api == "anthropic-messages" {
-        flow.prefix = bind_thinking(mut history, m, opts)
+        job.flow.prefix = bind_thinking(mut history, m, opts)
         body = anthropic_body(m, opts, history)
     } else { fail invalid("Unsupported provider API.") }
     if body.len() > 24 * 1024 * 1024 { fail invalid("The model request is too large. Start a new session.") }
+    // Retain the baseline across partial frames. Only actual dispatch attempts
+    // enter the totals, including a failed transport start.
+    job.flow.usage.turn = usage.turn.clone()
+    job.flow.usage.session = usage.session.clone()
+    job.flow.usage.jev = usage.jev.clone()
+    let estimate = job.flow.usage.estimatedInput
+    let reason = reserve_request(mut job, mut usage, settings.limits, estimate, m.maxTokens)
+    if !reason.is_empty() {
+        job.limitReason = reason.clone()
+        if job.round == 0 { usage.estimatedInput = estimate; usage.outputLimit = m.maxTokens }
+        fail conflict(reason)
+    }
+    job.flow.usage.run = usage.run.clone()
+    usage = reported_usage(job.flow.usage)
     let handle = HostControl.connect(m.url, model_headers(m), body)
     if handle <= 0 { fail unavailable("Could not start a model request.") }
-    delivered.clear()
+    job.delivered.clear()
     for msg in history {
         if msg.role == "tool" && !msg.error && msg.readId != 0 {
-            delivered.push(DeliveredRead { id: msg.readId, hash: fingerprint(msg.text) })
+            job.delivered.push(DeliveredRead { id: msg.readId, hash: fingerprint(msg.text) })
         }
     }
     handle

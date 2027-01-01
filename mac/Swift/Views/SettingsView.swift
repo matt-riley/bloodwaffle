@@ -15,7 +15,7 @@ extension WorkspaceStore {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
             if let requested {
-                let scoped = requested == .defaults || requested == .tools
+                let scoped = requested == .defaults || requested == .tools || requested == .runLimits
                 settings.select(requested, from: scoped ? selection : nil)
             }
             return
@@ -47,7 +47,7 @@ struct SettingsView: View {
 
     static func sections(owner: Bool, local: Bool) -> [SettingsPage] {
         guard owner else { return [.account] }
-        return [.account, .people, .providers, .defaults, .tools] + (local ? [.recovery] : [])
+        return [.account, .people, .providers, .defaults, .tools, .runLimits] + (local ? [.recovery] : [])
     }
 
     private var page: SettingsPage { navigation.page }
@@ -55,7 +55,7 @@ struct SettingsView: View {
     private var scopes: [Place] {
         Snapshot.writableScopes(store.snapshot?.rows ?? [], from: navigation.anchor)
     }
-    private var scoped: Bool { page == .defaults || page == .tools }
+    private var scoped: Bool { page == .defaults || page == .tools || page == .runLimits }
     private var selection: Binding<SettingsPage> {
         Binding(get: { section }, set: { navigation.select($0) })
     }
@@ -153,7 +153,7 @@ struct SettingsView: View {
         case .providers: ProviderList(store: store, add: { navigation.select(.add) })
         case .add:
             ProviderForm(store: store) { navigation.select(.providers) }
-        case .defaults, .tools:
+        case .defaults, .tools, .runLimits:
             if let place = scopes.first(where: { $0.id == navigation.scope }) {
                 AgentEditor(store: store, place: place, page: page)
             } else {
@@ -173,6 +173,7 @@ private extension SettingsPage {
         case .providers, .add: "cpu"
         case .defaults: "gearshape"
         case .tools: "hammer"
+        case .runLimits: "timer"
         case .recovery: "doc.text"
         }
     }

@@ -265,7 +265,8 @@ private struct Inspector: View {
                             if let limits = detail.options(model: model)?.limits {
                                 field("Model limits", limits, "gauge.with.dots.needle.67percent")
                             }
-                            let usage = detail.usage.flatMap { $0.contextWindow > 0 ? $0.summary : nil }
+                            if let limits = detail.limits { field("Run limits", limits.summary, "timer") }
+                            let usage = detail.usage.flatMap { $0.available ? $0.summary : nil }
                             field("Token usage", usage ?? "No context estimate available.", "chart.bar")
                             if state.who == 1 {
                                 Button("Agent settings…") { store.openSettings(.defaults) }

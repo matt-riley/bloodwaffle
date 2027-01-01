@@ -69,6 +69,7 @@ fn send_digest_v3<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Nat
 }
 
 fn receipt_hash(a: Action) -> str needs { Native } {
+    if a.decisions { return "v4:${fingerprint(send_digest_v3(a, a.files.clone()))}" }
     if a.purpose.is_empty() { send_digest(a, a.files.clone()) }
     else { send_digest_v3(a, a.files.clone()) }
 }
@@ -97,6 +98,7 @@ fn preview_digest(a: Action) -> str needs { Native } {
 }
 
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
+    if a.decisions || hash.starts_with("v4:") { return hash == receipt_hash(a) }
     if hash.starts_with("v3:") {
         return !a.purpose.is_empty() && hash == send_digest_v3(a, a.files.clone())
     }

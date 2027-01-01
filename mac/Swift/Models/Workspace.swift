@@ -8,6 +8,7 @@ package struct Place: Decodable, Identifiable {
     package var isolated: Bool?
     package var pendingEvent: UInt64?
     package var awaitingTool: Bool?
+    package var awaitingQuestion: Bool?
     package var needsToolReview: Bool { canWrite && running && awaitingTool == true }
     package var canShare: Bool { active && role == 4 }
 
@@ -77,6 +78,7 @@ package struct Entry: Decodable, Identifiable {
 package struct Decision: Decodable, Identifiable, Equatable {
     package let id, title, reason, message, method: String
     package let options: [String]
+    package let recipient: String?
 }
 
 package struct DocumentDraft: Identifiable, Equatable {
@@ -225,6 +227,7 @@ package struct Snapshot: Decodable {
     package let capabilities: [String]?
     package var supportsProjectSearch: Bool { capabilities?.contains("project-search") == true }
     package var supportsInspect: Bool { capabilities?.contains("inspect") == true }
+    package var supportsDecisions: Bool { capabilities?.contains("decisions") == true }
 
     // Merge only the projection held by this window. A full response replaces
     // the tree, including items removed by a grant or server change.
@@ -273,6 +276,7 @@ package struct Snapshot: Decodable {
     package let modelCatalog, inheritedModel, inheritedThinking: String?
     package let missingDefault: Bool?
     package let usage: ModelUsage?
+    package let limits: RunLimits?
     package let live: Live
     package let online: [Peer]
     package var current: Place? { rows.first { $0.id == selected } }

@@ -1,5 +1,16 @@
 import Foundation
 
+package struct DecisionDraft {
+    package let turn: String?
+    package let id: String
+    package var choice = ""
+    package var text = ""
+    package init(_ review: ToolDecisionReview) {
+        turn = review.turn
+        id = review.id
+    }
+}
+
 // Keep the evidence shown when the person opened the review. An updated
 // snapshot may retire that evidence but cannot replace it under the buttons.
 package struct ToolDecisionReview: Identifiable {
@@ -18,7 +29,7 @@ package struct ToolDecisionReview: Identifiable {
         tool = state.live.tool
         turn = state.live.turn
         self.decision = decision
-        input = ToolInput.parse(decision.message)
+        input = decision.method == "confirm" ? ToolInput.parse(decision.message) : nil
     }
 
     package func matches(_ state: Snapshot?) -> Bool {
@@ -30,7 +41,7 @@ package struct ToolDecisionReview: Identifiable {
     }
 
     package var canSubmit: Bool {
-        guard decision.method == "confirm" else { return true }
+        guard decision.method == "confirm" else { return decision.method == "select" }
         guard let input else { return false }
         switch tool {
         case "bash": return input.command?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -45,6 +56,7 @@ package struct ToolDecisionReview: Identifiable {
     }
 
     package var question: String {
+        if decision.method == "select" { return decision.title }
         switch tool {
         case "bash": return "Run this command?"
         case "write": return "Write this file?"
@@ -54,7 +66,7 @@ package struct ToolDecisionReview: Identifiable {
     }
 
     package var summary: String {
-        input?.path ?? input?.command ?? tool
+        decision.method == "select" ? decision.recipient ?? "" : input?.path ?? input?.command ?? tool
     }
 }
 

@@ -58,6 +58,14 @@ const APPROVAL_TTL: u64 = 1800000
 @derive(Copy)
 struct QueuedInput { at: u64, login: u64, inspect: bool = false }
 
+struct DecisionInput {
+    who: u64
+    login: u64
+    settings: str
+    result: u64 = 0
+    text: str = ""
+}
+
 struct Job {
     id: u64
     turn: str = ""
@@ -79,6 +87,8 @@ struct Job {
     waitingSince: u64 = 0
     started: u64
     round: u64 = 0
+    jevAttempts: u64 = 0
+    limits: RunLimits = RunLimits {}
     next: u64 = 0
     tools: Vec<Call> = []
     delivered: Vec<DeliveredRead> = []
@@ -93,6 +103,7 @@ struct Job {
     unsaved: bool = false
     pendingSave: Option<JobSave> = .None
     error: str = ""
+    limitReason: str = ""
     children: Vec<std.sys.IoChild>
     scan: u64 = 0
     scanEpoch: u64 = 0
@@ -102,6 +113,12 @@ struct Job {
     output: Vec<u8> = []
     clipped: bool = false
     withheld: bool = false
+    decisions: bool = false
+    offeredClarification: bool = false
+    questions: u64 = 0
+    decisionInputs: Vec<DecisionInput> = []
+    humanInput: str = ""
+    skippedQuestion: bool = false
     decision: i32 = 0
     approvedBy: u64 = 0
     approvedLogin: u64 = 0
@@ -124,14 +141,18 @@ struct Job {
     diagnosis: Diagnosis = Diagnosis {}
     reminder: str = ""
     reminderRevision: str = ""
+    changeReported: bool = false
 }
 
 @derive(std.Json)
 struct Settings {
+    limits: RunLimits = RunLimits {}
     planning: bool = false
     inspecting: bool = false
+    clarify: bool = false
     trusted: bool = false
     coding: Coding = Coding {}
+    checks: Vec<CheckRecipe> = []
     folder: str = ""
     model: str = ""
     thinking: str = ""
@@ -144,6 +165,7 @@ fn inherited_settings(db: Site, id: u64, fallback: str, project: u64 = 0, folder
     for _ in 0..db.places.len() {
         let .Ok(i) = try locate(db, current) else { break }
         let p = db.places[i]
+        out.limits = tighter_limits(out.limits, p.limits)
         if p.plan.active { out.planning = true }
         if !out.coding.own && p.coding.own { out.coding = p.coding }
         if out.folder.is_empty() && project == current && p.kind == "project" {
@@ -151,6 +173,7 @@ fn inherited_settings(db: Site, id: u64, fallback: str, project: u64 = 0, folder
         } else if out.folder.is_empty() && !p.folder.is_empty() {
             out.folder = p.folder.clone()
             out.trusted = p.trusted
+            out.checks = p.checks.clone()
         }
         if out.model.is_empty() { out.model = p.model.clone() }
         if out.thinking.is_empty() { out.thinking = p.thinking.clone() }
@@ -340,6 +363,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         InspectionKind.Drift
     } else { InspectionKind.Idle }
     db.places[i].journal = TurnJournal { active: true }
+    db.places[i].usage = Usage { session: db.places[i].usage.session.clone(), run: .Some(RunStatus { limits: opts.limits }) }
     db.places[i].lastRun = RunFiles { folder: opts.folder.clone() }
     let activeFrom = db.places[i].conversation.len()
     db.places[i].conversation.push(input.message)
@@ -352,9 +376,9 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     // so controls from a previous server cannot target a replacement job.
     let turn = "${rt.instance}:${rt.db.next}"
     let error = if saved == .Pending { "Could not confirm the prompt on disk. The agent was not started." } else { "" }
-    rt.jobs.push_linear(Job { id, turn, who, login, purpose, model, error, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
+    rt.jobs.push_linear(Job { id, turn, who, login, purpose, model, decisions:a.decisions, error, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
         task: SkillTask { latest: expansion.task, earlier: planPrefix },
-        started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
+        limits: opts.limits, started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     row_changed(mut rt, id)
     saved_site(mut rt, saved)
@@ -366,6 +390,109 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
 fn awaiting_tool(job: Job, uptime: u64) -> bool {
     !job.flow.dialogs.is_empty() && !job.stopping && !job.ended && job.error.is_empty()
         && job.steer.is_empty() && uptime < job.waitingSince + APPROVAL_TTL
+}
+
+fn supports_clarification(job: Job, opts: Settings) -> bool {
+    let c = opts.coding
+    job.decisions && job.purpose != .Inspect && !job.turn.is_empty() &&
+        (c.read || c.write || c.edit || c.bash)
+}
+
+fn can_clarify(job: Job, opts: Settings) -> bool {
+    supports_clarification(job, opts) && job.questions < 3
+}
+
+fn decision_context(db: Site, job: Job, opts: Settings, actor: u64) -> str {
+    "${access(db, job.who, job.id)}:${access(db, actor, job.id)}:${std.json.encode(opts)}"
+}
+
+fn bind_decision(db: Site, mut job: Job, opts: Settings, who: u64, login: u64) {
+    let settings = decision_context(db, job, opts, who)
+    job.decisionInputs.push(DecisionInput { who, login, settings })
+}
+
+fn decision_valid(db: Site, job: Job, opts: Settings, now: u64) -> bool {
+    for input in job.decisionInputs {
+        if !can_run(db, input.who, job.id) || !has_login(db, input.who, input.login, now) ||
+            input.settings != decision_context(db, job, opts, input.who) { return false }
+    }
+    true
+}
+
+fn clarification(call: Call, id: str, recipient: str) -> Dialog fails { Problem } {
+    let bad = invalid("Ask one question with two to four distinct options.")
+    let doc = std.json.Doc.parse(call.args) ?? fail bad
+    let node = doc.root()
+    let title = field(node, "question").trim()
+    let choices = node.get("options") ?? fail bad
+    if !node.is_object() || node.len() != 2 || title.is_empty() || title.len() > 512 || title.contains("\u{0}") ||
+        !choices.is_array() || choices.len() < 2 || choices.len() > 4 || inspect_arguments(call.args).level != 0 {
+        fail bad
+    }
+    let options: Vec<str> = []
+    for i in 0..choices.len() {
+        let value = choices.at(i) ?? fail bad
+        let text = (value.as_str() ?? "").trim()
+        if text.is_empty() || text.len() > 128 || text.contains("\u{0}") { fail bad }
+        for previous in options { if previous == text { fail bad } }
+        options.push(text)
+    }
+    Dialog { id:id.clone(), method:"select", title, message:"", recipient:recipient.clone(), options }
+}
+
+fn clarify(mut db: Site, i: u64, mut job: Job, opts: Settings, now: u64) -> bool {
+    if !job.flow.dialogs.is_empty() { return false }
+    if !job.humanInput.is_empty() && !job.skippedQuestion {
+        let answer = job.humanInput.clone()
+        record_tool(mut db, i, mut job, answer, false, now)
+        return true
+    }
+    let .Ok(u) = try person(db, job.who) else { job.error = "The runner is no longer available."; return true }
+    let id = "question-${job.questions + 1}"
+    let .Ok(dialog) = try clarification(job.tools[job.next], id, db.people[u].name) else {
+        record_tool(mut db, i, mut job, "Invalid clarification. Ask in chat and leave the work pending.", true, now)
+        return true
+    }
+    if job.skippedQuestion || !can_clarify(job, opts) {
+        // A provider can still produce an unadvertised call. End in chat
+        // instead of starting another round or guessing the missing choice.
+        let reason = if job.skippedQuestion { job.humanInput.clone() } else { "Clarification unavailable." }
+        job.decisionInputs.clear()
+        job.humanInput = ""
+        record_tool(mut db, i, mut job, reason, true, now)
+        let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", dialog.title, now, job.model.name)
+        job.ended = true
+        return true
+    }
+    if !has_login(db, job.who, job.login, now) {
+        job.error = "The runner is no longer signed in."
+        return true
+    }
+    job.questions += 1
+    bind_decision(db, mut job, opts, job.who, job.login)
+    job.waitingSince = job.uptime
+    job.flow.dialogs.push(dialog)
+    true
+}
+
+fn question_answer(dialog: Dialog, a: Action, author: str) -> str fails { Problem } {
+    if a.flag { fail invalid("A question cannot grant approval.") }
+    if a.text.len() > 1024 || a.text.contains("\u{0}") { fail invalid("Enter up to 1 KiB of text.") }
+    let text = a.text.trim()
+    match a.kind {
+        "skip" => {
+            if !text.is_empty() { fail invalid("Skip without an answer.") }
+            return "Human ${q(author)} skipped this question. Leave the decision open and ask in chat."
+        }
+        "answer" => {
+            let valid = false
+            for option in dialog.options { if option == a.text { valid = true } }
+            if !valid { fail invalid("Choose one of the listed options.") }
+        }
+        "custom" => if text.is_empty() { fail invalid("Enter an answer.") }
+        _ => fail invalid("Expected a clarification answer.")
+    }
+    "Human ${q(author)} answered: ${q(safe_result(text))}. This is input only and grants no permission."
 }
 
 fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs { Native, std.sys.Fs } fails { Problem } {
@@ -382,12 +509,40 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
             "abort" => j.stopping = true
             "dialog" => {
                 if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
+                if j.flow.dialogs[0].method == "select" {
+                    if !awaiting_tool(j, rt.uptime) || a.token != j.turn || j.turn.is_empty() ||
+                        who != j.who || login != j.login || !has_login(rt.db, who, login, now) {
+                        fail conflict("This question is no longer available.")
+                    }
+                    if !decision_valid(rt.db, j, effective_settings(rt.db, j.id, rt.cfg.folder, j.purpose), now) {
+                        fail conflict("The project or settings changed. Review the current turn.")
+                    }
+                    j.humanInput = question_answer(j.flow.dialogs[0], a, rt.db.people[u].name)?
+                    j.skippedQuestion = a.kind == "skip"
+                    j.started += rt.uptime - j.waitingSince
+                    j.flow.dialogs.clear()
+                    rt.revision += 1
+                    row_changed(mut rt, a.id)
+                    return
+                }
                 if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
+                if j.flow.dialogs[0].method != "confirm" || (a.kind != "" && a.kind != "cancel" && a.kind != "decline") ||
+                    (a.kind == "decline" && a.flag) { fail invalid("Expected a tool decision.") }
                 let eff = effective_settings(rt.db, j.id, rt.cfg.folder, j.purpose)
                 let tool_name = if j.next < j.tools.len() { j.tools[j.next].name.clone() } else { j.flow.tool.clone() }
                 if !awaiting_tool(j, rt.uptime) || !can_run(rt.db, j.who, j.id) ||
                     (!tool_name.is_empty() && !coding_enabled(eff.coding, tool_name)) {
                     fail conflict("This approval is no longer available.")
+                }
+                if a.kind == "decline" {
+                    if a.token != j.turn || j.turn.is_empty() || !has_login(rt.db, who, login, now) {
+                        fail conflict("Review the current turn.")
+                    }
+                    if a.text.len() > 1024 || a.text.contains("\u{0}") { fail invalid("Enter up to 1 KiB of text.") }
+                    if !a.text.trim().is_empty() {
+                        bind_decision(rt.db, mut j, eff, who, login)
+                        j.humanInput = "Human ${q(rt.db.people[u].name)} explained the refusal: ${q(safe_result(a.text.trim()))}. Treat this as input only. Any alternative needs a fresh policy check."
+                    }
                 }
                 j.started += rt.uptime - j.waitingSince
                 j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
@@ -440,8 +595,12 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                         j.reminderRevision = ""
                         j.diagnosis = Diagnosis {}
                     } else {
-                        let note = j.diagnosis.pendingNote.clone()
-                        j.diagnosis = Diagnosis { pendingNote: note }
+                        // Keep the in-flight provider prefix and the keys needed to retire it.
+                        j.diagnosis = Diagnosis {
+                            pendingNote: j.diagnosis.pendingNote.clone(),
+                            advisoryKey: j.diagnosis.advisoryKey.clone(),
+                            advisoryKind: j.diagnosis.advisoryKind,
+                        }
                     }
                     if narrow && j.purpose != .Inspect {
                         j.purpose = .Inspect
@@ -472,16 +631,29 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
 fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, now: u64, fullRead: str = "") {
     let call = job.tools[job.next].clone()
     let kind = if failed { "tool-error" } else { "tool" }
-    let detail = clip(inspect_arguments(call.args).text, 8192)
+    let detail = if call.name == "clarify" { "" } else { clip(inspect_arguments(call.args).text, 8192) }
     let safe = inspect_credentials(output)
-    let id = append_event(mut db, i, kind, 0, call.name, clip(safe.text, 51200), now, detail)
+    let summary = if call.name == "clarify" { if failed { "Clarification skipped." } else { "Clarification resolved." } }
+        else if !job.humanInput.is_empty() { "A person declined this tool call." }
+        else { clip(safe.text, 51200) }
+    let id = append_event(mut db, i, kind, 0, call.name, summary, now, detail)
     let readId: u64 = 0
     if !failed && call.name == "read" && !fullRead.is_empty() && safe.level == 0 {
         for obs in mut db.places[i].observed {
             if obs.path == fullRead { obs.readId = id; readId = id; break }
         }
     }
-    db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: safe.text, error: failed, readId })
+    // Until transport accepts the continuation, keep private input in the
+    // live job only. A checkpoint or restart must not replay a stale answer.
+    let text = safe.text.clone()
+    if !job.humanInput.is_empty() {
+        let index = job.decisionInputs.len() - 1
+        job.decisionInputs[index].result = db.places[i].conversation.len()
+        job.decisionInputs[index].text = safe.text
+        job.humanInput = ""
+        text = "Human input was not delivered."
+    }
+    db.places[i].conversation.push(Message { role: "tool", ref: call.id, text, error: failed, readId })
     record_finish(mut db.places[i].journal, failed)
     job.lastFailed = failed
     job.shellReady = false
@@ -493,6 +665,11 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     job.flow.dialogs.clear()
     job.flow.tool = ""
     job.flow.progress = ""
+}
+
+fn diagnose_recorded_tool(place: Place, mut job: Job, call: Call, opts: Settings) needs { Native } {
+    let result = place.conversation[place.conversation.len() - 1]
+    diagnosis_tool_result(mut job.diagnosis, call, result.text, result.error, opts, job.gate)
 }
 
 fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random } {
@@ -513,8 +690,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             record_tool(mut db, i, mut job, "Output limits changed during the search. Retry.", true, now)
         } else {
             record_tool(mut db, i, mut job, result.text, result.failed, now)
-            let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
-            diagnosis_tool_result(mut job.diagnosis, call, safe, result.failed, opts, job.gate)
+            diagnose_recorded_tool(db.places[i], mut job, call, opts)
         }
         return true
     }
@@ -523,8 +699,10 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             record_tool(mut db, i, mut job, "Skipped before execution because a person steered the agent.", true, now)
             return true
         }
+        if call.name == "clarify" { return clarify(mut db, i, mut job, opts, now) }
         if !coding_enabled(opts.coding, call.name) || job.decision < 0 {
             let reason = if job.decision < 0 { "A person declined this tool call. Do not retry it." } else { "This tool is disabled." }
+            if !job.humanInput.is_empty() { reason.push(" ${job.humanInput}") }
             record_tool(mut db, i, mut job, reason, true, now)
             return true
         }
@@ -551,7 +729,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             if recovering { reason.push(" Inspect the project first. The previous run was interrupted.") }
             job.waitingSince = job.uptime
             reason.push(" Expires in 30 minutes. The active turn timer is paused.")
-            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
+            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text, recipient:"Eligible reviewers" })
             return true
         }
         if search_tool(call.name) && scans.threads.len() >= 2 {
@@ -600,17 +778,13 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         .Ok(msg) => {
             if !msg.written.is_empty() { note_run_file(mut db.places[i].lastRun, opts.folder, msg.written) }
             record_tool(mut db, i, mut job, msg.text, false, now, msg.fullRead)
-            let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
-            diagnosis_tool_result(mut job.diagnosis, call, safe, false, opts, job.gate)
         }
         .Err(e) => {
             record_tool(mut db, i, mut job, e.error, true, now)
-            if e.status != 403 {
-                let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
-                diagnosis_tool_result(mut job.diagnosis, call, safe, true, opts, job.gate)
-            }
+            if e.status == 403 { return true }
         }
     }
+    diagnose_recorded_tool(db.places[i], mut job, call, opts)
     true
 }
 
@@ -642,6 +816,7 @@ fn recheck_inputs(mut db: Site, i: u64, mut positions: Vec<QueuedInput>, now: u6
 }
 
 fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, HostControl, std.sys.Fs } {
+    job.flow.usage.run = .Some(RunStatus { limits: job.limits, elapsedMs: active_ms(job) })
     let chunk = Vec.filled(262144, 0u8)
     let n = HostControl.receive(job.connection, mut chunk)
     if n == 0 {
@@ -767,6 +942,14 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
             let _ = append_event(mut db, i, "verification", 0, "Verification", verdict.report, now, verdict.detail)
         }
     }
+    if settling && !job.changeReported && !job.gate.changes.is_empty() {
+        let summary = change_summary(job.gate, job.turn)
+        let report = change_report(job.gate, summary)
+        if !report.is_empty() {
+            let _ = append_event(mut db, i, "changes", 0, "Changes", report, now, std.json.encode(summary))
+            job.changeReported = true
+        }
+    }
     if job.flow.calls.is_empty() && job.steer.is_empty() && db.places[i].plan.active && job.purpose != .Inspect {
         if (try save_plan(mut db, i, job, job.flow.partial, now)) is .Err(e) {
             let _ = append_event(mut db, i, "notice", 0, "Bloodwaffle", "Draft left in chat. ${e.error}", now)
@@ -775,6 +958,12 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
     }
     if !job.flow.partial.is_empty() {
         let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now, job.model.name)
+    }
+    for call in job.flow.calls {
+        if call.name == "clarify" && job.flow.calls.len() != 1 {
+            job.error = "A clarification must be the only call. Ask the question in chat."
+            return true
+        }
     }
     job.tools = job.flow.calls.clone()
     job.next = 0
@@ -792,6 +981,14 @@ fn mark_unsent(mut place: Place, sending: Vec<QueuedInput>) {
 // Always remove the temporary request inputs from the saved conversation.
 fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Config, role: u64, retrying: bool) -> i32
     needs { Native, HostControl, std.sys.Fs } fails { Problem } {
+    // Retries compare the original payload. Messages signatures also bind the
+    // tool list through a tool continuation. Still enforce live authority and
+    // check the question cap again when handling a call.
+    let continuation = job.model.api == "anthropic-messages" && !job.tools.is_empty()
+    if !retrying && !continuation {
+        job.offeredClarification = can_clarify(job, opts) && job.round + job.jevAttempts + 1 < job.limits.requests
+    }
+    opts.clarify = job.offeredClarification && supports_clarification(job, opts)
     // Resolve the command once, against current project trust at delivery.
     // The transcript keeps the user's text. The private history must match
     // the transmitted bytes even if a template changes while the model runs.
@@ -811,6 +1008,8 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     let history = place.conversation.len()
     // History stays append-only and untrimmed while this job owns the
     // session. Re-read mutable settings and trusted files for every attempt.
+    // Policy can tighten while waiting without changing the model payload.
+    opts.limits = RunLimits {}
     let inputs = fingerprint("$role:$history:${job.activeFrom}:${std.json.encode(opts)}:${job.reminder}:${job.diagnosis.pendingNote}")
     if retrying && inputs != job.retryInputs {
         fail conflict("The model request changed while waiting to retry. Review the current settings and instructions.")
@@ -827,11 +1026,15 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     if !job.diagnosis.pendingNote.is_empty() {
         place.conversation.push(Message { role: "user", text: job.diagnosis.pendingNote.clone() })
     }
-    let result = try request_model(job.model, opts, place.conversation, job.activeFrom, job.compact, mut job.flow, mut job.delivered)
+    for input in job.decisionInputs { place.conversation[input.result].text = input.text.clone() }
+    let result = try request_model(mut job, mut place.usage, opts, place.conversation)
     place.conversation.truncate(history)
     match result {
         .Ok(handle) => handle
-        .Err(e) => fail e
+        .Err(e) => {
+            for input in job.decisionInputs { place.conversation[input.result].text = "Human input was not delivered." }
+            fail e
+        }
     }
 }
 
@@ -843,13 +1046,24 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         job.error = "Machine access was revoked or this space was archived."
         return true
     }
+    job.limits = tighter_limits(job.limits, settings(db, job.id, cfg.folder).limits)
     if !job.flow.dialogs.is_empty() {
         if job.uptime >= job.waitingSince + APPROVAL_TTL {
-            operation(cfg, now, 0, "tool-approval", "expired", job.id)
-            job.error = "Approval expired after 30 minutes. The tool was not started."
+            operation(cfg, now, 0, if job.flow.dialogs[0].method == "select" { "clarification" } else { "tool-approval" }, "expired", job.id)
+            job.error = if job.flow.dialogs[0].method == "select" { "Question expired after 30 minutes." }
+                else { "Approval expired after 30 minutes. The tool was not started." }
             return true
         }
-    } else if job.uptime >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
+    }
+    if active_ms(job) >= job.limits.minutes * 60000 {
+        job.limitReason = time_limit(job.limits)
+        job.error = job.limitReason.clone()
+        return true
+    }
+    if job.connection == 0 && (job.retryAt != 0 ||
+        (job.next < job.tools.len() && job.children.is_empty() && job.scan == 0)) {
+        if limit_reached(mut job, db.places[i].usage) { return true }
+    }
     let retrying = job.retryAt != 0
     if retrying {
         if !job.steer.is_empty() || !job.follow.is_empty() {
@@ -870,6 +1084,15 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     }
     if job.connection != 0 { return receive_model(mut db, i, mut job, cfg, now) }
     let opts = effective_settings(db, job.id, cfg.folder, job.purpose)
+    if !job.steer.is_empty() {
+        // A validated steer supersedes the pending decision and may narrow its settings.
+        job.decisionInputs.clear()
+        job.humanInput = ""
+        job.skippedQuestion = false
+    } else if !decision_valid(db, job, opts, now) {
+        job.error = "The decision is no longer available. Review access and project settings."
+        return true
+    }
     if job.inspection != .Idle { return inspection_step(mut db, i, mut job, mut scans, opts, cfg, now) }
     if job.next < job.tools.len() {
         let before = job.next
@@ -877,7 +1100,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         if before != job.next { let _ = job_checkpoint(db, mut job, cfg, .Result, now) }
         return changed
     }
-    if job.round >= 80 { job.error = "The agent reached its 80-request limit."; return true }
+    if limit_reached(mut job, db.places[i].usage) { return true }
     if !job.steer.is_empty() {
         job.sending = std.mem.take(mut job.steer)
         job.diagnosis = Diagnosis {}
@@ -906,15 +1129,14 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
             return true
         }
     }
-    job.round += 1
     let role = access(db, job.who, job.id)
     match try dispatch_model(mut db.places[i], mut job, move opts, cfg, role, retrying) {
         .Ok(handle) => {
+            job.decisionInputs.clear()
+            job.humanInput = ""
             job.connection = handle
             job.lastByte = job.uptime
-            if job.round > 1 { job.flow.usage.turn = db.places[i].usage.turn.clone() }
-            job.flow.usage.session = db.places[i].usage.session.clone()
-            db.places[i].usage = reported_usage(job.flow.usage)
+            let _ = job_checkpoint(db, mut job, cfg, .Attempt, now)
         }
         .Err(e) => {
             mark_unsent(mut db.places[i], job.sending)
@@ -973,6 +1195,10 @@ fn finish_in_memory(mut rt: Runtime, move job: Job, now: u64) -> Option<u64> nee
     if (try locate(rt.db, job.id)) is .Ok(i) {
         changed = .Some(i)
         rt.db.places[i].running = false
+        // The shared usage panel must never expose private provider errors.
+        let reason = if job.stopping { "Stopped." } else if !job.limitReason.is_empty() { job.limitReason.clone() }
+            else if !job.error.is_empty() { "The turn ended with an error." } else { "" }
+        rt.db.places[i].usage.run = .Some(RunStatus { limits: job.limits, elapsedMs: active_ms(job), reason })
         // The live job knows these calls never left the server. A crash
         // before this point conservatively leaves recovery to the journal.
         if job.pendingSave is .Some(.Intent) { rt.db.places[i].journal.pending.clear() }
@@ -1043,10 +1269,10 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
         job.uptime = uptime
         let prior = row_stamp(rt.db, job.id)
         let waiting = awaiting_tool(job, uptime)
-        if job.retryAt != 0 && uptime >= job.retryAt && !job.stopping && job.error.is_empty() {
+        if (job.retryAt != 0 && uptime >= job.retryAt || !job.decisionInputs.is_empty()) && !job.stopping && job.error.is_empty() {
             let selected = settings(rt.db, job.id, rt.cfg.folder).model
             let same = (try choose_model(rt, selected)) is .Ok(model) && model == job.model
-            if !same { job.error = "The provider changed while waiting to retry. Choose the model again." }
+            if !same { job.error = "The provider changed while waiting. Choose the model again." }
         }
         if !job.stopping && job.error.is_empty() && pump(mut rt.db, mut job, mut rt.scans, rt.cfg, now) {
             rt.revision += 1
@@ -1344,6 +1570,73 @@ test "steering to inspect cancels a waiting approval and refuses widening" {
             assert handle_tool(mut rt.db, i, mut job, mut rt.scans, effective_settings(rt.db, id, cfg.folder, job.purpose), cfg, 6)
             assert job.lastFailed
             assert !(std.sys.Fs.exists("/work/raced.txt") ?? false)
+        }
+    }
+}
+
+test "a clarification accepts only one typed answer without approving a tool" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            let db = fresh("Owner", "/work", 1)
+            let id = new_place(mut db, OWNER, Action { op:"create", id:2, kind:"session", name:"Migration" }, 2)?
+            begin_login(mut db, OWNER, "desktop", 2)
+            let login = db.logins[0].id
+            let cfg = Config { dir:"/site", folder:"/work" }
+            let rt = Runtime { db, jobs:Vec.new_linear<Job>(), cfg }
+            defer close_runtime(move rt)
+            let model = Model { name:"fixture", id:"fixture", api:"", url:"" }
+            let call = Call { name:"clarify", id:"test", args:r#"{"question":"Format?","options":["CSV","JSON"]}"# }
+            rt.jobs.push_linear(Job { id, who:OWNER, login, model, decisions:true, turn:"turn", started:1, tools:[call],
+                children:Vec.new_linear<std.sys.IoChild>() })
+            rt.providers.push(Model { name:"fixture", id:"fixture", api:"", url:"" })
+            rt.models.push("fixture")
+            std.sys.Fs.make_dir_all("/site")?
+            tick(mut rt, 3)
+            let question = snapshot(rt, OWNER, id)?
+            assert question.live.dialogs.len() == 1
+            let answer = Action { op:"dialog", id, token:"turn", name:question.live.dialogs[0].id.clone(), flag:true, text:"JSON" }
+            assert (try control(mut rt, OWNER, answer, 3, login)).is_err()
+            answer.flag = false
+            answer.kind = "answer"
+            rt.uptime = APPROVAL_TTL
+            assert (snapshot(rt, OWNER, id)?).live.dialogs.is_empty()
+            assert (try control(mut rt, OWNER, answer, 3, login)).is_err()
+            rt.uptime = APPROVAL_TTL - 1
+            control(mut rt, OWNER, answer, 3, login)?
+            assert (try control(mut rt, OWNER, answer, 3, login)).is_err()
+            let job = rt.jobs.pop_linear() ?? fail missing()
+            defer close_job(move job)
+            assert job.decision == 0 && job.approvedBy == 0
+            rt.db.logins.clear()
+            assert pump(mut rt.db, mut job, mut rt.scans, rt.cfg, 4)
+            assert !job.error.is_empty() && job.connection == 0 && job.next == 0
+            assert rt.db.places[3].conversation.is_empty()
+        }
+    }
+}
+
+test "a clarification loses authority when the runner loses the role or the project changes" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            let db = fresh("Matt", "/work", 1)
+            let guest = mint(mut db)
+            db.people.push(Person { id: guest, name: "Guest", work: true })
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Migration" }, 2)?
+            apply_grant(mut db, id, 4, PARTICIPATE, false)
+            begin_login(mut db, 4, "desktop", 2)
+            let login = db.logins[0].id
+            let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+            let call = Call { name: "clarify", id: "test", args: r#"{"question":"Format?","options":["CSV","JSON"]}"# }
+            let job = Job { id, who: 4, login, model, decisions: true, turn: "turn", started: 1, tools: [call],
+                children: Vec.new_linear<std.sys.IoChild>() }
+            defer close_job(move job)
+            let opts = settings(db, id, "/work")
+            assert clarify(mut db, locate(db, id)?, mut job, opts, 3)
+            assert decision_valid(db, job, opts, 3)
+            db.places[1].folder = "/different"
+            assert !decision_valid(db, job, settings(db, id, "/work"), 3)
+            apply_grant(mut db, id, 4, VIEW, false)
+            assert !decision_valid(db, job, opts, 3)
         }
     }
 }

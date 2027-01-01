@@ -1,0 +1,524 @@
+namespace bloodwaffle
+
+// Review deltas are derived from code lines only. Fingerprints and counts are
+// retained; raw source text is not copied into the verification gate.
+const REVIEW_FILE_LIMIT: u64 = 64
+
+@derive(std.Json)
+struct ReviewRecord {
+    path: str
+    line: u64 = 0
+    rule: str
+    detail: str = ""
+    confidence: str = "high"
+}
+
+struct ReviewSignal {
+    rule: str
+    key: str = ""
+    op: str = ""
+    value: i64 = 0
+    anchor: str = ""
+    line: u64 = 0
+    detail: str = ""
+}
+
+struct ReviewScan {
+    signals: Vec<ReviewSignal> = []
+    assertions: u64 = 0
+    truncated: bool = false
+}
+
+struct ReviewScanState { block: bool = false }
+
+fn review_word(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == 95 || b == 36 || b >= 128
+}
+
+fn review_find_sub(s: str, needle: str, from: u64 = 0) -> Option<u64> {
+    let sb: [u8] = s
+    let nb: [u8] = needle
+    if nb.len == 0 || from + nb.len > sb.len { return .None }
+    let at = from
+    while at + nb.len <= sb.len {
+        let ok = for i in 0..nb.len { if sb[at+i] != nb[i] { break false } } else { true }
+        if ok { return .Some(at) }
+        at += 1
+    }
+    .None
+}
+
+fn review_find_token(s: str, token: str) -> Option<u64> {
+    let sb: [u8] = s
+    let at = 0u64
+    while at < sb.len {
+        let .Some(found) = review_find_sub(s, token, at) else { break }
+        let before_ok = found == 0 || !review_word(sb[found-1])
+        let end = found + token.len()
+        let after_ok = end >= sb.len || !review_word(sb[end])
+        if before_ok && after_ok { return .Some(found) }
+        at = found + 1
+    }
+    .None
+}
+
+fn review_has_token(s: str, token: str) -> bool {
+    review_find_token(s, token) is .Some
+}
+
+fn review_count_token(s: str, token: str) -> u64 {
+    let sb: [u8] = s
+    let at = 0u64
+    let count = 0u64
+    while at < sb.len {
+        let .Some(found) = review_find_sub(s, token, at) else { break }
+        let before_ok = found == 0 || !review_word(sb[found-1])
+        if before_ok { count += 1 }
+        at = found + 1
+    }
+    count
+}
+
+fn review_trim_comment(raw: str) -> str {
+    let s = raw.trim()
+    while s.len() > 0 && s.starts_with("*") { s = s[1..].trim() }
+    while s.len() > 0 && (s.ends_with("*") || s.ends_with("/")) { s = s[0..s.len()-1].trim() }
+    s
+}
+
+fn review_trim_reason(raw: str) -> str {
+    let s = raw.trim()
+    while s.len() > 0 && (s.starts_with("-") || s.starts_with("*") || s.starts_with("/")) {
+        s = s[1..].trim()
+    }
+    s
+}
+
+fn review_has_dash_reason(rest: str) -> bool {
+    let s = rest
+    let bytes: [u8] = s
+    let at = 0u64
+    while at < s.len {
+        let .Some(found) = review_find_sub(s, "--", at) else { break }
+        let before = found == 0 || bytes[found-1] == 32 || bytes[found-1] == 9
+        if before {
+            let why = s[found+2..].trim()
+            if !why.is_empty() { return true }
+        }
+        at = found + 2
+    }
+    false
+}
+
+fn review_has_colon_reason(rest: str) -> bool {
+    let .Some(found) = review_find_sub(rest, ":", 0) else { return false }
+    !rest[found+1..].trim().is_empty()
+}
+
+fn review_suppression(comment: str) -> str {
+    let c = review_trim_comment(comment)
+    if c.is_empty() { return "" }
+    let tokens = [
+        "eslint-disable-next-line", "eslint-disable-line", "eslint-disable",
+        "oxlint-disable-next-line", "oxlint-disable-line", "oxlint-disable",
+        "@ts-nocheck", "@ts-expect-error", "@ts-ignore",
+        "biome-ignore", "prettier-ignore", "istanbul ignore", "c8 ignore",
+        "noqa", "type: ignore", "nolint", "nosemgrep", "gitleaks:allow",
+        "pragma: no cover", "pylint: disable"
+    ]
+    for token in tokens {
+        if !c.starts_with(token) { continue }
+        let rest = c[token.len()..]
+        if !rest.is_empty() {
+            let next: [u8] = rest
+            if review_word(next[0]) && token != "istanbul ignore" && token != "c8 ignore" &&
+                token != "type: ignore" && token != "pragma: no cover" && token != "pylint: disable" { continue }
+        }
+        let reasoned = if token.starts_with("eslint") || token.starts_with("oxlint") ||
+            token.starts_with("istanbul") || token == "c8 ignore" || token == "prettier-ignore" {
+            review_has_dash_reason(rest)
+        } else if token == "biome-ignore" {
+            review_has_dash_reason(rest) || review_has_colon_reason(rest)
+        } else if token == "@ts-nocheck" || token == "@ts-expect-error" || token == "@ts-ignore" {
+            !review_trim_reason(rest).is_empty()
+        } else {
+            review_has_dash_reason(rest) || review_has_colon_reason(rest) || !review_trim_reason(rest).is_empty()
+        }
+        if reasoned { return "" }
+        return token.clone()
+    }
+    ""
+}
+
+fn review_strip(line: str, mut state: ReviewScanState) -> (str, str) {
+    let b: [u8] = line
+    let out = ""
+    let comments = ""
+    if state.block {
+        let at = review_find_sub(line, "*/")
+        let closed = at
+        match closed {
+            .None => {
+                comments = line.clone()
+                return ("", comments)
+            }
+            .Some(end) => {
+                comments = line[0..end].clone()
+                state.block = false
+                let tail = line[end+2..].clone()
+                let (code, more) = review_strip(tail, mut state)
+                out.push(code)
+                comments.push(more)
+                return (out, comments)
+            }
+        }
+    }
+    let plain: u64 = 0
+    let i: u64 = 0
+    let stopped = false
+    while i < b.len {
+        let ch = b[i]
+        if ch == 39 || ch == 34 || ch == 96 {
+            out.push(line[plain..i])
+            let quote = ch
+            i += 1
+            while i < b.len {
+                if b[i] == 92 && i+1 < b.len { i += 2; continue }
+                if b[i] == quote { i += 1; break }
+                i += 1
+            }
+            plain = i
+            continue
+        }
+        if ch == 47 && i+1 < b.len && b[i+1] == 47 {
+            out.push(line[plain..i])
+            comments.push(line[i+2..])
+            stopped = true
+            break
+        }
+        if ch == 47 && i+1 < b.len && b[i+1] == 42 {
+            out.push(line[plain..i])
+            let start = i + 2
+            match review_find_sub(line, "*/", start) {
+                .Some(done) => {
+                    comments.push(line[start..done])
+                    i = done + 2
+                    plain = i
+                    continue
+                }
+                .None => {
+                    comments.push(line[start..])
+                    state.block = true
+                    stopped = true
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+    if !stopped && plain < b.len {
+        if i >= b.len { out.push(line[plain..]) }
+        else if plain < i { out.push(line[plain..i]) }
+    }
+    (out, comments)
+}
+
+fn review_is_fixture(path: str) -> bool {
+    for part in path.split("/") {
+        match std.text.lower(part) {
+            "fixture" | "fixtures" | "__fixtures__" | "testdata" | "examples" | "example" => return true
+            _ => {}
+        }
+    }
+    false
+}
+
+fn review_file(path: str) -> bool {
+    let lang = language(path)
+    (lang == "TypeScript" || lang == "JavaScript") && !review_is_fixture(path)
+}
+
+fn review_number(s: str, start: u64) -> Option<(i64, u64)> {
+    let b: [u8] = s
+    let pos = start
+    while pos < b.len && (b[pos] == 32 || b[pos] == 9) { pos += 1 }
+    if pos >= b.len { return .None }
+    let neg = b[pos] == 45
+    if neg { pos += 1 }
+    if pos >= b.len || !std.text.is_ascii_digit(b[pos]) { return .None }
+    let value: i64 = 0
+    let count: u64 = 0
+    while pos < b.len && std.text.is_ascii_digit(b[pos]) && count < 18 {
+        value = value * 10 + (b[pos] - 48).to_i64()
+        pos += 1
+        count += 1
+    }
+    .Some((if neg { -value } else { value }, pos))
+}
+
+fn review_parse_i64(s: str) -> Option<i64> {
+    let b: [u8] = s
+    if b.len == 0 { return .None }
+    let neg = b[0] == 45
+    let start = if neg { 1 } else { 0 }
+    if start >= b.len { return .None }
+    let value: i64 = 0
+    for i in start..b.len {
+        if !std.text.is_ascii_digit(b[i]) { return .None }
+        value = value * 10 + (b[i] - 48).to_i64()
+    }
+    .Some(if neg { -value } else { value })
+}
+
+fn review_signals(body: str, path: str, cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> ReviewScan needs { Native } {
+    let scan = ReviewScan {}
+    let state = ReviewScanState {}
+    let counts = std.Map.new<str, u64>()
+    let isTest = affected_is_test(path)
+    let line_no: u64 = 0
+    for raw in body.lines() {
+        line_no += 1
+        if cancelled.load(.Relaxed) { break }
+        if line_no > 200000 { scan.truncated = true; break }
+        let line = if raw.len() > 8192 { scan.truncated = true; raw[0..8192].clone() } else { raw.clone() }
+        let (code, comment) = review_strip(line, mut state)
+        let normalized = std.text.join(std.text.split_whitespace(code), " ")
+        if !normalized.is_empty() && isTest {
+            let skip_tokens = [
+                "test.skip", "it.skip", "describe.skip", "suite.skip", "context.skip",
+                "test.only", "it.only", "describe.only", "suite.only", "context.only",
+                "xtest", "xit", "xdescribe", "ftest", "fit", "fdescribe"
+            ]
+            let found_rule = ""
+            for token in skip_tokens {
+                if review_has_token(normalized, token) { found_rule = token; break }
+            }
+            if !found_rule.is_empty() {
+                let key = fingerprint("${found_rule}|$normalized")
+                let prior = counts.get(found_rule) ?? 0
+                if prior >= REVIEW_FILE_LIMIT { scan.truncated = true }
+                else {
+                    counts.insert(found_rule.clone(), prior + 1)
+                    scan.signals.push(ReviewSignal { rule: found_rule.clone(), key, line: line_no })
+                }
+            }
+            let matchers = [
+                ".toBeGreaterThanOrEqual(", ".toBeGreaterThan(",
+                ".toBeLessThanOrEqual(", ".toBeLessThan(",
+                ".toHaveLength(", ".toHaveBeenCalledTimes(", "expect.assertions("
+            ]
+            for matcher in matchers {
+                let .Some(at) = review_find_sub(normalized, matcher) else { continue }
+                let open = at + matcher.len()
+                let .Some(pair) = review_number(normalized, open) else { break }
+                let (value, end) = pair
+                let op = if matcher == ".toBeGreaterThanOrEqual(" { "GTE" }
+                    else if matcher == ".toBeGreaterThan(" { "GT" }
+                    else if matcher == ".toBeLessThanOrEqual(" { "LTE" }
+                    else if matcher == ".toBeLessThan(" { "LT" }
+                    else { "LOWER" }
+                let anchor = fingerprint("${normalized[0..at]}|${normalized[end..]}")
+                let detail = std.text.strip_prefix(matcher, ".") ?? matcher.clone()
+                detail = detail[0..detail.len()-1].clone()
+                let prior = counts.get("threshold") ?? 0
+                if prior >= REVIEW_FILE_LIMIT { scan.truncated = true }
+                else {
+                    counts.insert("threshold", prior + 1)
+                    scan.signals.push(ReviewSignal { rule: "threshold", op, value, anchor,
+                        line: line_no, detail })
+                }
+                break
+            }
+            scan.assertions += review_count_token(normalized, "expect(") +
+                review_count_token(normalized, "assert(") + review_count_token(normalized, "assert.")
+        }
+        if !comment.is_empty() {
+            let directive = review_suppression(comment)
+            if !directive.is_empty() {
+                let key = fingerprint("${directive}|$normalized|${comment.trim()}")
+                let prior = counts.get("suppression") ?? 0
+                if prior >= REVIEW_FILE_LIMIT { scan.truncated = true }
+                else {
+                    counts.insert("suppression", prior + 1)
+                    scan.signals.push(ReviewSignal { rule: "suppression", key,
+                        line: line_no, detail: directive })
+                }
+            }
+        }
+    }
+    scan
+}
+
+fn review_entry(signal: ReviewSignal) -> str {
+    if signal.rule == "threshold" {
+        return "threshold|${signal.op}|${signal.value}|${signal.anchor}"
+    }
+    "${signal.rule}|${signal.key}"
+}
+
+fn review_baseline_entries(body: str, path: str) -> Vec<str> needs { Native } {
+    let out: Vec<str> = []
+    if !review_file(path) { return out }
+    let scan = review_signals(body, path)
+    for signal in scan.signals { out.push(review_entry(signal)) }
+    out.push("assertions|${scan.assertions}")
+    out
+}
+
+fn review_assertions_before(entries: Vec<str>) -> Option<u64> {
+    let found: Option<u64> = .None
+    for entry in entries {
+        if !entry.starts_with("assertions|") { continue }
+        let parsed: Option<u64> = try std.num.parse_u64(entry[11..])
+        found = parsed
+    }
+    found
+}
+
+fn review_threshold_weaker(new_op: str, new_value: i64, old_op: str, old_value: i64) -> bool {
+    if new_op == "LOWER" || old_op == "LOWER" {
+        return new_op == old_op && new_value < old_value
+    }
+    let lower = new_op == "GTE" || new_op == "GT"
+    let old_lower = old_op == "GTE" || old_op == "GT"
+    if lower != old_lower { return false }
+    if lower {
+        if new_value < old_value { return true }
+        new_value == old_value && old_op == "GT" && new_op == "GTE"
+    } else {
+        if new_value > old_value { return true }
+        new_value == old_value && old_op == "LT" && new_op == "LTE"
+    }
+}
+
+fn review_reduced(signal: ReviewSignal, baseline: Vec<str>) -> bool {
+    for entry in baseline {
+        if !entry.starts_with("threshold|") { continue }
+        let parts = entry.split("|")
+        if parts.len() < 4 || parts[3] != signal.anchor { continue }
+        let .Some(old) = review_parse_i64(parts[2]) else { continue }
+        if review_threshold_weaker(signal.op, signal.value, parts[1], old) { return true }
+    }
+    false
+}
+
+fn review_add(mut list: Vec<ReviewRecord>, item: ReviewRecord) {
+    for existing in list {
+        if existing.path == item.path && existing.line == item.line &&
+            existing.rule == item.rule && existing.detail == item.detail { return }
+    }
+    if list.len() >= 16 {
+        for existing in list {
+            if existing.rule == "review-overflow" { return }
+        }
+        list.push(ReviewRecord { path: "", rule: "review-overflow",
+            detail: "More review items are not shown.", confidence: "uncertain" })
+        return
+    }
+    list.push(item.clone())
+}
+
+struct ReviewCase {
+    entry: Modification
+    path: str
+    hash: str
+}
+
+struct ReviewScanned {
+    entry: Modification
+    scan: ReviewScan
+    baseline: Vec<str>
+}
+
+fn review_turn_findings(cases: Vec<ReviewCase>, opts: Settings, dir: str,
+    cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> Vec<ReviewRecord> needs { Native, std.sys.Fs } {
+    let out: Vec<ReviewRecord> = []
+    let baselineCounts = std.Map.new<str, u64>()
+    let scanned: Vec<ReviewScanned> = []
+    let totalBefore: u64 = 0
+    let totalAfter: u64 = 0
+    let assertionsKnown = true
+    for item in cases {
+        let entry = item.entry.clone()
+        let path = item.path.clone()
+        if !review_file(path) { continue }
+        let confidence = if entry.confidence.is_empty() { "high" } else { entry.confidence.clone() }
+        if !entry.baselineKnown {
+            review_add(mut out, ReviewRecord { path: path.clone(), rule: "missing-baseline",
+                detail: "Review baseline unavailable", confidence: "uncertain" })
+            assertionsKnown = false
+            continue
+        }
+        if item.hash == "missing" && entry.original != "missing" {
+            if affected_is_test(path) {
+                review_add(mut out, ReviewRecord { path: path.clone(), rule: "test-file-deleted",
+                    detail: "Test file was deleted", confidence })
+            }
+            continue
+        }
+        if !opts.coding.read {
+            review_add(mut out, ReviewRecord { path: path.clone(), rule: "missing-baseline",
+                detail: "Current review text is unavailable", confidence: "uncertain" })
+            assertionsKnown = false
+            continue
+        }
+        let .Some(body) = source_text(opts.folder, path, dir) else {
+            review_add(mut out, ReviewRecord { path: path.clone(), rule: "missing-baseline",
+                detail: "Current review text is unavailable", confidence: "uncertain" })
+            assertionsKnown = false
+            continue
+        }
+        let scan = review_signals(body, path, cancelled)
+        if scan.truncated {
+            review_add(mut out, ReviewRecord { path: path.clone(), rule: "review-limit",
+                detail: "Some changed checks were not compared", confidence: "uncertain" })
+        }
+        let baseline = entry.signalsBefore.clone()
+        for value in baseline {
+            if value.starts_with("assertions|") || value.starts_with("threshold|") { continue }
+            let prior = baselineCounts.get(value) ?? 0
+            baselineCounts.insert(value.clone(), prior + 1)
+        }
+        let beforeAssert = review_assertions_before(entry.signalsBefore.clone())
+        if beforeAssert is .Some(n) { totalBefore += n } else { assertionsKnown = false }
+        scanned.push(ReviewScanned { entry, scan, baseline })
+    }
+    let firstPath = ""
+    let firstConfidence = "high"
+    for item in scanned.clone() {
+        if firstPath.is_empty() { firstPath = item.entry.path.clone(); firstConfidence = item.entry.confidence.clone() }
+        totalAfter += item.scan.assertions
+        let confidence = if item.entry.confidence.is_empty() { "high" } else { item.entry.confidence.clone() }
+        for signal in item.scan.signals {
+            if signal.rule == "threshold" {
+                if review_reduced(signal, item.baseline) {
+                    review_add(mut out, ReviewRecord { path: item.entry.path.clone(), line: signal.line,
+                        rule: "threshold", detail: signal.detail.clone(), confidence: confidence.clone() })
+                }
+                continue
+            }
+            let key = review_entry(signal.clone())
+            let prior = baselineCounts.get(key) ?? 0
+            if prior > 0 { baselineCounts.insert(key, prior - 1); continue }
+            review_add(mut out, ReviewRecord { path: item.entry.path.clone(), line: signal.line,
+                rule: signal.rule.clone(), detail: signal.detail.clone(), confidence: confidence.clone() })
+        }
+    }
+    if assertionsKnown && totalAfter < totalBefore {
+        let reported = for item in scanned {
+            let .Some(before) = review_assertions_before(item.baseline) else { continue }
+            if item.scan.assertions < before {
+                let confidence = if item.entry.confidence.is_empty() { "high" } else { item.entry.confidence.clone() }
+                review_add(mut out, ReviewRecord { path: item.entry.path.clone(), rule: "assertion-loss",
+                    detail: "${item.scan.assertions} of ${before} assertions remain", confidence })
+                break true
+            }
+        } else { false }
+        if !reported && !firstPath.is_empty() {
+            let confidence = if firstConfidence.is_empty() { "high" } else { firstConfidence.clone() }
+            review_add(mut out, ReviewRecord { path: firstPath.clone(), rule: "assertion-loss",
+                detail: "${totalAfter} of ${totalBefore} assertions remain", confidence })
+        }
+    }
+    out
+}
