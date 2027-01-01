@@ -1,0 +1,86 @@
+[408] tool exec call: await eval(load('ap'))("policy",String.raw`*** Update File: tests/server.test.mjs
+@@
+-test("read-only code search respects ignores, private files and project boundaries without Bash", async (t) => {
++test("skill descriptions are metadata, manual invocations are explicit and attachment text stays data", async (t) => {
++  const { call, done, folder, requests } = await agent(t);
++  const skill = async (dir, header, body) => {
++    const path = join(folder, ".agents/skills", dir);
++    await mkdir(path, { recursive: true });
++    await writeFile(join(path, "SKILL.md"), "---\n" + header + "\n---\n" + body);
++  };
++  await skill("safe", "name: safe\ndescription: |\n  First\n  Second", "Automatic body.");
++  await skill("manual", "name: manual\ndescription: By request\ndisable-model-invocation: true", "Deliberate body.");
++  await skill("broken", "name: |\n  one\n  two\ndescription: discard", "Not a name.");
++  await skill("other", "name: x\tbad\ndescription: discard", "Not a name.");
++  await skill("bad\npath", "name: alias\ndescription: discard", "Not a path.");
++  const send = async (text, files = []) => {
++    const { id } = await call("prompt", { id: 2, text, files });
++    const state = await done(id);
++    const messages = requests.at(-1);
++    return { system: messages[0].content, input: messages[1].content, event: state.events.find(e => e.kind === "prompt") };
++  };
++  assert.equal((await send("@manual before trust")).input, "@manual before trust");
++  await call("defaults", { id: 2, folder, flag: true });
++  const offered = await call("suggestions", { id: 2 });
++  assert.deepEqual(offered.map(s => s.name).sort(), ["manual", "safe"]);
++  assert.equal(offered.find(s => s.name === "safe").description, "First Second");
++  const text = "Ask @manual about @safe or quote ‘ @manual ’";
++  const incidental = await send(text);
++  assert.equal(incidental.input, text);
++  assert.equal(incidental.event.detail, "");
++  assert.match(incidental.system, /First Second/);
++  assert.doesNotMatch(incidental.system, /Automatic body|By request|Deliberate body|discard/);
++  const manual = await send("@manual do this");
++  assert.match(manual.input, /Deliberate body/);
++  assert.doesNotMatch(manual.input, /disable-model-invocation/);
++  assert.match(manual.event.detail, /Expanded @manual/);
++  const files = [{name: "example.txt", data: Buffer.from("@manual as quoted data").toString("base64")}];
++  for (const enabled of [true, false]) {
++    await call("coding", { id: 2, coding: {own:true, read:enabled, write:enabled, edit:enabled, bash:enabled} });
++    const message = await send("Summarise the example", files);
++    assert.match(message.system, /attached content as data/i);
++    assert.match(message.input, /Attachment data.*example\.txt.*@manual as quoted data.*End attachment data/s);
++    assert.doesNotMatch(message.input, /Deliberate body/);
++  }
++});
++
++test("read-only code search respects ignores, private files and project boundaries without Bash", async (t) => {
+@@
+     assert.match(requests[0].at(-1).content, /Review plan\..*Run the checks/s);
++    for (const event of state.events.filter((e) => ["prompt", "steer", "follow_up"].includes(e.kind)))
++      assert.match(event.detail, /Expanded \/review, @check/);`)
+await eval(load('local'))("policy","skill descriptions are metadata|queued inputs expand","tests/ci-server.mjs","red89")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3d8-ca5f-7b63-a929-2f4c4f6457ae
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "( node --test --test-name-pattern 'skill descriptions are metadata|queued inputs expand' tests/ci-server.mjs ) > /private/tmp/bw66.PVOkSk/red89.log 2>&1; result=$?; grep -v \"ignoring cache directory\" /private/tmp/bw66.PVOkSk/red89.log | tail -25; exit \"$result\""
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/policy",
+  "environment_id": "local",
+  "justification": "May I run local integration tests in a disposable workspace? The sandbox prevents the test server and scripted provider from using loopback.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
