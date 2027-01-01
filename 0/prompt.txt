@@ -1,0 +1,159 @@
+[179] tool exec call: await eval(load('patch'))(String.raw`*** Update File: mac/Swift/Stores/WorkspaceStore.swift
+@@
+-            editorSelected = true
++            revealEditor()
+@@
+-            editorSelected = fileEditor != nil
++            if fileEditor != nil { revealEditor() } else { editorSelected = false }
+@@
+-        guard canNavigate, offline == nil, let current = snapshot?.reviewRoutes.first(where: { $0.id == route.id }),
++        guard canUseWorkSurface, offline == nil, let current = snapshot?.reviewRoutes.first(where: { $0.id == route.id }),
+               route.decision == current.decision else { return }
+         showRequests = false
++        if fileEditor != nil {
++            if current.place.id == selection {
++                switchPane(toReview: false)
++                focusComposer += 1
++            } else {
++                openConnection?(WorkspaceConnection(api: api, destination: current.place.id))
++            }
++            return
++        }
+@@
+-    var canNavigate: Bool {
+-        !expired && !closed && !editing && !reviewingClose && settingsPage == nil && shareItem == nil && !showJoin &&
++    var canNavigate: Bool { canUseWorkSurface && fileEditor == nil }
++    var canUseWorkSurface: Bool {
++        !expired && !closed && editor == nil && fileEditor?.saving != true && fileEditor?.review == nil &&
++            !reviewingClose && settingsPage == nil && shareItem == nil && !showJoin &&
+             !gitBusy && !restoring && !navigating
+@@
+-        guard canNavigate, !busy, offline == nil, action.op == "open",
++        guard canUseWorkSurface, !busy, offline == nil, action.op == "open",
+               detail?.actions.contains(action) == true, detail?.planDocument?.id == action.id else { return }
+         conversationFocus.capture(selection, window: window)
++        editorSelected = false
+@@
+-        guard !busy, !closed, !editing, offline == n<truncated omitted_approx_tokens="382" /> ?? 1190)
+@@
+-        if showFiles && (reviewSelected || placement.review > 0) {
++        if !showingEditor && showFiles && (reviewSelected || placement.review > 0) {
+@@
+             closePlan()
++            editorSelected = false
+             showChanges = false
+@@
+-        guard canNavigate, detail?.canReview == true, offline == nil else { return }
++        guard canUseWorkSurface, detail?.canReview == true, offline == nil else { return }
+@@
+         closePlan()
++        editorSelected = false
+         showFiles = false
+*** Update File: mac/Swift/Views/WorkspaceView.swift
+@@
+-                    let layout = store.geometry.placement(width: proxy.size.width, files: store.showingPane)
++                    let layout = store.workPlacement(proxy.size.width)
+@@
+-            if store.showChanges && store.placement.review == 0 { store.switchPane(toReview: false) }
++            if store.showingPane && store.placement.review == 0 { store.switchPane(toReview: false) }
+@@
+-        .sheet(item: $store.fileEditor) { editor in
+-            ProjectFileEditor(store: store, editor: editor)
+-        }
+@@
+-                                         open: { store.fileEditor = EditorTabs($0) }, mode: $store.projectSearch))
++                                         draftText: { store.fileEditor?.draftText(for: $0) },
++                                         open: { store.openFile($0) }, mode: $store.projectSearch))
+*** Update File: mac/Swift/Views/Sidebar.swift
+@@
+-                .disabled(!store.canNavigate || store.offline != nil || store.needsYouCount == 0)
++                .disabled(!store.canUseWorkSurface || store.offline != nil || store.needsYouCount == 0)`)
+await eval(load('sh'))(`tail -18 ../macdock04green.log|cut -c1-166; tail -10 ../macdock04.build.log|cut -c1-166; head -8 ../macdock04.case.log 2>/dev/null |cut -c1-160; head -28 mac/Swift/Views/WorkspaceView.swift|tail -11`)
+
+[180] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+{}
+ℹ pass 5
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 165051.553042
+
+✖ failing tests:
+
+test at tests/native.mjs:315:1
+✖ native store drives an isolated Blood server and streaming model (100827.85325ms)
+  Error: Swift/ErrorType.swift:254: Fatal error: Error raised at top level: main.ClientError.rejected("Failed: Escape delivered as a byte. Timeout")
+  
+      at file:///private/tmp/bw141/work04/tests/native.mjs:361:25
+      at ChildProcess.exithandler (node:child_process:430:5)
+      at ChildProcess.emit (node:events:514:20)
+      at maybeClose (node:internal/child_process:1157:16)
+      at ChildProcess._handle.onexit (node:internal/child_process:335:5)
+[137 / 166]
+[138 / 166]
+[141 / 166]
+[143 / 166]
+[145 / 166] DisplayLink
+[152 / 167] GhosttyTerminal
+[154 / 169]
+[155 / 169] GhosttyTerminal
+[162 / 170] WaffleUI
+[164 / 172]
+            if !store.unsentRequests.isEmpty { UnsentRequests(store: store) }
+            if let state = store.snapshot {
+                GeometryReader { proxy in
+                    let layout = store.workPlacement(proxy.size.width)
+                    HStack(spacing: 0) {
+                        if layout.sidebar > 0 {
+                            Sidebar(store: store, rows: state.rows, create: { WorkspaceCommand.newSession.perform(in: store) })
+                                .frame(width: layout.sidebar)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityLabel("Sidebar")
+                                .fixtureTarget("sidebar")
+
+[181] tool exec call: await eval(load('tmpReplace'))('../work04/tests/NativeIntegration.swift', ['; od -An -tu1 -N1; stty sane','; dd bs=1 count=1 of=terminal-escape 2>/dev/null; stty sane'], [String.raw`        try await wait("Escape delivered as a byte") { output().contains(" 27\r") }`,String.raw`        let escape = URL(fileURLWithPath: shell.folder).appendingPathComponent("terminal-escape")
+        try await wait("Escape delivered as a byte") { (try? Data(contentsOf: escape)) == Data([27]) }`])
+store("macFocus04",`async(dir,tag,test)=>eval(load('local'))(load("toolenv")+\` cd \${dir}; export DEVELOPER_DIR="$(sh scripts/select-xcode.sh)"; BW_NATIVE_SERVER="$PWD/../baseline04cli" node --test --test-name-pattern='\${test}' tests/native.mjs > ../\${tag}.log 2>&1; ok=$?; tail -12 ../\${tag}.log |cut -c1-160; exit $ok\`)`)
+await eval(load('macFocus04'))('../work04','macdock04raw','native store')
+await Promise.all([21339,30446].map(id=>eval(load('poll'))(id,1000,90)))
+await eval(load('sh'))(`tail -8 ../macdock04.build.log|cut -c1-150; rg 'func canUseWorkSurface|func switchPane|focusComposer|fileEditor' mac/Swift/Views/{RunApprovalSheet,WorkspacePanels,WorkspaceWork}.swift |head -13; sed -n '631,651p' mac/Swift/Stores/WorkspaceStore.swift; git status --short|tail -11`)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=\"$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$HOME/.local/share/mise/installs/node/24.21.0/bin:$PATH\"; cd ../work04; export DEVELOPER_DIR=\"$(sh scripts/select-xcode.sh)\"; BW_NATIVE_SERVER=\"$PWD/../baseline04cli\" node --test --test-name-pattern='native store' tests/native.mjs > ../macdock04raw.log 2>&1; ok=$?; tail -12 ../macdock04raw.log |cut -c1-160; exit $ok"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
