@@ -1,0 +1,667 @@
+[112] tool exec result: Script completed
+Wall time 1.3 seconds
+Output:
+
+{}
+{"chunk_id":"fa9e3b","wall_time_seconds":0.507488875,"session_id":21079,"original_token_count":0,"output":""}
+src/operations.blood:            let text = bytes.to_str() ?? return
+src/operations.blood:            log = std.json.decode<Vec<OperationalEvent>>(text) ?? return
+src/operations.blood:        .Err(e) => if !(e.kind is .NotFound) { return }
+src/operations.blood:        _ => return
+
+[113] tool exec call: await eval(load('poll'))(21079,{max_output_tokens:500,yield_time_ms:500});await eval(load('bash'))("rg -n 'let \\.(Some|Ok).*else \\{ return \\}' src | head -8; rg -n 'op == \"approve-plan\"|subject !=' src/planning.blood | head -6")
+
+[114] tool exec result: Script completed
+Wall time 5.1 seconds
+Output:
+
+{"chunk_id":"a2055c","wall_time_seconds":5.002716041,"session_id":21079,"original_token_count":0,"output":""}
+src/stream.blood:61:    let .Some(list) = root.get("choices") else { return }
+src/stream.blood:62:    let .Some(choice) = list.at(0) else { return }
+src/operations.blood:28:    let .Ok(file) = try std.sys.AtomicFile.create(path, 384) else { return }
+src/anthropic.blood:187:            let .Some(i) = block_at(f.inputs, index) else { return }
+src/verification.blood:72:    let .Ok(doc) = try std.json.Doc.parse(call.args) else { return }
+src/context.blood:23:    let .Some(data) = node.get("usage") else { return }
+src/planning.blood:62:    let .Ok(s) = try locate(db, id) else { return }
+src/terminal.blood:57:        let .Ok(thread) = result else { return }
+108:    if !plan.active || a.subject == 0 || a.subject != plan.document || folder != plan.folder {
+
+[115] assistant: The operational log is off by default. It records numeric actor and item IDs, fixed operation names, outcomes and timestamps. I’m testing that prompts, credentials, commands and file paths stay out of it, and that a failed log write leaves the transaction result unchanged.
+
+[116] tool exec call: await eval(load("poll"))(21079,{max_output_tokens:500,yield_time_ms:500});await Promise.all([101,102].map(async n=>{let res=await tools.mcp__codex_apps__github_fetch_issue({repository_full_name:"matt-riley/bloodwaffle",issue_number:n});let issue=res.structuredContent?.issue??res.structuredContent;store("issue"+n,issue);text([n,issue?.title,issue?.body?.slice(0,1200)])}))
+
+[118] tool exec call: await eval(load('patch'))(`*** Update File: src/operations.blood
+@@
+ fn note_save(cfg: Config, now: u64, actor: u64, state: Publication, target: u64 = 0) needs { std.sys.Fs } {
+@@
+ }
+ 
++fn checked_save(cfg: Config, now: u64, actor: u64, db: Site) -> Publication needs { std.sys.Fs } fails { Problem } {
++    let saved = checkpoint(db, cfg.dir)
++    note_save(cfg, now, actor, saved)
++    published(saved)?
++}
++
+*** Update File: src/main.blood
+@@
+     let saved = match try history_checkpoint(mut rt.db, rt.cfg.dir, stopped) {
+@@
+         .Err(e) => {
++            operation(rt.cfg, now, 0, "backup", "failed")
+             for i in stopped { let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now) }
+@@
+     saved_site(mut rt, saved)
++    note_save(rt.cfg, now, 0, saved)
+     if published(saved)? == .Pending { fail sync_warning() }
+@@
+-    let db = load_site(cfg.dir, cfg.owner, cfg.folder, now)?
++    let db = match try load_site(cfg.dir, cfg.owner, cfg.folder, now) {
++        .Ok(site) => move site
++        .Err(e) => {
++            operation(cfg, now, 0, "startup", "failed")
++            fail e
++        }
++    }
+@@
+     let rt = Runtime { cfg: cfg.clone(), db, jobs: Vec.new_linear<Job>(), assets: web, instance: info.instance.clone() }
+     reload_models(mut rt)
++    operation(cfg, now, 0, "startup", "ready")
+*** Update File: src/server.blood
+@@
+     let saved = if sending {
+         let i = locate(db, result.destination)?
+-        save_history(mut db, rt.cfg.dir, i)?
+-    } else { published(checkpoint(db, rt.cfg.dir))? }
++        match try save_history(mut db, rt.cfg.dir, i) {
++            .Ok(state) => {
++                note_save(rt.cfg, now, who, state, result.destination)
++                state
++            }
++            .Err(e) => {
++                note_save(rt.cfg, now, who, .Unpublished, result.destination)
++ <truncated omitted_approx_tokens="384" />t result = checked_save(rt.cfg, now, who, db)?
+@@
+         if job.decision == 1 && (!can_run(db, job.approvedBy, job.id) ||
+             !has_login(db, job.approvedBy, job.approvedLogin, now)) {
++            operation(cfg, now, job.approvedBy, "tool-approval", "revoked", job.id)
+@@
+-        if !job_checkpoint(db, mut job, cfg.dir, .Intent) {
++        if !job_checkpoint(db, mut job, cfg, .Intent, now) {
+@@
+-            let _ = job_checkpoint(db, mut job, cfg.dir, .Answer)
++            let _ = job_checkpoint(db, mut job, cfg, .Answer, now)
+@@
+         if job.uptime >= job.waitingSince + APPROVAL_TTL {
++            operation(cfg, now, 0, "tool-approval", "expired", job.id)
+@@
+-        if before != job.next { let _ = job_checkpoint(db, mut job, cfg.dir, .Result) }
++        if before != job.next { let _ = job_checkpoint(db, mut job, cfg, .Result, now) }
+@@
+-        if !job_checkpoint(db, mut job, cfg.dir, .Queue) {
++        if !job_checkpoint(db, mut job, cfg, .Queue, now) {
+@@
+ fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl, std.sys.Process, std.sys.Fs } {
++    let actor = job.who
++    let id = job.id
+@@
+             .Err(e) => {
++                note_save(rt.cfg, now, actor, .Unpublished, id)
+                 let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
+@@
+         saved_site(mut rt, saved)
++        note_save(rt.cfg, now, actor, saved, id)
+@@
+         let saved = checkpoint(rt.db, rt.cfg.dir)
+         saved_site(mut rt, saved)
++        if !before || rt.syncPending { note_save(rt.cfg, now, 0, saved) }
+`);await eval(load('check'))('blood test -k "operational events" && npm run build',{yield_time_ms:500});await eval(load('bash'))("git diff --stat; rg 'fn (read|open|write).*' src/storage.blood | head -8; rg 'fn (finish|job_checkpoint|checked_save)|note_save' src/{workers,operations,main}.blood")
+
+[119] tool exec result: Script completed
+Wall time 1.1 seconds
+Output:
+
+{}
+{"chunk_id":"247605","wall_time_seconds":0.502848458,"session_id":45516,"original_token_count":0,"output":""}
+ src/content_save.blood |  2 ++
+ src/main.blood         | 13 ++++++-
+ src/recovery.blood     |  5 +--
+ src/server.blood       | 14 ++++++--
+ src/workers.blood      | 22 ++++++++----
+ tests/fixture.mjs      |  2 ++
+ tests/server.test.mjs  | 92 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ 7 files changed, 139 insertions(+), 11 deletions(-)
+    fn open_dir(path: [u8], lock: i32) -> i32 = "bw_private"
+fn read_snapshot(path: str) -> Site needs { std.sys.Fs } fails { Problem } {
+src/operations.blood:fn note_save(cfg: Config, now: u64, actor: u64, state: Publication, target: u64 = 0) needs { std.sys.Fs } {
+src/operations.blood:fn checked_save(cfg: Config, now: u64, actor: u64, db: Site) -> Publication needs { std.sys.Fs } fails { Problem } {
+src/operations.blood:    note_save(cfg, now, actor, saved)
+src/workers.blood:fn finish(mut rt: Runtime, move job: Job, now: u64) needs { Native, HostControl, std.sys.Process, std.sys.Fs } {
+src/workers.blood:                note_save(rt.cfg, now, actor, .Unpublished, id)
+src/workers.blood:        note_save(rt.cfg, now, actor, saved, id)
+src/workers.blood:fn finish_in_memory(mut rt: Runtime, move job: Job, now: u64) -> Option<u64> needs { Native, HostControl, std.sys.Process } {
+src/workers.blood:        if !before || rt.syncPending { note_save(rt.cfg, now, 0, saved) }
+src/main.blood:    note_save(rt.cfg, now, 0, saved)
+
+[120] tool exec call: text([load('issue101').body.slice(1070),load("issue102").body.slice(1010)]);await eval(load('bash'))("git log -8 --oneline 4a02636; git diff --stat 776f490 4a02636 | tail -6; node "+load("home")+"/../pi-extensions/scripts/skill-search.mjs 'SwiftUI remote polling performance caching and private row projection, visibility offline backoff terminal request scheduling' | head -15; ./node_modules/.bin/prettier --write tests/server.test.mjs tests/fixture.mjs");await eval(load("poll"))(45516,{max_output_tokens:500,yield_time_ms:500})
+
+[121] tool exec result: Script completed
+Wall time 6.9 seconds
+Output:
+
+[" UI state using the same two-client document and stream fixture before and after. Include old clients, revoked access, partial rows and approval transitions.\n\n## Source at 5d204d7\n\n- [src/server.blood:145-150](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/server.blood#L145-L150)\n- [src/views.blood:100-118](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/views.blood#L100-L118)\n- [src/views.blood:148-181](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/views.blood#L148-L181)\n- [src/rows.blood:3-22](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/rows.blood#L3-L22)\n- [mac/Swift/Services/WorkspaceAPI.swift:271-281](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/mac/Swift/Services/WorkspaceAPI.swift#L271-L281)\n- [web/app.js:655-703](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/web/app.js#L655-L703)","latency before and after, including lost responses, a chatty background process, reconnect and expiry in both clients.\n\n## Source at 5d204d7\n\n- [web/app.js:798-807](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/web/app.js#L798-L807)\n- [web/app.js:2436-2445](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/web/app.js#L2436-L2445)\n- [web/app.js:2673-2722](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/web/app.js#L2673-L2722)\n- [mac/Swift/Stores/WorkspaceStore.swift:462-475](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/mac/Swift/Stores/WorkspaceStore.swift#L462-L475)\n- [mac/<truncated omitted_approx_tokens="59" />5249f25e06cd8226cccf36/src/terminal.blood#L89-L115)"]
+4a02636 Merge model recovery and retain project expansion evidence at dispatch
+47a33f5 Merge commit '57df044' into fix/agent-review-policy
+90def63 fix: make trusted project expansions explicit and label attached data
+57df044 fix: present safe tool previews and explain one-time approvals
+93e3bdd test: exercise reviewed approval replay before copying workspace history
+554a1c0 Merge commit 'a8df074' into fix/web-reviewed-prompts
+6a7fa63 Merge commit 'bdba5a5' into fix/web-reviewed-prompts
+f4ef273 fix: verify the reviewed session and draft on request and plan approval
+ tests/native.c                          |  167 +++++
+ tests/native.mjs                        |   13 +-
+ tests/server.test.mjs                   | 1073 ++++++++++++++++++++++++++++-
+ web/app.js                              |  967 ++++++++++++++++++++------
+ web/style.css                           |   34 +-
+ 48 files changed, 4849 insertions(+), 809 deletions(-)
+Skills matching "SwiftUI remote polling performance caching and private row projection, visibility offline backoff terminal request scheduling" (2 of 11):
+1. terminal-browser (score 6.5) — A real browser running inside the terminal. It splits the human's terminal pane automatically, so you can show a website side by side with the conversation, render HTML to visualize something, and dr…
+   /Users/mattriley/.agents/skills/terminal-browser/SKILL.md
+2. rex (score 1.5) — Use the rex CLI to manage Rex sessions, open tabs, arrange panes, run commands, inspect terminal output, and control connected Rex apps.
+   /Users/mattriley/.agents/skills/rex/SKILL.md
+
+Read the chosen SKILL.md with the read tool, then follow its instructions.
+tests/server.test.mjs 1200ms
+tests/fixture.mjs 32ms (unchanged)
+
+{"chunk_id":"08274b","wall_time_seconds":5.001762542,"session_id":45516,"original_token_count":0,"output":""}
+
+[122] assistant: The event log now distinguishes a durable commit from a change that’s visible while disk sync is pending. I’ve also merged the benchmark work into the branch for the HTTP, shutdown and logging fixes so I can test them together.
+
+[123] tool exec call: await eval(load('poll'))(45516,{max_output_tokens:500,yield_time_ms:500});await eval(load("bash"))("git show 4a02636:src/workers.blood | rg -n -C 3 'j.decision = if|a.op == \"dialog\"|offered|Approval.*expired' | head -32; git show 4a02636:tests/server.test.mjs | rg -n 'call\\(\"dialog\"' | head -11; git show 4a02636:tests/fixture.mjs | rg -n -C 4 'dialog|approve' | head -30; git status --short")
+
+[124] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+[1,"ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0\nnpm notice run build\nnpm notice run node scripts/build.mjs\n[load] rejected unbound_name: SnapshotFault (src/operations.blood) at src/operations.blood:94:23\n  --> src/operations.blood:94:23\n   |\n94 |             provide { SnapshotFault(\"directory\") } {\nnode:internal/errors:999\n  const err = new Error(message);\n              ^\n\nError: Command failed: blood build --release -o /private/tmp/bw66.PVOkSk/operations/bloodwaffle\n    at genericNodeError (node:internal/errors:999:15)\n    at wrappedFn (node:internal/errors:544:14)\n    at checkExecSyncError (node:child_process:1024:11)\n    at execFileSync (node:child_process:1060:15)\n    at file:///private/tmp/bw66.PVOkSk/operations/scripts/build.mjs:52:3 {\n  status: 1,\n  signal: null,\n  output: [ null, null, null ],\n  pid: 2383,\n  stdout: null,\n  stderr: null\n}\n\nNode.js v26.15.1\n"]
+330-                if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
+331-                if !awaiting_tool(j, rt.uptime) || !can_run(rt.db, j.who, j.id) { fail conflict("This approval is no longer available.") }
+332-                j.started += rt.uptime - j.waitingSince
+333:                j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
+334-                j.approvedBy = who
+335-                j.approvedLogin = login
+336-                j.flow.dialogs.clear()
+--
+724-    }
+725-    if !job.flow.dialogs.is_empty() {
+726-        if job.uptime >= job.waitingSince + APPROVAL_TTL {
+727:            job.error = "Approval expired after 30 minutes. The tool was not started."
+728-            return true
+729-        }
+730-    } else if job.uptime >= job.started + 3600000 { job.error = "The agent reached its one-hour limit."; return true }
+--
+1069-                } else {
+1070-                    assert (try control(mut rt, OWNER, answer, 5)).is_err()
+1071-                    tick(mut rt, 6)
+1072:                    assert rt.db.places[i].events[rt.db.places[i].events.len()-1].text.contains("Approval expired")
+1073-                }
+1074-                assert rt.jobs.is_empty()
+1075-            }
+687:  await call("dialog", { id, name: decision.id, flag: true });
+766:      await call("dialog", { id, name: dialog.id, flag: false });
+1188:  await call("dialog", { id, name: pending.id, flag: true });
+1266:  await call("dialog", { id, name: (await pending()).id, flag: true });
+1319:  await call("dialog", { id, name: dialog.id, flag: false });
+1335:  await call("dialog", { id, name: dialog.id, flag: false });
+1354:  await call("dialog", { id, name: dialog.id, flag: true });
+1996:  await call("dialog", { id, name: decision.id, flag: false });
+2082:  await call("dialog", { id, name: dialog.id, flag: true });
+2127:  await call("dialog", { id, name: deletion.id, flag: false });
+2131:  await call("dialog", { id, name: remote.id, flag: false });
+ M src/content_save.blood
+ M src/main.blood
+ M src/recovery.blood
+ M src/server.blood
+ M src/workers.blood
+ M tests/fixture.mjs
+ M tests/server.test.mjs
+?? node_modules
+?? src/operations.blood
+
+[125] tool exec call: await eval(load('bash'))(`python3 - <<'PY'
+from pathlib import Path
+src=Path('src/operations.blood')
+before,after=src.read_text().split('test "operational events distinguish')
+src.write_text(before.rstrip()+'\\n')
+with Path("src/publication_tests.blood").open("a") as out:out.write('\\ntest "operational events distinguish'+after)
+PY`);await eval(load("check"))('npm run build && blood check && blood lint',{yield_time_ms:500});await eval(load('bash'))('git diff --stat; rg -n -A6 "fn save\\(|fn fresh\\(" src/storage.blood; git diff -- tests/server.test.mjs | head -21')
+
+[126] tool exec result: Script completed
+Wall time 1.0 seconds
+Output:
+
+{"chunk_id":"449dfa","wall_time_seconds":0.501793708,"session_id":84513,"original_token_count":0,"output":""}
+ src/content_save.blood      |   2 +
+ src/main.blood              |  13 +++-
+ src/publication_tests.blood |  20 +++++++
+ src/recovery.blood          |   5 +-
+ src/server.blood            |  14 ++++-
+ src/workers.blood           |  22 +++++--
+ tests/fixture.mjs           |   2 +
+ tests/server.test.mjs       | 141 ++++++++++++++++++++++++++++++++++++++++++++
+ 8 files changed, 208 insertions(+), 11 deletions(-)
+55:fn save(db: Site, dir: str) needs { std.sys.Fs } fails { Problem } {
+56-    // Startup, restore and orderly shutdown all require a durable save.
+57-    // Live requests instead install any published generation in Runtime.
+58-    if published(checkpoint(db, dir))? == .Pending {
+59-        fail unavailable("The snapshot is visible, but disk sync failed. Check storage before continuing.")
+60-    }
+61-}
+diff --git i/tests/server.test.mjs w/tests/server.test.mjs
+index 2639048..451287f 100644
+--- i/tests/server.test.mjs
++++ w/tests/server.test.mjs
+@@ -19,6 +19,147 @@ import {
+ import { join } from "node:path";
+ import { agent, setup, until, repository } from "./fixture.mjs";
+ 
++test("operational events are opt-in", async (t) => {
++  const { dir, call, stop } = await agent(t);
++  await call("logoutAll");
++  await stop();
++  await assert.rejects(stat(join(dir, "operations.json")), { code: "ENOENT" });
++});
++
++test("operational events keep private access changes, approval decisions and failed saves across restart", async (t) => {
++  const started = Date.now();
++  const { dir, folder, token, link, call, api, stop, start, done } =
++    await agent(t, {
++      operationalEvents: true,
++      respond: ({ messages }) =>
+
+[127] assistant: For the next pair of issues, I’m using the SwiftUI performance and frontend testing skills to measure how much the clients resend and redraw while another session streams. I’ll also check background terminal polling and reconnect behavior.
+
+[128] tool exec call: store("dir101","/private/tmp/bw66.PVOkSk/polling");await eval(load('tree'))("perf/client-polling",load("dir101"),"4a02636");store('dir',load("dir101"));await eval(load("git"))("merge --no-edit f89fac6"); await eval(load("bash"))("ln -s "+load("home")+"/node_modules node_modules; git status --short; wc -l /Users/mattriley/.codex/plugins/cache/openai-curated-remote/build-macos-apps/0.1.4/skills/swiftui-performance-audit/SKILL.md; cat /Users/mattriley/.codex/plugins/cache/openai-curated-remote/build-macos-apps/0.1.4/skills/swiftui-performance-audit/SKILL.md",{max_output_tokens:2000});store('dir',load("dir95"));await eval(load('poll'))(84513,{max_output_tokens:300,yield_time_ms:500})
+
+[129] tool exec result: Script completed
+Wall time 10.7 seconds
+Output:
+
+Preparing worktree (new branch 'perf/client-polling')
+HEAD is now at 4a02636 Merge model recovery and retain project expansion evidence at dispatch
+
+Auto-merging docs/hosting.md
+Merge made by the 'ort' strategy.
+ .github/workflows/storage-benchmark.yml |  48 ++++++
+ docs/hosting.md                         |   2 +
+ docs/storage-benchmark-linux.md         |  53 ++++++
+ docs/storage-benchmark-mac.md           |  53 ++++++
+ docs/storage-benchmark.md               |  46 +++++
+ tests/storage-bench-report.mjs          | 110 ++++++++++++
+ tests/storage-bench.mjs                 | 292 ++++++++++++++++++++++++++++++++
+ tests/storage-bench.sh                  |  39 +++++
+ tests/storage-bench.test.mjs            |  34 ++++
+ tests/storage-memory.c                  |  15 ++
+ tests/storage-probe.blood               |  47 +++++
+ 11 files changed, 739 insertions(+)
+ create mode 100644 .github/workflows/storage-benchmark.yml
+ create mode 100644 docs/storage-benchmark-linux.md
+ create mode 100644 docs/storage-benchmark-mac.md
+ create mode 100644 docs/storage-benchmark.md
+ create mode 100644 tests/storage-bench-report.mjs
+ create mode 100644 tests/storage-bench.mjs
+ create mode 100644 tests/storage-bench.sh
+ create mode 100644 tests/storage-bench.test.mjs
+ create mode 100644 tests/storage-memory.c
+ create mode 100644 tests/storage-probe.blood
+
+?? node_modules
+wc: /Users/mattriley/.codex/plugins/cache/openai-curated-remote/build-macos-apps/0.1.4/skills/swiftui-performance-audit/SKILL.md: open: No such file or directory
+cat: /Users/mattriley/.codex/plugins/cache/openai-curated-remote/build-macos-apps/0.1.4/skills/swiftui-performance-audit/SKILL.md: No such file or directory
+
+{"chunk_id":"13ff07","wall_time_seconds":5.002576208,"session_id":84513,"original_token_count":0,"output":""}
+
+[130] tool exec call: store("skillsMac","/Users/mattriley/.codex/plugins/cache/openai-curated-remote/build-macos-apps/0.1.4/skills");await eval(load("bash"))("ls "+load("skillsMac")+"; find /Users/mattriley/.codex/plugins/cache -iname '*swiftui*performance*' | head -6; wc -l "+load('skillsMac')+"/swiftui-patterns/SKILL.md; cat "+load('skillsMac')+"/swiftui-patterns/SKILL.md",{max_output_tokens:2000});await eval(load('poll'))(84513,{max_output_tokens:500,yield_time_ms:500})
+
+[131] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+Warning: truncated output (original token count: 3022)
+Total output lines: 147
+
+appkit-interop
+build-run-debug
+liquid-glass
+packaging-notarization
+signing-entitlements
+swiftpm-macos
+swiftui-patterns
+telemetry
+test-triage
+view-refactor
+window-management
+     135 /Users/mattriley/.codex/plugins/cache/openai-curated-remote/build-macos-apps/0.1.4/skills/swiftui-patterns/SKILL.md
+---
+name: swiftui-patterns
+description: Build macOS SwiftUI scenes and components with desktop patterns. Use when shaping windows, commands, toolbars, settings, split views, or inspectors.
+---
+
+# SwiftUI Patterns
+
+## Quick Start
+
+Choose a track based on your goal:
+
+### Existing project
+
+- Identify the feature or scene and the primary interaction model: document, editor, sidebar-detail, utility window, settings, or menu bar extra.
+- Read the nearest existing scene or root view before inventing a new desktop structure.
+- Choose the relevant reference from `references/components-index.md`.
+- If SwiftUI cannot express the required platform behavior cleanly, use the `appkit-interop` skill rather than forcing a shaky workaround.
+
+### New app scaffolding
+
+- Choose the scene model first: `WindowGroup`, `Window`, `Settings`, `MenuBarExtra`, or `DocumentGroup`.
+- If the app combines a normal main window and a `MenuBarExtra`, use `WindowGroup(..., id:)` for the primary window when it should appear at launch. Treat `Window(...)` as a better fit for auxiliary/on-demand singleton windows; in menu-bar-heavy apps, a `Window(...)` scene may not present the main window automatically at launch.
+- Before creating the scaffold, check whether the workspace is already inside a git repo with `git rev-parse --is-inside-work-tree`. If not, run `git init` at the project root so Codex app git-backed features are available from the start. Do not initializ<truncated omitted_approx_tokens="1129" />.
+- Building sidebar rows with multiple repeated icons, three or more text lines, or a dense strip of inline metadata counters/timestamps/models. Keep the sidebar row to one icon and one or two text lines, then move richer metadata into the detail pane.
+- Painting `NavigationSplitView` sidebars or root window panes with opaque custom color fills by default, instead of letting the sidebar use native source-list/material appearance and reserving custom backgrounds for actual content cards.
+- Using push navigation for layouts that want stable sidebar selection and detail panes.
+- Reaching for AppKit before the SwiftUI scene and command APIs have been used properly.
+
+## Workflow For A New macOS Scene Or View
+
+1. Define the scene type and ownership model before writing child views.
+2. Decide which actions live in content, toolbars, commands, inspectors, or settings.
+3. Sketch the selection model and layout: sidebar-detail, editor-inspector, document window, or utility window.
+4. Create the file/folder structure for app entrypoint, root layout, feature views, models, stores, services, and support helpers.
+5. Build with small, focused subviews and explicit inputs rather than giant computed fragments.
+6. Add keyboard shortcuts and menu or toolbar exposure for actions that matter on desktop.
+7. Validate the flow with a build and a quick usability pass: multiwindow assumptions, settings entry points, and selection stability.
+
+## Component References
+
+Use `references/components-index.md` as the entry point. Each component reference should include:
+- intent and best-fit scenarios
+- minimal usage pattern with desktop conventions
+- pitfalls and discoverability notes
+- when to fall back to `appkit-interop`
+
+[0,"npm notice run build\nnpm notice run node scripts/build.mjs\nok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/operations/bloodwaffle\nok: check\nok: 0 lint findings\n"]
+
+[132] tool exec call: await eval(load('integration'))("node --test --test-name-pattern='operational event' tests/server.test.mjs");store('dir',load("dir101")); await eval(load("check"))('mkdir -p build && BW_BINARY="$PWD/build/before" npm run build',{yield_time_ms:500});await eval(load("bash"))("sed -n '53,91p' "+load('skillsMac')+"/swiftui-patterns/SKILL.md; head -25 "+load('skillsMac')+"/swiftui-patterns/references/components-index.md; rg --files mac/Swift | rg 'Window|Root|Scene|App.swift|Store|Terminal' | head -20; git log -2 --oneline");store('dir',load("dir95"))
+
+[133] tool exec result: Script completed
+Wall time 3.5 seconds
+Output:
+
+{"chunk_id":"b573b2","wall_time_seconds":0.501591125,"session_id":98259,"original_token_count":0,"output":""}
+{"chunk_id":"c82d31","wall_time_seconds":0.500662334,"session_id":56959,"original_token_count":0,"output":""}
+2. Choose state ownership: app-wide, scene-scoped, window-scoped, or view-local.
+3. Sketch file and module boundaries.
+4. Create the folder structure before filling in the UI.
+5. Keep `script/build_and_run.sh` and `.codex/environments/environment.toml` separate from app source.
+
+## General Rules To Follow
+
+- Design for pointer, keyboard, menus, and multiple windows.
+- Keep scenes explicit. A separate settings window, utility window, or menu bar extra should be modeled as its own scene, not hidden inside one monolithic `ContentView`.
+- Prefer system desktop affordances: `commands`, toolbars, sidebars, inspectors, contextual menus, and `searchable`.
+- For menu bar apps, keep `MenuBarExtra` item titles and action labels short and scannable. Cap visible menu item text at 30 characters; if source content is longer, truncate or summarize it before rendering and open the full content in a dedicated window or detail surface.
+- If a `MenuBarExtra` app should still behave like a regular Dock app with a visible main window/process, install an `NSApplicationDelegate` via `@NSApplicationDelegateAdaptor`, call `NSApp.setActivationPolicy(.regular)` during launch, and activate the app with `NSApp.activate(ignoringOtherApps: true)`. If the app is intentionally menu-bar-only, document that `.accessory` / no-Dock behavior is a deliberate product choice.
+- Prefer system-adaptive colors, materials, and semantic foreground styles. Avoid fixed white/light backgrounds in scaffolding and examples unless the requested design explicitly calls for a custom non-adaptive theme.
+- Do not paint `NavigationSpl<truncated omitted_approx_tokens="487" />reference model on macOS 14+ | `@State` with an `@Observable` type |
+| Child reads or mutates an injected `@Observable` model | Pass it explicitly as a stored property |
+| Window-scoped ephemeral selection or expansion state | `@SceneStorage` when practical, otherwise scene-owned `@State` |
+| Shared user preference | `@AppStorage` |
+| Shared app service or configuration | `@Environment(Type.self)` |
+| Legacy reference model on older targets | `@StateObject` at the owner and `@ObservedObject` when injected |
+
+# Components Index
+
+Use this file to find scene and component guidance. Each entry lists when to use it.
+
+## Available references
+
+- Windowing: `references/windowing.md` — Use when choosing between `WindowGroup`, `Window`, `DocumentGroup`, or window-opening APIs.
+- Settings: `references/settings.md` — Use for dedicated settings scenes, preference storage, and settings entry points.
+- Commands and menus: `references/commands-menus.md` — Use for menu items, keyboard shortcuts, focused actions, and command routing.
+- Split views and inspectors: `references/split-inspectors.md` — Use for sidebar-detail apps, inspectors, and selection-driven desktop layouts.
+- Menu bar extras: `references/menu-bar-extra.md` — Use when the app belongs primarily in the menu bar.
+
+## Adding entries
+
+- Add a new reference file when a macOS-specific pattern comes up repeatedly.
+- Keep each reference short, actionable, and explicit about when SwiftUI is enough versus when AppKit interop is warranted.
+mac/Swift/Views/TerminalPane.swift
+mac/Swift/Stores/TerminalSession.swift
+mac/Swift/Stores/EditorTabs.swift
+mac/Swift/Stores/CloseReview.swift
+mac/Swift/Stores/WorkspaceStore.swift
+mac/Swift/Stores/AccessEditor.swift
+mac/Swift/Stores/EditorTab.swift
+a63ad4d Merge commit 'f89fac6' into perf/client-polling
+4a02636 Merge model recovery and retain project expansion evidence at dispatch
+
+[134] tool exec call: await eval(load('poll'))(98259,{yield_time_ms:500,max_output_tokens:700});await eval(load("bash"))("sed -n '160,184p' docs/hosting.md | cut -c1-105; git diff --stat")
+
+[135] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+[0,"✔ operational events are opt-in (322.545167ms)\n✔ operational events keep private access changes, approval decisions and failed saves across restart (1502.182709ms)\n✔ operational event failures cannot block a commit or shutdown cleanup (126.203ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 2009.881584\n"]
+bloodwaffle server --public-host workspace.example.org --no-login-link
+bloodwaffle login --public-host workspace.example.org
+```
+
+Run the second command in a different terminal. In Compose, append `--public-host` and the hostname to th
+
+## Storage and recovery
+
+Send retries use a request ID scoped to the account. Bloodwaffle keeps the most recent 256 accepted IDs p
+
+Each durable save replaces the complete `site.json` atomically. Document edits and widget updates keep a 
+
+If a save fails before the rename, the previous snapshot remains in place. If **Waiting for disk sync** a
+
+If the warning persists, check the storage device, permissions and available space. The server leaves a m
+
+The Mac app checks the selected folder and the server’s opaque `root` from the file listing for each proj
+
+When the Mac client starts a prompt, it supplies the model catalogue revision, effective model, thinking 
+
+The browser asks for changed rows between polls. The server remembers the last 64 row changes in memory a
+
+For repeatable measurements of workspace size, save costs and interactive latency, see the [storage bench
+
+### Back up and restore
+ src/content_save.blood      |   2 +
+ src/main.blood              |  13 +++-
+ src/publication_tests.blood |  20 +++++++
+ src/recovery.blood          |   5 +-
+ src/server.blood            |  14 ++++-
+ src/workers.blood           |  22 +++++--
+ tests/fixture.mjs           |   2 +
+ tests/server.test.mjs       | 141 ++++++++++++++++++++++++++++++++++++++++++++
+ 8 files changed, 208 insertions(+), 11 deletions(-)
+
+[136] tool exec call: await eval(load("bash"))("sed -n '145,181p' tests/fixture.mjs; sed -n '830,842p' src/workers.blood; head -23 src/operations.blood; git diff -- tests/server.test.mjs | tail -28; git show 4a02636:src/main.blood | rg -n 'fn server|load_site|let listener' | head -6");await eval(load('poll'))(56959,{max_output_tokens:300,yield_time_ms:500})
+
+[137] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+    } else {
+      send({ content: "Hello " });
+      if (JSON.stringify(last.content).includes("wait here")) return;
+      await delay(150);
+      send({ content: "**from Bloodwaffle**." });
+      send({}, "stop");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  let proc;
+  const stop = async () => {
+    if (proc && proc.exitCode === null && !proc.signalCode) {
+      const end = once(proc, "exit");
+      proc.kill("SIGTERM");
+      const timer = setTimeout(() => proc.kill("SIGKILL"), 5000);
+      const result = await end;
+      clearTimeout(timer);
+      assert.equal(result[0], 0, "server must shut down cleanly");
+    }
+  };
+  t.after(async () => {
+    try {
+      await stop();
+    } finally {
+      model.closeAllConnections();
+      model.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  const provider = await listen(model);
+  await mkdir(folder);
+  await mkdir(dir, { mode: 0o700 });
+  const providerBase = "http://127.0.0.1:" + provider + "/v1";
+  if (!blank)
+    await writeFile(
+      join(dir, "models.json"),
+      JSON.stringify({
+        p.conversation.push(Message { role: "tool", ref: calls[i].id.clone(), text, error: true })
+    }
+}
+
+fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    collect_scans(mut rt)
+    collect_inspections(mut rt)
+    if rt.syncPending {
+        stop_pending_work(mut rt)
+        if rt.uptime < rt.saved + 1000 || !confirm_site(mut rt) { return }
+    }
+    let count = rt.online.len()
+    let uptime = rt.uptime
+namespace bloodwaffle
+
+// Host-only diagnostics. Use only fixed categories and numeric installation
+// IDs. Never serialize a request, a tool call, an error or a workspace item.
+@derive(std.Json)
+struct OperationalEvent {
+    t<truncated omitted_approx_tokens="103" />  let log: Vec<OperationalEvent> = []
+    match try std.sys.Fs.read_regular_bounded_nofollow(path, 65536) {
+        .Ok(bytes) => {
+            let text = bytes.to_str() ?? return
+            log = std.json.decode<Vec<OperationalEvent>>(text) ?? return
+        }
+        .Err(e) => if !(e.kind is .NotFound) { return }
+    }
++    "echo sensitive",
++    "sensitive.txt",
++    "private file contents",
++  ]) {
++    assert(!raw.includes(secret));
++  }
++});
++
++test("operational event failures cannot block a commit or shutdown cleanup", async (t) => {
++  const { dir, folder, call, stop, start, api, token } = await agent(t, {
++    operationalEvents: true,
++  });
++  const path = join(dir, "operations.json");
++  const original = join(folder, "unrelated");
++  await rename(path, original);
++  const initial = await readFile(original);
++  await symlink(original, path);
++  await call("logoutAll");
++  await stop();
++  await assert.rejects(stat(join(dir, "server.json")), { code: "ENOENT" });
++  await start();
++  await api(token, { op: "state" }, 401);
++  assert.deepEqual(await readFile(original), initial);
++});
++
+ test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
+   const { link, api, folder } = await setup(t);
+   const { token: owner } = await api("", {
+123:fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Threads } fails { Problem } {
+126:    let db = load_site(cfg.dir, cfg.owner, cfg.folder, now)?
+129:    let listener = http.listen_on(bind, cfg.port) ?? fail unavailable("Cannot listen on $addr. Check the port.")
+
+[0,"npm notice run build\nnpm notice run node scripts/build.mjs\nok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/polling/build/before\n"]
+
+[138] tool exec call: await eval(load('patch'))(`*** Update File: src/publication_tests.blood
+@@
+-        if stage == "rename" || (stage == "site-rename" && (to.to_str() ?? "") == "/site/site.json") {
++        if stage == "rename" || (stage == "site-rename" && (to.to_str() ?? "") == "/site/site.json") ||
++            (stage == "events-rename" && (to.to_str() ?? "") == "/site/operations.json") {
+@@
+ test "operational events distinguish a newly visible change from a durable save" {
+-    provide { Native, HostControl, std.sys.Host } {
++    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+@@
+-            assert confirm_site(mut rt)
++            rt.uptime += 1000
++            tick(mut rt, 3)
++            let confirmed = std.json.decode<Vec<OperationalEvent>>(std.sys.Fs.read_text("/site/operations.json")?)?
++            assert confirmed.len() == 3 && confirmed[2].outcome == "confirmed"
++            provide { SnapshotFault("events-rename") } {
++                let _ = transact(mut rt, OWNER, "login", Action { op: "privacy", id: 2, flag: false }, 4)?
++            }
++            assert !rt.db.places[1].isolated && !read_snapshot("/site/site.json")?.places[1].isolated
++            assert std.sys.Fs.read_text("/site/operations.json")? == std.json.encode(confirmed)
++            assert std.sys.Fs.list("/site")?.len() == 2
+*** Update File: tests/server.test.mjs
+@@
+ test("operational event failures cannot block a commit or shutdown cleanup", async (t) => {
+@@
+   assert.deepEqual(await readFile(original), initial);
+ });
++
++test("operational events report a failed snapshot load without copying diagnostics", async (t) => {
++  const { dir, stop, start } = await setup(t, { operationalEvents: true });
++  await stop();
++  await writeFile(join(dir, "site.json"), "invalid private site body");
++  await assert.rejects(start(), /server startup/);
++  const raw = await readFile(join(dir, "operations.json"), "utf8");
++  assert.deepEqual(JSON.parse(raw).map(({operation, outcome}) => [operation, outcome]),
++    [["startup", "ready"], ["startup", "failed"]]);
++  assert(!raw.includes("private site body") && !raw.includes(dir));
++});
+`);await eval(load('check'))('blood test -k "operational events"',{yield_time_ms:500});await eval(load("integration"))("node --test --test-name-pattern='operational event' tests/server.test.mjs")
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "set -o pipefail; (node --test --test-name-pattern='operational event' tests/server.test.mjs) 2>&1 | tail -65"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/operations",
+  "environment_id": "local",
+  "justification": "Can I run the Bloodwaffle integration suite using isolated servers, projects and local loopback providers blocked by the sandbox?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
