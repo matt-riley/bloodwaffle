@@ -9503,3 +9503,286 @@ test("templates, participant requests, no-edit cues and steer narrowing cannot w
   await done(id);
   assert(offered[beforeCodeTurn].includes("write"));
 });
+
+test("verification distinguishes static success from tests across executable, declaration, mixed, and failed-test changes", async (t) => {
+  let scenario;
+  const { call, dir, done, folder, requests } = await agent(t, {
+    toolPath: true,
+    respond: ({ messages }) => {
+      const prompt = messages.at(-1).content;
+      if (prompt === "Case static-js")
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "src/app.mjs", content: "export const n = 1;\n" },
+            },
+            { name: "bash", args: { command: "node --check src/app.mjs" } },
+          ],
+        };
+      if (prompt === "Case decl-only")
+        return {
+          calls: [
+            {
+              name: "write",
+              args: {
+                path: "src/types.d.ts",
+                content: "export declare const n: number;\n",
+              },
+            },
+            { name: "bash", args: { command: "tsc --noEmit" } },
+          ],
+        };
+      if (prompt === "Case mixed")
+        return {
+          calls: [
+            {
+              name: "write",
+              args: {
+                path: "src/more.d.ts",
+                content: "export declare const m: number;\n",
+              },
+            },
+            {
+              name: "write",
+              args: { path: "src/code.ts", content: "export const m = 2;\n" },
+            },
+            { name: "bash", args: { command: "tsc --noEmit" } },
+          ],
+        };
+      if (prompt === "Case failed-then-lint")
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "src/fail.mjs", content: "export const f = 1;\n" },
+            },
+            { name: "bash", args: { command: "node --test" } },
+            { name: "bash", args: { command: "node --check src/fail.mjs" } },
+          ],
+        };
+      return { text: "Explained " + scenario + "." };
+    },
+  });
+  await writeFile(join(folder, "package.json"), '{"name":"demo"}\n');
+  await writeFile(join(folder, "tsconfig.json"), "{}\n");
+  await mkdir(join(dir, "../tools"));
+  await writeFile(
+    join(dir, "../tools/tsc"),
+    "#!/bin/sh\necho 'tsc ok'\nexit 0\n",
+    { mode: 0o700 },
+  );
+  await writeFile(
+    join(dir, "../tools/node"),
+    '#!/bin/sh\nif [ "$1" = "--test" ]; then echo "# tests 1"; echo "# pass 0"; echo "# fail 1"; exit 1; fi\nexit 0\n',
+    { mode: 0o700 },
+  );
+
+  // 1. Executable JS with only node --check -> static_only + 1 reminder suggesting npm test
+  scenario = "static-js";
+  let before = requests.length;
+  let { id } = await call("prompt", { id: 2, text: "Case static-js" });
+  let approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  let state = await done(id);
+  let ev = state.events.find((e) => e.kind === "verification");
+  assert.match(ev.text, /Passed · syntax · node --check src\/app\.mjs/);
+  assert.match(ev.text, /Static checks only, no tests ran · "src\/app\.mjs"/);
+  let detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "static_only");
+  assert.equal(detail.evidence, "static");
+  assert.equal(detail.incomplete, true);
+  assert.equal(detail.failed, false);
+  assert.deepEqual(detail.staticOnly, ["src/app.mjs"]);
+  let reminders = requests
+    .slice(before)
+    .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
+  assert.equal(reminders.length, 1);
+  assert.match(reminders[0].at(-1).content, /Only static checks passed/);
+  assert.match(reminders[0].at(-1).content, /npm test/);
+
+  // 2. Declaration-only change + tsc --noEmit -> static sufficiency, 0 reminders, labelled static
+  scenario = "decl-only";
+  before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Case decl-only" }));
+  approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(ev.text, /Passed · static · tsc --noEmit/);
+  assert.doesNotMatch(ev.text, /Static checks only|Unverified/);
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "static");
+  assert.equal(detail.evidence, "static");
+  assert.equal(detail.incomplete, false);
+  assert.equal(detail.failed, false);
+  assert.equal(
+    requests
+      .slice(before)
+      .filter((ms) => /Verification reminder/.test(ms.at(-1).content)).length,
+    0,
+  );
+
+  // 3. Mixed declaration + executable TS + tsc --noEmit -> per-path gap on executable file only
+  scenario = "mixed";
+  before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Case mixed" }));
+  approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(ev.text, /Passed · static · tsc --noEmit/);
+  assert.match(ev.text, /Static checks only, no tests ran · "src\/code\.ts"/);
+  assert.doesNotMatch(ev.text, /more\.d\.ts/);
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "static_only");
+  assert.deepEqual(detail.staticOnly, ["src/code.ts"]);
+  assert.equal(
+    requests
+      .slice(before)
+      .filter((ms) => /Verification reminder/.test(ms.at(-1).content)).length,
+    1,
+  );
+
+  // 4. Failed test followed by passing syntax check retains failure
+  scenario = "failed-then-lint";
+  before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Case failed-then-lint" }));
+  for (let i = 0; i < 2; i++) {
+    approval = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: approval.id, flag: true });
+  }
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(ev.text, /Failed · project tests · node --test/);
+  assert.match(ev.text, /Unverified · "src\/fail\.mjs"/);
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "failed");
+  assert.equal(detail.failed, true);
+  assert.equal(detail.incomplete, true);
+});
+
+test("duplicate basenames keep unrelated changed files unverified during settlement", async (t) => {
+  const { call, dir, done, folder, requests } = await agent(t, {
+    toolPath: true,
+    respond: ({ messages }) => {
+      const prompt = messages.at(-1).content;
+      if (prompt === "Edit both apps")
+        return {
+          calls: [
+            {
+              name: "write",
+              args: {
+                path: "src/player/app.mjs",
+                content: "export const role = 'player2';\n",
+              },
+            },
+            {
+              name: "write",
+              args: {
+                path: "src/admin/app.mjs",
+                content: "export const role = 'admin2';\n",
+              },
+            },
+            {
+              name: "bash",
+              args: { command: "node --test tests/player/app.test.mjs" },
+            },
+          ],
+        };
+      if (prompt === "Edit player only")
+        return {
+          calls: [{ name: "read", args: { path: "src/player/app.mjs" } }],
+        };
+      if (prompt.includes("player2"))
+        return {
+          calls: [
+            {
+              name: "write",
+              args: {
+                path: "src/player/app.mjs",
+                content: "export const role = 'player3';\n",
+              },
+            },
+            {
+              name: "bash",
+              args: { command: "node --test tests/player/app.test.mjs" },
+            },
+          ],
+        };
+      return { text: "Reported." };
+    },
+  });
+  await writeFile(join(folder, "package.json"), '{"name":"dup-demo"}\n');
+  await mkdir(join(dir, "../tools"));
+  await writeFile(
+    join(dir, "../tools/node"),
+    `#!/bin/sh\nexec "${process.execPath}" "$@"\n`,
+    { mode: 0o700 },
+  );
+  await mkdir(join(folder, "tests/player"), { recursive: true });
+  await writeFile(
+    join(folder, "tests/player/app.test.mjs"),
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { role } from '../../src/player/app.mjs';\ntest('player', () => assert.ok(role.startsWith('player')));\n",
+  );
+
+  // Three-file fixture: player test passes, admin file must remain unverified
+  let before = requests.length;
+  let { id } = await call("prompt", { id: 2, text: "Edit both apps" });
+  let approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  let state = await done(id);
+  let ev = state.events.find((e) => e.kind === "verification");
+  assert.match(
+    ev.text,
+    /Passed · project tests · node --test tests\/player\/app\.test\.mjs/,
+  );
+  assert.match(ev.text, /Unverified · "src\/admin\/app\.mjs"/);
+  assert.doesNotMatch(ev.text, /Unverified.*"src\/player\/app\.mjs"/);
+  let detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "unverified");
+  assert.equal(detail.evidence, "tests");
+  assert.equal(detail.incomplete, true);
+  assert.deepEqual(detail.unverified, ["src/admin/app.mjs"]);
+  assert.equal(
+    requests
+      .slice(before)
+      .filter((ms) => /Verification reminder/.test(ms.at(-1).content)).length,
+    1,
+  );
+
+  // Positive unambiguous linked test control: player only -> tested, 0 reminders
+  before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Edit player only" }));
+  approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(
+    ev.text,
+    /Passed · project tests · node --test tests\/player\/app\.test\.mjs/,
+  );
+  assert.doesNotMatch(ev.text, /Unverified|Static checks only/);
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "tested");
+  assert.equal(detail.evidence, "tests");
+  assert.equal(detail.incomplete, false);
+  assert.equal(
+    requests
+      .slice(before)
+      .filter((ms) => /Verification reminder/.test(ms.at(-1).content)).length,
+    0,
+  );
+});

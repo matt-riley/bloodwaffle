@@ -52,6 +52,12 @@ test("turn review uses only the latest authorised records", async () => {
       fixture.failed ?? false,
       fixture.name,
     );
+    if (fixture.result !== undefined)
+      assert.equal(review?.result, fixture.result, fixture.name);
+    if (fixture.evidence !== undefined)
+      assert.equal(review?.evidence, fixture.evidence, fixture.name);
+    if (fixture.staticOnly !== undefined)
+      assert.equal(review?.staticOnly, fixture.staticOnly, fixture.name);
   }
 });
 
