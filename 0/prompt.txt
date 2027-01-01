@@ -1,0 +1,179 @@
+[207] assistant: I reproduced the connection error by delaying a request for the waffle icon until the test server closed. The earlier fix drained state polls, while the icon was still loading. I’m testing a broader restart guard that keeps the stale Stop request and its required 409 response intact. The drawer fix passed nine focused cases in each browser.
+
+[208] tool exec call: await eval(load('sh'))(`tail -8 ../submit02drawer.log; tail -3 ../web02drawerbuild.log|cut -c1-144; sed -n '2890,2962p' web/app.js;ls -l ../base/tests/*zoom*; git status -sb; head -50 ../windows/axreadNavResizable/tree-6.txt|rg '^5 AX(Row|Cell)' |head -2`)
+
+[209] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Checking stack state...
+npm notice run build
+npm notice run node scripts/build.mjs
+ok: built bloodwaffle.main -> /private/tmp/bw141/web02drawer/.bloodwaffle-build-PAcZi7/bloodwaffle
+    : Math.max(left, Math.min(box.left, right - width));
+  const y = sheet
+    ? bottom - Math.min(maxHeight, height)
+    : flip
+      ? box.top - 4 - Math.min(maxHeight, height)
+      : box.bottom + 4;
+  Object.assign(chooser.style, {
+    left: x + "px",
+    top: y + "px",
+    width: width + "px",
+    maxHeight: maxHeight + "px",
+  });
+}
+function menuItems() {
+  return [...chooser.querySelectorAll(".row:not(:disabled)")];
+}
+function chooseFrom(trigger, title, list, valid, wide = false) {
+  closeChooser(false);
+  if (!trigger?.isConnected || modal.open || $("#discard")?.open) return;
+  const fallback = trigger.closest("#rail")
+    ? "#rail [data-act=rail]"
+    : trigger.closest("#bar")
+      ? "#currentPlace"
+      : "#prompt";
+  choiceMenu = { trigger, valid, fallback };
+  trigger.setAttribute("aria-expanded", "true");
+  trigger.setAttribute("aria-controls", chooser.id);
+  chooser.className = wide ? "wide" : "";
+  chooser.style.maxHeight = "";
+  chooser.setAttribute("aria-label", title);
+  chooser.innerHTML =
+    '<div class="chooserTitle"><strong>' +
+    esc(title) +
+    "</strong>" +
+    ib("dismiss-chooser", "Close", "close") +
+    "</div>" +
+    list;
+  for (const option of chooser.querySelectorAll("button")) {
+    const radio = option.hasAttribute("aria-pressed");
+    option.setAttribute("role", radio ? "menuitemradio" : "menuitem");
+    if (radio) {
+      option.setAttribute("aria-checked", option.getAttribute("aria-pressed"));
+      option.removeAttribute("aria-pressed");
+    }
+    if (option.disabled) option.setAttribute("aria-disabled", "true");
+    option.tabIndex = -1;
+    if (option.classList.contains("row"))
+      option.insertAdjacentHTML(
+        "afterbegin",
+        '<span class="check" aria-hidden="true">' + icon("check") + "</span>",
+      );
+  }
+  chooser.hidden = false;
+  placeChooser();
+  (
+    chooser.querySelector('[aria-checked="true"]') ||
+    menuItems()[0] ||
+    chooser
+  ).focus();
+  return choiceMenu;
+}
+function checkChooser() {
+  if (!choiceMenu) return;
+  if (
+    choiceMenu.loading &&
+    !choiceMenu.trigger.isConnected &&
+    choiceMenu.valid()
+  )
+    return;
+  if (!choiceMenu.valid()) {
+    closeChooser();
+    toast("This item has changed. Reopen its options.");
+  } else placeChooser();
+-rw-r--r--@ 1 mattriley  wheel  688 Dec 30 14:52 ../base/tests/wkzoom.mjs
+## griddle/02-short-drawer
+5 AXRow  (0.0, 647.0, 240.0, 35.0)
+5 AXRow  (0.0, 682.0, 240.0, 57.0)
+
+[210] tool exec call: await eval(load('write'))('../base/tests/navEdge02.mjs',`import {test} from 'node:test';
+import {agent} from './fixture.mjs';
+import assert from 'node:assert/strict';
+import * as pw from 'playwright';
+import {join} from 'node:path';
+const engine=process.env.BW_BROWSER;
+test('choice, focus, landscape and doubled text',async t=>{
+  const {base,token,call,done}=await agent(t,{respond:()=>({text:"The sample project checks passed."})});
+  const {id}=await call("prompt",{id:2,text:"Check the change before publishing"});
+  await done(id);
+  const browser=await pw[engine].launch();
+  t.after(()=>browser.close());
+  for(const colorScheme of ["light","dark"])for(const [width,height] of [[320,568],[568,320],[820,1024],[1440,900]]){
+    const p=await browser.newPage({locale:'en-GB',timezoneId:'UTC',hasTouch:width<1024,reducedMotion:'reduce',viewport:{width,height},colorScheme});
+    p.setDefaultTimeout(4800);
+    await p.addInitScript(tok=>localStorage.setItem("bloodwaffle.auth",tok),token);
+    await p.goto(base+'/#'+id);
+    await p.locator('.entry.assistant').first().waitFor();
+    await p.locator('#prompt').fill('Review again before publishing.');
+    const snap=async label=>{await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+      await p.screenshot({path:join(process.env.BW_SHOTS,engine,label+'-'+colorScheme+'-'+width+'.png'),animations:'disabled',style:'.author time, .author small { visibility:hidden }'});};
+    const post=!!(await p.locator('#shortcuts [data-id=needs]').count());
+    const trigger=p.locator('#actions [data-act="model"]');
+    if(width<1024) await trigger.tap();else await trigger.press("Enter");
+    await p.locator('[data-act=pick-model]').first().waitFor();
+    await snap('model');
+    if(post){
+      const menu=await p.locator('#chooser').boundingBox();
+      assert(menu.x>=0&& menu.y>=0&&menu.x+menu.width<=width+1&&menu.y+menu.height<=height+1,JSON.stringify(menu));
+    }
+    await p.keyboard.press("Escape");
+    if(post)assert.ok(await trigger.evaluate(e=>document.activeElement===e));
+    assert.equal(await p.locator('#prompt').inputValue(),'Review again before publishing.');
+    await p.keyboard.press('Control+k');
+    await p.locator('#query').fill('check');
+    await p.locator('#results button').first().waitFor();
+    await p.addStyleTag({content:':root {font-size:200%}'});
+    await p.keyboard.press("ArrowUp");
+    await snap("large");
+    if(post){
+      const box=await p.locator('[role=option][aria-selected=true]').boundingBox();
+      const bounds=await p.locator('#results').boundingBox();
+      const top=await p.locator('#query').boundingBox();
+      assert(box.y+1>=bounds.y && box.y+box.height<=Math.min(height,bounds.y+bounds.height)+1 && top.y >= 0,JSON.stringify({box,bounds,top}));
+    }
+    await p.emulateMedia({forcedColors:'active'});
+    if(await p.evaluate(()=>matchMedia('(forced-colors: active)').matches)){
+      const style=await p.locator('[role=option][aria-selected=true]').evaluate(el=>{const s=getComputedStyle(el);return [s.borderTopStyle,s.borderTopWidth,s.borderTopColor,s.backgroundColor]});
+      console.log("forced-colours",colorScheme,width,style);
+      await snap('contrast');
+    }
+    await p.close();
+  }
+});`)
+await Promise.all([eval(load('probe'))('navEdge02','nav-edge-pre','../baseline02/bloodwaffle'),eval(load('probe'))('navEdge02','nav-edge-post','../web02drawer/bloodwaffle'),eval(load("probe"))('navRole02','nav-roles-final','../web02drawer/bloodwaffle'),eval(load('probe'))('nav02','nav-final','../web02drawer/bloodwaffle')])
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "cd ../base; mkdir -p ../nav-final; export BW_BINARY=\"$PWD/../web02drawer/bloodwaffle\" BW_SHOTS=\"$PWD/../nav-final\"; for engine in chromium webkit; do BW_BROWSER=$engine node --test tests/nav02.mjs > ../nav-final-$engine.log 2>&1 & done; wait; grep -E '✖|ℹ pass|ℹ fail|overflow' ../nav-final-*.log | head -15"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
