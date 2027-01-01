@@ -258,9 +258,23 @@ fn context_notice(omitted: u64, shortened: u64) -> str {
     "\nContext limits omitted $omitted older messages and shortened $shortened tool results. Check current project state before relying on missing details."
 }
 
+// Both lists end with the same steering messages and latest tool batch.
+fn same_latest(a: Vec<Message>, b: Vec<Message>) -> bool {
+    let i = a.len()
+    let j = b.len()
+    while i > 0 && a[i-1].role == "user" { i -= 1 }
+    while j > 0 && b[j-1].role == "user" { j -= 1 }
+    while i > 0 && a[i-1].role == "tool" {
+        if j == 0 || b[j-1].role != "tool" || a[i-1].text != b[j-1].text { return false }
+        i -= 1
+        j -= 1
+    }
+    true
+}
+
 // Everything mandatory has been fitted. Quote omitted instructions only from
-// spare room, or from older complete turns and tool batches. Never shorten
-// another tool result for them.
+// spare room, or from older complete turns and tool batches. The latest tool
+// results keep every byte they already had.
 fn fit_brief(model: Model, opts: Settings, history: Vec<Message>, active: u64, compact: bool, recall: Continuity,
     spare: u64, mut result: Vec<Message>, mut usage: Usage) -> str {
     usage.recall = Recall { unclear: recall.unclear, dropped: recall.dropped }
@@ -281,7 +295,7 @@ fn fit_brief(model: Model, opts: Settings, history: Vec<Message>, active: u64, c
         let next = usage.clone()
         if (try fit_history(model, history, active, compact, mut room, mut next)) is .Ok(smaller) {
             let wider = compose_brief(missing_facts(recall, smaller), reserve, mut next.recall)
-            if next.shortened <= usage.shortened && quoted(next.recall) > quoted(usage.recall) {
+            if same_latest(result, smaller) && quoted(next.recall) > quoted(usage.recall) {
                 result = smaller
                 usage = next
                 text = wider

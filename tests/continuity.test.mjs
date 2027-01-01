@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { agent, until } from "./fixture.mjs";
 import {
@@ -104,37 +111,40 @@ for (const kind of KINDS)
 
       const { state, requests } = turns.at(-1);
       assert.equal(requests.length, 2);
-      const last = requests[1].body;
-      const list = messages(last);
+      const last = requests[0].body;
       const note = brief(last);
-      assert.equal(list.filter((m) => m.text === LAST).length, 1);
-      assert.match(list.at(-1).text, /shortened for context/);
+      assert.equal(messages(last).filter((m) => m.text === LAST).length, 1);
       for (const fact of [GOAL, CONSTRAINT, CORRECTION])
         assert.equal(count(contents(last), fact), 1, fact);
       const ids = Object.fromEntries(
         [GOAL, CONSTRAINT, CORRECTION].map((x) => [x, eventOf(state, x)]),
       );
-      assert(
-        note.includes(
-          `Historical correction, event ${ids[CORRECTION]}, person 1:\n> ${CORRECTION}`,
-        ),
-      );
+      // The newest correction still fits as an ordinary message.
+      assert(messages(last).some((m) => m.text === CORRECTION));
+      assert(!note.includes(CORRECTION));
       assert(
         note.includes(
           `Historical constraint, event ${ids[CONSTRAINT]}, person 1:\n> ${CONSTRAINT}`,
         ),
       );
-      assert(note.indexOf(CORRECTION) < note.indexOf(GOAL));
-      assert(note.indexOf(CORRECTION) < note.indexOf(CONSTRAINT));
       assert(!note.includes("Step "), "Ordinary requests are only counted");
-      assert.deepEqual(
-        state.usage.recall.sources.map((s) => [s.event, s.kind, s.state]),
-        [
-          [ids[CORRECTION], "correction", "included"],
-          [ids[GOAL], "task", "included"],
-          [ids[CONSTRAINT], "constraint", "included"],
-        ],
-      );
+      const sources = ({ usage }) =>
+        usage.recall.sources.map((s) => [s.event, s.kind, s.state]);
+      assert.deepEqual(sources(turns.at(-2).state), [
+        [ids[CONSTRAINT], "constraint", "included"],
+        [ids[GOAL], "task", "included"],
+      ]);
+      // An oversized result takes all the room it can. The quotes give way,
+      // and the disclosure says so.
+      const list = messages(requests[1].body);
+      assert.match(list.at(-1).text, /shortened for context/);
+      assert.equal(brief(requests[1].body), "");
+      assert(inputBudget(window) - state.usage.estimatedInput < 24);
+      assert.deepEqual(sources(state), [
+        [ids[CORRECTION], "correction", "omitted"],
+        [ids[GOAL], "task", "omitted"],
+        [ids[CONSTRAINT], "constraint", "omitted"],
+      ]);
       // Fitting changes requests, never the transcript or saved history.
       const room = await stored({ dir }, id);
       assert(!JSON.stringify(room).includes(HEADER));
@@ -151,7 +161,7 @@ test("mixed provider history keeps the same instructions and drops foreign think
   assert.equal(seen.length, 34);
   for (const { body } of seen) pairs(body);
   for (const { requests } of turns.slice(-3)) {
-    const body = requests.at(-1).body;
+    const body = requests[0].body;
     for (const fact of [GOAL, CONSTRAINT, CORRECTION])
       assert.equal(count(contents(body), fact), 1);
     if (!body.max_tokens)
@@ -186,6 +196,13 @@ test("two durable trims keep a retained instruction once, and a trimmed event st
     for (const fact of [GOAL, CONSTRAINT, CORRECTION])
       assert.equal(count(contents(body), fact), 1, "trim " + trim);
     assert.equal(source(state, event).state, "included");
+    const note = brief(body);
+    assert.match(
+      note,
+      /Historical correction, event \d+, person 1:\n> Actually, write CSV/,
+    );
+    assert(note.indexOf(CORRECTION) < note.indexOf(GOAL));
+    assert(note.indexOf(CORRECTION) < note.indexOf(CONSTRAINT));
   }
   // Now let the visible transcript pass its own limit.
   await edit((site) => {
@@ -551,7 +568,7 @@ test("large Unicode instructions are quoted whole or reported as a gap", async (
   await send(id, fits);
   let state = await bury(id);
   assert(
-    brief(seen.at(-1)).includes("> " + fits.replace("\n", "\n> ")),
+    brief(seen.at(-1)).includes("> " + fits.replaceAll("\n", "\n> ")),
     "Every line is marked as quoted",
   );
   await send(id, large);

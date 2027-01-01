@@ -134,3 +134,24 @@ test "a failed check in the current turn replaces an older report until it passe
     p.events.push(Event { id: 5, kind: "tool", author: 0, name: "bash", text: "ok", time: 1, detail: "{\"command\":\"npm test\"}" })
     assert failed_checks(p, Verification {}).is_empty()
 }
+
+test "quotes take room from older turns but never from the latest tool result" {
+    let long = "Text. "
+    for _ in 0..12 { long = "$long$long" }
+    let model = Model { id: "small", name: "lab/small", api: "openai-completions", url: "", context: 8192, maxTokens: 1024 }
+    let history: Vec<Message> = [
+        Message { role: "user", text: "Never rename it.", origin: 4 },
+        Message { role: "assistant", text: "Agreed." },
+        Message { role: "user", text: "Read the file." },
+        Message { role: "assistant", calls: [Call { id: "tool", name: "read", args: "{}" }] },
+        Message { role: "tool", text: long, ref: "tool" },
+    ]
+    let recall = Continuity { facts: [Fact { event: 4, kind: "constraint", label: "Historical constraint", text: "Never rename it." }] }
+    let plain = Settings {}
+    let usage = Usage {}
+    let before = request_history(model, mut plain, history, 2, false, mut usage)?
+    let opts = Settings {}
+    let after = request_history(model, mut opts, history, 2, false, mut usage, recall)?
+    assert usage.shortened == 1 && usage.recall.sources[0].state == "omitted"
+    assert after[after.len() - 1].text == before[before.len() - 1].text
+}
