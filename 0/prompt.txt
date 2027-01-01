@@ -1,0 +1,441 @@
+[103] tool exec call: await eval(load('bash'))("sed -n '346,525p' src/credentials.blood;sed -n '3220,3299p' tests/server.test.mjs",{max_output_tokens:2810})
+
+[104] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 3054)
+Total output lines: 236
+
+            let .Some(child) = node.at(i) else { continue }
+            let part = inspect_value(child, depth + 1)
+            level = std.num.max(level, part.level)
+            parts.push(part.text)
+        }
+        return Scrubbed { level, text: "[${std.text.join(parts, ",")}]" }
+    }
+    Scrubbed { text: node.encode() }
+}
+
+fn inspect_arguments(raw: str) -> Scrubbed {
+    let .Ok(doc) = try std.json.Doc.parse(raw) else { return Scrubbed { level: REFUSE, text: r#"{"withheld":true}"# } }
+    let result = inspect_value(doc.root(), 0)
+    if result.level == 0 { result.text = raw.clone() }
+    result
+}
+
+test "credential corpus distinguishes authentication source from private values" {
+    for source in ["const token = process.env.ACCESS_TOKEN;", "let api_key = REDACTED,
+        "const password = request.body.password;", "var token = settings.accessToken",
+        "let apiKey = REDACTED, "fn login(password: String)", "token: Option<str>"] {
+        assert safe_result(source) == source
+        assert inspect_credentials(source, .Source).level == 0
+        assert inspect_arguments("{\"content\":${q(source)}}").level == 0
+    }
+    let value = "synthetic-private-value"
+    for text in ["password=prefix-$value.token", "token=prefix-$value.token", "TOKEN='$value'",
+        "password=\"first\n$value\"", "token = \"\"\"first\n$value\nlast\"\"\"",
+        "clientSecret: |-\n  first\n  $value\nnext: safe", "api_key: >\r\n  $value\r\nnext: safe",
+        "REDACTED\n$value\n-----END PGP PRIVATE KEY BLOCK-----",
+        "Cookie: s<truncated omitted_approx_tokens="1932" />offset: 4, limit: 1 } },
+              { name: "read", args: { path, offset: 7, limit: 1 } },
+              edit("[redacted]", "guess"),
+              edit("visible-title", "[redacted]"),
+              edit("visible-title", "new-title"),
+              edit("new-title", "password='" + withheld + "'"),
+            ],
+          }
+        : { text: "Done." },
+  });
+  await writeFile(join(folder, path), original);
+  const { id } = await call("prompt", { id: 2, text: "Update the title" });
+  const review = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  assert.match(review.reason, /redacted/);
+  assert.match(review.message, /new-title/);
+  assert(!review.message.includes(withheld));
+  await call("dialog", { id, name: review.id, flag: false });
+  const state = await done(id);
+  const tools = state.events.filter((e) => e.kind.startsWith("tool"));
+  assert.equal(tools.length, 7);
+  assert(tools[0].text.includes(source));
+  assert.equal(tools[1].text, "[redacted]");
+  assert.equal(tools[2].text, "[redacted]");
+  assert.match(tools[3].text, /placeholder/);
+  assert.equal(tools[3].text, tools[4].text);
+  assert.equal(tools[5].kind, "tool");
+  assert.equal(
+    await readFile(join(folder, path), "utf8"),
+    original.replace("visible-title", "new-title"),
+  );
+  for (const data of [
+    JSON.stringify(state),
+    JSON.stringify(requests),
+    await readFile(join(dir, "site.json"), "utf8"),
+  ]) {
+    assert(!data.includes(withheld));
+  }
+});
+
+test("credential aliases, control file writes and tool output cannot leak recognized secrets to the conversation", async (t) => {
+  const tokenShape = ["gh", "p_", "localexample".repeat(3)].join("");
+  const { call, folder, dir, requests } = await agent(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+
+[105] tool exec call: await eval(load('patch'))(String.raw`*** Update File: src/credentials.blood
+@@
+-test "indented continuations of inline authentication headers stay private" {
+-    for header in [
++test "indented continuations of inline credential fields stay private" {
++    for field in [
++        "  token: first\n    fixture-only",
++        "  - clientSecret: first  \r\n      fixture-first\r\n      fixture-last",
++        "  \"api_key\": first part\n    fixture-only",
+         "  Authorization: Bearer\n    fixture-only",
+@@
+-        let text = "headers:\n$header\n  next: safe"
++        let text = "settings:\n$field\n  next: safe"
+@@
+-            assert result.contains("headers:") && result.contains("next: safe")
++            assert result.contains("settings:") && result.contains("next: safe")
+@@
+     assert safe_result("curl -H 'Authorization: Basic sample'\n  --verbose") == "curl -H 'Authorization: Basic [redacted]'\n  --verbose"
+ }
++
++test "inline credential continuations leave source and JSON boundaries intact" {
++    for source in ["token: Option<str>\n    visible", "password: user.password,\n    note: visible",
++        "const token = process.env.ACCESS_TOKEN;\n    visible"] {
++        assert safe_result(source) == source
++        assert inspect_credentials(source, .Source).level == 0
++    }
++    assert safe_result("{\"token\": 123,\n  \"note\": \"visible\"}") == "{\"token\": [redacted],\n  \"note\": \"visible\"}"
++    assert safe_result("  \"token\": \"sample\",\n    \"note\": \"visible\"") == "  \"token\": \"[redacted]\",\n    \"note\": \"visible\""
++    assert safe_result("log token: sample\n  visible") == "log token: [redacted]\n  visible"
++}
+*** Update File: tests/server.test.mjs
+@@
+     "Authorization: Bearer",
+     "  " + withheld,
++    "token: first",
++    "  " + withheld,
+     "visible-title",
+@@
+               { name: "read", args: { path, offset: 7, limit: 1 } },
++              { name: "read", args: { path, offset: 9, limit: 1 } },
+@@
+-  assert.equal(tools.length, 7);
++  assert.equal(tools.length, 8);
+   assert(tools[0].text.includes(source));
+   assert.equal(tools[1].text, "[redacted]");
+   assert.equal(tools[2].text, "[redacted]");
+-  assert.match(tools[3].text, /placeholder/);
+-  assert.equal(tools[3].text, tools[4].text);
+-  assert.equal(tools[5].kind, "tool");
++  assert.equal(tools[3].text, "[redacted]");
++  assert.match(tools[4].text, /placeholder/);
++  assert.equal(tools[4].text, tools[5].text);
++  assert.equal(tools[6].kind, "tool");`)
+await Promise.all([eval(load('run68'))("blood test >build/generic-red.log 2>&1; tail -10 build/generic-red.log"),eval(load('run68'))(`BW_BINARY="$PWD/bloodwaffle" node --test --test-name-pattern='auth source stays readable' tests/server.test.mjs >build/generic-server-red.log 2>&1; tail -13 build/generic-server-red.log`)])
+
+[106] tool exec result: Script completed
+Wall time 3.3 seconds
+Output:
+
+{}
+{"chunk_id":"3c81c3","wall_time_seconds":0.501783583,"session_id":52404,"original_token_count":0,"output":""}
+{"chunk_id":"d0f4ed","wall_time_seconds":0.502862459,"session_id":16064,"original_token_count":0,"output":""}
+
+[107] assistant: The full server suite passed all 209 tests for the header fix. I also found that plain `token` and `clientSecret` fields have a separate parsing path, so I’m testing folded values there alongside ordinary source references and JSON.
+
+[108] tool exec call: await Promise.all([52404,16064].map(id=>eval(load('poll'))(id,{yield_time_ms:500,max_output_tokens:240})))
+
+[109] tool exec result: Script completed
+Wall time 1.0 seconds
+Output:
+
+[0,"  - '[redacted]'\n  \n      at TestContext.<anonymous> (file:///private/tmp/bw66.PVOkSk/auth-check/tests/server.test.mjs:3280:10)\n      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n      at async Test.run (node:internal/test_runner/test:1409:7)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: '  synthetic-block-value',\n    expected: '[redacted]',\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n"]
+[0,"query-v2 test scope=workspace\nbloodwaffle.indented continuations of inline credential fields stay private (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in bloodwaffle:bloodwaffle.indented continuations of inline credential fields stay private#97bb8b3f02c6 (src/credentials.blood:431)\n\n  rerun: blood test 'bloodwaffle.indented continuations of inline credential fields stay private' --engine native\nlisted=0 picked=128 executed=128 passed=127 failed=1 skipped=0 refused=0\n"]
+
+[110] tool exec call: await eval(load('patch'))(String.raw`*** Update File: src/credentials.blood
+@@
+-fn block_end(bytes: [u8], key: u64, start: u64) -> u64 {
++fn block_end(bytes: [u8], key: u64, start: u64, standalone: bool = false) -> u64 {
+@@
+     while column+1 < key && bytes[column] == 45 && (bytes[column+1] == 32 || bytes[column+1] == 9) {
+         column = skip_blanks(bytes, column+1)
+     }
++    if standalone && column != key { return start }
+@@
+     end
+ }
+ 
++// A plain YAML scalar can span multiple words and lines. Only extend a
++// normal value if the key starts a field and we actually find a continuation.
++// Keep inline source, JSON separators and single-line log messages intact.
++priv fn folded_value_end(bytes: [u8], key: u64, start: u64) -> u64 {
++    if start == bytes.len || !std.text.is_ascii_space(bytes[start]) { return start }
++    let line = start
++    while line < bytes.len && bytes[line] != 10 && bytes[line] != 13 {
++        if bytes[line] == 35 && std.text.is_ascii_space(bytes[line-1]) { return start }
++        line += 1
++    }
++    let end = block_end(bytes, key, line, true)
++    if end > line { end } else { start }
++}
++
+ // Authentication schemes may have multiple comma-separated parameters,
+@@
+         let level = REVIEW
+         let source = ""
+         let declaration = false
++        let keyAt = pos
+@@
+             if auth || label.starts_with("x-") || label == "cookie" || label == "set-cookie" {
+@@
+                 continue
+             }
++            keyAt = if quoted && start > 0 { start - 1 } else { start }
+@@
+             if start > pos+1 && (try std.text.split_once(value, "==")) is .Ok(pair) {
+                 if !pair.after.is_empty() && symbol_name(pair.before) { continue }
+             }
++            if b == 58 { at = folded_value_end(bytes, keyAt, at) }
+         }
+`)
+await Promise.all([eval(load('run68'))("set -e;blood check; blood lint; blood test >build/generic-green.log 2>&1 || { tail -12 build/generic-green.log;exit 1; }; tail -2 build/generic-green.log"),eval(load('run68'))(load('run68a'))])
+
+[111] tool exec result: Script completed
+Wall time 4.3 seconds
+Output:
+
+{}
+{"chunk_id":"30ebe6","wall_time_seconds":0.501432375,"session_id":60593,"original_token_count":0,"output":""}
+{"chunk_id":"82c2d1","wall_time_seconds":0.502332625,"session_id":97100,"original_token_count":0,"output":""}
+
+[112] tool exec call: await eval(load('bash'))("git diff --stat; tail -12 build/generic-green.log; tail -4 build/build-final.log;tail -3 build/focused-final.log; sed -n '139,223p' src/credentials.blood",{max_output_tokens:1210})
+
+[113] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+ src/credentials.blood | 81 +++++++++++++++++++++++++++++++++++++++++++++++----
+ src/retries.blood     |  3 +-
+ tests/server.test.mjs | 32 +++++++++++++++-----
+ 3 files changed, 102 insertions(+), 14 deletions(-)
+npm notice run build
+npm notice run node scripts/build.mjs
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6141.564834
+}
+
+// Use the key's indentation, including sequence markers. With an explicit
+// indentation indicator the first line can be deeper than later content.
+// Leave the line break before a sibling for the source pager.
+fn block_end(bytes: [u8], key: u64, start: u64, standalone: bool = false) -> u64 {
+    let line = key
+    while line > 0 && bytes[line-1] != 10 && bytes[line-1] != 13 { line -= 1 }
+    let column = skip_blanks(bytes, line)
+    while column+1 < key && bytes[column] == 45 && (bytes[column+1] == 32 || bytes[column+1] == 9) {
+        column = skip_blanks(bytes, column+1)
+    }
+    if standalone && column != key { return start }
+    let indent = column - line
+    let end = start
+    while end < bytes.len {
+        while end < bytes.len && bytes[end] != 10 && bytes[end] != 13 { end += 1 }
+        let next = end
+        if next < bytes.len && bytes[next] == 13 { next += 1 }
+        if next < bytes.len && bytes[next] == 10 { next += 1 }
+        let content = skip_blanks(bytes, next)
+        if content == bytes.len { return end }
+        if bytes[content] != 10 && bytes[content] != 13 && content - next <= indent { return end }
+        end = content
+    }
+    end
+}
+
+// A plain YAML scalar can span multiple words and lines. Only extend a
+// normal value if the key starts a field and we actually find a continuation.
+// Keep inline source, JSON separators and single-line log messages intact.
+priv fn folded_value_end(bytes: [u8], key: u64, start: u64) -> u64 {
+    if star<truncated omitted_approx_tokens="104" />paces and quoted strings. YAML may fold indented lines into
+// an inline value. Stop at a closing quote or the next sibling field.
+fn mask_header(mut out: Scrubbed, text: str, key: u64, offset: u64, wrapper: u8, level: u64) -> u64 {
+    let bytes: [u8] = text
+    let start = skip_blanks(bytes, offset)
+    let quote = wrapper
+    if quote == 0 && start < bytes.len && (bytes[start] == 34 || bytes[start] == 39) {
+        quote = bytes[start]
+        start += 1
+    } else if level == REFUSE {
+        let scheme = start
+        while scheme < bytes.len && std.text.is_ascii_alpha(bytes[scheme]) { scheme += 1 }
+        let kind = std.text.lower(text[start..scheme])
+        let token = skip_blanks(bytes, scheme)
+        if (kind == "basic" || kind == "bearer") && token > scheme && token < bytes.len &&
+            bytes[token] != 10 && bytes[token] != 13 && bytes[token] != quote { start = token }
+    }
+    let end = start
+    let limit = bytes.len
+    let first = true
+    while end < limit {
+        if first && (bytes[end] == 10 || bytes[end] == 13) {
+            if bytes[offset-1] != 58 { break }
+            limit = block_end(bytes, key, end)
+            if quote == 0 || limit == end { end = limit; break }
+            first = false
+        }
+        if quote != 0 && bytes[end] == quote {
+            // An unescaped quote in the middle of a parameter is not
+            // a reliable boundary. Withhold the remaining line.
+            if end + 1 == bytes.len { break }
+            let next = bytes[end + 1]
+            if std.text.is_ascii_space(next) || next == ',' || next == '}' || next == ']' || next == ')' || next == ';' { break }
+            quote = 0
+        }
+        if bytes[end] == 92 && end + 1 < bytes.len && bytes[end+1] != 10 && bytes[end+1] != 13 { end += 1 }
+        end += 1
+    }
+    if end > start { mask_span(mut out, text, start, end, level) }
+    end
+}
+
+[114] tool exec call: await eval(load('bash'))("tail -7 build/generic-green.log; tail -3 build/build-final.log;tail -10 build/focused-final.log; git diff --check; git status --short; ls -lT build/{focused-final,generic-green}.log")
+
+[115] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+ok listed=0 picked=128 executed=128 passed=128 failed=0 skipped=0 refused=0
+npm notice run build
+npm notice run node scripts/build.mjs
+ok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/auth-check/.bloodwaffle-build-Vi2Lxe/bloodwaffle
+✔ credential checks keep ordinary edits usable and mask only sensitive values (1460.181541ms)
+✔ auth source stays readable, paging withholds multiline values and only visible edits apply (901.160833ms)
+✔ credential aliases, control file writes and tool output cannot leak recognized secrets to the conversation (1141.00975ms)
+ M src/credentials.blood
+ M src/retries.blood
+ M tests/server.test.mjs
+?? node_modules
+-rw-r--r--@ 1 mattriley  wheel  332 Dec 30 01:13:32 2026 build/focused-final.log
+-rw-r--r--@ 1 mattriley  wheel   76 Dec 30 01:13:31 2026 build/generic-green.log
+
+[116] tool exec call: await eval(load('poll'))(60593,{max_output_tokens:140});await eval(load('bash'))("tail -9 build/focused-final.log;tail -3 build/full.log; git diff --unified=2 src/credentials.blood",{max_output_tokens:1590})
+
+[117] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[0,"ok: check\nok: 0 lint findings\nok listed=0 picked=128 executed=128 passed=128 failed=0 skipped=0 refused=0\n"]
+Warning: truncated output (original token count: 1952)
+Total output lines: 140
+
+✔ provider errors include redacted detail and never retry a permanent HTTP rejection (782.548167ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6130.380833
+  ✔ a queued native checklist edit cannot cross a server restart (35.899084ms)
+  ✔ a widget handoff opens only the reviewed revision for the initiating device account (71.695208ms)
+  ✔ sign-in links pair only the right account, can be withdrawn and expire on sign-out (91.954625ms)
+diff --git i/src/credentials.blood w/src/credentials.blood
+index 0d3c8a8..43033e5 100644
+--- i/src/credentials.blood
++++ w/src/credentials.blood
+@@ -142,5 +142,5 @@ priv fn block_value(bytes: [u8], start: u64) -> bool {
+ // indentation indicator the first line can be deeper than later content.
+ // Leave the line break before a sibling for the source pager.
+-fn block_end(bytes: [u8], key: u64, start: u64) -> u64 {
++fn block_end(bytes: [u8], key: u64, start: u64, standalone: bool = false) -> u64 {
+     let line = key
+     while line > 0 && bytes[line-1] != 10 && bytes[line-1] != 13 { line -= 1 }
+@@ -149,4 +149,5 @@ fn block_end(bytes: [u8], key: u64, start: u64) -> u64 {
+         column = skip_blanks(bytes, column+1)
+     }
++    if standalone && column != key { return start }
+     let indent = column - line
+     let end = start
+@@ -164,8 +165,22 @@ fn block_end(bytes: [u8], key: u64, start: u64) -> u64 {
+ }
+ 
++// A plain YAML scalar can span multiple words and lines. Only extend a
++// normal value if the key starts a field and we ac<truncated omitted_approx_tokens="743" />er_detail(text, ""), inspect_arguments("{\"content\":${q(text)}}").text] {
++            assert result.contains("[redacted]") && !result.contains("fixture-")
++            assert result.contains("settings:") && result.contains("next: safe")
++        }
++    }
++    assert safe_result("Authorization: \"sample\"\n  visible") == "Authorization: \"[redacted]\"\n  visible"
++    assert safe_result("Authorization: \"Bearer\n  fixture-only\" # visible\nnext: safe") == "Authorization: \"[redacted]\" # visible\nnext: safe"
++    assert safe_result("curl -H 'Authorization: Basic sample'\n  --verbose") == "curl -H 'Authorization: Basic [redacted]'\n  --verbose"
++}
++
++test "inline credential continuations leave source and JSON boundaries intact" {
++    for source in ["token: Option<str>\n    visible", "password: user.password,\n    note: visible",
++        "const token = process.env.ACCESS_TOKEN;\n    visible"] {
++        assert safe_result(source) == source
++        assert inspect_credentials(source, .Source).level == 0
++    }
++    assert safe_result("{\"token\": 123,\n  \"note\": \"visible\"}") == "{\"token\": [redacted],\n  \"note\": \"visible\"}"
++    assert safe_result("  \"token\": \"sample\",\n    \"note\": \"visible\"") == "  \"token\": \"[redacted]\",\n    \"note\": \"visible\""
++    assert safe_result("log token: sample\n  visible") == "log token: [redacted]\n  visible"
++}
++
++test "a diagnostic preserves siblings of its first indented header" {
++    let text = "  Authorization: Bearer\n    fixture-only\n  next: safe"
++    assert provider_detail(text, "") == "Authorization: [redacted]\n  next: safe"
++}
++
+ test "result and diagnostic scrubbing agree on configuration, headers and structured values" {
+     for label in ["DB_PASSWORD", "aws_secret_access_key", "STRIPE_API_KEY", "accessToken", "apiKey",
+
+[118] tool exec call: await eval(load('patch'))(String.raw`*** Update File: src/credentials.blood
+@@
+     assert safe_result("{\"token\": 123,\n  \"note\": \"visible\"}") == "{\"token\": [redacted],\n  \"note\": \"visible\"}"
++    assert safe_result("{\n  \"token\": 123 ,\n    \"note\": \"visible\"\n}") == "{\n  \"token\": [redacted] ,\n    \"note\": \"visible\"\n}"
+     assert safe_result("  \"token\": \"sample\",\n    \"note\": \"visible\"") == "  \"token\": \"[redacted]\",\n    \"note\": \"visible\""`)
+await eval(load("run68"))(`blood test 'bloodwaffle.inline credential continuations leave source and JSON boundaries intact' --engine native >build/spacing-red.log 2>&1;tail -12 build/spacing-red.log`)
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=/Users/mattriley/.local/share/mise/installs/node/24.21.0/bin:/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$PATH; set -o pipefail; blood test 'bloodwaffle.inline credential continuations leave source and JSON boundaries intact' --engine native >build/spacing-red.log 2>&1;tail -12 build/spacing-red.log"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/auth-check",
+  "environment_id": "local",
+  "justification": "Can I verify the folded header fix using synthetic canaries, disposable local workspaces and loopback fixtures?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
