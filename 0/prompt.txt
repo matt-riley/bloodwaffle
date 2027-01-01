@@ -1,0 +1,76 @@
+[207] assistant: All 83 Blood tests passed on the combined branch. The browser now shows each edit’s old and new text separately. If a preview is missing or malformed, the dialog offers Decline and blocks submission. I’m checking keyboard scrolling and whitespace preservation in both engines.
+
+[230] assistant: The preview tests verified literal markup, tabs, leading newlines, and redactions. They also exposed a test selector that matched both the visible reply and the screen reader announcement. I’ve narrowed the selector and started the combined approval checks.
+
+[241] assistant: All 10 approval tests passed in each engine, along with 12 server checks. On a narrow phone screen, I saw that long edits pushed the decision buttons below the fold. I’ll keep those buttons visible while the reviewer scrolls.
+
+[255] assistant: #80 is committed, and the mobile screenshots show both decision buttons staying visible. For #82, the new tests reproduced failures when storage reads are denied, writes hit quota, or an invitation replaces an existing sign-in.
+
+[262] assistant: Sign-out now clears the workspace immediately and reports whether the server confirmed revocation. A late response can update only its own sign-out notice. The browser tests are checking that a replacement login and its drafts survive that response.
+
+[280] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+zsh:1: operation not permitted: ps
+
+[283] assistant: The storage and account-replacement tests passed in WebKit. Chromium exposed a stalled logout response, so the client now reads the server’s acknowledgment before reporting success. The focused Chromium rerun passed, and I’m repeating the full account checks.
+
+[294] tool exec call: await eval(load("patch"))(`*** Begin Patch
+*** Update File: web/app.js
+@@
+   try {
+     sessionStorage.removeItem(draftKey);
+     return true;
+   } catch {
++    try { sessionStorage.setItem(draftKey, ""); } catch {}
+     return false;
+   }
+*** Update File: tests/browser.mjs
+@@
+-      .getByText(/signed out/i)
++      .getByText(/signed out on this device/i)
+@@
+-      ? route.fulfill({ status: 503, json: { error: "Offline" } })
++      ? route.abort("failed")
+@@
+-  allowApiFailure(page, "logoutAll", 503);
++  allowApiFailure(page, "logoutAll");
+@@
+   assert.match(await gate.innerText(), /clear site data/i);
++  assert.ok(!(await browserToken(page)));
+*** End Patch`)
+await eval(load("run"))(`node_modules/.bin/prettier --write web/app.js tests/browser.mjs; rg -n 'abort\\("failed"\\)|signed out on this device' tests/browser.mjs; git diff --check; tail -7 /private/tmp/bw66.PVOkSk/web-probe/82final-*.log`)
+await eval(load("pair"))("82offline",load("82new"))
+
+[295] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{}
+web/app.js 780ms
+tests/browser.mjs 530ms (unchanged)
+875:          return route.abort("failed");
+942:          return route.abort("failed");
+1355:      .getByText(/signed out on this device/i)
+1423:      ? route.abort("failed")
+2993:      return route.abort("failed");
+==> /private/tmp/bw66.PVOkSk/web-probe/82final-chromium.log <==
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 23388.46625
+
+==> /private/tmp/bw66.PVOkSk/web-probe/82final-webkit.log <==
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 36897.690292
+
+{"chunk_id":"bdd415","wall_time_seconds":0.503367833,"session_id":94927,"original_token_count":0,"output":""}
