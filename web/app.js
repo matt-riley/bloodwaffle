@@ -2998,7 +2998,7 @@ function streamText(el, text) {
 }
 function reviewHTML(p) {
   const review = turnReview(state, p);
-  const changes =
+  const changesButton =
     worker(p) &&
     !p.running &&
     state.lastRun &&
@@ -3012,9 +3012,9 @@ function reviewHTML(p) {
         )
       : "";
   if (!review)
-    return changes
+    return changesButton
       ? '<div role="group" aria-label="Turn evidence">Turn linkage unknown</div>' +
-          changes
+          changesButton
       : "";
   const {
     outcome,
@@ -3024,18 +3024,125 @@ function reviewHTML(p) {
     failed,
     incomplete,
     reports,
+    checks = [],
+    suggestions = [],
+    review: reviewItems = [],
     drift,
+    changes,
     run,
   } = review;
+  const changed =
+    changes?.direct.length ||
+    changes?.observed.length ||
+    changes?.truncated ||
+    changes?.partial ||
+    changes?.incomplete;
+  const changeLine = (entry, label) =>
+    '<div class="record">' +
+    esc(
+      (label ? label + " · " : "") +
+        entry.path +
+        " · " +
+        entry.operation +
+        " · " +
+        entry.confidence +
+        (entry.complete ? "" : " · incomplete"),
+    ) +
+    "</div>";
   const observed = run?.paths.length || run?.partial || drift.length;
+  const outcomeLabel = (value) =>
+    value === "passed"
+      ? "Passed"
+      : value === "failed"
+        ? "Failed"
+        : value === "empty"
+          ? "No tests ran"
+          : value === "unknown"
+            ? "Activity unknown"
+            : value;
+  const checkLine = (entry) =>
+    '<div class="record">' +
+    esc(
+      outcomeLabel(entry.outcome) +
+        " · " +
+        entry.kind +
+        " · " +
+        entry.command +
+        " · " +
+        (entry.source === "configured" ? "configured" : "inferred") +
+        (entry.matched
+          ? " · matched path " + entry.matched
+          : entry.scope
+            ? " · scope " + entry.scope
+            : " · scope project") +
+        (entry.reason ? " · " + entry.reason : ""),
+    ) +
+    "</div>";
+  const reviewLine = (entry) =>
+    '<div class="record attention">' +
+    esc(
+      "Review warning · " +
+        entry.rule +
+        (entry.detail ? " · " + entry.detail : "") +
+        (entry.path
+          ? " · " + entry.path + (entry.line ? ":" + entry.line : "")
+          : "") +
+        " · " +
+        entry.confidence,
+    ) +
+    "</div>";
+  const suggestionLine = (entry) =>
+    '<div class="record">' +
+    esc(
+      (entry.kind || "check") +
+        " · " +
+        entry.command +
+        " · " +
+        (entry.source === "configured" ? "configured" : "inferred") +
+        (entry.path ? " · path " + entry.path : "") +
+        (entry.reason ? " · " + entry.reason : ""),
+    ) +
+    "</div>";
   const details =
-    reports.length || observed
+    reports.length ||
+    observed ||
+    changed ||
+    checks.length ||
+    reviewItems.length ||
+    suggestions.length
       ? "<details><summary>Evidence</summary>" +
         (reports.length
           ? "<strong>Recorded checks</strong>" +
             reports
               .map((text) => '<div class="record">' + esc(text) + "</div>")
               .join("")
+          : "") +
+        (checks.length
+          ? "<strong>Matched checks</strong>" + checks.map(checkLine).join("")
+          : "") +
+        (reviewItems.length
+          ? "<strong>Review warnings</strong>" +
+            reviewItems.map(reviewLine).join("")
+          : "") +
+        (suggestions.length
+          ? "<strong>Suggested checks</strong>" +
+            suggestions.map(suggestionLine).join("")
+          : "") +
+        (changed
+          ? "<strong>Changes</strong>" +
+            (changes.direct.length
+              ? "<div>Edited by a tool</div>" +
+                changes.direct.map((entry) => changeLine(entry)).join("")
+              : "") +
+            (changes.observed.length
+              ? "<div>Observed during commands</div>" +
+                changes.observed
+                  .map((entry) => changeLine(entry, "observed"))
+                  .join("")
+              : "") +
+            (changes.truncated || changes.partial || changes.incomplete
+              ? '<div class="attention">Change record incomplete. Some paths or observations may be missing or uncertain.</div>'
+              : "")
           : "") +
         (observed
           ? "<strong>Observed activity</strong>" +
@@ -3077,7 +3184,7 @@ function reviewHTML(p) {
       : "<span>No recorded checks</span>") +
     details +
     "</div>" +
-    changes
+    changesButton
   );
 }
 function renderChat(p, saved) {
@@ -5487,6 +5594,83 @@ function modelDescription(id) {
         "</code>"
     : "No model available";
 }
+const checkKinds = ["test", "static", "lint", "syntax", "build", "check"];
+const checkRow = (recipe = {}, index = 0) =>
+  '<fieldset class="check-row" data-check-row>' +
+  "<legend>Check " +
+  (index + 1) +
+  "</legend>" +
+  '<label>Command<input name="check-command-' +
+  index +
+  '" value="' +
+  esc(recipe.command ?? "") +
+  '" maxlength="1024" required placeholder="npm test"></label>' +
+  '<label>Directory<input name="check-directory-' +
+  index +
+  '" value="' +
+  esc(recipe.directory ?? "") +
+  '" maxlength="256" placeholder="Project root"></label>' +
+  '<label>Path prefix<input name="check-prefix-' +
+  index +
+  '" value="' +
+  esc(recipe.prefix ?? "") +
+  '" maxlength="256" placeholder="Whole project"></label>' +
+  '<label>Kind<select name="check-kind-' +
+  index +
+  '">' +
+  checkKinds.map((kind) => opt(kind, kind, recipe.kind || "test")).join("") +
+  "</select></label>" +
+  button("remove-check", "Remove check", "close", "", "row danger") +
+  "</fieldset>";
+function checksEditor(data) {
+  const checks = Array.isArray(data.checks) ? data.checks : [];
+  const listings = Array.isArray(data.effectiveChecks)
+    ? data.effectiveChecks
+    : [];
+  return (
+    "<h3>Project checks</h3>" +
+    '<p class="dim">Literal foreground commands for this trusted project folder, scoped by directory and affected path prefix. They are suggestions and match completed runs only; nothing is started automatically.</p>' +
+    (data.checksError
+      ? '<p class="error" role="alert">' + esc(data.checksError) + "</p>"
+      : "") +
+    "<div data-check-rows>" +
+    checks.map(checkRow).join("") +
+    "</div>" +
+    button("add-check", "Add check", "plus", "", "outline") +
+    '<div aria-live="polite"><h3>Effective checks</h3>' +
+    (listings.length
+      ? listings
+          .map(
+            (entry) =>
+              '<div class="member" data-effective-check><div class="user"><strong>' +
+              esc(entry.command) +
+              "</strong><small>Kind: " +
+              esc(entry.kind) +
+              " · Source: " +
+              esc(entry.source) +
+              "</small><small>Directory: " +
+              esc(entry.directory || "project root") +
+              " · Path prefix: " +
+              esc(entry.prefix || "whole project") +
+              "</small><small>" +
+              esc(entry.reason || "Configured project check") +
+              " · " +
+              esc(entry.identity) +
+              "</small></div></div>",
+          )
+          .join("")
+      : '<p class="dim">No configured project checks. Built-in hints still apply.</p>') +
+    "</div>"
+  );
+}
+function readChecks(form) {
+  return Array.from(form.querySelectorAll("[data-check-row]")).map((row) => ({
+    command: row.querySelector('[name^="check-command-"]').value,
+    directory: row.querySelector('[name^="check-directory-"]').value,
+    prefix: row.querySelector('[name^="check-prefix-"]').value,
+    kind: row.querySelector('[name^="check-kind-"]').value,
+  }));
+}
 async function defaults(p, form) {
   const data = await api("share", { id: p.id });
   if (form && (!form.isConnected || !modal.open)) return;
@@ -5497,6 +5681,12 @@ async function defaults(p, form) {
     "</textarea></label>";
   const save = async (d) => {
     const current = $("#dialogForm");
+    const project = p.kind === "project";
+    if (project) {
+      for (const key of Object.keys(d)) {
+        if (key.startsWith("check-")) delete d[key];
+      }
+    }
     const fields = {
       id: p.id,
       model: data.model,
@@ -5516,6 +5706,11 @@ async function defaults(p, form) {
       } else fields.text = latest.instructions;
     }
     if (!current.isConnected || !modal.open) return;
+    if (project) {
+      const checks = readChecks(current);
+      if (JSON.stringify(checks) !== JSON.stringify(data.checks ?? []))
+        await api("checks", { id: p.id, checks });
+    }
     await update("defaults", fields);
     if (section) toast("Settings saved");
   };
@@ -5547,6 +5742,7 @@ async function defaults(p, form) {
           (data.trusted ? "checked" : "") +
           ">Load project instructions, skills and templates</label><p>Review these files first. They can tell the agent what to do. Changing the folder turns this off.</p>"
         : "") +
+      (p.kind === "project" ? checksEditor(data) : "") +
       '<label>Default model<select name="model" aria-describedby="modelSource">' +
       opt("", p.id === 1 ? "Server default" : "Inherit", data.model) +
       models
@@ -5593,6 +5789,23 @@ async function defaults(p, form) {
     folder.oninput = () => {
       modal.querySelector('[name="trust"]').checked = false;
     };
+  const checkRows = modal.querySelector("[data-check-rows]");
+  if (checkRows) {
+    const add = modal.querySelector('[data-act="add-check"]');
+    add.onclick = () => {
+      checkRows.insertAdjacentHTML(
+        "beforeend",
+        checkRow({}, checkRows.querySelectorAll("[data-check-row]").length),
+      );
+      $("#dialogForm").dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    checkRows.onclick = (event) => {
+      const remove = event.target.closest('[data-act="remove-check"]');
+      if (!remove) return;
+      remove.closest("[data-check-row]").remove();
+      $("#dialogForm").dispatchEvent(new Event("input", { bubbles: true }));
+    };
+  }
 }
 function workspaceCommands() {
   const commands = [];

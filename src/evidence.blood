@@ -1,0 +1,129 @@
+namespace bloodwaffle
+
+// A change record is an observation, not proof that a path was edited by a
+// tool or that a named command caused the current bytes. Direct file-tool
+// writes are kept apart from deltas sampled while a command ran.
+@derive(std.Json)
+struct ChangeRecord {
+    path: str
+    original: str
+    current: str
+    direct: bool = false
+    observed: bool = false
+    complete: bool = true
+    confidence: str = "high"
+}
+
+@derive(std.Json)
+struct ChangeEntry {
+    path: str = ""
+    operation: str = ""
+    before: str = ""
+    current: str = ""
+    revision: str = ""
+    confidence: str = ""
+    complete: bool = true
+    origin: str = ""
+}
+
+@derive(std.Json)
+struct ChangeSummaryDetail {
+    revision: str = ""
+    direct: Vec<ChangeEntry> = []
+    observed: Vec<ChangeEntry> = []
+    truncated: bool = false
+    partial: bool = false
+}
+
+fn change_operation(original: str, current: str) -> str {
+    if original == "missing" { return "created" }
+    if current == "missing" { return "deleted" }
+    "modified"
+}
+
+fn change_entry(record: ChangeRecord, origin: str, revision: str) -> ChangeEntry {
+    ChangeEntry {
+        path: record.path.clone(),
+        operation: change_operation(record.original, record.current),
+        before: record.original.clone(),
+        current: record.current.clone(),
+        revision: revision.clone(),
+        confidence: record.confidence.clone(),
+        complete: record.complete,
+        origin: origin.clone(),
+    }
+}
+
+// Fold repeated observations of one path into one record. The first known
+// baseline stays authoritative; a net revert removes the path again.
+fn mark_change(mut gate: Verification, path: str, original: str, current: str,
+    direct: bool, complete: bool, confidence: str) {
+    if path.is_empty() || original == current { return }
+    let start = original.clone()
+    let wasDirect = direct
+    let wasObserved = false
+    let allComplete = complete
+    for entry in mut gate.changes {
+        if entry.path == path {
+            start = entry.original.clone()
+            wasDirect = wasDirect || entry.direct
+            wasObserved = entry.observed
+            allComplete = entry.complete && complete
+        }
+    }
+    gate.changes.retain { e => e.path != path }
+    if start == current { return }
+    if gate.changes.len() >= 256 {
+        gate.partial = true
+        gate.changesTruncated = true
+        return
+    }
+    let derived = if !allComplete { "uncertain" } else if wasDirect { "high" } else if !confidence.is_empty() && confidence != "high" { confidence.clone() } else { "possible" }
+    gate.changes.push(ChangeRecord { path: path.clone(), original: start, current: current.clone(),
+        direct: wasDirect, observed: wasObserved || !direct, complete: allComplete,
+        confidence: derived })
+}
+
+fn change_summary(gate: Verification, revision: str) -> ChangeSummaryDetail {
+    let direct: Vec<ChangeEntry> = []
+    let observed: Vec<ChangeEntry> = []
+    for record in gate.changes {
+        if record.direct { direct.push(change_entry(record.clone(), "tool", revision)) }
+        if record.observed { observed.push(change_entry(record, "observed", revision)) }
+    }
+    ChangeSummaryDetail {
+        revision: revision.clone(),
+        direct,
+        observed,
+        truncated: gate.changesTruncated,
+        partial: gate.partial || gate.changesTruncated,
+    }
+}
+
+fn change_report(gate: Verification, summary: ChangeSummaryDetail) -> str {
+    let lines: Vec<str> = []
+    let total = gate.changes.len()
+    if total == 0 { return "" }
+    lines.push("Changed ${total} file${if total == 1 { "" } else { "s" }}")
+    let shown: u64 = 0
+    for entry in summary.direct {
+        if shown >= 16 { break }
+        lines.push("Edited · ${entry.operation} · ${q(entry.path)}")
+        shown += 1
+    }
+    for entry in summary.observed {
+        if shown >= 16 { break }
+        let label = if entry.complete { "observed" } else { "observed, incomplete" }
+        lines.push("Observed during command · ${entry.operation} · ${label} · ${q(entry.path)}")
+        shown += 1
+    }
+    let count = summary.direct.len() + summary.observed.len()
+    if count > shown { lines.push("and ${count - shown} more") }
+    if summary.truncated || summary.partial { lines.push("Change record incomplete. Some paths may be missing.") }
+    else {
+        for entry in summary.direct {
+            if !entry.complete { lines.push("Change record incomplete. Some observations are uncertain."); break }
+        }
+    }
+    std.text.join(lines, "\n")
+}

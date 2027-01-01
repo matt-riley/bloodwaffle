@@ -144,6 +144,25 @@ package struct RunLimitFields: Equatable {
     }
 }
 
+package struct CheckRecipe: Codable, Equatable {
+    package var command: String
+    package var directory: String
+    package var prefix: String
+    package var kind: String
+
+    package init(command: String = "", directory: String = "", prefix: String = "", kind: String = "test") {
+        self.command = command
+        self.directory = directory
+        self.prefix = prefix
+        self.kind = kind
+    }
+}
+
+package struct CheckListing: Decodable, Equatable {
+    package let command, directory, prefix, kind, source, identity: String
+    package let reason: String?
+}
+
 package struct AgentSettings: Decodable, Equatable {
     package let limits, inheritedLimits, effectiveLimits: RunLimits?
     package var folder, model, thinking, instructions: String
@@ -151,6 +170,10 @@ package struct AgentSettings: Decodable, Equatable {
     package var trusted: Bool
     package var coding: ToolPolicy
     package let effective: ToolPolicy
+    package var checks: [CheckRecipe]
+    package let effectiveChecks: [CheckListing]
+    package let checksActive: Bool
+    package let checksError: String
 
     package static func label(_ level: String) -> String {
         switch level {
@@ -185,6 +208,10 @@ package struct AgentSettings: Decodable, Equatable {
             policy.own = false
         }
         return Command(op: "coding", id: place.id, coding: policy)
+    }
+
+    package func checksCommand(for place: Place) -> Command {
+        Command(op: "checks", id: place.id, checks: checks)
     }
 }
 

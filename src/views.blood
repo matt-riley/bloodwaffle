@@ -84,7 +84,7 @@ struct Snapshot {
     syncPending: bool = false
 }
 
-fn machine_event(kind: str) -> bool { kind == "recovery" || kind == "drift" || kind == "verification" }
+fn machine_event(kind: str) -> bool { kind == "recovery" || kind == "drift" || kind == "verification" || kind == "changes" }
 
 fn visible_row(db: Site, u: u64, i: u64, role: u64, parent: u64, active: bool) -> Row {
     let p = db.places[i]
@@ -316,6 +316,10 @@ struct Sharing {
     limits: Option<RunLimits> = .None
     inheritedLimits: Option<RunLimits> = .None
     effectiveLimits: Option<RunLimits> = .None
+    checks: Vec<CheckRecipe> = []
+    effectiveChecks: Vec<CheckListing> = []
+    checksActive: bool = false
+    checksError: str = ""
     rows: Vec<AccessRow> = []
     invites: Vec<Pending> = []
     folder: str = ""
@@ -347,6 +351,11 @@ fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
         out.limits = .Some(db.places[i].limits)
         out.effectiveLimits = .Some(current.limits)
         out.inheritedLimits = .Some(RunLimits {})
+        out.checks = db.places[i].checks.clone()
+        let (listings, why) = check_listings(current.checks, current.trusted)
+        out.checksError = why.clone()
+        out.effectiveChecks = listings
+        out.checksActive = current.trusted && why.is_empty()
         out.folder = db.places[i].folder.clone()
         out.model = db.places[i].model.clone()
         let parent = db.places[i].parent

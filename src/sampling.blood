@@ -9,6 +9,7 @@ struct Sample {
     head: str = ""
     files: Vec<Stamp> = []
     markers: Vec<Stamp> = []
+    signals: Vec<Stamp> = []
     partial: bool = false
 }
 
@@ -55,6 +56,13 @@ fn sample_project(opts: Settings, dir: str, shell: bool, observed: Vec<Observati
             for hash in debug_lines(body, cancelled) {
                 if result.markers.len() >= 512 { result.partial = true; break }
                 result.markers.push(Stamp { path: path.clone(), hash: hash.clone() })
+            }
+            if review_file(path) {
+                let entries = review_baseline_entries(body, path)
+                for entry in entries {
+                    if result.signals.len() >= 2048 { result.partial = true; break }
+                    result.signals.push(Stamp { path: path.clone(), hash: entry.clone() })
+                }
             }
         }
         result.files.push(Stamp { path: path.clone(), hash: fingerprint(body) })
