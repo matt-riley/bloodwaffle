@@ -22,7 +22,7 @@ In **Settings → Agent**, choose a space, session or Global under **Applies to*
 
 The model menu shows the effective model and thinking level. Choose **Inherit** to follow the parent or **Provider default** to send no explicit effort. Switching providers may share earlier messages and tool results with the new provider. Open Details to see context limits and the last request’s usage. Under **Providers → Limits**, adjust limits for a managed provider.
 
-Choose a starter in an empty agent composer, type `@` for documents and trusted project skills, or type `/` at the start for templates. Use the arrow keys to select, Return or Tab to insert and Escape to dismiss. Edit the text before sending.
+Choose a starter in an empty agent composer, type `@` for documents and trusted project skills, or type `/` at the start for templates. Use the arrow keys to select, Return or Tab to insert and Escape to dismiss. A spelling hint is not selected until you move to it or click it. Edit the text before sending.
 
 Use the paperclip, drag files or paste files from Finder to attach local copies to a prompt. In **Files**, select **Attach to prompt** for a project file. A local attachment never creates a project file. Choose up to eight items totalling 4 MiB. UTF-8 text is limited to 256 KiB per item. Images can be PNG, JPEG, GIF or WebP. The model receives attachments and everyone in the session can read the prompt and replies.
 
