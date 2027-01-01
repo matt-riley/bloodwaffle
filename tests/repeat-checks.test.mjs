@@ -471,3 +471,37 @@ test("a refusal ends the grant before even a matching request can start", async 
   assert.deepEqual(await f.starts(), ["first"]);
   await f.call("abort", { id });
 });
+
+for (const [label, commandBody, continues] of [
+  ["timeout", "sleep 3", false],
+  ["signal", "kill -TERM $$", false],
+  ["test failure", "exit 1", true],
+]) {
+  test(
+    "a repeat " +
+      label +
+      (continues ? " keeps" : " revokes") +
+      " the remaining allowance",
+    async (t) => {
+      const short = { name: "bash", args: { command, timeout: 1 } };
+      const f = await fixture(t, [short, short, short, short]);
+      await writeFile(
+        join(f.dir, "../tools/node"),
+        `#!/bin/sh
+cat item.test.mjs >> ../starts
+if [ "$(wc -l < ../starts)" -eq 2 ]; then
+  ${commandBody}
+fi
+`,
+      );
+      const { id, approval, pending } = await begin(f);
+      await f.api(f.token, { ...approval, kind: "repeat" });
+      await pending();
+      const state = await f.call("state", { id });
+      assert.equal(state.live.repeatGrant, null);
+      assert.ok(state.events.some((event) => event.kind === "tool-error"));
+      assert.equal((await f.starts()).length, continues ? 3 : 2);
+      await f.call("abort", { id });
+    },
+  );
+}

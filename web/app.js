@@ -6786,7 +6786,7 @@ function renderPendingReview(p) {
           grant.reviewer +
             " · " +
             grant.remaining +
-            " repeat" +
+            " start" +
             (grant.remaining === 1 ? "" : "s") +
             " remaining",
         ) +

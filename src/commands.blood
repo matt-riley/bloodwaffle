@@ -60,6 +60,7 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, ep
     let .Ok(child) = try job.children.pop_linear() else { return false }
     let error = ""
     let complete = false
+    let reliableExit = false
     let eof = false
     let changed = false
     if job.uptime >= job.deadline && job.drainUntil == 0 {
@@ -98,7 +99,10 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, ep
             if job.drainUntil == 0 { job.drainUntil = job.uptime + 150 }
             if eof || job.uptime >= job.drainUntil {
                 match exit {
-                    .Code { code } => { if code != 0 { error = "Command exited with code $code." } }
+                    .Code { code } => {
+                        reliableExit = eof
+                        if code != 0 { error = "Command exited with code $code." }
+                    }
                     .Signal { number } => error = "Command stopped by signal $number."
                     .Unknown => error = "Unknown command status."
                 }
@@ -114,6 +118,9 @@ fn poll_bash(mut db: Site, i: u64, mut job: Job, opts: Settings, cfg: Config, ep
     }
     std.sys.IoChild.abort(move child)
     if !job.repeatFlight.is_empty() {
+        // An ordinary failing suite can be fixed and rerun. Missing status,
+        // timeout, signals and incomplete output leave side effects uncertain.
+        if !reliableExit { clear_repeat(mut job) }
         let call = job.tools[job.next]
         if repeat_signature(db, job, opts, cfg, epoch, now, tool_risk(call, opts, cfg)) != job.repeatFlight {
             clear_repeat(mut job)

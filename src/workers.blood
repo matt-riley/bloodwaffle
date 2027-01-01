@@ -734,7 +734,7 @@ fn diagnose_recorded_tool(place: Place, mut job: Job, call: Call, opts: Settings
     diagnosis_tool_result(mut job.diagnosis, call, result.text, result.error, opts, job.gate)
 }
 
-fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random } {
+fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random } {
     let call = job.tools[job.next].clone()
     job.flow.tool = call.name.clone()
     if job.scan != 0 {
@@ -829,7 +829,10 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         if repeat {
             // The journal must be durable first. Recheck under the same runtime
             // lock as revocation, then consume before attempting to spawn.
-            if repeat_signature(db, job, opts, cfg, scans.epoch, now, tool_risk(call, opts, cfg)) != signature {
+            let current = repeat_signature(db, job, opts, cfg, scans.epoch, now, tool_risk(call, opts, cfg))
+            job.uptime = monotonic_ms()
+            if current != signature || job.uptime >= job.repeatGrant.expires ||
+                !has_login(db, job.who, job.login, timestamp()) || limit_reached(mut job, db.places[i].usage) {
                 clear_repeat(mut job)
                 job.decision = 0
                 db.places[i].journal.pending.clear()

@@ -929,7 +929,7 @@ test("repeat checks show the exact warning and revoke the live allowance", async
   await review.getByText(/Changed project and test code/).waitFor();
   assert.ok(await btn(review, "Allow once").isVisible());
   await click(review, "Allow up to 3 starts");
-  await page.getByText("Matt · 2 repeats remaining").waitFor();
+  await page.getByText("Matt · 2 starts remaining").waitFor();
   await page.locator(".repeatTime").filter({ hasText: /left/ }).waitFor();
   await click(page, "Revoke");
   await btn(page, "Revoke").waitFor({ state: "hidden" });

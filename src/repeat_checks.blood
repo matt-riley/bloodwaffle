@@ -144,6 +144,12 @@ fn clear_repeat(mut job: Job) {
     if job.decision == 2 && job.children.is_empty() { job.decision = -1 }
 }
 
+priv layer RepeatDeadlineClock: std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { (REPEAT_TTL + 1) * 1000000 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 3000000 } }
+    ..
+}
+
 test "repeat approval expires at the monotonic deadline before another launch" {
     provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
         let temp = std.r#test.TempDir.with_prefix("bw-repeat-")?
@@ -179,5 +185,17 @@ test "repeat approval expires at the monotonic deadline before another launch" {
         assert job.repeatGrant.remaining == 0 && job.flow.dialogs.len() == 1
         assert !job.flow.dialogs[0].repeatCheck.is_empty()
         assert job.children.is_empty() && db.places[i].journal.pending.is_empty()
+
+        // The tick began in time, but the clock reached the deadline while
+        // the durable intent and the second fingerprint were being checked.
+        job.flow.dialogs.clear()
+        job.uptime = REPEAT_TTL
+        job.shellReady = true
+        job.repeatGrant = RepeatGrant { id: "grant", signature: job.repeatOffer.clone(), expires: REPEAT_TTL + 1, remaining: 2 }
+        provide { RepeatDeadlineClock } {
+            assert handle_tool(mut db, i, mut job, mut scans, opts, cfg, 3)
+        }
+        assert job.repeatGrant.remaining == 0 && job.children.is_empty()
+        assert db.places[i].journal.pending.is_empty() && job.uptime == REPEAT_TTL + 1
     }
 }
