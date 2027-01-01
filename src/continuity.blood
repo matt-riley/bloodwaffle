@@ -317,6 +317,20 @@ fn failed_checks(p: Place, gate: Verification) -> Vec<Fact> {
     out
 }
 
+// A queued change of task takes effect when its delivery is confirmed. Its
+// own request already leaves the previous task behind.
+fn starts_task(p: Place, sending: Vec<QueuedInput>) -> bool {
+    for item in sending { if new_task_command(p.events[item.at].text) { return true } }
+    false
+}
+
+fn confirm_task(mut p: Place, sending: Vec<QueuedInput>, folder: str, now: u64) {
+    for item in sending {
+        let event = p.events[item.at].clone()
+        if new_task_command(event.text) { begin_task(mut p, event.id, event.id, folder, now, false) }
+    }
+}
+
 fn continuity(db: Site, i: u64, job: Job, folder: str) -> Continuity {
     let p = db.places[i]
     let out = Continuity { unclear: p.task.unclear, ceiling: if job.compact { job.ceiling } else { 0 } }
@@ -327,6 +341,7 @@ fn continuity(db: Site, i: u64, job: Job, folder: str) -> Continuity {
             if p.events[n].kind == "recovery" { out.interrupted = p.events[n].id; break }
         }
     }
+    if starts_task(p, job.sending) { out.unclear = false; return out }
     if p.task.id == 0 || p.task.folder != folder { out.unclear = true; return out }
     out.dropped = p.task.dropped
     let n = p.task.sources.len()

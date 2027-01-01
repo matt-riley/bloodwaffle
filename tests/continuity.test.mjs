@@ -742,6 +742,96 @@ test("an unresolved check and an interrupted command stay visible after their ou
   assert(!brief(seen.at(-1)).includes("Failed check"));
 });
 
+test("a queued new task replaces the old one only after a confirmed delivery", async (t) => {
+  const held = [];
+  const { send, bury, seen, dir, call, done, crash, start } = await kitchen(t, {
+    respond: ({ body, res }) => {
+      const { text } = messages(body).at(-1);
+      if (text === "Wait here" || text.includes("then hold")) {
+        held.push(res);
+        return false;
+      }
+      if (text.includes("then fail")) {
+        res.writeHead(400).end("{}");
+        return false;
+      }
+    },
+  });
+  const { selected: id } = await send(2, GOAL);
+  await send(id, CONSTRAINT);
+  await bury(id);
+  const steer = async (text) => {
+    const count = held.length;
+    await call("prompt", { id, text: "Wait here" });
+    await until(() => held.length === count + 1);
+    await call("steer", { id, text });
+    return () => answer(held.at(-1), seen.at(-1), { text: "Waiting." });
+  };
+  const keeps = async (delivery, text) => {
+    const { events } = await call("state", { id });
+    assert.equal(events.find((e) => e.text === text).delivery, delivery);
+    await bury(id);
+    for (const fact of [GOAL, CONSTRAINT])
+      assert(brief(seen.at(-1)).includes(fact), delivery + " lost " + fact);
+  };
+
+  const rejected = "New task. Draw a menu, then fail.";
+  (await steer(rejected))();
+  await done(id);
+  // The request for the new task leaves the old one behind.
+  const carrying = seen.find((b) => contents(b).includes(rejected));
+  assert.equal(brief(carrying), "");
+  const first = (await call("state", { id })).events.find(
+    (e) => e.text === rejected,
+  );
+  await keeps(first.delivery, rejected);
+  assert.notEqual(first.delivery, "sent");
+
+  const stopped = "New task. Bake bread, then hold.";
+  (await steer(stopped))();
+  await until(() => contents(seen.at(-1)).includes(stopped));
+  await call("abort", { id });
+  await done(id);
+  await keeps("unconfirmed", stopped);
+
+  const crashed = "New task. Brew tea, then hold.";
+  (await steer(crashed))();
+  await until(() => contents(seen.at(-1)).includes(crashed));
+  await crash();
+  await start();
+  await keeps("unconfirmed", crashed);
+
+  // The queue checkpoint fails, so the request never starts.
+  const unsaved = "New task. Wash up.";
+  const release = await steer(unsaved);
+  await chmod(dir, 0o500);
+  try {
+    release();
+    await until(async () => {
+      const { events } = await call("state", { id });
+      return events.find((e) => e.text === unsaved).delivery === "unsent";
+    });
+  } finally {
+    await chmod(dir, 0o700);
+  }
+  await until(async () => {
+    const state = await call("state", { id });
+    return !state.rows.find((r) => r.id === id).running;
+  });
+  await keeps("unsent", unsaved);
+
+  const delivered = "New task. Never use red plates.";
+  (await steer(delivered))();
+  await done(id);
+  const sent = seen.at(-1);
+  assert(contents(sent).includes(delivered));
+  assert.equal(brief(sent), "");
+  await bury(id);
+  assert(brief(seen.at(-1)).includes(delivered));
+  for (const fact of [GOAL, CONSTRAINT])
+    assert(!brief(seen.at(-1)).includes(fact));
+});
+
 test("instructions beyond the tracked limit are reported until the next task", async (t) => {
   const { send, bury, edit, seen } = await kitchen(t);
   const { selected: id } = await send(2, GOAL);

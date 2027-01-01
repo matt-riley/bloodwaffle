@@ -76,6 +76,8 @@ struct Job {
     refitUsed: bool = false
     compact: bool = false
     ceiling: u64 = 0
+    // The project of the request that carries a queued change of task.
+    taskFolder: str = ""
     activeFrom: u64 = 0
     flow: Flow = Flow {}
     uptime: u64 = 0
@@ -751,6 +753,7 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
 fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, verdict: Verdict) -> bool needs { std.sys.Fs } {
     // A complete provider reply confirms the queued inputs made it into
     // this request. Earlier failures leave them out of future model history.
+    confirm_task(mut db.places[i], job.sending, job.taskFolder, now)
     append_inputs(mut db.places[i], job.prepared, job.sending)
     job.prepared.clear()
     for item in job.sending { set_delivery(mut db.places[i], item.at, "sent") }
@@ -938,12 +941,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
                 "New input switched this revision to discussion. The draft stays unchanged. Choose Revise plan to update it.", now)
             job.revisePlan = false
         }
-        for item in job.sending {
-            set_delivery(mut db.places[i], item.at, "sending")
-            // An explicit change of task also applies to a running agent.
-            let event = db.places[i].events[item.at].clone()
-            if new_task_command(event.text) { begin_task(mut db.places[i], event.id, event.id, opts.folder, now, false) }
-        }
+        for item in job.sending { set_delivery(mut db.places[i], item.at, "sending") }
         if !job_checkpoint(db, mut job, cfg, .Queue, now) {
             if job.pendingSave.is_none() { mark_unsent(mut db.places[i], job.sending) }
             return true
@@ -953,6 +951,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     let role = access(db, job.who, job.id)
     // Select from current access and project settings for every request.
     let recall = continuity(db, i, job, opts.folder)
+    job.taskFolder = opts.folder.clone()
     match try dispatch_model(mut db.places[i], mut job, move opts, cfg, role, retrying, recall) {
         .Ok(handle) => {
             job.connection = handle
