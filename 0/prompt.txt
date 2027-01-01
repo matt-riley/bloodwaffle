@@ -1,0 +1,371 @@
+[346] assistant: I’ll use the cached Ghostty build and a synthetic transcript to compare the terminal at both window sizes. I’ll check whether the fixture can render through the real engine without starting a shell.
+
+[347] tool exec call: await eval(load('runner'))(['cat ../work04/mac/Swift/Views/TerminalPane.swift','cat ../git04base/mac/Swift/Views/TerminalPane.swift','cat ../work04/mac/Swift/Services/TerminalSession.swift | head -162','ls -d ../work04/build/ghostty/out/Products/Release/*','rg -n "Terminal|Ghostty|terminal" ../work04/mac/Swift/App/BundleInteraction.swift | head -45','cat ../reading/TerminalStub.swift','cat ../work04/mac/Swift/Package.swift'])
+
+[348] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+import SwiftUI
+import GhosttyTerminal
+
+struct TerminalPane: View {
+    let store: WorkspaceStore
+    @Bindable var session: TerminalSession
+    @StateObject private var terminal: TerminalViewState
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(store: WorkspaceStore, session: TerminalSession) {
+        self.store = store
+        self.session = session
+        _terminal = StateObject(wrappedValue: Self.makeTerminal(for: session))
+    }
+
+    private var size: Int { Int(terminal.fontSize ?? 13) }
+
+    private func zoom(_ points: Int) {
+        _ = terminal.performBindingAction("set_font_size:\(min(26, max(10, points)))")
+        terminal.requestFocus()
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            Button("Return to Work", systemImage: "arrow.uturn.backward") { store.returnFromTerminal() }
+                .labelStyle(.iconOnly).help("Return to Work (⌃\u{60})")
+            HStack(spacing: 5) {
+                Button("Smaller", systemImage: "minus") { zoom(size - 1) }
+                    .labelStyle(.iconOnly).disabled(size <= 10).help("Decrease terminal text")
+                Button("\(size)") { zoom(13) }.monospacedDigit()
+                    .accessibilityLabel("Reset terminal text, now \(size) points").fixtureTarget("terminalSize-\(size)")
+                Button("Larger", systemImage: "plus") { zoom(size + 1) }
+                    .labelStyle(.iconOnly).disabled(size >= 26).help("Increase terminal text")
+                    .fixtureTarget("terminalLarger")
+            }.controlSize(.small)
+            Button(session.maximised ? "Restore terminal" : "Maximise terminal",
+                   systemImage: session.maximised ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.r<truncated omitted_approx_tokens="2834" />: window.contentView) != nil }
+111:            try await press("terminalMaximise")
+112:            try await wait("Terminal did not maximise.") {
+113:                shell.maximised && (find("terminalSurface", in: window.contentView)?.bounds.height ?? 0) > 400
+115:            try await press("terminalSize-14")
+116:            try await wait("Terminal zoom did not reset.") { find("terminalSize-13", in: window.contentView) != nil }
+117:            try await press("terminalMaximise")
+118:            try await wait("Terminal did not restore.") {
+119:                !shell.maximised && (find("terminalSurface", in: window.contentView)?.bounds.height ?? 500) < 220
+121:            try await press("terminalEnd")
+124:            try await wait("Terminal did not cancel End shell.") { window.attachedSheet == nil && !shell.confirmEnd }
+125:            guard shell === store.terminal, !shell.ended else { throw ClientError.malformed }
+126:            shell.send("echo $BW_PROOF >> terminal-session; exit\r")
+127:            try await wait("Terminal did not exit.") { shell.ended && shell.failure == nil }
+128:            store.closeTerminal()
+
+import SwiftUI
+struct TerminalPane: View {
+    let store: WorkspaceStore
+    let session: TerminalSession
+    var body: some View { EmptyView() }
+}
+
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "WaffleUI",
+    platforms: [.macOS(.v26)],
+    products: [.library(name: "WaffleUI", type: .static, targets: ["WaffleUI"])],
+    dependencies: [
+        .package(url: "https://github.com/Lakr233/libghostty-spm.git", exact: "2.2.2026122402")
+    ],
+    targets: [
+        .target(name: "WaffleUI", dependencies: [.product(name: "GhosttyTerminal", package: "libghostty-spm")], path: ".",
+                sources: ["App", "Models", "Services", "Stores", "Views"])
+    ]
+)
+
+[349] tool exec call: await eval(load('runner'))(['rg -n "class TerminalSession|struct TerminalSession|func dockHeight|terminal.*Height|returnFromTerminal" ../work04/mac/Swift -g "*.swift"','cat ../work04/mac/Swift/Views/WorkspaceWork.swift | head -150','rg -n "Bundle\\.module|processInfo|displayLink|render|initialize" ../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal -g "*.swift" | head -50','rg -n "link|framework|libghostty" ../work04/mac -g "*.toml" -g "*.blood" | head -20','ls -d ../windows/term04*','cat ../work04/mac/blood.toml','ls -l ../work04/build/ghostty/out/Products/Release/libghostty.a'])
+
+[350] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+../work04/mac/Swift/Stores/WorkspaceStore.swift:239:    func returnFromTerminal() {
+../work04/mac/Swift/Stores/TerminalSession.swift:7:final class TerminalSession {
+../work04/mac/Swift/Stores/TerminalSession.swift:29:    func dockHeight(in available: CGFloat) -> CGFloat {
+../work04/mac/Swift/Views/WorkspaceWork.swift:84:                if !full { TerminalDivider(session: terminal, height: workHeight) }
+../work04/mac/Swift/Views/WorkspaceWork.swift:86:                    .frame(height: terminal.dockHeight(in: workHeight))
+../work04/mac/Swift/Views/TerminalPane.swift:25:            Button("Return to Work", systemImage: "arrow.uturn.backward") { store.returnFromTerminal() }
+../work04/mac/Swift/Models/WorkspaceNavigation.swift:294:                if session.focused || session.maximised { store.returnFromTerminal() }
+
+import SwiftUI
+
+struct WorkspaceWork: View {
+    @Bindable var store: WorkspaceStore
+    let state: Snapshot
+    let place: Place
+    let layout: WorkspacePlacement
+    @FocusState private var switchFocused: Bool
+    @State private var conversationHeight: CGFloat = 520
+    @State private var workHeight: CGFloat = 520
+
+    private var hasPane: Bool { store.planPane != nil || (store.showFiles && state.canReview) }
+    private var paneName: String { store.planPane == nil ? "Files" : "Plan" }
+    private var switching: Bool { hasPane && layout.review == 0 }
+    private var showingConversation: Bool { !switching || !store.reviewSelected }
+    private var showingReview: Bool { hasPane && (!switching || store.reviewSelected) }
+
+    var body: some View {
+        let full = store.terminal?.maximised == true
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                if switching {
+                    Picker("Work surface", selection: Binding(get: { store.reviewSel<truncated omitted_approx_tokens="3847" />tyTerminal/Surface/TerminalSurface.swift:196:        TerminalDebugLog.log(.render, "surface draw")
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Surface/TerminalSurface.swift:202:        TerminalDebugLog.log(.render, "surface refresh")
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/InMemory/InMemoryTerminalSession.swift:504:        let start = ProcessInfo.processInfo.systemUptime
+
+../work04/mac/main.blood:4:// SwiftUI exchanges the one-use owner link for a shared in-memory session.
+../work04/mac/main.blood:22:fn link(text: str) -> str {
+../work04/mac/main.blood:44:    if url.is_empty() { return failure("The server did not return a local sign-in link.", smoke) }
+../work04/mac/main.blood:91:    // A cancelled or incompatible attachment must not rotate an owner link.
+../work04/mac/main.blood:99:    show(link(reply.stdout), smoke)
+../work04/mac/main.blood:163:        "--parent-pid", "${Mac.pid()}", "--no-login-link"]
+../work04/mac/main.blood:167:    // No sign-in links or provider diagnostics can reach a startup alert.
+../work04/mac/main.blood:199:    let url = if login is .Some(reply) { link(reply.stdout) } else { "" }
+../work04/mac/main.blood:264:test "only local owner links are passed to SwiftUI" {
+../work04/mac/main.blood:267:    assert link("Owner link: $url\n") == url
+../work04/mac/main.blood:268:    assert link("REDACTED").is_empty()
+../work04/mac/main.blood:269:    assert link("https://example.org/#owner=$key").is_empty()
+../work04/mac/package.blood:14:            frameworks: ["AppKit", "Foundation", "SwiftUI", "Carbon", "Metal", "QuartzCore"]
+
+zsh:1: no matches found: ../windows/term04*
+
+cat: ../work04/mac/blood.toml: No such file or directory
+
+-rw-r--r--@ 1 mattriley  wheel  43162496 Dec 23 23:41 ../work04/build/ghostty/out/Products/Release/libghostty.a
+
+[351] tool exec call: await eval(load('runner'))(['cat ../work04/mac/package.blood','cat ../work04/mac/Swift/Stores/TerminalSession.swift | head -110','rg -n "Bundle\\.module|module|resourceURL|GHOSTTY_RESOURCES|Bundle.main" ../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal -g "*.swift" | head -30','ls -l ../work04/build/ghostty/out/Products/Release/GhosttyKit_GhosttyTerminal.bundle','ls -l ../work04/build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64/Headers/libghostty','ls ../work04/build/Bloodwaffle.app/Contents/MacOS'])
+
+[352] tool exec result: Script completed
+Wall time 0.4 seconds
+Output:
+
+Package {
+    name: "desktop"
+    version: "0.2.2" // x-release-please-version
+    toolchain: "0.0.23"
+    entry: "desktop.main"
+    ffi: Ffi {
+        symbols: ["waffle_*"]
+        macos: Link {
+            c_sources: ["Window.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            lib_dirs: ["build"]
+            libs: ["WaffleUI", "ghostty", "c++"]
+            ld_flags: ["-L/usr/lib/swift"]
+            frameworks: ["AppKit", "Foundation", "SwiftUI", "Carbon", "Metal", "QuartzCore"]
+        }
+    }
+}
+
+import Foundation
+import Observation
+
+// One immutable exchange per PTY. The server caches the last serial's
+// output. Later input and resizes wait behind its acknowledgement.
+@MainActor @Observable
+final class TerminalSession {
+    let id: UInt64
+    let folder: String
+    private let api: WorkspaceAPI
+    private let instance: String
+    private(set) var retry = 0
+    private(set) var ended = false
+    private(set) var connected = false
+    private(set) var failure: String?
+    var preferredHeight: CGFloat = 220
+    var maximised = false
+    var confirmEnd = false
+    var focused = false
+    var focusRequest = 0
+    @ObservationIgnored let workFocus = WorkspaceFocus()
+
+    var status: String {
+        if ended { return failure == nil ? "Exited" : "Disconnected" }
+        if retry > 0 { return "Reconnecting…" }
+        return connected ? "Connected" : "Connecting…"
+    }
+
+    func dockHeight(in available: CGFloat) -> CGFloat {
+        maximised ? available : min(max(140, available - 241), max(140, preferredHeight))
+    }
+    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private var visible = true
+    @ObservationIgnored private var pending = ""
+    @ObservationIgnored private var cols: UInt64 = REDACTED
+    @ObservationIgnor<truncated omitted_approx_tokens="482" />.terminal(command)
+                guard response.ended || response.serial == command.serial else { throw ClientError.malformed }
+                return response
+            } catch {
+                // A server rejection or a mismatched serial ends the shell.
+                // Only an incomplete response can be replayed safely.
+                let transient = error is URLError && ContinuousClock.now < expiry
+                guard !stopped, transient || (retry < 3 && error is DecodingError) else { throw error }
+                retry = min(6, retry + 1)
+                await pause(min(5000, 200 << (retry - 1)))
+            }
+        }
+
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Controller/TerminalController+Config.swift:14:            Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName,
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Configuration/GhosttyRuntimeResources.swift:25:        setenv("GHOSTTY_RESOURCES_DIR", path, 1)
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Configuration/GhosttyRuntimeResources.swift:32:    /// SwiftPM's generated `Bundle.module` looks next to the main executable
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Configuration/GhosttyRuntimeResources.swift:36:    /// there first; `.module` still covers tests, Xcode builds, and CLIs.
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Configuration/GhosttyRuntimeResources.swift:37:    static let ghosttyTerminal: Bundle = ghosttyTerminalBundle(in: Bundle.main.resourceURL) ?? .module
+
+total 0
+drwxr-xr-x@ 4 mattriley  wheel  128 Dec 30 20:40 Contents
+
+total 96
+-rw-r--r--@ 1 mattriley  wheel  42793 Dec 23 23:41 ghostty.h
+-rw-r--r--@ 1 mattriley  wheel     67 Dec 23 23:41 module.modulemap
+
+Bloodwaffle
+bloodwaffle-server
+
+[353] tool exec call: await eval(load('runner'))(['rg -n "occlusionState|shouldRender|isOccluded|occluded|isVisible" ../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal -g "*.swift" | head -58','sed -n "225,268p" ../work04/mac/Swift/Stores/WorkspaceStore.swift','sed -n "210,236p" ../git04base/mac/Swift/Stores/WorkspaceStore.swift','head -45 ../git04base/mac/Swift/Stores/TerminalSession.swift','cat ../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Configuration/GhosttyRuntimeResources.swift | head -60','cat ../work04/mac/Swift/Views/WorkspaceView.swift | head -54'])
+
+[354] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Surface/TerminalSurfaceCoordinator.swift:190:        // Keep draining app wakeups while merely occluded so the mailbox never fills and blocks the IO thread; visibility gates rendering only.
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Platform/UIKit/UITerminalView+Interaction.swift:86:                            "tap toggles keyboard visible=\(softwareKeyboard.isVisible) duration=\(String(format: "%.3f", duration))",
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Platform/AppKit/AppTerminalView+Lifecycle.swift:129:            core.setWindowVisible(window.occlusionState.contains(.visible))
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Platform/UIKit/UITerminalView+Keyboard.swift:37:        var isVisible = false
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Platform/UIKit/UITerminalView.swift:64:                if softwareKeyboard.isVisible {
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Platform/UIKit/UITerminalView.swift:291:                softwareKeyboard.isVisible = true
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Platform/UIKit/UITerminalView.swift:295:            // keep isVisible true so the next tap dismisses the bar rather than re-acquiring focus.
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Platform/UIKit/UITerminalView.swift:297:                softwareKeyboard.isVisible = isFirstResponder && keyboardEndFrameIsOnScreen(notification)
+../work04/build/ghostty/checkouts/libghostty-spm/Sources/GhosttyTerminal/Platform/UIKit/UITerminalView+Lifecycle.swift:89:                // Re-sync active state on attach so views racing cold-launch acti<truncated omitted_approx_tokens="2014" />                 PaneDivider(title: "Sidebar", width: layout.sidebar,
+                                        range: WorkspaceGeometry.sidebarRange, direction: 1, preference: $store.geometry.sidebarWidth)
+                        }
+                        if let detail = store.detail, let place = detail.current {
+                            WorkspaceWork(store: store, state: detail, place: place, layout: layout)
+                                .id(WorkspaceScope(account: state.who, instance: store.instance, selection: place.id))
+                        } else if !store.navigating && !state.rows.contains(where: \.active) {
+                            ContentUnavailableView("No accessible items", systemImage: "lock",
+                                description: Text("Check Archive or ask a workspace Admin for access."))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        if layout.details > 0 {
+                            PaneDivider(title: "Details", width: layout.details,
+                                        range: WorkspaceGeometry.detailsRange, direction: -1, preference: $store.geometry.detailsWidth)
+                            Inspector(store: store, state: state)
+                                .frame(width: layout.details)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityLabel("Details")
+                                .fixtureTarget("details")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onChange(of: layout.details > 0) { _, visible in
+                        if visible { store.compactDetails = false }
+
+[355] tool exec call: await eval(load('py'))(`d=Path('../windows')
+script='''#!/bin/bash
+set -eu
+dest="/private/tmp/bw141/windows"
+export DEVELOPER_DIR="$(sh "$1/scripts/select-xcode.sh")"
+cd "$1/mac/Swift"
+mkdir -p "$dest/$2"
+target="$dest/$2"
+ghostty=/private/tmp/bw141/work04/build/ghostty
+products="$ghostty/out/Products/Release"
+headers="$ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64/Headers/libghostty"
+cp Stores/WorkspaceStore.swift "$target/WorkspaceStore.swift"
+echo 'extension WorkspaceStore { func reviewSnapshot(_ snapshot: Snapshot) { self.snapshot = snapshot } }' >> "$target/WorkspaceStore.swift"
+python3 "$dest/term04.py" "$target"
+ditto "$products/GhosttyKit_GhosttyTerminal.bundle" "$target/GhosttyKit_GhosttyTerminal.bundle"
+files=$(find Models Stores Services Views -name '*.swift' ! -name TerminalSession.swift ! -name WorkspaceStore.swift |sort)
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -whole-module-optimization -target arm64-apple-macosx26.0 -Onone -o "$target/app" $files App/BundleInteraction.swift App/WorkspaceToolbar.swift "$target/WorkspaceStore.swift" "$target/TerminalSession.swift" "$dest/term04.swift" -I "$products" -I "$headers" "$products/GhosttyKit.o" "$products/GhosttyTerminal.o" "$products/DisplayLink.o" "$products/libghostty.a" -lc++ -framework Metal -framework Carbon -framework QuartzCore
+TZ=UTC "$target/app" "$target" -AppleLanguages "(en-GB)" -AppleLocale en_GB
+'''
+(d/'term04.sh').write_text(script)
+(d/'term04.py').write_text(r"""from pathlib import Path
+import sys
+dest=Path(sys.argv[1])
+s=Path("Stores/TerminalSession.swift").read_text()
+s=s[:s.index('    func start() {')] + '''
+    func start() {
+        connected = true
+    }
+    func emitFixture() {
+        precondition(connected && output != nil)
+        let signal = [
+            "\\\\u{1B}[2J\\\\<truncated omitted_approx_tokens="164" />(width, height) in [(810,520),(1190,7REDACTED)] {
+                let store = WorkspaceStore(api: api)
+                store.reviewSnapshot(state)
+                var prompt = Draft(state)
+                prompt.text = "Check the last two files before publishing."
+                store.draft = prompt
+                let options: NSWindow.StyleMask = [.titled,.closable,.miniaturizable,.resizable]
+                let frame=NSRect(x:0,y:0,width:width,height:height)
+                let window = NSWindow(contentRect:NSWindow.contentRect(forFrameRect:frame,styleMask:options),
+                                      styleMask:options,backing:.buffered,defer:false)
+                window.title = "Bloodwaffle"
+                store.window = window
+                let toolbar = WorkspaceToolbar(window:window,store:store)
+                defer { withExtendedLifetime(toolbar) {} }
+                store.openTerminal()
+                let content = WorkspaceView(store:store)
+''' + source[source.index('                let view = NSHostingView'):source.index('@MainActor enum GitFixture')]
+source=source.replace('                #if GRIDDLE_CHANGES\\n                toolbar.resize()\\n                #endif','                toolbar.resize()')
+source=source.replace('''                    view.layoutSubtreeIfNeeded()
+                    RunLoop.current.run(until:Date().addingTimeInterval(0.55))''','''                    view.layoutSubtreeIfNeeded()
+                    RunLoop.current.run(until:Date().addingTimeInterval(0.32))
+                    store.terminal!.emitFixture()
+                    RunLoop.current.run(until:Date().addingTimeInterval(0.55))''')
+source=source.replace('print(stateName,window.frame.size,view.visibleRect.size)', 'print(stateName,window.frame.size,view.visibleRect.size,window.occlusionState.rawValue)')
+(d/'term04.swift').write_text(source)`)
+
+[356] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+[357] tool exec call: store('term',load('capture').replace('git04.sh','term04.sh').replace('the synthetic Changes and Branches fixtures','the synthetic Ghostty terminal fixture'))
+await Promise.allSettled([eval(load("term"))("git04base","term04before"),eval(load('term'))("work04","term04after")])
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c89d-b16b-7332-bc38-2f951b98b1a7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "bash ../windows/term04.sh /private/tmp/bw141/git04base term04before"
+  ],
+  "cwd": "/private/tmp/bw141/git04",
+  "environment_id": "local",
+  "justification": "Can I render the synthetic Ghostty terminal fixture in inactive windows using the local Xcode caches and capture only those windows?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
