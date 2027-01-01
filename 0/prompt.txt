@@ -1,0 +1,259 @@
+[68] tool exec call: await eval(load("run"))(['sed -n "68,151p" tests/browser/attachments.test.mjs','sed -n "545,608p" tests/browser/attachments.test.mjs','sed -n "115,130p" tests/browser/composer.test.mjs','sed -n "1305,1348p" web/style.css','sed -n "3050,3078p" web/style.css','rg -n "usage|limits|context\\b|\\boutput tokens" web/app.js | tail -24','rg -n "Message to team|Prompt to agent|\"Message\"|\"Team message\"|Run request|Request a run|Request a plan" mac/Swift/ | head -45']);await eval(load("poll"))(49933)
+
+[69] tool exec result: Script completed
+Wall time 5.2 seconds
+Output:
+
+});
+
+test("paste and drop expose attachment intent without changing a team draft", async (t) => {
+  const { page, requests } = await ownerPage(t);
+  const prompt = page.locator("#prompt");
+  const status = page.locator("#attachmentStatus");
+  const chips = page.locator("#attachment button");
+  await prompt.fill("My draft");
+  await prompt.evaluate((el) => {
+    const data = new DataTransfer();
+    data.items.add(new File(["notes"], "notes.txt"));
+    el.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: data,
+      }),
+    );
+  });
+  await chips.first().waitFor();
+  await status.getByText(/Attached notes.txt/).waitFor();
+  await page.locator("#composer").evaluate((el) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([new Uint8Array([0, 255])], "binary.dat"));
+    el.dispatchEvent(
+      new DragEvent("dragover", {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer,
+      }),
+    );
+  });
+  await status.getByText(/Drop to attach/).waitFor();
+  await page.locator("#composer").evaluate((el) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([new Uint8Array([0, 255])], "binary.dat"));
+    el.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+  });
+  await status.getByText(/binary.dat.*UTF-8/).waitFor();
+  assert.equal(await chips.count(), 1);
+  await click(page, "Ask agent");
+  await click(page, "Message team");
+  await dropAttachment(page, "another.txt", 1);
+  await status.getByText(/Choose Ask agent/).waitFor();
+  await btn(page, "Message team").waitFor();
+  assert.equal(await prompt.inputValue(), "My draft");
+  assert.equal(requests.length, 0);
+});
+
+test("atta<truncated omitted_approx_tokens="2573" />pp/BundleInteraction.swift:998:        store.commitMessage = ""
+mac/Swift/Views/DeliverySummary.swift:92:                Text("Message delivery").font(.headline)
+mac/Swift/Stores/CloseReview.swift:7:        editor?.dirty == true || fileEditor?.hasChanges == true || hasUnsent || !commitMessages.isEmpty
+mac/Swift/Stores/CloseReview.swift:37:        var discardMessages = false
+mac/Swift/Stores/CloseReview.swift:43:            commits = store.commitMessages
+mac/Swift/Stores/CloseReview.swift:51:                  commits == store.commitMessages, commits.allSatisfy({ key, text in
+mac/Swift/Stores/CloseReview.swift:52:                      store.commitMessages[key]?.utf8.elementsEqual(text.utf8) == true
+mac/Swift/Stores/CloseReview.swift:86:                let protected = !store.unprotectedMessages
+mac/Swift/Stores/CloseReview.swift:89:                window.discardMessages = choice == .discard
+mac/Swift/Stores/CloseReview.swift:135:            if !window.discardMessages && (window.store.hasUnsent || window.store.messages?.pending == true) {
+mac/Swift/Stores/CloseReview.swift:136:                guard window.store.messages?.flush() == true, !window.store.unprotectedMessages else {
+mac/Swift/Stores/CloseReview.swift:152:            let discards = windows.filter(\.discardMessages).map(\.store)
+mac/Swift/Stores/CloseReview.swift:157:            discards.forEach { $0.discardMessages() }
+mac/Swift/Stores/CloseReview.swift:158:            windows.forEach { $0.store.discardCommitMessages() }
+mac/Swift/NativeIntegration/PromptFiles.swift:81:        precondition(messages.flush() && store.unprotectedMessages)
+mac/Swift/NativeIntegration/NativeConnections.swift:8:        let remote = try WorkspaceLink("HtTpS://MY-Team.Example:8443/#invite=" + key)
+
+{"chunk_id":"1b7774","wall_time_seconds":5.001230375,"session_id":49933,"original_token_count":0,"output":""}
+
+[70] tool exec call: await eval(load("run"))(['head -46 tests/browser/attachments.test.mjs','head -68 src/context.blood','rg -n "struct AccessPanel|struct Capacity|memberships|capacity" mac/Swift/Models mac/Swift/Services | head -32','rg -n "Message to team|Prompt to agent|Team message|Run request|Request a run|Request a plan|label.*Entry" mac/Swift/Views/*.swift mac/Swift/Models/*.swift | head -35','ls ../words07-review | rg mac'])
+
+[71] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { until } from "../fixture.mjs";
+import {
+  agent,
+  btn,
+  click,
+  saveDocument,
+  allowApiFailure,
+  snap,
+  ownerPage,
+  dropAttachment,
+  restoreText,
+  browserToken,
+  anotherDevice,
+  apiResponse,
+  runningSession,
+} from "./helpers.mjs";
+
+test("rapid document saves submit once and keep edits made during the save", async (t) => {
+  const { page } = await ownerPage(t);
+  await click(page, "Welcome");
+  await click(page, "Edit");
+  const editor = page.locator("#editor");
+  const edits = [];
+  let release;
+  const hold = new Promise((resolve) => (release = resolve));
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "edit") return route.continue();
+    edits.push(body);
+    const response = await route.fetch();
+    if (edits.length === 1) await hold;
+    await route.fulfill({ response });
+  });
+  await editor.fill("First version");
+  try {
+    await Promise.all([
+      page.waitForRequest(
+        (r) => r.url().endsWith("/api") && r.postDataJSON().op === "edit",
+      ),
+      page.keyboard.press("Control+s"),
+    ]);
+    await editor.fill("Second version");
+
+namespace bloodwaffle
+
+// Each counter has its own coverage. A provider can report just one field
+// or explicitly report zero. A missing value is never a measured zero.
+@derive(std.Json)
+struct UsageTotals {
+    requests: u64 = 0
+    inputReports: u64 = 0
+    outputReports: u64 = 0
+    cachedReports: u64 = 0
+    creationReports: u64 = 0
+    inputTokens: u64 = 0
+    outputTokens: u64 = 0
+    cachedTokens: u64 = 0
+    creationTokens: u64 = 0
+}
+
+@derive(st<truncated omitted_approx_tokens="339" />) { usage.inputTokens = value; usage.inputKnown = true }
+    if usage_count(data, output) is .Some(value) { usage.outputTokens = value; usage.outputKnown = true }
+    if messages {
+        if usage_count(data, "cache_read_input_tokens") is .Some(value) {
+            usage.cachedTokens = value
+            usage.cachedKnown = true
+        }
+        if usage_count(data, "cache_creation_input_tokens") is .Some(value) {
+            usage.creationTokens = value
+            usage.creationKnown = true
+        }
+        if usage.inputKnown { usage.inputTokens += usage.cachedTokens + usage.creationTokens }
+    } else if data.get("${input}_details") is .Some(details) && usage_count(details, "cached_tokens") is .Some(value) {
+        usage.cachedTokens = value
+        usage.cachedKnown = true
+
+mac/Swift/Services/DraftWriter.swift:10:    private let capacity: Int
+mac/Swift/Services/DraftWriter.swift:15:    package init(capacity: Int = 128, beforeWrite: @escaping @Sendable () -> Void = {}) {
+mac/Swift/Services/DraftWriter.swift:16:        self.capacity = capacity
+mac/Swift/Services/DraftWriter.swift:34:            guard scheduled || pending.count < capacity else {
+mac/Swift/Models/Sharing.swift:39:package struct AccessPanel: Decodable, Sendable {
+
+mac/Swift/Views/WorkspacePanels.swift:388:                             ? "Run request" : "\(route.count) requests · Oldest first")
+mac/Swift/Models/Workspace.swift:338:    case request = "Request a run"
+mac/Swift/Models/Workspace.swift:339:    case requestPlan = "Request a plan"
+mac/Swift/Models/TranscriptRow.swift:60:        case "message": "Team message"
+mac/Swift/Models/TranscriptRow.swift:62:        case "request": "Run request"
+mac/Swift/Views/WorkspaceWork.swift:148:                AccessibilityNotification.Announcement("Needs you. Run request from " + request.name).post()
+
+mac.mjs
+mac.sh
+
+[72] tool exec call: store("patch",`async p=>text(await tools.apply_patch("*** Begin Patch\\n"+p.replace(/^\\*\\*\\* (Update|Add|Delete) File: /gm,'*** $1 File: '+load("work")+'/')+"\\n*** End Patch"))`);await eval(load("patch"))(`*** Update File: tests/browser/attachments.test.mjs
+@@
+   runningSession,
++  readingPage,
+ } from "./helpers.mjs";
+@@
+-test("model picker distinguishes reported usage from the request budget", async (t) => {
++test("usage keeps exact locale counts, reported zero and unknown limits distinct", async (t) => {
++  const { page, update } = await readingPage(t, undefined, "Done.", {
++    locale: "de-DE",
++  });
++  const menu = page.getByRole("menu");
++  const usage = {
++    inputKnown: true,
++    inputTokens: 0,
++    outputTokens: 1,
++    contextWindow: 2_000_000,
++    outputLimit: 32_768,
++    estimatedInput: 123_456,
++    omitted: 1,
++    shortened: 2,
++  };
++  for (const [changes, expected] of [
++    [
++      {},
++      [
++        "Last request · 0 input tokens · 1 output token",
++        "Estimated input · 123.456 tokens · Context window 2.000.000 tokens · Output limit 32.768 tokens · 1 older message omitted · 2 tool results shortened",
++      ],
++    ],
++    [
++      { inputKnown: false, outputLimit: 0 },
++      ["Last request · unknown input tokens · 1 output token", "Output limit unknown"],
++    ],
++  ]) {
++    await update({ usage: { ...usage, ...changes } });
++    await page.locator('#actions [data-act="model"]').click();
++    await btn(menu, "localtest/test-model").waitFor();
++    const text = await menu.innerText();
++    for (const line of expected) assert.ok(text.includes(line), text);
++    await page.keyboard.press("Escape");
++  }
++});
++
++test("model picker distinguishes reported usage from the request budget", async (t) => {`);await eval(load("start"))(`node --test --test-name-pattern="usage keeps" tests/browser/attachments.test.mjs`)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2cce1-8f55-7c73-b055-f431f4a93a5a
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-c",
+    "export PATH=\"$HOME/.local/share/mise/installs/node/24/bin:$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.28:$PATH\" BW_BINARY=/private/tmp/bw141/base07/bloodwaffle BW_WEB=\"$PWD/web\"\nnode --test --test-name-pattern=\"usage keeps\" tests/browser/attachments.test.mjs"
+  ],
+  "cwd": "/private/tmp/bw141/words07",
+  "environment_id": "local",
+  "justification": "Run isolated Bloodwaffle fixture and UI checks with loopback and development caches.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
