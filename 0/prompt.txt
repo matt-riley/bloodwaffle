@@ -1,0 +1,599 @@
+[307] tool exec call: await eval(load("commit"))("web/app.js tests/browser.mjs","fix(web): preserve in-memory sign-in and clear local access on logout",load("dir"))
+await eval(load("merge"))(["dd1f9fe"])
+
+[308] tool exec result: Script completed
+Wall time 4.9 seconds
+Output:
+
+{"chunk_id":"f08427","wall_time_seconds":0.167402375,"exit_code":0,"original_token_count":51,"output":"[fix/web-reviewed-prompts ab07c0b] fix(web): preserve in-memory sign-in and clear local access on logout\n 2 files changed, 311 insertions(+), 38 deletions(-)\n## fix/web-reviewed-prompts\n?? node_modules\n"}
+Auto-merging tests/browser.mjs
+Merge made by the 'ort' strategy.
+ tests/browser.mjs | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+?? node_modules
+b2ae020 Merge commit 'dd1f9fe' into fix/web-reviewed-prompts
+ab07c0b fix(web): preserve in-memory sign-in and clear local access on logout
+dd1f9fe test: refresh the sending device after the server restarts
+
+[309] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[310] assistant: #82 is committed, and the restart test now refreshes the sending tab before it types a replacement prompt. I’m adding coverage for cold starts, restored plan and attachment drafts, and Cancel during a pending document save.
+
+[311] tool exec call: await eval(load("run"))(`rg -n 'op: "work"|op: "grant"|op: "request"|case "request"|Request a run' tests/browser.mjs web/app.js | head -26; sed -n '1283,1298p;3750,3768p' web/app.js; sed -n '2491,2518p' tests/browser.mjs; rg -n 'beginEditing' web/app.js; sed -n '152,181p' tests/fixture.mjs | head -15`)
+
+[312] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+web/app.js:1289:    request: "Request a run",
+web/app.js:2768:    list += button("mode", "Request a run", "inbox", "request");
+web/app.js:3971:      (op === "prompt" ? "Run the agent in " : "Request a run in ") +
+tests/browser.mjs:148:    await click(b, "Request a run");
+tests/browser.mjs:511:    op: "request",
+tests/browser.mjs:2405:  await api(token, { op: "grant", id: 3, subject: guest.id, role: 0 });
+tests/browser.mjs:2457:  await api(token, { op: "work", subject: guest.id, flag: true });
+tests/browser.mjs:2483:  await api(token, { op: "grant", id, subject: guest.id, role: 0 });
+      starters
+        .map((s, i) => button("starter", s.label, s.icon, i, "outline"))
+        .join(""),
+    );
+  const labels = {
+    message: "Message",
+    request: "Request a run",
+    steer: "Steer",
+    follow_up: "Follow up",
+    prompt: "Ask agent",
+  };
+  prompt.placeholder = {
+    message: isRoom
+      ? "Write to everyone in this session…"
+      : "Write a message to your team…",
+    request: "Ask the host to run this prompt…",
+    case "approve": {
+      const request = state.events.find(
+        (e) => e.id === id && e.kind === "request",
+      );
+      if (request)
+        reviewApproval({ op: key, id: selected, subject: id }, request);
+      break;
+    }
+    case "dismiss":
+      await update(key, { id: selected, subject: id });
+      break;
+    case "agent-dialog":
+      agentDialog(JSON.parse(value));
+      break;
+    case "abort": {
+      const turn = JSON.parse(value);
+      if (!currentTurn(turn))
+        return toast("This turn has finished. Review the current turn.");
+      await api("abort", turn);
+  assert.doesNotMatch(saved, /Revoke this/);
+  page.once("dialog", (d) => d.accept());
+  await click(page, "Close");
+  assert.equal(await page.locator("#prompt").inputValue(), "Keep this");
+  assert.equal(await page.locator("#attachment button").innerText(), "Welcome");
+});
+
+for (const source of ["attachment menu", "mention"])
+  test(
+    "the " + source + " pins the document revision until reattached",
+    async (t) => {
+      const { page, api, requests } = await ownerPage(t);
+      const token = await browserToken(page);
+      const prompt = page.locator("#prompt");
+      const menu = async () => {
+        await click(page, "Attach or change message mode");
+        await click(page.getByRole("dialog"), "Welcome");
+      };
+      if (source === "mention") {
+        await prompt.fill("@Wel");
+        await page.getByRole("option", { name: /Welcome/ }).waitFor();
+        await prompt.press("Tab");
+      } else await menu();
+      const chip = page.locator("#attachment button");
+      await chip.waitFor();
+      await prompt.fill("/plan Review this attachment");
+      const sends = [];
+      await page.route("**/api", async (route) => {
+2057:      if (kind === "document") beginEditing();
+2061:function beginEditing() {
+3791:      beginEditing();
+  });
+  let proc;
+  const stop = async () => {
+    if (proc && proc.exitCode === null && !proc.signalCode) {
+      const end = once(proc, "exit");
+      proc.kill("SIGTERM");
+      const timer = setTimeout(() => proc.kill("SIGKILL"), 5000);
+      const result = await end;
+      clearTimeout(timer);
+      assert.equal(result[0], 0, "server must shut down cleanly");
+    }
+  };
+  t.after(async () => {
+    try {
+      await stop();
+
+[313] tool exec call: await eval(load("patch"))(`*** Begin Patch
+*** Update File: tests/browser.mjs
+@@
+-test("private drafts are opt-in, reload only text and clear on logout", async (t) => {
++test("cold navigation retries the requested document, pauses and allows a manual retry", async (t) => {
++  const { page, base } = await ownerPage(t);
++  const targets = [];
++  let online = false;
++  await page.goto("about:blank");
++  await page.route("**/api", (route) => {
++    const body = route.request().postDataJSON();
++    if (body.op !== "state") return route.continue();
++    targets.push(body.id);
++    if (online) return route.continue();
++    allowApiFailure(page, "state", 503);
++    return route.fulfill({ status: 503, json: {error: "Workspace unavailable"} });
++  });
++  await page.goto(base + "/#3");
++  await page.getByText(/automatic retries paused/i).waitFor();
++  assert.deepEqual(targets, [3,3,3]);
++  assert.equal(page.url(), base + "/#3");
++  online = true;
++  await click(page, "Retry now");
++  await page.locator("#document h1").waitFor();
++  assert.equal(page.url(), base + "/#3");
++  assert.equal(targets[3], 3);
++});
++
++test("retry after a completed sign-in never reuses a one-use link or retries an expired one", async (t) => {
++  const browser = await pw[browserName].launch();
++  t.after(() => browser.close());
++  const { base, link } = await setup(t);
++  const page = await newPage(t, browser);
++  page.setDefaultTimeout(6500);
++  let joins = 0, states = 0;
++  await page.route("**/api", (route) => {
++    const op = route.request().postDataJSON().op;
++    if (op === "join") joins++;
++    if (op === "state" && ++states === 1) {
++      allowApiFailure(page, "state", 503);
++      return route.fulfill({ status: 503, json: {error: "Try again"} });
++    }
++    return route.continue();
++  });
++  await page.goto(base + "/#owner<truncated omitted_approx_tokens="1013" />t");
++    await editor.fill("First edit");
++    let release, started;
++    const hold = new Promise((ok) => { release = ok; });
++    const pending = new Promise((ok) => { started = ok; });
++    await page.route("**/api", async (route) => {
++      if (route.request().postDataJSON().op !== "edit") return route.continue();
++      started();
++      await hold;
++      if (status === 200) return route.continue();
++      allowApiFailure(page, "edit", 503);
++      return route.fulfill({ status, json: {error: "Not saved"} });
++    });
++    const response = apiResponse(page, "edit");
++    await click(page, "Save");
++    await pending;
++    try {
++      assert.ok(await btn(page, "Cancel").isDisabled());
++      await editor.fill("Still typing");
++      await click(page, "Workspace");
++      assert.equal(await editor.inputValue(), "Still typing");
++    } finally { release(); }
++    assert.equal((await response).status(), status);
++    await until(async () => !(await btn(page, "Cancel").isDisabled()));
++    assert.equal(await editor.inputValue(), "Still typing");
++    await page.unroute("**/api");
++    await click(page, "Save");
++    await page.locator("#document article").getByText("Still typing").waitFor();
++  });
++
++test("private drafts are opt-in, reload only text and clear on logout", async (t) => {
+*** End Patch`)
+store("83new","cold navigation|retry after a completed|an opted-in request|restored plan and attachment|a delayed document save")
+store("83filter",load("83new")+"|private drafts|pending routes|only a loaded destination|widget drafts|losing access|a delayed logout|a stale invitation|a draft typed during|mobile navigation")
+await eval(load("check"))(`node --test --test-timeout=20000 --test-name-pattern='${load("83new")}' tests/browser.mjs >"$probe"/83red.log 2>&1; result=$?; head -23 "$probe"/83red.log; exit $result`)
+
+[314] tool exec result: Script completed
+Wall time 2.5 seconds
+Output:
+
+{}
+{"chunk_id":"813cfc","wall_time_seconds":0.501197875,"session_id":77413,"original_token_count":0,"output":""}
+
+[315] tool exec call: await eval(load("run"))(`sed -n '3833,3870p;412,471p;782,837p' web/app.js; head -23 /private/tmp/bw66.PVOkSk/web-probe/83red.log; rg -n 'sessionStorage.getItem\\("bloodwaffle.tabDrafts"|\\.texts\\b|JSON.parse\\(.*sessionStorage' tests/browser.mjs`)
+
+[316] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+  restoreDrafts = false;
+  recoverDrafts = false;
+  draftOwner = 0;
+  try {
+    sessionStorage.removeItem(draftKey);
+    return true;
+  } catch {
+    try {
+      sessionStorage.setItem(draftKey, "");
+    } catch {}
+    return false;
+  }
+}
+function saveTabDrafts() {
+  if (!restoreDrafts || !state || state.who !== draftOwner) return;
+  const texts = new Map();
+  for (const [id, d] of drafts)
+    if (d.text && row(id)?.role >= 2) texts.set(id, [d.text, d.mode]);
+  if (selected) {
+    texts.delete(selected);
+    if (prompt.value && item()?.role >= 2)
+      texts.set(selected, [prompt.value, mode]);
+  }
+  try {
+    sessionStorage.setItem(
+      draftKey,
+      JSON.stringify({ who: state.who, texts: [...texts] }),
+    );
+  } catch {
+    clearTabDrafts();
+    toast("Draft storage unavailable. Text will only be kept in memory.");
+  }
+}
+function loadTabDrafts() {
+  if (!recoverDrafts || draftOwner) return;
+  try {
+    const value = JSON.parse(sessionStorage.getItem(draftKey));
+    if (!value) return;
+    if (value.who !== state.who) return clearTabDrafts();
+    draftOwner = state.who;
+    restoreDrafts = true;
+    for (const [id, [text, mode]] of value.texts)
+      if (row(id)?.role >= 2 && typeof text === "string")
+        drafts.set(id, { text, mode });
+    if (!prompt.value) prompt.value = drafts.get(selected)?.text || "";
+  } catch {
+    clearTabDrafts();
+  }
+}
+prompt.addEventListener("input", () => {
+  if (mode === "prompt") {
+    if (!prompt.value) modeTurn = "";
+    else if (item()?.running) modeTurn ||= state.live.turn;
+  }
+  if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) revisions.delete(selected);
+  saveTabDrafts();
+});
+window.addEventListener("pagehide", saveTabDrafts);
+window.addEventListener("storage", (e) => {
+  if (e.key === storageKey ||<truncated omitted_approx_tokens="373" />e.replace && selected ? "pushState" : "replaceState"
+      ](null, "", routeUrl());
+    }
+    instance = next.instance;
+    const previous = state;
+      break;
+    case "term-end":
+      await endTerminal();
+      break;
+    case "terminal":
+      if (panel === "terminal") closePanel();
+      else await terminal();
+      break;
+    case "panel-close":
+      closePanel();
+      break;
+    case "parent":
+      await files(folderPath.split("/").slice(0, -1).join("/"));
+      break;
+    case "path":
+      await files(value);
+      break;
+  }
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-act]");
+  if (b) {
+    e.preventDefault();
+    run(() =>
+      act(b.dataset.act, b.dataset.id || "", Number(b.dataset.size || 0)),
+    );
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (navigation || !state || app.hidden || e.defaultPrevented || e.isComposing)
+    return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    if (!modal.open) search();
+    else $("#query")?.select();
+  }
+  if (
+    (e.metaKey || e.ctrlKey) &&
+✖ cold navigation retries the requested document, pauses and allows a manual retry (6801.994125ms)
+✖ retry after a completed sign-in never reuses a one-use link or retries an expired one (6702.481167ms)
+✖ an opted-in request retains its audience when machine access changes before reload (453.127167ms)
+1401:      .evaluate(() => !sessionStorage.getItem("bloodwaffle.tabDrafts"))
+1408:      JSON.parse(sessionStorage.getItem("observations")),
+1445:    await page.evaluate(() => sessionStorage.getItem("bloodwaffle.tabDrafts")),
+1558:  assert.match(await peer.evaluate(() => sessionStorage.getItem("bloodwaffle.tabDrafts")), /request/);
+1582:  const saved = await page.evaluate(() => sessionStorage.getItem("bloodwaffle.tabDrafts"));
+
+[317] assistant: The new tests reproduced two recovery problems. A failed first load lost the document route, and switching a saved draft to “Request a run” didn’t immediately save the audience. I’ll retry only the document or session lookup and save audience changes as soon as they happen.
+
+[318] tool exec call: await eval(load("patch"))(`*** Begin Patch
+*** Update File: web/app.js
+@@
+   overrides = {},
+   promptReview = null,
++  restored = null,
+@@
+ let pendingSend = null,
++  startupRetry = null,
+   navigation = null;
+@@
+ function saveTabDrafts() {
+   if (!restoreDrafts || !state || state.who !== draftOwner) return;
+   const texts = new Map();
+-  for (const [id, d] of drafts)
+-    if (d.text && row(id)?.role >= 2) texts.set(id, [d.text, d.mode]);
++  // Persist only text, audience and review flags. Files, document IDs,
++  // project paths and turn tokens stay in memory.
++  function remember(id, { text, mode, modeTurn, restored, attachments }) {
++    if (!text || row(id)?.role < 2 || !row(id)) return;
++    texts.set(id, [text, mode, {
++      files: !!(restored?.files || attachments?.length || pendingFiles.get(attachments)?.size),
++      turn: !!(restored?.turn || modeTurn || queuedMode(mode)),
++    }]);
++  }
++  for (const [id, draft] of drafts) remember(id, draft);
+   if (selected) {
+     texts.delete(selected);
+-    if (prompt.value && item()?.role >= 2)
+-      texts.set(selected, [prompt.value, mode]);
++    remember(selected, { text: prompt.value, mode, modeTurn, restored, attachments });
+@@
+-    for (const [id, [text, mode]] of value.texts)
+-      if (row(id)?.role >= 2 && typeof text === "string")
+-        drafts.set(id, { text, mode });
++    for (const [id, [text, mode, flags]] of value.texts)
++      if (row(id)?.role >= 2 && typeof text === "string" &&
++        ["prompt", "message", "request", "steer", "follow_up"].includes(mode))
++        drafts.set(id, { text, mode, restored: {
++          plan: /^\\s*\\/plan(?:\\s|$)/.test(text),
++          files: !!flags?.files,
++          turn: !!flags?.turn || queuedMode(mode),
++        } });
+@@
+ prompt.addEventListener("input", () => {
++  if (!prompt.value) restored <truncated omitted_approx_tokens="254" />ry = route;
++  gate.hidden = false;
++  gate.innerHTML = '<section class="login"><h1>Workspace unavailable</h1><p role="alert">' +
++    esc(error.message) + '</p><p>' + (delay ? "Retrying…" : "Automatic retries paused.") +
++    '</p>' + button("retry-route", "Retry now", "refresh") + button("logout", "Sign out", "logout") + '</section>';
++  if (delay) route.timer = setTimeout(() => {
++    if (startupRetry === route && auth) run(() => navigate(route.id, true, route.attempt + 1));
++  }, delay);
++}
++async function navigate(id, replace = false, attempt = 0) {
+   if (!leaveEditor()) return;
++  cancelStartupRetry();
+@@
+-  const route = { id: Number(id), replace };
++  const route = { id: Number(id), replace, attempt };
+@@
+       sizePrompt();
+       scrollToLatest();
+     }
++  } catch (error) {
++    if (navigation !== route || !auth || !app.hidden) throw error;
++    retryStartup(route, error);
+   } finally {
+     if (navigation === route) {
+       endNavigation();
+-      history.replaceState(null, "", routeUrl());
++      history.replaceState(null, "", startupRetry === route ? "/#" + route.id : routeUrl());
+@@
+   if (edit && edit.id === p.id && el.querySelector("#editor")) {
+     $("#editor").readOnly = !p.active;
+     $('[data-act="save-doc"]').disabled = !p.active || !!edit.saving;
++    $('[data-act="cancel-edit"]').disabled = !!edit.saving;
+@@
+   const current = edit;
+   current.saving = true;
+-  const save = $('[data-act="save-doc"]');
+-  save.disabled = true;
+-  $("#docState").textContent = "Saving…";
++  renderDocument(item());
+@@
+   } catch (e) {
++    if (edit !== current) return;
+     if (e.status !== 409) throw e;
+*** End Patch`)
+await eval(load("run"))(`rg -n 'pendingFiles =|queuedMode =|run\\(boot|restored|cancelStartupRetry|edit !== current' web/app.js | head -43; tail -30 /private/tmp/bw66.PVOkSk/web-probe/83red.log`)
+
+[319] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
+208:  restored = null,
+432:  function remember(id, { text, mode, modeTurn, restored, attachments }) {
+435:      files: !!(restored?.files || attachments?.length || pendingFiles.get(attachments)?.size),
+436:      turn: !!(restored?.turn || modeTurn || queuedMode(mode)),
+442:    remember(selected, { text: prompt.value, mode, modeTurn, restored, attachments });
+465:        drafts.set(id, { text, mode, restored: {
+476:  if (!prompt.value) restored = null;
+483:    if (restored) restored.plan = false;
+509:  cancelStartupRetry();
+516:  restored = null;
+691:  cancelStartupRetry();
+842:            restored,
+895:      restored = drafts.get(selected)?.restored || null;
+931:function cancelStartupRetry() {
+949:  cancelStartupRetry();
+972:window.addEventListener("popstate", () => run(boot));
+1309:const queuedMode = (mode) => mode === "steer" || mode === "follow_up";
+1694:    if (edit !== current) return;
+1703:    if (edit !== current) return;
+1706:    if (edit !== current) return;
+3930:run(boot);
+4199:const pendingFiles = new WeakMap();
+  
+    assert.ok(await btn(page, "Cancel").isDisabled())
+  
+      at TestContext.<anonymous> (file:///private/tmp/bw66.PVOkSk/web-review/tests/browser.mjs:1630:14)
+      at async Test.run (node:internal/test_runner/test:1453:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1018:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests/browser.mjs:1609:3
+✖ a delayed document save preserves newer typing after status 503 (394.443625ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(await btn(page, "Cancel").isDisabled())
+  
+      at TestContext.<anonymous> (file:///private/tmp/bw66.PVOkSk/web-review/tests/browser.mjs:1630:14)
+      at async Test.run (node:internal/test_runner/test:1453:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1018:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+[320] tool exec call: text((await tools.write_stdin({session_id:77413,chars:"",yield_time_ms:1000,max_output_tokens:200})).output)
+await eval(load("patch"))(`*** Begin Patch
+*** Update File: web/app.js
+@@
+-    if (!text || row(id)?.role < 2 || !row(id)) return;
++    if (!text || !(row(id)?.role >= 2)) return;
+@@
+-async function send() {
++function needsDraftReview() {
++  if (!restored || mode === "message" || mode === "request") return false;
++  if (restored.turn) {
++    toast("Choose a message mode for your restored draft before sending.");
++    return true;
++  }
++  if (restored.plan) {
++    const action = state.actions.find((a) => a.op === "compose");
++    toast("Review the current plan and choose " + (action?.label || "a planning action") + " again before sending.");
++    return true;
++  }
++  if (!restored.files) return false;
++  const review = restored;
++  dialog(
++    "Review restored draft",
++    "<p>Attachments were not restored. Add the files again or explicitly choose what to send with this draft.</p>" +
++      (attachments.length ? "<p>Currently attached: " + esc(attachments.map((file) => file.path || file.name || row(file.document)?.name || "Unavailable document").join(", ")) + "</p>" : "") +
++      '<div class="line">' +
++      button("close", "Back to draft", "", "", "outline") +
++      submit(attachments.length ? "Use these attachments" : "Use text only") + "</div>",
++    () => {
++      if (restored !== review) return;
++      restored.files = false;
++      saveTabDrafts();
++      modal.close();
++      prompt.focus();
++    },
++  );
++  return true;
++}
++async function send() {
+@@
+   if (mode === "prompt" && pendingFiles.get(attachments)?.size)
+     return toast("Wait for your files to finish loading.");
++  if (needsDraftReview()) return;
+@@
+     drafts.delete(selected);
+-    if (prompt.value.trim() === text) prompt.value = "";
++    if (prompt.value.trim() === text) {
++      prompt.value = "";
++      restored = null;
++    }
+@@
+   switch (key) {
++    case "retry-route":
++      if (startupRetry && auth) await navigate(startupRetry.id, true);
++      break;
+     case "close":
+@@
+         else revisions.delete(a.id);
+         mode = "prompt";
++        if (restored) restored.plan = false;
+@@
+         if (!prompt.value.startsWith(a.text))
+           prompt.value = a.text + prompt.value;
++        saveTabDrafts();
+@@
+       mode = target?.name || value;
+       modeTurn = target?.token || "";
++      if (restored) restored.turn = false;
++      saveTabDrafts();
+@@
+     case "detach":
+       attachments.splice(id, 1);
++      saveTabDrafts();
+@@
+       mode = "prompt";
+       prompt.value = entry.text;
++      saveTabDrafts();
+@@
+     case "cancel-edit":
+     case "reload-doc":
++      if (!edit || edit.saving) return;
+@@
+     case "merge-doc":
++      if (!edit || edit.saving) return;
+@@
+   attachments.push(...files);
+   mode = "prompt";
++  saveTabDrafts();
+*** End Patch`)
+await eval(load("run"))(`node_modules/.bin/prettier --write web/app.js tests/browser.mjs; node --check web/app.js; git diff --check; rg -n 'retry-route|switch \\(key\\)|startupRetry' web/app.js`)
+await eval(load("pair"))("83",load("83new"))
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3e6-6fb2-7fd3-9a16-a2ecf866f5c0
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_BINARY=\"$PWD/bloodwaffle\" BW_WEB=\"$PWD/web\" probe=/private/tmp/bw66.PVOkSk/web-probe\nfor engine in chromium webkit; do mkdir -p \"$probe\"/83shots-$engine; BW_SHOTS=\"$probe\"/83shots-$engine BW_BROWSER=$engine node --test --test-name-pattern='cold navigation|retry after a completed|an opted-in request|restored plan and attachment|a delayed document save' tests/browser.mjs >\"$probe\"/83-$engine.log 2>&1 & done;  wait; for log in \"$probe\"/83-*.log; do echo \"$log\"; tail -12 \"$log\"; done"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/web-review",
+  "environment_id": "local",
+  "justification": "Can I run the isolated Bloodwaffle regression checks outside the sandbox so Chromium and WebKit can launch and reach their disposable loopback fixtures?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
