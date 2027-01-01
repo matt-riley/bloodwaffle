@@ -629,7 +629,7 @@ test("the turn outcome and recorded evidence stay separate from the current chec
   await evidence.getByText("Current status unknown", { exact: true }).waitFor();
   assert.match(
     await evidence.innerText(),
-    /Verification incomplete.*Static check passed.*No behavioural tests.*Current status unknown/,
+    /Verification incomplete.*Static check passed.*No confirmed behavioural tests.*Current status unknown/,
   );
   const disclosure = evidence.getByText("Evidence", { exact: true });
   await disclosure.focus();

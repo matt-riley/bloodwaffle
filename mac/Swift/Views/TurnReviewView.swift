@@ -20,8 +20,8 @@ struct TurnReviewView: View {
             labels.append("Static check passed")
             labels.append(
                 result.evidence == "tests"
-                    ? "No behavioural tests for some changes"
-                    : "No behavioural tests"
+                    ? "No confirmed tests for some changes"
+                    : "No confirmed behavioural tests"
             )
         } else if result.result == "static" {
             labels.append("Static check passed")
