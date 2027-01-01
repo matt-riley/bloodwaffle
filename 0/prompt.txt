@@ -1,0 +1,320 @@
+[188] tool exec call: await eval(load('poll'))(40862,500,40);await eval(load("sh"))(`tail -18 ../plan03a-webkit.log|cut -c1-189; tail -7 ../read03native.log|cut -c1-178; rg -n 'presence|frame\\b|\\.len\\(\\).*48' src/{server,views}.blood |head -35; rg -n 'func state|presence|\\bframe\\b' mac/Swift/Services/WorkspaceAPI.swift|head -33; sed -n '2532,2583p' ../plan03/web/app.js`)
+
+[189] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{"chunk_id":"83664a","wall_time_seconds":0.000005458,"exit_code":0,"original_token_count":0,"output":""}
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7625.087417
+
+✖ failing tests:
+
+test at tests/browser.mjs:5408:1
+✖ review destinations keep the session draft while reading the current plan (2413.856583ms)
+  locator.waitFor: Error: strict mode violation: locator('#panel').getByText('Read the new guide.') resolved to 2 elements:
+      1) <pre tabindex="0" role="region" aria-label="Source for v1"># Release↵↵Read the new guide.↵↵## Verification↵C…</pre> aka getByLabel('Source for v1')
+      2) <p>Read the new guide.</p> aka getByRole('complementary', { name: 'Plan' }).getByText('Read the new guide.', { exact: true })
+  
+  Call log:
+  [2m  - waiting for locator('#panel').getByText('Read the new guide.') to be visible[22m
+  
+      at TestContext.<anonymous> (/private/tmp/bw141/plan03/tests/browser.mjs:5425:65) {
+    log: [ "  - waiting for locator('#panel').getByText('Read the new guide.') to be visible" ]
+  }
+(node:12510) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw141/delivery/web/widgets.js is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw141/delivery/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+src/views.blood:35:struct Peer { id: u64, name: str, frame: str, since: u64, value: str }
+src/views.blood:235:                frame: p.frame.clone(), since: p.since, value: p.value.clone() })
+src/views.blood:241:fn presence(mut rt: Runtime, who: u64, id: u64, frame: str, now: u64) {
+src/views.blood:242:    if frame.len() > 48 { re<truncated omitted_approx_tokens="406" />: frame, kind: "native-delta",
+353:            return try await read(id: id, frame: frame, revision: 0, instance: "")
+  const source = view?.snapshot ?? state;
+  const target = source.approval;
+  const valid =
+    target &&
+    target.id === action.id &&
+    (request ||
+      (target.document === action.subject &&
+        target.version === action.version)) &&
+    state.models.includes(target.model) &&
+    thinkingLevels(target.model).includes(target.thinking);
+  if (!valid && !request)
+    return toast(
+      "Check the session, plan and available models before approving.",
+    );
+  const id = selected;
+  const credential = auth;
+  const sessionName = row(action.id)?.name;
+  const sameTarget = (snapshot) =>
+    JSON.stringify(target) === JSON.stringify(snapshot.approval) &&
+    snapshot.text === source.text &&
+    snapshot.actions.some(
+      (a) =>
+        a.op === action.op &&
+        a.id === action.id &&
+        a.subject === action.subject &&
+        a.version === action.version,
+    );
+  const current = () =>
+    id === selected &&
+    credential === auth &&
+    !navigation &&
+    row(action.id)?.name === sessionName &&
+    worker(row(action.id)) &&
+    (request
+      ? JSON.stringify(target) === JSON.stringify(state.approval) &&
+        state.events.some(
+          (e) =>
+            e.id === request.id &&
+            e.kind === "request" &&
+            e.text === request.text,
+        )
+      : view
+        ? view.current()
+        : sameTarget(state));
+  const planning = request && /^\/plan(?:\s|$)/.test(request.text.trim());
+  const access = planning
+    ? "Read-only planning. Implementation needs separate approval."
+    : request && target?.planning
+      ? "Read-only discussion. The draft stays unchanged."
+      : "This run uses the session’s normal tool permissions.";
+  const preview = (label, text) =>
+    "<strong>" +
+
+[190] tool exec call: await eval(load("sh"))(`sed -n '145,196p' src/server.blood; sed -n '312,361p' mac/Swift/Services/WorkspaceAPI.swift; rg -n 'frame: .*repeat|non-presence|read\\(id: .*frame:' mac/Swift |head -26; rg -n 'presence|frame' tests/server.test.mjs |head -21; tail -7 ../read03native.log|cut -c1-168`)
+
+[191] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+    pair.before.trim() == "charset" && (value == "utf-8" || value == "\"utf-8\"")
+}
+
+fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Problem } {
+    if !json_media_type(single_header(req, "content-type") ?? "") { fail invalid("Expected application/json.") }
+    let a = req.json<Action>() ?? fail invalid("Invalid command.")
+    let now = timestamp()
+    rt.uptime = monotonic_ms()
+    let digest = fingerprint(req.bearer() ?? "")
+    if a.op == "join" {
+        let current = authenticated(rt.db, digest, now) ?? 0
+        if current == 0 && a.kind == "invite" && !(req.bearer() ?? "").is_empty() {
+            fail Problem { status: 401, error: "Your session expired. Enter a name to accept the invitation." }
+        }
+        return http.Response.json(200, transact(mut rt, current, digest, a, now)?)
+    }
+    let who = authenticated(rt.db, digest, now)?
+    // These operations have effects outside site.json. Do not start them
+    // against unconfirmed settings or grants. Stop and close remain usable.
+    match a.op {
+        "add-provider" | "remove-provider" | "provider-limits" | "term-open" | "term" | "upload" | "save-file" => require_storage(rt)?
+        _ => ()
+    }
+    match a.op {
+        "state" => {
+            presence(mut rt, who, a.id, a.name, now)
+            let native = a.kind == "native-delta"
+            let delta = native || a.kind == "delta"
+            let document = delta && a.version != 0
+            let matches = a.token == rt.instance && (!delta || who == a.subject) &&
+                (!document || same_document(rt, who, a))
+            if matches && a.after == rt.revision { return http.Response.no_content() }
+            let cursor = if matches { a<truncated omitted_approx_tokens="768" />{
+            try snapshot.applyProjection(previous: prior, instanceMatches: instance == server)
+        } catch ClientError.malformed where prior != nil {
+            // Retry once without any cached item, cursor or row journal.
+            return try await read(id: id, frame: frame, revision: 0, instance: "")
+        }
+        return (snapshot, server)
+    }
+
+    func browserLogin(who: UInt64, widget: Place?) async throws -> (id: UInt64, url: URL) {
+        let ticket = try await perform(Command(op: "pair", id: widget?.id, subject: who,
+                                               version: widget?.version, kind: widget?.kind))
+        guard ticket.token.wholeMatch(of: /[a-f0-9]{64}/) != nil,
+mac/Swift/Services/WorkspaceAPI.swift:338:    func read(id: UInt64, frame: String, revision: UInt64, instance: String,
+mac/Swift/Services/WorkspaceAPI.swift:353:            return try await read(id: id, frame: frame, revision: 0, instance: "")
+mac/Swift/Stores/WorkspaceStore.swift:491:            let result = try await api.read(id: selection, frame: frame, revision: revision, instance: instance,
+mac/Swift/Stores/WorkspaceStore.swift:1282:                          let (fresh, server) = try await api.read(id: context.id, frame: frame, revision: 0, instance: ""),
+5053:  ["an over-limit frame", null, /16 MiB/],
+7079:  for (const frames of [
+7093:    reply = frames;
+8488:    assert(next.online.some((p) => p.frame === "second-client"));
+(node:12510) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw141/delivery/web/widgets.js is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw141/delivery/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[192] tool send_message call: {"target":"macplan03","message":"REDACTED"}
+
+[193] tool exec call: await eval(load('onPlan'))("sh",`sed -n '217,259p' src/views.blood; sed -n '8464,8502p' tests/server.test.mjs; sed -n '1,92p' tests/server.test.mjs; tail -7 ../read03native.log|cut -c1-144; git status -sb; sed -n '4730,4769p' web/app.js`)
+
+[194] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+        if out.live.partial.is_empty() && p.journal.provisional != 0 {
+            out.live.partial = provisional_answer(p)
+            if out.live.tool.is_empty() { out.live.tool = "Verifying…" }
+        }
+        if machine {
+            out.live.turn = job.turn.clone()
+            out.live.model = job.model.name.clone()
+            out.live.progress = safe_result(job.flow.progress)
+            if awaiting_tool(job, rt.uptime) && can_run(rt.db, who, id) && can_run(rt.db, job.who, id) {
+                out.live.dialogs = job.flow.dialogs.clone()
+                out.live.approvalMs = job.waitingSince + APPROVAL_TTL - rt.uptime
+            }
+        }
+    }
+    for p in rt.online {
+        if p.id != id || access(rt.db, p.who, id) == 0 { continue }
+        if (try person(rt.db, p.who)) is .Ok(j) {
+            out.online.push(Peer { id: p.who, name: rt.db.people[j].name.clone(),
+                frame: p.frame.clone(), since: p.since, value: p.value.clone() })
+        }
+    }
+    out
+}
+
+fn presence(mut rt: Runtime, who: u64, id: u64, frame: str, now: u64) {
+    if frame.len() > 48 { return }
+    let current = if access(rt.db, who, id) > 0 { id } else { 0 }
+    let count: u64 = 0
+    for p in mut rt.online {
+        if p.who == who {
+            count += 1
+            if p.frame != frame { continue }
+            if p.id != current { rt.revision += 1; p.since = now; p.value = "null" }
+            p.id = current
+            p.seen = rt.uptime
+            return
+        }
+    }
+    if count >= 24 { return }
+    rt.online.push(Presence { who, id: current, seen: rt.uptime, since: now, frame: frame.clone() })
+    rt.revision += 1
+}
+
+    workspaceUpdate(base, key, 3, previous, options);
+  const first = await read(guest.token);
+  assert.equal(first<truncated omitted_approx_tokens="1093" />      messages.at(-1).role === "user"
+          ? {
+              calls: [
+                {
+(node:12510) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw141/delivery/web/widgets.js is not specified and it do
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw141/delivery/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+## HEAD (no branch)
+ M scripts/build.mjs
+ M src/server.blood
+ M tests/browser.mjs
+ M web/app.js
+ M web/style.css
+?? web/plan.js
+              act +
+              '"' +
+              (kind === name ? ' aria-current="true"' : "") +
+              ">" +
+              label +
+              "</button>",
+          )
+          .join("") +
+        "</nav>"
+      : "") +
+    '<div class="panelbar line">' +
+    (back ? ib(filesTab ? "parent" : "review-back", "Back", "back") : "") +
+    icon(
+      filesTab
+        ? "file"
+        : kind === "changes"
+          ? "git"
+          : kind === "plan"
+            ? "list"
+            : "terminal",
+    ) +
+    '<strong class="ellipsis" title="' +
+    esc(title) +
+    '">' +
+    esc(title) +
+    '</strong><span class="end"></span>' +
+    (kind === "terminal"
+      ? button("term-end", "End terminal", "stop", "", "small danger")
+      : ib("reload-panel", "Refresh", "refresh")) +
+    ib("panel-close", "Close panel", "close") +
+    '</div><div id="panelbody" tabindex="-1"></div>';
+  syncPanel();
+  restoreReading(anchor);
+  $("#panel [data-act=panel-close]").focus();
+  return $("#panelbody");
+}
+// Plan documents can have their own settings. The implementation always
+// runs in the parent session, independent of any unsent composer override.
+function planContext() {
+  const session = item();
+
+[195] tool exec call: await eval(load('onPlan'))("patch",`*** Update File: tests/server.test.mjs
+@@
+-test("operational events are opt-in", async (t) => {
++test("reviewing an adjacent document preserves presence and the authorized projection", async t=>{
++  const {call,api}=await agent(t);
++  const {id}=await call("create",{id:2,kind:"session",name:"Discussion"});
++  const doc=await call("create",{id,kind:"document",name:"Review",text:"A short plan."});
++  const before=await call("state",{id,name:"reader"});
++  const review=await call("state",{id:doc.id,kind:"review",name:"reader"});
++  assert.equal(review.text,"A short plan.");
++  assert.equal(review.revision,before.revision);
++  assert.ok(!review.online.some(p=>p.frame==="reader"));
++  const after=await call("state",{id,name:"reader"});
++  assert.deepEqual(after.online,before.online);
++  const invite=await call("invite",{id:3,role:1});
++  const guest=await api("",{op:"join",token:invite.token,name:"Visitor"});
++  const denied=await api(guest.token,{op:"state",id:doc.id,kind:"review"});
++  assert.equal(denied.selected,0);
++  assert.equal(denied.text,"");
++});
++
++test("operational events are opt-in", async (t) => {`)
+store("testRead03",`async tag=>eval(load("onPlan"))('local',\`BW_BINARY="$PWD/bloodwaffle" node --test --test-name-pattern='reviewing an adjacent' tests/server.test.mjs > ../presence\${tag}.log 2>&1; grep -E "✖|✔|ERR_ASSERTION|Error|!==" ../presence\${tag}.log|cut -c1-144|head -14\`)`)
+await eval(load("testRead03"))("red")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "BW_BINARY=\"$PWD/bloodwaffle\" node --test --test-name-pattern='reviewing an adjacent' tests/server.test.mjs > ../presencered.log 2>&1; grep -E \"✖|✔|ERR_ASSERTION|Error|!==\" ../presencered.log|cut -c1-144|head -14"
+  ],
+  "cwd": "/private/tmp/bw141/plan03",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
