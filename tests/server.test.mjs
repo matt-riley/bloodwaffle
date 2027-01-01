@@ -5786,10 +5786,23 @@ test("context budgeting preserves recent prompts and complete tool pairs without
   }
   const last = seen.at(-1).messages;
   // The first turn is gone. Its request can only appear as an attributed quote.
-  assert(!last.some((m) => m.content === "First prompt"));
-  for (const m of last)
-    if (JSON.stringify(m).includes("First prompt"))
-      assert.match(m.content, /Task as first requested, event \d+/);
+  assert(seen[0].messages.some((m) => m.content === "First prompt"));
+  assert(JSON.stringify(seen[1]).includes('"read_1"'));
+  assert(!JSON.stringify(last).includes('"read_1"'));
+  const first = state.events.find((e) => e.text === "First prompt").id;
+  const quotes = last.filter((m) => JSON.stringify(m).includes("First prompt"));
+  assert.equal(quotes.length, 1);
+  assert(quotes[0].content.startsWith("[Earlier messages from people"));
+  assert.equal(
+    quotes[0].content.split("First prompt").length,
+    2,
+    "Quoted once",
+  );
+  assert(
+    quotes[0].content.includes(
+      `Task as first requested, event ${first}, person 1:\n> First prompt`,
+    ),
+  );
   assert.match(last[0].content, /omitted/i);
   assert.match(last.find((m) => m.role === "tool").content, /shortened/i);
   assert.equal(last.filter((m) => m.role === "tool").length, 2);
