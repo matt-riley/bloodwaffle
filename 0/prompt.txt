@@ -1,0 +1,106 @@
+[234] tool exec call: await eval(load('patch'))(`*** Update File: tests/browser.mjs
+@@
+-test("a rejected link keeps the sign-in form readable and focused with large text", async (t) => {
++test("workspace search separates places and messages, highlights literal matches and rejects stale results", async t=>{
++  const {page,api}=await ownerPage(t);
++  const token=await browserToken(page);
++  const post=async(op,options)=>api(token,{op,...options});
++  const label="Guide <b> & notes";
++  for(const name of ["Design reviews","Distribution"]){
++    const {id}=await post("create",{id:1,kind:"project",name});
++    await post("message",{id,kind:"session",requestId:crypto.randomUUID(),text:label});
++  }
++  await page.getByText("Design reviews",{exact:true}).first().waitFor();
++  await page.getByText("Distribution",{exact:true}).first().waitFor();
++  await click(page,"Search");
++  const query=page.locator("#query");
++  const results=page.locator("#results");
++  const delay=Promise.withResolvers();
++  await page.route("**/api",async route=>{
++    const body=route.request().postDataJSON();
++    if(body.op==="search"&&body.text==="Welcome") await delay.promise;
++    await route.continue();
++  });
++  const first=page.waitForRequest(r=>r.url().endsWith("/api")&&r.postDataJSON().text==="Welcome");
++  try{
++    await query.fill("Welcome");
++    await first;
++    await query.fill("<b>");
++    await results.locator('[role="option"]').nth(3).waitFor();
++    assert.equal(await results.locator("b").count(),0);
++    assert.ok(await results.locator("mark").count()>=4);
++    const places=results.getByRole("group",{name:"Places"});
++    assert.equal(await places.getByRole("option").count(),2);
++    assert.match(await places.innerText(),/Design reviews/);
++    assert.match(await places.innerText(),/Distribution/);
++  }finally{delay.res<truncated omitted_approx_tokens="530" />ompt").fill("Keep my draft");
++  await click(page,"Search");
++  const query=page.locator("#query");
++  await query.fill("> new session");
++  await query.press("Enter");
++  await page.getByRole("dialog",{name:"New session"}).waitFor();
++  await page.keyboard.press("Escape");
++  await page.keyboard.press("Control+k");
++  await query.fill(">changes");
++  await query.press("Enter");
++  await page.locator("#panel .checkoutNote").waitFor();
++  await click(page,"Close panel");
++  await page.locator("#panel").waitFor({state:"hidden"});
++  assert.equal(await page.locator("#prompt").inputValue(),"Keep my draft");
++  const {id}=await api(token,{op:"create",id:2,kind:"session",name:"Direct notebook"});
++  const invite=await api(token,{op:"invite",id,role:1});
++  const guest=await api("",{op:"join",token:invite.token,name:"Visitor"});
++  const peer=await anotherDevice(t,page,base+"/#"+id,guest.token);
++  await click(peer,"Search");
++  const hits=peer.locator("#results"),q=peer.locator("#query");
++  await q.fill(">");
++  await hits.getByRole("option",{name:/Settings/}).waitFor();
++  assert.doesNotMatch(await hits.innerText(),/Files|Changes|New session/);
++  await q.fill("notebook");
++  await hits.getByText(/Direct notebook/).first().waitFor();
++  assert.doesNotMatch(await hits.innerText(),/Workspace/);
++  await api(token,{op:"grant",id,subject:guest.id,role:0});
++  await q.waitFor({state:"detached"});
++  assert.doesNotMatch(await peer.locator("body").innerText(),/Direct notebook/);
++});
++
++test("a rejected link keeps the sign-in form readable and focused with large text", async (t) => {
+`)
+await eval(load('focused'))('workspace search|workspace commands','search-red')
+await eval(load('sh'))(`tail -10 ../shell02prenative.log |cut -c1-136; rg '✖' ../choices02-webkit.log |head -7; sed -n '292,307p;4981,5004p' web/app.js`)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_WEB=\"$PWD/web\" BW_BINARY=\"$PWD/bloodwaffle\"; for engine in chromium webkit; do BW_BROWSER=$engine node --test --test-name-pattern='workspace search|workspace commands' tests/browser.mjs > ../search-red-$engine.log 2>&1 & done; wait"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
