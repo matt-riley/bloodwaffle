@@ -1,0 +1,181 @@
+[282] tool exec call: await eval(load('bash'))("git show --stat --oneline 82ee2d9 | head -24; git diff --stat HEAD...82ee2d9 -- Dockerfile .dockerignore tests/compose.sh compose.yaml docs/hosting.md .github/workflows/release.yml; git diff HEAD...82ee2d9 -- Dockerfile .dockerignore compose.yaml tests/compose.sh | head -90; tail -7 build/image.red; git status --short; git log -3 --oneline 82ee2d9")
+
+[283] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+82ee2d9 fix(release): verify native resources and notices before staging and publication
+ .dockerignore                      |  1 +
+ Dockerfile                         |  6 ++--
+ docs/mac-releases.md               |  6 ++++
+ scripts/check-mac-bundle.sh        |  5 ++-
+ scripts/notices.sh                 | 18 ++++++++--
+ scripts/publish.mjs                | 68 ++++++++++++++++++++++++++++++++++++
+ scripts/sign-macos.mjs             |  4 +--
+ tests/compose.sh                   |  6 ++++
+ tests/publish.test.mjs             | 70 ++++++++++++++++++++++++++++++++++++++
+ tests/signing.test.mjs             | 24 +++++++++++++
+ tests/terminal-dependency.test.mjs | 51 ++++++++++++++++++++++++++-
+ 11 files changed, 249 insertions(+), 10 deletions(-)
+warning: HEAD...82ee2d9: multiple merge bases, using 87766d3a705c1d2e864a086effadcbc90b5e1b1e
+ .dockerignore                 | 1 +
+ .github/workflows/release.yml | 1 +
+ Dockerfile                    | 6 +++---
+ tests/compose.sh              | 6 ++++++
+ 4 files changed, 11 insertions(+), 3 deletions(-)
+warning: HEAD...82ee2d9: multiple merge bases, using 87766d3a705c1d2e864a086effadcbc90b5e1b1e
+diff --git a/.dockerignore b/.dockerignore
+index bfe1b8a..3356cf4 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -12,6 +12,7 @@ web/vendor
+ !scripts/
+ !scripts/assets.mjs
+ !scripts/build.mjs
++!scripts/notices.sh
+ !LICENSE
+ !notices/
+ !notices/**
+diff --git a/Dockerfile b/Dockerfile
+index 093cf1d..a76839f 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -22,7 +22,8 @@ COPY scripts/assets.mjs scripts/build.mjs ./scripts/
+ RUN BLOOD_CPU=generic node scripts/build.mjs
+ COPY LICENSE ./
+ COPY notices ./notices
+-RUN cp /opt/blood/LICENSE notices/Blood-LICENSE && cp /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt web/vendor/LICENSE-* notices/
++COPY scripts/notices.sh ./scripts/
++RUN sh scripts/notices.sh /build/legal
+ COPY tests ./tests
+ RUN --network=none node --test tests/ci-server.mjs tests/sampling.test.mjs
+ 
+@@ -33,8 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
+ ENV HOME=/home/waffle PATH=/opt/bloodwaffle:$PATH
+ RUN install -d -m 0700 -o waffle -g waffle /workspace /home/waffle/.bloodwaffle
+ COPY --from=builder /build/bloodwaffle /opt/bloodwaffle/bloodwaffle
+-COPY --from=builder /build/LICENSE /opt/bloodwaffle/LICENSE
+-COPY --from=builder /build/notices /opt/bloodwaffle/notices
++COPY --from=builder /build/legal/ /opt/bloodwaffle/
+ USER waffle
+ WORKDIR /workspace
+ EXPOSE 8798
+diff --git a/tests/compose.sh b/tests/compose.sh
+index 0e01a66..acec406 100755
+--- a/tests/compose.sh
++++ b/tests/compose.sh
+@@ -22,6 +22,12 @@ docker compose exec -T bloodwaffle sh -ec '
+   test "$(id -u)" != 0
+   test -s "$HOME/.bloodwaffle/site.json"
+   test ! -x /usr/bin/node
++  for source in /opt/bloodwaffle/LICENSE /opt/bloodwaffle/notices/*; do
++    test -s "$source"
++    grep -Fqx -- "----- ${source##*/} -----" /opt/bloodwaffle/NOTICE.txt
++  done
++  test -s /opt/bloodwaffle/notices/Blood-LICENSE
++  test -s /opt/bloodwaffle/notices/LICENSE-xterm
+   echo ready > /workspace/smoke
+ '
+ docker compose stop
+Image listener, health and restart passed on loopback port 8798
+ M .github/workflows/release.yml
+ M docs/hosting.md
+ M tests/compose.sh
+?? tests/direct-image.sh
+82ee2d9 fix(release): verify native resources and notices before staging and publication
+832f26f Merge commit '87766d3' into build/mac-artifact-provenance
+a793e8f build(mac): verify the pinned terminal package, binary and licence inputs
+
+[284] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[285] tool exec call: await eval(load("poll"))(69717,{max_output_tokens:160});await eval(load("patch"))(`*** Add File: scripts/image-health.sh
++#!/bin/sh
++# Follow the current listener. Never interpret a recorded URL as an
++# arbitrary curl destination or inherit a proxy for this loopback request.
++set -eu
++status=$(bloodwaffle status "$@")
++address=\${status%% *}
++case "$address" in
++  http://127.0.0.1:*) port=\${address##*:} ;;
++  *) exit 1 ;;
++esac
++case "$port" in ''|*[!0-9]*) exit 1 ;; esac
++test "$port" -gt 0 && test "$port" -le 65535 || exit 1
++curl --noproxy '*' -fsS --max-time 3 "http://127.0.0.1:$port/health" | grep -qx bloodwaffle
+*** Update File: .dockerignore
+@@
+ !scripts/build.mjs
++!scripts/image-health.sh
+*** Update File: Dockerfile
+@@
+-USER waffle
++COPY --chmod=755 scripts/image-health.sh /opt/bloodwaffle/image-health
++USER waffle
+@@
+-HEALTHCHECK --interval=30s --timeout=4s --start-period=5s --retries=3 CMD curl -fsS http://127.0.0.1:8798/health || exit 1
++HEALTHCHECK --interval=30s --timeout=4s --start-period=5s --retries=3 CMD ["/opt/bloodwaffle/image-health"]
+*** Update File: compose.yaml
+@@
+-    healthcheck:
+-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:\${BLOODWAFFLE_PORT:-8798}/health"]
+`);await eval(load('bash'))("shellcheck scripts/image-health.sh tests/direct-image.sh tests/compose.sh; git diff --check; git status --short; tail -7 build/image.red")
+
+[286] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+[1,"Image listener, health and restart passed on loopback port 8798\nImage on 18797 reached running:unhealthy\n"]
+{}
+ M .dockerignore
+ M .github/workflows/release.yml
+ M Dockerfile
+ M compose.yaml
+ M docs/hosting.md
+ M tests/compose.sh
+?? scripts/image-health.sh
+?? tests/direct-image.sh
+Image listener, health and restart passed on loopback port 8798
+Image on 18797 reached running:unhealthy
+
+[287] tool exec call: await eval(load('patch'))(`*** Update File: scripts/image-health.sh
+@@
+-case "$address" in
+-  http://127.0.0.1:*) port=\${address##*:} ;;
+-  *) exit 1 ;;
+-esac
++port=\${address#http://127.0.0.1:}
++test "$port" != "$address" || exit 1`);await eval(load("docker"))(`sh tests/direct-image.sh >build/image.green 2>&1 || { tail -14 build/image.green; exit 1; }; tail -8 build/image.green`);await eval(load("runbuild"))("git diff --check; actionlint .github/workflows/*.yml; shellcheck script/*.sh scripts/*.sh tests/*.sh; git status --short; tail -7 build/image.green",{yield_time_ms:1000})
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "set -o pipefail; sh tests/direct-image.sh >build/image.green 2>&1 || { tail -14 build/image.green; exit 1; }; tail -8 build/image.green"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/verified-builds",
+  "environment_id": "local",
+  "justification": "Can I build and run isolated disposable Docker fixtures to verify default and custom ports, health and persistence, then remove only their own resources?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
