@@ -1,0 +1,139 @@
+[341] tool wait call: {"cell_id":"g8:680"}
+
+[342] tool wait result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[52640676651,0,[["Verify published archives and prepare the Mac cask","queued",[],162901431951]]]
+[[249,8,0],[250,9,0],[252,7,2],[253,8,0],[255,5,0],[256,8,0],[257,6,0,["cancelled",162898595600]],[258,6,1],[259,7,0],[260,5,0],[261,5,0],[262,5,0],[263,5,0],[264,3,2],[265,3,3]]
+[268,"b37a86a","open",true,null,"Mac host build",52643756698,"queued",null]
+[268,"b37a86a","open",true,null,"Workspace storage benchmark",52643756643,"in_progress",null]
+[268,"b37a86a","open",true,null,"CI and release",52643757054,"queued",null]
+[267,"103e249","open",true,null,"Workspace storage benchmark",52643633735,"in_progress",null]
+[267,"103e249","open",true,null,"Mac host build",52643633784,"queued",null]
+[267,"103e249","open",true,null,"CI and release",52643634345,"queued",null]
+[269,"fbb0a68","open",true,null,"Mac host build",52643768101,"queued",null]
+[269,"fbb0a68","open",true,null,"CI and release",52643768570,"queued",null]
+[269,"fbb0a68","open",true,null,"Workspace storage benchmark",52643768054,"in_progress",null]
+
+[343] tool exec call: store("runmap",{...load('runmap'),267:52643634345,268:52643757054,269:52643768570});await eval(load('sh'))(`head -59 .github/workflows/homebrew.yml;head -25 .github/workflows/release.yml; head -25 .github/workflows/mac-host.yml;git status --short|head -14;git worktree list |wc -l;git show 103e249:tests/worker_barrier_tests.blood |rg -n 'shell|policy|\\.BeforeShell' |head -9;git show 103e249:tests/fixture.mjs|rg -n 'env|--no-login' |head -5`)
+
+[344] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+name: Homebrew
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-bloodwaffle
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify published archives and prepare the Mac cask
+    if: github.repository == 'matt-riley/bloodwaffle' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-latest
+    timeout-minutes: 10
+    outputs:
+      cask: ${{ steps.prepare.outputs.cask }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/publish.mjs
+            scripts/homebrew.mjs
+            scripts/sign-macos.mjs
+      - name: Check latest tag, commit, Mac signatures and release checksums
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --dir dist --pattern 'bloodwaffle_*.tar.gz' --pattern checksums.txt
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > history.json
+          node scripts/homebrew.mjs history.json < latest.json > bloodwaffle-app.rb
+          ruby -c bloodwaffle-app.rb
+          echo "cask=$(base64 < bloodwaffle-app.rb | tr -d '\n')" >> "$GITHUB_OUTPUT"
+
+  formula:
+    name: Publish CLI formula
+    needs: verify
+    uses: matt-riley/matt-riley-ci/.github/workflows/homebrew-formula.yml@b5ba1a0ee1fb7da54986b56459115f478600bbfa # v4.3.2
+    with:
+      tag: ${{ github.ref_name }}
+      tap-repo: matt-riley/homebrew-tools
+      formula-name: bloodwaffle
+      class-name: Bloodwaffle
+      desc: Self-host<truncated omitted_approx_tokens="17" />license: MIT
+      binary: bloodwaffle
+      archive-x86_64-macos: bloodwaffle_darwin_amd64.tar.gz
+      archive-aarch64-macos: bloodwaffle_darwin_arm64.tar.gz
+      archive-x86_64-linux: bloodwaffle_linux_amd64.tar.gz
+      archive-aarch64-linux: bloodwaffle_linux_arm64.tar.gz
+name: CI and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        type: string
+        description: Run on main with the full commit of a tagged draft to rebuild. Leave empty for normal CI.
+        required: false
+
+concurrency:
+  # A stale push can wait for an exact-commit rebuild on main. Its child
+  # must run in another group. Publication itself is serialized below.
+  group: bloodwaffle-${{ inputs.release_sha && github.ref == 'refs/heads/main' && 'tagged-rebuilds' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  request:
+name: Mac host build
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mac-host.yml'
+      - 'mise.toml'
+      - 'scripts/mac.sh'
+      - 'scripts/build.mjs'
+      - 'tests/mac-rebuild.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-host-${{ github.ref }}
+  cancel-in-progress: true
+
+# Archive builds use an explicit cross-target. Exercise the local default
+# on a real Intel host when the build scripts change.
+jobs:
+  # Blood 0.0.23 only publishes a macOS compiler for Apple silicon. Cross-build
+  # the compiler, then create its sealed standard library on the Intel runner.
+  compiler:
+    name: Bootstrap the Intel Blood compiler
+    runs-on: macos-latest
+?? .pi/
+      52
+fatal: path 'tests/worker_barrier_tests.blood' does not exist in '103e249'
+14:      env: {
+15:        PATH: process.env.PATH,
+61:    executable = process.env.BW_BINARY,
+203:  const env = {
+212:      env,
