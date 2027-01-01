@@ -48,17 +48,23 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         check_revision(seen, path, expected, true, delivered)?
         reject_placeholder(text)?
         let prior: Vec<str> = []
+        let baseline: Vec<str> = []
+        let known = true
+        let written = std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone()
         if expected == "missing" {
+            baseline = review_baseline_entries("", written)
             create_project(opts.folder, path, text)?
         } else {
-            if opts.coding.read { prior = debug_lines(current.text) }
+            if opts.coding.read {
+                prior = debug_lines(current.text)
+                baseline = review_baseline_entries(current.text, written)
+            } else if review_file(written) { known = false }
             replace_project(path, current.text, text)?
         }
         let hash = fingerprint(text)
         remember_file(mut seen, path, hash)
-        let written = std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone()
         mark_change(mut gate, written, expected, hash, true, true, "high")
-        mark_edit(mut gate, written, expected, hash, prior)
+        mark_edit(mut gate, written, expected, hash, prior, baseline, known, "high")
         return FileResult { text: "Wrote ${text.len()} bytes to $label", written }
     }
     if call.name == "read" || call.name == "edit" {
@@ -94,8 +100,12 @@ fn run_tool(call: Call, opts: Settings, dir: str, mut seen: Vec<Observation>, mu
         let hash = fingerprint(updated)
         remember_file(mut seen, path, hash)
         let written = std.text.strip_prefix(path, "${opts.folder}/") ?? label.clone()
+        let baseline: Vec<str> = []
+        let known = true
+        if opts.coding.read { baseline = review_baseline_entries(original, written) }
+        else if review_file(written) { known = false }
         mark_change(mut gate, written, expected, hash, true, true, "high")
-        mark_edit(mut gate, written, expected, hash, debug_lines(original))
+        mark_edit(mut gate, written, expected, hash, debug_lines(original), baseline, known, "high")
         return FileResult { text: "Edited $label", written }
     }
     fail invalid("Unknown tool.")

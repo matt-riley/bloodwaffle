@@ -136,12 +136,73 @@ function verificationSummary(event) {
         const staticOnly =
           parsed.result === "static_only" ||
           (Array.isArray(parsed.staticOnly) && parsed.staticOnly.length > 0);
+        const text = (value) => (typeof value === "string" ? value : "");
+        const checks = Array.isArray(parsed.checks)
+          ? parsed.checks.flatMap((entry) =>
+              entry && typeof entry === "object" && !Array.isArray(entry)
+                ? [
+                    {
+                      command: text(entry.command),
+                      kind: text(entry.kind),
+                      outcome: text(entry.outcome),
+                      scope: text(entry.scope),
+                      source: text(entry.source),
+                      reason: text(entry.reason),
+                      matched: text(entry.matched),
+                    },
+                  ]
+                : [],
+            )
+          : [];
+        const suggestions = Array.isArray(parsed.suggestions)
+          ? parsed.suggestions.flatMap((entry) =>
+              entry && typeof entry === "object" && !Array.isArray(entry)
+                ? [
+                    {
+                      path: text(entry.path),
+                      command: text(entry.command),
+                      kind: text(entry.kind),
+                      source: text(entry.source),
+                      reason: text(entry.reason),
+                    },
+                  ]
+                : [],
+            )
+          : [];
+        const review = Array.isArray(parsed.review)
+          ? parsed.review.flatMap((entry) =>
+              entry &&
+              typeof entry === "object" &&
+              !Array.isArray(entry) &&
+              text(entry.rule)
+                ? [
+                    {
+                      path: text(entry.path),
+                      line:
+                        Number.isSafeInteger(entry.line) && entry.line > 0
+                          ? entry.line
+                          : 0,
+                      rule: text(entry.rule),
+                      detail: text(entry.detail),
+                      confidence: text(entry.confidence) || "high",
+                    },
+                  ]
+                : [],
+            )
+          : [];
         return {
           result: parsed.result,
           evidence: parsed.evidence,
           failed,
           staticOnly,
-          incomplete: parsed.incomplete === true || failed || staticOnly,
+          checks,
+          suggestions,
+          review,
+          incomplete:
+            parsed.incomplete === true ||
+            failed ||
+            staticOnly ||
+            review.length > 0,
         };
       }
     } catch {
@@ -151,7 +212,7 @@ function verificationSummary(event) {
   const text = event.text ?? "";
   const failed = /^Failed · /m.test(text);
   const gap =
-    /^(Unverified · |No tests ran · |Exited successfully, test count unknown · |No recognised check · |Review debug markers · |Partial scan\.)/m.test(
+    /^(Unverified · |No tests ran · |Exited successfully, test count unknown · |No recognised check · |Review debug markers · |Review warning · |Partial scan\.)/m.test(
       text,
     );
   return {
@@ -159,6 +220,9 @@ function verificationSummary(event) {
     evidence: "none",
     failed,
     staticOnly: false,
+    checks: [],
+    suggestions: [],
+    review: [],
     incomplete: failed || gap,
   };
 }
@@ -319,6 +383,9 @@ export function turnReview(snapshot, row) {
     failed,
     incomplete,
     reports,
+    checks: summaries.flatMap((s) => s.checks ?? []),
+    suggestions: summaries.flatMap((s) => s.suggestions ?? []),
+    review: summaries.flatMap((s) => s.review ?? []),
     drift,
     changes,
     run,

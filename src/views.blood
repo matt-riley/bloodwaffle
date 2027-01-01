@@ -301,6 +301,10 @@ struct Sharing {
     trusted: bool = false
     coding: Coding = Coding {}
     effective: Coding = Coding {}
+    checks: Vec<CheckRecipe> = []
+    effectiveChecks: Vec<CheckListing> = []
+    checksActive: bool = false
+    checksError: str = ""
     rows: Vec<AccessRow> = []
     invites: Vec<Pending> = []
     folder: str = ""
@@ -328,6 +332,12 @@ fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
         out.coding = db.places[i].coding
         out.trusted = db.places[i].trusted
         out.effective = inherited_settings(db, id, "").coding
+        out.checks = db.places[i].checks.clone()
+        let inherited = inherited_settings(db, id, "")
+        let (listings, why) = check_listings(inherited.checks, inherited.trusted)
+        out.checksError = why.clone()
+        out.effectiveChecks = listings
+        out.checksActive = inherited.trusted && why.is_empty()
         out.folder = db.places[i].folder.clone()
         out.model = db.places[i].model.clone()
         let parent = db.places[i].parent

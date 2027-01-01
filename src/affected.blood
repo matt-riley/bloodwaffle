@@ -1,0 +1,243 @@
+namespace bloodwaffle
+
+// Follow local source imports from a changed file to tests and callers. The
+// result is deliberately incomplete when a scan limit, unresolved local path
+// or dynamic import prevents proving the full reachable set.
+@derive(std.Json)
+struct AffectedSuggestion {
+    path: str
+    kind: str
+    command: str = ""
+    reason: str
+    chain: Vec<str> = []
+    identity: str = ""
+}
+
+struct AffectedCandidate {
+    path: str
+    kind: str
+    distance: u64
+    command: str = ""
+    reason: str
+    chain: Vec<str> = []
+    identity: str = ""
+}
+
+struct AffectedEdge { from: str, to: str }
+struct AffectedNode { path: str, chain: Vec<str> }
+
+struct AffectedResult {
+    items: Vec<AffectedSuggestion> = []
+    partial: bool = false
+    reason: str = ""
+    fallback: str = ""
+    target: str = ""
+}
+
+fn affected_reason(mut list: Vec<str>, text: str) {
+    if list.len() >= 4 || text.is_empty() || list.contains(text) { return }
+    list.push(text.clone())
+}
+
+fn affected_is_test(path: str) -> bool {
+    let name = command_name(path)
+    if is_test_filename(name, false) { return true }
+    for part in path.split("/") {
+        match std.text.lower(part) {
+            "test" | "tests" | "__tests__" | "spec" | "specs" => return true
+            _ => {}
+        }
+    }
+    false
+}
+
+fn affected_candidate(mut list: Vec<AffectedCandidate>, item: AffectedCandidate) {
+    for i in 0..list.len() {
+        if list[i].path != item.path { continue }
+        let replace = item.distance < list[i].distance ||
+            (item.distance == list[i].distance && item.kind == "test" && list[i].kind != "test")
+        if replace { list[i] = item.clone() }
+        return
+    }
+    if list.len() < 128 { list.push(item.clone()) }
+}
+
+fn affected_dynamic(row: SourceRow) -> bool {
+    let w = row.words
+    for i in 0..w.len() {
+        if w[i] == "import" && i+1 < w.len() && w[i+1] == "(" { return true }
+        if w[i] == "require" && i+1 < w.len() && w[i+1] == "(" && row.module.is_empty() { return true }
+    }
+    false
+}
+
+fn affected_alias(module: str) -> bool {
+    module.starts_with("@/") || module.starts_with("~/") || module.starts_with("#") ||
+        module.starts_with("~") || module.starts_with("@@/")
+}
+
+fn affected_private(path: str) -> bool {
+    for part in path.split("/") {
+        if secret_name(part) || skip_entry(part) { return true }
+    }
+    false
+}
+
+fn affected_analysis(targets: Vec<str>, c: Catalog, opts: Settings, dir: str,
+    cancelled: std.sync.Atomic<bool>) -> AffectedResult needs { Native, std.sys.Fs } {
+    let reasons: Vec<str> = []
+    let partial = false
+    let wanted: Vec<str> = []
+    let fallbackPaths: Vec<str> = []
+    let target = ""
+    for raw in targets {
+        let path = std.text.strip_prefix(raw.trim(), "./") ?? raw.trim().clone()
+        if path.is_empty() || path.starts_with("/") || path.contains("..") ||
+            path.split("/").contains("..") || path.contains("\u{0}") || affected_private(path) {
+            affected_reason(mut reasons, "The changed path is missing or excluded.")
+            partial = true
+            continue
+        }
+        if target.is_empty() { target = path.clone() }
+        if !c.folders.contains(path) && !fallbackPaths.contains(path) { fallbackPaths.push(path.clone()) }
+        if !c.files.contains(path) {
+            if c.folders.contains(path) { affected_reason(mut reasons, "Affected analysis needs a file path.") }
+            else { affected_reason(mut reasons, "The changed path is missing or excluded.") }
+            partial = true
+            continue
+        }
+        if !wanted.contains(path) { wanted.push(path.clone()) }
+    }
+    if c.partial { partial = true; affected_reason(mut reasons, "The project scan is incomplete.") }
+    let candidates: Vec<AffectedCandidate> = []
+    let edges: Vec<AffectedEdge> = []
+    if !opts.coding.read && !wanted.is_empty() { partial = true; affected_reason(mut reasons, "File reading is disabled.") }
+    let supported = false
+    if !wanted.is_empty() {
+        let unsupported = false
+        for path in wanted {
+            let lang = language(path)
+            if lang == "TypeScript" || lang == "JavaScript" { supported = true } else { unsupported = true }
+        }
+        if unsupported { partial = true; affected_reason(mut reasons, "No import graph is available for this language.") }
+    }
+    if opts.coding.read && supported {
+        let scan = ScanCoverage { partial: c.partial }
+        let files: u64 = 0
+        let bytes: u64 = 0
+        let stop = false
+        for file in c.files {
+            if cancelled.load(.Relaxed) {
+                partial = true; affected_reason(mut reasons, "The import graph scan was cancelled."); stop = true; break
+            }
+            let lang = language(file)
+            if lang != "TypeScript" && lang != "JavaScript" { continue }
+            if files >= SCAN_FILES { partial = true; affected_reason(mut reasons, "The import graph scan reached its file limit."); stop = true; break }
+            files += 1
+            let .Some(body) = covered_text(mut scan, opts.folder, file, dir) else { continue }
+            bytes += body.len()
+            if bytes > SCAN_BYTES { partial = true; affected_reason(mut reasons, "The import graph scan reached its size limit."); stop = true; break }
+            let parser = SourceParser { lexer: SourceLex {} }
+            for line in body.lines() {
+                if cancelled.load(.Relaxed) {
+                    partial = true; affected_reason(mut reasons, "The import graph scan was cancelled."); stop = true; break
+                }
+                let row = parse_line(mut parser, line, lang)
+                if affected_dynamic(row) { partial = true; affected_reason(mut reasons, "Dynamic imports make the reach incomplete.") }
+                if !row.importing || row.module.is_empty() { continue }
+                let raw = row.module.clone()
+                if raw.starts_with(".") {
+                    let module = import_path(row, file)
+                    if module.starts_with("../") || module.starts_with("/") {
+                        partial = true; affected_reason(mut reasons, "A local import points outside the scanned project.")
+                        continue
+                    }
+                    let targetFile = module_file(c, module)
+                    if targetFile.is_empty() {
+                        partial = true; affected_reason(mut reasons, "Some local imports could not be resolved to a project file.")
+                        continue
+                    }
+                    if targetFile != file {
+                        edges.push(AffectedEdge { from: file.clone(), to: targetFile })
+                        if edges.len() >= 32768 { partial = true; affected_reason(mut reasons, "The import graph scan reached its edge limit."); stop = true; break }
+                    }
+                } else if affected_alias(raw) {
+                    partial = true; affected_reason(mut reasons, "Path aliases make the import graph incomplete.")
+                }
+            }
+            if stop { break }
+            if parser.limited { partial = true; affected_reason(mut reasons, "The source parser reached its limit.") }
+        }
+        if scan.partial { partial = true; affected_reason(mut reasons, "Some project files could not be read.") }
+        if !stop {
+            for path in wanted {
+                if affected_is_test(path) {
+                    let chain: Vec<str> = [path.clone()]
+                    affected_candidate(mut candidates, AffectedCandidate { path: path.clone(), kind: "test",
+                        distance: 0, reason: "Changed test file.", chain })
+                }
+                let seen: Vec<str> = [path.clone()]
+                let frontier: Vec<AffectedNode> = [AffectedNode { path: path.clone(), chain: [path.clone()] }]
+                let depth: u64 = 0
+                while !frontier.is_empty() && depth < 8 {
+                    depth += 1
+                    let next: Vec<AffectedNode> = []
+                    for node in frontier {
+                        if cancelled.load(.Relaxed) {
+                            partial = true; affected_reason(mut reasons, "The import graph scan was cancelled."); break
+                        }
+                        for edge in edges {
+                            if edge.to != node.path || seen.contains(edge.from) { continue }
+                            seen.push(edge.from.clone())
+                            let chain: Vec<str> = [edge.from.clone()]
+                            for item in node.chain { chain.push(item.clone()) }
+                            let kind = if affected_is_test(edge.from) { "test" } else { "caller" }
+                            let reason = if kind == "test" { "Affected test imports the changed file." }
+                                else { "Imports the changed file through a local import chain." }
+                            affected_candidate(mut candidates, AffectedCandidate { path: edge.from.clone(),
+                                kind, distance: depth, reason, chain: chain.clone() })
+                            if next.len() < 4096 { next.push(AffectedNode { path: edge.from.clone(), chain }) }
+                        }
+                    }
+                    frontier = next
+                }
+                if !frontier.is_empty() {
+                    partial = true; affected_reason(mut reasons, "The import graph reached its depth limit.")
+                }
+            }
+        }
+    }
+    let fallback = ""
+    if opts.coding.read && !fallbackPaths.is_empty() {
+        let hasTest = for item in candidates {
+            if item.kind == "test" { break true }
+        } else { false }
+        if partial || !hasTest {
+            for path in fallbackPaths {
+                let hint = check_hint(path, c.files, opts.checks, opts.trusted)
+                if hint.is_empty() { continue }
+                let matched = match_check(hint, path, c.files, opts.checks, opts.trusted)
+                let reason = if matched.reason.is_empty() { "Fallback check for the changed file." } else { matched.reason.clone() }
+                if fallback.is_empty() { fallback = hint.clone() }
+                affected_candidate(mut candidates, AffectedCandidate { path: path.clone(), kind: "fallback",
+                    distance: 0, command: hint, reason, chain: [path.clone()], identity: matched.identity })
+            }
+        }
+    }
+    candidates.sort_by_key { item => "${item.distance}|${item.path}" }
+    let items: Vec<AffectedSuggestion> = []
+    for item in candidates {
+        if items.len() >= 12 { partial = true; affected_reason(mut reasons, "Only the nearest affected files are shown."); break }
+        let command = item.command.clone()
+        let identity = item.identity.clone()
+        if command.is_empty() {
+            let hint = check_hint(item.path, c.files, opts.checks, opts.trusted)
+            let matched = match_check(hint, item.path, c.files, opts.checks, opts.trusted)
+            command = if hint.is_empty() || matched.kind != "project tests" { "" } else { hint.clone() }
+            identity = matched.identity.clone()
+        }
+        items.push(AffectedSuggestion { path: item.path.clone(), kind: item.kind.clone(), command,
+            reason: item.reason.clone(), chain: item.chain.clone(), identity })
+    }
+    AffectedResult { items, partial, reason: std.text.join(reasons, " "), fallback, target }
+}
