@@ -1312,6 +1312,8 @@ async function refresh(force = false, route = null) {
     const lost = purgeRevoked(next);
     if (route || selected !== next.selected || state?.folder !== next.folder)
       knownChanges.clear();
+    if (state && suggestionScope(state) !== suggestionScope(next))
+      clearSuggestions();
     if (route || selected !== next.selected) {
       clearCopy();
       clearToast();
@@ -3886,7 +3888,12 @@ prompt.onkeydown = (e) => {
       highlight(e.key === "ArrowDown" ? 1 : -1);
       return;
     }
-    if (choicesAtCursor.length && (e.key === "Tab" || e.key === "Enter")) {
+    // A spelling hint starts unselected, so Enter and Tab keep their meaning.
+    if (
+      choicesAtCursor.length &&
+      highlighted >= 0 &&
+      (e.key === "Tab" || e.key === "Enter")
+    ) {
       e.preventDefault();
       run(() => selectSuggestion(highlighted));
       return;
@@ -9162,9 +9169,49 @@ function clearSuggestions() {
   prompt.setAttribute("aria-expanded", "false");
   prompt.removeAttribute("aria-activedescendant");
 }
+// Project settings, including trust, update the project row. Access and folder
+// changes alter the same key, so an open list cannot outlive either.
+function suggestionScope(source) {
+  let place = source.byId.get(source.selected);
+  while (place && place.kind !== "project")
+    place = source.byId.get(place.parent);
+  return source.folder + "\n" + (place?.id || 0) + "\n" + (place?.updated || 0);
+}
+// One insertion, deletion, substitution or adjacent swap, ignoring case.
+function nearName(a, b) {
+  a = a.toLowerCase();
+  b = b.toLowerCase();
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return (
+    a.slice(i + 1) === b.slice(i + 1) ||
+    a.slice(i) === b.slice(i + 1) ||
+    a.slice(i + 1) === b.slice(i) ||
+    (a[i] === b[i + 1] &&
+      a[i + 1] === b[i] &&
+      a.slice(i + 2) === b.slice(i + 2))
+  );
+}
+const sourceLabels = { project: "Project" };
+const sourceLabel = (source = "project") => sourceLabels[source] || source;
+const knownCommands = ["plan", "inspect"];
+// A lone first path segment looks like a command. Never correct common roots.
+const pathRoots =
+  /^(?:applications|bin|boot|dev|etc|home|lib|library|media|mnt|opt|private|proc|root|run|sbin|srv|sys|system|tmp|users|usr|var|volumes)$/i;
+function spellingHints(text, caret, names) {
+  const match = /^([/@])([a-z0-9][\w.-]{2,119})(?=\s|$)/i.exec(text);
+  // Wait for the whole token, so choosing a name replaces all of it.
+  if (match?.[0].length !== caret) return [];
+  const [, prefix, name] = match;
+  if (prefix === "/" && (knownCommands.includes(name) || pathRoots.test(name)))
+    return [];
+  return names.filter((other) => nearName(name, other)).slice(0, 3);
+}
 function highlight(step) {
-  const rows = $("#mentions").children;
+  const rows = $("#mentions").querySelectorAll("button");
   if (!rows.length) return;
+  if (highlighted < 0 && step < 0) highlighted = 0;
   highlighted = (highlighted + step + rows.length) % rows.length;
   [...rows].forEach((el, i) => {
     el.classList.toggle("chosen", i === highlighted);
@@ -9209,51 +9256,75 @@ prompt.addEventListener("input", () => {
             (p) => p.kind === "document" && p.active,
           ))
             picks.push({ ...d, description: "Attach document" });
-        choicesAtCursor = picks
-          .filter(
-            (c) =>
-              (c.kind === "template") === (prefix === "/") &&
-              (c.kind !== "skill" || pos === 0) &&
-              c.name.toLowerCase().includes(term),
-          )
-          .slice(0, 12);
+        const eligible = picks.filter(
+          (c) =>
+            (c.kind === "template") === (prefix === "/") &&
+            (c.kind !== "skill" || pos === 0),
+        );
+        choicesAtCursor = eligible.filter((c) =>
+          c.name.toLowerCase().includes(term),
+        );
+        const unknown = !choicesAtCursor.length;
+        if (unknown && pos === 0) {
+          const commands = eligible.filter((c) => c.kind !== "document");
+          const near = spellingHints(
+            prompt.value,
+            value.length,
+            commands.map((c) => c.name),
+          );
+          choicesAtCursor = commands.filter((c) => near.includes(c.name));
+        }
         mentionStart = pos;
-        highlighted = 0;
+        highlighted = unknown ? -1 : 0;
         const box = $("#mentions");
+        const missing =
+          prefix === "/" ? "No matching commands" : "No matching mentions";
+        const capped = picks.some((c) => c.capped)
+          ? '<p role="status">First 100 project entries. Others are not listed.</p>'
+          : "";
         if (!choicesAtCursor.length) {
-          box.innerHTML =
-            '<p role="status">' +
-            (prefix === "/" ? "No matching commands" : "No matching mentions") +
-            "</p>";
+          box.innerHTML = '<p role="status">' + missing + "</p>" + capped;
           box.hidden = false;
           prompt.setAttribute("aria-expanded", "true");
           return;
         }
-        box.innerHTML = choicesAtCursor
-          .map(
-            (c, i) =>
-              '<button type="button" class="row" data-act="suggestion" data-id="' +
-              i +
-              '" id="pick' +
-              i +
-              '" role="option" tabindex="-1">' +
-              icon(
-                c.kind === "document"
-                  ? "file"
-                  : c.kind === "template"
-                    ? "chat"
-                    : "terminal",
-              ) +
-              '<div class="user">' +
-              ell(prefix + c.name) +
-              '<small class="ellipsis">' +
-              esc(c.description) +
-              "</small></div></button>",
-          )
-          .join("");
+        box.innerHTML =
+          (unknown
+            ? '<p role="status">' + missing + ". Did you mean?</p>"
+            : "") +
+          choicesAtCursor
+            .map(
+              (c, i) =>
+                '<button type="button" class="row" data-act="suggestion" data-id="' +
+                i +
+                '" id="pick' +
+                i +
+                '" role="option" aria-selected="false" tabindex="-1" title="' +
+                esc(c.path || "") +
+                '">' +
+                icon(
+                  c.kind === "document"
+                    ? "file"
+                    : c.kind === "template"
+                      ? "chat"
+                      : "terminal",
+                ) +
+                '<div class="user">' +
+                ell(prefix + c.name) +
+                '<small class="ellipsis">' +
+                esc(
+                  c.kind === "document"
+                    ? c.description
+                    : sourceLabel(c.source) +
+                        (c.description ? " · " + c.description : ""),
+                ) +
+                "</small></div></button>",
+            )
+            .join("") +
+          capped;
         box.hidden = false;
         prompt.setAttribute("aria-expanded", "true");
-        highlight(0);
+        if (!unknown) highlight(0);
       }),
     90,
   );
