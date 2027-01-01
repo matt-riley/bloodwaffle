@@ -1,0 +1,142 @@
+[182] tool exec call: await eval(load("onPlan"))('replacePart','web/app.js','async function showPlan() {','async function panelError(el, error) {',String.raw`// Plan documents can have their own settings. The implementation always
+// runs in the parent session, independent of any unsent composer override.
+function planContext(){
+  const session=item();
+  const plan=planDocument();
+  if(!worker(session)||!plan)return;
+  return JSON.stringify([instance,session.id,session.name,session.running,plan.id,plan.version,plan.role,destination(state)]);
+}
+async function showPlan() {
+  const plan = planDocument();
+  if (!plan || !worker(item())) return;
+  const context=planContext();
+  closePanel(true);
+  const el = panelBase("plan", "Plan · v" + plan.version);
+  el.textContent = "Reading plan…";
+  try {
+    const snapshot = await api("state", { id: plan.id });
+    if (!el.isConnected) return;
+    const doc=snapshot.rows.find(r=>r.id===plan.id);
+    if (
+      snapshot.selected !== plan.id ||
+      snapshot.instance !== instance ||
+      doc?.parent!==selected || doc.version!==plan.version ||
+      context!==planContext()
+    ) {
+      el.textContent =
+        "This plan changed. Refresh to see the current revision.";
+      return;
+    }
+    const approve=snapshot.actions.find(a=>a.op==="approve-plan"&&a.id===selected&&a.subject===plan.id&&a.version===plan.version);
+    const revise=state.actions.find(a=>a.op==="compose"&&a.subject===plan.id&&a.version===plan.version);
+    const exit=state.actions.find(a=>a.op==="cancel-plan");
+    let stale=false;
+    const view=planView={
+      snapshot,
+      current:()=>!stale && view===planView && el.isConnected && context===planContext(),
+      invalidate(){
+        if(stale||!el.isConnected)return;
+        stale=true;
+        const status=el.querySelector(".planStatus");
+        status.textContent="T<truncated omitted_approx_tokens="254" />       review.focus({preventScroll:true});
+        reviewApproval(approve,null,view);
+      }
+    };
+    planSources(el.querySelector(".planSources"),plan,snapshot.text,version=>api("history",{id:plan.id,version}),view.current);
+  } catch (error) {
+    await panelError(el, error);
+  }
+}`)
+await eval(load("onPlan"))("append","web/style.css",`
+.planStatus, .planSources, .planActions, .planLinks {
+  overflow-wrap:anywhere;
+  padding: 6px 4px;
+}
+.planStatus {
+  color:var(--secondary);
+  font-size:0.875rem;
+}
+.planStatus.stale {
+  color:var(--attention);
+  background:var(--attentionBg);
+}
+.planActions,.planLinks {flex-wrap:wrap}
+.planActions button, .planLinks button {
+  max-width:100%;
+  white-space:normal;
+}
+.planActions [data-act="review-plan"] {
+  font-weight:650;
+  border-color:currentColor;
+}
+.planSources {
+  container-type:inline-size;
+  font-size:0.875rem;
+  margin-bottom:12px;
+}
+.planSources summary {
+  cursor:pointer;
+  line-height:var(--control-size);
+  font-weight:600;
+}
+.planSources details {
+  border-block-start:1px solid var(--line);
+}
+.planSources select {width:auto; max-width:100%}
+.planVersions {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:12px;
+  margin-block:8px;
+}
+@container (min-width:40rem) {
+  .planVersions {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+#panelbody .planSources pre, .decisionEvidence .planSource {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  background: var(--subtle);
+  max-height: min(42vh, 30rem);
+  overflow:auto;
+  padding:8px;
+  margin-block:8px;
+}
+`)
+await eval(load("onPlan"))("sh",`node_modules/.bin/prettier --write web/{plan.js,app.js,style.css} tests/browser.mjs; git diff --stat; tail -4 ../read03build.log|cut -c1-136; rg -n 'planView|sessionName = row' web/app.js`)
+await eval(load("onPlan"))('focused',"the plan pane compares|review destinations keep","plan03a")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_WEB=\"$PWD/web\" BW_BINARY=\"$PWD/bloodwaffle\"; for engine in chromium webkit; do BW_BROWSER=$engine node --test --test-name-pattern='the plan pane compares|review destinations keep' tests/browser.mjs > ../plan03a-$engine.log 2>&1 & done; wait"
+  ],
+  "cwd": "/private/tmp/bw141/plan03",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
