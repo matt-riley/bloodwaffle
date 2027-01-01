@@ -1,0 +1,268 @@
+[163] tool exec call: store("macPack04",`async(dir,tag,test)=>eval(load('local'))(load("toolenv")+\` cd \${dir}; npm run build:mac > ../\${tag}.build.log 2>&1 && node --test --test-name-pattern='\${test}' tests/mac-interactions.mjs > ../\${tag}.case.log 2>&1; ok=$?; rg -m 5 'warning:|error:' ../\${tag}.build.log|cut -c1-170; tail -12 ../\${tag}.case.log|cut -c1-170;exit $ok\`)`)
+await eval(load('sh'))(`tail -10 ../macdock04green.log |cut -c1-130; head -97 mac/Swift/Views/WorkspaceView.swift; rg -n 'fileEditor|canNavigate|editing|showChanges|focusComposer|fileRevision|approve\\(' mac/Swift/Stores/WorkspaceStore.swift|head -60; rg -n 'fileEditor|keyboardShortcut|visible|travel\\(|checkFiles|editorFocused' mac/Swift/Views/ProjectFileEditor.swift|head -40; sed -n '45,94p' mac/Swift/Views/WorkspaceWork.swift; rg -n 'fixtureTarget|func verifyWorkspacePanes|func verifySplit' mac/Swift/App/BundleInteraction.swift|tail -12`)
+
+[164] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+(node:63250) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw141/work04/web/widgets.js is not specifi
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw141/work04/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+import SwiftUI
+
+struct WorkspaceView: View {
+    @Bindable var store: WorkspaceStore
+    @State private var searchFocus = WorkspaceFocus()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let warning = store.offline ?? store.snapshot?.storageWarning {
+                HStack {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                    Spacer()
+                    if store.canSkipRestore { Button("Skip Restore") { store.skipRestore() } }
+                    if !store.expired { Button("Retry") { store.refresh() } }
+                }.padding(10).foregroundStyle(Reading.attention).background(Reading.attentionBg)
+            }
+            if store.fileEditor == nil { RestoreNotice(store: store) }
+            if !store.unsentRequests.isEmpty { UnsentRequests(store: store) }
+            if let state = store.snapshot {
+                GeometryReader { proxy in
+                    let layout = store.geometry.placement(width: proxy.size.width, files: store.showingPane)
+                    HStack(spacing: 0) {
+                        if layout.sidebar > 0 {
+                            Sidebar(store: store, rows: state.rows, create: { WorkspaceCommand.newSession.perform(in: store) })
+                                .frame(width: layout.sidebar)
+                                .accessibilityElement(children: .contain)
+                                .accessibility<truncated omitted_approx_tokens="2726" />           ProjectBrowser(store: store, id: state.selected, folder: state.folder)
+                                        .id(state.folder.pathBytes)
+                                        .fixtureTarget(showingReview ? "files" : "hiddenFiles")
+                                }
+                            }
+                            .frame(width: switching ? layout.work : layout.review)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel(paneName)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .opacity(showingReview ? 1 : 0)
+                        .allowsHitTesting(showingReview)
+                        .disabled(!showingReview)
+                        .accessibilityHidden(!showingReview)
+                    }
+                }
+                if !showingConversation, let decision = state.pendingDecision {
+                    ApprovalPrompt(store: store, state: state).id(decision.id)
+                }
+            }
+            .frame(minHeight: 240, maxHeight: .infinity)
+            if let terminal = store.terminal {
+                TerminalPane(store: store, session: terminal)
+                    .id(ObjectIdentifier(terminal))
+            }
+        }
+        .frame(width: layout.work)
+        .onChange(of: state.pendingDecision?.id ?? state.pendingRequest.map { "request-\($0.id)" }, initial: true) {
+            if let review = ToolDecisionReview(state), review.matches(state) {
+                AccessibilityNotification.Announcement("Needs you. " + review.question).post()
+            } else if let request = state.pendingRequest {
+23:    @ViewBuilder func fixtureTarget(_ name: String) -> some View {
+660:    func verifyWorkspacePanes() async throws {
+827:    func verifySplit(id: UInt64, folder: String) async throws {
+
+[165] tool exec call: await eval(load('sh'))(`tail -10 ../macdock04green.log |cut -c1-144; sed -n '94,130p;983,1028p;1086,1165p;1252,1295p' mac/Swift/Stores/WorkspaceStore.swift; sed -n '99,149p' mac/Swift/Views/WorkspaceView.swift; sed -n '1,79p' mac/Swift/Views/ProjectFileEditor.swift; head -25 mac/Swift/Views/WorkspaceWork.swift; rg -n 'shortcut|command|draftText|activeSession' mac/Swift/Views/ProjectNavigator.swift |head -26; sed -n '23,46p' ../175; sed -n '823,881p' mac/Swift/App/BundleInteraction.swift`)
+
+[166] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+(node:63250) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw141/work04/web/widgets.js is not specified and it does
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw141/work04/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+    var editor: DocumentDraft?
+    var editorSelected = false
+    var showingEditor: Bool { editorSelected && fileEditor != nil }
+    var editorFocused: Bool {
+        guard showingEditor, let view = window?.firstResponder as? NSView, let editor = fileEditor else { return false }
+        let scroll = editor.active.surface.scroll
+        return view === scroll || view.isDescendant(of: scroll)
+    }
+
+    func openFile(_ file: ProjectDraft) {
+        guard !reviewingClose, !busy, canWatch(file) || (canSearchProject && file.readOnly &&
+              selection == file.id && detail?.folder.pathBytes == file.folder.pathBytes) else { return }
+        if let fileEditor {
+            guard fileEditor.active.base.id == file.id, fileEditor.active.base.folder.pathBytes == file.folder.pathBytes,
+                  !fileEditor.saving, fileEditor.review == nil else { return }
+            fileEditor.open(file)
+            editorSelected = true
+        } else {
+            fileEditor = EditorTabs(file)
+        }
+    }
+
+    var fileEditor: EditorTabs? {
+        didSet {
+            oldValue?.watchFiles(nil)
+            editorSelected = fileEditor != nil
+            if fileEditor == nil { restoreNotice = nil }
+            fileEditor?.watchFiles(self)
+            if let recovery, api.localOwner, snapshot?.who == 1 { fileEditor?.enableRecovery(recovery) }
+            workspaceChanged?()
+        }
+    }
+    @Observati<truncated omitted_approx_tokens="4845" />it wait("Focus did not select the active pane.") { editor.active === tab && window.firstResponder === view }
+            view.insertText("// draft\n", replacementRange: NSRange(location: 0, length: 0))
+            view.breakUndoCoalescing()
+            try await wait("The file draft did not change.") { tab.dirty }
+        }
+        let selection = NSRange(location: 3, length: 4)
+        left.surface.view.setSelectedRange(selection)
+        right.surface.view.resizeSource(by: 2)
+        window.setContentSize(NSSize(width: 810, height: 520))
+        try await wait("Compact editor lost its split or exposed the inactive pane.") {
+            editor.split && editor.active === right && left.surface.view.isHiddenOrHasHiddenAncestor &&
+                !right.surface.view.isHiddenOrHasHiddenAncestor && right.surface.view.visibleRect.width >= 300
+        }
+        editor.focusOther()
+        try await wait("The hidden file could not be activated.") {
+            editor.active === left && !left.surface.view.isHiddenOrHasHiddenAncestor &&
+                right.surface.view.isHiddenOrHasHiddenAncestor && window.firstResponder === left.surface.view
+        }
+        window.setContentSize(NSSize(width: 1190, height: 780))
+        try await wait("Split presentation did not resume.") {
+            !left.surface.view.isHiddenOrHasHiddenAncestor && !right.surface.view.isHiddenOrHasHiddenAncestor &&
+                left.surface.view.visibleRect.width >= 300 && right.surface.view.visibleRect.width >= 300
+        }
+        guard left.selection == selection, left.surface.view.sourceSize == 13, right.surface.view.sourceSize == 15,
+              left.dirty, right.dirty else { throw ClientError.rejected("The split changed a draft or selection.") }
+        for (tab, other) in [(left, right), (right, left)] {
+            let view = tab.surface.view
+            let untouched = other.text
+
+[167] tool exec call: await eval(load('sh'))(`tail -10 ../macdock04green.log |cut -c1-144; sed -n '94,107p' ../work04/mac/Swift/App/BundleInteraction.swift; rg -n 'func canAnswer|\\bediting\\b' mac/Swift/Stores/WorkspaceStore.swift |tail -12; sed -n '101,121p' mac/Swift/Views/ProjectFileEditor.swift; head -25 mac/Swift/Views/ProjectEditorHost.swift; sed -n '15,45p' mac/Swift/Models/WorkspaceGeometry.swift; rg -n 'save|travel\\(|canGo|draftText|active\\.path' mac/Swift/Stores/EditorTabs.swift|head -16; rg -n 'openChanges|openFile|projectSearch|canNavigate' mac/Swift/Views/{Conversation,ProjectFileEditor,ChangesView,ProjectNavigator}.swift|head -18`)
+
+[168] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+(node:63250) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw141/work04/web/widgets.js is not specified and it does
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw141/work04/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+              dir == root.appendingPathComponent("data").path,
+              folder == root.appendingPathComponent("project").path else { throw ClientError.malformed }
+        store.select(id)
+        try await wait("Fixture selection did not load.") {
+            store.detail?.selected == id && store.detail?.folder.utf8.elementsEqual(folder.utf8) == true
+        }
+        guard let state = store.detail else { throw ClientError.malformed }
+        defer { window.orderOut(nil) }
+        switch scenario {
+        case "reading":
+            guard state.current?.kind == "session", state.events.contains(where: { $0.kind == "assistant" }) else {
+                throw ClientError.rejected("The mixed reply was missing.")
+            }
+            store.draft?.text = "Review the examples."
+614:            if !editing && checklistContext != nil { return .milliseconds(550) }
+633:        guard !closed, !expired, !editing else { return }
+707:        !hasUnsent && commitMessages.isEmpty && !editing && !gitBusy && !reviewingClose && !restoring && !navigating &&
+971:        guard canSave(file) else { throw ClientError.rejected("This project is no longer available for editing.") }
+998:        guard !busy, !closed, !expired, !editing, offline == nil, !waitingForRevision,
+1027:        else { throw ClientError.rejected("This item is unavailable for editing.") }
+1101:        guard !busy, !closed, !editing, offline =<truncated omitted_approx_tokens="955" />+ 1 : 0)
+        let minimum = files ? minimumConversation + minimumReview + 1 : minimumConversation
+        let detailsRoom = available - minimum - 1
+        let details = options.detailsVisible && detailsRoom >= Self.detailsRange.lowerBound
+            ? min(options.detailsWidth, detailsRoom) : 0
+        let work = available - (details > 0 ? details + 1 : 0)
+        let review = files && work >= minimum ? max(minimumReview, min(work * 0.44, work - minimumConversation - 1)) : 0
+        let conversation = work - (review > 0 ? review + 1 : 0)
+        return WorkspacePlacement(sidebar: sidebar, conversation: conversation, review: review, details: details)
+    }
+}
+21:    var canGoBack: Bool { !back.isEmpty }
+22:    var canGoForward: Bool { !forward.isEmpty }
+63:        if let secondary, secondary.path.pathBytes == layout.active.pathBytes { active = secondary } else { active = primary }
+72:                     active: active.path, left: left.path, right: right?.path, split: split,
+109:    func draftText(for path: String) -> String? {
+140:    // editor open, with the other unsaved tabs protected again.
+154:    private var location: EditorLocation { EditorLocation(path: active.path, range: active.selection) }
+223:    func travel(backwards: Bool) {
+277:    func save(_ store: WorkspaceStore, all: Bool) async {
+282:            await tab.save(store)
+mac/Swift/Views/Conversation.swift:225:                                        store.openChanges()
+mac/Swift/Views/ProjectFileEditor.swift:85:            Button { store.projectSearch = .files } label: { Image(systemName: "doc.text.magnifyingglass") }
+mac/Swift/Views/ProjectFileEditor.swift:88:            Button { store.projectSearch = .text } label: { Image(systemName: "magnifyingglass") }
+mac/Swift/Views/ProjectFileEditor.swift:91:            Button { store.openChanges() } label: { Image(systemName: "arrow.triangle.branch") }
+
+[169] tool exec call: await eval(load('tmpReplace'))(load("mw04")+"App/BundleInteraction.swift",['        case "reading":', String.raw`        case "terminal":
+            host(WorkspaceView(store: store), width: 810, height: 520)
+            WorkspaceCommand.terminal.perform(in: store)
+            guard let shell = store.terminal else { throw ClientError.malformed }
+            try await wait("Terminal did not connect.") { shell.connected && find("terminalSurface", in: window.contentView) != nil }
+            shell.send("export BW_PROOF=kept\r")
+            try await press("terminalLarger")
+            try await press("terminalMaximise")
+            try await wait("Terminal did not maximise.") {
+                shell.maximised && (find("terminalSurface", in: window.contentView)?.bounds.height ?? 0) > 400
+            }
+            try await press("terminalReset")
+            try await press("terminalMaximise")
+            try await wait("Terminal did not restore.") {
+                !shell.maximised && (find("terminalSurface", in: window.contentView)?.bounds.height ?? 500) < 220
+            }
+            try await press("terminalEnd")
+            try await wait("End shell omitted review.") { shell.confirmEnd }
+            shell.confirmEnd = false
+            try await wait("Terminal did not cancel End shell.") { window.attachedSheet == nil && !shell.confirmEnd }
+            guard shell === store.terminal, !shell.ended else { throw ClientError.malformed }
+            shell.send("echo $BW_PROOF >> terminal-session; exit\r")
+            try await wait("Terminal did not exit.") { shell.ended && shell.failure == nil }
+            store.closeTerminal()
+        case "reading":`])
+await eval(load('append'))("../work04/tests/mac-interactions.mjs",String.raw`
+test("Terminal keeps the live shell across zoom, maximise, restore and a cancelled End", async t => {
+  const site = await agent(t, {executable});
+  await interact(site,"terminal");
+  assert.equal(await readFile(join(site.folder, "terminal-session"), "utf8"), "kept\n");
+});`)
+await eval(load("sh"))("cd ../work04; node_modules/.bin/prettier --write tests/mac-interactions.mjs; tail -10 ../macdock04green.log|cut -c1-160")
+await eval(load("macPack04"))("../work04","macdock04","Terminal keeps")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=\"$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$HOME/.local/share/mise/installs/node/24.21.0/bin:$PATH\"; cd ../work04; npm run build:mac > ../macdock04.build.log 2>&1 && node --test --test-name-pattern='Terminal keeps' tests/mac-interactions.mjs > ../macdock04.case.log 2>&1; ok=$?; rg -m 5 'warning:|error:' ../macdock04.build.log|cut -c1-170; tail -12 ../macdock04.case.log|cut -c1-170;exit $ok"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
