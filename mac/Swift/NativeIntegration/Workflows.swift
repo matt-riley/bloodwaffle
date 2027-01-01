@@ -65,6 +65,21 @@ extension NativeIntegration {
             #"{"name":"review","kind":"template","description":"","path":"p","version":"1","source":"project"}"#.utf8))
         store.draft?.choose(old, in: store.detail!)
         precondition(store.draft?.chosen == nil && store.draft?.audience == .agent)
+        // Typed names narrow the draft wherever the server reads them.
+        var legacy = store.detail!
+        legacy.capabilities = []
+        for (text, readOnly) in [("/builtin:review x", true), (" /builtin:review\nx", true), ("/inspect x", true),
+                                 ("/builtin:reviews", false), ("See /builtin:review", false), ("/builtin:debug", false)] {
+            store.draft?.text = text
+            for audience in [Audience.agent, .request, .steer, .followUp, .team] {
+                store.draft?.audience = audience
+                let narrowed = readOnly && audience != .team
+                precondition(store.draft?.inspects == narrowed, text)
+                let refused = store.draft?.deliveryProblem(in: legacy)?.contains("read-only inspection") == true
+                precondition(refused == narrowed, text)
+            }
+        }
+        store.draft?.audience = .agent
         store.discardComposer()
 
         // Search drafts an exact current command and keeps other work.

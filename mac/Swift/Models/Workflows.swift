@@ -34,7 +34,14 @@ extension Draft {
         chosen.flatMap { $0.covers(text) ? $0.command : nil }
     }
 
-    package var inspects: Bool { audience == .inspect || chosen?.inspects == true }
+    // The server reads these names from the text in every mode, so a typed one
+    // is as read-only as a listed one. Team messages run nothing.
+    package var inspects: Bool {
+        if audience.isInspect { return true }
+        guard audience.isAgent || audience == .request || audience.duringTurn else { return false }
+        let first = text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first
+        return first == "/inspect" || first == "/builtin:review" || chosen?.inspects == true
+    }
 }
 
 extension WorkspaceStore {

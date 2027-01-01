@@ -192,8 +192,9 @@ struct Composer: View {
             if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
                 Label(ModelMenu.warning, systemImage: "person.2").font(textSize.metadata).foregroundStyle(Reading.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if draft.audience != .review && draft.inspects {
-                Text("Inspect · Read-only tools (writes, edits and Bash disabled)").font(textSize.metadata).foregroundStyle(Reading.secondary)
+            } else if draft.inspects && !draft.audience.isInspect || draft.audience == .inspect {
+                Text(draft.audience == .request ? Audience.requestInspect.hint :
+                    "Inspect · Read-only tools (writes, edits and Bash disabled)").font(textSize.metadata).foregroundStyle(Reading.secondary)
             } else if !agent {
                 Text(draft.audience.hint).font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
