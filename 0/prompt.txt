@@ -1,0 +1,54 @@
+[6] tool exec call: text([load("tmp"),load("runmap"),load("wd"),load("merge"),load('prcommit')]);await eval(load('wd'))('lifecycle','tail -9 ../noisediag2.log; git status --short; ls ../ | grep diag; lsof -nP -iTCP:18793 -sTCP:LISTEN | cut -c1-16; cat ../diag-noise.sh',{max_output_tokens:1400})
+
+[7] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+["/private/tmp/bw66.PVOkSk",{"223":52625588232,"224":52626265324,"225":52626550566,"227":52627003178,"237":52628580172,"238":52629094246,"239":52629175894,"240":52629352366,"241":52629629618,"242":52629738409,"243":52629917964,"244":52630337459,"245":52632419607,"246":52631602920,"247":52633467370,"248":52633465227,"249":52634075891,"250":52634544183,"251":52635002812,"252":52635043730,"253":52635544242},"(name,cmd,params={})=>eval(load('sh'))(cmd,{workdir:eval(load('dir'))(name),...params})","async(n,expected,closes,method=\"squash\")=>{let v=await eval(load('roll'))(n);if(!v||!v.headRefOid.startsWith(expected)||v.baseRefName!=='main'||v.state!=='OPEN'||v.isDraft||v.mergeStateStatus!=='CLEAN'||(v.reviewDecision && v.reviewDecision!=='APPROVED')||v.checks.some(([name,c])=>![\"SUCCESS\",\"SKIPPED\"].includes(c))||v.checks.filter(([name,c])=>c==='SUCCESS').length<9){text('Held for review');return}let result=await eval(load('init'))('merge_pull_request',{repository_full_name:load('repo'),pr_number:n,expected_head_sha:v.headRefOid,merge_method:method,...(method==='squash'?{commit_title:v.title+' (#'+n+')',commit_message:closes}:{})});text(result);if(result.merged&&result.sha){store(\"merged\"+n,result.sha)}return result}","async(sha,branch,title,body)=>{let r=await eval(load(\"git\"))('git push origin '+sha+':refs/heads/'+branch,'May I push the tested commits for '+branch+' and open the requested pull request?'); if(r.exit_code===0) return eval(load(\"create\"))(branch,title,body)}"]
+/var/folders/jv/40jzy7t562g_4299tt01pv7h0000gn/T/tmp.ur83vgRWhw/Bloodwaffle.app: replacing existing signature
+launched status
+launched server
+/var/folders/jv/40jzy7t562g_4299tt01pv7h0000gn/T/tmp.ur83vgRWhw/stderr:Could not start the local server. Check the po<truncated omitted_approx_tokens="104" />e.app "$root/"
+bin="$root/Bloodwaffle.app/Contents/MacOS"
+mv "$bin/bloodwaffle-server" "$bin/real-server"
+cat > "$bin/bloodwaffle-server" <<'WRAPPER'
+#!/bin/sh
+echo "launched $1" >> "$CHECK"
+if [ "$1" = server ]; then
+  # Empty entries in PATH search the working directory. Check Finder's
+  # empty-path fallback as well as the actual parent of the spawned process.
+  case ":${PATH}:" in *::*) echo 'empty path' > "$CHECK"; exit 61 ;; esac
+  case " $* " in *" --parent-pid $PPID "*) ;; *) echo "missing parent $PPID" > "$CHECK"; exit 62 ;; esac
+  echo '#owner=fixture-never-print-this' >&2
+  dd if=/dev/zero bs=65536 count=16 >&2 2>/dev/null
+  dd if=/dev/zero bs=65536 count=16 2>/dev/null
+fi
+exec "$(dirname "$0")/real-server" "$@" 2>"$CHECK-error"
+WRAPPER
+chmod +x "$bin/bloodwaffle-server"
+codesign --force --sign - --timestamp=none "$bin/bloodwaffle-server"
+codesign --force --sign - --timestamp=none "$root/Bloodwaffle.app"
+export BLOODWAFFLE_DIR="$root/data" BLOODWAFFLE_FOLDER="$root/project"
+export BLOODWAFFLE_PORT="${BLOODWAFFLE_PORT:-18793}"
+export CHECK=$root/check
+node_bin=$(command -v node)
+if ! PATH="" "$node_bin" tests/mac-smoke.mjs "$bin/Bloodwaffle" >"$root/stdout" 2>"$root/stderr"; then
+  if grep -aq '#owner=' "$root/stderr"; then echo "Launcher leaked a link" >&2; fi
+  test ! -f "$CHECK" || cat "$CHECK"
+  test ! -f "$CHECK-error" || grep -E '^bloodwaffle: ' "$CHECK-error" | grep -vE '#|https?://' | cut -c1-160
+  grep -E '^Desktop |^Could not start|^Unable to |^Bloodwaffle |^Server ' "$root/stdout" "$root/stderr" | grep -vE '#|https?://' | cut -c1-160
+  echo "Noisy server smoke failed" >&2
+  exit 1
+fi
+test -f "$root/data/site.json"
+test ! -e "$root/data/server.json"
+if grep -aq '#owner=' "$root/stdout" "$root/stderr"; then exit 1; fi
+echo "Noisy server started and stopped without leaking login links"
+
+[8] tool list_agents call: {}
+
+[9] tool list_agents result: {"agents":[{"agent_name":"/root","agent_status":"running"},{"agent_name":"/root/browser","agent_status":"running"},{"agent_name":"/root/durability","agent_status":"running"},{"agent_name":"/root/preflight","agent_status":"running"}]}
+
+[10] tool send_message call: {"target":"durability","message":"REDACTED"}
+
+[11] tool send_message call: {"target":"browser","message":"REDACTED"}
