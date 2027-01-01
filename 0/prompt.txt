@@ -1,0 +1,91 @@
+[115] assistant: All nine terminal tests passed in Chromium and WebKit. They verified that hiding, resizing and zooming keep one shell, and that cancelling End leaves it usable. The file browser screenshots caught two layout defects that the first tests missed. Both fixes now have regression checks.
+
+[116] tool exec call: await eval(load('sh'))(`git -C ../files04 diff --cached HEAD --stat|tail -12; git -C ../files04 diff --cached griddle/04-web-review -- tests/browser.mjs web/review.js web/style.css |head -85; git status -sb; head -25 ../dock-final-chromium.log|cut -c1-144; sed -n '145,185p' mac/Swift/Models/WorkspaceNavigation.swift; cat mac/Swift/Views/TerminalPane.swift|tail -8; rg -n 'canNavigate\\b|focusComposer' mac/Swift/Stores/WorkspaceStore.swift|head -14`)
+
+[117] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+ scripts/build.mjs     |   1 +
+ src/server.blood      |   4 +-
+ tests/browser.mjs     | 309 +++++++++++++++++++++-
+ tests/server.test.mjs |  11 +
+ web/app.js            | 272 ++++++++++---------
+ web/prose.js          |  15 ++
+ web/review.js         | 703 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ web/style.css         | 230 ++++++++++++++++-
+ 8 files changed, 1406 insertions(+), 139 deletions(-)
+diff --git c/tests/browser.mjs i/tests/browser.mjs
+index b9e4acb..ecc1708 100644
+--- c/tests/browser.mjs
++++ i/tests/browser.mjs
+@@ -3007,6 +3007,10 @@ test("Files keeps the loaded tree, filter and draft across a source preview", as
+   await click(panel, "note.txt");
+   await panel.locator("pre").waitFor();
+   assert.ok(await tree.isVisible());
++  const browserBox = await panel.locator(".fileBrowser").boundingBox();
++  const previewBox = await panel.locator(".filePreview").boundingBox();
++  assert.equal(browserBox.y, previewBox.y);
++  assert.ok(browserBox.x + browserBox.width <= previewBox.x);
+   await click(panel, "Close panel");
+   assert.equal(await prompt.inputValue(), "Review the release");
+ });
+@@ -6465,6 +6469,7 @@ test("Changes carries line references across hunks without sending the draft", a
+   assert.match(await patch.innerText(), /Staged.*Unstaged/i);
+   await patch.click();
+   await panel.getByText("Working tree vs. HEAD").waitFor();
++  assert.equal(await panel.getByText("Reading repository…").count(), 0);
+   const old = panel.getByRole("button", { name: "Old line 3 · -Line 3" });
+   await old.waitFor();
+   await panel
+diff --git c/web/review.js i/web/review.js
+index 68d6cb8..ad47c71 100644
+--- c/web/review.js
++++ i/web/review.js
+@@ -541,7 +541,7 @@ export function patchReview(
+   navigation.append(previous, next, prevPage, nextPage);
+   reference.append(lineLa<truncated omitted_approx_tokens="348" /> []
+    var pending = false
+    var error: String?
+    private var generation = UUID()
+
+    func cancel() {
+        generation = UUID()
+        hits = []
+        error = nil
+        pending = false
+    }
+
+    func update(_ text: String, api: WorkspaceAPI) async {
+        cancel()
+        query = text
+        let request = generation
+        pending = true
+        defer { if request == generation { pending = false } }
+        do {
+            try await Task.sleep(for: .milliseconds(130))
+            let results = try await api.search(text)
+            guard request == generation, !Task.isCancelled else { return }
+            hits = results
+        } catch {
+    var body: some View {
+        TerminalSurfaceView(context: terminal)
+            .onAppear {
+                session.start()
+                terminal.requestFocus()
+            }
+    }
+}
+37:    var focusComposer = 0
+158:        guard canNavigate, offline == nil, let current = snapshot?.reviewRoutes.first(where: { $0.id == route.id }),
+347:    var canNavigate: Bool {
+351:    var canGoBack: Bool { canNavigate && !history.back.isEmpty }
+352:    var canGoForward: Bool { canNavigate && !history.forward.isEmpty }
+360:        if canNavigate, let place = snapshot?.home { select(place.id) }
+363:        guard canNavigate, offline == nil else { return }
+984:        guard canNavigate, !busy, offline == nil, action.op == "open",
+1089:        focusComposer += 1
+1224:        guard let state = detail, let window = NSApp.keyWindow, NSApp.isActive, canNavigate else { return }
+1229:            guard canNavigate, !Task.isCancelled, NSApp.isActive, window.isKeyWindow, window.attachedSheet == nil,
+1360:                guard checklistContext == context, canNavigate, !showRequests, !showSearch, offline == nil, visible(),
+1375:                    guard attempt < 3, checklistContext == context, canNavigate, visible(),
