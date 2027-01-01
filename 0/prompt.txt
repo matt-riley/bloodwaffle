@@ -1,0 +1,316 @@
+[19] assistant: I’m checking whether the title fix works in the bundled Mac app, including after focus moves back to the document body. The split-pane tests already pass for Find and Undo.
+
+[20] tool exec call: text(load("cwd")); text(load("appTest")); await eval(load("poll"))(99477,{yield_time_ms:1000,max_output_tokens:1000})
+
+[21] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+/private/tmp/bw66.PVOkSk/macvim-app
+async(params={})=>eval(load('bsh'))("sh scripts/mac.sh && node --test --test-name-pattern='DocumentEditor|ProjectFileEditor' tests/mac-interactions.mjs",{sandbox_permissions:'require_escalated',justification:'May I build and run the two hidden Mac app editor scenarios against disposable local workspaces, using in-process AppKit actions only?',yield_time_ms:300,max_output_tokens:700,...params})
+{"chunk_id":"6e9013","wall_time_seconds":0.000012584,"exit_code":1,"original_token_count":762,"output":"Building for production...\n[1 / 4] WaffleUI\n[2 / 5] WaffleUI\nBuild complete! (25.81 secs)\nVerified Ghostty 5123a918e0fcac363bbeeb8fbb906a72eaa7a6d8 XCFramework SHA-256 912230b02123410c73223bfbc200bcd6e25f2de3aeb7a234d23dfa02c6df7ae1\nok: built desktop.main -> ../build/bundle.oAQVwp/Bloodwaffle.app/Contents/MacOS/Bloodwaffle\nbuild/bundle.oAQVwp/Bloodwaffle.app/Contents/Info.plist: OK\nbuild/bundle.oAQVwp/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server: replacing existing signature\nbuild/bundle.oAQVwp/Bloodwaffle.app: replacing existing signature\nBuilt build/Bloodwaffle.app\n✖ DocumentEditor isolates title and body undo and opens Find (11185.370459ms)\n✔ ProjectFileEditor routes Find and Undo to the active split pane (540.896042ms)\nℹ tests 2\nℹ suites 0\nℹ pass 1\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 11767.320792\n\n✖ failing tests:\n\ntest at tests/mac-interactions.mjs:60:1\n✖ DocumentEditor isolates title and body undo and opens Find (11185.370459ms)\n  Error: Command failed: /Users/mattriley/.local/share/mise/installs/node/26.15.1/bin/node tests/mac-smoke.mjs /private/tmp/bw66.PVOkSk/macvim-app/build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle --interaction\n  file:///private/tmp/bw66.PVOkSk/macvim-app/tests/mac-smoke.mjs:45\n        throw new Error(\n              ^\n  \n  Error: Desktop exited during smoke test (1)\n      at smoke (file:///private/tmp/bw66.PVOkSk/macvim-app/tests/mac-smoke.mjs:45:13)\n      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n      at async file:///private/tmp/bw66.PVOkSk/macvim-app/tests/mac-smoke.mjs:55:3\n  \n  Node.js v26.15.1\n  \n      at genericNodeError (node:internal/errors:999:15)\n      at wrappedFn (node:internal/errors:544:14)\n      at ChildProcess.exithandler (node:child_process:422:12)\n      at ChildProcess.emit (node:events:514:20)\n      at maybeClose (node:internal/child_process:1157:16)\n      at ChildProcess._handle.onexit (node:internal/child_process:335:5) {\n    code: 1,\n    killed: false,\n    signal: null,\n    cmd: '/Users/mattriley/.local/share/mise/installs/node/26.15.1/bin/node tests/mac-smoke.mjs /private/tmp/bw66.PVOkSk/macvim-app/build/Bloodwaffle.app/Contents/MacOS/Bloodwaffle --interaction',\n    timedOut: false,\n    stdout: 'Desktop starting AppKit\\nDesktop signing in\\nDesktop signed in, opening workspace\\nDesktop workspace loaded\\nDesktop interaction failed. Title did not edit. Field true, title true, draft false, delegate Optional<NSTextFieldDelegate>, active true.\\nDesktop requesting server cleanup\\nDesktop server cleanup complete\\n',\n    stderr: 'file:///private/tmp/bw66.PVOkSk/macvim-app/tests/mac-smoke.mjs:45\\n      throw new Error(\\n            ^\\n\\nError: Desktop exited during smoke test (1)\\n    at smoke (file:///private/tmp/bw66.PVOkSk/macvim-app/tests/mac-smoke.mjs:45:13)\\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\\n    at async file:///private/tmp/bw66.PVOkSk/macvim-app/tests/mac-smoke.mjs:55:3\\n\\nNode.js v26.15.1\\n'\n  }\n"}
+
+[22] tool exec call: await eval(load("sh"))("cat mac/Swift/Views/DocumentEditor.swift; cat mac/Swift/App/BundleInteraction.swift")
+
+[23] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+import SwiftUI
+
+struct DocumentEditor: View {
+    let store: WorkspaceStore
+    @Binding private var draft: DocumentDraft
+    @State private var reload = false
+    @State private var bufferID = UUID()
+    @State private var failure: String?
+    @State private var preview = false
+    @State private var discard = false
+    @AppStorage("VimMotions") private var vim = false
+    @State private var mode = "NORMAL"
+
+    init(store: WorkspaceStore, initial: DocumentDraft) {
+        self.store = store
+        _draft = Binding(get: { store.editor ?? initial }, set: { edited in
+            guard store.editor?.id == edited.id else { return }
+            store.editor = edited
+        })
+    }
+
+    private var dirty: Bool { draft.dirty }
+    private var latest: Snapshot? {
+        guard !draft.isNew, let state = store.detail, state.selected == draft.id,
+              state.current?.version != draft.version else { return nil }
+        return state
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if draft.isNew {
+                    Text(draft.isWidget ? "New widget" : "New document").font(.headline)
+                    DocumentNameField(label: draft.isWidget ? "Widget name" : "Document name",
+                                      text: Binding(get: { draft.name }, set: { name in
+                                          if store.editor?.id == draft.id { store.editor?.name = name }
+                                      }))
+                } else {
+                    Text(verbatim: draft.name).font(.headline).lineLimit(1)
+                    Text("v\(draft.version)").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Toggle("Vim", isOn: $vim)
+                    .toggleStyle(.button).<truncated omitted_approx_tokens="5009" />ht = editor.right else { throw ClientError.rejected("No second editor pane.") }
+        let left = editor.left
+        store.fileEditor = editor
+        host(ProjectFileEditor(store: store, editor: editor))
+        try await wait("Split panes did not attach with distinct labels.") {
+            left.surface.view.window === window && right.surface.view.window === window &&
+                left.surface.view.accessibilityLabel() == "Left pane, File contents, left.swift" &&
+                right.surface.view.accessibilityLabel() == "Right pane, File contents, right.swift"
+        }
+        for tab in [left, right] {
+            let view = tab.surface.view
+            guard window.makeFirstResponder(view) else { throw ClientError.malformed }
+            try await wait("Focus did not select the active pane.") { editor.active === tab && window.firstResponder === view }
+            view.insertText("// draft\n", replacementRange: NSRange(location: 0, length: 0))
+            view.breakUndoCoalescing()
+            try await wait("The file draft did not change.") { tab.dirty }
+        }
+        for (tab, other) in [(left, right), (right, left)] {
+            let view = tab.surface.view
+            let untouched = other.text
+            guard window.makeFirstResponder(view) else { throw ClientError.malformed }
+            try await wait("Focus did not return to the correct pane.") { editor.active === tab && window.firstResponder === view }
+            try edit("z", in: view)
+            try await wait("Undo affected the other pane.") { !tab.dirty && other.text == untouched }
+            try edit("f", in: view)
+            try await wait("Find opened outside the active pane.") {
+                tab.surface.scroll.isFindBarVisible && !other.surface.scroll.isFindBarVisible
+            }
+            tab.surface.scroll.isFindBarVisible = false
+        }
+    }
+}
+
+[24] tool exec call: await eval(load("sh"))("rg -n 'Desktop interaction failed|func log|fflush|fputs|FileHandle|\\.synchronize\\(' mac/Swift/App; cat tests/mac-smoke.mjs; cat tests/mac-interactions.mjs; cat build/TitleProbe.swift | head -90")
+
+[25] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+mac/Swift/App/Application.swift:79:        FileHandle.standardOutput.write(Data((message + "\n").utf8))
+mac/Swift/App/Application.swift:134:                        Self.report("Desktop interaction failed. " + message)
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { launchFixtureServer, withDesktopPort } from "./fixture-port.mjs";
+
+async function smoke(env) {
+  // A blocked AppKit main thread can't enforce its own deadline. Sample only
+  // the disposable launcher and print the call graph, never process arguments.
+  const app = spawn(process.argv[2], ["--smoke-test"], {
+    stdio: "inherit",
+    env: { ...env, BLOODWAFFLE_SMOKE_NAVIGATION: "1" },
+  });
+  const deadline = setTimeout(() => {
+    console.error("Mac app smoke test timed out after 60 seconds");
+    const dir = mkdtempSync(join(tmpdir(), "bw-sample-"));
+    try {
+      const file = join(dir, "sample.txt");
+      const result = spawnSync(
+        "/usr/bin/sample",
+        [String(app.pid), "1", "10", "-file", file],
+        { timeout: 5000, killSignal: "SIGKILL" },
+      );
+      if (result.status === 0) {
+        // The top of a long SwiftUI stack can be entirely framework
+        // bookkeeping. Keep the blocked end of the main thread.
+        const graph = readFileSync(file, "utf8")
+          .split("Call graph:")[1]
+          ?.split("Total number in stack")[0]
+          .trim()
+          .split(/\n\s*\d+ Thread_/)[0];
+        if (graph) console.error(graph.replace(/^[ \t+]+/gm, "").slice(-16000));
+      } else console.error("Could not sample the stall<truncated omitted_approx_tokens="1908" />  func makeCoordinator() -> Coordinator { Coordinator($text) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: text)
+        field.delegate = context.coordinator
+        field.placeholderString = label
+        field.setAccessibilityLabel(label)
+        field.usesSingleLineMode = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.text = $text
+        field.isEnabled = enabled
+        if field.currentEditor() == nil && !field.stringValue.utf8.elementsEqual(text.utf8) { field.stringValue = text }
+    }
+
+    @MainActor final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        private weak var field: NSTextField?
+        init(_ text: Binding<String>) { self.text = text }
+
+        func controlTextDidBeginEditing(_ note: Notification) {
+            if BundleInteraction.enabled { print("fixture title began") }
+            guard let field = note.object as? NSTextField, let manager = field.currentEditor()?.undoManager else { return }
+            self.field = field
+            for name: Notification.Name in [.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(self, selector: #selector(replayed(_:)), name: name, object: manager)
+            }
+        }
+
+        @objc private func replayed(_ note: Notification) {
+            if BundleInteraction.enabled { print("fixture title replay",field?.currentEditor()?.string == "Original") }
+            if let editor = field?.currentEditor() { text.wrappedValue = editor.string }
+        }
+
+        func controlTextDidChange(_ note: Notification) {
+            if let field = note.object as? NSTextField {
+
+[26] tool exec call: text(load("patch")); text(load("fixturePatch")); await eval(load("sh"))("cat mac/Swift/App/Application.swift | head -175; rg 'editor\\??\\.' mac/Swift/Store | head -100")
+
+[27] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+async input=>text(await tools.apply_patch('*** Begin Patch\n'+input.trim().replace(/\*\*\* (Update|Add|Delete) File: /g,"*** $1 File: "+load("cwd")+"/")+'\n*** End Patch'))
+python3 - <<'PY'
+from pathlib import Path
+import difflib,re
+def appendOnly(path, section):
+    primary = (Path('../interaction') / path).read_text()
+    local = Path(path).read_text()
+    suffix = local[local.index(section):]
+    proposal = primary.rstrip()+'\n\n'+suffix
+    return primary,proposal
+def diff(path, original, proposal):
+    return ''.join(difflib.unified_diff(original.splitlines(True),proposal.splitlines(True),'a/'+path,'b/'+path))
+swift='mac/Swift/App/BundleInteraction.swift'
+tests='tests/mac-interactions.mjs'
+original, updated=appendOnly(swift, 'private extension BundleInteraction {')
+key='        case "approval":'
+assert key in updated
+updated=updated.replace(key,'        case "document": try await verifyDocument(id: id)\n        case "split": try await verifySplit(id: id, folder: folder)\n'+key,1)
+patch=diff(swift, original, updated)
+original, updated=appendOnly(tests, 'test("DocumentEditor isolates')
+if 'writeFile' not in original:
+    updated=re.sub(r'(\bimport \{ [^}]*?) \} from "node:fs/promises";',r'\1, writeFile } from "node:fs/promises";',updated,count=1)
+assert 'writeFile } from "node:fs/promises";' in updated
+patch+=diff(tests,original,updated)
+Path('build/editor-fixture.patch').write_text(patch)
+PY
+git diff -- mac/Swift/Views/DocumentEditor.swift > build/document-title.patch
+git -C ../interaction apply --check ../macvim-app/build/editor-fixture.patch ../macvim-app/build/document-title.patch; wc -l build/editor-fixture.patch build/document-title.patch; git status --short
+import AppKit
+import SwiftUI
+
+#if compiler(>=6.3)
+@c(waffle_window)
+#else
+@_cdecl("waffle_window")
+#endif<truncated omitted_approx_tokens="1558" />cessInfo.processInfo.environment["BLOODWAFFLE_SMOKE_NAVIGATION"] == "1" {
+                    status = 1
+                    try await verifyCommands(store)
+                    status = 0
+                    Self.report("Desktop View menu passed")
+                }
+                guard status == 0, mode == 2 || mode == 3 else { stop(); return }
+                Self.report("Desktop ready")
+            } catch {
+                guard !stopping, !Task.isCancelled else { return }
+                StartupReport.record(.signIn)
+                if smoke { print("Desktop sign-in failed") }
+                else { NSAlert(error: error).runModal() }
+                stop()
+            }
+        }
+    }
+
+    // Install before sign-in so a fixture can exercise a quit during launch.
+    private func listenForTestCommands() {
+        let handle: @MainActor @Sendable (String) -> Void = { [weak self] command in
+            if command == "close" { self?.orderedWindows.first?.performClose(nil) }
+            else { NSApp.terminate(nil) }
+        }
+        DispatchQueue.global().async {
+            while let command = readLine() {
+                DispatchQueue.main.async { handle(command) }
+            }
+        }
+    }
+
+    @objc private func newWindow() {
+        if let source = NSApp.keyWindow.flatMap({ windows[$0] }) {
+            guard !source.closed, !source.reviewingClose else { return }
+            openWindow(restoring: nil, connection: WorkspaceConnection(api: source.api, destination: source.selection))
+        } else if windows.isEmpty || smoke { openWindow(restoring: nil) }
+    }
+
+    private func openWindow(restoring windowState: RestoredWindow?, connection: WorkspaceConnection? = nil) {
+        guard ready, !savingToQuit, !stopping else { return }
+rg: mac/Swift/Store: IO error for operation on mac/Swift/Store: No such file or directory (os error 2)
+
+[28] tool exec call: await eval(load("patch"))(String.raw`*** Update File: mac/Swift/Views/DocumentEditor.swift
+@@
+-            if BundleInteraction.enabled { print("fixture title began") }
++            if BundleInteraction.enabled { FileHandle.standardOutput.write(Data("fixture title began\n".utf8)) }
+@@
+-            if BundleInteraction.enabled { print("fixture title replay",field?.currentEditor()?.string == "Original") }
++            if BundleInteraction.enabled { FileHandle.standardOutput.write(Data("fixture title replay \(field?.currentEditor()?.string == "Original")\n".utf8)) }
+@@
+-                if BundleInteraction.enabled { print("fixture title input", field.stringValue == "xOriginal",field.currentEditor()?.string == "xOriginal") }
+                 text.wrappedValue = field.currentEditor()?.string ?? field.stringValue
++                if BundleInteraction.enabled { FileHandle.standardOutput.write(Data("fixture title input \(field.stringValue == "xOriginal") \(field.currentEditor()?.string == "xOriginal") \(text.wrappedValue == "xOriginal")\n".utf8)) }
+*** Update File: mac/Swift/App/BundleInteraction.swift
+@@
+-        field.setSelectedRange(NSRange(location: 0, length: 0))
++        try await Task.sleep(for: .milliseconds(50))
++        window.displayIfNeeded()
++        field.setSelectedRange(NSRange(location: 0, length: 0))
+@@
+-        try await wait("Title did not edit. Field \(field.string == "xOriginal"), title \(title.stringValue == "xOriginal"), draft \(store.editor?.name == "xOriginal"), delegate \(String(describing: type(of: title.delegate))), active \(store.editor != nil).") { store.editor?.name == "xOriginal" }
++        try await wait("Title did not edit. Field \(field.string == "xOriginal"), title \(title.stringValue == "xOriginal"), draft \(store.editor?.name == "xOriginal"), delegate \(String(describing: title.delegate.map{type(of: $0)})), active \(store.editor != nil).") { store.editor?.name == "xOriginal" }`)
+await eval(load("appTest"))()
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-ee1c-7b33-9e26-4f3e861794c3
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$PATH; set -o pipefail; (sh scripts/mac.sh && node --test --test-name-pattern='DocumentEditor|ProjectFileEditor' tests/mac-interactions.mjs) 2>&1 | grep -vE \"^(blood: ignoring cache directory|mise WARN)\""
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/macvim-app",
+  "environment_id": "local",
+  "justification": "May I build and run the two hidden Mac app editor scenarios against disposable local workspaces, using in-process AppKit actions only?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
