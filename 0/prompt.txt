@@ -1,0 +1,123 @@
+[70] assistant: All 128 Blood tests passed in both development and release builds. The Mac document checks caught a possible focus loss during resizing, so I’m keeping that case in the test while we verify the fix.
+
+[71] tool exec call: await eval(load('poll'))(84872,1000,90); await eval(load('sh'))(`tail -8 ../access05red-chromium.log; rg -n 'export\\s+(function|const) (switch|access|invoke)|function role' web/*.js|head; rg -n 'data-act=|case' web/app.js |grep -E '5[89][0-9][0-9]|60[0-9][0-9]' |head `);text(load("agentPatch"))
+
+[72] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+{"chunk_id":"3ffcde","wall_time_seconds":0.000011791,"exit_code":0,"original_token_count":38,"output":"ok listed=0 picked=128 executed=128 passed=128 failed=0 skipped=0 refused=0\nok listed=0 picked=128 executed=128 passed=128 failed=0 skipped=0 refused=0\n"}
+✖ a guest can tell the source of a role without seeing a hidden group (7436.208959ms)
+web/requests.js:87:export function accessRequest(
+5823:            '<button class="row" data-act="patch" data-id="' +
+5845:                '<button class="row" data-act="commit" data-id="' +
+5868:  const back = $("#panel [data-act=parent]");
+5901:      const attachButton = controls.querySelector('[data-act="attach-path"]');
+
+async(...names)=>eval(load('sh'))("set -e;for n in "+names.join(" ")+";do git -C ../$n diff --cached --check; git -C ../$n diff --cached --binary >../$n.patch; git -C ../$n diff --cached --shortstat; done")
+
+[73] tool exec call: await eval(load('patch'))(`*** Update File: tests/browser/access.test.mjs
+@@
+   await change("grant", { id: 2, subject: group.id, role: 4 });
++  await change("inherit", { id: 3, subject: group.id });
+*** Update File: web/app.js
+@@
+ const icons = {
++  person: "M20 21v-2a5 5 0 0 0-5-5H9a5 5 0 0 0-5 5v2M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+@@
+-  if (!modal.open && modal.classList.contains("settings")) {
++  if (!modal.open && (modal.classList.contains("settings") || modal.querySelector("#link"))) {
+@@
+     add("pin", p.pinned ? "Unpin" : "Pin", "pin");
++    if (p.id === selected) add("access-info", "Your access", "person");
+@@
+   } catch {
+     if (source && !source.isConnected) return;
++    if (source?.id === "link") {
++      if (!modal.open) return;
++      source.focus();
++      source.select();
++      toast("Clipboard access was denied. Copy the selected link manually.", true);
++      return;
++    }
+@@
+-function inviteLink(key, kind = "invite") {
++function inviteLink(key, kind = "invite", scope = "") {
+@@
+     device ? "Sign in on another device" : "Invite a teammate",
+-    (device
++    (scope ? "<p><strong>" + esc(scope) + "</strong></p>" : "") +
++    (device
+       ? "<p>Anyone with this link can sign in as the account holder. Keep it private. It works once and expires in 15 minutes.</p>"
+-      : "<p>Send this link privately. Anyone with it can accept the invitation. It works once and expires in 24 hours.</p>") +
++      : "<p>Send this link privately. Anyone with it can accept the invitation. It works once and expires in 24 hours. Copy it now. You won’t see it again.</p>") +
+@@
+ const roleDescriptions = [
+-  "",
++  "None blocks ordinary inherited access for this recipient. Ancestor Admins retain access.",
+@@
+ ];
++function roleSource(source) {
++  switch (source) {
++    case "<truncated omitted_approx_tokens="310" />n = ask(...confirmation);
++      const [title, detail, action, removal] = confirmation;
++      const decision = ask(title, detail, action, detail, removal);
+@@
+-        if (op === "retire" && current()) {
++        if (current()) {
+           render(data);
+-          modal
+-            .querySelector('[data-act=retire][data-id="' + body.subject + '"]')
+-            ?.focus({ preventScroll: true });
+-          accessScroll().scrollTop = scroll;
++          restore(op === "retire" ? '[data-act=retire][data-id="' + body.subject + '"]' : focus);
+@@
+-      inviteLink(result.token, op === "pair" ? "login" : "invite");
++      if (op === "pair") inviteLink(result.token, "login", data.rows.find(r => r.id === body.subject)?.name);
++      else inviteLink(result.token, "invite", names[body.role] + " · " + (row(id)?.name || "Shared item"));
+@@
+-    modal.querySelector(focus)?.focus({ preventScroll: true });
+-    accessScroll().scrollTop = scroll;
++    restore(focus);
+@@
+-      $("#modalError").scrollIntoView({ block: "nearest" });
++      const field = modal.querySelector(focus);
++      const target = field?.closest(".member, label, .line") || field;
++      target?.after($("#modalError"));
++      $("#modalError").scrollIntoView({ block: "nearest" });
+@@
+-    case "privacy":
++    case "access-info":
++      yourAccess(id);
++      break;
++    case "privacy":
+     case "share":
+@@
+     case "copy-link":
+-      await copy($("#link").value);
++      await copy($("#link").value, $("#link"));
+@@
+-function ask(title, text, accept, alertMessage = "") {
++function ask(title, text, accept, alertMessage = "", removal = false) {
+@@
+         button("close", "Cancel", "", "", "outline") +
+-        submit(accept) +
++        (removal ? '<button class="outline danger" type="submit">' + esc(accept) + "</button>" : submit(accept)) +`)
+
+[74] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
+
+[75] assistant: Agent message from /root/native05:
+Message Type: FINAL_ANSWER
+Task name: /root
+Sender: /root/native05
+Payload:
+Both native changes are staged and ready for integration.
+
+- **#186** in `/private/tmp/bw141/native05` passed the Mac build and both packaged Settings and AccountView cases.
+- **#187** in `/private/tmp/bw141/permissions05` passed the native accounts and devices suite against the updated server, including direct, group, ancestor, owner and masked access sources. The five-file diff against `c6ca125c` passed `git diff --cached --check`.
+
+The matched captures are under `/private/tmp/bw141/windows/{settings05before2,settings05after,permissions05before,permissions05final}`. They cover both appearances at 810×520 and 1190×780 on macOS 27.3.1. VoiceOver, Full Keyboard Access, Increase Contrast, reduced transparency and macOS 26 runtime checks remain open.
