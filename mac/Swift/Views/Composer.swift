@@ -45,7 +45,7 @@ struct Composer: View {
                draft.attachments.isEmpty, !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"),
                let categories = access.categories, !categories.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Automatic Jev · " + JevCategory.labels(categories))
+                    Text("Automatic Jev · " + access.labels(categories))
                     Toggle("Skip automatic Jev for this turn", isOn: binding(\.jevOptOut))
                 }.font(.callout).disabled(store.busy || store.retryingSend)
             }

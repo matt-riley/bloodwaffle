@@ -64,6 +64,106 @@ function primaryEvents(responses, ask, id) {
   ];
 }
 
+for (const retry of [true, false]) {
+  test(
+    "direct Jev stays stable through a three-request " +
+      (retry ? "retry" : "Messages continuation"),
+    async (t) => {
+      const bodies = [];
+      let disclosures = 0;
+      const { call, folder, done, providerBase } = await agent(t, {
+        ...(await jevFixture()),
+        blank: true,
+        onJev({ res }) {
+          disclosures++;
+          res.end(JSON.stringify(advisory));
+        },
+        onModel({ res, body, turn }) {
+          bodies.push(body);
+          if (retry && turn === 1) {
+            res.writeHead(503, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ error: { message: "Busy" } }));
+          }
+          const events = primaryEvents(false, !retry && turn <= 2, "c" + turn);
+          if (!retry && turn === 1) {
+            events[1].content_block = {
+              type: "tool_use",
+              id: "c1",
+              name: "read",
+              input: { path: "note.txt" },
+            };
+            events[1].index = events[2].index = 1;
+            events.splice(
+              1,
+              0,
+              {
+                type: "content_block_start",
+                index: 0,
+                content_block: {
+                  type: "thinking",
+                  thinking: "",
+                  signature: "before-read",
+                },
+              },
+              { type: "content_block_stop", index: 0 },
+            );
+          }
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.end(
+            events
+              .map((event) => "data: " + JSON.stringify(event) + "\n\n")
+              .join(""),
+          );
+        },
+      });
+      await call("add-provider", {
+        kind: "anthropic-messages",
+        name: "lab",
+        folder: providerBase,
+        model: "claude-sonnet-4-6",
+        flag: true,
+        contextWindow: 16384,
+        maxTokens: 2048,
+      });
+      await call("defaults", { id: 2, folder, flag: true });
+      const project = await call("state", { id: 2 });
+      await call("jev-settings", {
+        id: 2,
+        folder: project.folder,
+        token: project.jev.stamp,
+        name: model,
+        jev: { direct: true },
+      });
+      await call("run-limits", { id: 2, limits: { requests: 3 } });
+      const { id } = await call("prompt", {
+        id: 2,
+        text: "Check this locally",
+        thinking: "medium",
+        jevClient: true,
+      });
+      const result = await done(id);
+      assert.ok(bodies[0].tools.some((tool) => tool.name === name));
+      assert.equal(bodies.length, retry ? 2 : 3, result.events.at(-1).text);
+      if (retry) assert.deepEqual(bodies[1], bodies[0]);
+      else {
+        assert.deepEqual(bodies[1].tools, bodies[0].tools);
+        assert.equal(
+          bodies[1].messages.find((m) => m.role === "assistant").content[0]
+            .signature,
+          "before-read",
+        );
+        assert.match(
+          bodies[2].messages.at(-1).content.at(-1).content,
+          /request/i,
+        );
+      }
+      assert.equal(result.events.at(-1).text, "Returned to primary.");
+      assert.equal(disclosures, 0);
+      assert.equal(result.usage.jev.requests, 0);
+    },
+  );
+}
+
 test("Responses and Messages require exact one-shot Jev disclosure and keep service usage separate", async (t) => {
   const fixture = await jevFixture();
   for (const kind of ["openai-responses", "anthropic-messages"]) {

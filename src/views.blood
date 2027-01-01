@@ -187,6 +187,17 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
     let machine = work && role >= PARTICIPATE
     if machine {
         let jev = jev_access(rt.db, id, rt.cfg)
+        // Full disclosures belong to the owner's project settings. Session
+        // updates need only the titles of active automatic categories.
+        if who == OWNER && p.kind == "project" {
+            jev.catalog = jev_catalog()
+        } else if !jev.categories.is_empty() {
+            for entry in jev_catalog() {
+                if jev.categories.contains(entry.key) {
+                    jev.catalog.push(JevCategory { key:entry.key.clone(), title:entry.title.clone(), disclosure:"" })
+                }
+            }
+        }
         jev.stamp = jev_stamp(rt, id, who)
         out.jev = .Some(jev)
         out.usage = p.usage.clone()

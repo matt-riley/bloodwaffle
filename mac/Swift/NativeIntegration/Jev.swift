@@ -22,6 +22,10 @@ extension NativeIntegration {
         try await eventually("trusted Jev project") { store.detail?.jev?.trusted == true }
         let state = store.detail!
         precondition(state.jev?.direct == false && state.jev?.configured == true)
+        let catalog = state.jev!.catalog!
+        precondition(catalog.map(\.key) == ["skills", "failure", "claims", "context"])
+        precondition(catalog.allSatisfy { !$0.title.isEmpty && !$0.disclosure.isEmpty })
+        precondition(state.jev?.labels(["skills", "claims"]) == [catalog[0].title, catalog[2].title].joined(separator: ", "))
         var policy = Command(op: "jev-settings", id: 2, name: state.jev?.model, folder: state.folder)
         policy.token = state.jev?.stamp
         policy.jev = JevPolicy(direct: true, disabled: false)
@@ -30,6 +34,10 @@ extension NativeIntegration {
         let session = try await api.perform(Command(op: "create", id: 2, name: "Jev", kind: "session"))
         store.select(session.id)
         try await eventually("Jev session") { store.detail?.selected == session.id }
+        let current = store.detail!
+        let template = try store.draft!.submission(text: "/summarize changes", item: current.current!,
+            state: current, instance: store.instance, requestId: "jev-template")
+        precondition(template.jevClient == true && template.jevStamp == nil)
         store.draft?.text = "Untouched coding draft"
         for allow in [false, true] {
             await store.askJev(session.id, batch: batch)

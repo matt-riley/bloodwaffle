@@ -124,6 +124,7 @@ struct Job {
     withheld: bool = false
     decisions: bool = false
     offeredClarification: bool = false
+    offeredJev: bool = false
     questions: u64 = 0
     decisionInputs: Vec<DecisionInput> = []
     humanInput: str = ""
@@ -1135,6 +1136,12 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
         job.offeredClarification = can_clarify(job, opts) && job.round + job.jevAttempts + 1 < job.limits.requests
     }
     opts.clarify = job.offeredClarification && supports_clarification(job, opts)
+    // Keep retries and signed Messages continuations bound to the original
+    // schema. A schema never authorises a send or overrides revoked access.
+    if !retrying && !(continuation && job.model.reasoning) {
+        job.offeredJev = opts.askJev && can_offer_jev(job)
+    }
+    opts.askJev = job.offeredJev && opts.askJev
     // Resolve the command once, against current project trust at delivery.
     // The transcript keeps the user's text. The private history must match
     // the transmitted bytes even if a template changes while the model runs.
@@ -1293,9 +1300,8 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
             return true
         }
     }
-    // Current primary request, one judgement and the required continuation.
-    opts.askJev = !job.jev.sent && job.jevAttempts < 6 && job.round + job.jevAttempts + 2 < job.limits.requests &&
-        jev_available(db, job, cfg, scans.epoch, now)
+    if run_jev_consumers(mut db, i, mut job, cfg, scans.epoch, now) { return true }
+    opts.askJev = jev_available(db, job, cfg, scans.epoch, now)
     let role = access(db, job.who, job.id)
     // Select from current access and project settings for every request.
     let recall = continuity(db, i, job, opts.folder)

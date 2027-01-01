@@ -71,6 +71,16 @@ test("Ask Jev preserves the coding draft and sends exactly one reviewed batch", 
     await page.locator("#prompt").inputValue(),
     "Private coding draft",
   );
+  const prompt = page.waitForRequest(
+    (req) => req.url().endsWith("/api") && req.postDataJSON()?.op === "prompt",
+  );
+  await page.locator("#prompt").fill("/summarize changes");
+  await click("Send");
+  const submitted = (await prompt).postDataJSON();
+  assert.equal(submitted.jevClient, true);
+  assert.equal(submitted.jevStamp, undefined);
+  await page.locator(".entry.assistant").waitFor();
+  assert.equal(captured.length, 1);
 });
 
 test("owner permissions and per-turn opt-out bind the displayed Jev policy", async (t) => {
@@ -102,6 +112,11 @@ test("owner permissions and per-turn opt-out bind the displayed Jev policy", asy
   await click("Providers");
   await click("TypeSafe · Ask Jev · Off");
   const dialog = page.getByRole("dialog");
+  const { catalog } = (await f.call("state", { id: 2 })).jev;
+  for (const { title, disclosure } of catalog) {
+    assert.ok(await dialog.getByLabel(title, { exact: true }).isEnabled());
+    await dialog.getByText(disclosure, { exact: true }).waitFor();
+  }
   assert.match(
     await dialog.innerText(),
     /task.*skill names and descriptions/is,
@@ -150,6 +165,11 @@ test("owner permissions and per-turn opt-out bind the displayed Jev policy", asy
     await advisory.innerText(),
     /Advisory.*skills.*owner opt-in.*revision.*uncertain.*input 40.*output 5.*not used/is,
   );
+  await page.locator("#prompt").fill("/summarize changes");
+  await click("Send");
+  await page.locator(".entry.assistant").nth(2).waitFor();
+  assert.equal(prompts[2].jevOptOut, true);
+  assert.equal(captured.length, 1);
   const invite = await f.call("invite", { id: 2, role: 2 });
   const guest = await f.api("", {
     op: "join",

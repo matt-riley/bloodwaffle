@@ -1,15 +1,45 @@
 namespace bloodwaffle
 
-// No consumer is active until its separate rollout. Tests link simulated
-// triggers into a disposable executable, never an API flag or model tool.
-fn jev_consumers() -> Vec<str> { [] }
+const JEV_MAX_ATTEMPTS: u64 = 6
+// After the model request offering the tool, allow one judgement and one
+// primary continuation. Admission still checks the live budgets at use.
+const JEV_DIRECT_RESERVE: u64 = 2
+const JEV_TASK_BYTES: u64 = 1024
+const JEV_FAILURE_BYTES: u64 = 2000
+const JEV_CLAIM_BYTES: u64 = 2048
+const JEV_MIN_CANDIDATES: u64 = 2
+const JEV_MAX_SKILLS: u64 = 30
+const JEV_MAX_OBSERVATIONS: u64 = 8
+
+@derive(std.Json)
+struct JevCategory { key: str, title: str, disclosure: str }
+
+// Both clients show the same contract that admission enforces. Presence in
+// the catalogue describes a category but does not enable its consumer.
+fn jev_catalog() -> Vec<JevCategory> {
+    [
+        JevCategory { key:"skills", title:"Skill ranking",
+            disclosure:"When matching skills, send up to $JEV_TASK_BYTES bytes of your task and $JEV_MIN_CANDIDATES–$JEV_MAX_SKILLS skill names and descriptions. Ask which fits best." },
+        JevCategory { key:"failure", title:"Failure triage",
+            disclosure:"After a failed local check, send its family, exit category, revision status and up to $JEV_FAILURE_BYTES bytes of diagnostic text. Ask for the likely cause." },
+        JevCategory { key:"claims", title:"Completion claims",
+            disclosure:"When checking a completion claim, send up to $JEV_CLAIM_BYTES bytes of the passage and its evidence status. Ask about a pass, a verification gap and remote success." },
+        JevCategory { key:"context", title:"Context ranking",
+            disclosure:"When selecting context, send up to $JEV_TASK_BYTES bytes of your task and $JEV_MIN_CANDIDATES–$JEV_MAX_OBSERVATIONS observation IDs and descriptions. Ask which observations are relevant." }
+    ]
+}
+
+fn can_offer_jev(job: Job) -> bool {
+    !job.jev.sent && job.jevAttempts < JEV_MAX_ATTEMPTS &&
+        job.round + job.jevAttempts + JEV_DIRECT_RESERVE < job.limits.requests
+}
 
 fn jev_automatic(purpose: str) -> bool {
     purpose == "skills" || purpose == "failure" || purpose == "claims" || purpose == "context"
 }
 
 fn jev_slot(run: JevRun, purpose: str, action: str, attempts: u64) -> str {
-    if attempts >= 6 { return "Six Jev attempts already reserved." }
+    if attempts >= JEV_MAX_ATTEMPTS { return "$JEV_MAX_ATTEMPTS Jev attempts already reserved." }
     if run.event != 0 { return "Jev is busy." }
     if purpose == "direct" {
         return if run.sent { "Direct batch already used." } else { "" }
@@ -45,7 +75,8 @@ priv fn jev_kind(input: JevInput) -> str {
 
 priv fn jev_candidates(items: Vec<JevCandidate>, task: str, skills: bool) -> str fails { Problem } {
     let bad = invalid("Unusable ranking candidates.")
-    if task.trim().is_empty() || task.len() > 1024 || items.len() < 2 || items.len() > (if skills { 30u64 } else { 8u64 }) { fail bad }
+    let maximum = if skills { JEV_MAX_SKILLS } else { JEV_MAX_OBSERVATIONS }
+    if task.trim().is_empty() || task.len() > JEV_TASK_BYTES || items.len() < JEV_MIN_CANDIDATES || items.len() > maximum { fail bad }
     let entries: Vec<str> = []
     let questions: Vec<str> = []
     for item in items {
@@ -72,14 +103,14 @@ priv fn jev_category(input: JevInput, task: str, key: str) -> JevBatch fails { P
         .Context(items) => jev_candidates(items, task, false)?
         .Failure(family, exit, revision, excerpt) => {
             if !families.contains(family) || !exits.contains(exit) ||
-                !revisions.contains(revision) || excerpt.trim().is_empty() || excerpt.len() > 2000 ||
+                !revisions.contains(revision) || excerpt.trim().is_empty() || excerpt.len() > JEV_FAILURE_BYTES ||
                 excerpt.contains("/") || excerpt.contains("\\") { fail bad }
             let state = "{\"family\":${q(family)},\"exit\":${q(exit)},\"revision\":${q(revision)},\"excerpt\":${q(excerpt)}}"
             let questions = r#"{"cause":{"type":"choice","instructions":"Which cause best explains this failure?","criteria":{"code":"Code defect","environment":"Host environment","invocation":"Invocation error","permission":"Permission denied","transient":"Transient failure","unknown":"Insufficient evidence"}}}"#
             "{\"state\":$state,\"questions\":$questions}"
         }
         .Claims(passage, evidence) => {
-            if passage.trim().is_empty() || passage.len() > 2048 || !states.contains(evidence) { fail bad }
+            if passage.trim().is_empty() || passage.len() > JEV_CLAIM_BYTES || !states.contains(evidence) { fail bad }
             let questions = r#"{"pass":{"type":"noul","instructions":"Does the passage assert a pass?"},"gap":{"type":"noul","instructions":"Does it acknowledge a verification gap?"},"remote":{"type":"noul","instructions":"Does it assert remote success?"}}"#
             "{\"state\":{\"passage\":${q(passage)},\"evidence\":${q(evidence)}},\"questions\":$questions}"
         }

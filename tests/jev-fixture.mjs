@@ -27,53 +27,7 @@ async function buildFixture(triggers) {
   for (const path of ["package.blood", "package.lock", "src"])
     await cp(path, join(dir, path), { recursive: true });
   if (triggers) {
-    const file = join(dir, "src/jev_admission.blood");
-    const admission = await readFile(file, "utf8");
-    const marker = "fn jev_consumers() -> Vec<str> { [] }";
-    if (!admission.includes(marker))
-      throw new Error("Missing consumer boundary");
-    await writeFile(
-      file,
-      admission.replace(
-        marker,
-        'fn jev_consumers() -> Vec<str> { ["skills", "failure", "claims", "context", "specialist"] }',
-      ),
-    );
-    await cp("tests/jev-triggers.blood", join(dir, "src/jev_triggers.blood"));
-    const server = join(dir, "src/server.blood");
-    const start = "start_jev(mut rt, who, a, now, login)?";
-    const dispatch = await readFile(server, "utf8");
-    if (!dispatch.includes(start)) throw new Error("Missing snapshot boundary");
-    await writeFile(
-      server,
-      dispatch.replace(
-        start,
-        'if a.name == "fixture-snapshot" { start_jev(mut rt, who, a, now, login, .Some(JevSelection { action:"snapshot", scope:"plan" }))? } else { ' +
-          start +
-          " }",
-      ),
-    );
-    const job = join(dir, "src/jev_job.blood");
-    await writeFile(
-      job,
-      (await readFile(job, "utf8")).replace(
-        "struct JevRun {",
-        "struct JevRun {\n    fixtureReview: bool = false",
-      ),
-    );
-    const workers = join(dir, "src/workers.blood");
-    const source = await readFile(workers, "utf8");
-    const triggerBoundary = "    opts.askJev =";
-    if (!source.includes(triggerBoundary))
-      throw new Error("Missing simulated trigger boundary");
-    await writeFile(
-      workers,
-      source.replace(
-        triggerBoundary,
-        "    if simulated_jev(mut db, i, mut job, cfg, scans.epoch, now) { return true }\n" +
-          triggerBoundary,
-      ),
-    );
+    await cp("tests/jev-triggers.blood", join(dir, "src/jev_consumers.blood"));
   }
   const path = join(dir, "src/transport.c");
   const source = await readFile(path, "utf8");

@@ -2562,32 +2562,17 @@ function composerNotice(p, problem) {
 // Disclosure drafts never enter history, localStorage or the coding prompt.
 const jevDrafts = new Map();
 const jevOptOut = new Set();
-const jevCategories = {
-  skills: [
-    "Skill ranking",
-    "When matching skills, send up to 1,024 bytes of your task and 2–30 skill names and descriptions. Ask which fits best.",
-  ],
-  failure: [
-    "Failure triage",
-    "After a failed local check, send its family, exit category, revision status and up to 2,000 bytes of diagnostic text. Ask for the likely cause.",
-  ],
-  claims: [
-    "Completion claims",
-    "When checking a completion claim, send up to 2,048 bytes of the passage and its evidence status. Ask about a pass, a verification gap and remote success.",
-  ],
-  context: [
-    "Context ranking",
-    "When selecting context, send up to 1,024 bytes of your task and 2–8 observation IDs and descriptions. Ask which observations are relevant.",
-  ],
-};
+function jevLabels(jev) {
+  return (jev.categories ?? []).map(
+    (key) => jev.catalog?.find((item) => item.key === key)?.title ?? key,
+  );
+}
 
 function jevSummary(jev) {
   return [
     ...(jev.direct ? ["Direct questions"] : []),
     ...(jev.specialist ? ["Specialist actions"] : []),
-    ...(jev.categories ?? [])
-      .map((key) => jevCategories[key]?.[0])
-      .filter(Boolean),
+    ...jevLabels(jev),
   ].join(", ");
 }
 
@@ -2602,9 +2587,7 @@ function jevAutomation(p) {
     prompt.value.trim().startsWith("/")
   )
     return "";
-  const names = jev.categories
-    .map((key) => jevCategories[key]?.[0])
-    .filter(Boolean);
+  const names = jevLabels(jev);
   if (!names.length) return "";
   return (
     "<div>Automatic Jev · " +
@@ -2690,25 +2673,26 @@ function jevSettings() {
   if (!owner() || !jev?.project) return;
   const session = item().kind === "session";
   const available = jev.available ?? [];
+  const catalog = jev.catalog ?? [];
   const ready = jev.configured && jev.trusted;
   const field = (key, title, caption, enabled) => {
     const active = available.includes(key);
     return (
       '<label class="line"><input type="checkbox" name="' +
-      key +
+      esc(key) +
       '" ' +
       (active && enabled ? "checked " : "") +
       (active && ready ? "" : "disabled ") +
       ">" +
-      title +
+      esc(title) +
       "</label><p>" +
-      (active ? caption : "Unavailable on this server.") +
+      (active ? esc(caption) : "Unavailable on this server.") +
       "</p>"
     );
   };
-  const options = Object.entries(jevCategories)
-    .map(([key, [title, caption]]) =>
-      field(key, title, caption, jev.grants?.includes(key)),
+  const options = catalog
+    .map(({ key, title, disclosure }) =>
+      field(key, title, disclosure, jev.grants?.includes(key)),
     )
     .join("");
   dialog(
@@ -2769,7 +2753,9 @@ function jevSettings() {
           direct: !!data.direct,
           disabled: !!data.disabled,
           specialist: !!data.specialist,
-          categories: Object.keys(jevCategories).filter((key) => data[key]),
+          categories: catalog
+            .filter(({ key }) => data[key])
+            .map(({ key }) => key),
         },
       });
     },
@@ -4157,13 +4143,15 @@ function newSend(p, text) {
   if (
     op === "prompt" &&
     mode === "prompt" &&
-    !text.startsWith("/") &&
     (jev?.direct || jev?.specialist || jev?.categories?.length)
   ) {
     body.jevClient = true;
     if (jev.specialist || jev.categories?.length) {
       body.jevStamp = target.jevStamp;
-      body.jevOptOut = jevOptOut.has(p.id) || attachments.length > 0;
+      body.jevOptOut =
+        jevOptOut.has(p.id) ||
+        attachments.length > 0 ||
+        text.trimStart().startsWith("/");
     }
   }
   return {

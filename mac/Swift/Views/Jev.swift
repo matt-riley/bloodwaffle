@@ -1,32 +1,6 @@
 import SwiftUI
 import WaffleCore
 
-enum JevCategory: String, CaseIterable {
-    case skills, failure, claims, context
-
-    var title: String {
-        switch self {
-        case .skills: "Skill ranking"
-        case .failure: "Failure triage"
-        case .claims: "Completion claims"
-        case .context: "Context ranking"
-        }
-    }
-
-    var disclosure: String {
-        switch self {
-        case .skills: "When matching skills, send up to 1,024 bytes of your task and 2–30 skill names and descriptions. Ask which fits best."
-        case .failure: "After a failed local check, send its family, exit category, revision status and up to 2,000 bytes of diagnostic text. Ask for the likely cause."
-        case .claims: "When checking a completion claim, send up to 2,048 bytes of the passage and its evidence status. Ask about a pass, a verification gap and remote success."
-        case .context: "When selecting context, send up to 1,024 bytes of your task and 2–8 observation IDs and descriptions. Ask which observations are relevant."
-        }
-    }
-
-    static func labels(_ categories: [String]) -> String {
-        categories.compactMap { Self(rawValue: $0)?.title }.joined(separator: ", ")
-    }
-}
-
 struct JevSettings: View {
     let store: WorkspaceStore
     let state: Snapshot
@@ -47,7 +21,7 @@ struct JevSettings: View {
         var labels = [String]()
         if access.direct { labels.append("Direct questions") }
         if access.specialist == true { labels.append("Specialist actions") }
-        let categories = JevCategory.labels(access.categories ?? [])
+        let categories = access.labels(access.categories ?? [])
         if !categories.isEmpty { labels.append(categories) }
         return labels.isEmpty ? "Off" : labels.joined(separator: ", ")
     }
@@ -78,13 +52,13 @@ struct JevSettings: View {
                 Text(specialist ? "Review the selected scope and exact batch before each send." : "Unavailable on this server.")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("Automatic judgements").font(.headline)
-                ForEach(JevCategory.allCases, id: \.self) { category in
-                    let available = access.available?.contains(category.rawValue) == true
+                ForEach(access.catalog ?? [], id: \.key) { category in
+                    let available = access.available?.contains(category.key) == true
                     Toggle(category.title, isOn: Binding(
-                        get: { policy.categories.contains(category.rawValue) },
+                        get: { policy.categories.contains(category.key) },
                         set: { enabled in
-                            if enabled { policy.categories.append(category.rawValue) }
-                            else { policy.categories.removeAll { $0 == category.rawValue } }
+                            if enabled { policy.categories.append(category.key) }
+                            else { policy.categories.removeAll { $0 == category.key } }
                         })).disabled(!ready || !available)
                     Text(available ? category.disclosure : "Unavailable on this server.")
                         .font(.callout).foregroundStyle(.secondary)

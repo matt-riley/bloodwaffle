@@ -62,6 +62,16 @@ test("Jev binds automatic, specialist and direct requests to one turn and one si
     (await call("create", { id, kind: "session", name: "Jev policy" })).id;
   const id = await session();
   const state = (idToRead = id) => call("state", { id: idToRead });
+  const { catalog } = (await state(2)).jev;
+  assert.deepEqual((await state()).jev.catalog, []);
+  assert.deepEqual(
+    catalog.map((entry) => entry.key),
+    categories,
+  );
+  const guide = await readFile("docs/jev.md", "utf8");
+  for (const { title, disclosure } of catalog) {
+    assert.ok(guide.includes(`| ${title} | ${disclosure} |`), title);
+  }
   const setting = async (jev) => {
     const s = await state(2);
     return {
@@ -234,6 +244,9 @@ test("Jev binds automatic, specialist and direct requests to one turn and one si
   // One optional reservation remains before the required primary. Hold a
   // real automatic transfer while two clients compete for that same session.
   await set({ categories: ["skills"], specialist: true, direct: true });
+  assert.deepEqual((await state()).jev.catalog, [
+    { ...catalog.find((item) => item.key === "skills"), disclosure: "" },
+  ]);
   await call("run-limits", { id: 2, limits: { requests: 2 } });
   mode = "hold";
   const prior = sent.length;

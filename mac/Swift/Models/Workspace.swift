@@ -134,6 +134,10 @@ package struct PlanAction: Decodable, Equatable {
     package let id, subject, version: UInt64
 }
 
+package struct JevCategory: Decodable {
+    package let key, title, disclosure: String
+}
+
 package struct JevAccess: Decodable {
     package let project: UInt64
     package let configured, trusted, direct, directGrant, disabled: Bool
@@ -141,6 +145,11 @@ package struct JevAccess: Decodable {
     package let stamp: String?
     package let specialist, specialistGrant: Bool?
     package let available, categories, grants: [String]?
+    package let catalog: [JevCategory]?
+
+    package func labels(_ keys: [String]) -> String {
+        keys.map { key in catalog?.first { $0.key == key }?.title ?? key }.joined(separator: ", ")
+    }
 
     package func apply(to command: inout Command, optOut: Bool) {
         if direct { command.jevClient = true }
