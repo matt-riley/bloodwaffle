@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import {
+  repeatCommand,
+  repeatModel,
+  repeatRunner,
+} from "../repeat-fixture.mjs";
 import { repository, until } from "../fixture.mjs";
 import {
   agent,
@@ -891,49 +896,70 @@ test("a clarification keeps the draft across dismissal and submits only an answe
   assert.equal(requests.length, 2);
 });
 
-test("repeat checks show the exact warning and revoke the live allowance", async (t) => {
-  const command = "node --test item.test.mjs";
-  const check = { name: "bash", args: { command, timeout: 15 } };
-  const { page, dir, folder, api } = await ownerPage(t, {
-    toolPath: true,
-    respond: () => ({ calls: [check, check] }),
-  });
+test("repeat checks show each start, a fourth review and live revocation", async (t) => {
+  const fixture = await ownerPage(t, repeatModel);
+  const { page, base, folder, api } = fixture;
+  const { starts, release } = await repeatRunner(fixture);
   const token = await browserToken(page);
-  await mkdir(join(dir, "../tools"));
-  await writeFile(
-    join(dir, "../tools/node"),
-    "#!/bin/sh\nwhile [ ! -e ../release ]; do sleep 0.02; done\n",
-    { mode: 0o700 },
-  );
-  await writeFile(join(folder, "item.test.mjs"), "// Test");
-  await api(token, {
-    op: "defaults",
-    id: 2,
-    folder,
-    flag: true,
-  });
+  await api(token, { op: "defaults", id: 2, folder, flag: true });
   await api(token, {
     op: "checks",
     id: 2,
-    checks: [{ command, repeatable: true }],
+    checks: [{ command: repeatCommand, repeatable: true }],
   });
-  const { id } = await api(token, {
-    op: "prompt",
-    id: 2,
-    text: "Check",
-    repeatChecks: true,
-  });
-  await page.goto(page.url().split("#")[0] + "#" + id);
   const review = page.getByRole("dialog");
-  await toolReview(page, "Run this command?").click();
-  await review.getByText(/Changed project and test code/).waitFor();
-  assert.ok(await btn(review, "Allow once").isVisible());
-  await click(review, "Allow up to 3 starts");
-  await page.getByText("Matt · 2 starts remaining").waitFor();
-  await page.locator(".repeatTime").filter({ hasText: /left/ }).waitFor();
-  await click(page, "Revoke");
-  await btn(page, "Revoke").waitFor({ state: "hidden" });
-  await writeFile(join(folder, "../release"), "");
-  await toolReview(page, "Run this command?").waitFor();
-  await api(token, { op: "abort", id });
+  const open = toolReview(page, "Run this command?");
+  const revoke = btn(page, "Revoke");
+  const repeat = btn(review, "Allow up to 3 starts");
+  async function begin(name) {
+    const { id } = await api(token, {
+      op: "create",
+      id: 2,
+      kind: "session",
+      name,
+    });
+    await page.goto(base + "/#" + id);
+    await page.getByRole("heading", { name, exact: true }).waitFor();
+    await page.locator("#prompt").fill(name);
+    await click(page, "Send");
+    await open.click();
+    assert.ok(await btn(review, "Allow once").isVisible());
+    return id;
+  }
+  for (const revoking of [false, true]) {
+    await begin(revoking ? "Revoke repeats" : "Run four checks");
+    await review.getByText(/Changed project and test code/).waitFor();
+    await repeat.click();
+    await page.getByText("Matt · 2 starts remaining").waitFor();
+    await page.locator(".repeatTime").filter({ hasText: /left/ }).waitFor();
+    if (revoking) {
+      await until(async () => (await starts()).length === 4);
+      await revoke.click();
+      await revoke.waitFor({ state: "hidden" });
+      await release(4);
+    } else {
+      await release(1);
+      await page.getByText("Matt · 1 start remaining").waitFor();
+      await release(2);
+      await until(async () => (await starts()).length === 3);
+      await revoke.waitFor({ state: "hidden" });
+      await release(3);
+    }
+    await open.click();
+    assert.deepEqual(
+      await starts(),
+      Array(revoking ? 4 : 3).fill("--test item.test.mjs"),
+    );
+    await click(review, "Decline");
+    await page.getByText("Done", { exact: true }).waitFor();
+  }
+  await api(token, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  const strict = await begin("Run four checks");
+  assert.equal(await repeat.count(), 0);
+  assert.equal((await starts()).length, 4);
+  await api(token, { op: "abort", id: strict });
 });
