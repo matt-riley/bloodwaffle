@@ -1,0 +1,723 @@
+[376] assistant: Agent message from /root/clients:
+Message Type: FINAL_ANSWER
+Task name: /root
+Sender: /root/clients
+Payload:
+Reviewed web, AppKit and SwiftUI clients, including navigation, editor recovery, file and Git operations, queued messages, accessibility and lifecycle tests. Sent the parent seven findings and a compatibility correction. The most urgent released-client issue is a race where a pending navigation can send a restored draft to the previous conversation’s audience. No code changes or tests executed. VoiceOver, native close behaviour and editor performance still need runtime validation.
+
+[379] assistant: All five reviewers have reported back. I confirmed a released-client issue where a slow conversation switch can pair the destination draft with the previous send mode. I also narrowed a native compatibility finding after checking the Swift code. Older servers disable file editing through missing edit tokens, but project search remains available and fails.
+
+[402] assistant: The consolidated backlog has 30 items, including two P1s. I’m checking every source citation against the current files and separating the 22 main-branch items from the eight native-only items. The native worktree changed during the review, so I’ll include file hashes for its evidence.
+
+[423] assistant: Completed the five specialist reviews and consolidated their findings into **29 prioritised backlog items**.
+
+- [Full interactive review report](</Users/mattriley/.codex/visualizations/2026/12/27/01a2b88c-07d2-71f1-af66-0fa3d1518c2d/Bloodwaffle-review.html>)
+- [Machine-readable JSON backlog](</Users/mattriley/.codex/visualizations/2026/12/27/01a2b88c-07d2-71f1-af66-0fa3d1518c2d/Bloodwaffle-backlog.json>)
+
+## Findings
+
+| Priority | Main | Native development | Total |
+|---|---:|---:|---:|
+| P0 — Critical | 0 | 0 | 0 |
+| P1 — High | 1 | 1 | 2 |
+| P2 — Medium | 13 | 5 | 18 |
+| P3 — Low | 7 | 1 | 8 |
+| P4 — Enhancement | 1 | 0 | 1 |
+| **Total** | **22** | **7** | **29** |
+
+## Two urgent findings
+
+**BW-001 — Incorrect message destination during navigation**
+
+A slow conversation switch can cause a team message to be submitted to the AI agent, or an agent prompt to be posted as a team message. This affects released v0.1.4.
+
+**BW-002 — Native development app can discard workspace metadata**
+
+The native worktree uses an older storage model. Starting its bundled server against a v0.1.4 workspace can silently discard newer persisted fields, including message deduplication receipts.
+
+I recommend keeping the native development app isolated from your existing workspace until this is fixed.
+
+## Other significant findings
+
+- Incomplete file reads can conceal content before replacement.
+- Context retries can discard relevant tool results.
+- Permission changes can erase unrelated unsent drafts.
+- Project folder changes can leave terminals operating in the previous directory.
+- Git review can block unrelated server activity.
+- Native message retries can duplicate conversations or messages.
+
+The report includes functional parity and permission matrices, recommended regression tests, and a proposed sequence of 12 remediation PRs.
+
+**Validation:** All 149 source excerpts were checked against the working files. Existing release and Homebrew CI results were verified. No fresh tests were executed, so runtime-dependent findings are explicitly identified.
+
+No code changes were made. Local `main` remains clean.
+
+[424] Retained source order: 552
+
+user: # Files pasted by the user:
+
+user: ## "[ { \"id\": \"BW-001\", \"title\": \"Rewriting history makes follow-up requests fail o…": /Users/mattriley/.codex/attachments/bdef53a0-a7ed-4f12-8c4e-bcac3080b3ea/Pasted text.txt
+
+user: ## "[ { \"id\": \"BW-001\", \"title\": \"Catastrophic REFUSE shell guardrail bypasses (emp…": /Users/mattriley/.codex/attachments/4aebcd2c-63f8-49f2-b8d6-5398916b8c98/Pasted text.txt
+
+user: ## My request:
+user: Some more review results
+
+[425] assistant: I’ll compare both reviews with the existing 29-item backlog, check the new claims against the source, and update the report without changing the code.
+
+[453] tool exec result: Script failed
+Wall time 0.0 seconds
+Output:
+
+Script error:
+SyntaxError: Invalid regular expression: /function ask|modal\.open|function attach|\\.dirty|navigate\\(Number|function signOut/: Unterminated group
+
+[456] assistant: The two reports contain 92 entries. Some overlap with each other or the previous backlog, and several combine unrelated claims. One important addition expands BW-001 beyond messaging. During a slow switch, the editor can pair one document’s text with another document’s ID and version. I’ll keep the existing ID and add that case to its regression tests.
+
+[462] tool exec result: Script completed
+Wall time 1.4 seconds
+Output:
+
+Evaluate expressions in workflows and actions - GitHub Docs (https://docs.github.com/en/actions/reference/workflows-and-actions/expressions?ref=hackernoon.com)
+citeturn29search0 [wordlim: 200] Crawled: 2 months ago; You can use this function to provide a JSON object as an evaluated expression or to convert any data type that can be represented in JSON or JavaScript, such as strings, booleans, null values, arrays, and objects. ...
+The workflow uses the `fromJSON()` function to convert the environment variable `continue` from a string to a boo
+src/anthropic.blood
+8 fn manual_thinking(model: Model) -> bool {
+9 if !model.thinkingMode.is_empty() { return model.thinkingMode == "manual" }
+22 if !model.reasoning || level.is_empty() { return "" }
+23 if level == "off" { return ",\"thinking\":{\"type\":\"disabled\"}" }
+24 if manual_thinking(model) {
+59 if m.role == "assistant" && opts.thinking != "off" && !model.scope.is_empty() && m.provider == m
+src/messages.blood
+165 fn portable_id(id: str) -> bool {
+185 let same = !model.scope.is_empty() && m.provider == model.scope
+193 if (!same && !portable_id(raw)) || (used.get(raw) ?? false) {
+src/stream.blood
+43 fn call_delta(mut f: Flow, index: u64, id: str, name: str, args: str) {
+51 f.calls[index].args.push(args)
+82 call_delta(mut f, number(entry, "index", i), field(entry, "id"), field(fun, "name"), field(fun, 
+136 test "SSE splits UTF-8 text and tool arguments across arbitrary reads" {
+141 stream_line(mut f, "openai-completions", r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0
+142 stream_line(mut f, "openai-completions", r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0
+144 assert f.calls[0].args == "{\"path\":\"a\"}" && f.finish == "tool_calls"
+src/host.c
+95 void bw_private_mode(void) { umask(0077); }
+n/src/search.blood
+190 if partial { text.push(" [partial scan, narrow the path]") }
+243 fn project_search(rt: Runtime, who: u64, a: Action) -> ProjectResults needs { Native, std.sys.Fs
+web/app.js
+50 logout: "M11 3H4v18h7M9 12h13l-5-5M22 12l-5 5",
+1460 add("defaults", "Settings", "settings");
+1555 "logoutAll",
+1557 "logout",
+1763 button("defaults", "Global settings", "settings", 1) +
+1767 button("logout", "Sign out", "logout") +
+1780 async function defaults(p) {
+1800 ? '<p class="dim">These defaults apply across the workspace. Spaces and sessions can override th
+1801 : '<p class="dim">Leave fields blank to inherit the defaults. The agent uses these instructions 
+1803 (d) => update("defaults", { ...d, id: p.id, flag: !!d.trust }),
+2496 case "defaults":
+2497 await defaults(p);
+2593 case "logout":
+2594 case "logoutAll":
+2596 key === "logoutAll" &&
+
+[464] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[465] tool exec call: eval(load('see'))("mac/main.blood:62-67 src/server.blood:180 src/workers.blood:689-694 src/transport.c:82-88 n/mac/Swift/Models/WorkspaceLayout.swift:103-122 n/mac/Swift/Views/TerminalPane.swift:36-64 src/guardrail.blood:94-109");text(load("in1")[16].trigger.slice(0,180));text(load("in1")[31].root_cause.slice(0,220));text(load("in1")[41].trigger.slice(0,270));text(load('mergeRows').length)
+
+[466] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+mac/main.blood 62 let cmd = std.sys.command(exe)
+cmd.args = ["login", "--dir", dir.clone()]
+cmd.timeout_ns = 5_000_000_000
+let running: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+if running is .Some(result) {
+return show(link(result.stdout), smoke)
+src/server.blood 180 6 => http.Response.ok("bloodwaffle\n")
+src/workers.blood 689 if rt.dirty && uptime >= rt.saved + 1000 {
+rt.failed = (try save(rt.db, rt.cfg.dir)).is_err()
+rt.saved = uptime
+rt.dirty = rt.failed
+}
+}
+src/transport.c 82 SET(CONNECTTIMEOUT, 15L);
+// Blood tracks inactivity and the remaining turn budget independently.
+SET(TIMEOUT, 3600L);
+SET(FOLLOWLOCATION, 0L);
+SET(NOPROXY, "localhost,127.0.0.1,::1,host.docker.internal");
+SET(WRITEFUNCTION, receive);
+SET(WRITEDATA, t);
+mac/Swift/Models/WorkspaceLayout.swift 103 }
+
+// The launcher signs into the server associated with this private directory.
+// Ports and one-use sign-in links can change every time the app launches.
+struct WorkspaceArchive {
+let url: URL
+static let windowLimit = 24
+var drafts: DraftArchive { DraftArchive(directory: url.deletingLastPathComponent()) }
+private static let limit = 4 * 1024 * 1024
+
+init(directory: URL) {
+url = directory.appendingPathComponent("native-workspace-v1.json")
+}
+
+static var local: Self {
+let env = ProcessInfo.processInfo.environment
+let home = env["HOME"] ?? NSHomeDirectory()
+return Self(directory: URL(fileURLWithPath: env["BLOODWAFFLE_DIR"] ?? home + "/.bloodwaffle",
+isDirectory: true))
+}
+mac/Swift/Views/TerminalPane.swift 36 // Configure host-managed I/O before creating the surface. Ghostty's default
+// backend would start a second shell outside Blood's PTY lifecycle.
+private struct GhosttySurface: View {
+let session: TerminalSession
+@StateObject private var terminal: TerminalViewState
+
+init(session: TerminalSession) {
+self.session = session
+_terminal = StateObject(wrappedValue: Self.makeTerminal(for: session))
+}
+
+private static func makeTerminal(for session: TerminalSession) -> TerminalViewState {
+let transport = InMemoryTerminalSession(
+write: { [weak session] bytes in
+DispatchQueue.main.async { session?.send(String(decoding: bytes, as: UTF8.self)) }
+},
+resize: { [weak session] viewport in
+DispatchQueue.main.async {
+session?.resize(columns: Int(viewport.columns), rows: Int(viewport.rows))
+}
+},
+suppressesPixelOnlyResizes: true
+)
+let terminal = TerminalViewState(configSource: .generated("clipboard-read = deny\nclipboard-write = deny"))
+terminal.configuration = TerminalSurfaceOptions(backend: .inMemory(transport), fontSize: 13)
+session.output = { transport.receive($0) }
+return terminal
+}
+src/guardrail.blood 94 if risk.level > result.level { result = risk }
+segment.clear()
+}
+let last = invocation_risk(segment)
+if last.level > result.level { last } else { result }
+}
+
+fn invocation_risk(words: Vec<str>) -> Risk {
+let deleting = false
+let removes = false
+let moving = false
+let root = false
+let external = false
+let control = false
+let privilege = false
+let dependency = false
+OpenAI Chat Completions or Responses provider emits a zero-arg tool call (e.g. repo_map) with arguments: ''.
+Missing saveGeneration invalidation on merge undo and missing buffer equality guard in highlight().
+Regressions in approval clock handling, xterm output, Stop Server and Quit, or hardened Docker app container; faster or loaded CI runners.
+16
+
+[467] tool exec call: eval(load("see"))("web/app.js:351-374,580-592,610-616,632-643,2591-2608 n/mac/Swift/Stores/WorkspaceStore.swift:208-229 n/src/host.c:77-89 n/src/search.blood:243-260 src/stream.blood:42-51 src/workers.blood:525-544 src/recovery.blood:22-36");eval(load('grepD'))({"n/mac/Swift/Stores/EditorTab.swift":/generation|Generation|undo|conflict/,"src/credentials.blood":/level|inspect_arguments/,"src/guardrail.blood":/inspect_arguments|args|inspect_value/,"src/planning.blood":/revisePlan|review/,"src/auth.blood":/revoke|logout|withdraw/,"src/changes.blood":/parent|if !project/})
+
+[468] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+web/app.js 351 }
+});
+function signOut() {
+clearTabDrafts();
+$("#updates").textContent = "";
+pendingSend = null;
+widgetDraft = null;
+clearSuggestions();
+sequence++;
+closePanel();
+stopWidget();
+auth = "";
+state = null;
+selected = 0;
+edit = null;
+drafts.clear();
+prompt.value = "";
+folded.clear();
+model = level = instance = "";
+attachments = [];
+document.title = "Bloodwaffle";
+for (const selector of [
+"#bar",
+"#transcript",
+web/app.js 580 history.replaceState(null, "", selected ? "/#" + selected : "/");
+return;
+}
+if (
+edit?.dirty &&
+!confirm("Leave this document and discard your unsaved changes?")
+)
+return;
+modal.close();
+closePanel();
+stopWidget();
+clearSuggestions();
+setDrawer(false);
+web/app.js 610 sizePrompt();
+scrollToLatest();
+}
+window.addEventListener("popstate", () =>
+run(() => navigate(Number(location.hash.slice(1)) || 2, true)),
+);
+async function poll() {
+web/app.js 632 prompt.style.height = "auto";
+prompt.style.height =
+Math.min(prompt.scrollHeight, window.innerHeight * 0.25) + "px";
+}
+prompt.addEventListener("input", sizePrompt);
+function setDrawer(open) {
+app.classList.toggle("open", open);
+$("#work").inert = open;
+if (open) $("#rail [data-act=rail]").focus();
+else if (small.matches && $("#rail").contains(document.activeElement))
+$("#bar .collapse")?.focus();
+}
+web/app.js 2591 await copy($("#link").value);
+break;
+case "logout":
+case "logoutAll":
+if (
+key === "logoutAll" &&
+!(await ask(
+"Sign out on all devices?",
+"This includes this device. Your open terminals will close and unused device links will stop working.",
+"Sign out everywhere",
+))
+)
+return;
+await api(key);
+signOut();
+break;
+case "compose-menu":
+choices();
+mac/Swift/Stores/WorkspaceStore.swift 208 private func expire() {
+close()
+expired = true
+settingsPage <truncated omitted_approx_tokens="1170" />}
+182 if depth > 32 { return Scrubbed { level: REFUSE, text: q("[redacted]") } }
+185 return Scrubbed { level: result.level, text: q(result.text) }
+188 let level: u64 = 0
+194 level = std.num.max(level, part.level)
+195 if obvious_secret(key) { return Scrubbed { level: REFUSE, text: q("[redacted]") } }
+197 level = std.num.max(level, REVIEW)
+src/guardrail.blood
+141 "sh" | "bash" | "zsh" | "xargs" => continue
+235 let .Ok(doc) = try std.json.Doc.parse(call.args) else { return refuse_call("Malformed tool argum
+257 let exposure = if write { inspect_value(n, 0).level } else { 0u64 }
+296 let filtered = inspect_arguments(escaped)
+299 let named = inspect_arguments(r#"{"path":"sample","content":"api_key=REDACTED
+src/planning.blood
+113 fail invalid("Approval applies only to the reviewed version.")
+139 if !job.revisePlan { return }
+151 fn plan_review(text: str) -> bool { text == "approve" || text == "edit" || text.is_empty() }
+164 if plan_review(instruction) {
+167 if plan.document == 0 { fail conflict("The plan is not ready to review yet.") }
+src/auth.blood
+82 fail Problem { status: 410, error: "This link has expired, was used or was revoked." }
+125 "logout" => db.logins.retain { l => l.digest != digest }
+126 "logoutAll" => {
+130 "revoke" => {
+141 "withdraw" => {
+src/changes.blood
+71 let walk = git.rev.Walk.new(git.rev.WalkOptions { max_count: 50, first_parent: true })
+77 let parent: Option<git.Oid> = .None
+79 if !entry.commit.parents.is_empty() && (!project.is_empty() || a.name == hash) {
+80 let prior = store.read_commit(entry.commit.parents[0]) ?? fail invalid("Missing parent commit.")
+81 parent = project_tree(mut store, prior.tree, project)
+83 if !project.is_empty() && parent == current { continue }
+86 let changes = git.diff.diff_trees(mut store, parent, current, git.diff.TreeDiffOptions {}) ?? fa
+
+[469] tool exec call: eval(load('mergeAdd'))(`2|A27|Drafts|Archiving a document discards an active editor|web/app.js:559-560,583-587,1291-1296|A collaborator archives a document or its ancestor while another person is editing it.|Refresh nulls the editor when the item becomes inactive. The unsaved-change confirmation only runs on ordinary navigation.|Unsent changes disappear even if the author retains read access.|Preserve a read-only recovery copy while authorised, explain the state change and continue purging revoked content.|Archive a dirty document from another browser, then restore it. Separately revoke all access and check for no disclosure.
+2|A28|Drafts|Signing out can discard unsaved edits without warning|web/app.js:293,353-367,2593-2606|Choose sign-out with drafts or receive a session-expiry response while editing.|The same cleanup handles explicit and involuntary exits with no draft-aware warning.|Work can disappear without an opportunity to save. Clearing private data is required after revocation.|Warn before voluntary logout and explain expiry. Do not keep revoked content in persistent storage.|Cancel voluntary sign-out with dirty work, then expire the session. Verify warnings, cleanup and account isolation.
+2|A31|Invitations|A stale local login prevents accepting an invitation|web/app.js:403-408,449-461 src/server.blood:88-90 src/auth.blood:69-73|Open an invitation with a nonempty expired credential.|The form omits the name when a token exists. Server authentication falls back to a new user requiring a name and the failed join loses the invitation UI.|A returning guest cannot complete the normal invitation flow.|Distinguish stale-token joins and let the guest retry the same in-memory invitation with a name.|Start with an expired token and a valid invitation. Verify the first failure does not consume it or require repasting.
+3|A32 A33 B24|Navigation|History navigation misreads sign-in li<truncated omitted_approx_tokens="1283" />sure and present clear save, discard and cancel options for dirty documents.|Exercise clean and dirty Cmd-Q, cancelled quit and a disposable session’s logout sequence.
+3|A44|Planning|Steering a revision can leave the plan document unchanged|src/workers.blood:574-576 src/planning.blood:139|Steer while a plan revision is pending.|Queued input clears revisePlan and the plan writer exits early.|The reply can discuss the revision while the reviewable artifact remains old.|Explain when steering switches to discussion and offer an explicit version-checked revision action.|Steer during a revision and assert the resulting document version and clear UI feedback.
+3|A45 B40|Distribution|Installed packages do not retain the full notice set|scripts/package.sh:11-22 scripts/mac.sh:14-18 scripts/homebrew.mjs:44-52|Install only the CLI or app from the release archive through Homebrew.|Notices live beside the app and CLI in the archive. Installation selects the executable or bundle.|Installed users can lose access to attribution and dependency notices. This is a packaging observation, not a legal opinion.|Include the applicable notices in app resources and install them with the CLI. Check what Homebrew already stages automatically.|Inspect a disposable keg and app for each required notice rather than checking only the tar listing.
+3|A47 B43|Native Vim|Replacement accepts control input and line operations assume LF|n/mac/Swift/Views/EditorTextView.swift:303-306,340-346,377-385|Use a replacement command with Return or operate on unnormalised line endings.|Unfiltered key characters can become replacement text. Linewise changes use LF-specific suffix checks.|Control characters or inconsistent line endings can appear in edited text.|Handle special keys explicitly, normalise once on load and preserve the original output style.|Check Return, Escape, Tab and linewise changes in CRLF and LF buffers through save and undo.`)
+
+[470] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[471] tool exec call: await eval(load("newsrc"))("scripts/homebrew.mjs n/mac/Swift/Services/ProjectFileWatcher.swift n/src/server.blood n/scripts/mac.sh n/mac/Swift/Models/ProjectFiles.swift");eval(load('grepD'))({"n/src/server.blood":/mutex/,"scripts/homebrew.mjs":/app "/,"n/mac/Swift/Models/ProjectFiles.swift":/crlf/,"n/mac/Swift/Views/ChangesView.swift":/task|watch|stage|commit\(/,"n/scripts/mac.sh":/build\/|mkdir/,"src/model.blood":/member|people.push|4096/,"src/guardrail.blood":/first|refuse_call/,"tests/mac-lifecycle.mjs":/BW_SYSTEM_QUIT|stdin/,"src/transport.c":/t->bytes|memcpy/});text(load("in1")[16].assumptions.slice(0,224));text(load('in1')[3].expected.slice(0,165));text(load('in1')[19].assumptions)
+
+[472] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+[]
+n/src/server.blood
+193 std.sync.Shared.with_mutex(state, { mut rt => security(dispatch(mut rt, req), req.route_id == 11
+scripts/homebrew.mjs
+56 app "Bloodwaffle.app"
+n/mac/Swift/Models/ProjectFiles.swift
+33 let crlf: Bool
+44 crlf = file.text.contains("\r\n") && !file.text.replacingOccurrences(of: "\r\n", with: "").conta
+45 text = crlf ? file.text.replacingOccurrences(of: "\r\n", with: "\n") : file.text
+55 crlf = copy.crlf
+60 guard crlf else { return draft }
+n/mac/Swift/Views/ChangesView.swift
+35 @State private var watching = false
+42 case local, combined, commit(String)
+67 private var staged: [GitChange] { rows.filter { $0.scope == .staged } }
+98 Button("View commit") { comparison = .commit(revision.oid); self.receipt = nil }.buttonStyle(.li
+132 .task(id: query) {
+135 watching = false
+141 watching = live
+147 .task(id: linkedDirectory) {
+166 Text(verbatim: "\(revision.oid.prefix(8))  \(revision.subject)").tag(Comparison.commit(revision.
+175 if watching && !comparison.historical && !writing {
+197 section("Staged", staged)
+198 section("Unstaged", rows.filter { $0.scope == .unstaged })
+234 Text(current.scope == .staged ? "HEAD → Staged" :
+235 current.scope == .unstaged ? "Staged → On disk" : "Unmerged")
+238 if current.scope == .unstaged || current.scope == .staged {
+240 if current.scope == .staged { Label("Unstage File", systemImage: "minus") }
+244 .help(current.scope == .staged ? "Remove this path from the next commit. Keep the file on disk."
+n/scripts/mac.sh
+4 app=build/Bloodwaffle.app
+6 mkdir -p mac/build "$contents/MacOS" "$contents/Resources"
+17 xcrun swift build --package-path mac/Swift --scratch-path build/ghostty \
+22 ghostty=build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86
+23 cp "$products/libWa<truncated omitted_approx_tokens="194" />55 while db.places.len() < 4096 {
+src/guardrail.blood
+11 fn refuse_call(reason: str) -> Risk { Risk { level: REFUSE, reason: reason.clone() } }
+16 return refuse_call("Access to credential stores is blocked.")
+21 return refuse_call("Access to a credential or private key file is blocked.")
+23 if part == ".git" { return refuse_call("Direct access to Git internals is blocked.") }
+78 if obvious_secret(command) { return refuse_call("The command appears to include a credential. Us
+83 return refuse_call("Commands requesting credentials are blocked.")
+115 let first = program.is_empty()
+127 if !first && protected_root(word) && (!moving || !next.is_empty()) { root = true }
+129 (first && name.starts_with("mkfs.")) || word.starts_with("/etc/cron") || word.contains("/launcha
+131 return refuse_call("Disk operations and persistent system changes are blocked.")
+133 if first {
+152 "launchctl" | "crontab" | "systemctl" | "at" | "batch" if first => {
+154 return refuse_call("Disk operations and persistent system changes are blocked.")
+157 "rm" | "rmdir" | "unlink" | "trash" | "mv" if first => {
+168 "install" | "uninstall" | "add" | "upgrade" | "ci" | "i" if !first => dependency = true
+172 if removes && root { return refuse_call("Destructive changes at a project, home or filesystem ro
+233 if (canonical(opts.folder) ?? "") != opts.folder { return refuse_call("The project folder moved.
+tests/mac-lifecycle.mjs
+115 if (process.env.BW_SYSTEM_QUIT) {
+117 process.env.BW_SYSTEM_QUIT,
+124 } else proc.stdin.end("quit\n");
+src/transport.c
+31 char *buf = realloc(t->bytes, cap);
+33 t->bytes = buf;
+36 memcpy(t->bytes + t->size, bytes, n);
+48 free(t->bytes);
+139 memcpy(out, t->bytes + t->offset, n);
+[]
+Revoking a device or signing out everywhere terminates active agent jobs and pending approvals bound to that login, matching terminal session behavior.
+[]
+
+[473] tool exec call: eval(load("see"))("src/guardrail.blood:133-143 src/workers.blood:316-339 src/messages.blood:165-175 src/anthropic.blood:187-202 n/mac/Swift/Services/GitRepository.swift:72-89 n/mac/Swift/Views/ChangesView.swift:129-148 n/mac/Swift/Services/GitProcess.swift:25-45 n/mac/Swift/Stores/EditorTab.swift:266-286 .github/workflows/homebrew.yml:52-73");text(load('in1')[30].assumptions);text(load('in0')[25].revision)
+
+[474] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+src/guardrail.blood 133 if first {
+if i < skip { continue }
+if next == "=" && symbol_name(word) { skip = i+3; continue }
+if name == "sudo" || name == "su" || name == "doas" { privilege = true }
+if word == "-u" || word == "-g" || word == "-n" || name == "timeout" { skip = i+2; continue }
+if word.starts_with("-") { continue }
+match name {
+"sudo" | "doas" | "su" | "env" | "command" | "exec" | "nohup" | "time" | "nice" |
+"sh" | "bash" | "zsh" | "xargs" => continue
+_ => program = name.clone()
+}
+src/workers.blood 316 record_tool(mut db, i, mut job, reason, true, now)
+return true
+}
+// A policy change cannot answer an outstanding approval request.
+if !job.flow.dialogs.is_empty() { return false }
+if job.decision == 1 && !can_run(db, job.approvedBy, job.id) {
+record_tool(mut db, i, mut job, "The approver no longer has machine access.", true, now)
+return true
+}
+let risk = tool_risk(call, opts, cfg.dir)
+if risk.level == REFUSE {
+record_tool(mut db, i, mut job, "Blocked. ${risk.reason}", true, now)
+return true
+}
+let writing = call.name == "write" || call.name == "edit"
+let policy = opts.coding.confirm && (writing || call.name == "bash")
+let recovering = !job.recovery.is_empty() && (writing || risk.level == REVIEW)
+if (risk.level == REVIEW || policy || recovering) && job.decision == 0 {
+let id = "${job.started}-${job.round}-${job.next}"
+let reason = risk.reason.clone()
+if recovering { reason.push(" Inspect the project first. The previous run was interrupted.") }
+job.waitingSince = job.uptime
+reason.push(" Expires in 30 minutes. The active turn timer is paused.")
+job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_argume
+src/messages.blood 165 fn portable_id(id: str) -> bool {
+if id.is_empty() || id.len() > 6<truncated omitted_approx_tokens="783" />ity, message != nil {
+for role in ["AUTHOR", "COMMITTER"] {
+env["GIT_\(role)_NAME"] = identity.name
+env["GIT_\(role)_EMAIL"] = identity.email
+}
+}
+process.environment = env
+let output = try temporaryFile()
+mac/Swift/Stores/EditorTab.swift 266 Ancestor(version: FileRecovery.version(of: base), text: base.text)
+}
+
+private func installMerge(text next: String, selection point: NSRange, against origin: Ancestor, recovered wasRecov
+let oldText = text, oldSelection = selection, oldOrigin = ancestor ?? diskVersion, oldRecovered = recovered
+pendingJump = nil
+pendingScrollY = nil
+surface.merge(next, selection: point) { [weak self] in
+self?.installMerge(text: oldText, selection: oldSelection, against: oldOrigin, recovered: oldRecovered)
+}
+// Undoing a merge must re-establish the conflict. Redo cannot grant
+// permission to overwrite a newer version that arrived meanwhile.
+let conflict = !next.utf8.elementsEqual(base.text.utf8) && origin.version != diskVersion.version
+ancestor = conflict ? origin : nil
+recovered = wasRecovered
+latest = nil
+error = nil
+previous = nil
+text = next
+if conflict { compare(base) }
+}
+.github/workflows/homebrew.yml 52 homepage: https://github.com/matt-riley/bloodwaffle
+license: MIT
+binary: bloodwaffle
+archive-x86_64-macos: bloodwaffle_darwin_amd64.tar.gz
+archive-aarch64-macos: bloodwaffle_darwin_arm64.tar.gz
+archive-x86_64-linux: bloodwaffle_linux_amd64.tar.gz
+archive-aarch64-linux: bloodwaffle_linux_arm64.tar.gz
+tap-app-id: ${{ vars.APP_ID }}
+secrets:
+private-key: ${{ secrets.PRIVATE_KEY }}
+
+cask:
+name: Publish Mac app cask
+needs: [verify, formula]
+runs-on: ubuntu-24.04
+timeout-minutes: 5
+steps:
+- name: Create a short-lived token for the tap
+id: tap
+uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+with:
+client-id: ${{ vars.APP_ID }}
+[]
+385dcb6fa9ea9c35dbd0e788e4f04319e8f11552
+
+[475] tool exec call: eval(load("grepD"))({"src/search.blood":/parse|is_empty.*args|args/,"src/workers.blood":/args|job.tools =/,"src/anthropic.blood":/args/,"src/guardrail.blood":/search_tool/,"src/sends.blood":/2048/,"n/mac/Swift/Services/GitRepository.swift":/add|guard.*identity/,"n/src/changes.blood":/\\.patch|diff_trees/,"src/host.c":/umask/,"mac/main.blood":/private|umask/});text(load("in1")[17].root_cause.slice(0,430));text(load("in1")[4].root_cause.slice(0,180));text(load("in1")[36].root_cause.slice(0,260))
+
+[476] tool exec result: Script failed
+Wall time 0.0 seconds
+Output:
+
+Script error:
+TypeError: Cannot read properties of undefined (reading '1')
+    at eval (eval at <anonymous> (exec_main.mjs:1:1), <anonymous>:1:84)
+    at exec_main.mjs:1:20
+
+[477] tool exec call: await eval(load("newsrc"))("src/search.blood src/scans.blood src/providers.blood n/mac/Swift/Views/MergeReview.swift");eval(load("grepD"))({"src/search.blood":/parse|args/,"src/scans.blood":/parse|args/,"src/workers.blood":/args|job.tools =/,"src/anthropic.blood":/args/,"src/sends.blood":/2048/,"n/mac/Swift/Services/GitRepository.swift":/add|guard.*identity/,"n/src/changes.blood":/\.patch|diff_trees/});text(load("in1")[17].root_cause.slice(0,330));text(load("in1")[36].root_cause.slice(0,260))
+
+[478] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[]
+src/search.blood
+58 let .Ok(doc) = try std.json.Doc.parse(body) else { return "" }
+182 offset = std.num.parse_u64(pair.before) ?? fail invalid("Invalid search cursor.")
+src/scans.blood
+16 let doc = std.json.Doc.parse(task.call.args) ?? fail invalid("Malformed tool arguments.")
+64 let call = Call { name: "repo_map", args: "{}" }
+src/workers.blood
+277 let detail = clip(inspect_arguments(call.args).text, 8192)
+339 job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, mess
+461 if c.name.is_empty() || c.id.is_empty() || ids.contains(c.id) || c.args.len() > 1048576 {
+484 c.args = inspect_arguments(c.args).text
+517 job.tools = job.flow.calls.clone()
+src/anthropic.blood
+74 if (try std.json.Doc.parse(call.args)) is .Ok(doc) {
+139 let args = if input.len() > 0 { input.encode() } else { "" }
+141 call_delta(mut f, f.calls.len(), field(block, "id"), field(block, "name"), args)
+160 f.calls[i].args.push(text)
+175 if f.calls[i].args.is_empty() { f.calls[i].args = "{}"; return }
+178 let .Ok(doc) = try std.json.Doc.parse(f.calls[i].args) else { f.truncatedInput = true; return }
+211 assert f.calls.len() == 1 && f.calls[0].args.is_empty()
+213 assert f.calls[0].args == "{}"
+224 assert f.calls[1].args == r#"{"path":"notes"}"# && f.calls[2].args == "{}"
+232 assert f.error.is_empty() && f.calls.len() == 1 && f.calls[0].args == r#"{"depth":2}"#
+src/sends.blood
+31 if db.sends.len() >= 2048 { db.sends.drop_front(1) }
+n/mac/Swift/Services/GitRepository.swift
+6 // candidate index with its own lock-and-rename protocol. A failed add, reset
+103 try git.run(["--literal-pathspecs", "add", "--", file.path])
+n/src/changes.blood
+183 let changes = git.diff.diff_trees(mut store, parent, .Some(entry.commit.tree), git.diff.TreeDiff
+188 out.patch = patch(mut store, change.path, change.old_oid, change.new_oid, change.old_mode, chang
+206 if preview is .Ok(diff) { out.patch = diff.clone() }
+212 out.patch = local_patch(repo, mut store, old_tree, r.path, "", rt.cfg.dir)?
+evidence_kind unused in gating, Job-scoped gate without edit-generation tracking, and unnormalized cd directory.
+Inconsistent durability and token separation across storage/startup helpers.
+
+[479] assistant: I’ve checked the provider claims against Anthropic’s documentation and the release claims against the workflow. I’m separating confirmed code paths from outcomes that still need a provider, an Intel runner or a disposable Mac session to reproduce. I’m also preserving the source IDs from both reports so you can trace each decision.
+
+[480] tool exec call: eval(load("mergeAdd"))(`2|B01 B02|Shell policy|Shell classification does not consistently enforce mandatory refusals|src/guardrail.blood:50-56,68-75,133-143,217-220,243-247 src/workers.blood:325-334|Equivalent shell operations reach the risk classifier through different argument structures or project path representations.|The classifier flattens quoting and assignments and relies on a partial path and invocation model. The fallback is often human review.|A policy intended to require refusal can depend on human judgement instead. This does not establish automatic execution or OS isolation.|Separate mandatory policy from advisory classification. Restrict automatic processing to understood forms and reject ambiguous protected operations.|Add classifier-only equivalence tests with inert synthetic targets. Assert the required decision without launching a shell.
+2|B04|Session lifecycle|Device revocation does not invalidate device-originated work|src/auth.blood:125-133 src/workers.blood:321-324,529-532 src/terminal.blood:22-27|A person revokes a device while it has submitted a run or approval.|Worker checks use account and item rights. Terminal checks also consult the originating login.|Active turns and previously submitted decisions can outlive a device. This is distinct from revoking account-level machine permission.|Specify the lifecycle explicitly. Invalidate pending device decisions on revocation and offer explicit cancellation of continuing work.|Cover revoke, logout, logout everywhere, blocking and a second authorised device. Confirm intended background work survives only by policy.
+3|B05|Widget UX|Widget confirmation can appear during unrelated user input|web/widgets.js:87-97,112-120 web/app.js:2814-2829,2833-2850|An active widget requests a send or download while the user interacts with the parent window.|Visibility, focus and modal checks are present. Confirmation becomes ac<truncated omitted_approx_tokens="1794" />roject and root checkout. Verify current changes remain visible and incomplete history is marked.
+3|B34|Native file saving|Interrupted staged writes fail instead of retrying|n/src/host.c:77-89|The native staged write receives a transient interruption.|The write loop handles partial progress but exits on all nonpositive results.|Users can see a spurious save failure. The original file is still protected by staging.|Retry interrupted writes only and preserve failure handling for actual errors.|Use a deterministic native syscall double for an interruption, short write and disk-full error. Verify bytes and original preservation.
+3|B38|Send receipts|Heavy activity can evict another user’s valid retry receipt|src/sends.blood:14-19,28-33|A successful response is lost and enough other requests commit before the original user retries.|The bounded global receipt list drops its oldest entry irrespective of user or expiry.|A late retry can repeat an accepted operation even inside the nominal retention interval.|Document the bounded guarantee and reserve per-user capacity or return an explicit ambiguous outcome for expired retry generations.|Fill the receipt pool with disposable accounts, retry a valid older ID and verify the documented result.
+3|B42|Test quality|Default CI simulates the Mac quit callback instead of requesting system quit|tests/mac-lifecycle.mjs:115-124 mac/Window.m:198-211 .github/workflows/release.yml:104-107,139-141|Run the default packaged lifecycle checks.|The process-directed termination helper is optional. CI normally takes the stdin path into the delegate.|A green suite does not establish that OS quit delivery works. Actual login-window logout remains a separate manual test.|Run the disposable process helper on a supported runner and retain the deterministic delegate test.|Verify the OS-directed path was invoked on the exact fixture PID, then test owner and attached-client outcomes.`)
+
+[481] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[482] tool exec call: text(load('mergeRows').map((x,i)=>[i+30,x[1],x[2]]));let ref=eval(load('refs'));for(let x of load('mergeRows')){try{let refs=ref([0,0,0,x[4]]);for(let f of refs)if(!f.evidence)text(f.path)}catch(e){text([x[4],String(e)])}};eval(load('see'))("src/server.blood:86-92 scripts/mac.sh:3-19 .github/workflows/release.yml:156-161,168-177 n/mac/Swift/Views/ChangesView.swift:418");text(load("in0")[25].assumptions);text(load("in1")[9].verification_status);text(load('in1')[9].assumptions)
+
+[483] tool exec result: Script completed
+Wall time 0.4 seconds
+Output:
+
+[[30,"A01 B06","Provider history"],[31,"A17 B03","Credential protection"],[32,"A02","Agent edits"],[33,"A03 A08","Model selection"],[34,"A06 B23","Terminal"],[35,"A10","Provider configuration"],[36,"A12","Verification"],[37,"A14","Filesystem"],[38,"A15","Project context"],[39,"A16","Project context"],[40,"A19","Networking"],[41,"A21 B08","Scaling"],[42,"A22","Mac lifecycle"],[43,"A23","Release recovery"],[44,"A24 B29","Release recovery"],[45,"A25","Release recovery"],[46,"A27","Drafts"],[47,"A28","Drafts"],[48,"A31","Invitations"],[49,"A32 A33 B24","Navigation"],[50,"A34","Storage status"],[51,"A35","Rendering"],[52,"A36","Accessibility"],[53,"A37 A38 B43","Native Vim"],[54,"A39","Native recovery"],[55,"A40 B14","Native performance"],[56,"A42","Native drafts"],[57,"A43","Native lifecycle"],[58,"A44","Planning"],[59,"A45 B40","Distribution"],[60,"A47 B43","Native Vim"],[61,"B01 B02","Shell policy"],[62,"B04","Session lifecycle"],[63,"B05","Widget UX"],[64,"B07","Terminal"],[65,"B11","Native Git"],[66,"B12","Native Git"],[67,"B15","Native packaging"],[68,"B16","Provider streams"],[69,"B17","Provider streams"],[70,"B18","Verification"],[71,"B19","Capacity"],[72,"B20","Invitations"],[73,"B21","Git review"],[74,"B34","Native file saving"],[75,"B38","Send receipts"],[76,"B42","Test quality"]]
+src/server.blood 86 rt.uptime = monotonic_ms()
+let digest = fingerprint(req.bearer() ?? "")
+if a.op == "join" {
+let current = authenticated(rt.db, digest, now) ?? 0
+return http.Response.json(200, transact(mut rt, current, digest, a, now)?)
+}
+let who = authenticated(rt.db, digest, now)?
+scripts/mac.sh 3 set -eu
+mkdir -p build
+stage="$(mktemp -d build/bundle.XXXXXX)"
+trap 'rm -rf "$stage"' EXIT
+dest=build/Bloodwaffle.app
+app="$stage/Bloodwaffle.app"
+contents="$app/Contents"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+set -- --release
+if [ "${TARGET:-}" = darwin_amd64 ]; then
+set -- "$@" --target x86_64-apple-darwin --lto full
+fi
+(cd mac && blood build "$@" -o "../$contents/MacOS/Bloodwaffle")
+cp mac/Info.plist "$contents/Info.plist"
+plutil -lint "$contents/Info.plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+test "$(plutil -extract "$key" raw "$contents/Info.plist")" = "$(cat version.txt)"
+.github/workflows/release.yml 156 release-please:
+needs: [intel, container]
+if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.release_sha
+permissions:
+contents: write
+issues: write
+.github/workflows/release.yml 168 prepare:
+name: Verify the draft and resolve the signing policy
+needs: [intel, container, release-please]
+if: >-
+!cancelled() && github.repository == 'matt-riley/bloodwaffle' && github.ref == 'refs/heads/main' &&
+needs.intel.result == 'success' && needs.container.result == 'success' &&
+((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
+(github.event_name == 'workflow_dispatch' && inputs.release_sha != ''))
+runs-on: ubuntu-24.04
+timeout-minutes: 5
+mac/Swift/Views/ChangesView.swift 418 Text("This creates a local commit from all staged changes. Git hooks and configured signing may run.")
+v0.1.4 uses the same toolchain and runner label.
+Reproduced
+[]
+
+[484] tool exec call: text(load('in1')[9].actual.slice(0,450));text(load('in1')[9].files.slice(-1));text(load('in0')[25].actual);text(load('in1')[34].verification_status);text(load('in1')[35].verification_status);text(load('in0')[10].verification_status);text(load('in1')[8].verification_status);text(load("in1")[8].assumptions);text(load("in1")[38].title);text(load('in1')[43].title)
+
+[485] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+Dynamic linker aborts at startup with missing CURL_OPENSSL_4 or GLIBC_ABI_DT_RELR symbol versions (verified directly in dist/bloodwaffle_linux_amd64.tar.gz).
+[{"path":"package.blood","start_line":21,"end_line":22,"evidence":"Dynamically links system curl and crypto on Linux."}]
+The v0.1.1 binaries require GLIBC_ABI_DT_RELR, which glibc 2.35 does not provide, so the loader is expected to refuse them.
+Confirmed by source inspection
+Confirmed by source inspection
+Return value confirmed by source inspection; the effect on logout is inferred
+Confirmed by source inspection
+[]
+Browser client UX & edge-case defects (modal reopen/error masking, red success toast, preempted refresh(true) 409 race, terminal failure/Escape/offline logout, detached input GC, a11y/focus)
+Minor compatibility, UX, and hygiene edge cases (Content-Type charset, --port 80, doc GIF sniffing, unsorted skills, read=false skill hints, unexpanded steer templates, finally masking, #panel resize)
+
+[486] tool exec call: await eval(load('net'))(`set -e -o pipefail
+for arch in amd64 arm64; do
+ echo "$arch"
+ gh release download v0.1.4 --pattern "bloodwaffle_linux_\${arch}.tar.gz" --output - | python3 -c 'import io,sys,struct,tarfile,hashlib
+raw=sys.stdin.buffer.read()
+print(hashlib.sha256(raw).hexdigest())
+f=tarfile.open(fileobj=io.BytesIO(raw),mode="r:gz")
+print(f.extractfile("COMMIT").read().strip())
+b=f.extractfile("bloodwaffle").read()
+assert b[:6]==b"\\x7fELF\\x02\\x01"
+offset=struct.unpack_from("<Q",b,40)[0]
+size,n=struct.unpack_from("<HH",b,58)
+sh=[struct.unpack_from("<IIQQQQIIQQ",b,offset+size*i) for i in range(n)]
+for s in sh:
+ if s[1]!=0x6ffffffe:continue
+ tab=sh[s[6]][4]
+ def name(i):return b[tab+i:b.index(b"\\x00",tab+i)].decode()
+ a=s[4]
+ while True:
+  _,cnt,lib,aux,nxt=struct.unpack_from("<HHIII",b,a)
+  v=a+aux
+  vers=[]
+  for i in range(cnt):
+   _,_,_,vn,vnxt=struct.unpack_from("<IHHII",b,v)
+   vers.append(name(vn))
+   v+=vnxt
+  print(name(lib),vers)
+  if not nxt:break
+  a+=nxt'
+done`,"May I read the public v0.1.4 Linux archives into memory and inspect their ELF version requirements without running or installing them?",{max_output_tokens:380})
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2b88c-07d2-71f1-af66-0fa3d1518c2d
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "set -e -o pipefail\nfor arch in amd64 arm64; do\n echo \"$arch\"\n gh release download v0.1.4 --pattern \"bloodwaffle_linux_${arch}.tar.gz\" --output - | python3 -c 'import io,sys,struct,tarfile,hashlib\nraw=sys.stdin.buffer.read()\nprint(hashlib.sha256(raw).hexdigest())\nf=tarfile.open(fileobj=io.BytesIO(raw),mode=\"r:gz\")\nprint(f.extractfile(\"COMMIT\").read().strip())\nb=f.extractfile(\"bloodwaffle\").read()\nassert b[:6]==b\"\\x7fELF\\x02\\x01\"\noffset=struct.unpack_from(\"<Q\",b,40)[0]\nsize,n=struct.unpack_from(\"<HH\",b,58)\nsh=[struct.unpack_from(\"<IIQQQQIIQQ\",b,offset+size*i) for i in range(n)]\nfor s in sh:\n if s[1]!=0x6ffffffe:continue\n tab=sh[s[6]][4]\n def name(i):return b[tab+i:b.index(b\"\\x00\",tab+i)].decode()\n a=s[4]\n while True:\n  _,cnt,lib,aux,nxt=struct.unpack_from(\"<HHIII\",b,a)\n  v=a+aux\n  vers=[]\n  for i in range(cnt):\n   _,_,_,vn,vnxt=struct.unpack_from(\"<IHHII\",b,v)\n   vers.append(name(vn))\n   v+=vnxt\n  print(name(lib),vers)\n  if not nxt:break\n  a+=nxt'\ndone"
+  ],
+  "cwd": "/Users/mattriley/Documents/projects/personal/bloodwaffle",
+  "environment_id": "local",
+  "justification": "May I read the public v0.1.4 Linux archives into memory and inspect their ELF version requirements without running or installing them?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
