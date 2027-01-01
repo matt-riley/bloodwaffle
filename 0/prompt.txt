@@ -1,0 +1,236 @@
+[240] assistant: The merge had one conflict in the Mac host workflow. The resolution keeps Linux cache lookup, Xcode selection on both Mac jobs and the pinned Node version on Intel. I’m checking the workflow rules and building the app against the backported bundle validator.
+
+[241] tool exec call: await eval(load('bash'))("head -8 build/build-host.log; tail -7 build/build-host.log; grep -E '^✖|^ℹ fail|^ℹ pass|ERR_ASSERTION|TypeError' build/host-green.log |head -15; diff -u tests/workflow.test.mjs ../toolchain-ci/tests/workflow.test.mjs |grep -E '^(@@|\\+.*(job|context|changes|cache|host|success|false))' |head -46; diff -q .github/workflows/mac-host.yml ../toolchain-ci/.github/workflows/mac-host.yml; diff -q tests/toolchain.test.mjs ../toolchain-ci/tests/toolchain.test.mjs; git diff --stat HEAD; cat tests/fixture-port.test.mjs |head -55; sed -n '194,268p' .github/workflows/release.yml |head -48",{max_output_tokens:910})
+
+[242] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 1443)
+Total output lines: 154
+
+npm notice run build:mac
+npm notice run sh scripts/mac.sh --build-cli
+npm notice run build
+npm notice run node scripts/build.mjs
+Fetching https://github.com/Lakr233/DisplayLink.git from cache
+Fetching https://github.com/Lakr233/libghostty-spm.git from cache
+Fetched https://github.com/Lakr233/libghostty-spm.git from cache (0.01s)
+Fetched https://github.com/Lakr233/DisplayLink.git from cache (0.01s)
+[125 / 166]
+[137 / 166]
+[138 / 166]
+[143 / 166]
+[145 / 166] DisplayLink
+[152 / 167] GhosttyTerminal
+[154 / 169]
+✖ parallel fixtures retry only their own bind error and never contact the blocker (15.6845ms)
+ℹ pass 57
+ℹ fail 1
+✖ failing tests:
+✖ parallel fixtures retry only their own bind error and never contact the blocker (15.6845ms)
+@@ -1,6 +1,12 @@
+@@ -383,8 +389,9 @@
++  assert.equal(jobs.linux.needs, "request");
++  assert.deepEqual(jobs.mac.needs, ["request", "changes"]);
+@@ -516,20 +523,69 @@
++    context.needs.changes = {
++      result: draft ? "skipped" : mac ? "success" : "failure",
+@@ -540,6 +596,8 @@
++    context.needs.mac = { result: runs ? "success" : "skipped" };
++    assert.equal(allows("mac-test", context, false, false), runs);
+@@ -555,7 +613,12 @@
++    "docs/hosting.md",
+@@ -594,20 +657,34 @@
++  const cacheStep = (job) => {
++    const steps = host.jobs[job].steps.filter((step) =>
++      step.uses?.startsWith("actions/cache/"),
++    assert.equal(steps.length, 1, job);
++  const lookup = cacheStep("cache");
++  const save = cacheStep("compiler");
++  const restore = cacheStep("intel");
++  assert.match(lookup.uses, /^actions\/cache\/restore@/);
++  assert.deepEqual(host.jobs.cache.outputs, {
++    key: "${{ steps.lookup.outputs.cache-primary-key }<truncated omitted_approx_tokens="12" />ctions\/cache\/rest…533 tokens truncated…)[0], 0);
+    }
+  }
+  web:
+    name: Test the web client in ${{ matrix.browser }}
+    needs: linux
+    if: "!cancelled() && needs.linux.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    env:
+      BW_BROWSER: ${{ matrix.browser }}
+    steps:
+      - &checkout-target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
+          persist-credentials: false
+      - *node
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: bloodwaffle-linux_amd64
+          path: dist
+      - name: Test the packaged Linux server in the browser
+        run: |
+          archive=dist/bloodwaffle_linux_amd64.tar.gz
+          test "$(tar -xOzf "$archive" COMMIT)" = "$(git rev-parse HEAD)"
+          tar -xzf "$archive" bloodwaffle
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/playwright install --with-deps "$BW_BROWSER"
+          npm run test:browser
+
+  mac:
+    needs: [request, changes]
+    # GitHub runs few Mac jobs at once, so drafts and documentation changes
+    # only use Linux, which packages the same documents. If the file check
+    # fails, its output is empty and the Mac jobs still run.
+    if: >-
+      !cancelled() && (!inputs.release_sha ||
+      (needs.request.result == 'success' && needs.request.outputs.mode == 'publish')) &&
+      (github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft && needs.changes.outputs.mac != 'false'))
+    name: Build and test ${{ matrix.platform }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+
+[243] tool exec call: await eval(load('poll'))(35160,{max_output_tokens:500});await eval(load('bash'))("diff -u tests/workflow.test.mjs ../toolchain-ci/tests/workflow.test.mjs | sed -n '20,45p;83,195p'; ls -l bloodwaffle; tail -7 build/build-host.log; sed -n '16,65p' tests/fixture-port.test.mjs; cat .github/workflows/mac-host.yml | head -76",{max_output_tokens:1490})
+
+[244] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[1,"✔ Intel verification runs on pull requests after a cache hit or successful bootstrap (0.578125ms)\n✔ every Mac host job uses the same cache identity (0.087833ms)\nℹ tests 58\nℹ suites 0\nℹ pass 57\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 4903.538708\n\n✖ failing tests:\n\ntest at tests/fixture-port.test.mjs:22:1\n✖ parallel fixtures retry only their own bind error and never contact the blocker (15.6845ms)\n  Error: spawn /private/tmp/bw66.PVOkSk/bundle-host/bloodwaffle ENOENT\n      at ChildProcess._handle.onexit (node:internal/child_process:287:19)\n      at onErrorNT (node:internal/child_process:525:16)\n      at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {\n    errno: -2,\n    code: 'ENOENT',\n    syscall: 'spawn /private/tmp/bw66.PVOkSk/bundle-host/bloodwaffle',\n    path: '/private/tmp/bw66.PVOkSk/bundle-host/bloodwaffle',\n    spawnargs: [ 'server', '--dir', '/var/folders/jv/40jzy7t562g_4299tt01pv7h0000gn/T/bw-launch-test-dy6I77/data', '--folder', '/var/folders/jv/40jzy7t562g_4299tt01pv7h0000gn/T/bw-launch-test-dy6I77/project', '--port', '63777', '--no-login-link' ]\n  }\ntail: build/format.log: No such file or directory\n"]
+Warning: truncated output (original token count: 2162)
+Total output lines: 243
+
+   );
++  assert.equal(jobs.linux.needs, "request");
++  assert.deepEqual(jobs.mac.needs, ["request", "changes"]);
+   for (const name of ["mac", "linux"]) {
+-    assert([jobs[name].needs].flat().includes("request"));
+     assert.deepEqual(
+       jobs[name].strategy.matrix.include.map((row) => row.platform).sort(),
+       ["amd64", "arm64"].map(
+@@ -516,20 +523,69 @@
+   assert.equal(sparse.with["persist-credentials"], false);
+   assert.match(sparse.with["sparse-checkout"], /tests\/fixt<truncated omitted_approx_tokens="896" />'tests/toolchain.test.mjs'
+      - 'tests/mac-rebuild.sh'
+  # Pull requests can only share a cache that was saved on main.
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-host-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Archive builds use an explicit cross-target. Exercise the local default
+# on a real Intel host when the build scripts change.
+jobs:
+  # Blood 0.0.23 only publishes a macOS compiler for Apple silicon. Cross-build
+  # the compiler, then create its sealed standard library on the Intel runner.
+  # Look for a cached compiler on Linux so a hit never waits for a Mac runner.
+  cache:
+    name: Look up the Intel Blood compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.lookup.outputs.cache-primary-key }}
+      hit: ${{ steps.lookup.outputs.cache-hit }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          # The path is part of the cache's identity. Keep it the same in
+          # every job. This file pins the upstream commit and build flags.
+          path: toolchain
+          key: intel-blood-${{ hashFiles('mise.toml', '.github/workflows/mac-host.yml') }}
+          lookup-only: true
+
+  compiler:
+    name: Bootstrap the Intel Blood compiler
+    needs: cache
+    if: needs.cache.outputs.hit != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - &xcode
+        name: Select a compatible Xcode
+        run: |
+          developer="$(sh scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+
+[245] tool exec call: await eval(load('bash'))(`${load('node24')}/node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import {readFileSync, writeFileSync} from "node:fs";
+const file = 'tests/workflow.test.mjs';
+let here = readFileSync(file, 'utf8');
+const theirs = readFileSync('../toolchain-ci/' + file, 'utf8');
+for (const [left, right] of [
+  ['test("the browser and Mac checks depend', 'test("both Linux architectures'],
+  ['test("draft and documentation pull requests', ''],
+]) {
+  const i = here.indexOf(left), j = right ? here.indexOf(right, i) : here.length;
+  const a = theirs.indexOf(left), b = right ? theirs.indexOf(right, a) : theirs.length;
+  assert(i > 0 && j > i && a > 0 && b > a, left);
+  here = here.slice(0, i) + theirs.slice(a, b) + here.slice(j);
+}
+writeFileSync(file, here);
+JS
+diff -u tests/workflow.test.mjs ../toolchain-ci/tests/workflow.test.mjs |grep -E '^@@'; diff -q tests/toolchain.test.mjs ../toolchain-ci/tests/toolchain.test.mjs; ls -l bloodwaffle; tail -7 build/build-host.log; tail -4 build/rebuild-host.log || true; git diff --stat HEAD; git diff --check HEAD; git diff --exit-code e8eb5c2 -- scripts/check-mac-bundle.sh`)
+await eval(load('run261'))("test -x bloodwaffle && node --test tests/{workflow,toolchain,build,fixture-port,publish,signing,storage-bench}.test.mjs >build/host-green.log 2>&1 && npm run format:check >build/format.log 2>&1 && shellcheck script/*.sh scripts/*.sh tests/*.sh && actionlint .github/workflows/*.yml || { tail -25 build/host-green.log; tail -8 build/format.log; exit 1; }; tail -8 build/host-green.log; tail -2 build/format.log")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=/Users/mattriley/.local/share/mise/installs/node/24.21.0/bin:/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$PATH; set -o pipefail; test -x bloodwaffle && node --test tests/{workflow,toolchain,build,fixture-port,publish,signing,storage-bench}.test.mjs >build/host-green.log 2>&1 && npm run format:check >build/format.log 2>&1 && shellcheck script/*.sh scripts/*.sh tests/*.sh && actionlint .github/workflows/*.yml || { tail -25 build/host-green.log; tail -8 build/format.log; exit 1; }; tail -8 build/host-green.log; tail -2 build/format.log"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/bundle-host",
+  "environment_id": "local",
+  "justification": "Can I verify the Mac host backport with the existing locked dependencies and disposable build fixtures in the isolated #261 worktree?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
