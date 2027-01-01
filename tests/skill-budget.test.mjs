@@ -501,7 +501,10 @@ test("a full catalogue stops probing invalid files after a fixed number of reads
   for (let n = 0; n < 100; n++) await invalid(n);
   await trust(true);
   const capped = async () => {
-    const list = await call("suggestions", { id: 2 });
+    // The built-in workflows follow the project list, outside its limit.
+    const list = (await call("suggestions", { id: 2 })).filter(
+      (item) => item.source === "project",
+    );
     assert.equal(list.length, 100);
     return list.at(-1).capped;
   };

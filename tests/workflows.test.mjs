@@ -487,6 +487,144 @@ test("queued commands never turn into another source", async (t) => {
   assert.ok(!state.events.some((e) => e.kind === "error"));
 });
 
+test("a withheld command never changes the task or its sources", async (t) => {
+  const fx = await project(t, { hold: [1, 3, 5] });
+  await fx.template("review", "Ours $1.");
+  await fx.trust(true);
+  const stored = async (id) => {
+    const site = JSON.parse(await readFile(join(fx.dir, "site.json"), "utf8"));
+    return site.places.find((p) => p.id === id);
+  };
+  const eventOf = (place, text) => place.events.find((e) => e.text === text);
+
+  // Losing trust would turn the project's /review into the built-in one.
+  const goal = "Fix the parser";
+  const { id } = await fx.call("prompt", { id: 2, text: goal });
+  await fx.waiting(1);
+  await fx.call("follow_up", { id, text: "Keep the public API" });
+  await fx.call("steer", { id, text: "/review never touch the lexer" });
+  await fx.trust(false);
+  fx.release(1);
+  await fx.done(id);
+  let place = await stored(id);
+  assert.equal(
+    eventOf(place, "/review never touch the lexer").delivery,
+    "unsent",
+  );
+  assert.equal(place.task.id, eventOf(place, goal).id);
+  assert.deepEqual(
+    place.task.sources.map((s) => [s.event, s.kind]),
+    [
+      [eventOf(place, goal).id, "task"],
+      [eventOf(place, "Keep the public API").id, "constraint"],
+    ],
+  );
+
+  // Withheld before or after the message that changes the task.
+  for (const [n, queue] of [
+    [3, ["/review first", "New task: write the docs"]],
+    [5, ["New task: bake waffles", "/review last"]],
+  ]) {
+    await fx.trust(true);
+    await fx.call("prompt", { id, text: "Wait " + n });
+    await fx.waiting(n);
+    for (const text of queue) await fx.call("follow_up", { id, text });
+    await fx.trust(false);
+    fx.release(n);
+    await fx.done(id);
+    assert.equal(fx.sent.length, n + 1);
+    place = await stored(id);
+    const fresh = queue.find((text) => text.startsWith("New task"));
+    const command = queue.find((text) => text !== fresh);
+    assert.equal(lastUser(fx.sent[n].body), fresh);
+    assert.equal(eventOf(place, command).delivery, "unsent");
+    const event = eventOf(place, fresh);
+    assert.equal(event.delivery, "sent");
+    assert.equal(place.task.id, event.id);
+    assert.deepEqual(
+      place.task.sources.map((s) => [s.event, s.kind]),
+      [[event.id, "task"]],
+    );
+    assert.deepEqual(
+      place.conversation.filter((m) => m.origin).map((m) => [m.origin, m.text]),
+      [[event.id, fresh]],
+    );
+  }
+});
+
+test("a withheld command spends no request from the run limit", async (t) => {
+  const fx = await project(t, { hold: [1, 2] });
+  await fx.template("debug", "Ours $1.");
+  await fx.trust(true);
+  await fx.call("run-limits", { id: 2, limits: { requests: 1 } });
+  const { id } = await fx.call("prompt", { id: 2, text: "Wait" });
+  const queue = async (n, version) => {
+    await fx.waiting(n);
+    const { debug } = await fx.list();
+    await fx.call("follow_up", {
+      id,
+      text: "/debug x",
+      command: debug.command,
+    });
+    if (version) await fx.template("debug", version);
+    fx.release(n);
+    return fx.done(id);
+  };
+  const withheld = await queue(1, "Theirs $1.");
+  assert.equal(withheld.usage.run.reason, "");
+  assert.ok(!withheld.events.some((e) => e.kind === "error"));
+  // The same message still needs a request when its command is current.
+  await fx.call("prompt", { id, text: "Wait" });
+  const limited = await queue(2);
+  assert.match(limited.usage.run.reason, /1-request limit/);
+  assert.equal(fx.sent.length, 2);
+  assert.deepEqual(
+    limited.events.filter((e) => e.kind === "follow_up").map((e) => e.delivery),
+    ["unsent", "unsent"],
+  );
+});
+
+test("built-in Review offers no questions, and a choice keeps its client settings in the receipt", async (t) => {
+  const fx = await project(t);
+  const rows = await fx.list();
+  const offers = async (text, fields) =>
+    toolNames(
+      (await fx.ask(text, { decisions: true, ...fields })).body,
+    ).includes("clarify");
+  assert.equal(await offers("/debug x", { command: rows.debug.command }), true);
+  for (const fields of [{}, { purpose: "code" }])
+    assert.equal(
+      await offers("/review x", { command: rows.review.command, ...fields }),
+      false,
+    );
+  const body = {
+    op: "prompt",
+    id: 2,
+    text: "/review x",
+    purpose: "inspect",
+    review: "changes",
+    decisions: true,
+    jevClient: true,
+    command: rows.review.command,
+    requestId: "combined",
+  };
+  const { id } = await fx.apiCall(fx.token, body);
+  await fx.done(id);
+  const count = fx.sent.length;
+  await fx.stop();
+  await fx.start();
+  assert.equal((await fx.apiCall(fx.token, body)).id, id);
+  for (const change of [
+    { command: "" },
+    { command: rows.debug.command },
+    { review: "" },
+    { decisions: false },
+    { jevClient: false },
+  ])
+    await fx.apiCall(fx.token, { ...body, ...change }, 409);
+  assert.equal(fx.sent.length, count);
+});
+
 test("queued workflows respect Stop, role loss and restart", async (t) => {
   const fx = await project(t, { hold: [1, 2, 3] });
   const { token: invite } = await fx.call("invite", { id: 2, role: 2 });

@@ -46,6 +46,7 @@ const reply = {
 
 test("Jev uses one reviewed request with no hidden context, side effects or replay", async (t) => {
   const captured = [];
+  const tools = [];
   let status = 200,
     response = JSON.stringify(reply),
     hold = false;
@@ -64,6 +65,7 @@ test("Jev uses one reviewed request with no hidden context, side effects or repl
       res.end(response);
     },
     respond(body) {
+      tools.push(body.tools.map((tool) => tool.function.name));
       if (body.messages.at(-1).role === "tool")
         return { text: "Returned to primary." };
       return { calls: [{ name: "typesafe_ask", args: batch }] };
@@ -146,6 +148,23 @@ test("Jev uses one reviewed request with no hidden context, side effects or repl
   assert.equal(result.usage.jev.requests, 1);
   assert.equal(result.usage.turn.requests, 2);
   assert.match(requests.at(-1).at(-1).content, /Advisory only/);
+  // Built-in Review is read-only, so it withdraws a batch that still waits for
+  // approval and never offers one of its own.
+  const offered = () => tools.at(-1).includes("typesafe_ask");
+  await call("prompt", { id, text: "Ask again", jevClient: true });
+  const late = await review();
+  assert.ok(offered());
+  await call("steer", { id, text: "/builtin:review this" });
+  await done(id);
+  await api(token, late, 409);
+  assert.equal(captured.length, 2);
+  assert.ok(!offered());
+  await call("prompt", { id, text: "/builtin:review this", jevClient: true });
+  await done(id);
+  assert.ok(!offered());
+  assert.equal(captured.length, 2);
+  const [command] = (await call("suggestions", { id })).map((c) => c.command);
+  await api(token, { ...ask, command }, 403);
   for (status of [401, 429, 529, 307, 200, 200]) {
     if (status === 200) response = response === "{" ? "X".repeat(65537) : "{";
     const before = captured.length;
