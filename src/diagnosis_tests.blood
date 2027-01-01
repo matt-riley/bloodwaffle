@@ -68,12 +68,38 @@ test "diagnosis distinguishes unchanged reruns, scopes, changed inputs, timeouts
         diagnosis_after_shell(mut unstable, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r3", recognised: true, failed: true })
         assert unstable.pendingNote.is_empty()
 
-        // Host timeout flag suggests narrowing the check.
-        let timed = Diagnosis {}
-        diagnosis_after_shell(mut timed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r1", recognised: true, failed: true, timedOut: false })
-        diagnosis_after_shell(mut timed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r2", recognised: true, failed: true, timedOut: true })
-        assert timed.pendingNote.contains("host timeout") && timed.pendingNote.contains("narrower check")
-        assert timed.pendingNote.len() <= DIAG_NOTE_BYTES
+        // Host timeout flag: mixed normal failure + timeout states "at least one",
+        // while two timed-out revisions state "Two attempted fixes hit the host timeout".
+        let mixedTimed = Diagnosis {}
+        diagnosis_after_shell(mut mixedTimed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r1", recognised: true, failed: true, timedOut: false })
+        diagnosis_after_shell(mut mixedTimed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r2", recognised: true, failed: true, timedOut: true })
+        assert mixedTimed.pendingNote.contains("at least one hitting the host timeout")
+        assert !mixedTimed.pendingNote.contains("Two attempted fixes hit the host timeout")
+        assert mixedTimed.pendingNote.contains("narrower check")
+        assert mixedTimed.pendingNote.len() <= DIAG_NOTE_BYTES
+
+        let allTimed = Diagnosis {}
+        diagnosis_after_shell(mut allTimed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r1", recognised: true, failed: true, timedOut: true })
+        diagnosis_after_shell(mut allTimed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "c1", revision: "r2", recognised: true, failed: true, timedOut: true })
+        assert allTimed.pendingNote.contains("Two attempted fixes hit the host timeout")
+        assert allTimed.pendingNote.contains("narrower check")
+        assert allTimed.pendingNote.len() <= DIAG_NOTE_BYTES
+
+        // Three-call timeout wording similarly distinguishes mixed vs all timed out.
+        let mixedCallTimed = Diagnosis {}
+        diagnosis_after_shell(mut mixedCallTimed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "same-t", revision: "r1", recognised: true, failed: true, timedOut: false })
+        diagnosis_after_shell(mut mixedCallTimed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "same-t", revision: "r1", recognised: true, failed: true, timedOut: false })
+        diagnosis_after_shell(mut mixedCallTimed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "same-t", revision: "r1", recognised: true, failed: true, timedOut: true })
+        assert mixedCallTimed.pendingNote.contains("at least one hitting the host timeout")
+        assert !mixedCallTimed.pendingNote.contains("hit the host timeout three times")
+        assert mixedCallTimed.pendingNote.len() <= DIAG_NOTE_BYTES
+
+        let allCallTimed = Diagnosis {}
+        for _ in 0..3 {
+            diagnosis_after_shell(mut allCallTimed, ShellOutcome { commandKey: rootCmd.clone(), callKey: "same-t2", revision: "r1", recognised: true, failed: true, timedOut: true })
+        }
+        assert allCallTimed.pendingNote.contains("hit the host timeout three times without changes")
+        assert allCallTimed.pendingNote.len() <= DIAG_NOTE_BYTES
 
         // Evicted entries (max 8) do not trigger a stale two-fix cue.
         let evicted = Diagnosis {}
@@ -169,5 +195,135 @@ test "live diagnosis advisory is visible only to active machine participants" {
         rt.db.places[i].archived = true
         let archivedSnap = snapshot(rt, OWNER, id)?
         assert archivedSnap.live.advisory.is_empty()
+    }
+}
+
+test "diagnosis scopes check revisions, clears reverted passes, and breaks unchanged streaks on non-code edits" {
+    provide { Native, std.sys.Host } {
+        let tmp = canonical("/tmp")?
+        let seed = std.sys.Random.bytes(8)?
+        let root = "$tmp/bw-diag-${fingerprint(std.json.encode(seed))}"
+        std.sys.Fs.make_dir_all(root)?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        std.sys.Fs.write_atomic("$root/a.sh", "echo ok\n")?
+        std.sys.Fs.write_atomic("$root/b.sh", "echo b\n")?
+        let opts = Settings { folder: root.clone(), coding: Coding { own: true, read: true, write: true, edit: true, bash: true } }
+        let gate = Verification {}
+        let seen: Vec<Observation> = []
+        let cancel = std.sync.Atomic.new(false)
+        let d = Diagnosis {}
+        let checkA = Call { name: "bash", args: r#"{"command":"bash -n a.sh"}"# }
+
+        // Edit a.sh (v1) and fail bash -n a.sh.
+        let origA = fingerprint("echo ok\n")
+        let v1A = fingerprint("if then\n")
+        std.sys.Fs.write_atomic("$root/a.sh", "if then\n")?
+        mark_edit(mut gate, "a.sh", origA, v1A, [])
+        let s1 = sample_project(opts, "/site", true, seen, cancel)
+        let o1 = shell_evidence(mut gate, s1, true, opts, "/site", checkA, "syntax error", mut seen, cancel)
+        assert o1.recognised && !o1.revision.is_empty()
+        diagnosis_after_shell(mut d, o1)
+        assert d.pendingNote.is_empty()
+
+        // Edit unrelated b.sh; bash -n a.sh revision must NOT change and must NOT trigger two-fix cue.
+        let origB = fingerprint("echo b\n")
+        let v1B = fingerprint("echo b2\n")
+        std.sys.Fs.write_atomic("$root/b.sh", "echo b2\n")?
+        mark_edit(mut gate, "b.sh", origB, v1B, [])
+        diagnosis_tool_result(mut d, Call { name: "edit", args: r#"{"path":"b.sh"}"# }, "Edited b.sh", false, opts, gate)
+        let s2 = sample_project(opts, "/site", true, seen, cancel)
+        let o2 = shell_evidence(mut gate, s2, true, opts, "/site", checkA, "syntax error", mut seen, cancel)
+        assert o2.recognised && o2.revision == o1.revision
+        diagnosis_after_shell(mut d, o2)
+        assert d.pendingNote.is_empty()
+
+        // Edit a.sh (v2); now bash -n a.sh has two distinct relevant revisions and triggers once.
+        let v2A = fingerprint("for in\n")
+        std.sys.Fs.write_atomic("$root/a.sh", "for in\n")?
+        mark_edit(mut gate, "a.sh", v1A, v2A, [])
+        diagnosis_tool_result(mut d, Call { name: "edit", args: r#"{"path":"a.sh"}"# }, "Edited a.sh", false, opts, gate)
+        let s3 = sample_project(opts, "/site", true, seen, cancel)
+        let o3 = shell_evidence(mut gate, s3, true, opts, "/site", checkA, "syntax error", mut seen, cancel)
+        assert o3.recognised && o3.revision != o1.revision
+        diagnosis_after_shell(mut d, o3)
+        assert d.pendingNote.contains("Two attempted fixes")
+        d.pendingNote = ""
+        d.reason = ""
+
+        // Revert both files so gate.edits is empty; passing bash -n a.sh still clears advisedChecks.
+        std.sys.Fs.write_atomic("$root/a.sh", "echo ok\n")?
+        std.sys.Fs.write_atomic("$root/b.sh", "echo b\n")?
+        mark_edit(mut gate, "a.sh", v2A, origA, [])
+        mark_edit(mut gate, "b.sh", v1B, origB, [])
+        assert gate.edits.is_empty()
+        let s4 = sample_project(opts, "/site", true, seen, cancel)
+        let o4 = shell_evidence(mut gate, s4, false, opts, "/site", checkA, "", mut seen, cancel)
+        assert o4.recognised && !o4.commandKey.is_empty()
+        diagnosis_after_shell(mut d, o4)
+        assert d.advisedChecks.is_empty()
+
+        // Non-code file edit (README.md) breaks the three-identical-calls-without-changes streak.
+        let mdCheck = Diagnosis {}
+        let emptyGate = Verification {}
+        let sameCmd = ShellOutcome { callKey: "custom-cmd", failed: true }
+        diagnosis_after_shell(mut mdCheck, sameCmd)
+        diagnosis_tool_result(mut mdCheck, Call { name: "edit", args: r#"{"path":"README.md"}"# }, "Edited README.md", false, opts, emptyGate)
+        diagnosis_after_shell(mut mdCheck, sameCmd)
+        diagnosis_after_shell(mut mdCheck, sameCmd)
+        assert mdCheck.pendingNote.is_empty()
+
+        // Uncertain inspection drop also breaks the unchanged-call streak.
+        let dropped = Diagnosis {}
+        diagnosis_after_shell(mut dropped, sameCmd)
+        diagnosis_after_shell(mut dropped, sameCmd)
+        diagnosis_drop_uncertain(mut dropped)
+        diagnosis_after_shell(mut dropped, sameCmd)
+        assert dropped.pendingNote.is_empty()
+    }
+}
+
+test "steer preserves in-flight diagnosis note for Anthropic thinking prefix while clearing streak" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        provide { std.sys.MemFs } {
+            let db = fresh("Owner", "/work", 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "AnthropicSteer" }, 2)?
+            let i = locate(db, id)?
+            db.places[i].running = true
+            begin_login(mut db, OWNER, "desktop", 2)
+            let login = db.logins[0].id
+            std.sys.Fs.make_dir_all("/site")?
+            let cfg = Config { dir: "/site", folder: "/work" }
+            let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: cfg.clone() }
+            defer close_runtime(move rt)
+            let model = Model { name: "claude", id: "claude-sonnet-4-5", api: "anthropic-messages", url: "", scope: "anthropic" }
+            let diag = Diagnosis {
+                records: [DiagEntry { commandKey: "k1", callKey: "c1", revision: "r1" }],
+                advisedChecks: ["k1"],
+                pendingNote: "Diagnosis note: Two attempted fixes failed the same check.",
+                reason: "Two revised fixes failed the same check — asked for one new observation.",
+                advisoryKey: "k1",
+            }
+            // Simulate an in-flight Anthropic request (connection != 0) carrying pendingNote.
+            let flow = Flow { partial: "Observing next." }
+            rt.jobs.push_linear(Job { id, who: OWNER, model, connection: 1, flow, started: 1, diagnosis: diag,
+                children: Vec.new_linear<std.sys.IoChild>() })
+            control(mut rt, OWNER, Action { op: "steer", id, text: "Check something else" }, 3, login)?
+            let job = rt.jobs.pop_linear() ?? fail missing()
+            defer close_job(move job)
+            // Streak and visible advisory are cleared immediately, while pendingNote stays for complete_response.
+            assert job.diagnosis.records.is_empty()
+            assert job.diagnosis.advisedChecks.is_empty()
+            assert job.diagnosis.reason.is_empty()
+            assert job.diagnosis.pendingNote.starts_with("Diagnosis note:")
+            job.connection = 0
+            assert complete_response(mut rt.db, i, mut job, cfg, 4, Verdict {})
+            assert job.diagnosis.pendingNote.is_empty()
+            // The in-flight diagnosis note was preserved in conversation right before the assistant reply.
+            let n = rt.db.places[i].conversation.len()
+            assert n >= 2
+            assert rt.db.places[i].conversation[n - 2].role == "user"
+            assert rt.db.places[i].conversation[n - 2].text.starts_with("Diagnosis note:")
+            assert rt.db.places[i].conversation[n - 1].role == "assistant"
+        }
     }
 }

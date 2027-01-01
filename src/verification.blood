@@ -145,23 +145,34 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
         mark_edit(mut gate, delta.path, delta.before, delta.after, prior)
     }
     outcome.changedFiles = !updates.is_empty()
-    if !updates.is_empty() || gate.edits.is_empty() { return outcome }
+    if !updates.is_empty() { return outcome }
     let .Ok(doc) = try std.json.Doc.parse(call.args) else { return outcome }
     let command = field(doc.root(), "command").trim()
+    let tests = evidence_kind(command) == "project tests"
+    let summary = if tests { test_activity(output) } else { TestActivity.Unknown }
+    if gate.edits.is_empty() {
+        let broken = failed || (tests && summary is .Failed)
+        outcome.failed = broken
+        if !broken && !command.is_empty() {
+            outcome.recognised = true
+            outcome.commandKey = diag_command_key(command)
+        }
+        return outcome
+    }
     let files: Vec<str> = []
     for file in now.files { files.push(file.path.clone()) }
     // Config files can be outside the set of changed code files.
     if opts.coding.read { files = project_catalog(opts.folder, dir, cancelled).files }
-    let tests = evidence_kind(command) == "project tests"
-    let summary = if tests { test_activity(output) } else { TestActivity.Unknown }
     let relevant = false
     let broken = failed
+    let relevantParts: Vec<str> = []
     for entry in mut gate.edits {
         if cancelled.load(.Relaxed) { outcome.partial = true; return outcome }
         if !check_covers(command, entry.path, files) { continue }
         let hash = disk_hash("${opts.folder}/${entry.path}") ?? ""
         if hash != entry.current { continue }
         relevant = true
+        relevantParts.push("${q(entry.path)}:${q(entry.current)}")
         let activity = summary
         if tests && check_language(entry.path) == "Go" {
             let pkg = go_package(entry.path, files, opts, dir)
@@ -176,11 +187,14 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
         }
         entry.checks.push(CheckResult { command: command.clone(), failed: unsuccessful, activity })
     }
+    if !relevant && tests && summary is .Failed { broken = true }
     if relevant && broken { gate.failures += 1 }
-    outcome.recognised = relevant
+    outcome.recognised = relevant || (!broken && !command.is_empty())
     outcome.failed = broken
-    if relevant { outcome.commandKey = diag_command_key(command) }
-    if !outcome.partial { outcome.revision = diag_revision(gate) }
+    if outcome.recognised { outcome.commandKey = diag_command_key(command) }
+    if !outcome.partial {
+        outcome.revision = if relevant { diag_revision_parts(mut relevantParts) } else { diag_revision(gate) }
+    }
     outcome
 }
 

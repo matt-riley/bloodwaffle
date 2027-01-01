@@ -10,7 +10,7 @@ struct DiagEntry {
     commandKey: str = ""
     callKey: str = ""
     revision: str = ""
-    stable: bool = false
+    writeEpoch: u64 = 0
     timedOut: bool = false
 }
 
@@ -38,6 +38,7 @@ struct Diagnosis {
     readStreak: u64 = 0
     repeatedReads: u64 = 0
     readAdvised: bool = false
+    writeEpoch: u64 = 0
     pendingNote: str = ""
     reason: str = ""
     advisoryKey: str = ""
@@ -63,14 +64,19 @@ fn diag_command_key(command: str) -> str needs { Native } {
     fingerprint("$scope\u{0}$norm")
 }
 
+fn diag_revision_parts(mut parts: Vec<str>) -> str needs { Native } {
+    if parts.is_empty() { return "" }
+    parts.sort()
+    fingerprint(std.text.join(parts, "\n"))
+}
+
 fn diag_revision(gate: Verification) -> str needs { Native } {
     if gate.edits.is_empty() { return "" }
     let parts: Vec<str> = []
     for entry in gate.edits {
         parts.push("${q(entry.path)}:${q(entry.current)}")
     }
-    parts.sort()
-    fingerprint(std.text.join(parts, "\n"))
+    diag_revision_parts(mut parts)
 }
 
 fn diag_push_record(mut d: Diagnosis, move entry: DiagEntry) {
@@ -103,7 +109,7 @@ fn diag_reset_reads(mut d: Diagnosis) {
 
 fn diagnosis_drop_uncertain(mut d: Diagnosis) {
     diag_reset_reads(mut d)
-    d.records.retain { r => r.stable }
+    d.writeEpoch += 1
 }
 
 fn diag_is_read_tool(name: str) -> bool {
@@ -116,33 +122,64 @@ fn diag_is_read_tool(name: str) -> bool {
 fn diag_distinct_revisions(records: Vec<DiagEntry>, commandKey: str) -> u64 {
     let seen: Vec<str> = []
     for r in records {
-        if !r.stable || r.commandKey != commandKey || r.revision.is_empty() { continue }
+        if r.commandKey != commandKey || r.revision.is_empty() { continue }
         if !seen.contains(r.revision) { seen.push(r.revision.clone()) }
     }
     seen.len()
 }
 
-fn diag_identical_failures(records: Vec<DiagEntry>, callKey: str, revision: str) -> u64 {
+fn diag_timed_out_revisions(records: Vec<DiagEntry>, commandKey: str) -> u64 {
+    let seen: Vec<str> = []
+    for r in records {
+        if !r.timedOut || r.commandKey != commandKey || r.revision.is_empty() { continue }
+        if !seen.contains(r.revision) { seen.push(r.revision.clone()) }
+    }
+    seen.len()
+}
+
+fn diag_identical_failures(records: Vec<DiagEntry>, callKey: str, revision: str, writeEpoch: u64) -> u64 {
     let count: u64 = 0
     for r in records {
-        if r.stable && r.callKey == callKey && r.revision == revision { count += 1 }
+        if r.callKey == callKey && r.revision == revision && r.writeEpoch == writeEpoch { count += 1 }
     }
     count
 }
 
-fn diag_any_timeout(records: Vec<DiagEntry>, commandKey: str, callKey: str, revision: str, byCommand: bool) -> bool {
+fn diag_identical_timeouts(records: Vec<DiagEntry>, callKey: str, revision: str, writeEpoch: u64) -> u64 {
+    let count: u64 = 0
     for r in records {
-        if !r.stable || !r.timedOut { continue }
-        if byCommand {
-            if r.commandKey == commandKey && !r.revision.is_empty() { return true }
-        } else if r.callKey == callKey && r.revision == revision { return true }
+        if r.timedOut && r.callKey == callKey && r.revision == revision && r.writeEpoch == writeEpoch { count += 1 }
     }
-    false
+    count
+}
+
+fn diag_maybe_advise_call(mut d: Diagnosis, callKey: str, revision: str) {
+    if callKey.is_empty() || d.advisedCalls.contains(callKey) { return }
+    let repeats = diag_identical_failures(d.records, callKey, revision, d.writeEpoch)
+    if repeats < 3 { return }
+    diag_push_key(mut d.advisedCalls, callKey)
+    let timeouts = diag_identical_timeouts(d.records, callKey, revision, d.writeEpoch)
+    let note = if timeouts >= 3 {
+        "Diagnosis note: The same call hit the host timeout three times without changes. State the measured outcome, the assumption it challenges, and try one discriminating observation or narrower check."
+    } else if timeouts > 0 {
+        "Diagnosis note: The same call failed three times without changes, with at least one hitting the host timeout. State the measured outcome, the assumption it challenges, and try one discriminating observation or narrower check."
+    } else {
+        "Diagnosis note: The same call failed three times without changes. State the measured outcome, the assumption it challenges, and one discriminating observation before repeating it."
+    }
+    let reason = if timeouts >= 3 {
+        "Same call hit the host timeout three times without changes — asked for a narrower check or new observation."
+    } else if timeouts > 0 {
+        "Same call failed three times without changes (including a host timeout) — asked for a narrower check or new observation."
+    } else {
+        "Same call failed three times without changes — asked for one new observation."
+    }
+    diag_set_advisory(mut d, note, reason, callKey)
 }
 
 fn diagnosis_after_shell(mut d: Diagnosis, outcome: ShellOutcome) {
     diag_reset_reads(mut d)
     if outcome.changedFiles || outcome.partial {
+        d.writeEpoch += 1
         return
     }
     if !outcome.failed {
@@ -173,21 +210,25 @@ fn diagnosis_after_shell(mut d: Diagnosis, outcome: ShellOutcome) {
         commandKey: commandKey.clone(),
         callKey: outcome.callKey.clone(),
         revision: outcome.revision.clone(),
-        stable: true,
+        writeEpoch: d.writeEpoch,
         timedOut: outcome.timedOut,
     })
     if outcome.recognised && !commandKey.is_empty() && !outcome.revision.is_empty() {
         let revisions = diag_distinct_revisions(d.records, commandKey)
         if revisions >= 2 && !d.advisedChecks.contains(commandKey) {
             diag_push_key(mut d.advisedChecks, commandKey)
-            let timed = outcome.timedOut || diag_any_timeout(d.records, commandKey, outcome.callKey, outcome.revision, true)
-            let note = if timed {
+            let timedRevisions = diag_timed_out_revisions(d.records, commandKey)
+            let note = if timedRevisions >= 2 {
                 "Diagnosis note: Two attempted fixes hit the host timeout on the same check. State the measured outcome, the assumption it challenges, and one discriminating observation or narrower check before another change."
+            } else if timedRevisions > 0 {
+                "Diagnosis note: Two attempted fixes failed the same check, with at least one hitting the host timeout. State the measured outcome, the assumption it challenges, and one discriminating observation or narrower check before another change."
             } else {
                 "Diagnosis note: Two attempted fixes failed the same check. State the measured outcome, the assumption it challenges, and one discriminating observation before another change."
             }
-            let reason = if timed {
+            let reason = if timedRevisions >= 2 {
                 "Two revised fixes hit the host timeout — asked for a narrower check or new observation."
+            } else if timedRevisions > 0 {
+                "Two revised fixes failed the same check (including a host timeout) — asked for a narrower check or new observation."
             } else {
                 "Two revised fixes failed the same check — asked for one new observation."
             }
@@ -195,24 +236,7 @@ fn diagnosis_after_shell(mut d: Diagnosis, outcome: ShellOutcome) {
             return
         }
     }
-    if !outcome.callKey.is_empty() {
-        let repeats = diag_identical_failures(d.records, outcome.callKey, outcome.revision)
-        if repeats >= 3 && !d.advisedCalls.contains(outcome.callKey) {
-            diag_push_key(mut d.advisedCalls, outcome.callKey)
-            let timed = outcome.timedOut || diag_any_timeout(d.records, commandKey, outcome.callKey, outcome.revision, false)
-            let note = if timed {
-                "Diagnosis note: The same call hit the host timeout three times without changes. State the measured outcome, the assumption it challenges, and try one discriminating observation or narrower check."
-            } else {
-                "Diagnosis note: The same call failed three times without changes. State the measured outcome, the assumption it challenges, and one discriminating observation before repeating it."
-            }
-            let reason = if timed {
-                "Same call hit the host timeout three times without changes — asked for a narrower check or new observation."
-            } else {
-                "Same call failed three times without changes — asked for one new observation."
-            }
-            diag_set_advisory(mut d, note, reason, outcome.callKey)
-        }
-    }
+    diag_maybe_advise_call(mut d, outcome.callKey, outcome.revision)
 }
 
 fn diagnosis_tool_result(mut d: Diagnosis, call: Call, safeOutput: str, failed: bool, opts: Settings, gate: Verification) needs { Native } {
@@ -222,6 +246,9 @@ fn diagnosis_tool_result(mut d: Diagnosis, call: Call, safeOutput: str, failed: 
         diag_reset_reads(mut d)
     }
     if !failed {
+        if call.name == "write" || call.name == "edit" {
+            d.writeEpoch += 1
+        }
         d.records.retain { r => r.callKey != callKey }
         d.advisedCalls.retain { k => k != callKey }
         if d.advisoryKey == callKey {
@@ -273,14 +300,8 @@ fn diagnosis_tool_result(mut d: Diagnosis, call: Call, safeOutput: str, failed: 
         commandKey: "",
         callKey: callKey.clone(),
         revision: revision.clone(),
-        stable: true,
+        writeEpoch: d.writeEpoch,
         timedOut: false,
     })
-    let repeats = diag_identical_failures(d.records, callKey, revision)
-    if repeats >= 3 && !d.advisedCalls.contains(callKey) {
-        diag_push_key(mut d.advisedCalls, callKey)
-        let note = "Diagnosis note: The same call failed three times without changes. State the measured outcome, the assumption it challenges, and one discriminating observation before repeating it."
-        let reason = "Same call failed three times without changes — asked for one new observation."
-        diag_set_advisory(mut d, note, reason, callKey)
-    }
+    diag_maybe_advise_call(mut d, callKey, revision)
 }
