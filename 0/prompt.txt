@@ -1,0 +1,226 @@
+[179] tool exec call: await eval(load('c'))('git diff -- tests/mac-interactions.mjs','git status --short','rg -n "class Fixture|currentPlan|planPane" mac/Swift/Views/PlanView.swift','rg -n "source|compare|revision" ../172')
+
+[180] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+diff --git i/tests/mac-interactions.mjs w/tests/mac-interactions.mjs
+index de61caa..5fe2d01 100644
+--- i/tests/mac-interactions.mjs
++++ w/tests/mac-interactions.mjs
+@@ -274,6 +274,33 @@ test("A collaborator review loses stale evidence when another reviewer resolves
+   );
+ });
+ 
++test("Plan review keeps the draft and invalidates a changed revision", async (t) => {
++  const site = await agent(t, {
++    executable,
++    respond: () => ({ text: "# Release\n## Verification\n- Check v1" }),
++  });
++  const { id } = await site.call("plan", { id: 2, text: "Plan the release" });
++  const state = await site.done(id);
++  const document = state.actions.find((action) => action.op === "open").id;
++  await site.call("edit", {
++    id: document,
++    version: 1,
++    text: "# Release\n## Verification\n- Check v2",
++  });
++  await interact(site, "planReview", id);
++  const after = await site.done(id);
++  assert.equal(after.rows.find((row) => row.id === document).version, 3);
++  assert.equal(after.status, "Planning · Read-only tools");
++  assert.equal(
++    after.events.some((event) => event.text.includes("Approved plan")),
++    false,
++  );
++  assert.equal(
++    after.events.some((event) => event.text === "Keep my discussion"),
++    false,
++  );
++});
++
+ test("ApprovalView approves exactly one harmless fixture command", async (t) => {
+   const site = await agent(t, {
+     executable,
+
+ M mac/Swift/App/BundleInteraction.swift
+ M mac/Swift/Models/RunApproval.swift
+ M mac/Swift/Models/WorkspaceNavigation.swift
+ M mac/Swift/Services/WorkspaceAPI.swift
+ M mac/Swift/Stores/WorkspaceFocus.swift
+ M mac/Swift/Stores/WorkspaceStore.swift
+ M mac/Swift/Views/Documents.swift
+ M mac/Swift/Views/RunApprovalSheet.swift
+ M mac/Swift/Views/WorkspaceView.swift
+ M mac/Swift/Views/WorkspaceWork.swift
+ M tests/NativeIntegrati<truncated omitted_approx_tokens="106" />ac] Review a specific plan revision beside the discussion before implementation
+12:Use one Plan entry in the adjacent pane. Show its read-only planning status, current revision, author when available and a comparison with an accessible earlier revision. Keep Revise secondary. Lead with Review v3, then present the exact source and actual destination before “Approve v3 and implement”.
+16:Use the #143 pane or switchable narrow view. Use labelled earlier/current blocks with line signs and a stacked equivalent. Keep source selectable independent of rendered preview. Identify the session, effective model, thinking, project folder and return to normal tool permissions. Use a single deliberate confirmation bound to that reviewed version.
+30:Changing plan generation, plan permissions or stored revisions, inventing past versions or bypassing the final source check.
+34:- [ ] Open, compare and revise without losing the discussion draft. With one available revision, no empty comparison is offered.
+35:- [ ] Editing the plan or changing the reviewed target in another client invalidates confirmation. The new source and version require fresh review.
+36:- [ ] Escape, preview, switch and Revise never start implementation. One explicit confirmation starts only the displayed revision for an eligible user.
+41:Label revisions and their order. Expose additions and removals as text, announce a stale review once and keep initial focus away from approval. Verify keyboard and VoiceOver order, non-colour cues, text scaling, contrast and reduced motion.
+45:Exercise two clients on the same plan with a participant request, concurrent edit, changed provider, restricted earlier revision and a long Unicode plan. Assert no submit on stale or dismissed review.
+57:**P1 · M** — Choosing the wrong plan has material consequences. Both clients already have the source and review path to reuse.
+
+[181] tool exec call: await eval(load('c'))('sed -n "190,228p" mac/Swift/Views/Composer.swift','rg -n "await store.approve|\\.approve\\(review\\)|approvePlan\\(" mac/Swift tests/*.swift','rg -n "Planning · Read-only|planner|reviewed" ../142')
+
+[182] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+            if state.canReview && place.running && state.live.turn?.isEmpty == false {
+                mode(.steer, draft)
+                mode(.followUp, draft)
+                Divider()
+            }
+            if state.canReview {
+                mode(.agent, draft)
+                if let plan = state.actions.first(where: { $0.op == "compose" }) {
+                    Button {
+                        guard store.selection == place.id else { return }
+                        store.composePlan(plan)
+                        focus.request()
+                    } label: {
+                        Label(plan.label + " · Read-only tools", systemImage: draft.plan == plan ? "checkmark" : "list.bullet.clipboard")
+                    }.disabled(state.models.isEmpty)
+                }
+            }
+            if state.canRequest {
+                mode(.request, draft)
+                mode(.requestPlan, draft)
+            }
+            mode(.team, draft)
+        } label: {
+            Text(draft.plan.map { $0.label + " · Read-only" } ?? (draft.needsPlanReview ? "Review plan" : draft.audience.rawValue))
+        }
+        .fixedSize().accessibilityLabel("Send to")
+        .accessibilityValue(draft.plan.map { $0.label + " · Read-only" } ?? draft.audience.rawValue)
+    }
+
+    private func mode(_ audience: Audience, _ draft: Draft) -> some View {
+        Button {
+            guard store.selection == place.id, store.detail?.live.turn == state.live.turn else { return }
+            store.chooseMode(audience)
+        } label: {
+            if draft.audience == audience && draft.plan == nil && !draft.needsPlanReview &&
+                (!audience.duringTurn || draft.targetTurn == state.live.turn) {
+                Label(audience.rawValue, systemImage: "checkmark")
+            } else { Text(audience.rawValue) }
+        }.help(audience.hint)
+
+tests/NativeIntegration.swift:469:        await store.approve(run)
+tests/NativeIntegration.swift:612:        await store.approve(old)
+tests/NativeIntegration.swift:618:        await store.approve(reviewed)
+tests/NativeIntegration.swift:625:        await store.approve(reviewedFive)
+tests/NativeIntegration.swift:630:        await store.approve(reviewedFive)
+tests/NativeIntegration.swift:643:        await store.approve(reviewedSeven)
+tests/WorkspaceRequests.swift:84:            return Task { await store.approve(review) }
+mac/Swift/Views/RunApprovalSheet.swift:147:                            Task { await store.approve(review) }
+
+[183] tool exec call: await eval(load('wait'))(86067)
+
+[184] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"7701b3","wall_time_seconds":5.003454542,"session_id":86067,"original_token_count":0,"output":""}
+
+[185] tool exec call: await eval(load('wait'))(86067)
+
+[186] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"21f636","wall_time_seconds":5.003263333,"session_id":86067,"original_token_count":76,"output":"Native offline state requests over 7s 2\nNative idle exchanges in 1.7s foreground/hidden 15 4 echo ms [ '24.09', '19.77', '16.74' ]\n✔ native store drives an isolated Blood server and streaming model (46918.958541ms)\n✔ native request contract matches shared fixtures and the live API (2984.220667ms)\n"}
+
+[187] tool exec call: await eval(load('c'))('git diff --stat','node_modules/.bin/prettier --check tests/native.mjs tests/mac-interactions.mjs','git diff --check','git rev-parse --short HEAD')
+
+[188] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+ mac/Swift/App/BundleInteraction.swift      |  64 ++++++++++++++++--
+ mac/Swift/Models/RunApproval.swift         |  21 +++++-
+ mac/Swift/Models/WorkspaceNavigation.swift |   2 +-
+ mac/Swift/Services/WorkspaceAPI.swift      |   9 +++
+ mac/Swift/Stores/WorkspaceFocus.swift      |  21 +++---
+ mac/Swift/Stores/WorkspaceStore.swift      | 104 +++++++++++++++++++++++++++--
+ mac/Swift/Views/Documents.swift            |  26 +++-----
+ mac/Swift/Views/RunApprovalSheet.swift     |  37 +++++++---
+ mac/Swift/Views/WorkspaceView.swift        |  19 ++++--
+ mac/Swift/Views/WorkspaceWork.swift        |  48 +++++++------
+ tests/NativeIntegration.swift              |  54 ++++++++++++++-
+ tests/WorkspaceRequests.swift              |  16 +++++
+ tests/mac-interactions.mjs                 |  27 ++++++++
+ tests/native.mjs                           |   3 +
+ 14 files changed, 381 insertions(+), 70 deletions(-)
+
+Checking formatting...
+All matched files use Prettier code style!
+
+a36fd08
+
+[189] tool exec call: await eval(load('run'))('git add mac/Swift/App/BundleInteraction.swift mac/Swift/Models/PlanReview.swift mac/Swift/Models/RunApproval.swift mac/Swift/Models/WorkspaceNavigation.swift mac/Swift/Services/WorkspaceAPI.swift mac/Swift/Stores/WorkspaceFocus.swift mac/Swift/Stores/WorkspaceStore.swift mac/Swift/Views/Documents.swift mac/Swift/Views/PlanView.swift mac/Swift/Views/RunApprovalSheet.swift mac/Swift/Views/WorkspaceView.swift mac/Swift/Views/WorkspaceWork.swift tests/NativeIntegration.swift tests/WorkspaceRequests.swift tests/native.mjs tests/mac-interactions.mjs',{sandbox_permissions:'require_escalated',justification:'May I stage only the #172 native client and fixture changes in the isolated worktree for the parent to sign?'})
+
+[190] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"18f1ed","wall_time_seconds":0.00000775,"exit_code":0,"original_token_count":0,"output":""}
+
+[191] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[192] tool exec call: await eval(load('c'))('git diff --cached --check','git diff --cached --stat','git status --short')
+
+[193] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+ mac/Swift/App/BundleInteraction.swift      |  64 +++++++++-
+ mac/Swift/Models/PlanReview.swift          |  34 ++++++
+ mac/Swift/Models/RunApproval.swift         |  21 +++-
+ mac/Swift/Models/WorkspaceNavigation.swift |   2 +-
+ mac/Swift/Services/WorkspaceAPI.swift      |   9 ++
+ mac/Swift/Stores/WorkspaceFocus.swift      |  21 ++--
+ mac/Swift/Stores/WorkspaceStore.swift      | 104 +++++++++++++++-
+ mac/Swift/Views/Documents.swift            |  26 ++--
+ mac/Swift/Views/PlanView.swift             | 187 +++++++++++++++++++++++++++++
+ mac/Swift/Views/RunApprovalSheet.swift     |  37 ++++--
+ mac/Swift/Views/WorkspaceView.swift        |  19 ++-
+ mac/Swift/Views/WorkspaceWork.swift        |  48 +++++---
+ tests/NativeIntegration.swift              |  54 ++++++++-
+ tests/WorkspaceRequests.swift              |  16 +++
+ tests/mac-interactions.mjs                 |  27 +++++
+ tests/native.mjs                           |   3 +
+ 16 files changed, 602 insertions(+), 70 deletions(-)
+
+M  mac/Swift/App/BundleInteraction.swift
+A  mac/Swift/Models/PlanReview.swift
+M  mac/Swift/Models/RunApproval.swift
+M  mac/Swift/Models/WorkspaceNavigation.swift
+M  mac/Swift/Services/WorkspaceAPI.swift
+M  mac/Swift/Stores/WorkspaceFocus.swift
+M  mac/Swift/Stores/WorkspaceStore.swift
+M  mac/Swift/Views/Documents.swift
+A  mac/Swift/Views/PlanView.swift
+M  mac/Swift/Views/RunApprovalSheet.swift
+M  mac/Swift/Views/WorkspaceView.swift
+M  mac/Swift/Views/WorkspaceWork.swift
+M  tests/NativeIntegration.swift
+M  tests/WorkspaceRequests.swift
+M  tests/mac-interactions.mjs
+M  tests/native.mjs
+
+[194] tool exec call: await eval(load('wait'))(86067,20000)
+
+[195] tool exec result: Script completed
+Wall time 18.9 seconds
+Output:
+
+{"chunk_id":"7bafc8","wall_time_seconds":18.931112375,"exit_code":0,"original_token_count":98,"output":"✔ native suggestions stay scoped to the current source (2676.58125ms)\n✔ native Git changes in disposable repositories (13054.037125ms)\n✔ native Git sync in disposable repositories (21235.345292ms)\n✔ native connection lifetime and bounded responses (3181.330583ms)\nℹ tests 6\nℹ suites 0\nℹ pass 6\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 90102.051417\n"}
+
+[196] assistant: Staged the #172 native changes in `/private/tmp/bw141/macplan03` for signing. The packaged build, all six native integration tests, three targeted app interactions, Prettier and `git diff --cached --check` passed.
+
+The app fixture covered compact and wide layouts, exact source, stale revision, Escape and draft selection. Comparison was tested at the model level. VoiceOver, Full Keyboard Access and visual checks in both appearances remain open.
