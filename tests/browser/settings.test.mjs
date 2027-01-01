@@ -269,7 +269,9 @@ test("run limits inherit into sessions and show a denied first dispatch", async 
     .waitFor();
   assert.equal(requests.length, 0);
   await page.locator('#actions [data-act="model"]').click();
-  const usage = await page.getByRole("menu").innerText();
+  const menu = page.getByRole("menu");
+  await menu.getByText(/Estimated input/).waitFor();
+  const usage = await menu.innerText();
   assert.match(usage, /0 of 2 requests/);
   assert.match(usage, /1-token stopping threshold/);
   assert.match(usage, /Estimated input/);
