@@ -1,0 +1,502 @@
+[80] tool exec call: await eval(load("git"))('add docs/hosting.md src/publication_tests.blood src/server.blood src/storage.blood tests/server.test.mjs')
+await eval(load("bash"))("git diff --cached --check; git status --short; sed -n '169,207p' src/main.blood; sed -n '68,143p' tests/fixture.mjs")
+await eval(load("poll"))(41779,{max_output_tokens:500,yield_time_ms:500})
+
+[81] tool exec result: Script completed
+Wall time 4.4 seconds
+Output:
+
+M  docs/hosting.md
+M  src/publication_tests.blood
+M  src/server.blood
+M  src/storage.blood
+M  tests/server.test.mjs
+?? node_modules
+    if cmd == "help" { std.sys.Stdio.write_out("$HELP\n") ?? (); return }
+    if cmd == "version" { std.sys.Stdio.write_out("bloodwaffle $VERSION\n") ?? (); return }
+    if cmd == "paths" { std.sys.Stdio.write_out("${cfg.dir}\n") ?? (); return }
+    HostControl.private_mode()
+    if cmd == "backup" {
+        let path = backup_site(cfg.dir)?
+        std.sys.Stdio.write_out("$path\n") ?? fail unavailable("Could not print the backup path.")
+        return
+    }
+    if cmd == "restore" {
+        restore_site(cfg.source, cfg.dir)?
+        std.sys.Stdio.write_out("Restored site to ${cfg.dir}. Start the server to issue a new owner link.\n") ?? ()
+        return
+    }
+    if cmd != "server" && cmd != "login" && cmd != "status" && cmd != "stop" { fail invalid("Unknown command. See --help.") }
+    if cmd == "server" {
+        std.sys.Fs.make_dir_all(cfg.dir) ?? fail unavailable("Unable to create the private data directory.")
+    }
+    let fd = HostControl.open_dir(cfg.dir, 1)
+    if fd == -3 { fail unavailable("No server is running. Data directory does not exist: ${cfg.dir}") }
+    if fd == -4 { fail unavailable("Could not lock the data directory. Check filesystem locking support.") }
+    if fd == -1 { fail unavailable("Use a private data directory owned by you with mode 0700.") }
+    cfg.dir = canonical(cfg.dir)?
+    if fd >= 0 {
+        defer HostControl.unlock(fd)
+        if cmd != "server" { fail unavailable("No server is running in ${cfg.dir}.") }
+        cfg.folder = folder_path(cfg.folder)?
+        if cfg.folder == cfg.dir || cfg.folder.starts_with("${cfg.dir}/") { fail invalid("Choose a folder outside the data directory.") }
+        server(cfg)?<truncated omitted_approx_tokens="810" />ectory without reactivating access (464.452375ms)\n  ✔ session retention protects outstanding requests and can restore a pre-trim snapshot (317.948042ms)\n  ✔ pending links and requests have limits and release capacity when used or dismissed (1875.895125ms)\n  ✔ project scans yield to other clients and discard results when reads are disabled (1410.939458ms)\n  ✔ successful device handoff retires only the presenting login (170.508584ms)\n  ✔ project writes share only within group writable folders and preserve existing modes (979.423666ms)\n  ✔ participants need Editor to rename or archive sessions they started (337.181459ms)\n  ✔ file-scoped repository maps do not repeat a filename as a folder (797.628792ms)\n  ✔ verification reports only new debug lines, with locations (1056.478917ms)\n  ✔ status di…1006 tokens truncated…ervening mutations after restart (236.810834ms)\n  ✔ owner can retire only blocked people and empty groups, freeing access but preserving authors (337.99175ms)\n  ✔ full membership limits preserve older access and permit removal, replacement and redemption (1102.969458ms)\n  ✔ another user's traffic cannot evict a valid send receipt (205.965708ms)\n  ✔ unknown site metadata blocks startup and backup without changing the snapshots (276.954208ms)\n  ✔ project search tickets coalesce by panel, cancel and recheck machine access (187.802ms)\n  ✔ nested private data and credential paths stay out of listings, edits, search and Git (689.6365ms)\n  ✔ a terminal cannot take input after its effective project folder changes (230.715ms)\n✔ server integration (44074.503625ms)\n✔ project samples yield before a shell launch and recheck policy before delivery (915.332917ms)\nℹ tests 151\nℹ suites 1\nℹ pass 151\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 44161.152209\n"]
+
+[82] tool exec call: await eval(load("git"))(`commit -m "fix: invalidate outstanding owner links on sign out everywhere" -m "Commit the observed host link digest alongside device revocation. Keep a replacement issued during the save valid, and leave all access intact if no new site was published."`)
+await eval(load("bash"))("unlink node_modules; git status --short; git rev-parse HEAD")
+store("dir",load("dir91"));await eval(load("bash"))("ln -s "+load("home")+"/node_modules node_modules; git status --short; sed -n '1,68p;155,230p;314,355p' tests/fixture.mjs; rg -n 'restart.*(running|turn)|crash\\(|server already owns|private data directory|invalid.*site|unknown site metadata' tests/server.test.mjs")
+
+[83] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+[fix/published-snapshots 139a92e] fix: invalidate outstanding owner links on sign out everywhere
+ 5 files changed, 165 insertions(+), 7 deletions(-)
+
+139a92e268b4a022a756c758ed386904fe584ebc
+
+?? node_modules
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+export async function repository(folder) {
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: folder,
+      env: {
+        PATH: process.env.PATH,
+        HOME: folder,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+      },
+    });
+  git("init", "--quiet", "--initial-branch=main");
+  await writeFile(join(folder, "note.txt"), "Old line\n");
+  git("add", "note.txt");
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-q",
+    "-m",
+    "First note",
+  );
+  await writeFile(join(folder, "note.txt"), "New line\n");
+  git("add", "note.txt");
+  await writeFile(join(folder, "note.txt"), "New line\nAnother\n");
+  await writeFile(join(folder, "extra.txt"), "Untracked\n");
+  return git;
+}
+
+// A minimal PATH and an empty HOME isolate the fixture. Only the model is
+// replaced. Blood performs prompt assembly, tool execution and persistence.
+async function listen(server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server.address().port;
+}
+
+export async function setup(
+  t,
+  {
+    firstPort,
+    quiet = false,
+    <truncated omitted_approx_tokens="478" />erver-only",
+  };
+  const cli = (...args) =>
+    execFileSync(exe, [...args, "--dir", dir], {
+      cwd: folder,
+      env,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  const start = async () => {
+    proc = spawn(
+      exe,
+      [
+        "--dir",
+        dir,
+        "--folder",
+        folder,
+        "--owner",
+        "Matt",
+        "--port",
+        String(port),
+        ...(process.env.BW_WEB ? ["--web", resolve(process.env.BW_WEB)] : []),
+        ...(quiet ? ["--no-login-link"] : []),
+        ...(host ? ["--public-host", host] : []),
+        throw error;
+    }
+  }
+  return {
+    async crash() {
+      const exited = once(proc, "exit");
+      proc.kill("SIGKILL");
+      assert.equal((await exited)[1], "SIGKILL");
+    },
+    dir,
+    folder,
+    requests,
+    base,
+    link,
+    api,
+    start,
+    stop,
+    cli,
+    providerBase,
+  };
+}
+
+export async function agent(t, options) {
+  const fixture = await setup(t, options);
+  const { api, link } = fixture;
+  const { token } = await api("", { op: "join", kind: "owner", token: link });
+  const call = (op, opts = {}) => api(token, { op, ...opts });
+  const done = (id) =>
+    until(async () => {
+      const s = await call("state", { id });
+      return !s.rows.find((r) => r.id === id)?.running && s;
+    });
+  return { ...fixture, call, token, done };
+}
+
+export async function until(f, timeout = 15000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const r = await f();
+    if (r) return r;
+    await delay(90);
+  }
+425:      await crash();
+654:        await crash();
+1703:  await crash();
+2153:          await crash();
+4579:  assert.throws(() => status(folder), /private data directory/);
+6320:test("unknown site metadata blocks startup and backup without changing the snapshots", async (t) => {
+
+[84] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[85] tool exec call: await eval(load("bash"))("sed -n '617,691p;1679,1732p;4520,4590p;6314,6360p' tests/server.test.mjs; sed -n '118,143p' src/main.blood; rg -n -A17 'fn fresh\\(' src/*.blood; rg -n -e 'assets\\(' -e '^fn assets' src/server.blood -A18")
+await eval(load("check"))('npm run build')
+
+[86] tool exec result: Script completed
+Wall time 0.7 seconds
+Output:
+
+  await api(token, { op: "dialog", id, name: dialog.id, flag: true }, 409);
+  await assert.rejects(stat(join(folder, "pending.txt")), { code: "ENOENT" });
+});
+
+for (const interruption of ["provider error", "crash"]) {
+  test(
+    "a follow-up interrupted in flight stays unconfirmed after " + interruption,
+    async (t) => {
+      const { call, done, requests, crash, start } = await agent(t, {
+        respond: (_, turn) => {
+          if (turn === 1)
+            return {
+              calls: [
+                { name: "write", args: { path: "test.txt", content: "new" } },
+              ],
+            };
+          if (turn === 3)
+            return interruption === "crash"
+              ? { text: "Still processing.", hold: true }
+              : { status: 503 };
+          return { text: "All done." };
+        },
+      });
+      await call("coding", { id: 2, coding: { own: true, confirm: true } });
+      const { id } = await call("prompt", { id: 2, text: "Start" });
+      const dialog = await until(
+        async () => (await call("state", { id })).live.dialogs[0],
+      );
+      await call("follow_up", { id, text: "A later request" });
+      await call("dialog", { id, name: dialog.id, flag: false });
+      if (interruption === "crash") {
+        await until(() => requests.length === 3);
+        const sending = await call("state", { id });
+        assert.equal(
+          sending.events.find((e) => e.kind === "follow_up").delivery,
+          "sending",
+        );
+        await crash();
+        await start();
+      }
+      const state = await done(id);
+      assert.equal(requests[2].at(-1).content, "A later request");
+      assert.equal(
+        state.events.find((e) => e.kind === "follow_up").delivery,
+        "unconfirmed",
+      );
+      await call<truncated omitted_approx_tokens="2383" />3-## Try a first task
+src/model.blood-174-
+src/model.blood-175-If you’re setting up Bloodwaffle as the owner, choose **Add provider** and review **Settings → Coding tools** before running the agent.
+src/model.blood-176-
+src/model.blood-177-Choose **New session**, then **Plan**. Ask “How could we make this project easier to set up?” The agent can read and search the project while it drafts a plan. Review the draft with your team before approving any work.
+src/model.blood-178-
+src/model.blood-179-## Work together
+207:fn assets(override_dir: str) -> Vec<str> needs { HostControl, std.sys.Fs } fails { Problem } {
+208-    let web = override_dir.clone()
+209-    if web.is_empty() && embedded_asset("index.html").is_empty() { web = adjacent_web()? }
+210-    let files: Vec<str> = []
+211-    for file in ["index.html", "app.js", "style.css", "icon.svg", "manifest.webmanifest", "vendor/xterm.js", "vendor/fit.js", "vendor/xterm.css", "frame.html", "widgets.js"] {
+212-        let text = if web.is_empty() { embedded_asset(file) } else {
+213-            std.sys.Fs.read_text("$web/$file") ?? fail unavailable("Missing $web/$file. Supply --web with the Bloodwaffle web directory.")
+214-        }
+215-        if text.is_empty() { fail unavailable("Missing web asset $file.") }
+216-        files.push(text)
+217-    }
+218-    files
+219-}
+220-
+221-fn dispatch(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, HostControl, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } {
+222-    if !admitted(rt.cfg, req.header("host") ?? "", req.header("origin") ?? "") {
+223-        return http.Response.text(403, "Host or origin not allowed.")
+224-    }
+225-    if http.unmatched_response(req) is .Some(r) { return r }
+
+{"chunk_id":"280fee","wall_time_seconds":0.503228417,"session_id":77260,"original_token_count":0,"output":""}
+
+[87] tool exec call: await eval(load("bash"))("rg -n 'cli\\(\"server\"|already owns|--web' tests/server.test.mjs tests/fixture.mjs; ls .github/workflows; head -50 src/main.blood; cat .github/workflows/ci.yml | head -55")
+
+[88] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+tests/fixture.mjs:228:        ...(process.env.BW_WEB ? ["--web", resolve(process.env.BW_WEB)] : []),
+tests/server.test.mjs:932:  assert.throws(() => cli("server", "--port", "18783"), /already owns/);
+homebrew.yml
+mac-host.yml
+release.yml
+namespace bloodwaffle
+
+const VERSION: str = "0.1.6" // x-release-please-version
+const HELP: str = """
+Bloodwaffle · a self-hosted coding workspace
+
+bloodwaffle [server|login|status|stop|paths|backup|restore] [options]
+
+  server             Run in the foreground on loopback (default)
+  login              Issue a fresh one-use owner link for this server
+  status             Show the running server's address, PID and build
+  stop               Ask the local server to shut down
+  paths              Show the private data directory
+  backup             Save a private site snapshot and print its path
+  restore            Restore --from FILE into a new --dir PATH
+
+  --dir PATH         Private data directory (default ~/.bloodwaffle)
+  --from FILE        Trusted site snapshot to restore
+  --folder PATH      Initial project folder (default current directory)
+  --owner NAME       Initial owner name
+  --port NUMBER      Loopback port (default 8798)
+  --host ADDRESS     127.0.0.1 (default) or 0.0.0.0 for a protected container
+  --no-login-link    Do not write credentials to server output. Use login.
+  --public-host HOST Allow this additional HTTPS reverse proxy hostname
+  --web PATH         Override bundled assets with a trusted web directory
+  --help             Show this help
+"""
+
+@derive(std.Json)
+struct Info {
+    pid: i32, base: str, publicHost: str, started: u64, instance: str
+    // Servers predating the desktop handshake have neither of these fields.
+    version: str = "unknown"
+    compatibility: u64 = 0
+}
+
+fn parse(args: Vec<str>, home: str, user: str) -> (str, Config) needs { HostControl } fails { Problem } {
+    let cmd = "server"
+    let cfg = Config { dir: "$home/.bloodwaffle", folder: ".", owner: user.clone() }
+    let i: u64 = 0
+    let specified = false
+    if !args.is_empty() && !args[0].starts_with("-") { cmd = args[0].clone(); i = 1 }
+    while i < args.len() {
+        let key = args[i]
+        if key == "-h" || key == "--help" { return ("help", cfg) }
+        if key == "--version" { return ("version", cfg) }
+        if key == "--no-login-link" { cfg.quiet = true; i += 1; continue }
+        if key == "--watch-parent" { cfg.parent = HostControl.parent_pid(); i += 1; continue }
+        let value = args.get(i + 1) ?? fail invalid("Missing value for $key.")
+        if value.is_empty() { fail invalid("Missing value for $key.") }
+cat: .github/workflows/ci.yml: No such file or directory
+
+[89] tool exec call: await eval(load("bash"))("rg -n 'BW_WEB|BW_BINARY|ci-server|server.test' .github/workflows/*.yml; sed -n '912,948p' tests/server.test.mjs")
+await eval(load("poll"))(77260,{max_output_tokens:120,yield_time_ms:500})
+
+[90] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+.github/workflows/release.yml:110:          set -- tests/server.test.mjs
+.github/workflows/release.yml:111:          if [ -f tests/ci-server.mjs ]; then set -- tests/ci-server.mjs tests/sampling.test.mjs; fi
+    "Welcome to Bloodwaffle",
+    "The answer is 42.",
+    "Memo body",
+    "data:image/png;base64,",
+  ])
+    assert(
+      messages.includes(text),
+      "The model should receive " + text + "\n" + messages.slice(-480),
+    );
+});
+
+test("CLI finds trusted assets from another working directory, serializes starts, issues proxy links and stops", async (t) => {
+  const { base, cli, link, start, api } = await setup(t, {
+    quiet: true,
+    host: "workspace.example.org",
+  });
+  assert.match(await (await fetch(base + "/")).text(), /Bloodwaffle/);
+  const version = cli("--version").split(" ")[1];
+  assert(cli("status").includes(base));
+  assert(cli("status").includes(`Server ${version} (compatibility 1)`));
+  assert.throws(() => cli("server", "--port", "18783"), /already owns/);
+  assert.throws(
+    () => cli("login", "--public-host", "other.example.org"),
+    /not configured/,
+  );
+  const external = new URL(
+    cli("login", "--public-host", "workspace.example.org"),
+  );
+  assert.equal(external.origin, "https://workspace.example.org");
+  await api("", { op: "join", kind: "owner", token: link }, 410);
+  const { token } = await api("", {
+    op: "join",
+    kind: "owner",
+    token: external.hash.split("=")[1],
+  });
+  assert.equal((await api(token, { op: "state" })).publicHost, external.host);
+  const stale = cli("login").split("#owner=")[1];
+
+[0,"npm notice run build\nnpm notice run node scripts/build.mjs\nok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/listener/bloodwaffle\n"]
+
+[91] tool exec call: await eval(load("patch"))(`*** Update File: tests/server.test.mjs
+@@
+-test("a concurrent listener can take the fixture port without losing the test or changing the restart address", async (t) => {
++async function reservePort(t) {
+   const other = createServer();
+   other.listen(0, "127.0.0.1");
+   await once(other, "listening");
+   t.after(() => other.close());
++  return other;
++}
++
++test("a concurrent listener can take the fixture port without losing the test or changing the restart address", async (t) => {
++  const other = await reservePort(t);
+@@
+   assert(other.listening);
+ });
+ 
++test("an occupied port leaves first-run defaults and owner bootstrap until retry", async (t) => {
++  const port = String((await reservePort(t)).address().port);
++  const { dir, folder, cli, stop, start, api } = await setup(t);
++  await stop();
++  const file = join(dir, "site.json");
++  await rename(file, file + ".initial");
++  const other = join(folder, "other");
++  await mkdir(other);
++  assert.throws(
++    () => cli("server", "--port", port, "--owner", "Other", "--folder", other),
++    /Cannot listen/,
++  );
++  for (const name of ["site.json", "server.json", "login.json"])
++    await assert.rejects(stat(join(dir, name)), { code: "ENOENT" });
++
++  const token = await start();
++  const created = JSON.parse(await readFile(file, "utf8"));
++  assert.equal(created.people[0].name, "Matt");
++  assert.equal(created.places[1].folder, await realpath(folder));
++  const owner = { op: "join", kind: "owner", token };
++  await api("", owner);
++  await api("", owner, 410);
++});
++
++test("an occupied port leaves interrupted turns and existing snapshots untouched", async (t) => {
++  const port = String((await reservePort(t)).address().port);
++  const { dir, call, cli, requests, stop, start, crash } = await agent(t, {
++    respond: () => ({ text: "Still processing.", hold: true }),
++  });
++  const file = join(dir, "site.json");
++  const unchanged = async () => {
++    const bytes = await readFile(file);
++    const { ino } = await stat(file);
++    assert.throws(() => cli("server", "--port", port), /Cannot listen/);
++    assert.deepEqual(await readFile(file), bytes);
++    assert.equal((await stat(file)).ino, ino);
++  };
++  const { id } = await call("prompt", { id: 2, text: "Start" });
++  await until(() => requests.length === 1);
++  await crash();
++  await unchanged();
++  await start();
++  const recovered = await call("state", { id });
++  assert.match(recovered.events.at(-1).text, /server stopped/i);
++  assert.equal(requests.length, 1);
++  await stop();
++  await unchanged();
++});
++
++test("a failed site load releases the port and ownership lock for a corrected restart", async (t) => {
++  const port = String((await reservePort(t)).address().port);
++  const { dir, base, cli, stop, start } = await setup(t);
++  const file = join(dir, "site.json");
++  await stop();
++  const valid = await readFile(file);
++  await writeFile(file, "{");
++  assert.throws(() => cli("server", "--port", port), /Cannot listen/);
++  await assert.rejects(start(), /site|snapshot/i);
++  assert.equal(await readFile(file, "utf8"), "{");
++  await writeFile(file, valid);
++  await start();
++  assert.equal(await (await fetch(base + "/health")).text(), "bloodwaffle\\n");
++  assert.throws(() => cli("server", "--port", port), /already owns/);
++});
++
+ test("Git review confines committed and working changes to a nested project", async (t) => {
+`)
+store('listener',`node --test --test-name-pattern 'a concurrent listener|an occupied port|a failed site load|CLI finds trusted assets|unknown site metadata' tests/server.test.mjs`)
+await eval(load('integration'))(load('listener'))
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "set -o pipefail; (node --test --test-name-pattern 'a concurrent listener|an occupied port|a failed site load|CLI finds trusted assets|unknown site metadata' tests/server.test.mjs) 2>&1 | tail -65"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/listener",
+  "environment_id": "local",
+  "justification": "Can I run the Bloodwaffle integration suite using isolated servers, projects and local loopback providers blocked by the sandbox?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
