@@ -1,0 +1,392 @@
+[166] assistant: The review found a credential leak in multiline YAML headers. The scrubber hid the `Authorization` field’s block marker but left its indented value visible. I’ll add synthetic regression cases for the affected formats, fix the shared scrubber and check the change against the integrated branch.
+
+[167] tool exec call: store("guideDir",load("dir"));store("yamlDir","/private/tmp/bw66.PVOkSk/web-yaml")
+await eval(load("run"))(`git worktree add -b fix/header-yaml-values /private/tmp/bw66.PVOkSk/web-yaml 1a82a0a`,8000,{sandbox_permissions:"require_escalated",justification:"Can I create the assigned isolated worktree for the multiline credential redaction fix, leaving all staged guide work untouched?"})
+store("dir",load("yamlDir"));text([load("build"),load("pair"),load("env")]);await eval(load("run"))(`git status --short --branch; git log -3 --oneline; git diff --stat HEAD 1104c4c -- src/credentials.blood src/tools.blood tests/server.test.mjs tests/browser.mjs; rg -n 'header|auth source|credential checks|credential aliases|private values' tests/server.test.mjs tests/browser.mjs src/credentials.blood; ls node_modules 2>/dev/null | head; command -v blood; sed -n '110,258p' src/credentials.blood`)
+
+[168] tool exec result: Script completed
+Wall time 2.8 seconds
+Output:
+
+Preparing worktree (new branch 'fix/header-yaml-values')
+HEAD is now at 1a82a0a Merge commit 'c44d36f' into fix/agent-review-policy
+
+["async (label)=>await eval(load(\"run\"))('probe=/private/tmp/bw66.PVOkSk/web-probe\\n(blood check && blood lint && npm run build && blood test) >\"$probe\"/'+label+'build.log 2>&1; result=$?; grep -v \"ignoring cache\" \"$probe\"/'+label+'build.log | tail -22; exit $result',500)","async (label,pattern,extra='')=>await eval(load(\"check\"))(`for engine in chromium webkit; do mkdir -p \"$probe\"/${label}shots-$engine; BW_SHOTS=\"$probe\"/${label}shots-$engine BW_BROWSER=$engine node --test --test-name-pattern='${pattern}' tests/browser.mjs >\"$probe\"/${label}-$engine.log 2>&1 & done; ${extra} wait; for log in \"$probe\"/${label}-*.log; do echo \"$log\"; tail -12 \"$log\"; done`)","export BW_BINARY=\"$PWD/bloodwaffle\" BW_WEB=\"$PWD/web\" probe=/private/tmp/bw66.PVOkSk/web-probe"]
+## fix/header-yaml-values
+1a82a0a Merge commit 'c44d36f' into fix/agent-review-policy
+c44d36f Merge commit 'dd1f9fe' into test/integrate-peer-refresh
+6a722d4 Merge commit 'dd1f9fe' into fix/agent-review-policy
+ src/tools.blood       |   12 +-
+ tests/browser.mjs     | 1524 ++++++++++++++++++++++++++++++++++++++++++++++++-
+ tests/server.test.mjs | 1140 ++++++++++++++++++++++++++++++++++--
+ 3 files changed, 2620 insertions(+), 56 deletions(-)
+src/credentials.blood:153:fn mask_header(mut out: Scrubbed, text: str, offset: u64, wrapper: u8, level: u64) -> u64 {
+src/credentials.blood:203:                // A log line can contain a JSON-encoded header map.
+src/credentials.blood:225:                at = mask_header(mut out, text, at, wrapper, if auth { REFUSE } else { REVIEW })
+src/credentials.blood:338:test "credential corpus distinguishes authentication source from private <truncated omitted_approx_tokens="1998" />                let wrapper = if !quoted && start > 0 && (bytes[start-1] == 34 || bytes[start-1] == 39) { bytes[start-1] } else { 0u8 }
+                at = mask_header(mut out, text, at, wrapper, if auth { REFUSE } else { REVIEW })
+                continue
+            }
+        } else if b == 45 && (pos == 0 || std.text.is_ascii_space(bytes[pos-1])) {
+            if text[pos..].starts_with("--password") { at = pos + 10 }
+            else if text[pos..].starts_with("--token") { at = pos + 7 }
+            else { continue }
+            if at >= bytes.len || (bytes[at] != 61 && bytes[at] != 32 && bytes[at] != 9) { continue }
+            at += 1
+            level = REFUSE
+        } else { continue }
+        at = skip_blanks(bytes, at)
+        if at >= bytes.len || bytes[at] == 61 || (bytes[at] == 62 && b != 58) { continue }
+        if b == 58 && (bytes[at] == 124 || bytes[at] == 62) {
+            let end = block_end(bytes, at)
+            mask_span(mut out, text, at, end, level)
+            at = end
+            continue
+        }
+        let quote = if bytes[at] == 34 || bytes[at] == 39 || bytes[at] == 96 { bytes[at] } else { 0u8 }
+        let triple = quote != 0 && at+2 < bytes.len && bytes[at+1] == quote && bytes[at+2] == quote
+        if quote != 0 { at += if triple { 3u64 } else { 1u64 } }
+        let start = at
+        while at < bytes.len {
+            let c = bytes[at]
+            if c == quote && (!triple || (at+2 < bytes.len && bytes[at+1] == quote && bytes[at+2] == quote)) { break }
+            if quote == 0 && (std.text.is_ascii_space(c) || c == 34 || c == 39 || c == 44 ||
+                c == 59 || c == 38 || c == 41 || c == 125) { break }
+            if c == 92 && at+1 < bytes.len { at += 1 }
+            at += 1
+        }
+        if start == at { continue }
+        let value = text[start..at]
+        if level == REVIEW && quote == 0 {
+
+[169] tool exec call: await eval(load("run"))(`sed -n '2818,2910p;4250,4365p' tests/server.test.mjs; rg -n 'redacted|withheld|hidden secret|credential|review text|renders.*write|the tool preview' tests/browser.mjs; sed -n '1,123p' src/commands.blood; cat package.json; rg -n 'filter|pattern' <(blood test --help) | head`)
+
+[170] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+  );
+  assert.equal(tools[1].text, css);
+  assert.equal(tools[4].text, css + "\n[redacted]\nend");
+  assert.match(tools[5].text, /blocked/i);
+  assert.equal(await readFile(join(folder, path), "utf8"), sample);
+  assert.equal(await readFile(join(folder, "package.json"), "utf8"), manifest);
+  assert(requests[1].some((m) => m.content === tools[4].text));
+  assert.equal(
+    JSON.parse(requests[1][2].tool_calls[3].function.arguments).content,
+    manifest,
+  );
+  for (const saved of [
+    JSON.stringify(result),
+    JSON.stringify(requests),
+    await readFile(join(dir, "site.json"), "utf8"),
+  ]) {
+    assert(!saved.includes(token) && !saved.includes(secret));
+  }
+});
+
+test("auth source stays readable, paging withholds multiline values and only visible edits apply", async (t) => {
+  const path = "service.txt";
+  const source = "const token = process.env.ACCESS_TOKEN;";
+  const withheld = "synthetic-block-value";
+  const original = [
+    source,
+    "password: |",
+    "  first-line",
+    "  " + withheld,
+    "Cookie: session=" + withheld + "; other=one",
+    "visible-title",
+  ].join("\n");
+  const edit = (oldText, newText) => ({
+    name: "edit",
+    args: { path, oldText, newText },
+  });
+  const { call, dir, folder, done, requests } = await agent(t, {
+    respond: (_, round) =>
+      round === 1
+        ? {
+            calls: [
+              { name: "read", args: { path } },
+              { name: "read", args: { path, offset: 4, limit: 1 } },
+              edit("[redacted]", "guess"),
+              edit("visible-title", "[redacted]"),
+              edit("visible-title", "new-title"),
+              edit("new-title", "password='" + withheld + "'"),
+            ],
+          }
+        : { text: "Done." },
+  });
+  awai<truncated omitted_approx_tokens="2615" />dren.push_linear(move child)
+        return changed
+    }
+    std.sys.IoChild.abort(move child)
+    let text = command_tail(job.output, policy.maxLines, job.clipped)
+    if !error.is_empty() { text.push("\n$error") }
+    if text.is_empty() { text = "(No output)" }
+    job.output.clear()
+    record_tool(mut db, i, mut job, text, !error.is_empty(), now)
+    true
+}
+
+test "tail output is masked before losing the start of a multiline secret" {
+    let output = "before\n-----BEGIN PRIVATE KEY-----\nSYNTHETIC_42\n-----END PRIVATE KEY-----\nafter"
+    let bytes: [u8] = output
+    assert !command_tail(bytes, 3, false).contains("SYNTHETIC_42")
+    assert command_tail(bytes, 3, false).contains("after")
+}
+{
+  "name": "bloodwaffle-web",
+  "private": true,
+  "description": "Locally served terminal assets and integration tests for Bloodwaffle",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "build": "node scripts/build.mjs",
+    "build:mac": "sh scripts/mac.sh --build-cli",
+    "test:browser": "node --test tests/browser.mjs",
+    "format:check": "prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' package.json",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "devDependencies": {
+    "@actions/expressions": "0.3.62",
+    "playwright": "1.63.0",
+    "prettier": "3.10.3",
+    "yaml": "2.9.1"
+  }
+}
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/web-yaml/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/6452067d6b55c4d8: Operation not permitted (os error 1)
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/web-yaml/package.json /Users/mattriley/.local/state/mise/tracked-configs/78a7f05b843d35fc: Operation not permitted (os error 1)
+
+[171] tool exec call: await eval(load("run"))(`sed -n '1638,1749p' tests/browser.mjs; rg -n 'safe_result|inspect_credentials' src/{search,symbols,scans,tools,project,files,workers}.blood; head -42 package.blood; tail -45 src/commands.blood; git diff --stat HEAD 1104c4c -- src/commands.blood; head -27 tests/browser.mjs; ls -la | head -10`)
+await eval(load("run"))(`npm ci --offline --ignore-scripts --no-audit --no-fund && blood pkg fetch && npm run build`,500,{sandbox_permissions:"require_escalated",justification:"Can I prepare the isolated fix worktree with its locked dependencies and compile a pre-fix server for synthetic regression tests?"})
+
+[172] tool exec result: Script completed
+Wall time 3.1 seconds
+Output:
+
+}
+
+test("tool previews preserve multiline commands, literal writes, separate edits and redaction", async (t) => {
+  const command = "printf '%s' '<b>Hello</b>'\nprintf '%s' 'line two'";
+  const content =
+    "\n\t<mark>literal</mark> & \\path\r\n" + "  line  \n".repeat(90);
+  const edits = [
+    { oldText: "before\n\t<em>hi</em>", newText: "after\n   \n" },
+    { oldText: "discard", newText: "" },
+  ];
+  const { page, api } = await ownerPage(t, {
+    respond(_, turn) {
+      if (turn === 1)
+        return {
+          calls: [
+            { name: "bash", args: { command, timeout: 5 } },
+            { name: "write", args: { path: "note.txt", content } },
+            { name: "edit", args: { path: "note.txt", edits } },
+            {
+              name: "write",
+              args: {
+                path: "config.txt",
+                content: "password='REDACTED'",
+              },
+            },
+          ],
+        };
+      return { text: "Reviews complete" };
+    },
+  });
+  const token = await browserToken(page);
+  await api(token, {
+    op: "coding",
+    id: 2,
+    coding: { own: true, confirm: true },
+  });
+  const decisions = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api") && r.postDataJSON().op === "dialog")
+      decisions.push(r.postDataJSON());
+  });
+  await page.locator("#prompt").fill("Preview these changes");
+  await click(page, "Send");
+  const review = page.getByRole("dialog");
+  const block = (name) => review.getByRole("region", { name, exact: true });
+  const decline = async () => {
+    assert.ok(await btn(review, "Allow once").isVisible());
+    await click(review, "Decline");
+    await review.waitFor({ state: "hidden" });
+  };
+  await click(page, "Allow bash?");
+  await review.getByText(/l<truncated omitted_approx_tokens="1484" /> writeFile } from "node:fs/promises";
+import { setup, repository, until } from "./fixture.mjs";
+const browserName = process.env.BW_BROWSER || "chromium";
+const btn = (page, name) => page.getByRole("button", { name, exact: true });
+const click = (page, name) => btn(page, name).click();
+// Match a single resource error on the affected page to an actual API
+// rejection. Browser logs can arrive before the corresponding response.
+const allowances = new WeakMap();
+function allowApiFailure(page, op, status) {
+  const event = status ? "response" : "requestfailed";
+  const record = (item) => {
+    const request = status ? item.request() : item;
+    if (
+      !request.url().endsWith("/api") ||
+      request.postDataJSON()?.op !== op ||
+      (status
+        ? item.status() !== status
+        : item.failure()?.errorText !== "net::ERR_FAILED")
+    )
+      return;
+    page.off(event, record);
+    allowances.get(page).push({
+      url: request.url(),
+total 192
+drwxr-xr-x@  29 mattriley  wheel    928 Dec 30 00:09 .
+drwx------@ 197 mattriley  wheel   6304 Dec 30 00:09 ..
+drwxr-xr-x@   3 mattriley  wheel     96 Dec 30 00:09 .codex
+-rw-r--r--@   1 mattriley  wheel    292 Dec 30 00:09 .dockerignore
+-rw-r--r--@   1 mattriley  wheel     89 Dec 30 00:09 .git
+-rw-r--r--@   1 mattriley  wheel     33 Dec 30 00:09 .gitattributes
+drwxr-xr-x@   4 mattriley  wheel    128 Dec 30 00:09 .github
+-rw-r--r--@   1 mattriley  wheel    355 Dec 30 00:09 .gitignore
+-rw-r--r--@   1 mattriley  wheel     19 Dec 30 00:09 .release-please-manifest.json
+
+{"chunk_id":"e2ede6","wall_time_seconds":0.501114375,"session_id":4379,"original_token_count":46,"output":"\nadded 7 packages in 236ms\npkg: 11 verified dependencies\n  diff: ffi (0 c_sources, 0 libs)\n  walk: ffi (0 c_sources, 0 libs)\nnpm notice run build\nnpm notice run node scripts/build.mjs\n"}
+
+[173] tool exec call: text(await tools.write_stdin({session_id:4379,chars:"",max_output_tokens:160}));await eval(load("run"))(`rg -n 'command_tail|Output withheld|Showing the end|byte limit|exceeded.*limit|sensitive block|shell.*tail|secret.*limit|clipped' tests/server.test.mjs src/*tests.blood; rg -n 'fn agent|function agent|async function agent' tests/server.test.mjs; rg -n 'fn inspect_credentials|safe_result\\(' src/*.blood | grep -v 'test' | head -46`)
+
+[174] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{"chunk_id":"444714","wall_time_seconds":0.000009458,"exit_code":0,"original_token_count":19,"output":"ok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/web-yaml/bloodwaffle\n"}
+src/guardrail.blood:394:    assert safe_result(ordinary) == ordinary
+src/guardrail.blood:397:    assert safe_result(package) == package
+src/guardrail.blood:402:        assert safe_result(mixed) == "π [redacted] ! [redacted] · task-list-item-checkbox"
+src/guardrail.blood:404:    assert safe_result("https://user:example@example.org/docs") == "https://[redacted]@example.org/docs"
+src/guardrail.blood:405:    assert safe_result("Authorization: Bearer example-value\nnext line") == "Authorization: Bearer [redacted]\nnext line"
+src/guardrail.blood:406:    assert safe_result("password='example only' tail") == "password='[redacted]' tail"
+src/guardrail.blood:407:    assert safe_result("before\n-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----\nafter") == "before\n[redacted]\nafter"
+src/guardrail.blood:412:        assert safe_result(text) == text
+src/guardrail.blood:421:    assert safe_result("password=example==") == "password=[redacted]"
+src/guardrail.blood:422:    assert safe_result("--token=sample --password value") == "--token=[redacted] --password [redacted]"
+src/guardrail.blood:423:    assert safe_result("plain\n-----BEGIN EC PRIVATE KEY-----\nincomplete") == "plain\n[redacted]"
+src/commands.blood:38:    let scrubbed = safe_result(std.text.from_utf8_lossy(raw[first..raw.len]))
+src/credentials.blood:273:fn inspect_credentials(text: str, mode: ScrubMode = .Plain) -> Scrubbed {
+src/credentials.blood:292:fn safe_result(text: str) -> str { inspect_credentials(text).text }
+src/credentials.blood:342:        assert safe_result(source) == source
+src/credentials.blood:356:        for result in [safe_result(text), inspect_credentials(text, .Source).text, provider_detail(text, ""), preview.text] {
+src/credentials.blood:360:    assert safe_result("Cookie: a=one; b=two\nok") == "Cookie: [redacted]\nok"
+src/credentials.blood:361:    assert safe_result("token=opaque.token") == "token=[redacted]"
+src/credentials.blood:362:    assert safe_result("token: |\n  a\n  b\nnext: safe").ends_with("\nnext: safe")
+src/credentials.blood:371:            assert !safe_result(text).contains(value)
+src/credentials.blood:376:    assert !safe_result(body).contains("fixture-only")
+src/credentials.blood:377:    assert !safe_result(body).contains("123456")
+src/credentials.blood:381:        assert safe_result(source) == source
+src/credentials.blood:395:        for safe in [safe_result(text), inspect_credentials(text, .Source).text, provider_detail(text, "")] {
+src/credentials.blood:406:    assert safe_result(json) == r#"{"Authorization":"[redacted]","note":"safe"}"#
+src/credentials.blood:408:    assert safe_result(command) == "curl -H 'Proxy-Authorization: [redacted]' -v"
+src/credentials.blood:410:    assert safe_result(data) == "Authorization = '[redacted]' end"
+src/credentials.blood:422:        assert !safe_result(raw).contains("fixture-")
+src/views.blood:193:            out.live.progress = safe_result(job.flow.progress)
+
+[175] tool exec call: await eval(load("patch"))(String.raw`*** Begin Patch
+*** Update File: src/credentials.blood
+@@
+-test "result and diagnostic scrubbing agree on configuration, headers and structured values" {
++test "YAML credential values stay private across indentation, header policy and paging" {
++    for key in ["token", "clientSecret", "Authorization", "proxy-Authorization", "X-Api-Key", "Cookie", "Set-Cookie"] {
++        for marker in ["|", ">-", "|+", "|2-", ">+2", "!!str |2", "&sample >2-"] {
++            let extra = if marker.contains("2") { "  " } else { "" }
++            let yaml = "before\r\n  \"$key\": $marker # sample\r\n\r\n    \${extra}fixture-first\r\n    fixture-last\r\n  next: safe"
++            let preview = inspect_arguments("{\"content\":\${q(yaml)}}")
++            let source = inspect_credentials(yaml, .Source)
++            for result in [safe_result(yaml), source.text, provider_detail(yaml, ""), preview.text] {
++                assert result.contains("[redacted]") && !result.contains("fixture-")
++                assert result.contains("before") && result.contains("next: safe")
++            }
++            assert source.text.lines().len() == yaml.lines().len()
++            let level = if key.ends_with("Authorization") { REFUSE } else { REVIEW }
++            assert source.level == level && preview.level == level
++        }
++    }
++    let list = "- token: |2\n      fixture-one\n    fixture-two\n  title: visible"
++    assert safe_result(list) == "- token: [redacted]\n  title: visible"
++    let separate = "Authorization:\n  >-\n    fixture-value\nnext: safe"
++    assert !safe_result(separate).contains("fixture-value") && safe_result(separate).ends_with("next: safe")
++}
++
++test "result and diagnostic scrubbing agree on configuration, headers and structured values" {
+*** End Patch`.replaceAll("\\${","${"))
+await eval(load("patch"))(String.raw`*** Begin Patch
+*** Update File: tests/server.test.mjs
+@@
+-    "password: |",
+-    "  first-line",
++    "password: |2-",
++    "    first-line",
+@@
+     '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
++    "Authorization: |2-",
++    "    fixture-indented",
++    "  fixture-continuation",
++    "Cookie: >",
++    "  fixture-cookie",
+     "end sample",
+@@
+-        content: "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nsafe tail",
++        content:
++          "X-Auth-Token: Token fixture-epsilon, fixture-zeta\nX-Api-Key: >-\n  fixture-preview\nsafe tail",
+@@
+-          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nContact support",
++          "Unknown account\nProxy-Authorization: Custom fixture-iota fixture-kappa\nAuthorization: |+\n  fixture-error\nContact support",
+*** Update File: tests/browser.mjs
+@@
+-                content: "password='REDACTED'",
++                content:
++                  "password='REDACTED'\nX-Api-Key: >2-\n    fixture-first\n  fixture-last\nvisible: yes",
+@@
+   assert.match(await block("File contents").textContent(), /\[redacted\]/);
++  assert.match(await block("File contents").textContent(), /visible: yes/);
++  assert.doesNotMatch(await review.innerText(), /fixture-(first|last)/);
+*** End Patch`)
+await eval(load("check"))(`(blood test >"$probe"/yamlred-blood.log 2>&1) & unit=$!
+node --test --test-name-pattern='authentication headers|auth source stays' tests/server.test.mjs >"$probe"/yamlred-server.log 2>&1; wait $unit; for log in "$probe"/yamlred-{blood,server}.log; do rg '(failed|fail |✖|assert |unexpected credential)' "$log" | head -10; done`)
+await eval(load("pair"))("yamlred","tool previews preserve multiline")
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3e6-6fb2-7fd3-9a16-a2ecf866f5c0
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_BINARY=\"$PWD/bloodwaffle\" BW_WEB=\"$PWD/web\" probe=/private/tmp/bw66.PVOkSk/web-probe\n(blood test >\"$probe\"/yamlred-blood.log 2>&1) & unit=$!\nnode --test --test-name-pattern='authentication headers|auth source stays' tests/server.test.mjs >\"$probe\"/yamlred-server.log 2>&1; wait $unit; for log in \"$probe\"/yamlred-{blood,server}.log; do rg '(failed|fail |✖|assert |unexpected credential)' \"$log\" | head -10; done"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/web-yaml",
+  "environment_id": "local",
+  "justification": "Can I run the isolated Bloodwaffle regression checks outside the sandbox so Chromium and WebKit can launch and reach their disposable loopback fixtures?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
