@@ -1,0 +1,219 @@
+[281] tool exec call: await eval(load("poll"))(18372,500)
+
+[282] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"f00f39","wall_time_seconds":5.002464166,"session_id":18372,"original_token_count":0,"output":""}
+
+[283] tool exec call: await eval(load("run"))("ls -lh build/native-integration","cat ../layers/mac/Swift/Views/ProjectBrowser.swift | head -190","rg -n 'func files\\(|struct ProjectSelection|canUseLocalFiles' ../layers/mac/Swift/Services/*.swift")
+
+[284] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+-rwxr-xr-x@ 1 mattriley  wheel   8.5M Dec 30 20:33 build/native-integration
+
+import SwiftUI
+import ImageIO
+
+struct ProjectBrowser: View {
+    let store: WorkspaceStore
+    let id: UInt64
+    let folder: String
+    @State private var outline = ProjectOutline()
+    @State private var expanded = Set<Data>()
+    @State private var directory = ""
+    @State private var query = ""
+    @State private var selected: Data?
+    @State private var previewOpen = false
+    @State private var reload = 0
+    @State private var previewRevision = 0
+    @State private var uploading = false
+    @State private var report: String?
+    @State private var pending: Upload?
+    @State private var dropping = false
+    @FocusState private var listFocused: Bool
+
+    private struct Listing: Hashable {
+        let path: Data
+        let reload: Int
+    }
+
+    private struct Upload: Identifiable {
+        let id = UUID()
+        let files: [URL]
+        let target: ProjectSelection
+    }
+
+    private var file: ProjectOutline.Node? {
+        guard let selected, let node = outline.node(selected), !node.directory else { return nil }
+        return node
+    }
+
+    private var location: ProjectSelection? {
+        guard outline.loaded(directory), store.selection == id, store.detail?.folder.pathBytes == folder.pathBytes,
+              let target = ProjectSelection(store, directory: directory, root: outline.root),
+              target.current(in: store) else { return nil }
+        return target
+    }
+
+    private func accepts(_ target: ProjectSelection) -> Bool {
+        target.path.pathBytes == directory.pathBytes && target == location && target.current(in: store)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let narrow = proxy.size.width < 540
+            let showPreview = !narrow ||<truncated omitted_approx_tokens="1434" />    let matches = query.isEmpty ? [] : outline.matches(query)
+        let touched = Set(store.detail?.reviewRun?.paths.map(\.pathBytes) ?? [])
+        return VStack(spacing: 0) {
+            TextField("Filter loaded files", text: $query).textFieldStyle(.roundedBorder).padding(8)
+            List(selection: Binding(get: { selected }, set: select)) {
+                if query.isEmpty {
+                    ProjectRows(tree: outline, expanded: expanded, toggle: disclose, touched: touched)
+                } else {
+                    ForEach(matches) { item in
+                        ProjectRow(item: item, touched: touched.contains(item.id), context: true).tag(item.id)
+                    }
+                }
+            }
+            .listStyle(.inset).focused($listFocused)
+            .onKeyPress(.return) { select(selected); return .handled }
+            .overlay {
+                if report == nil {
+                    if !outline.loaded("") { ProgressView().controlSize(.small) }
+                    else if query.isEmpty && outline.rows("").isEmpty { Text("Empty project").foregroundStyle(.secondary) }
+                    else if !query.isEmpty && matches.isEmpty { Text("No loaded matches").foregroundStyle(.secondary) }
+                }
+            }
+            if let file, !previewOpen {
+                Button("Preview " + file.name) { previewOpen = true }.lineLimit(1).padding(6)
+            }
+            if outline.partial {
+                Label("Partial listing · up to 5,000 entries per folder", systemImage: "exclamationmark.triangle")
+                    .font(.caption).padding(6)
+
+../layers/mac/Swift/Services/ProjectTransfers.swift:50:struct ProjectSelection: Equatable, Sendable {
+../layers/mac/Swift/Services/WorkspaceAPI.swift:197:    func files(id: UInt64, path: String, folder: String? = nil, token: String? = nil) async throws -> ProjectFiles {
+
+[285] tool exec call: await eval(load("run"))("sed -n '187,230p' ../layers/mac/Swift/Services/WorkspaceAPI.swift","sed -n '50,123p' ../layers/mac/Swift/Services/ProjectTransfers.swift","sed -n '200,260p' ../layers/mac/Swift/Views/ProjectBrowser.swift","sed -n '350,530p' ../layers/mac/Swift/Views/ProjectBrowser.swift")
+
+[286] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+                       instance: String? = nil, activity: WindowActivity? = nil) async throws -> ProjectResults {
+        let command = Command(op: "project-search", id: id, name: panel, kind: query.mode.rawValue,
+            text: query.text, folder: folder, root: instance, caseSensitive: query.caseSensitive,
+            wholeWord: query.wholeWord, useRegex: query.useRegex)
+        return try await within(responses.policy.reviewTime) {
+            let data = try await self.projectResult(command, activity: activity)
+            return try JSONDecoder().decode(ProjectResults.self, from: data)
+        }
+    }
+
+    func files(id: UInt64, path: String, folder: String? = nil, token: String? = nil) async throws -> ProjectFiles {
+        let (data, _) = try await request(Command(op: "files", id: id, text: path, token: token, folder: folder))
+        var result = try JSONDecoder().decode(ProjectFiles.self, from: data)
+        // The native editor and its recovery and watcher services belong
+        // to the local workspace. Quick Open also uses this response.
+        if !localOwner { result.editToken = nil }
+        return result
+    }
+
+    func upload(id: UInt64, directory: String, root: String, name: String, data: Data) async throws {
+        guard !root.isEmpty, data.count <= LocalImport.limit else {
+            throw ClientError.rejected("Choose a file up to 4 MiB and a current folder.")
+        }
+        let (reply, _) = try await request(Command(op: "upload", id: id, name: name,
+                                                   text: data.base64EncodedString(), folder: directory, root: root))
+        _ = try JSONDecoder().decode(ShellOutput.self, from: reply)
+    }
+
+    func download(id: UInt64, path: String, root: String?) async throws -> Data {
+        guard root?.isEmpty == fals<truncated omitted_approx_tokens="3151" />     defer { downloading = false }
+            do {
+                let saved = try await file.download(in: store) { conflict in
+                    let panel = file.downloadPanel(after: conflict)
+                    return panel.runModal() == .OK ? panel.url : nil
+                }
+                if let saved { transferNote = "Downloaded to \(saved.path)" }
+            } catch {
+                if case ClientError.expired = error { store.refresh() }
+                transferNote = error.localizedDescription
+                if !store.closed && !file.current(in: store) { store.error = "The download stopped because the project changed." }
+            }
+        }
+    }
+
+    private struct Thumbnail: Sendable {
+        let pixels: CGImage
+        let description: String
+    }
+
+    nonisolated private static func thumbnail(_ data: Data) async -> Thumbnail? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?,
+              ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp", "public.heic", "public.tiff"].contains(type)
+        else { return nil }
+        guard let pixels = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2048
+        ] as CFDictionary) else { return nil }
+        let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        var description = ""
+        if let width = metadata?[kCGImagePropertyPixelWidth] as? Int,
+           let height = metadata?[kCGImagePropertyPixelHeight] as? Int {
+            description = " \(width) × \(height) pixels"
+        }
+        return Thumbnail(pixels: pixels, description: description)
+    }
+}
+
+[287] tool exec call: await eval(load("poll"))(18372,500)
+
+[288] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"43bfc0","wall_time_seconds":0.000038666,"exit_code":0,"original_token_count":0,"output":""}
+
+[289] tool exec call: await eval(load("ntest"))()
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c89d-8cb8-7c21-80cb-e7f5d603daaf
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "env BW_NATIVE_EXECUTABLE=build/native-integration BW_NATIVE_SERVER=./bloodwaffle node --test tests/native.mjs"
+  ],
+  "cwd": "/private/tmp/bw141/edit04",
+  "environment_id": "local",
+  "justification": "Can I run the native regression suite with its disposable loopback Blood server and synthetic project?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
