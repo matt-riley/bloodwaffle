@@ -18,7 +18,7 @@ On Mac, choose **View → Conversation Text Size** to enlarge messages, code blo
 
 With a model configured and machine access, choose **Explore code**, **Review changes** or **Find tests** to draft a prompt. Edit it before sending. **Review changes** compares `HEAD` with your working tree without using Bash. The composer names the model that may receive the selected changes. You can also choose **Review changes · Read-only** from the menu beside the prompt (**Review · Inspect** on Mac). Each choice covers one prompt. The composer then stays in **Inspect** until you choose another mode. Use the paperclip to attach files or switch to a team message. During a run, open the menu beside the prompt to steer the agent or queue a follow-up. Stopping a run leaves completed changes in place.
 
-**Steer agent** lets a running command finish, skips any tools in the batch that have yet to start (including calls awaiting approval) and sends your instructions on the next model request. **Queue follow-up** waits for a reply with no further tool calls. Steering takes priority. On a trusted project, steering and follow-ups expand templates and explicitly named skills at delivery. The transcript keeps what you typed. If trust is off when a message is sent, the model receives the literal text.
+**Steer agent** lets a running command finish, skips any tools in the batch that have yet to start (including calls awaiting approval) and sends your instructions on the next model request. **Queue follow-up** waits for a reply with no further tool calls. Steering takes priority. On a trusted project, steering and follow-ups expand templates and explicitly named skills at delivery. The transcript keeps what you typed. If trust is off when a message is sent, the model receives the literal text. A message that names a [built-in workflow](#built-in-workflows) still expands.
 
 Queued messages are saved immediately. **Sent** means the provider completed a reply. **Unsent** means the message never left the queue, for example after a stop, error, restart, loss of access or turn limit. **Delivery unconfirmed** means a request may have reached the provider. Check the session before retrying. Neither status causes an automatic retry. With machine access, choose **Edit and resend** on your message to restore it to an empty composer, review the text and press **Send**.
 
@@ -150,6 +150,25 @@ For unverified work the agent receives a private reminder to check the current c
 
 Bloodwaffle saves the last complete answer before asking for verification. A completed replacement supersedes it. If the request fails, you stop the run or the server restarts, the session keeps that answer and flags the interrupted verification.
 
+### Built-in workflows
+
+Type `/` at the start of an agent prompt, or type `>` in Search, to choose a built-in workflow. They work in any folder, trusted or not. Choosing one drafts the command and sends nothing. Add your request after the name and edit it before sending.
+
+| Command | What it asks for | Mode it selects |
+| --- | --- | --- |
+| `/review` | Defects in your current changes, with severity, evidence and anything left unreviewed | **Review · Read-only** |
+| `/debug` | One confirmed cause, then the smallest fix and a regression case if you ask for a fix | Keeps your mode |
+| `/test` | Behaviour tests with independent expected results and at least one failure | Keeps your mode |
+| `/init` | Proposed project guidance that keeps your existing instructions | **Inspect** |
+
+- A workflow is text added to your message. It grants no tool, and every command, edit and write still follows your settings and approvals. Without Bash, `/debug` says what it inspected and leaves reproduction open. `/init` proposes text in the chat unless you ask it to write the file.
+- Built-in Review is always read-only, even if you change the mode afterwards. Typing `/review` yourself inspects without the change comparison. Choose it from a list, or choose **Review changes**, to include the comparison.
+- If a trusted project defines a command with the same name, `/review` runs the project's command in the mode you chose. The built-in is then listed as `/builtin:review`. That name always means the built-in.
+- The lists show **Built-in** or **Project** beside each command. If the command you chose changes before you send, your draft stays and you choose again. A queued command that would now run a different one is marked as unsent.
+- Review findings start with **High**, **Medium** or **Low** and a file reference. Select the reference to open that line in the current file. The file can have changed since the review.
+
+In coding mode, the agent is also told to compare its work with your request before finishing, and to list what remains separately from verified results. This adds 298 bytes to each coding request. It starts no review, plan or extra request.
+
 ### Project context
 
 The owner can explicitly enable **Load project instructions, skills and templates** for a folder. Only the configured folder is scanned. Choose this after reviewing its contents. A different folder needs its own decision.
@@ -164,7 +183,7 @@ This setting only controls what the agent reads as project guidance. Agent Git c
 - The invocation flag accepts `true` or `false`, optionally quoted and followed by a comment such as `true # manual only`. Omit the flag or set it to `false` for catalogue access. Empty, unrecognised or repeated flags require manual invocation.
 - Start the message with `@check` to include the skill body. A mention in prose or the name of an attached document stays text. Templates such as `/review plan @check` also accept skills from the model catalogue. Manual skills always require a leading command. Shared requests and approved plan drafts go through as reviewed.
 - Queued commands expand at delivery if the folder is still trusted. The transcript identifies expansions to the sender and owner. Attachments are labelled as data in both coding and chat-only prompts. These labels help the model interpret text. Review what you attach and limit tools and machine access separately.
-- The `/` and `@` lists label project entries. If the first word of a draft is one edit away from a template or skill, the composer offers that name. Your draft stays as typed until you choose it. Paths, quoted text and later words get no suggestion. An open list clears when you navigate or the project's settings change. Delivery checks the current files and trust again, and sends your text unexpanded if the entry is gone.
+- The `/` and `@` lists label project entries. If the first word of a draft is one edit away from a template or skill, the composer offers that name. Your draft stays as typed until you choose it. Paths, quoted text and later words get no suggestion. An open list clears when you navigate or the project's settings change. Delivery checks the current files and trust again, and sends typed text unexpanded if the entry is gone. An entry you chose from a list must still match, or you choose it again.
 - Use `@` in the composer to find a document you can read. Attach at most eight items totaling 4 MiB per prompt. Each text attachment is limited to 256 KiB. The client also accepts PNG, JPEG, GIF and WebP.
 
 ### When history no longer fits
