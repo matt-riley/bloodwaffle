@@ -6034,9 +6034,130 @@ function usageNote() {
   if (u.shortened)
     budget.push(quantity(u.shortened, "tool result") + " shortened");
   lines.push(budget.join(" · "));
-  return lines
-    .map((line) => '<p class="dim usage">' + esc(line) + "</p>")
-    .join("");
+  return (
+    lines.map((line) => '<p class="dim usage">' + esc(line) + "</p>").join("") +
+    (shortenedContext(u)
+      ? button("context", "Context shortened", "list", "", "row")
+      : "")
+  );
+}
+// Servers without this record still report the counts.
+const shortenedContext = (u) =>
+  !!(u?.omitted || u?.shortened || u?.recall?.sources?.length);
+const sourceKinds = {
+  task: "Task as first requested",
+  plan: "Approved plan",
+  correction: "Correction",
+  constraint: "Instruction",
+  check: "Failed check",
+  interrupted: "Interrupted work",
+};
+const sourceStates = {
+  included: "Included for the model",
+  omitted: "Did not fit",
+  unavailable: "No longer stored",
+  excluded: "Left out after an access change",
+};
+function showContext() {
+  const u = state.usage;
+  if (!shortenedContext(u)) return;
+  const recall = u.recall || {};
+  const sources = recall.sources || [];
+  const counts = [];
+  if (u.omitted) counts.push(quantity(u.omitted, "older message") + " omitted");
+  if (u.shortened)
+    counts.push(quantity(u.shortened, "tool result") + " shortened");
+  const notes = [
+    (counts.length ? counts.join(" and ") + " in the last request. " : "") +
+      "The conversation here is unchanged.",
+  ];
+  if (recall.unclear)
+    notes.push(
+      "The start of this task is unclear, so some earlier instructions may not have been carried over.",
+    );
+  if (recall.dropped)
+    notes.push(
+      quantity(recall.dropped, "earlier instruction") + " no longer tracked.",
+    );
+  if (recall.tokens)
+    notes.push(
+      "Earlier messages quoted for the model · about " +
+        quantity(recall.tokens, "token"),
+    );
+  const canQuote = item()?.role >= 2 && !$("#composer").hidden;
+  const rows = sources.map((source) => {
+    const e = state.events.find((e) => e.id === source.event);
+    const preview = e
+      ? Array.from(e.text.slice(0, 400).trim().replace(/\s+/g, " "))
+      : [];
+    return (
+      '<div role="listitem" class="contextSource"><strong>' +
+      esc(sourceKinds[source.kind] || "Earlier message") +
+      '</strong><span class="dim">' +
+      esc(sourceStates[source.state] || "Not included") +
+      "</span>" +
+      (e
+        ? "<span>" +
+          esc(
+            (e.name ? e.name + " · " : "") +
+              preview.slice(0, 160).join("") +
+              (preview.length > 160 ? "…" : ""),
+          ) +
+          '</span><div class="line">' +
+          button("context-open", "Open message", "", e.id) +
+          (canQuote && source.state !== "excluded"
+            ? button("context-quote", "Quote in draft", "", e.id)
+            : "") +
+          "</div>"
+        : "<span>Original message unavailable.</span>") +
+      "</div>"
+    );
+  });
+  dialog(
+    "Context shortened",
+    notes.map((note) => "<p>" + esc(note) + "</p>").join("") +
+      (rows.length
+        ? '<div id="contextSources" role="list" aria-label="Earlier messages">' +
+          rows.join("") +
+          "</div>"
+        : ""),
+  );
+  modal.dataset.context = selected;
+}
+// Resolve against the current snapshot. The dialog can outlive a message
+// or the reader's access to it.
+function contextEvent(trigger, id) {
+  if (
+    !modal.open ||
+    !modal.contains(trigger) ||
+    Number(modal.dataset.context) !== selected ||
+    !state.usage?.contextWindow
+  )
+    return;
+  const e = state.events.find((e) => e.id === id);
+  if (!e) {
+    const status = $("#modalError");
+    status.textContent = "This message is no longer available.";
+    status.hidden = false;
+  }
+  return e;
+}
+function quoteText(e) {
+  const when = new Date(e.time).toLocaleString();
+  return (
+    "Quoted from " +
+    (e.name || "Bloodwaffle") +
+    " · message " +
+    e.id +
+    " · " +
+    when +
+    "\n" +
+    e.text
+      .split(/\r\n|\r|\n/)
+      .map((line) => "> " + line)
+      .join("\n") +
+    "\n\n"
+  );
 }
 function catalogue() {
   const groups = new Map();
@@ -7949,6 +8070,48 @@ async function act(key, value, size, trigger) {
       );
       modal.close();
       reader.reveal(original);
+      break;
+    }
+    case "context":
+      showContext();
+      break;
+    case "context-open": {
+      if (!contextEvent(trigger, id)) break;
+      const original = transcript.querySelector('[data-event="' + id + '"]');
+      modal.close();
+      for (
+        let parent = original;
+        (parent = parent?.parentElement?.closest("details"));
+      )
+        parent.open = true;
+      original?.querySelector('.promptToggle[aria-expanded="false"]')?.click();
+      reader.reveal(original);
+      break;
+    }
+    case "context-quote": {
+      const source = contextEvent(trigger, id);
+      if (!source || !(item()?.role >= 2)) break;
+      // Add to the draft. The person decides whether and where to send it.
+      const gap =
+        !prompt.value || prompt.value.endsWith("\n\n")
+          ? ""
+          : prompt.value.endsWith("\n")
+            ? "\n"
+            : "\n\n";
+      const text = prompt.value + gap + quoteText(source);
+      if (new TextEncoder().encode(text).length > 65536) {
+        const status = $("#modalError");
+        status.textContent = "This quote does not fit in the draft.";
+        status.hidden = false;
+        break;
+      }
+      modal.close();
+      prompt.value = text;
+      saveTabDrafts();
+      clearSuggestions();
+      sizePrompt();
+      prompt.focus();
+      prompt.setSelectionRange(text.length, text.length);
       break;
     }
     case "fold-prompt": {
