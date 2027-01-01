@@ -1,0 +1,295 @@
+[77] tool send_message call: {"target":"reply03","message":"REDACTED"}
+
+[78] tool exec call: await eval(load("sh"))(`sed -n '4685,4753p;6588,6608p' tests/browser.mjs; rg -n 'Verification|authorName|accessibilityLabel|\\.name' mac/Swift/Views/{Conversation,Transcript*,TurnReviewView}.swift mac/Swift/Models/TranscriptRow.swift |head -74; cat mac/Swift/Views/TurnReviewView.swift; rg -n 'needs|pendingReview|reviewRequest' web/app.js |head -36; head -10 ../pvn-03v-integration.log|cut -c1-144`)
+
+[79] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+    return page;
+  };
+  const page = await open(token);
+  const outcome = page.getByRole("group", { name: "Turn outcome" });
+  const evidence = page.getByRole("group", { name: "Turn evidence" });
+  await outcome.getByText("Finished", { exact: true }).waitFor();
+  assert.match(await evidence.innerText(), /No recorded checks/);
+  assert.doesNotMatch(await evidence.innerText(), /passed/i);
+  await call("prompt", { id, text: "Check the script" });
+  const state = await done(id);
+  const source = state.events.find(
+    (event) => event.kind === "verification",
+  ).text;
+  await writeFile(join(folder, "proof.sh"), "if then\n");
+  await evidence.getByText("Current status unknown", { exact: true }).waitFor();
+  assert.match(await evidence.innerText(), /Current status unknown/);
+  assert.doesNotMatch(await evidence.innerText(), /Verification incomplete/);
+  const disclosure = evidence.getByText("Evidence", { exact: true });
+  await disclosure.focus();
+  await page.keyboard.press("Enter");
+  await evidence.getByText("Recorded checks", { exact: true }).waitFor();
+  assert.ok((await evidence.innerText()).includes(source));
+  assert.match(await evidence.innerText(), /Observed activity.*proof\.sh/s);
+  assert.match(await evidence.innerText(), /Some paths may be missing/);
+  assert.ok(await evidence.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.keyboard.press(
+    browserName === "webkit" && process.platform === "darwin"
+      ? "Alt+Tab"
+      : "Tab",
+  );
+  const review = btn(page, "Review project changes");
+  assert.ok(await review.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Enter");
+  await page.getByText("Current project changes", { exact: true }).waitFor();
+  await page.locator('[data-act="patch"][data-id="<truncated omitted_approx_tokens="935" />              records(result.drift)
+                                if let run = result.run {
+                                    if !run.paths.isEmpty {
+                                        Text("Direct writes and edits")
+                                        records(run.paths)
+                                    }
+                                    if run.partial {
+                                        Text("Some paths may be missing.").foregroundStyle(Reading.attention)
+                                    }
+                                }
+                            }
+                        }
+                        .foregroundStyle(Reading.text).textSelection(.enabled).padding(.top, 4)
+                    }
+                    .onChange(of: expanded) { onDisclosure() }
+                }
+            }
+            .font(textSize.metadata).foregroundStyle(Reading.secondary)
+            .accessibilityElement(children: .contain).accessibilityLabel("Turn evidence")
+        }
+    }
+
+    private func records(_ records: [String]) -> some View {
+        ForEach(records.indices, id: \.self) { index in
+            Text(verbatim: records[index]).readingCode()
+        }
+    }
+}
+705:    "#pendingReview",
+1340:const railLabels = { needs: "Needs you", working: "Working", recent: "Recent" };
+1504:  if (railFilter === "needs")
+1549:              { needs: "inbox", working: "working", recent: "history" }[id],
+1560:      id === "needs"
+1780:  const count = $("#shortcuts [data-id=needs] .count")?.textContent || "";
+2805:    ? "Read-only planning. Implementation needs separate approval."
+3038:function needsDraftReview() {
+3098:  if (needsDraftReview()) return;
+4541:  const strip = $("#pendingReview");
+6219:    "A widget needs your approval. Press Escape to cancel.",
+6304:    throw new Error("This widget needs a writable session.");
+
+[80] tool exec call: await eval(load('sh'))(`sed -n '6608,6626p;6972,7005p' tests/browser.mjs; rg -n 'Verification|authorName|accessibilityLabel|\\.name' mac/Swift/Views/Conversation.swift mac/Swift/Models/TranscriptRow.swift |head -58; rg -n 'func (author|header|authorLabel)|entry.name|event.name|Verification"' mac/Swift/Views | head -53; sed -n '4530,4591p' web/app.js; cat ../pvn-03v-integration.log|tail -8|cut -c1-144`)
+
+[81] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+  );
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.addStyleTag({ content: ":root {font-size:200%}" });
+  assert.ok(
+    await page
+      .locator("#rail")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  assert.ok(await tree.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await hits.last().tap();
+  await page.waitForURL(base + "/#" + sessions[1]);
+  await page
+    .locator(".entry.request")
+    .filter({ hasText: "Check Distribution" })
+    .waitFor();
+});
+
+test("Needs you exposes only eligible requests and restores focus when one resolves", async (t) => {
+  const { page, api, base } = await ownerPage(t);
+    id,
+    kind: "widget",
+    name: "Send a note",
+    text: "<p>Ready</p>",
+  });
+  await click(page, "Send a note");
+  const frame = page.frameLocator("#widget iframe").locator("p");
+  await frame.click();
+  await frame.evaluate(() => {
+    void window.bloodwaffle.send("Hello");
+  });
+  const accept = btn(page, "Run request");
+  await accept.waitFor();
+  const target = await api(token, { op: "state", id });
+  const summary = await page
+    .getByRole("alertdialog", { name: "Run the agent in Requests?" })
+    .innerText();
+  assert.ok(summary.includes(target.folder));
+  assert.ok(summary.includes(target.models[0]));
+  await page.locator("#dialogForm").evaluate((form) => form.requestSubmit());
+  assert(await accept.isVisible());
+  assert.equal(requests.length, 0);
+  const response = apiResponse(page, "prompt");
+  await accept.click();
+  const signed = (await response).request().postDataJSON();
+  assert.equal(signed.kind, "reviewed-model");
+  assert.equal(signed.name, target.models[0]);
+  assert.equal(signed.token, target.modelCatalog);
+  assert.equal(signed.folder<truncated omitted_approx_tokens="674" />.padStart(2, "0") + " left"
+    : "Expired";
+}
+let decisionTimer;
+function renderPendingReview(p) {
+  const strip = $("#pendingReview");
+  clearTimeout(decisionTimer);
+  const focused = strip.contains(document.activeElement);
+  let html = "";
+  if (p?.kind === "session" && worker(p)) {
+    const request = state.events.find(
+      (e) => e.id === p.pendingEvent && e.kind === "request",
+    );
+    if (request) {
+      const verb = /^\/plan(?:\s|$)/.test(request.text.trim())
+        ? "a plan"
+        : "a run";
+      const more = p.pending > 1 ? " · " + p.pending + " requests" : "";
+      html +=
+        '<div class="line"><div class="summary"><strong>' +
+        esc(request.name + " requested " + verb + more) +
+        "</strong>" +
+        ell(request.text) +
+        "</div>" +
+        button("approve", "Review request", "", request.id, "outline") +
+        "</div>";
+    }
+    if (waitingTool(p)) {
+      const d = state.live.dialogs[0];
+      const target = toolPreview(d)?.[0][1] || "Preview unavailable";
+      html +=
+        '<div class="line"><div class="summary"><strong>' +
+        esc(toolQuestion(d)) +
+        '</strong><span class="approvalTime" role="timer"></span>' +
+        ell(target) +
+        (d.reason ? ell(d.reason) : "") +
+        "</div>" +
+        button(
+          "agent-dialog",
+          "Review",
+          "",
+          turnControl(p.id, d.id),
+          "outline",
+        ) +
+        "</div>";
+    }
+  }
+  strip.hidden = !html;
+  setHTML(strip, html);
+  for (const control of strip.querySelectorAll("button")) {
+    const summary = control.previousElementSibling;
+    summary.id = "pending-" + control.dataset.act;
+    control.setAttribute("aria-describedby", summary.id);
+  }
+  if (focused && !strip.contains(document.activeElement))
+    prompt.focus({ preventScroll: true });
+
+[82] tool exec call: await eval(load('write'))('../base/tests/checkpoint03.mjs',String.raw`
+import test from 'node:test';
+import {agent,repository} from './fixture.mjs';
+import assert from 'node:assert/strict';
+import * as pw from 'playwright';
+import {join} from 'node:path';
+const engine=process.env.BW_BROWSER;
+test('from a collapsed sidebar to reviewed work and its evidence',async t=>{
+  const browser=await pw[engine].launch();
+  t.after(()=>browser.close());
+  for(const [width,height] of [[320,568],[1440,900],[820,1024],[390,844],[568,320]])for (const colorScheme of ['light','dark']){
+    const {base,api,call,requests,token,folder,done}=await agent(t,{respond:(_,turn)=>turn===1?{calls:[
+      {name:"write",args:{path:"proof.sh",content:"echo OK\n"}},
+      {name:"bash",args:{command:"bash -n proof.sh"}}]}:{text:"Checked the note."}});
+    await repository(folder);
+    const id=(await call("create",{id:2,kind:"session",name:"Verify samples"})).id;
+    const joinUser=async (name,role)=>(await api("",{op:"join",name,token:(await call("invite",{id,role})).token})).token;
+    const person=await joinUser("Jamie",2),reader=await joinUser("Reader",1);
+    const touch=width<760;
+    const errors=[];
+    const pageFor=async(key,where)=>{
+      const p=await browser.newPage({locale:'en-GB',timezoneId:'UTC',hasTouch:touch,reducedMotion:'reduce',viewport:{width,height},colorScheme});
+      p.setDefaultTimeout(5800);
+      p.on('pageerror',err=>errors.push(err.message));
+      await p.addInitScript(tok=>{if(location.protocol==='http:')localStorage.setItem("bloodwaffle.auth",tok)},key);
+      await p.goto(base+'/#'+where);
+      return p;
+    };
+    const owner=await pageFor(token,2),guest=await pageFor(person,id),observer=await pageFor(reader,id);
+    const button=(p,name)=>p.getByRole('button',{name,exact:true});
+    const btn=name=>button(owner,<truncated omitted_approx_tokens="588" />n request").evaluate(el=>document.activeElement===el));
+    await owner.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(requests.length,0);
+    assert.equal(await draft.inputValue(),"Keep this for later.");
+    await o(review,'return to review');
+    await o(btn('Run request'),'approve');
+    await owner.locator(".entry.assistant").waitFor();
+    const snapshot=await done(id);
+    assert.equal(requests.length,2);
+    const evidence=owner.getByRole('group',{name:"Turn evidence"});
+    await o(evidence.getByText("Evidence",{exact:true}),'evidence');
+    const source=snapshot.events.find(e=>e.kind==='verification').text;
+    assert.ok((await evidence.innerText()).includes(source));
+    assert.equal(await draft.inputValue(),"Keep this for later.");
+    for(const other of [guest,observer]){
+      await other.locator(".entry.assistant").waitFor();
+      assert.equal(await other.getByRole("group",{name:"Turn evidence"}).count(),0);
+      assert.equal(await button(other,"Review project changes").count(),0);
+      assert.doesNotMatch(await other.locator('#transcript').innerText(),/proof\.sh|bash -n/);
+    }
+    await o(btn("Review project changes"),'changes');
+    await owner.locator('[data-act="patch"][data-id="proof.sh"]').waitFor();
+    await owner.locator('[data-act="patch"][data-id="note.txt"]').waitFor();
+    await owner.keyboard.press("Escape");
+    await draft.waitFor();
+    assert.equal(await draft.inputValue(),"Keep this for later.");
+    assert.equal(requests.length,2);
+    assert.deepEqual(errors,[]);
+    console.log("complete",width,colorScheme);
+    await Promise.all([owner.close(),guest.close(),observer.close()]);
+  }
+});
+`)
+store('checkpoint',`async (tag,binary='../preview03v/bloodwaffle')=>await eval(load('probe'))('checkpoint03',tag,binary)`)
+await eval(load("checkpoint"))("checkpoint03a")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "cd ../base; mkdir -p ../checkpoint03a; export BW_BINARY=\"$PWD/../preview03v/bloodwaffle\" BW_SHOTS=\"$PWD/../checkpoint03a\"; for engine in chromium webkit; do BW_BROWSER=$engine node --test tests/checkpoint03.mjs > ../checkpoint03a-$engine.log 2>&1 & done; wait; grep -E '✖|ℹ pass|ℹ fail|overflow' ../checkpoint03a-*.log | head -15"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use the local Blood and Swift caches, run disposable loopback test servers and launch the test browsers for this stack?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
