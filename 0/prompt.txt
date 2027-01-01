@@ -1,0 +1,102 @@
+[197] assistant: Agent message from /root/reply03:
+Message Type: FINAL_ANSWER
+Task name: /root
+Sender: /root/reply03
+Payload:
+Fixed the second attachment-limit error. When the third file finished loading, its success message replaced the fourth file’s rejection. The earlier read now preserves the later error.
+
+Staged `web/app.js` and `tests/browser.mjs` in `/private/tmp/bw141/attach03fix`. The regression failed before the fix. All four attachment tests passed in Chromium and WebKit. Formatting and staged diff checks passed.
+
+[198] tool exec call: await eval(load('sh'))(`git -C ../attach03fix diff --cached -- tests/browser.mjs web/app.js | tee ../fix-attachment03.patch |head -110; cd ../model03fix; git apply --3way --index ../fix-attachment03.patch; git status -sb; tail -7 ../model03boss.log|cut -c1-144; tail -6 ../pvn-03guard-integration.log |cut -c1-143; git -C ../layers log -1 --oneline; git -C ../layers for-each-ref --format='%(refname:short) %(objectname:short)' 'refs/heads/griddle/03*'`)
+
+[199] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+diff --git c/tests/browser.mjs i/tests/browser.mjs
+index c8d2028..5824629 100644
+--- c/tests/browser.mjs
++++ i/tests/browser.mjs
+@@ -3137,10 +3137,21 @@ test("attachment limit covers earlier selections and concurrent file reads", asy
+   await chips.nth(1).waitFor();
+   await chips.first().click();
+   await chips.first().click();
++  await page.evaluate(() => {
++    const read = File.prototype.arrayBuffer;
++    File.prototype.arrayBuffer = async function () {
++      if (this.name === "third.png")
++        await new Promise((resolve) => (window.finishRead = resolve));
++      return read.call(this);
++    };
++  });
+   await drop(["third.png", 2560], ["fourth.png", 2560]);
+   await error.waitFor();
++  await page.evaluate(() => window.finishRead());
+   await chips.first().waitFor();
+   assert.equal(await chips.count(), 1);
++  assert.ok(await error.isVisible());
++  assert.deepEqual(await chips.allTextContents(), ["third.png"]);
+   await chips.first().click();
+   for (let i = 0; i < 8; i++) {
+     await drop(["small" + i + ".png", 1]);
+diff --git c/web/app.js i/web/app.js
+index fe16b3a..fe0efd1 100644
+--- c/web/app.js
++++ i/web/app.js
+@@ -6538,7 +6538,7 @@ function checkAttachments(files) {
+   );
+   if (bytes > 4194304) throw new Error("Attachments exceed 4 MiB in total.");
+ }
+-function attach(files) {
++function attach(files, announce = true) {
+   const p = item();
+   if (
+     !worker(p) ||
+@@ -6550,7 +6550,8 @@ function attach(files) {
+     return;
+   checkAttachments(files);
+   attachments.push(...files);
+-  attachmentStatus("Attached " + files.map(attachmentLabel).join(", "));
++  if (announce)
++    attachmentStatus("Attached " + files.map(attachmentLabel).join(", "));
+   saveTabDrafts();
+   modal.close();
+   closePanel();
+@@ -6643,8 +6644,11 @@ async function attachLocal(files, id) {
+     );
+     pending.delete(files);
+     if (selected === id && target === attachments) {
+-      if (mode === "prompt" && !item().running) attach(contents);
+-      else
++      if (mode === "prompt" && !item().running) {
++        // A later drop can fail preflight while this batch is still reading.
++        // Keep its error visible when the earlier files finish.
++        attach(contents, !$("#attachmentStatus").classList.contains("error"));
++      } else
+         attachmentStatus("Choose Ask agent and attach the files again.", true);
+     } else if (drafts.get(id)?.attachments === target && worker(row(id))) {
+       target.push(...contents);
+error: tests/browser.mjs: does not match index
+Applied patch to 'web/app.js' cleanly.
+## HEAD (no branch)
+ M tests/browser.mjs
+npm notice run build
+npm notice run node scripts/build.mjs
+ok: built bloodwaffle.main -> /private/tmp/bw141/model03fix/.bloodwaffle-build-sL7sXj/bloodwaffle
+7c4b2d8 fix(mac): remove duplicate transcript labels and review actions
+griddle/03-code-blocks d2db141
+griddle/03-delivery 27cfe68
+griddle/03-evidence 90cee7c
+griddle/03-mac-code 110dbb8
+griddle/03-mac-plan a3b109b
+griddle/03-mac-prompt efde227
+griddle/03-mac-reading 9bc266d
+griddle/03-mac-review a36fd08
+griddle/03-mac-tools 4f16959
+griddle/03-plan fc6ef25
+griddle/03-prompt 3efd1c4
+griddle/03-reading-position ee1b143
+griddle/03-review 551237e
+griddle/03-tool-guards 7c4b2d8
+griddle/03-tool-history 749110f
+griddle/03-transcript-labels 7c4b2d8
