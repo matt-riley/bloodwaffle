@@ -3283,8 +3283,8 @@ function reviewHTML(p) {
       : staticOnly
         ? '<span>Static check passed</span> · <span class="attention">' +
           (evidence === "tests"
-            ? "No behavioural tests for some changes"
-            : "No behavioural tests") +
+            ? "No confirmed tests for some changes"
+            : "No confirmed behavioural tests") +
           "</span> · "
         : result === "static"
           ? "<span>Static check passed</span> · "

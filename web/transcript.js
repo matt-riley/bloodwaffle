@@ -110,15 +110,16 @@ export function transcriptGroups(events) {
   return groups;
 }
 
-const VALID_RESULTS = new Set([
-  "tested",
-  "static",
-  "static_only",
+// Keep the same precedence as the shared web and Mac review fixtures.
+const RESULT_PRIORITY = [
   "failed",
   "unverified",
+  "static_only",
   "unsupported",
   "partial",
-]);
+  "tested",
+  "static",
+];
 const VALID_EVIDENCE = new Set(["tests", "static", "none"]);
 
 function verificationSummary(event) {
@@ -129,7 +130,7 @@ function verificationSummary(event) {
         parsed &&
         typeof parsed === "object" &&
         !Array.isArray(parsed) &&
-        VALID_RESULTS.has(parsed.result) &&
+        RESULT_PRIORITY.includes(parsed.result) &&
         VALID_EVIDENCE.has(parsed.evidence)
       ) {
         const failed = parsed.failed === true || parsed.result === "failed";
@@ -340,24 +341,10 @@ export function turnReview(snapshot, row) {
     : summaries.some((s) => s.evidence === "static")
       ? "static"
       : "none";
-  const result =
-    summaries.length === 0
-      ? "none"
-      : failed
-        ? "failed"
-        : summaries.some((s) => s.result === "unverified")
-          ? "unverified"
-          : staticOnly
-            ? "static_only"
-            : summaries.some((s) => s.result === "unsupported")
-              ? "unsupported"
-              : summaries.some((s) => s.result === "partial")
-                ? "partial"
-                : summaries.some((s) => s.result === "tested")
-                  ? "tested"
-                  : summaries.some((s) => s.result === "static")
-                    ? "static"
-                    : "none";
+  const results = new Set(summaries.map((s) => s.result));
+  if (failed) results.add("failed");
+  if (staticOnly) results.add("static_only");
+  const result = RESULT_PRIORITY.find((name) => results.has(name)) ?? "none";
   const lastReport = machine.findLastIndex((e) => e.kind === "verification");
   const laterActivity =
     lastReport >= 0 &&

@@ -94,7 +94,14 @@ fn pkg_script(words: Vec<str>, name: str) -> bool {
     let n = words.len()
     if n != 2 && (n != 3 || words[1] != "run") { return false }
     if words[0] != "npm" && words[0] != "pnpm" && words[0] != "yarn" && words[0] != "bun" { return false }
-    words[n - 1] == name
+    words[n - 1] == name && (words[0] != "npm" || n == 3)
+}
+
+fn clippy_config(path: str, scope: str, files: Vec<str>) -> bool {
+    let prefix = if scope.is_empty() { "" } else { "$scope/" }
+    if directory(path) != scope || !files.contains("${prefix}Cargo.toml") { return false }
+    // Clippy prefers the dotfile when both spellings exist.
+    command_name(path) == ".clippy.toml" || !files.contains("${prefix}.clippy.toml")
 }
 
 fn tsc_selects_config(words: Vec<str>, rel: str) -> bool {
@@ -337,39 +344,12 @@ fn check_hint(path: str, files: Vec<str>, checks: Vec<CheckRecipe> = [], trusted
         match config {
             "tsconfig" => { scope = directory(path); command = "tsc --noEmit -p tsconfig.json" }
             "tsconfig_named" => { scope = directory(path); command = "tsc --noEmit -p ${command_name(path)}" }
-            "eslint" => {
-                let pkgScope = scope_for(files, path, "package.json")
-                if !pkgScope.is_empty() || files.contains("package.json") {
-                    scope = pkgScope
-                    command = "npm run lint"
-                }
-            }
-            "biome" => {
-                let pkgScope = scope_for(files, path, "package.json")
-                if !pkgScope.is_empty() || files.contains("package.json") {
-                    scope = pkgScope
-                    command = "npm run lint"
-                } else {
-                    scope = directory(path)
-                    command = "biome check ."
-                }
-            }
-            "prettier" => {
-                let pkgScope = scope_for(files, path, "package.json")
-                if !pkgScope.is_empty() || files.contains("package.json") {
-                    scope = pkgScope
-                    command = "npm run format:check"
-                } else {
-                    scope = directory(path)
-                    command = "prettier --check ."
-                }
-            }
+            "eslint" => { scope = directory(path); command = "eslint -c ${command_name(path)} ." }
+            "biome" => { scope = directory(path); command = "biome check ." }
+            "prettier" => { scope = directory(path); command = "prettier --check --config ${command_name(path)} ." }
             "clippy" => {
-                let rustScope = scope_for(files, path, "Cargo.toml")
-                if !rustScope.is_empty() || files.contains("Cargo.toml") {
-                    scope = rustScope
-                    command = "cargo clippy"
-                }
+                scope = directory(path)
+                if clippy_config(path, scope, files) { command = "cargo clippy" }
             }
             "rustfmt" => {
                 let rustScope = scope_for(files, path, "Cargo.toml")
@@ -487,22 +467,17 @@ fn related_test(target: str, rel: str, python: bool, scope: str, files: Vec<str>
     let sourceRawDir = directory(rel)
     let sourceDir = strip_source_root(sourceRawDir)
     if testDir == sourceRawDir || testDir == sourceDir { return true }
-    if !testDir.is_empty() { return false }
-    // testDir is empty while sourceDir is non-empty: allow only if no other
-    // source file in the same manifest scope shares this basename/stem.
+    // A suite may use a category (e.g. tests/unit) instead of mirroring src.
     let stem = module_stem(source)
     let fullSource = if scope.is_empty() { rel.clone() } else { "$scope/$rel" }
     for candidate in files {
         if candidate == fullSource || !in_scope(candidate, scope) { continue }
-        if scope_for(files, candidate, manifest) != scope { continue }
         let candFile = command_name(candidate)
         if is_test_filename(candFile, python) { continue }
-        if python {
-            if candFile == source { return false }
-        } else if (language(candFile) == "JavaScript" || language(candFile) == "TypeScript") &&
-            module_stem(candFile) == stem {
-            return false
+        let same = if python { candFile == source } else {
+            module_stem(candFile) == stem && (language(candFile) == "JavaScript" || language(candFile) == "TypeScript")
         }
+        if same && scope_for(files, candidate, manifest) == scope { return false }
     }
     true
 }
@@ -649,8 +624,6 @@ fn checks_tool_config(config: str, words: Vec<str>, path: str, rel: str, scope: 
         "tsconfig" => tsc_selects_config(words, rel) || (scope == dir &&
             (cmd == "tsc --noEmit" || cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit"))
         "eslint" => {
-            let inPkg = scope == scope_for(files, path, "package.json") && (!scope.is_empty() || files.contains("package.json"))
-            if inPkg && pkg_script(words, "lint") { return true }
             let s = exec_start(words)
             if s >= n || words[s] != "eslint" { return false }
             if scope == dir && n == s + 2 && words[s + 1] == "." { return true }
@@ -658,23 +631,19 @@ fn checks_tool_config(config: str, words: Vec<str>, path: str, rel: str, scope: 
                 (std.text.strip_prefix(words[s + 2], "./") ?? words[s + 2].clone()) == rel && words[s + 3] == "."
         }
         "biome" => {
-            let inPkg = scope == scope_for(files, path, "package.json") && (!scope.is_empty() || files.contains("package.json"))
-            if inPkg && (pkg_script(words, "lint") || pkg_script(words, "check")) { return true }
             let s = exec_start(words)
             if scope != dir || s + 1 >= n || words[s] != "biome" { return false }
             let sub = words[s + 1]
             (sub == "check" || sub == "lint" || sub == "ci") && (n == s + 2 || (n == s + 3 && words[s + 2] == "."))
         }
         "prettier" => {
-            let inPkg = scope == scope_for(files, path, "package.json") && (!scope.is_empty() || files.contains("package.json"))
-            if inPkg && pkg_script(words, "format:check") { return true }
             let s = exec_start(words)
             if s >= n || words[s] != "prettier" { return false }
             if scope == dir && n == s + 3 && words[s + 1] == "--check" && words[s + 2] == "." { return true }
             n == s + 5 && words[s + 1] == "--check" && words[s + 2] == "--config" &&
                 (std.text.strip_prefix(words[s + 3], "./") ?? words[s + 3].clone()) == rel && words[s + 4] == "."
         }
-        "clippy" => scope == scope_for(files, path, "Cargo.toml") &&
+        "clippy" => clippy_config(path, scope, files) &&
             (cmd == "cargo clippy" || cmd == "cargo clippy --workspace" || cmd == "cargo clippy --all-targets")
         "rustfmt" => scope == scope_for(files, path, "Cargo.toml") &&
             (cmd == "cargo fmt --check" || cmd == "cargo fmt -- --check")
@@ -844,7 +813,7 @@ struct CheckMatch {
 
 // Accept only an unambiguous foreground invocation. A pipeline, fallback,
 // wrapper, filter or background launch cannot establish a passing exit code.
-fn builtin_covers(command: str, path: str, files: Vec<str>) -> bool {
+fn builtin_covers(command: str, path: str, files: Vec<str>, script: str = "") -> bool {
     if command.len() > 1024 || !simple_path(path) { return false }
     let scope = ""
     let text = command.trim()
@@ -855,13 +824,17 @@ fn builtin_covers(command: str, path: str, files: Vec<str>) -> bool {
         scope = check_directory(dir)
         text = parts.after.trim()
     }
+    if !script.is_empty() && !tool_config_kind(path).is_empty() {
+        if scope != scope_for(files, path, "package.json") { return false }
+        text = script.clone()
+    }
     for marker in [";", "|", "&", "\n", "\r", "\u{60}", "$$", "<", ">", "\\", "*", "'", "\"", "(", ")", "#"] {
         if text.contains(marker) { return false }
     }
     checks_file(std.text.split_whitespace(text), path, scope, files)
 }
 
-fn match_check(command: str, path: str, files: Vec<str>, checks: Vec<CheckRecipe> = [], trusted: bool = false) -> CheckMatch {
+fn match_check(command: str, path: str, files: Vec<str>, checks: Vec<CheckRecipe> = [], trusted: bool = false, script: str = "") -> CheckMatch {
     if !simple_path(path) { return CheckMatch {} }
     let .Some(clean) = simple_command(command) else { return CheckMatch {} }
     let scope = check_scope(clean)
@@ -888,7 +861,7 @@ fn match_check(command: str, path: str, files: Vec<str>, checks: Vec<CheckRecipe
             }
         }
     }
-    if !builtin_covers(clean, path, files) { return CheckMatch {} }
+    if !builtin_covers(clean, path, files, script) { return CheckMatch {} }
     CheckMatch { kind: evidence_kind(clean), source: "builtin", reason: "Built-in check",
         identity: "builtin:$clean", scope }
 }
@@ -972,11 +945,12 @@ test "static-only exception covers declarations and lint/compiler configs only" 
     assert check_hint("src/types.d.ts", files) == "tsc --noEmit -p tsconfig.json"
     assert check_hint("tsconfig.build.json", files) == "tsc --noEmit -p tsconfig.build.json"
     assert check_hint("web/tsconfig.build.json", files) == "cd web && tsc --noEmit -p tsconfig.build.json"
-    assert check_hint(".eslintrc.json", files) == "npm run lint"
-    assert check_hint("web/.eslintrc.json", files) == "cd web && npm run lint"
-    assert check_hint(".eslintrc.json", []).is_empty()
-    assert check_covers("npm run lint", ".eslintrc.json", files)
-    assert check_covers("cd web && npm run lint", "web/.eslintrc.json", files)
+    assert check_hint(".eslintrc.json", files) == "eslint -c .eslintrc.json ."
+    assert check_hint("web/.eslintrc.json", files) == "cd web && eslint -c .eslintrc.json ."
+    assert check_covers(check_hint(".eslintrc.json", []), ".eslintrc.json", [])
+    assert !check_covers("npm run lint", ".eslintrc.json", files)
+    assert builtin_covers("cd web && npm run lint", "web/.eslintrc.json", files, "eslint -c .eslintrc.json .")
+    assert !builtin_covers("cd web && npm run lint", "web/.eslintrc.json", files, "eslint -c other.json .")
     assert !check_covers("tsc --noEmit", "tsconfig.build.json", files)
     assert !check_covers("tsc --noEmit -p tsconfig.json", "tsconfig.build.json", files)
     assert !check_covers("npm test", "tsconfig.build.json", files)
@@ -1023,11 +997,15 @@ test "tool configs only credit checks that read them and support explicit projec
     assert check_covers("eslint -c web/.eslintrc.json .", "web/.eslintrc.json", files)
 
     assert !check_covers("npm test", "biome.json", files)
-    assert check_covers("npm run lint", "biome.json", files)
+    assert !check_covers("npm run lint", "biome.json", files)
+    assert !builtin_covers("npm run lint", "biome.json", files, "eslint .")
+    assert !builtin_covers("npm run lint", "biome.json", files, "biome check . || true")
+    assert builtin_covers("npm run lint", "biome.json", files, "biome check .")
     assert check_covers("biome check .", "biome.json", files)
     assert !check_covers("npm test", ".prettierrc.json", files)
     assert !check_covers("npm run lint", ".prettierrc.json", files)
-    assert check_covers("npm run format:check", ".prettierrc.json", files)
+    assert !check_covers("npm run format:check", ".prettierrc.json", files)
+    assert builtin_covers("npm run format:check", ".prettierrc.json", files, "prettier --check .")
     assert check_covers("npx prettier --check .", ".prettierrc.json", files)
 
     assert check_hint("clippy.toml", files) == "cargo clippy"
@@ -1083,6 +1061,25 @@ test "Swift package hints require an actual package manifest in scope" {
     let standalone: Vec<str> = ["Sources/App/App.swift"]
     assert check_hint("Sources/App/App.swift", standalone).is_empty()
     assert !check_covers("swift test", "Sources/App/App.swift", standalone)
+}
+
+test "a test category can differ from the unique module directory within a package" {
+    let files: Vec<str> = ["package.json", "src/foo.mjs", "tests/unit/foo.test.mjs",
+        "tools/package.json", "tools/src/foo.mjs", "tools/tests/unit/foo.test.mjs"]
+    assert check_covers("node --test tests/unit/foo.test.mjs", "src/foo.mjs", files)
+    assert !check_covers("node --test tools/tests/unit/foo.test.mjs", "src/foo.mjs", files)
+    files.push("other/foo.ts")
+    assert !check_covers("node --test tests/unit/foo.test.mjs", "src/foo.mjs", files)
+    assert check_covers("pytest tests/unit/test_foo.py", "src/foo.py", ["src/foo.py", "tests/unit/test_foo.py"])
+}
+
+test "Cargo config evidence needs the config at the selected manifest" {
+    let files: Vec<str> = ["Cargo.toml", "src/clippy.toml", "lib/Cargo.toml", "lib/.clippy.toml"]
+    assert !check_covers("cargo clippy", "src/clippy.toml", files)
+    assert !check_covers("cargo clippy", "lib/.clippy.toml", files)
+    assert check_covers("cd lib && cargo clippy", "lib/.clippy.toml", files)
+    assert !check_covers("cargo clippy", "clippy.toml", [])
+    assert check_hint("src/clippy.toml", files).is_empty()
 }
 
 test "matching subdirectory names like lib are preserved when normalizing test paths" {

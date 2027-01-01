@@ -1,5 +1,48 @@
 namespace bloodwaffle
 
+test "diagnosis compares decoded and redacted arguments without changing provider text" {
+    provide { Native } {
+        let a = Call { name: "bash", args: r#"{"command":"false","timeout":8}"# }
+        let b = Call { name: "bash", args: r#"{ "timeout": 8, "command" : "f\u0061lse" }"# }
+        let c = Call { name: "bash", args: r#"{"command" : "false", "timeout": 8}"# }
+        let d = Diagnosis {}
+        for call in [a.clone(), b.clone(), c] {
+            diagnosis_after_shell(mut d, ShellOutcome { failed: true, callKey: diag_call_key(call) })
+        }
+        assert d.pendingNote.contains("three times")
+        assert inspect_arguments(b.args).text == b.args
+        assert diag_call_key(a) != diag_call_key(Call { name: "bash", args: r#"{"command":"false","timeout":9}"# })
+        assert diag_call_key(Call { name: "read", args: r#"{"password":"secret-a"}"# }) ==
+            diag_call_key(Call { name: "read", args: r#"{"password":"secret-b"}"# })
+        assert diag_call_key(Call { name: "edit", args: r#"{"items":[1,2]}"# }) !=
+            diag_call_key(Call { name: "edit", args: r#"{"items":[2,1]}"# })
+    }
+}
+
+test "diagnosis clears unchanged failures after a pass with a different timeout before any edits" {
+    provide { Native, std.sys.Host } {
+        let opts = Settings { coding: Coding { read: false } }
+        let gate = Verification {}
+        let seen: Vec<Observation> = []
+        let cancel = std.sync.Atomic.new(false)
+        let call = Call { name: "bash", args: r#"{"command":"node --test"}"# }
+        let retry = Call { name: "bash", args: r#"{"command":"node --test","timeout":60}"# }
+        let failure = shell_evidence(mut gate, Sample {}, true, opts, "/site", call, "# fail 1", mut seen, cancel)
+        let pass = shell_evidence(mut gate, Sample {}, false, opts, "/site", retry, "# pass 1", mut seen, cancel)
+        let d = Diagnosis {}
+        diagnosis_after_shell(mut d, failure)
+        diagnosis_after_shell(mut d, failure)
+        diagnosis_after_shell(mut d, pass)
+        diagnosis_after_shell(mut d, failure)
+        assert d.pendingNote.is_empty() && d.records.len() == 1
+        diagnosis_after_shell(mut d, failure)
+        diagnosis_after_shell(mut d, failure)
+        assert d.pendingNote.contains("three times")
+        diagnosis_after_shell(mut d, pass)
+        assert d.pendingNote.is_empty() && d.records.is_empty()
+    }
+}
+
 test "diagnosis triggers once on two distinct post-edit revisions and resets on pass" {
     provide { Native } {
         let d = Diagnosis {}
@@ -167,6 +210,14 @@ test "diagnosis read loop cue fires only on editing tasks with 40 repeated no-pr
             assert paired.pendingNote.is_empty()
         }
         assert paired.readStreak == 2 && paired.repeatedReads == 1
+
+        let missing = Diagnosis {}
+        for n in 0..45u64 {
+            diagnosis_tool_result(mut missing, sameCall, "same body", false, editOpts, gate)
+            let other = Call { name: "read", args: "{\"path\":\"missing-$n.txt\"}" }
+            diagnosis_tool_result(mut missing, other, "Missing file", true, editOpts, gate)
+            assert missing.pendingNote.is_empty()
+        }
 
         // Alternating between two already-seen targets with unchanged results still triggers at 40.
         let pingpong = Diagnosis {}
@@ -372,6 +423,7 @@ test "steer preserves in-flight diagnosis note for Anthropic thinking prefix whi
                 pendingNote: "Diagnosis note: Two attempted fixes failed the same check.",
                 reason: "Two revised fixes failed the same check — asked for one new observation.",
                 advisoryKey: "k1",
+                advisoryKind: .Check,
             }
             // Simulate an in-flight Anthropic request (connection != 0) carrying pendingNote.
             let flow = Flow { partial: "Observing next." }
@@ -385,6 +437,10 @@ test "steer preserves in-flight diagnosis note for Anthropic thinking prefix whi
             assert job.diagnosis.advisedChecks.is_empty()
             assert job.diagnosis.reason.is_empty()
             assert job.diagnosis.pendingNote.starts_with("Diagnosis note:")
+            assert job.diagnosis.advisoryKey == "k1" && job.diagnosis.advisoryKind == .Check
+            let copy = job.diagnosis.clone()
+            diagnosis_after_shell(mut copy, ShellOutcome { commandKey: "k1", recognised: true })
+            assert copy.pendingNote.is_empty()
             job.connection = 0
             assert complete_response(mut rt.db, i, mut job, cfg, 4, Verdict {})
             assert job.diagnosis.pendingNote.is_empty()

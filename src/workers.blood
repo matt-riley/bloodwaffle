@@ -116,6 +116,7 @@ struct Job {
     clipped: bool = false
     withheld: bool = false
     decisions: bool = false
+    offeredClarification: bool = false
     questions: u64 = 0
     decisionInputs: Vec<DecisionInput> = []
     humanInput: str = ""
@@ -393,10 +394,14 @@ fn awaiting_tool(job: Job, uptime: u64) -> bool {
         && job.steer.is_empty() && uptime < job.waitingSince + APPROVAL_TTL
 }
 
-fn can_clarify(job: Job, opts: Settings) -> bool {
+fn supports_clarification(job: Job, opts: Settings) -> bool {
     let c = opts.coding
-    job.decisions && job.purpose != .Inspect && job.questions < 3 && !job.turn.is_empty() &&
+    job.decisions && job.purpose != .Inspect && !job.turn.is_empty() &&
         (c.read || c.write || c.edit || c.bash)
+}
+
+fn can_clarify(job: Job, opts: Settings) -> bool {
+    supports_clarification(job, opts) && job.questions < 3
 }
 
 fn decision_context(db: Site, job: Job, opts: Settings, actor: u64) -> str {
@@ -600,8 +605,12 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                         j.reminderRevision = ""
                         j.diagnosis = Diagnosis {}
                     } else {
-                        let note = j.diagnosis.pendingNote.clone()
-                        j.diagnosis = Diagnosis { pendingNote: note }
+                        // Keep the in-flight provider prefix and the keys needed to retire it.
+                        j.diagnosis = Diagnosis {
+                            pendingNote: j.diagnosis.pendingNote.clone(),
+                            advisoryKey: j.diagnosis.advisoryKey.clone(),
+                            advisoryKind: j.diagnosis.advisoryKind,
+                        }
                     }
                     if narrow && j.purpose != .Inspect {
                         j.purpose = .Inspect
@@ -668,6 +677,11 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     job.flow.progress = ""
 }
 
+fn diagnose_recorded_tool(place: Place, mut job: Job, call: Call, opts: Settings) needs { Native } {
+    let result = place.conversation[place.conversation.len() - 1]
+    diagnosis_tool_result(mut job.diagnosis, call, result.text, result.error, opts, job.gate)
+}
+
 fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Settings, cfg: Config, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random } {
     let call = job.tools[job.next].clone()
     job.flow.tool = call.name.clone()
@@ -686,15 +700,12 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             record_tool(mut db, i, mut job, "Output limits changed during the search. Retry.", true, now)
         } else {
             record_tool(mut db, i, mut job, result.text, result.failed, now)
-            let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
-            diagnosis_tool_result(mut job.diagnosis, call, safe, result.failed, opts, job.gate)
+            diagnose_recorded_tool(db.places[i], mut job, call, opts)
         }
         return true
     }
     if job.children.is_empty() {
         if !job.steer.is_empty() {
-            job.decisionInputs.clear()
-            job.humanInput = ""
             record_tool(mut db, i, mut job, "Skipped before execution because a person steered the agent.", true, now)
             return true
         }
@@ -777,17 +788,13 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         .Ok(msg) => {
             if !msg.written.is_empty() { note_run_file(mut db.places[i].lastRun, opts.folder, msg.written) }
             record_tool(mut db, i, mut job, msg.text, false, now, msg.fullRead)
-            let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
-            diagnosis_tool_result(mut job.diagnosis, call, safe, false, opts, job.gate)
         }
         .Err(e) => {
             record_tool(mut db, i, mut job, e.error, true, now)
-            if e.status != 403 {
-                let safe = db.places[i].conversation[db.places[i].conversation.len() - 1].text.clone()
-                diagnosis_tool_result(mut job.diagnosis, call, safe, true, opts, job.gate)
-            }
+            if e.status == 403 { return true }
         }
     }
+    diagnose_recorded_tool(db.places[i], mut job, call, opts)
     true
 }
 
@@ -988,7 +995,14 @@ fn mark_unsent(mut place: Place, sending: Vec<QueuedInput>) {
 // Always remove the temporary request inputs from the saved conversation.
 fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Config, role: u64, retrying: bool) -> i32
     needs { Native, HostControl, std.sys.Fs } fails { Problem } {
-    opts.clarify = can_clarify(job, opts) && job.round + job.jevAttempts + 1 < job.limits.requests
+    // Retries compare the original payload. Messages signatures also bind the
+    // tool list through a tool continuation. Still enforce live authority and
+    // check the question cap again when handling a call.
+    let continuation = job.model.api == "anthropic-messages" && !job.tools.is_empty()
+    if !retrying && !continuation {
+        job.offeredClarification = can_clarify(job, opts) && job.round + job.jevAttempts + 1 < job.limits.requests
+    }
+    opts.clarify = job.offeredClarification && supports_clarification(job, opts)
     if opts.trusted { add_instructions(mut opts, cfg.dir)? }
     if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
     if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
@@ -1085,7 +1099,12 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     }
     if job.connection != 0 { return receive_model(mut db, i, mut job, cfg, now) }
     let opts = effective_settings(db, job.id, cfg.folder, job.purpose)
-    if !decision_valid(db, job, opts, now) {
+    if !job.steer.is_empty() {
+        // A validated steer supersedes the pending decision and may narrow its settings.
+        job.decisionInputs.clear()
+        job.humanInput = ""
+        job.skippedQuestion = false
+    } else if !decision_valid(db, job, opts, now) {
         job.error = "The decision is no longer available. Review access and project settings."
         return true
     }
@@ -1102,8 +1121,6 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         let _ = append_event(mut db, i, "jev", job.who, "Ask Jev", "Access changed. Answer withheld from the coding model.", now, JEV_MODEL)
     }
     if !job.steer.is_empty() {
-        job.decisionInputs.clear()
-        job.humanInput = ""
         job.sending = std.mem.take(mut job.steer)
         job.diagnosis = Diagnosis {}
     } else if job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() && !job.follow.is_empty() {

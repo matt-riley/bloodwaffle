@@ -2920,13 +2920,14 @@ test("verification counts a successful check of the final edit and nudges privat
   await writeFile(join(folder, "other.sh"), "echo other\n");
   const { id } = await call("prompt", { id: 2, text: "Write a build script." });
   const s = await done(id);
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 5);
   const reminder = requests[2].at(-1);
   assert.equal(requests[2].at(-2).role, "assistant");
   assert.equal(requests[2].at(-2).content, "All done before checking.");
   assert.equal(reminder.role, "user");
   assert.match(reminder.content, /verification reminder/i);
   assert.match(reminder.content, /bash -n build\.sh/);
+  assert.match(requests[4].at(-1).content, /Only static checks passed/);
   assert(!JSON.stringify(s.events).includes("All done before checking"));
   assert(!JSON.stringify(s.events).includes("Verification reminder"));
   assert.deepEqual(
@@ -2950,13 +2951,13 @@ test("verification counts a successful check of the final edit and nudges privat
   );
   await call("prompt", { id, text: "What changed?" });
   await done(id);
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 6);
   assert.doesNotMatch(
-    JSON.stringify(requests[4]),
+    JSON.stringify(requests[5]),
     /All done before checking|Verification reminder/,
   );
   assert.equal(
-    requests[4].filter((m) => m.content === "The syntax check passed.").length,
+    requests[5].filter((m) => m.content === "The syntax check passed.").length,
     1,
   );
 });
@@ -7980,21 +7981,22 @@ test("Messages keeps the exact verification prefix and drops bound thinking afte
     thinking: "medium",
   });
   const state = await done(id);
-  assert.equal(seen.length, 4);
+  assert.equal(seen.length, 5);
   assert.deepEqual(
     state.events.filter((e) => e.kind === "assistant").map((e) => e.text),
-    ["Verified 4"],
+    ["Verified 5"],
   );
   assert.doesNotMatch(
     JSON.stringify(state),
     /signed-round|Verification reminder|Provisional answer/,
   );
   assert.match(JSON.stringify(seen[2]), /Verification reminder/);
+  assert.match(JSON.stringify(seen[4]), /Only static checks passed/);
   await stop();
   await start();
   await call("prompt", { id, text: "Review again" });
   await done(id);
-  for (let i = 1; i < 5; i++) {
+  for (let i = 1; i < 6; i++) {
     const current = seen[i],
       prev = seen[i - 1];
     assert.equal(current.system, prev.system);
@@ -8011,17 +8013,17 @@ test("Messages keeps the exact verification prefix and drops bound thinking afte
   await call("defaults", { id, text: "Explain briefly.", thinking: "medium" });
   await call("prompt", { id, text: "Try again" });
   await done(id);
-  assert.doesNotMatch(JSON.stringify(seen[5]), /signed-round/);
+  assert.doesNotMatch(JSON.stringify(seen[6]), /signed-round/);
   await call("prompt", { id, text: "Once more" });
   await done(id);
-  assert.match(JSON.stringify(seen[6]), /signed-round-6/);
-  assert.doesNotMatch(JSON.stringify(seen[6]), /signed-round-[1-5]/);
+  assert.match(JSON.stringify(seen[7]), /signed-round-7/);
+  assert.doesNotMatch(JSON.stringify(seen[7]), /signed-round-[1-6]/);
   await call("prompt", { id, text: "x".repeat(16500) });
   await done(id);
   await call("prompt", { id, text: "y".repeat(16500) });
   await done(id);
-  assert.match(seen[8].system, /omitted/);
-  assert.doesNotMatch(JSON.stringify(seen[8]), /signed-round/);
+  assert.match(seen[9].system, /omitted/);
+  assert.doesNotMatch(JSON.stringify(seen[9]), /signed-round/);
 });
 
 test("supported thinking options distinguish explicit off, provider defaults and inherited settings before dispatch", async (t) => {
@@ -9770,6 +9772,121 @@ test("templates, participant requests, no-edit cues and steer narrowing cannot w
   assert(offered[beforeCodeTurn].includes("write"));
 });
 
+test("a syntax pass after a reminder surfaces the remaining gap even with unknown test output", async (t) => {
+  const { call, dir, done, requests } = await agent(t, {
+    toolPath: true,
+    respond: (_, turn) => {
+      if (turn === 1)
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "app.mjs", content: "export const n = 1;\n" },
+            },
+          ],
+        };
+      if (turn === 3)
+        return {
+          calls: [
+            { name: "bash", args: { command: "node --check app.mjs" } },
+            { name: "bash", args: { command: "node --test" } },
+          ],
+        };
+      return { text: "Done." };
+    },
+  });
+  await mkdir(join(dir, "../tools"));
+  await writeFile(
+    join(dir, "../tools/node"),
+    "#!/bin/sh\necho 'Finished cleanly'\n",
+    { mode: 0o700 },
+  );
+  const { id } = await call("prompt", { id: 2, text: "Add app.mjs" });
+  for (let i = 0; i < 2; i++) {
+    const approval = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: approval.id, flag: true });
+  }
+  const event = (await done(id)).events.find((e) => e.kind === "verification");
+  assert.match(event.text, /test count unknown/);
+  assert.doesNotMatch(event.text, /no tests ran/i);
+  assert.deepEqual(JSON.parse(event.detail).staticOnly, ["app.mjs"]);
+  const reminders = requests
+    .map((ms) => ms.at(-1).content)
+    .filter((text) => /Verification reminder/.test(text));
+  assert.equal(reminders.length, 2);
+  assert.match(reminders[0], /Unverified/);
+  assert.match(reminders[1], /Only static checks passed/);
+});
+
+for (const changed of [false, true]) {
+  test(
+    changed
+      ? "a package script loses credit if the manifest changes before settlement"
+      : "a package script counts only for the configuration its command selects",
+    async (t) => {
+      const { call, dir, folder, done } = await agent(t, {
+        toolPath: true,
+        async respond(_, turn) {
+          if (changed && turn === 2) {
+            await writeFile(
+              join(folder, "package.json"),
+              JSON.stringify({ scripts: { lint: "biome check ." } }),
+            );
+          }
+          return turn === 1
+            ? {
+                calls: [
+                  {
+                    name: "write",
+                    args: { path: "biome.json", content: "{}\n" },
+                  },
+                  {
+                    name: "write",
+                    args: { path: ".eslintrc.json", content: "{}\n" },
+                  },
+                  { name: "bash", args: { command: "npm run lint" } },
+                ],
+              }
+            : { text: "Done." };
+        },
+      });
+      await mkdir(join(dir, "../tools"));
+      await writeFile(join(dir, "../tools/npm"), "#!/bin/sh\nexit 0\n", {
+        mode: 0o700,
+      });
+      await writeFile(
+        join(folder, "package.json"),
+        JSON.stringify({ scripts: { lint: "eslint -c .eslintrc.json ." } }),
+      );
+      const { id } = await call("prompt", {
+        id: 2,
+        text: "Set up both linters",
+      });
+      const approval = await until(
+        async () => (await call("state", { id })).live.dialogs[0],
+      );
+      await call("dialog", { id, name: approval.id, flag: true });
+      const event = (await done(id)).events.find(
+        (e) => e.kind === "verification",
+      );
+      const detail = JSON.parse(event.detail);
+      if (changed) {
+        assert.deepEqual(detail.unverified.sort(), [
+          ".eslintrc.json",
+          "biome.json",
+        ]);
+        assert.deepEqual(detail.checks, []);
+        return;
+      }
+      assert.deepEqual(detail.unverified, ["biome.json"]);
+      assert.equal(detail.checks[0].command, "npm run lint");
+      assert.equal(detail.checks[0].outcome, "passed");
+    },
+  );
+}
+
 test("verification distinguishes static success from tests across executable, declaration, mixed, and failed-test changes", async (t) => {
   let scenario;
   const { call, dir, done, folder, requests } = await agent(t, {
@@ -9855,7 +9972,10 @@ test("verification distinguishes static success from tests across executable, de
   let state = await done(id);
   let ev = state.events.find((e) => e.kind === "verification");
   assert.match(ev.text, /Passed · syntax · node --check src\/app\.mjs/);
-  assert.match(ev.text, /Static checks only, no tests ran · "src\/app\.mjs"/);
+  assert.match(
+    ev.text,
+    /Static checks only, no confirmed test results · "src\/app\.mjs"/,
+  );
   let detail = JSON.parse(ev.detail);
   assert.equal(detail.result, "static_only");
   assert.equal(detail.evidence, "static");
@@ -9904,7 +10024,10 @@ test("verification distinguishes static success from tests across executable, de
   state = await done(id);
   ev = state.events.find((e) => e.kind === "verification");
   assert.match(ev.text, /Passed · static · tsc --noEmit/);
-  assert.match(ev.text, /Static checks only, no tests ran · "src\/code\.ts"/);
+  assert.match(
+    ev.text,
+    /Static checks only, no confirmed test results · "src\/code\.ts"/,
+  );
   assert.doesNotMatch(ev.text, /more\.d\.ts/);
   detail = JSON.parse(ev.detail);
   assert.equal(detail.result, "static_only");
@@ -10128,7 +10251,7 @@ test("empty test runs stay incomplete alongside passing tests, and named configs
   assert.equal(detail.evidence, "tests");
   assert.equal(detail.incomplete, true);
 
-  // 2. Edited .eslintrc.json without lint is unverified (not unsupported) and suggests npm run lint
+  // 2. Suggest an explicit config even when the package has no lint script.
   let before = requests.length;
   ({ id } = await call("prompt", { id: 2, text: "Edit eslintrc" }));
   state = await done(id);
@@ -10141,7 +10264,7 @@ test("empty test runs stay incomplete alongside passing tests, and named configs
     .slice(before)
     .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
   assert.equal(reminders.length, 1);
-  assert.match(reminders[0].at(-1).content, /npm run lint/);
+  assert.match(reminders[0].at(-1).content, /eslint -c \.eslintrc\.json \./);
 
   // 3. Edited tsconfig.build.json is NOT credited for tsc --noEmit and suggests -p tsconfig.build.json
   before = requests.length;
@@ -10367,6 +10490,161 @@ test("questions are capped at three and a fourth falls back to chat", async (t) 
     bodies.every(
       (body) => !body.tools.some((tool) => tool.function.name === "write"),
     ),
+  );
+});
+
+test("a retry keeps clarification tools on the last allowed request", async (t) => {
+  const bodies = [];
+  const { call, done } = await agent(t, {
+    respond(body, turn) {
+      bodies.push(body);
+      return turn === 1 ? { status: 503 } : { text: "Recovered." };
+    },
+  });
+  await call("run-limits", { id: 2, limits: { requests: 2 } });
+  const { id } = await call("prompt", {
+    id: 2,
+    decisions: true,
+    text: "Migrate",
+  });
+  const final = await done(id);
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies[0].tools.some((tool) => tool.function.name === "clarify"));
+  assert.deepEqual(bodies[1], bodies[0]);
+  assert.equal(final.events.at(-1).text, "Recovered.");
+});
+
+test("Messages preserves signed thinking through the final clarification and request", async (t) => {
+  const bodies = [];
+  const { call, done, providerBase } = await agent(t, {
+    blank: true,
+    onModel({ body, res, turn }) {
+      bodies.push(body);
+      const signed = {
+        type: "thinking",
+        thinking: "",
+        signature: "question-" + turn,
+      };
+      const block =
+        turn <= 3
+          ? {
+              type: "tool_use",
+              id: "c" + turn,
+              name: "clarify",
+              input: {
+                question: "Format " + turn + "?",
+                options: ["CSV", "JSON"],
+              },
+            }
+          : { type: "text", text: "Done." };
+      stream(
+        res,
+        blockStart(0, signed),
+        blockStop(0),
+        blockStart(1, block),
+        blockStop(1),
+        ...endMessage(block.type === "tool_use" ? "tool_use" : "end_turn"),
+      );
+    },
+  });
+  await call("add-provider", {
+    kind: "anthropic-messages",
+    name: "lab",
+    folder: providerBase,
+    model: "claude-sonnet-4-6",
+    flag: true,
+    contextWindow: 16384,
+    maxTokens: 2048,
+  });
+  await call("run-limits", { id: 2, limits: { requests: 4 } });
+  const { id } = await call("prompt", {
+    id: 2,
+    text: "Migrate",
+    decisions: true,
+    thinking: "medium",
+  });
+  for (let n = 1; n <= 3; n++) {
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs[0]?.title === "Format " + n + "?" && current;
+    });
+    await call("dialog", {
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "CSV",
+    });
+  }
+  const final = await done(id);
+  assert.equal(final.events.at(-1).text, "Done.");
+  assert.equal(bodies.length, 4);
+  for (const [i, body] of bodies.entries()) {
+    const signed = body.messages
+      .filter((m) => m.role === "assistant")
+      .map((m) => m.content[0].signature);
+    assert.deepEqual(
+      signed,
+      ["question-1", "question-2", "question-3"].slice(0, i),
+    );
+    assert.deepEqual(body.tools, bodies[0].tools);
+  }
+});
+
+test("steering to Inspect replaces a pending clarification before checking its old settings", async (t) => {
+  const bodies = [];
+  const { call, done, api, token } = await agent(t, {
+    respond(body, turn) {
+      bodies.push(body);
+      return turn === 1
+        ? {
+            calls: [
+              {
+                name: "clarify",
+                args: { question: "Format?", options: ["CSV", "JSON"] },
+              },
+            ],
+          }
+        : { text: "Inspected." };
+    },
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    decisions: true,
+    text: "Migrate",
+  });
+  const live = await until(async () => {
+    const current = (await call("state", { id })).live;
+    return current.dialogs.length && current;
+  });
+  await call("steer", {
+    id,
+    token: live.turn,
+    purpose: "inspect",
+    text: "Look at the records",
+    requestId: "inspect-question",
+  });
+  const final = await done(id);
+  assert.equal(final.events.at(-1).text, "Inspected.");
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].messages.at(-1).content, "Look at the records");
+  assert.ok(
+    bodies[1].tools.every(
+      (tool) =>
+        !["clarify", "write", "edit", "bash"].includes(tool.function.name),
+    ),
+  );
+  await api(
+    token,
+    {
+      op: "dialog",
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "JSON",
+    },
+    409,
   );
 });
 
