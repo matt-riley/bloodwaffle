@@ -38,6 +38,8 @@ test("current activity details show the diagnosis advisory while keeping tool fa
     async respond(_body, turn) {
       if (turn === 4) {
         await hold;
+      }
+      if (turn >= 4) {
         return { text: "Checked." };
       }
       return { calls: scripted[turn - 1] };
