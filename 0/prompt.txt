@@ -1,0 +1,140 @@
+[61] tool exec call: await eval(load('sh'))(`rg -n '0\\.35|0\\.65|mixed|selectedTextBackground' ../mac08/mac/Swift/Views | grep -E 'Search|Search|ound|olor' | head -40; git -C ../mac08 status --short; cat ../signed.py | head -96; ls ../mac08-probe11 | head -16; du -hs ../mac08-probe11`)
+
+[62] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+../mac08/mac/Swift/Views/ProjectNavigator.swift:315:        let highlight = fixtureHighlight ?? Color(nsColor: .selectedTextBackgroundColor)
+../mac08/mac/Swift/Views/ProjectNavigator.swift:316:        return highlight.mix(with: Color(nsColor: .textBackgroundColor), by: 0.35)
+ M mac/Swift/App/BundleInteraction.swift
+ M mac/Swift/Views/MarkdownText.swift
+ M mac/Swift/Views/ProjectNavigator.swift
+ M mac/Swift/Views/SettingsView.swift
+ M mac/Swift/Views/WorkspaceView.swift
+ M tests/mac-interactions.mjs
+ M tests/mac-smoke.mjs
+?? mac/Swift/App/BundleLayout.swift
+?? tests/mac-ax.swift
+?? tests/mac-fixture.mjs
+import subprocess as sp,json,base64,os,sys,re
+def run(*a,stdin=None):
+    return sp.check_output(a,input=stdin)
+def git(*a):
+    return run('git',*a).decode().strip()
+def gh(*a,stdin=None):
+    return json.loads(run('gh','api',*a,stdin=stdin))
+def require(condition,reason):
+    if not condition: raise SystemExit(reason)
+repo='matt-riley/bloodwaffle'
+require(os.path.realpath(os.getcwd())=='/private/tmp/bw141/layers','wrong checkout')
+require(git('config','remote.origin.url')=='git@github.com:'+repo+'.git','wrong repo')
+branch=git('branch','--show-current')
+require(re.fullmatch('griddle/0[3-8]-[a-z0-9-]+',branch),'unsupported branch')
+ref='refs/heads/'+branch
+head=git('rev-parse','HEAD')
+git('diff','--cached','--check')
+git('diff','--exit-code')
+tree=git('write-tree')
+require(tree!=git('rev-parse','HEAD^{tree}'),'empty commit')
+items=run('git','diff','--cached','--no-renames','--name-status','-z').decode().split('\0')[:-1]
+changes={}
+for status,path in zip(items[::2],items[1::2]):
+    require(status in ['A','M','D'],'unsafe change')
+    if status=='D':
+        changes.setdefault('deletions',[]).append({'path':path})
+    else:
+        mode=git('ls-files','--stage','--',path).split()[0]
+        r<truncated omitted_approx_tokens="117" />ST','-f','ref='+ref,'-f','sha='+head)
+    require(result['object']['sha']==head,'unexpected remote base')
+    remote=[head]
+if remote[0]==head:
+    query='mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid tree{oid} signature{isValid state}}}}'
+    inp={'branch':{'repositoryNameWithOwner':repo,'branchName':branch},'expectedHeadOid':head,'message':{'headline':headline,'body':body},'fileChanges':changes}
+    commit=gh('graphql','--input','-',stdin=json.dumps({'query':query,'variables':{'input':inp}}).encode())['data']['createCommitOnBranch']['commit']
+    print(commit,flush=True)
+    require(tree==commit['tree']['oid'],'remote tree mismatch')
+    sha=commit['oid']
+else:
+    sha=remote[0]
+obj=gh('repos/'+repo+'/commits/'+sha)
+require(obj['commit']['tree']['sha']==tree and [p['sha'] for p in obj['parents']]==[head],'remote branch diverged')
+require(obj['commit']['message'].strip()==(headline+'\n\n'+body).strip(),'message mismatch')
+require(obj['commit']['verification']['verified'],'missing signature')
+dest='refs/remotes/origin/'+branch
+git('fetch','--no-tags','origin',ref+':'+dest)
+require(git('rev-parse',dest)==sha and git('rev-parse',sha+'^{tree}')==tree and git('rev-parse',sha+'^')==head,'unexpected fetch')
+require(git('branch','--show-current')==branch and git('write-tree')==tree,'local edits during delivery')
+git('diff','--exit-code')
+git('update-ref','-m','verified GitHub commit '+branch,ref,sha,head)
+print(branch,sha,tree,'verified',git('status','--porcelain'))
+empty-1190-dark.png
+empty-1190-light.png
+empty-1440-dark.png
+empty-1440-light.png
+empty-810-dark.png
+empty-810-light.png
+empty-876-dark.png
+empty-876-light.png
+manifest.json
+mixed-1190-dark-contrast.png
+mixed-1190-dark.png
+mixed-1190-light-contrast.png
+mixed-1190-light.png
+mixed-1440-dark.png
+mixed-1440-light.png
+mixed-810-dark-contrast.png
+8.9M	../mac08-probe11
+
+[63] tool exec call: await eval(load('sh'))(`sed -n '245,329p' ../mac08/mac/Swift/Views/ProjectNavigator.swift; rg -n 'pale|accent|selection|contrast' ../batch08/142 | head -15; rg -n 'search|highlight' ../mac08/mac/Swift/App/BundleLayout.swift | head -21; tail -15 ../batch08/history3-*.log`)
+
+[64] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+        let ids = rows.map(\.id)
+        selection.move(delta, in: ids)
+        guard let current = selection.current(in: ids), let index = ids.firstIndex(of: current) else { return }
+        // The text field keeps keyboard focus during arrow-key navigation.
+        AccessibilityNotification.Announcement("\(index + 1) of \(rows.count), \(rows[index].label)").post()
+    }
+
+    private func choose() {
+        choose(selection.current(in: rows.map(\.id)))
+    }
+
+    private func choose(_ target: ProjectSearchID?) {
+        guard !opening, active, query == loaded, let row = rows.first(where: { $0.id == target }) else { return }
+        let quick = QuickFile(query.text)
+        failure = nil
+        opening = true
+        Task {
+            defer { opening = false }
+            do {
+                let file = try await store.api.files(id: id, path: row.path, folder: folder, token: row.hit?.token)
+                guard active, loaded == query else { return }
+                guard var draft = ProjectDraft(id: id, folder: folder, path: row.path, file: file, allowReadOnly: true) else {
+                    preview = row.path
+                    return
+                }
+                let buffer = draftText?(row.path) ?? draft.text
+                if let hit = row.hit {
+                    guard SourceJump.sameLine(hit.line, in: buffer, and: draft.text) else {
+                        throw ClientError.rejected("This line differs in your open draft. Save and refresh, or use Quick Open.")
+                    }
+                    draft.jump = SourceJump.match(hit, in: buffer)
+                    if draft.jump == nil { throw ClientError.rejected("Refresh the search to locate this match.") }
+                } else if let line = quick.line {
+                    draft.jump = SourceJump.position(line: line, <truncated omitted_approx_tokens="677" />ilMuted for supporting text, railSelected for current fill, gold for the attention shape and a railText current marker. Keep gold decorative elsewhere.
+45:**Checks.** With solid fills, the 104 comparisons above (including text on attentionBg, addBg and removeBg, and brand on the three plain surfaces as a graphic) give minima of 5.20 to 1 for normal text and 3.76 to 1 for essential graphics, rounded down. Check composited pixels, both appearances, custom accents and disabled states independently. Do not use reduced opacity for essential explanations.
+80:Compared populated regular and constrained layouts across both clients in light and dark. The [comparison notes](https://github.com/matt-riley/bloodwaffle/blob/2fcdbc1/docs/griddle-review.md) cover 320–1440 CSS pixels on the web and 810 × 520 through 1440 × 900 points on Mac. The Mac source list, focus and selection keep their system styling. The warm content colours apply to the reading surface. The web rail stays plum in both appearances. See #145, #147 and #148.
+135:                    try await verifySearchLayout(capture: capture, scene: "search-\(width)-" + color)
+154:                try await verifySearchLayout(capture: capture, scene: "search-\(width)-" + color + "-contrast")
+170:        WorkspaceCommand.search.perform(in: store)
+179:        try await wait("Selected result or search focus missing") {
+181:            return find("searchSelection", in: sheet.contentView) != nil && sheet.firstResponder === editor
+184:        guard let mark = find("searchSelection", in: sheet.contentView), mark.bounds.width == 2,
+192:                               bounds: [Bounds("search", input), Bounds("selection", indicator)])
+194:        try await wait("Escape left the search sheet open") { window.attachedSheet == nil && !store.showSearch }
+==> ../batch08/history3-chromium.log <==
+
+==> ../batch08/history3-webkit.log <==
