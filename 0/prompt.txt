@@ -1,0 +1,96 @@
+[232] tool exec call: await eval(load('wd'))('toolchain-ci',`for f in ../nativeCombined.log ../finalBrowser*.log ../recheckAggregate.log;do echo $f;grep -c "^✔" "$f"; grep "^✖" "$f"|head -2; done; ls ../auth-check/build/*generic*; git -C ../auth-check diff --check; git -C ../git-timeout diff --check; git diff --check; git status --short; cat ../verified-index.mjs | head -38`)
+
+[233] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+../nativeCombined.log
+7
+../finalBrowserchromium.log
+72
+../finalBrowserwebkit.log
+65
+../recheckAggregate.log
+201
+../auth-check/build/generic-full-final.log
+../auth-check/build/generic-green.log
+../auth-check/build/generic-red.log
+../auth-check/build/generic-server-red.log
+ M mac/Swift/Models/ProjectFiles.swift
+ M mac/Swift/Services/GitChild.swift
+ M mac/Swift/Views/ProjectBrowser.swift
+ M mac/Swift/Views/WorkspaceView.swift
+ M src/credentials.blood
+ M src/retries.blood
+ M tests/FileTransfers.swift
+ M tests/GitProcessLifecycle.swift
+ M tests/server.test.mjs
+?? node_modules
+import {execFileSync} from "node:child_process"
+import assert from "node:assert/strict"
+const [branchName,expectedHeadOid,headline,body,...paths] = process.argv.slice(2)
+const repositoryNameWithOwner="matt-riley/bloodwaffle"
+const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim()
+assert.equal(git("rev-parse","HEAD"),expectedHeadOid)
+git("diff","--cached","--check")
+const staged = git("diff","--cached","--name-only","--no-renames").split("\n")
+assert.deepEqual([...staged].sort(),paths.sort())
+const tree = git("write-tree")
+const additions=[],deletions=[]
+for(const path of staged){
+  const entry=git("ls-files","-s","--",path)
+  if(!entry) { deletions.push({path}); continue }
+  assert(entry.startsWith("100644 "),entry)
+  const contents=execFileSync("git",["show",":"+path],{maxBuffer:5*1024*1024}).toString("base64")
+  additions.push({path,contents})
+}
+const query="mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{oid tree{oid} signature{isValid state}}}}"
+const variables={ input:{ branch:{repositoryNameWithOwner,branchName},expectedHeadOid,message:{headline,body},fileChanges:{additions,deletions}}}
+const response=JSON.parse(execFileSync("gh",["api","graphql","--input","-"],{input:JSON.stringify({query,variables}),encoding:"utf8"}))
+const commit = response.data.createCommitOnBranch.commit
+console.log(JSON.stringify({branchName,commit,expected:tree,staged}))
+assert.equal(commit.tree.oid,tree)
+assert.equal(commit.signature?.isValid,true)
+
+[234] tool exec call: let fields=["unicode-check","auth-check","git-timeout"];let partlist=fields.flatMap(n=>load('parts'+n).split(' ')).sort();store("finalFiles",partlist.join(' '));text(partlist);let v=await eval(load("cmd"))("toolchain-ci",`set -e
+git diff --cached --exit-code
+test "$(git rev-parse HEAD)" = ${load("aggregate")}
+test "$(git diff --name-only)" = "$(printf '%s\\n' ${load('finalFiles')})"
+for file in ${load('partsauth-check')}; do cp "../auth-check/$file" "$file"; done
+${fields.map(n=>'for file in '+load('parts'+n)+'; do cmp -s "../'+n+'/$file" "$file"; done').join('\n')}
+git diff --check
+git diff --stat`);if(v.exit_code===0)await eval(load('gitwd'))("toolchain-ci",'git add -- '+load('finalFiles')+' && git diff --cached --check && git diff --exit-code && git write-tree','May I stage only the nine locally verified review corrections for the existing integration PR, without opening another one?')
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3d8-ca5f-7b63-a929-2f4c4f6457ae
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "git add -- mac/Swift/Models/ProjectFiles.swift mac/Swift/Services/GitChild.swift mac/Swift/Views/ProjectBrowser.swift mac/Swift/Views/WorkspaceView.swift src/credentials.blood src/retries.blood tests/FileTransfers.swift tests/GitProcessLifecycle.swift tests/server.test.mjs && git diff --cached --check && git diff --exit-code && git write-tree"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/toolchain-ci",
+  "environment_id": "local",
+  "justification": "May I stage only the nine locally verified review corrections for the existing integration PR, without opening another one?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
