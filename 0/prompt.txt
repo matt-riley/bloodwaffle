@@ -1,0 +1,114 @@
+[81] tool send_message call: {"target":"files04","message":"REDACTED"}
+
+[82] tool send_message call: {"target":"edit04","message":"REDACTED"}
+
+[83] assistant: The web file and diff checks now pass in both browsers. The Mac editor tests also passed for duplicate filenames, split sizing, undo and text input. I’m checking a case that cuts across those changes next, where a second window needs an approval while the first has unsaved edits.
+
+[84] tool exec call: store("webshell1",String.raw`async function terminal() {
+  const id = selected, folder = state.folder, root = instance;
+  const previous = terminals.get(id);
+  if (previous && previous.folder === folder && previous.root === root) {
+    showTerminal(previous);
+    return;
+  }
+  if (previous) disposeTerminal(previous);
+  const el = document.createElement("div");
+  el.className = "shell";
+  const s = {
+    id, folder, root, el, size:13, reader: readLocal("bloodwaffle.terminalReader") === "1",
+    status:"Connecting…", notice:"", ended:false, closing:false, pending:null,
+  };
+  // Reserve the slot before loading the scripts. A hide and immediate return
+  // during term-open must not create two processes.
+  terminals.set(id,s);
+  showTerminal(s);
+  const current = () => terminals.get(id) === s;
+  try {
+    if (!window.Terminal) await loadScript("/xterm.js");
+    if (!window.FitAddon) await loadScript("/fit.js");
+    if (!current()) return;
+    s.token = REDACTED api("term-open", {id,folder,root})).token;
+  } catch(e) {
+    if (!current()) return;
+    if(e.status === 409) {
+      disposeTerminal(s);
+      await refresh(true);
+      if (id === selected) toast(e.message);
+    } else {
+      s.status = "Could not connect";
+      s.ended = true;
+      s.notice = e.message;
+      terminalStatus(s);
+    }
+    return;
+  }
+  const token = s.token;
+  if (!current()) {
+    if (instance === root) await api("term-close",{id,token});
+    return;
+  }
+  const term = s.term = new window.Terminal({
+    fontSize:s.size,
+    fontFamily:"Menlo, monospace",
+    cursorBlink:!motion.matches,
+    theme:terminalColors(),
+    screenReaderMode:s.reader,
+  });
+  const fit = s.fit = new window.FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(el);
+  term.textarea.setAttribute("aria-label","Terminal in " + f<truncated omitted_approx_tokens="1046" />
+`,``],
+['  if (kind !== "terminal") rememberReview(kind);','  rememberReview(kind);'],
+[`    (kind !== "terminal"
+      ? '<nav class="destinations" aria-label="Review">' +`,`    '<nav class="destinations" aria-label="Review">' +`],
+[`        "</nav>"
+      : "") +`,`        "</nav>" +`],
+[`    (kind === "terminal"
+      ? button("term-end", "End terminal", "stop", "", "small danger")
+      : ib("reload-panel", "Refresh", "refresh")) +`,`    ib("reload-panel", "Refresh", "refresh") +`],
+['    case "term-end":',`    case "term-size":
+      terminalUI.toggle();
+      refit(shell);
+      break;
+    case "term-hide":
+      hideTerminal();
+      break;
+    case "term-smaller":
+    case "term-reset":
+    case "term-larger":
+      if(shell) {
+        shell.size = key === "term-reset" ? 13 : Math.max(10, Math.min(26,shell.size+(key==="term-smaller"?-1:1)));
+        if(shell.term) shell.term.options.fontSize = shell.size;
+        terminalStatus(shell);
+        refit(shell);
+      }
+      break;
+    case "term-reader":
+      if(shell) {
+        shell.reader = !shell.reader;
+        writeLocal("bloodwaffle.terminalReader",shell.reader ? "1" : "0");
+        if(shell.term) shell.term.options.screenReaderMode = shell.reader;
+        terminalStatus(shell);
+      }
+      break;
+    case "term-restart":
+      if (shell?.ended && worker(item())) {
+        disposeTerminal(shell);
+        await terminal();
+      }
+      break;
+    case "term-end":`],
+['      if (panel === "terminal") closePanel();','      if (shell) hideTerminal();'],
+[`    e.target.closest?.('[role="menu"]')
+  )
+    return;`,`    e.target.closest?.('[role="menu"], .xterm')
+  )
+    return;`],
+['    } else if (panel) dismissPanel();','    } else if (shell && $("#terminalDock").contains(e.target)) hideTerminal();\n    else if (panel) dismissPanel();'])
+
+[85] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{}
