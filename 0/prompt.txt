@@ -1,0 +1,433 @@
+[150] tool exec call: await eval(load("code"))("src/workers.blood","316,391p;774,851p;890,970p",3650)
+await eval(load("code"))("src/recovery.blood","30,113p",1360)
+await eval(load("code"))("src/main.blood","107,154p",800)
+
+[151] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+   316	fn awaiting_tool(job: Job, uptime: u64) -> bool {
+   317	    !job.flow.dialogs.is_empty() && !job.stopping && !job.ended && job.error.is_empty()
+   318	        && job.steer.is_empty() && uptime < job.waitingSince + APPROVAL_TTL
+   319	}
+   320	
+   321	fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs { Native, std.sys.Fs } fails { Problem } {
+   322	    if a.op != "abort" { require_storage(rt)? }
+   323	    if !can_run(rt.db, who, a.id) { fail denied() }
+   324	    if (a.op == "steer" || a.op == "follow_up") && replay_send(rt.db, who, a, now)?.is_some() { return }
+   325	    let i = locate(rt.db, a.id)?
+   326	    let u = person(rt.db, who)?
+   327	    for j in mut rt.jobs {
+   328	        if j.id != a.id || j.ended || j.stopping { continue }
+   329	        let saved: Option<Publication> = .None
+   330	        if !a.token.is_empty() && j.turn != a.token { fail conflict("This turn has finished. Review the current turn.") }
+   331	        match a.op {
+   332	            "abort" => j.stopping = true
+   333	            "dialog" => {
+   334	                if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
+   335	                if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
+   336	                if !awaiting_tool(j, rt.uptime) || !can_run(rt.db, j.who, j.id) { fail conflict("This approval is no longer available.") }
+   337	                j.started += rt.uptime - j.waitingSince
+   338	                j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
+   339	                j.approvedBy = who
+   340	                j.approvedLogin = login
+   341	                j.flow.dialogs.clear()
+   342	                let name = rt.db.people[u].n<truncated omitted_approx_tokens="4085" />views.queue.is_empty() || !rt.reviews.workers.is_empty() {
+   122	        provide { std.sys.SystemFs } { poll_reviews(mut rt.reviews, rt.uptime) }
+   123	    }
+   124	    if !rt.jobs.is_empty() || !rt.scans.threads.is_empty() || !rt.scans.inspections.is_empty() || rt.dirty || rt.syncPending || !rt.online.is_empty() { tick(mut rt, now) }
+   125	    .Continue
+   126	}
+   127	
+   128	fn flush(mut rt: Runtime) needs { Native, HostControl, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
+   129	    if rt.syncPending {
+   130	        if !confirm_site(mut rt) { fail sync_warning() }
+   131	        operation(rt.cfg, timestamp(), 0, "sync", "confirmed")
+   132	    }
+   133	    if rt.jobs.is_empty() && !rt.dirty { return }
+   134	    let stopped: Vec<u64> = []
+   135	    let now = timestamp()
+   136	    for _ in 0..rt.jobs.len() {
+   137	        let .Ok(job) = try rt.jobs.pop_linear() else { break }
+   138	        job.stopping = true
+   139	        if finish_in_memory(mut rt, move job, now) is .Some(i) { stopped.push(i) }
+   140	    }
+   141	    let saved = match try history_checkpoint(mut rt.db, rt.cfg.dir, stopped) {
+   142	        .Ok(result) => result
+   143	        .Err(e) => {
+   144	            operation(rt.cfg, now, 0, "backup", "failed")
+   145	            for i in stopped { let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now) }
+   146	            checkpoint(rt.db, rt.cfg.dir)
+   147	        }
+   148	    }
+   149	    saved_site(mut rt, saved)
+   150	    note_save(rt.cfg, now, 0, saved)
+   151	    if published(saved)? == .Pending { fail sync_warning() }
+   152	}
+   153	
+   154	fn server(cfg: Config) needs { Native, HostControl, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Threads } fails { Problem } {
+
+[152] tool exec call: await eval(load("grep"))("src/{inspections,scans}.blood","(collect_inspections|collect_scans|rt\\.db|inspection|result)",1200);await eval(load("code"))("src/content_save.blood","1,103p",1350);await eval(load("code"))("src/credentials.blood","85,268p",2660)
+
+[153] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+src/inspections.blood:36:fn collect_inspections(mut rt: Runtime) {
+src/inspections.blood:37:    let n = rt.scans.inspections.len()
+src/inspections.blood:40:        let current = current_worker(rt.scans.inspections.view_linear()[n], rt)
+src/inspections.blood:41:        if !std.sys.Thread.is_finished(rt.scans.inspections.view_linear()[n].thread) { continue }
+src/inspections.blood:42:        let .Ok(worker) = try rt.scans.inspections.swap_remove(n) else { continue }
+src/inspections.blood:43:        let result = join_worker(move worker)
+src/inspections.blood:45:            if job.inspectionId == result.serial {
+src/inspections.blood:46:                if current { job.inspected = .Some(result) }
+src/inspections.blood:47:                else { job.inspectionId = 0 }
+src/inspections.blood:54:fn start_inspection(mut scans: Scans, job: Job, place: Place, opts: Settings, dir: str) -> u64 needs { Native, std.sys.Fs, std.sys.Threads } {
+src/inspections.blood:57:        serial: scans.serial, epoch: scans.epoch, kind: job.inspection, root: opts.folder.clone() } }
+src/inspections.blood:58:    if job.inspection != .Settle { input.state.observed = place.observed.clone() }
+src/inspections.blood:59:    match job.inspection {
+src/inspections.blood:79:    register_worker(mut scans.inspections, scans.serial, scans.epoch, move flag, move spawned)
+src/inspections.blood:84:fn inspection_step(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Settings, cfg: Config, now: u64) -> bool
+src/inspections.blood:86:    let kind = job.inspection
+src/inspections.blood:88:        job.inspection = .Idle
+src/inspections.blood:89:        job.inspectionId = 0
+src/inspections.blood:101:    if job.inspectionId == 0 {
+src/inspections.blood:102:        if scans.inspections.len() >= 2 { return false }
+src/inspections.blo<truncated omitted_approx_tokens="3849" />bytes.len || bytes[at] == 61 || (bytes[at] == 62 && b != 58) { continue }
+   238	        if b == 58 && (bytes[at] == 124 || bytes[at] == 62) {
+   239	            let end = block_end(bytes, at)
+   240	            mask_span(mut out, text, at, end, level)
+   241	            at = end
+   242	            continue
+   243	        }
+   244	        let quote = if bytes[at] == 34 || bytes[at] == 39 || bytes[at] == 96 { bytes[at] } else { 0u8 }
+   245	        let triple = quote != 0 && at+2 < bytes.len && bytes[at+1] == quote && bytes[at+2] == quote
+   246	        if quote != 0 { at += if triple { 3u64 } else { 1u64 } }
+   247	        let start = at
+   248	        while at < bytes.len {
+   249	            let c = bytes[at]
+   250	            if c == quote && (!triple || (at+2 < bytes.len && bytes[at+1] == quote && bytes[at+2] == quote)) { break }
+   251	            if quote == 0 && (std.text.is_ascii_space(c) || c == 34 || c == 39 || c == 44 ||
+   252	                c == 59 || c == 38 || c == 41 || c == 125) { break }
+   253	            if c == 92 && at+1 < bytes.len { at += 1 }
+   254	            at += 1
+   255	        }
+   256	        if start == at { continue }
+   257	        let value = text[start..at]
+   258	        if level == REVIEW && quote == 0 {
+   259	            if !source.is_empty() && source_reference(source, value, b == 58, declaration, at < bytes.len && bytes[at] == 41) { continue }
+   260	            if value == "..." || value == "null" || value == "undefined" { continue }
+   261	            // A comparison following an empty assignment is not its value.
+   262	            if start > pos+1 && (try std.text.split_once(value, "==")) is .Ok(pair) {
+   263	                if !pair.after.is_empty() && symbol_name(pair.before) { continue }
+   264	            }
+   265	        }
+   266	        mask_span(mut out, text, start, at, level)
+   267	    }
+   268	}
+
+[154] tool exec call: eval(load("criteria"))(85,89);text(load("issue87").split("## Acceptance")[0]); await eval(load("code"))("src/credentials.blood","270,337p;337,366p;385,434p",2200)
+
+[155] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+#85 - [ ] Multiple messages, refusals and mixed delta/final formats produce the expected ordered text exactly once.
+- [ ] Late conflicting events, incomplete arguments or ambiguous identities dispatch no tools. Valid repeated fragments and plain JSON replies still work.
+- [ ] Add fragmented synthetic fixtures for all three adapters. Compare text, calls, completion status and tool counts across chunk boundaries, errors, duplicate terminal frames and length stops.
+#86 - [ ] A local failure before dispatch yields unsent. Uncertain transport outcomes remain unconfirmed.
+- [ ] Queued input during a final check neither loses nor repeats a due reminder. A successful revision followed by a question produces no stale notice.
+- [ ] Use deterministic barriers around preparation and inspection. Cover steering, follow-up, cancellation, failure, restart and successful replacement of the provisional answer.
+#87 - [ ] Harmless references remain understandable. Synthetic private values and placeholders stay protected in source, tool output, errors and previews.
+- [ ] A reviewer can decline an opaque action without seeing hidden values. Targeted edits to unrelated visible text continue to work.
+- [ ] Assert both false-positive and missed-value cases against the same corpus. Include multiline values and existing paging tests.
+#88 - [ ] A table of ordinary inspection and build workflows returns the intended reason and severity. Private paths are consistently excluded from the intended surfaces.
+- [ ] Reviewed project trust cannot silently widen unrelated command permissions. Existing protected operations stay protected.
+- [ ] Use synthetic policy fixtures for ordinary source names, configuration, aliases, controls and ambiguous input. Verify the decision and displayed rea<truncated omitted_approx_tokens="1847" />sert inspect_arguments("{\"command\":${q(header)}}").level == REFUSE
+   401	    }
+   402	}
+   403	
+   404	test "quoted authentication headers stop at the enclosing quote and mask unterminated values" {
+   405	    let json = r#"{"Authorization":"Digest username=\"fixture-left\", sig=\"fixture-right\"","note":"safe"}"#
+   406	    assert safe_result(json) == r#"{"Authorization":"[redacted]","note":"safe"}"#
+   407	    let command = r#"curl -H 'Proxy-Authorization: Custom fixture-left, sig="fixture-right"' -v"#
+   408	    assert safe_result(command) == "curl -H 'Proxy-Authorization: [redacted]' -v"
+   409	    let data = "Authorization = 'fixture-left fixture-right' end"
+   410	    assert safe_result(data) == "Authorization = '[redacted]' end"
+   411	    for text in [json.clone(), command, data, "Authorization: 'fixture-left fixture-right", "X-Api-Key: fixture-left, fixture-right",
+   412	        "X-Auth-Token: Token fixture-left fixture-right", "Authorization: Bearer", "authorization: Basic"] {
+   413	        assert !provider_detail(text, "").contains("fixture-")
+   414	        let args = inspect_arguments("{\"content\":${q(text)}}")
+   415	        assert args.level != 0 && !args.text.contains("fixture-")
+   416	        assert std.json.Doc.parse(args.text)?.root().is_object()
+   417	    }
+   418	    let invalid = inspect_arguments(r#"{"content":"Authorization: fixture-left, fixture-right"#)
+   419	    assert invalid.level == REFUSE && !invalid.text.contains("fixture-")
+   420	    for raw in [q(json), r#"{"Authorization":"Digest username="fixture-left", sig="fixture-right""}"#,
+   421	        r#"curl -H "authorization: Digest user="fixture-left", signature="fixture-right"""#] {
+   422	        assert !safe_result(raw).contains("fixture-")
+   423	        assert !provider_detail(raw, "").contains("fixture-")
+   424	    }
+   425	}
+
+[156] tool exec call: await eval(load("code"))("src/credentials.blood","1,88p",1170);await eval(load("code"))("src/retries.blood","1,27p",310);await eval(load("grep"))("src/{commands,tools,workers}.blood","(inspect_credentials\\(|inspect_arguments\\(|safe_result\\()",700)
+
+[157] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+     1	namespace bloodwaffle
+     2	
+     3	// Keep byte offsets into the original UTF-8 text. Case-folding a whole
+     4	// string can change its length and would make those offsets unreliable.
+     5	struct Scrubbed { text: str = "", level: u64 = 0, cursor: u64 = 0, keepLines: bool = false }
+     6	
+     7	fn mask_span(mut out: Scrubbed, text: str, start: u64, end: u64, level: u64) {
+     8	    out.text.push(text[out.cursor..start])
+     9	    out.text.push("[redacted]")
+    10	    if out.keepLines {
+    11	        let bytes: [u8] = text
+    12	        for i in start..end { if bytes[i] == 10 { out.text.push("\n[redacted]") } }
+    13	    }
+    14	    out.cursor = end
+    15	    out.level = std.num.max(out.level, level)
+    16	}
+    17	
+    18	fn token_char(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == 95 }
+    19	
+    20	fn key_end(text: str, at: u64) -> u64 {
+    21	    let tail = text[at..]
+    22	    let bytes: [u8] = text
+    23	    if tail.starts_with("AKIA") || tail.starts_with("ASIA") {
+    24	        if tail.len() < 20 || (tail.len() > 20 && token_char(bytes[at+20])) { return at }
+    25	        for i in at+4..at+20 {
+    26	            if !std.text.is_ascii_upper(bytes[i]) && !std.text.is_ascii_digit(bytes[i]) { return at }
+    27	        }
+    28	        return at + 20
+    29	    }
+    30	    for prefix in ["ghp_", "ghs_", "gho_", "github_pat_", "sk-", "xoxb-", "xoxp-"] {
+    31	        if !tail.starts_with(prefix) { continue }
+    32	        let end = at + prefix.len()
+    33	        while end < bytes.len && (std.text.is_ascii_alnum(bytes[end]) || bytes[end] == 45 || bytes[end] == 95) { end += 1 }
+    34	        if end >= at + prefix.len() + 16 { return end }
+    35	        break
+    36	    }
+    37	    at
+    38	}
+    3<truncated omitted_approx_tokens="540" />27
+
+     1	namespace bloodwaffle
+     2	
+     3	const ERROR_BYTES: u64 = 32768
+     4	
+     5	fn provider_detail(message: str, key: str) -> str {
+     6	    if message.len() > ERROR_BYTES { return "Provider error details were too large." }
+     7	    let clean = if key.is_empty() { message.clone() } else { message.replace(key, "[redacted]") }
+     8	    clip(inspect_credentials(clean.trim(), .Diagnostic).text, 1024)
+     9	}
+    10	
+    11	// Never interpret the body of a failed HTTP response as a model stream.
+    12	// Keep just the provider's explanation, not a copy of the request or headers.
+    13	fn http_detail…16 tokens truncated…t.from_utf8(bytes) else { return "" }
+    15	    let .Ok(doc) = try std.json.Doc.parse(raw) else { return "" }
+    16	    let node = doc.root()
+    17	    if node.get("error") is .Some(error) {
+    18	        let message = field(error, "message")
+    19	        if !message.is_empty() { return message }
+    20	        if error.as_str() is .Some(text) { return text.clone() }
+    21	    }
+    22	    let message = field(node, "message")
+    23	    if message.is_empty() { field(node, "detail") } else { message }
+    24	}
+    25	
+    26	fn transient_failure(status: i32, result: i32) -> bool {
+    27	    match status {
+
+src/commands.blood:38:    let scrubbed = safe_result(std.text.from_utf8_lossy(raw[first..raw.len]))
+src/tools.blood:79:            let safe = inspect_credentials(original, .Source)
+src/workers.blood:395:    let detail = clip(inspect_arguments(call.args).text, 8192)
+src/workers.blood:396:    let safe = inspect_credentials(output)
+src/workers.blood:470:            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
+src/workers.blood:648:        c.args = inspect_arguments(c.args).text
+
+[158] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[159] tool exec call: await eval(load("grep"))("src/host.c","(create_file|write_file|publish|replace_file|openat|linkat|renameat|directory|unlinkat|fix_owner|guard)",1500)
+await eval(load("grep"))("src/files.blood","(project_root|create_project|verified_folder|upload|save_file|resolve_operand|replace_project|Native\\.)",950)
+eval(load("criteria"))(74,84)
+
+[160] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+src/host.c:83:        int next = openat(dir, name, flags);
+src/host.c:87:            next = openat(dir, name, flags);
+src/host.c:121:int32_t bw_replace_file(const char *src, size_t n, const char *prior, size_t prior_len,
+src/host.c:131:    fd = openat(dir, name, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+src/host.c:133:    out = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+src/host.c:172:    result = renameat(dir, temp, dir, name);
+src/host.c:176:        if ((result < 0 || result == 1) && names_file(dir, temp, out)) unlinkat(dir, temp, 0);
+src/host.c:184:// The working directory is a project and may contain an unrelated web/ tree.
+src/host.c:202:// A hard link publishes all bytes at once without replacing a competitor.
+src/host.c:204:int32_t bw_create_file(const char *root, size_t rn, const char *src, size_t n,
+src/host.c:214:    out = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+src/host.c:220:    if (linkat(dir, temp, dir, name, 0)) {
+src/host.c:227:        int removed = names_file(dir, temp, out) && !unlinkat(dir, temp, 0);
+src/host.c:247:    int file = openat(fd, "server.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+
+src/files.blood:24:fn verified_folder(rt: Runtime, who: u64, id: u64) -> str needs { Native } fails { Problem } {
+src/files.blood:33:fn project_root(rt: Runtime, who: u64, id: u64) -> str needs { Native } fails { Problem } {
+src/files.blood:34:    let base = verified_folder(rt, who, id)?
+src/files.blood:39:    let current = project_root(rt, who, id)?
+src/files.blood:44:    let base = verified_folder(rt, who, id)?
+src/files.blood:58:fn save_file(rt: Runtime, who: u64, a: Action) -> Answer needs { Native, std.sys.Fs, std.sys.Random } fails { Problem } {
+src/files.blood:68:    replace_project(path, current.text, a.text)?
+src/files.blood:74:fn <truncated omitted_approx_tokens="828" />confirmation is off.
+- [ ] Test multiline, multiple replacements, literal markup, redacted, unknown and malformed previews in both engines. Confirm the decision remains bound to the displayed dialog.
+#81 - [ ] An eligible reviewer looking at another session sees the wait and can reach the current decision. No tool details or approval metadata reach ineligible viewers.
+- [ ] Approval, decline, steering, expiry, cancellation and revocation clear the state in full and incremental snapshots.
+- [ ] Run scripted multi-account tests checking projected rows, browser navigation and native routing. Include a dialog-only transition with no new event.
+#82 - [ ] Disabled storage or quota failure still permits a usable sign-in. A completed redemption is not retried. Other tabs clear private data on account changes.
+- [ ] Offline sign-out clears accessible local state and explains any unverified server or storage cleanup. Expiry and revocation still purge unauthorised drafts.
+- [ ] Test denied reads and writes, two tabs, expired sessions, invitation replacement, an offline logout and a delayed response arriving after a new login. Retain the existing revocation tests.
+#83 - [ ] Cold-start recovery returns to the requested accessible item without retaining a one-use credential. A permission change never silently converts a team request into a direct agent run.
+- [ ] Delayed success or failure cannot replace a different draft. Restored plan text requires renewed review.
+- [ ] Exercise offline boot, an expired link, page reload after a mode change, delayed saves and account replacement in both browser engines.
+#84 - [ ] A project change during opening or a server restart before submission never acts on a replacement target. Widget updates still compare both versions.
+- [ ] Test with a folder change in a second window, a restart between review and submit, stale tickets and an ordinary successful session.
+
+[161] tool exec call: await eval(load("code"))("src/host.c","38,182p;201,238p",2440);await eval(load("code"))("src/files.blood","80,128p",750)
+
+[162] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+    38	    if (path_arg(path, src, n) || !realpath(path, full) || strlen(full) > len) return -1;
+    39	    memcpy(out, full, strlen(full));
+    40	    return (int32_t)strlen(full);
+    41	}
+    42	
+    43	static int editable_source(const struct stat *st) {
+    44	    return S_ISREG(st->st_mode) && st->st_nlink == 1 && st->st_uid == geteuid()
+    45	        && (st->st_mode & S_IWUSR) && !(st->st_mode & (S_ISUID | S_ISGID | S_ISVTX));
+    46	}
+    47	
+    48	int32_t bw_file_writable(const char *src, size_t n) {
+    49	    char path[PATH_MAX];
+    50	    struct stat st;
+    51	    return !path_arg(path, src, n) && !lstat(path, &st) && editable_source(&st)
+    52	        && !access(path, W_OK);
+    53	}
+    54	
+    55	static int sync_file(int fd) {
+    56	    int status;
+    57	    do { status = fsync(fd); } while (status < 0 && errno == EINTR);
+    58	    return status;
+    59	}
+    60	
+    61	static int names_file(int dir, const char *name, int fd) {
+    62	    struct stat current, opened;
+    63	    return !fstat(fd, &opened) && !fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW)
+    64	        && current.st_dev == opened.st_dev && current.st_ino == opened.st_ino;
+    65	}
+    66	
+    67	// Walk an absolute, normalised path. Only an agent creating a file can
+    68	// create missing components, and only beneath its existing project root.
+    69	static int pin_parent(char *path, char **leaf, size_t root_len) {
+    70	    const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    71	    if (path[0] != '/') return -1;
+    72	    int dir = open("/", flags);
+    73	    if (dir < 0) return -1;
+    74	    char *name = path + 1;
+    75	    for (;;) {
+    76	        char *slash = strchr(name, '/');
+    77	        if (slash) *slash = 0;
+    78<truncated omitted_approx_tokens="1991" />ame == "." || name == ".." || name != a.name {
+   102	        fail invalid("Choose a filename without a path.")
+   103	    }
+   104	    let base = settings(rt.db, a.id, rt.cfg.folder).folder
+   105	    if private_path("${path[base.len()..]}/$name") || inside_data("$path/$name", rt.cfg.dir) { fail denied() }
+   106	    let selected = if a.folder.is_empty() { base.clone() } else if base == "/" { "/${a.folder}" } else { "$base/${a.folder}" }
+   107	    if path != selected { fail denied() }
+   108	    let bytes = decoded(a.text)?
+   109	    let target = if path == "/" { "/$name" } else { "$path/$name" }
+   110	    create_project(path, target, bytes)?
+   111	    Output {}
+   112	}
+   113	
+   114	// Uploads supply an existing destination directory as the root. Agent
+   115	// writes can also create missing subdirectories beneath the project root.
+   116	fn create_project(root: str, path: str, data: [u8]) needs { Native, std.sys.Random } fails { Problem } {
+   117	    let nonce = secret()?
+   118	    let result = Native.create_file(root, path, data, ".bloodwaffle-$nonce")
+   119	    if result == 1 { fail conflict("A file already exists at that path. Choose a new name.") }
+   120	    if result == 2 { fail unavailable("The file is visible but cleanup or folder sync failed. Check the file. Do not retry creation.") }
+   121	    if result != 0 { fail unavailable("Cannot create this file exclusively. Check permissions, free space and hard link support.") }
+   122	}
+   123	
+   124	fn image_type(data: [u8]) -> str {
+   125	    if data.len() < 12 { return "" }
+   126	    if data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71 &&
+   127	        data[4] == 13 && data[5] == 10 && data[6] == 26 && data[7] == 10 { return "image/png" }
+   128	    if data[0] == 255 && data[1] == 216 && data[2] == 255 { return "image/jpeg" }
+
+[163] tool exec call: await eval(load("grep"))("src/{rows,views,workers}.blood","(approval|waitingSince|awaiting_tool|pendingTool|dialogs|\\.deadline|\\.work\\b|machine\\b)",1700)
+await eval(load("code"))("src/views.blood","106,248p",1930)
+await eval(load("code"))("src/rows.blood","45,132p",920)
+
+[164] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+src/views.blood:29:    dialogs: Vec<Dialog> = []
+src/views.blood:30:    approvalMs: u64 = 0
+src/views.blood:71:    approval: Option<ApprovalTarget> = .None
+src/views.blood:133:            if !awaiting_tool(job, rt.uptime) || !can_run(rt.db, job.who, job.id) { continue }
+src/views.blood:223:            if awaiting_tool(job, rt.uptime) && can_run(rt.db, who, id) && can_run(rt.db, job.who, id) {
+src/views.blood:224:                out.live.dialogs = job.flow.dialogs.clone()
+src/views.blood:225:                out.live.approvalMs = job.waitingSince + APPROVAL_TTL - rt.uptime
+src/workers.blood:78:    waitingSince: u64 = 0
+src/workers.blood:263:    // Both clients bind prompts and approvals to the displayed destination.
+src/workers.blood:316:fn awaiting_tool(job: Job, uptime: u64) -> bool {
+src/workers.blood:317:    !job.flow.dialogs.is_empty() && !job.stopping && !job.ended && job.error.is_empty()
+src/workers.blood:318:        && job.steer.is_empty() && uptime < job.waitingSince + APPROVAL_TTL
+src/workers.blood:334:                if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
+src/workers.blood:335:                if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
+src/workers.blood:336:                if !awaiting_tool(j, rt.uptime) || !can_run(rt.db, j.who, j.id) { fail conflict("This approval is no longer available.") }
+src/workers.blood:337:                j.started += rt.uptime - j.waitingSince
+src/workers.blood:341:                j.flow.dialogs.clear()
+src/workers.blood:346:                operation(rt.cfg, now, who, "tool-approval", if j.decision == 1 { "approved" } else { "declined" }, a.id)
+src/workers.blood:412:    if !job.flow.dialogs.is_empty() { job.started += job.uptime - job.waitingSince<truncated omitted_approx_tokens="2919" /> visible = if parent.role > 0 { p.parent } else { 0 }
+    70	        rows.push(visible_row(db, u, i, role, visible, available))
+    71	    }
+    72	}
+    73	
+    74	test "indexed rows match direct access, hidden parents and activity across inherited and local grants" {
+    75	    let site = fresh("Owner", "/work", 1)
+    76	    let id = mint(mut site)
+    77	    site.people.push(Person { id, name: "Guest" })
+    78	    let team = mint(mut site)
+    79	    site.groups.push(Group { id: team, name: "Team", members: [id] })
+    80	    let parent: u64 = 2
+    81	    for n in 0..55 {
+    82	        parent = new_place(mut site, OWNER, Action { op: "create", id: parent, name: "Space $n", kind: "project", flag: n % 6 == 1 }, n)?
+    83	        if n % 8 == 3 { let _ = change(mut site, OWNER, Action { op: "grant", id: parent, subject: team, role: n % 4 }, n)? }
+    84	        if n % 10 == 4 { let _ = change(mut site, OWNER, Action { op: "grant", id: parent, subject: id, role: n % 3 }, n)? }
+    85	        if n == 43 { let _ = change(mut site, OWNER, Action { op: "grant", id: parent, subject: team, role: ADMIN }, n)? }
+    86	    }
+    87	    site.places[38].archived = true
+    88	    for person_id in [OWNER, id] {
+    89	        let rows: Vec<Row> = []
+    90	        all_rows(mut rows, site, person_id, person(site, person_id)?)
+    91	        let n: u64 = 0
+    92	        for p in site.places {
+    93	            let role = access(site, person_id, p.id)
+    94	            if role == 0 { continue }
+    95	            let expected = if access(site, person_id, p.parent) > 0 { p.parent } else { 0 }
+    96	            assert rows[n].id == p.id && rows[n].parent == expected
+    97	            assert rows[n].role == role && rows[n].active == active(site, p.id)
+    98	            n += 1
+    99	        }
+   100	        assert n == rows.len()
+   101	    }
+   102	}
