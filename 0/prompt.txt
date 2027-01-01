@@ -1,0 +1,673 @@
+[3] assistant: All 53 browser tests passed in both Chromium and WebKit through #78. For #77, both attachment pickers now reject changed documents, and I’m checking that retries preserve the exact prompt and destination.
+
+[4] tool exec call: text([load("dir"),load("run"),load("patch"),load("check"),load("commit"),load("env"),load("77filter")])
+
+[5] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+["/private/tmp/bw66.PVOkSk/web-review","async(cmd,yield_time_ms=10000,extra={})=>{const r=await tools.exec_command({cmd,workdir:load(\"dir\"),yield_time_ms,...extra}); if(r.session_id)text(r); else text(r.output)}","async(source)=>text(await tools.apply_patch(source.replaceAll(\"*** Update File: \",\"*** Update File: \"+load(\"dir\")+\"/\")))","async(cmd,yield_time_ms=500)=>await eval(load(\"run\"))(load(\"env\")+\"\\n\"+cmd,yield_time_ms,{sandbox_permissions:\"require_escalated\",justification:\"Can I run the isolated Bloodwaffle regression checks outside the sandbox so Chromium and WebKit can launch and reach their disposable loopback fixtures?\"})","async (files,label,dir)=>text(await tools.exec_command({cmd:\"git add \"+files+\" && git commit -m '\"+label+\"' && git status --short --branch\",workdir:dir,sandbox_permissions:\"require_escalated\",justification:\"Can I record these verified Bloodwaffle changes in a focused local commit on the assigned branch?\"}))","export BW_BINARY=/private/tmp/bw66.PVOkSk/catalog/bloodwaffle BW_WEB=\"$PWD/web\" probe=/private/tmp/bw66.PVOkSk/web-probe","an inherited model change|a new session reviews|pins the document revision|saved options|model picker|blank server setup|gateway timeout|a person can plan"]
+
+[6] tool exec call: await eval(load("run"))(`git diff --stat; sed -n '1517,1682p;3608,3640p' web/app.js; rg -n 'widget requests|gateway timeout|saved options|new session reviews|inherited model|purgeRevoked|function worker' tests/browser.mjs web/app.js; git status --short`)
+
+[7] tool exec result: Script completed
+Wall time 0.4 seconds
+Output:
+
+ tests/browser.mjs | 178 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ web/app.js        | 155 +++++++++++++++++++++++++++++++++++++++--------
+ 2 files changed, 309 insertions(+), 24 deletions(-)
+    if (edit === current) renderDocument(item());
+  }
+}
+window.addEventListener("beforeunload", (e) => {
+  if (edit?.dirty || widgetDraft?.dirty) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+function blockedQueue(p) {
+  return (
+    p.running &&
+    mode === "prompt" &&
+    (attachments.length || pendingFiles.get(attachments)?.size)
+  );
+}
+// A new session inherits the settings of the space in which it is created.
+// On an existing session, an explicit empty choice falls back to its parent.
+function destination(snapshot, choices = {}) {
+  const space =
+    snapshot.rows.find((p) => p.id === snapshot.selected)?.kind !== "session";
+  return {
+    kind: "reviewed-model",
+    token: snapshot.modelCatalog,
+    folder: snapshot.folder,
+    name:
+      (choices.model ?? snapshot.model) ||
+      (space && snapshot.model) ||
+      snapshot.inheritedModel ||
+      (snapshot.missingDefault ? "" : snapshot.models[0]),
+    cursor:
+      (choices.thinking ?? snapshot.thinking) ||
+      (space && snapshot.thinking) ||
+      snapshot.inheritedThinking ||
+      "",
+  };
+}
+function trackPrompt() {
+  if (!prompt.value && !attachments.length) promptReview = null;
+  else if (
+    !promptReview &&
+    mode === "prompt" &&
+    worker(item()) &&
+    !item().running &&
+    state.models.length
+  )
+    promptReview = destination(state, overrides);
+}
+function destinationText(target) {
+  return [
+    "Model · " + (target.name || "Unavailable"),
+    "Thinking · " +
+      (target.cursor ? thinkingLabel(target.cursor) : "Provider default"),
+    "Project · " + <truncated omitted_approx_tokens="890" />t.value.trim();
+  if (navigation || !p || busy || !text || $("#composer").hidden) return;
+  if (blockedQueue(p))
+}
+async function widgetSend(p, text, alive) {
+  if (navigation || modal.open) return false;
+  const chat = row(p.parent);
+  if (!chat || chat.kind !== "session" || chat.role < 2 || !chat.active)
+    throw new Error("This widget needs a writable session.");
+  const op = worker(chat) ? "prompt" : "request";
+  const message = "From " + p.name + " · Revision " + p.version + "\n" + text;
+  if (
+    !(await askWidget(
+      (op === "prompt" ? "Run the agent in " : "Request a run in ") +
+        chat.name +
+        "?",
+      message,
+      op === "prompt" ? "Run request" : "Request",
+    )) ||
+    !alive()
+  )
+    return false;
+  await api(op, { id: chat.id, text: message });
+  toast(op === "prompt" ? "Sent to the agent" : "Sent for approval");
+  await refresh(true);
+  return true;
+}
+function renderWidget(p) {
+  if (
+    widget?.id === p.id &&
+    widget.version === p.version &&
+    widget.active === p.active &&
+    widget.role === p.role
+  ) {
+    widget.update(state);
+    return;
+tests/browser.mjs:2090:test("a new session reviews the provider, level and folder before an in-flight settings change", async (t) => {
+tests/browser.mjs:2144:test("an inherited model change requires fresh review and empty overrides remain explicit", async (t) => {
+tests/browser.mjs:2201:test("saved options refresh the composer without overwriting explicit changes", async (t) => {
+tests/browser.mjs:2268:test("widget requests need fresh confirmation after presentation", async (t) => {
+tests/browser.mjs:2347:test("a gateway timeout retains the committed prompt's request id", async (t) => {
+web/app.js:582:function purgeRevoked(next) {
+web/app.js:692:    const lost = purgeRevoked(next);
+ M tests/browser.mjs
+ M web/app.js
+?? node_modules
+
+[8] tool exec call: await eval(load("run"))(`sed -n '2200,2405p' tests/browser.mjs; sed -n '541,625p;677,747p;1678,1749p' web/app.js; rg -n 'modelCatalog|inheritedModel|folder|presence' src/views.blood; rg -n 'widgetSend|const alive|worker =' web/app.js; git log -3 --oneline`)
+
+[9] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+
+test("saved options refresh the composer without overwriting explicit changes", async (t) => {
+  const { page, api } = await ownerPage(t, { reasoning: true });
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "session",
+    name: "Settings test",
+  });
+  await click(page, "Settings test");
+  await btn(page, "Thinking").waitFor();
+  await api(token, {
+    op: "defaults",
+    id,
+    model: "localtest/test-model",
+    thinking: "low",
+  });
+  await btn(page, "low").waitFor();
+  await btn(page, "test-model").waitFor();
+  await click(page, "low");
+  await click(page, "high");
+  await api(token, { op: "defaults", id, model: "", thinking: "medium" });
+  await btn(page, "Default model").waitFor();
+  assert(await btn(page, "high").isVisible());
+});
+test("document markdown retains ordered starts, task state and image descriptions without active content", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const { id } = await api(token, {
+    op: "create",
+    id: 2,
+    kind: "document",
+    name: "Checklist",
+    text: "4. Four\n5. Five\n\n- [x] Done\n- [ ] More\n\n![Example image](https://example.invalid/ignore.png)\n\n[Bad](javascript:void)\n",
+  });
+  await click(page, "Checklist");
+  const article = page.locator("#document article");
+  await article.waitFor();
+  const html = (await api(token, { op: "state", id })).html;
+  assert.equal(await article.locator("ol").getAttribute("start"), "4", html);
+  assert.match(await article.innerText(), /☑\s*Done/);
+  assert.match(await article.innerText(), /☐\s*More/);
+  assert.match(await article.innerText(), /Example image/);
+  assert.equal(await article.locator("input,img,a[href],s<truncated omitted_approx_tokens="2938" />nally {
+    busy = false;
+    if (item() && !$("#composer").hidden) renderComposer(item());
+  }
+}
+$("#composer").onsubmit = (e) => {
+  e.preventDefault();
+  run(send);
+};
+prompt.onkeydown = (e) => {
+  if (!$("#mentions").hidden && !e.isComposing) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      clearSuggestions();
+      return;
+    }
+    if (["ArrowUp", "ArrowDown"].includes(e.key)) {
+      e.preventDefault();
+      highlight(e.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if (e.key === "Tab" || e.key === "Enter") {
+      e.preventDefault();
+      run(() => selectSuggestion(highlighted));
+      return;
+    }
+  }
+  if (
+50:    modelCatalog: str = ""
+51:    inheritedModel: str = ""
+68:    folder: str = ""
+104:        out.modelCatalog = model_catalog(rt)
+116:    plan_actions(mut out, rt.db, who, idx, rt.cfg.folder)
+124:        out.folder = settings(rt.db, id, rt.cfg.folder).folder
+128:            out.inheritedModel = parentSettings.model.clone()
+194:fn presence(mut rt: Runtime, who: u64, id: u64, frame: str, now: u64) {
+239:    folder: str = ""
+241:    inheritedModel: str = ""
+247:// Include only the caller's visible projection. Unrelated presence and
+264:        out.folder = db.places[i].folder.clone()
+269:            out.inheritedModel = parentSettings.model.clone()
+333:    let base = settings(rt.db, a.id, rt.cfg.folder).folder
+334:    if !a.folder.is_empty() && a.folder != base { fail conflict("The project folder changed. Reopen search.") }
+213:const worker = (p) => state.work && p?.role >= 2 && p.active;
+3609:async function widgetSend(p, text, alive) {
+3663:    send: widgetSend,
+6acb8ac Merge commit 'd811569' into fix/web-reviewed-prompts
+cf3c719 fix(web): scope queued sends and live controls to their original turn
+8849ed5 fix(web): bind access changes to the reviewed sharing panel
+
+[10] tool exec call: await eval(load("run"))(`sed -n '618,659p' web/app.js; sed -n '88,147p;194,212p' src/views.blood; rg -n 'fn settings|fn options' src; sed -n '2082,2200p' tests/browser.mjs; rg -n 'function dialog|function askWidget|function api|function sizePrompt' web/app.js; cat package.json | head -65; ls /private/tmp/bw66.PVOkSk/web-probe`)
+
+[11] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+    pendingSend &&
+    (lost(pendingSend.body.id) ||
+      (machine && !["message", "request"].includes(pendingSend.op)) ||
+      pendingSend.body.files.some(inaccessible))
+  )
+    pendingSend = null;
+  clearSuggestions();
+  // Search and sharing dialogs may contain data from several rows. A widget
+  // editor has one explicit source, so a change elsewhere cannot discard it.
+  if (!widgetDraft || reduced.has(widgetDraft.id)) {
+    widgetDraft = null;
+    modal.close();
+    modal.replaceChildren();
+    modalSubmit = null;
+  }
+  const revoked = lost(selected);
+  if (machine || revoked) {
+    closePanel();
+    if (revoked) {
+      stopWidget();
+      edit = null;
+      setHTML($("#document"), "");
+    }
+    setHTML($("#transcript"), "");
+    $("#updates").textContent = "";
+    model = level = "";
+    overrides = {};
+    promptReview = null;
+  }
+  if (revoked || (machine && mode !== "message" && mode !== "request")) {
+    prompt.value = "";
+    attachments = [];
+    setHTML($("#attachment"), "");
+  } else attachments = prune(attachments);
+  return revoked;
+}
+function renderWarning() {
+  const warning = $("#warning");
+  const messages = [];
+  if (!connected) messages.push("Connection interrupted. Retrying…");
+  if (state?.failed)
+    messages.push("Changes are in memory. Could not write to disk. Retrying…");
+    }
+    row
+}
+
+// Deliberately project fields. Never serialize Site, Job, Person or Ticket over HTTP.
+fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0) -> Snapshot fails { Problem } {
+    let u = person(rt.db, who)?
+    let work = has_work(rt.db, who)
+    let out = Snapshot { revision: rt.revision, who, name: rt.db.people[u].name.clone(), work, failed: rt.failed }
+    out.publicHos<truncated omitted_approx_tokens="1685" />t.id, id);
+  assert.equal(sent.name, "second/alternative");
+  assert.equal(sent.cursor, "medium");
+  assert.equal(sent.model, "");
+  assert.equal(sent.thinking, "");
+  await page.locator(".entry.assistant").waitFor();
+  assert.equal(requests.length, 1);
+});
+
+269:function dialog(title, html, onSubmit = null, wide = false) {
+328:async function api(op, body = {}) {
+824:function sizePrompt() {
+3548:function askWidget(title, text, accept) {
+{
+  "name": "bloodwaffle-web",
+  "private": true,
+  "description": "Locally served terminal assets and integration tests for Bloodwaffle",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "build": "node scripts/build.mjs",
+    "build:mac": "sh scripts/mac.sh --build-cli",
+    "test:browser": "node --test tests/browser.mjs",
+    "format:check": "prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' package.json",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "devDependencies": {
+    "@actions/expressions": "0.3.62",
+    "playwright": "1.63.0",
+    "prettier": "3.10.3",
+    "yaml": "2.9.1"
+  }
+}
+75-chromium.log
+75-server.log
+75-webkit.log
+77-chromium.log
+77-webkit.log
+77blank.log
+77fix-chromium.log
+77fix-server.log
+77fix-webkit.log
+78-chromium.log
+78-red.log
+78-server.log
+78-webkit.log
+78all-chromium.log
+78all-webkit.log
+78draft-chromium.log
+78draft-webkit.log
+78final-chromium.log
+78final-webkit.log
+78new-chromium.log
+78new-webkit.log
+after-chromium.log
+after-webkit.log
+after.mjs
+baseline.mjs
+chromium.log
+failure-setup.png
+final-errors-chromium.log
+final-errors-webkit.log
+final-errors.mjs
+fixture.mjs
+node_modules
+observe.mjs
+policy.png
+qa.mjs
+setup.png
+sharing-desktop.png
+sharing-mobile.png
+verify-chromium.log
+verify-webkit.log
+webkit.log
+
+[12] tool exec call: await eval(load("run"))(`sed -n '127,236p' src/workers.blood; sed -n '258,310p;823,837p;3546,3588p' web/app.js; rg -n 'defaults\\b' src | head -20; rg -n 'rr|promptReview|trackPrompt' web/app.js | grep -E "promptReview|trackPrompt"`)
+
+[13] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+    let current = id
+    for _ in 0..db.places.len() {
+        let .Ok(i) = try locate(db, current) else { break }
+        let p = db.places[i]
+        if p.plan.active { out.planning = true }
+        if !out.coding.own && p.coding.own { out.coding = p.coding }
+        if out.folder.is_empty() && !p.folder.is_empty() {
+            out.folder = p.folder.clone()
+            out.trusted = p.trusted
+        }
+        if out.model.is_empty() { out.model = p.model.clone() }
+        if out.thinking.is_empty() { out.thinking = p.thinking.clone() }
+        if !p.instructions.is_empty() { out.instructions = "${p.instructions}\n${out.instructions}" }
+        current = p.parent
+        if current == 0 { break }
+    }
+    if out.folder.is_empty() { out.folder = fallback.clone() }
+    out
+}
+
+// Planning constrains execution only. Never persist its temporary limits
+// in the owner's coding settings when the form is saved during a plan.
+fn settings(db: Site, id: u64, fallback: str) -> Settings {
+    let out = inherited_settings(db, id, fallback)
+    if out.planning {
+        out.coding.write = false
+        out.coding.edit = false
+        out.coding.bash = false
+    }
+    out
+}
+
+fn can_run(db: Site, who: u64, id: u64) -> bool {
+    has_work(db, who) && access(db, who, id) >= PARTICIPATE && active(db, id)
+}
+
+fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Answer needs { Native, std.sys.Fs } fails { Problem } {
+    if !can_run(rt.db, who, a.id) { fail denied() }
+    let previous = replay_send(rt.db, who, a, now)?
+    if previous is .Some(result) { return result }
+    let db = rt.db.clone()
+    let id = a.id
+    let i = locate(db, id)?
+    if db.places[i].kind != "session" {
+        if a.op != "prompt" && a.op != "plan" { fail invalid("Choose a session.<truncated omitted_approx_tokens="1595" />e) => {
+    if (
+      !armed ||
+      e.submitter !== control ||
+      !document.hasFocus() ||
+      document.hidden ||
+      !modal.open ||
+      navigation
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    armed = false;
+  });
+src/server.blood:68:        if (cmd.op == "create" || cmd.op == "defaults") && !cmd.folder.is_empty() {
+src/server.blood:74:        if cmd.op == "defaults" {
+src/server.blood:98:        "retire" | "work" | "block" | "member" | "grant" | "inherit" | "archive" | "privacy" | "defaults" => { rt.reviews.epoch += 1; rt.scans.epoch += 1 }
+src/model.blood:450:        "edit" | "rename" | "archive" | "privacy" | "defaults" => {
+src/model.blood:451:            let admin = a.op == "privacy" || a.op == "defaults"
+src/model.blood:454:            if a.id == ROOT && a.op != "defaults" { fail denied() }
+src/model.blood:467:                "defaults" => {
+src/project.blood:194:test "template placeholders, defaults and Unicode arguments are data" {
+src/storage.blood:89:// The decoder accepts missing defaults and ignores extra keys. Allow
+167:  promptReview = null,
+434:  promptReview = null;
+645:    promptReview = null;
+702:            promptReview,
+754:      promptReview = drafts.get(selected)?.promptReview || null;
+825:  trackPrompt();
+1113:  trackPrompt();
+1554:function trackPrompt() {
+1555:  if (!prompt.value && !attachments.length) promptReview = null;
+1557:    !promptReview &&
+1563:    promptReview = destination(state, overrides);
+1577:  if (!promptReview || JSON.stringify(promptReview) === JSON.stringify(current))
+1595:      promptReview = current;
+2595:  if (promptReview) {
+2597:    promptReview.name = choice.name;
+2598:    if (overrides.thinking !== undefined) promptReview.cursor = choice.cursor;
+3401:      if (promptReview)
+3402:        promptReview.cursor = destination(state, overrides).cursor;
+
+[14] tool exec call: await eval(load("run"))(`sed -n '460,493p' src/model.blood; sed -n '1080,1122p;2557,2608p' web/app.js; sed -n '187,244p' tests/browser.mjs; rg -n 'entry\\.user|kind === "user"|kind === "prompt"' tests/browser.mjs | head -15`)
+
+[15] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+                    let prior = Edition { version: a.version, time: db.places[i].updated, text: db.places[i].text.clone() }
+                    db.places[i].editions.push(prior)
+                    db.places[i].text = a.text.clone()
+                    db.places[i].version += 1
+                }
+                "rename" => db.places[i].name = clean_name(a.name)?
+                "privacy" => db.places[i].isolated = a.flag
+                "defaults" => {
+                    if who != OWNER { fail denied() }
+                    validate_model(a.model ?? "", a.thinking ?? "")?
+                    if a.text.len() > 32768 { fail invalid("Instructions exceed 32 KiB.") }
+                    db.places[i].instructions = a.text.clone()
+                    db.places[i].model = a.model.clone() ?? ""
+                    db.places[i].thinking = a.thinking.clone() ?? ""
+                    if db.places[i].kind == "project" {
+                        db.places[i].folder = a.folder.clone()
+                        db.places[i].trusted = !a.folder.is_empty() && a.flag
+                    }
+                }
+                _ => db.places[i].archived = a.flag
+            }
+            db.places[i].updated = now
+            return Answer { id: a.id, version: db.places[i].version }
+        }
+        _ => fail invalid("Unknown action.")
+    }
+    Answer { id: a.id }
+}
+
+test "the place cap counts archived items but lets existing items change" {
+    let db = fresh("Owner", "/work", 1)
+    while db.places.len() < 4096 {
+        let id = mint(mut db)
+        db.places.push(Place { id, parent: 2, name: "Archived", kind: "session", archived: true })
+  hint.hidden = !hint.textContent;
+}
+function composerStatus(p) {
+  if (p.running) return '<span class="status b<truncated omitted_approx_tokens="843" />f");
+    await click(a, "Back");
+    await a.locator('[data-act="commit"]').click();
+    await a.locator('[data-act="patch"][data-id="note.txt"]').click();
+    await a.locator(".added").filter({ hasText: "+Old line" }).waitFor();
+    await click(a, "Terminal");
+    await a.locator(".xterm-screen").waitFor();
+    await a.keyboard.type("echo testing");
+    await a.keyboard.press("Enter");
+    await a.waitForTimeout(350);
+    await snap(a, "terminal");
+    await click(a, "Close panel");
+    await click(a, "Welcome");
+    await click(a, "Edit");
+    await a.getByLabel("Edit document").fill("# Changed notes\n\nTeam ready.");
+    await click(a, "Save");
+    await click(b, "Show sidebar");
+    await click(b, "Welcome");
+    await b.getByText("Team ready.").waitFor();
+    assert.equal(await btn(b, "Edit").count(), 1);
+    await click(a, "Workspace");
+    await click(a, "Default model");
+    await click(a, "localtest/test-model");
+    await a.locator("#prompt").fill("Another session");
+    await click(a, "Send");
+    await a.getByText("from Bloodwaffle", { exact: true }).waitFor();
+    await a.keyboard.press("Control+k");
+    await a
+      .getByRole("combobox", { name: "Search", exact: true })
+      .fill("Changed notes");
+    await a
+      .locator("#results button")
+      .filter({ hasText: "Changed notes" })
+      .first()
+      .click();
+    await a.locator("#document h1").waitFor();
+    await click(a, "Version history");
+    await a.getByRole("button", { name: /Revision 1 ·/ }).click();
+    assert.match(
+      await a.getByLabel("Previous version").inputValue(),
+      /Welcome to Bloodwaffle/,
+    );
+    await click(a, "Close");
+    await click(a, "Workspace options");
+    await click(a, "New widget");
+    await a
+      .getByRole("textbox", { name: "Name", exact: true })
+      .fill("Launch checks");
+
+[16] tool exec call: await eval(load("run"))(`sed -n '234,265p' src/workers.blood; rg -n 'kind.*prompt|kind.*user' tests/server.test.mjs | head`)
+
+[17] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+    let input = prepare_prompt(rt, who, a, prompt)?
+    if a.op == "approve" {
+        let _ = append_event(mut db, i, "notice", who, name, "Approved the request to run the agent.", now)
+    } else if a.op == "approve-plan" {
+        let _ = append_event(mut db, i, "notice", who, name, "Approved plan version ${a.version} for implementation.", now)
+    } else {
+        let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label)
+    }
+    if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
+    let model = choose_model(rt, opts.model)?
+    // Native clients display the effective provider before sending. A
+    // concurrent settings or endpoint change requires another review.
+    if a.kind == "reviewed-model" && (a.token != model_catalog(rt) || a.name != model.name ||
+        a.cursor != opts.thinking || a.folder != opts.folder) {
+        fail conflict("The provider, thinking level or project changed. Review the current settings before sending.")
+    }
+    check_thinking(model, opts.thinking)?
+    let recovery = db.places[i].recovery.clone()
+    let baseline = db.places[i].baseline.clone()
+    db.places[i].baseline = Sample {}
+    let inspection = if opts.coding.read && (!db.places[i].observed.is_empty() || baseline.root == opts.folder) {
+        InspectionKind.Drift
+    } else { InspectionKind.Idle }
+    db.places[i].journal = TurnJournal { active: true }
+    let activeFrom = db.places[i].conversation.len()
+    db.places[i].conversation.push(input.message)
+    db.places[i].running = true
+    remember_send(mut db, who, a, Answer { id }, now)
+    save(db, rt.cfg.dir)?
+    rt.db = move db
+    rt.contentCache = ContentCache {}
+    // Every turn above appends a newly minted event. Include the instance
+563:    (await call("state", { id })).events.filter((e) => e.kind === "prompt")
+982:  assert.match(r.events.find((e) => e.kind === "prompt").detail, /scratch.txt/);
+985:  assert.equal(shared.events.find((e) => e.kind === "prompt").text, "check");
+3900:  assert.equal(first.events.filter((e) => e.kind === "prompt").length, 1);
+
+[18] tool exec call: await eval(load("patch"))(`*** Begin Patch
+*** Update File: tests/browser.mjs
+@@
+   await btn(page, "Default model").waitFor();
+   assert(await btn(page, "high").isVisible());
++  await page.locator("#prompt").fill("Use my explicit thinking level");
++  const response = apiResponse(page, "prompt");
++  await click(page, "Send");
++  const sent = (await response).request().postDataJSON();
++  assert.equal(sent.thinking, "high");
++  assert.equal(sent.cursor, "high");
++  assert.ok(!("model" in sent));
++  await page.locator(".entry.assistant").waitFor();
+@@
+   const accept = btn(page, "Run request");
+   await accept.waitFor();
++  const target = await api(token, { op: "state", id });
++  const summary = await page.getByRole("dialog").innerText();
++  assert.ok(summary.includes(target.folder));
++  assert.ok(summary.includes(target.models[0]));
+   await page.locator("#dialogForm").evaluate((form) => form.requestSubmit());
+@@
+   assert.equal(requests.length, 0);
++  const response = apiResponse(page, "prompt");
+   await accept.click();
++  const signed = (await response).request().postDataJSON();
++  assert.equal(signed.kind, "reviewed-model");
++  assert.equal(signed.name, target.models[0]);
++  assert.equal(signed.token, target.modelCatalog);
++  assert.equal(signed.folder, target.folder);
++  assert.equal(signed.cursor, "");
++  assert.ok(signed.requestId);
+@@
+ test("a gateway timeout retains the committed prompt's request id", async (t) => {
+@@
+-      sends.push(body);
++      sends.push(route.request().postData());
+@@
+-  assert.deepEqual(sends[0], sends[1]);
++  assert.equal(sends[0], sends[1]);
++  const first = JSON.parse(sends[0]);
++  assert.equal(first.kind, "reviewed-model");
++  assert.ok(first.token && first.requestId);
+   assert.equal(requests.length, 1);
++  const id = Number(page.url().split("#")[1]);
++  const prompts = async () =>
++    (await api(token, { op: "state", id })).events.filter((e) => e.kind === "prompt");
++  assert.equal((await prompts()).length, 1);
++  await page.locator("#prompt").fill("Exactly once");
++  await click(page, "Send");
++  await page.locator(".entry.assistant").nth(1).waitFor();
++  assert.equal(sends.length, 3);
++  assert.notEqual(first.requestId, JSON.parse(sends[2]).requestId);
++  assert.equal((await prompts()).length, 2);
+*** End Patch`)
+await eval(load("check"))(`node --test --test-name-pattern='widget requests|saved options|gateway timeout' tests/browser.mjs`)
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3e6-6fb2-7fd3-9a16-a2ecf866f5c0
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_BINARY=/private/tmp/bw66.PVOkSk/catalog/bloodwaffle BW_WEB=\"$PWD/web\" probe=/private/tmp/bw66.PVOkSk/web-probe\nnode --test --test-name-pattern='widget requests|saved options|gateway timeout' tests/browser.mjs"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/web-review",
+  "environment_id": "local",
+  "justification": "Can I run the isolated Bloodwaffle regression checks outside the sandbox so Chromium and WebKit can launch and reach their disposable loopback fixtures?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
