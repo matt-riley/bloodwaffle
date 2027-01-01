@@ -2371,7 +2371,6 @@ const audienceLabel = (p) =>
     review: "Review · Inspect",
     choose: "Choose audience",
   })[mode];
-// Name both sides and the recipient before any changed content can leave.
 function reviewHint() {
   const { model } = destination(state, overrides);
   return (
@@ -3886,7 +3885,7 @@ async function send(original = null) {
     }
     attachmentStatus("");
     if (sentPrompt) attachments = [];
-    // Each changes review is chosen for one task.
+    // Stay read-only until the person picks a mode that can edit.
     if (mode === "review") mode = "inspect";
     saveTabDrafts();
     sizePrompt();

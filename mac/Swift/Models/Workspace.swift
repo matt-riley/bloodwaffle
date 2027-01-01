@@ -356,11 +356,15 @@ package enum Audience: String, Codable {
     package var isInspect: Bool { self == .inspect || self == .review || self == .requestInspect || self == .steerInspect }
     package var duringTurn: Bool { self == .steer || self == .steerInspect || self == .followUp }
 
+    package static func reviewNotice(_ model: String?) -> String {
+        "Review · HEAD to working tree · Selected changes may reach \(model ?? "the chosen model") · Read-only tools"
+    }
+
     package var hint: String {
         switch self {
         case .agent: "Everyone in the session can read your prompt. Session history may reach the provider."
         case .inspect, .steerInspect: "Read-only inspection. Writes, edits and Bash are disabled. No plan document is created."
-        case .review: "Compares HEAD with staged, unstaged and untracked changes together. Selected content may reach the chosen model. Writes, edits and Bash are disabled."
+        case .review: Self.reviewNotice(nil) + ". Staged, unstaged and untracked changes are compared together. Everyone in the session can read your prompt. Writes, edits and Bash are disabled."
         case .team: "Everyone in the session can read this message. It isn’t sent as a prompt. Session history may reach the provider later."
         case .request: "Everyone in the session can read this request. Someone with machine access must approve it."
         case .requestInspect: "Everyone in the session can read this request. Someone with machine access must approve read-only inspection (writes, edits and Bash disabled)."

@@ -769,6 +769,9 @@ async function streamingStore(t, suite) {
     !turns.at(-1).tools.includes("write") &&
       !turns.at(-1).tools.includes("bash"),
   );
+  assert.equal(prompts.pop(), "Review once");
+  assert.ok(turns.at(-2).tools.includes("review_changes"));
+  assert.ok(!turns.at(-2).tools.includes("write"));
   assert.ok(!prompts.includes("Team suggestion"));
   assert.equal(prompts.length, planning + 10);
   assert.deepEqual(prompts.slice(-4), [

@@ -96,5 +96,16 @@ extension NativeIntegration {
         precondition(!store.canResend(unsent) && !store.busy && store.detail?.current?.running == false)
         let history = try await api.read(id: session.id, frame: "delivery", revision: 0, instance: "")
         precondition(history?.0.events.filter { $0.text == "Unsent after abort" }.count == 1)
+        // A review covers one prompt, and the next one stays read-only.
+        store.discardComposer()
+        store.chooseMode(.review)
+        precondition(store.draft?.audience == .review)
+        store.draft?.text = "Review once"
+        await store.send()
+        try await eventually("reviewed once") {
+            store.detail?.current?.running == false && store.detail?.events.contains { $0.text == "Review once" } == true
+        }
+        precondition(store.detail!.events.contains { $0.detail.contains("Reviewing HEAD to working tree") })
+        precondition(store.draft?.audience == .inspect && store.draft?.text == "")
     }
 }

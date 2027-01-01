@@ -1370,7 +1370,7 @@ package final class WorkspaceStore {
             }
             drafts[item.id]?.text = ""
             drafts[item.id]?.plan = nil
-            // Each changes review is chosen for one task.
+            // Stay read-only until the person picks a mode that can edit.
             if current.audience == .review { drafts[item.id]?.audience = .inspect }
             messages?.record(nil, in: windowID, item: item.id)
             guard origin == navigation, selection == item.id else { return }

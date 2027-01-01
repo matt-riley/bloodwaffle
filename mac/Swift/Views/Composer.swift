@@ -183,8 +183,7 @@ struct Composer: View {
                 }
             }
             if draft.audience == .review {
-                // Name both sides and the recipient before content can leave.
-                Text("Review · HEAD to working tree · Selected changes may reach \(state.effectiveModel(draft.model) ?? "the chosen model") · Read-only tools")
+                Text(verbatim: Audience.reviewNotice(state.effectiveModel(draft.model)))
                     .font(textSize.metadata).foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
