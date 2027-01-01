@@ -1,0 +1,82 @@
+[46] assistant: I’ll trace the Intel test’s 180-second timeout through the CI command, Node wrapper and Swift fixtures, then check where diagnostics could distinguish a slow run from a hang.
+
+[57] tool exec call: await eval(load("sh"))("nl -ba tests/GitChanges.swift | sed -n '1,365p'; nl -ba tests/GitSyncIntegration.swift | sed -n '1,310p'",{max_output_tokens:5400})
+
+[71] assistant: The job log shows 212 of 213 tests passed. The failure landed at 180.44 seconds, matching the Node wrapper’s limit for the entire native store scenario. The wrapper discards the child’s termination signal, and Swift reports no intermediate progress. I’ll compare earlier Intel runs to see how much headroom that limit left.
+
+[95] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 3536)
+Total output lines: 221
+
+    89	        }
+    90	    }
+    91	
+    92	    // Keep this identity across tab selection, refreshes and paused Git work.
+    93	    // An edit changes a directory's ctime, so compare its birth time instead.
+    94	    struct TreeRoot: Sendable {
+    95	        let folder: String
+    96	        private let device: dev_t
+    97	        private let inode: ino_t
+    98	        private let birth: timespec
+    99	
+   100	        init?(_ folder: String) {
+   101	            var info = stat()
+   102	            guard folder.hasPrefix("/"), !folder.contains("\0"), lstat(folder, &info) == 0,
+   103	                  info.st_mode & S_IFMT == S_IFDIR else { return nil }
+   104	            self.folder = folder
+   105	            device = info.st_dev
+   106	            inode = info.st_ino
+   107	            birth = info.st_birthtimespec
+   108	        }
+   109	
+   110	        var current: Bool {
+   111	            guard let other = Self(folder) else { return false }
+   112	            return device == other.device && inode == other.inode &&
+   113	                birth.tv_sec == other.birth.tv_sec && birth.tv_nsec == other.birth.tv_nsec
+   114	        }
+   115	    }
+   116	
+   117	    enum TreeStatus { case live, manual, invalidated }
+   118	
+   119	    // An open Git review also needs new paths and edits in subdirectories
+   120	    // for files that have never had a tab. A single directory-level event
+   121	    // stream invalidates that view without traversing the tree or reading
+   122	    // contents here. Keep the callback and teardown on the same serial queue.
+   123	    final class TreeEvents {
+   124	        let channel = AsyncStream<TreeStatus>.makeStream(bufferingPolicy: .buffering<truncated omitted_approx_tokens="1243" />(Command(op: "hold-revoke", id: reviewed.id))
+    82	        let revoking = second.accountAction(.revoke(reviewed))!
+    83	        precondition(second.busy && second.accountAction(.reload) == nil)
+    84	        _ = try await api.perform(Command(op: "release-revoke"))
+    85	        _ = try await revoking.value
+    86	        precondition(!second.busy && thirdStore.expired && thirdStore.snapshot == nil && !second.expired)
+    87	        do {
+    88	            _ = try await second.accountAction(.revoke(reviewed))!.value
+    89	            preconditionFailure("A stale device list was accepted.")
+    90	        } catch ClientError.rejected(let message) { precondition(message.contains("list of devices changed")) }
+    91	        let fourthLink = try await other.api.issueLink(.login, id: who, stamp: nil, host: "")
+    92	        let fourth = try await WorkspaceAPI.connect(fourthLink, name: "")
+    93	        let fourthStore = WorkspaceStore(api: fourth.api)
+    94	        defer { fourthStore.close() }
+    95	        fourthStore.select(id)
+    96	        try await eventually("new sign-in") { fourthStore.detail?.selected == id }
+    97	        do {
+    98	            _ = try await third.api.devices()
+    99	            preconditionFailure("Revoked device retained access")
+   100	        } catch ClientError.expired {}
+mac/Swift/Services/WorkspaceAPI.swift:182:        return try await within(responses.policy.reviewTime) {
+mac/Swift/Services/WorkspaceAPI.swift:270:        return try await within(responses.policy.reviewTime) {
+mac/Swift/Services/GitChild.swift:8:    enum Stop: String, Error { case cancelled, timeout = "timed out" }
+mac/Swift/Services/GitChild.swift:25:        self.timeout = timeout
+mac/Swift/Services/WorkspaceResponses.swift:9:    var reviewTime: Duration = .seconds(55)
+ 5 files changed, 473 insertions(+), 95 deletions(-)
+
+[96] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[97] assistant: The strongest explanation is the **180-second limit on the combined Swift scenario** at `tests/native.mjs:557`. Intel took 167.29 seconds on #256 before the expanded Git, watcher and editor tests. Both #273 and #276 hit 180.4 seconds. No specific deadlock was established.
+
+Split `verifyGitChanges` and `verifyGitSync` at `tests/NativeIntegration.swift:618–619` into independent fixtures with their own deadlines. Keep the agent commit test in the original scenario. Record credential-free phase markers and preserve child termination metadata at `tests/native.mjs:565`.
+
+Read-only review completed. No files changed or tests rerun.
