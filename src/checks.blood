@@ -1,21 +1,31 @@
 namespace bloodwaffle
 
+fn tool_config_kind(path: str) -> str {
+    let name = std.text.lower(command_name(path))
+    if name == "tsconfig.json" { return "tsconfig" }
+    if name.starts_with("tsconfig.") && name.ends_with(".json") { return "tsconfig_named" }
+    match name {
+        ".eslintrc" | ".eslintrc.json" | ".eslintrc.yml" | ".eslintrc.yaml" => "eslint"
+        "biome.json" | "biome.jsonc" => "biome"
+        ".prettierrc" | ".prettierrc.json" | ".prettierrc.yml" | ".prettierrc.yaml" => "prettier"
+        "clippy.toml" | ".clippy.toml" => "clippy"
+        "rustfmt.toml" | ".rustfmt.toml" => "rustfmt"
+        "ruff.toml" | ".ruff.toml" => "ruff"
+        "mypy.ini" => "mypy"
+        "pyrightconfig.json" => "pyright"
+        ".flake8" => "flake8"
+        "stylua.toml" | ".stylua.toml" => "stylua"
+        "selene.toml" => "selene"
+        _ => ""
+    }
+}
+
 fn static_only_file(path: str) -> bool {
     let lower = std.text.lower(path)
     if lower.ends_with(".d.ts") || lower.ends_with(".d.mts") || lower.ends_with(".d.cts") || lower.ends_with(".pyi") {
         return true
     }
-    let name = std.text.lower(command_name(path))
-    if name == "tsconfig.json" || (name.starts_with("tsconfig.") && name.ends_with(".json")) { return true }
-    match name {
-        ".eslintrc" | ".eslintrc.json" | ".eslintrc.yml" | ".eslintrc.yaml" |
-        "biome.json" | "biome.jsonc" | "pyrightconfig.json" |
-        "ruff.toml" | ".ruff.toml" | "mypy.ini" | ".flake8" |
-        "clippy.toml" | ".clippy.toml" | "rustfmt.toml" | ".rustfmt.toml" |
-        "stylua.toml" | ".stylua.toml" | "selene.toml" |
-        ".prettierrc" | ".prettierrc.json" | ".prettierrc.yml" | ".prettierrc.yaml" => true
-        _ => false
-    }
+    !tool_config_kind(path).is_empty()
 }
 
 fn code_file(path: str) -> bool {
@@ -61,32 +71,34 @@ fn simple_path(path: str) -> bool {
 
 fn check_language(path: str) -> str {
     let name = command_name(path)
-    let lower = std.text.lower(name)
-    if lower == "tsconfig.json" || (lower.starts_with("tsconfig.") && lower.ends_with(".json")) { return "TypeScript" }
-    if lower.ends_with(".pyi") { return "Python" }
+    if std.text.lower(name).ends_with(".pyi") { return "Python" }
     match name {
         "package.blood" | "package.lock" => "Blood"
-        "Cargo.toml" | "Cargo.lock" | "clippy.toml" | ".clippy.toml" | "rustfmt.toml" | ".rustfmt.toml" => "Rust"
+        "Cargo.toml" | "Cargo.lock" => "Rust"
         "go.mod" | "go.sum" => "Go"
-        "package.json" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" |
-        ".eslintrc" | ".eslintrc.json" | ".eslintrc.yml" | ".eslintrc.yaml" |
-        "biome.json" | "biome.jsonc" | ".prettierrc" | ".prettierrc.json" | ".prettierrc.yml" | ".prettierrc.yaml" => "JavaScript"
-        "requirements.txt" | "pyproject.toml" | "pyrightconfig.json" | "ruff.toml" | ".ruff.toml" | "mypy.ini" | ".flake8" => "Python"
-        "stylua.toml" | ".stylua.toml" | "selene.toml" => "Lua"
+        "package.json" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" => "JavaScript"
+        "requirements.txt" | "pyproject.toml" => "Python"
         _ => language(path)
     }
 }
 
-fn is_named_tsconfig(path: str) -> bool {
-    let lower = std.text.lower(command_name(path))
-    lower != "tsconfig.json" && lower.starts_with("tsconfig.") && lower.ends_with(".json")
+fn exec_start(words: Vec<str>) -> u64 {
+    let n = words.len()
+    if n >= 3 && words[0] == "pnpm" && words[1] == "exec" { return 2 }
+    if n >= 2 && words[0] == "npx" { return 1 }
+    0
+}
+
+fn pkg_script(words: Vec<str>, name: str) -> bool {
+    let n = words.len()
+    if n != 2 && (n != 3 || words[1] != "run") { return false }
+    if words[0] != "npm" && words[0] != "pnpm" && words[0] != "yarn" && words[0] != "bun" { return false }
+    words[n - 1] == name
 }
 
 fn tsc_selects_config(words: Vec<str>, rel: str) -> bool {
     let n = words.len()
-    let start: u64 = if n >= 3 && words[0] == "pnpm" && words[1] == "exec" { 2 }
-        else if n >= 2 && words[0] == "npx" { 1 }
-        else { 0 }
+    let start = exec_start(words)
     if n != start + 4 || words[start] != "tsc" { return false }
     let a = words[start + 1]
     let b = words[start + 2]
@@ -107,6 +119,63 @@ fn check_hint(path: str, files: Vec<str>) -> str {
     if path.ends_with(".sh") || path.ends_with(".bash") { return "bash -n $path" }
     let command = ""
     let scope = ""
+    let config = tool_config_kind(path)
+    if !config.is_empty() {
+        match config {
+            "tsconfig" => { scope = directory(path); command = "tsc --noEmit -p tsconfig.json" }
+            "tsconfig_named" => { scope = directory(path); command = "tsc --noEmit -p ${command_name(path)}" }
+            "eslint" => {
+                let pkgScope = scope_for(files, path, "package.json")
+                if !pkgScope.is_empty() || files.contains("package.json") {
+                    scope = pkgScope
+                    command = "npm run lint"
+                }
+            }
+            "biome" => {
+                let pkgScope = scope_for(files, path, "package.json")
+                if !pkgScope.is_empty() || files.contains("package.json") {
+                    scope = pkgScope
+                    command = "npm run lint"
+                } else {
+                    scope = directory(path)
+                    command = "biome check ."
+                }
+            }
+            "prettier" => {
+                let pkgScope = scope_for(files, path, "package.json")
+                if !pkgScope.is_empty() || files.contains("package.json") {
+                    scope = pkgScope
+                    command = "npm run format:check"
+                } else {
+                    scope = directory(path)
+                    command = "prettier --check ."
+                }
+            }
+            "clippy" => {
+                let rustScope = scope_for(files, path, "Cargo.toml")
+                if !rustScope.is_empty() || files.contains("Cargo.toml") {
+                    scope = rustScope
+                    command = "cargo clippy"
+                }
+            }
+            "rustfmt" => {
+                let rustScope = scope_for(files, path, "Cargo.toml")
+                if !rustScope.is_empty() || files.contains("Cargo.toml") {
+                    scope = rustScope
+                    command = "cargo fmt --check"
+                }
+            }
+            "ruff" => { scope = directory(path); command = "ruff check ." }
+            "mypy" => { scope = directory(path); command = "mypy ." }
+            "pyright" => { scope = directory(path); command = "pyright" }
+            "flake8" => { scope = directory(path); command = "flake8" }
+            "stylua" => { scope = directory(path); command = "stylua --check ." }
+            "selene" => { scope = directory(path); command = "selene ." }
+            _ => {}
+        }
+        if scope.is_empty() || command.is_empty() { return command }
+        return "cd $scope && $command"
+    }
     let staticOnly = static_only_file(path)
     match check_language(path) {
         "Blood" => { command = "blood test"; scope = scope_for(files, path, "package.blood") }
@@ -119,38 +188,27 @@ fn check_hint(path: str, files: Vec<str>) -> str {
         }
         "Lua" => command = "luac -p $path"
         "TypeScript" => {
-            if is_named_tsconfig(path) {
-                scope = directory(path)
-                command = "tsc --noEmit -p ${command_name(path)}"
-            } else if std.text.lower(command_name(path)) == "tsconfig.json" {
-                scope = directory(path)
-                command = "tsc --noEmit -p tsconfig.json"
+            let pkgScope = scope_for(files, path, "package.json")
+            if !staticOnly && (!pkgScope.is_empty() || files.contains("package.json")) {
+                scope = pkgScope
+                command = "npm test"
             } else {
-                let pkgScope = scope_for(files, path, "package.json")
-                if !staticOnly && (!pkgScope.is_empty() || files.contains("package.json")) {
-                    scope = pkgScope
-                    command = "npm test"
-                } else {
-                    scope = scope_for(files, path, "tsconfig.json")
-                    if !scope.is_empty() || files.contains("tsconfig.json") { command = "tsc --noEmit -p tsconfig.json" }
-                }
+                scope = scope_for(files, path, "tsconfig.json")
+                if !scope.is_empty() || files.contains("tsconfig.json") { command = "tsc --noEmit -p tsconfig.json" }
             }
         }
         "JavaScript" => {
             let pkgScope = scope_for(files, path, "package.json")
-            if staticOnly {
-                if !pkgScope.is_empty() || files.contains("package.json") {
-                    scope = pkgScope
-                    command = "npm run lint"
-                }
-            } else if dependency_file(path) || !pkgScope.is_empty() || files.contains("package.json") {
+            if dependency_file(path) || !pkgScope.is_empty() || files.contains("package.json") {
                 scope = pkgScope
                 command = "npm test"
             } else if !path.ends_with(".jsx") { command = "node --check $path" }
         }
         "Python" => {
             let pyScope = scope_for(files, path, "pyproject.toml")
-            if !staticOnly && (dependency_file(path) || !pyScope.is_empty() || files.contains("pyproject.toml")) {
+            if std.text.lower(path).ends_with(".pyi") {
+                command = "python -m py_compile $path"
+            } else if !staticOnly && (dependency_file(path) || !pyScope.is_empty() || files.contains("pyproject.toml")) {
                 scope = pyScope
                 command = "python -m pytest"
             } else if !staticOnly && path.ends_with(".py") { command = "python -m py_compile $path" }
@@ -161,24 +219,21 @@ fn check_hint(path: str, files: Vec<str>) -> str {
     "cd $scope && $command"
 }
 
-fn strip_root_dir(path: str, is_test: bool) -> str {
+fn strip_source_root(dir: str) -> str {
+    if dir.is_empty() { return "" }
+    for root in ["src", "lib", "app", "pkg"] {
+        if dir == root { return "" }
+        if (try std.text.strip_prefix(dir, "$root/")) is .Ok(rest) { return rest.clone() }
+    }
+    dir.clone()
+}
+
+fn strip_test_dirs(path: str) -> str {
     let dir = directory(path)
     if dir.is_empty() { return "" }
-    if !is_test {
-        for root in ["src", "lib", "app", "pkg"] {
-            if dir == root { return "" }
-            if (try std.text.strip_prefix(dir, "$root/")) is .Ok(rest) { return rest.clone() }
-        }
-        return dir
-    }
     let kept: Vec<str> = []
-    let skippedRoot = false
     for part in dir.split("/") {
         if part == "tests" || part == "test" || part == "__tests__" || part == "spec" || part == "specs" { continue }
-        if kept.is_empty() && !skippedRoot && (part == "src" || part == "lib" || part == "app" || part == "pkg") {
-            skippedRoot = true
-            continue
-        }
         kept.push(part.clone())
     }
     std.text.join(kept, "/")
@@ -211,10 +266,11 @@ fn related_test(target: str, rel: str, python: bool, scope: str, files: Vec<str>
         if (language(file) != "JavaScript" && language(file) != "TypeScript") ||
             (name != "$stem.test" && name != "$stem.spec") { return false }
     }
-    let testDir = strip_root_dir(relative, true)
-    let sourceDir = strip_root_dir(rel, false)
-    if !testDir.is_empty() && testDir != sourceDir { return false }
-    if testDir == sourceDir { return true }
+    let testDir = strip_test_dirs(relative)
+    let sourceRawDir = directory(rel)
+    let sourceDir = strip_source_root(sourceRawDir)
+    if testDir == sourceRawDir || testDir == sourceDir { return true }
+    if !testDir.is_empty() { return false }
     // testDir is empty while sourceDir is non-empty: allow only if no other
     // source file in the same manifest scope shares this basename/stem.
     let stem = module_stem(source)
@@ -249,9 +305,12 @@ fn evidence_kind(command: str) -> str {
     if cmd.contains("py_compile ") || cmd.starts_with("node --check ") || cmd.starts_with("node -c ") ||
         cmd.starts_with("luac -p ") || cmd.starts_with("sh -n ") || cmd.starts_with("bash -n ") { return "syntax" }
     let words = std.text.split_whitespace(cmd)
-    if words.contains("lint") || words.contains("clippy") || words.contains("vet") ||
+    if words.contains("lint") || words.contains("clippy") || words.contains("vet") || words.contains("fmt") ||
+        words.contains("eslint") || words.contains("biome") || words.contains("prettier") ||
+        words.contains("format:check") || words.contains("ruff") || words.contains("flake8") ||
         cmd.starts_with("selene ") || cmd.starts_with("stylua ") { return "lint" }
-    if words.contains("tsc") || words.contains("typecheck") { return "static" }
+    if words.contains("tsc") || words.contains("typecheck") || words.contains("mypy") ||
+        words.contains("pyright") || words.contains("basedpyright") { return "static" }
     if words.contains("test") || words.contains("--test") || words.contains("pytest") || words.contains("vitest") ||
         words.contains("jest") || words.contains("mocha") || words.contains("unittest") || words.contains("busted") {
         return "project tests"
@@ -364,9 +423,106 @@ fn check_directory(path: str) -> str {
     if dir == "." { "" } else { std.text.strip_prefix(dir, "./") ?? dir.clone() }
 }
 
+fn checks_tool_config(config: str, words: Vec<str>, path: str, rel: str, scope: str, files: Vec<str>) -> bool {
+    let n = words.len()
+    let cmd = std.text.join(words, " ")
+    let dir = directory(path)
+    match config {
+        "tsconfig_named" => tsc_selects_config(words, rel)
+        "tsconfig" => tsc_selects_config(words, rel) || (scope == dir &&
+            (cmd == "tsc --noEmit" || cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit"))
+        "eslint" => {
+            let inPkg = scope == scope_for(files, path, "package.json") && (!scope.is_empty() || files.contains("package.json"))
+            if inPkg && pkg_script(words, "lint") { return true }
+            let s = exec_start(words)
+            if s >= n || words[s] != "eslint" { return false }
+            if scope == dir && n == s + 2 && words[s + 1] == "." { return true }
+            n == s + 4 && (words[s + 1] == "-c" || words[s + 1] == "--config") &&
+                (std.text.strip_prefix(words[s + 2], "./") ?? words[s + 2].clone()) == rel && words[s + 3] == "."
+        }
+        "biome" => {
+            let inPkg = scope == scope_for(files, path, "package.json") && (!scope.is_empty() || files.contains("package.json"))
+            if inPkg && (pkg_script(words, "lint") || pkg_script(words, "check")) { return true }
+            let s = exec_start(words)
+            if scope != dir || s + 1 >= n || words[s] != "biome" { return false }
+            let sub = words[s + 1]
+            (sub == "check" || sub == "lint" || sub == "ci") && (n == s + 2 || (n == s + 3 && words[s + 2] == "."))
+        }
+        "prettier" => {
+            let inPkg = scope == scope_for(files, path, "package.json") && (!scope.is_empty() || files.contains("package.json"))
+            if inPkg && pkg_script(words, "format:check") { return true }
+            let s = exec_start(words)
+            if s >= n || words[s] != "prettier" { return false }
+            if scope == dir && n == s + 3 && words[s + 1] == "--check" && words[s + 2] == "." { return true }
+            n == s + 5 && words[s + 1] == "--check" && words[s + 2] == "--config" &&
+                (std.text.strip_prefix(words[s + 3], "./") ?? words[s + 3].clone()) == rel && words[s + 4] == "."
+        }
+        "clippy" => scope == scope_for(files, path, "Cargo.toml") &&
+            (cmd == "cargo clippy" || cmd == "cargo clippy --workspace" || cmd == "cargo clippy --all-targets")
+        "rustfmt" => scope == scope_for(files, path, "Cargo.toml") &&
+            (cmd == "cargo fmt --check" || cmd == "cargo fmt -- --check")
+        "ruff" => {
+            let s: u64 = if n >= 3 && (words[0] == "python" || words[0] == "python3") && words[1] == "-m" && words[2] == "ruff" { 3 }
+                else if words[0] == "ruff" { 1 }
+                else { return false }
+            if scope == dir {
+                if s < n && words[s] == "check" && (n == s + 1 || (n == s + 2 && words[s + 1] == ".")) { return true }
+                if s + 1 < n && words[s] == "format" && words[s + 1] == "--check" &&
+                    (n == s + 2 || (n == s + 3 && words[s + 2] == ".")) { return true }
+            }
+            s + 2 < n && words[s] == "check" && words[s + 1] == "--config" &&
+                (std.text.strip_prefix(words[s + 2], "./") ?? words[s + 2].clone()) == rel &&
+                (n == s + 3 || (n == s + 4 && words[s + 3] == "."))
+        }
+        "mypy" => {
+            let s: u64 = if n >= 3 && (words[0] == "python" || words[0] == "python3") && words[1] == "-m" && words[2] == "mypy" { 3 }
+                else if words[0] == "mypy" { 1 }
+                else { return false }
+            if scope == dir && (n == s || (n == s + 1 && words[s] == ".")) { return true }
+            s + 1 < n && words[s] == "--config-file" &&
+                (std.text.strip_prefix(words[s + 1], "./") ?? words[s + 1].clone()) == rel &&
+                (n == s + 2 || (n == s + 3 && words[s + 2] == "."))
+        }
+        "pyright" => {
+            let s = exec_start(words)
+            if s >= n || (words[s] != "pyright" && words[s] != "basedpyright") { return false }
+            if scope == dir && (n == s + 1 || (n == s + 2 && words[s + 1] == ".")) { return true }
+            n == s + 3 && (words[s + 1] == "-p" || words[s + 1] == "--project") &&
+                (std.text.strip_prefix(words[s + 2], "./") ?? words[s + 2].clone()) == rel
+        }
+        "flake8" => {
+            let s: u64 = if n >= 3 && (words[0] == "python" || words[0] == "python3") && words[1] == "-m" && words[2] == "flake8" { 3 }
+                else if words[0] == "flake8" { 1 }
+                else { return false }
+            if scope == dir && (n == s || (n == s + 1 && words[s] == ".")) { return true }
+            s + 1 < n && words[s] == "--config" &&
+                (std.text.strip_prefix(words[s + 1], "./") ?? words[s + 1].clone()) == rel &&
+                (n == s + 2 || (n == s + 3 && words[s + 2] == "."))
+        }
+        "stylua" => {
+            if words[0] != "stylua" { return false }
+            if scope == dir && (cmd == "stylua --check ." || cmd == "stylua -c .") { return true }
+            if n == 5 && (words[1] == "--check" || words[1] == "-c") && (words[2] == "--config-path" || words[2] == "-f") &&
+                (std.text.strip_prefix(words[3], "./") ?? words[3].clone()) == rel && words[4] == "." { return true }
+            n == 5 && (words[1] == "--config-path" || words[1] == "-f") &&
+                (std.text.strip_prefix(words[2], "./") ?? words[2].clone()) == rel &&
+                (words[3] == "--check" || words[3] == "-c") && words[4] == "."
+        }
+        "selene" => {
+            if words[0] != "selene" { return false }
+            if scope == dir && cmd == "selene ." { return true }
+            n == 4 && words[1] == "--config" &&
+                (std.text.strip_prefix(words[2], "./") ?? words[2].clone()) == rel && words[3] == "."
+        }
+        _ => false
+    }
+}
+
 fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool {
     if words.is_empty() || !in_scope(path, scope) { return false }
     let rel = std.text.strip_prefix(path, "$scope/") ?? path.clone()
+    let config = tool_config_kind(path)
+    if !config.is_empty() { return checks_tool_config(config, words, path, rel, scope, files) }
     let lang = check_language(path)
     let cmd = std.text.join(words, " ")
     let n = words.len()
@@ -405,14 +561,10 @@ fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool 
             covered || (!named && directory(rel).is_empty())
         }
         "JavaScript" | "TypeScript" => {
-            if is_named_tsconfig(path) {
-                return tsc_selects_config(words, rel)
-            }
             if lang == "TypeScript" && scope == scope_for(files, path, "tsconfig.json") &&
                 (!scope.is_empty() || files.contains("tsconfig.json")) &&
                 (cmd == "tsc --noEmit" || cmd == "tsc --noEmit -p tsconfig.json" ||
-                 cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit" ||
-                 tsc_selects_config(words, rel)) { return true }
+                 cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit") { return true }
             if scope != scope_for(files, path, "package.json") { return false }
             if words[0] == "mocha" || (n >= 2 && words[0] == "npx" && words[1] == "mocha") {
                 let runner = if words[0] == "mocha" { 1u64 } else { 2u64 }
@@ -435,7 +587,9 @@ fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool 
         }
         "Lua" => cmd == "busted" || cmd == "busted -v" || cmd == "busted --verbose" || cmd == "selene $rel"
         "Python" => {
-            if !dependency_file(path) && (cmd == "python -m py_compile $rel" || cmd == "python3 -m py_compile $rel") { return true }
+            let lower = std.text.lower(path)
+            if (lower.ends_with(".py") || lower.ends_with(".pyi")) &&
+                (cmd == "python -m py_compile $rel" || cmd == "python3 -m py_compile $rel") { return true }
             if scope != scope_for(files, path, "pyproject.toml") { return false }
             let runner: u64 = 0
             if words[0] == "pytest" { runner = 1 }
@@ -569,6 +723,103 @@ test "static-only exception covers declarations and lint/compiler configs only" 
     assert check_hint("src/app.py", files) == "python -m pytest"
     assert check_hint("src/app.mjs", []) == "node --check src/app.mjs"
     assert check_hint("src/app.py", []) == "python -m py_compile src/app.py"
+    assert check_hint("src/stubs.pyi", files) == "python -m py_compile src/stubs.pyi"
+    assert check_covers("python -m py_compile src/stubs.pyi", "src/stubs.pyi", files)
+    assert check_covers("python3 -m py_compile src/stubs.pyi", "src/stubs.pyi", files)
+    assert evidence_kind("python -m py_compile src/stubs.pyi") == "syntax"
+}
+
+test "tool configs only credit checks that read them and support explicit project paths" {
+    let files: Vec<str> = [
+        "tsconfig.json",
+        "web/tsconfig.json",
+        "package.json",
+        "web/package.json",
+        "Cargo.toml",
+        "pyproject.toml",
+    ]
+    assert check_covers("tsc --noEmit -p web/tsconfig.json", "web/tsconfig.json", files)
+    assert check_covers("tsc --project web/tsconfig.json --noEmit", "web/tsconfig.json", files)
+    assert check_covers("npx tsc --noEmit -p web/tsconfig.json", "web/tsconfig.json", files)
+    assert check_covers("cd web && tsc --noEmit -p tsconfig.json", "web/tsconfig.json", files)
+    assert check_covers("cd web && tsc --noEmit", "web/tsconfig.json", files)
+    assert !check_covers("tsc --noEmit", "web/tsconfig.json", files)
+    assert !check_covers("tsc --noEmit -p tsconfig.json", "web/tsconfig.json", files)
+    assert !check_covers("npm test", "web/tsconfig.json", files)
+    assert !check_covers("cd web && npm test", "web/tsconfig.json", files)
+
+    assert !check_covers("npm test", ".eslintrc.json", files)
+    assert !check_covers("cd web && npm test", "web/.eslintrc.json", files)
+    assert !check_covers("node --check .eslintrc.json", ".eslintrc.json", files)
+    assert !check_covers("vitest run", ".eslintrc.json", files)
+    assert check_covers("npx eslint .", ".eslintrc.json", files)
+    assert check_covers("eslint -c web/.eslintrc.json .", "web/.eslintrc.json", files)
+
+    assert !check_covers("npm test", "biome.json", files)
+    assert check_covers("npm run lint", "biome.json", files)
+    assert check_covers("biome check .", "biome.json", files)
+    assert !check_covers("npm test", ".prettierrc.json", files)
+    assert !check_covers("npm run lint", ".prettierrc.json", files)
+    assert check_covers("npm run format:check", ".prettierrc.json", files)
+    assert check_covers("npx prettier --check .", ".prettierrc.json", files)
+
+    assert check_hint("clippy.toml", files) == "cargo clippy"
+    assert check_hint("rustfmt.toml", files) == "cargo fmt --check"
+    assert !check_covers("cargo test", "clippy.toml", files)
+    assert !check_covers("cargo check", "clippy.toml", files)
+    assert check_covers("cargo clippy", "clippy.toml", files)
+    assert !check_covers("cargo test", "rustfmt.toml", files)
+    assert !check_covers("cargo clippy", "rustfmt.toml", files)
+    assert check_covers("cargo fmt --check", "rustfmt.toml", files)
+    assert evidence_kind("cargo fmt --check") == "lint"
+
+    assert check_hint("ruff.toml", files) == "ruff check ."
+    assert check_hint("mypy.ini", files) == "mypy ."
+    assert check_hint("pyrightconfig.json", files) == "pyright"
+    assert check_hint(".flake8", files) == "flake8"
+    assert !check_covers("pytest", "ruff.toml", files)
+    assert !check_covers("python -m py_compile ruff.toml", "ruff.toml", files)
+    assert check_covers("ruff check .", "ruff.toml", files)
+    assert !check_covers("pytest", "mypy.ini", files)
+    assert check_covers("mypy .", "mypy.ini", files)
+    assert evidence_kind("mypy .") == "static"
+    assert !check_covers("pytest", "pyrightconfig.json", files)
+    assert check_covers("pyright", "pyrightconfig.json", files)
+    assert !check_covers("pytest", ".flake8", files)
+    assert check_covers("flake8", ".flake8", files)
+
+    assert check_hint("stylua.toml", files) == "stylua --check ."
+    assert check_hint("selene.toml", files) == "selene ."
+    assert !check_covers("luac -p stylua.toml", "stylua.toml", files)
+    assert !check_covers("busted", "stylua.toml", files)
+    assert !check_covers("selene stylua.toml", "stylua.toml", files)
+    assert check_covers("stylua --check .", "stylua.toml", files)
+    assert check_covers("stylua --check --config-path sub/stylua.toml .", "sub/stylua.toml", files)
+    assert !check_covers("luac -p selene.toml", "selene.toml", files)
+    assert !check_covers("busted", "selene.toml", files)
+    assert !check_covers("stylua --check selene.toml", "selene.toml", files)
+    assert check_covers("selene .", "selene.toml", files)
+    assert check_covers("selene --config sub/selene.toml .", "sub/selene.toml", files)
+}
+
+test "matching subdirectory names like lib are preserved when normalizing test paths" {
+    let jsFiles: Vec<str> = [
+        "package.json",
+        "src/lib/foo.mjs",
+        "src/other/foo.mjs",
+        "tests/lib/foo.test.mjs",
+    ]
+    assert check_covers("node --test tests/lib/foo.test.mjs", "src/lib/foo.mjs", jsFiles)
+    assert !check_covers("node --test tests/lib/foo.test.mjs", "src/other/foo.mjs", jsFiles)
+
+    let pyFiles: Vec<str> = [
+        "pyproject.toml",
+        "src/lib/foo.py",
+        "src/other/foo.py",
+        "tests/lib/test_foo.py",
+    ]
+    assert check_covers("pytest tests/lib/test_foo.py", "src/lib/foo.py", pyFiles)
+    assert !check_covers("pytest tests/lib/test_foo.py", "src/other/foo.py", pyFiles)
 }
 
 test "colocated nested test directories match their sibling source module" {
