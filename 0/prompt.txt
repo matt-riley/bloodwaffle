@@ -1,0 +1,139 @@
+[200] tool exec call: await eval(load('cmd'))("git -C ../work04 diff HEAD --stat -- web tests/browser.mjs","git -C ../work04 diff HEAD -- web tests/browser.mjs | rg '^\\+|^@@' | head -180","ls -la ../work04 | head -35","git diff --cached --stat","ls -la | head -20","rg -n 'app.js|node_modules|git|tmp' scripts/build.mjs")
+
+[201] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+ tests/browser.mjs | 137 ++++++++++++++++--
+ web/app.js        | 408 +++++++++++++++++++++++++++++++++++++-----------------
+ web/index.html    |  86 ++++++++++++
+ web/panes.js      | 163 ++++++++++++++++++++++
+ web/style.css     | 154 +++++++++++++++++++--
+ 5 files changed, 799 insertions(+), 149 deletions(-)
+
++++ w/tests/browser.mjs
+@@ -472,6 +472,7 @@ test("owner and mobile guest collaborate through the browser", async (t) => {
++    await click(a, "Hide terminal");
+@@ -1688,7 +1689,7 @@ test("a hidden tab drains a busy PTY without keeping it active and resumes foreg
++  await endShell(page);
+@@ -1703,6 +1704,111 @@ test("a hidden tab drains a busy PTY without keeping it active and resumes foreg
++async function endShell(page) {
++  await click(page, "End shell…");
++  await click(page, "End shell");
++}
++
++test("terminal dock refits one shell and gives Escape to the foreground program", async (t) => {
++  const { page, folder } = await ownerPage(t);
++  await page.setViewportSize({ width: 1440, height: 900 });
++  const actions = [],
++    sizes = new Set();
++  page.on("request", (r) => {
++    if (!r.url().endsWith("/api")) return;
++    const body = r.postDataJSON();
++    if (body.op === "term") sizes.add(body.subject + "x" + body.version);
++    if (["term-open", "term-close"].includes(body.op)) actions.push(body.op);
++  });
++  await click(page, "Terminal");
++  const dock = page.locator("#terminalDock");
++  const input = page.locator(".xterm-helper-textarea");
++  await input.waitFor();
++  await input.evaluate((x) => (x.dataset.original = "yes"));
++  assert.equal((await dock.boundingBox()).height, 220);
++  await page.keyboard.type(
++    "stty -icanon min 1 -echo; printf ready > waiting; dd bs=1 count=1 of=escape 2>/dev/null; stty sane",
++  );
++  await page.keyboard.press("Enter")<truncated omitted_approx_tokens="2122" />n.txt
+drwxr-xr-x@   21 mattriley  wheel      672 Dec 30 20:21 web
+
+ scripts/build.mjs     |   1 +
+ src/server.blood      |   4 +-
+ tests/browser.mjs     | 309 +++++++++++++++++++++-
+ tests/server.test.mjs |  11 +
+ web/app.js            | 272 ++++++++++---------
+ web/prose.js          |  15 ++
+ web/review.js         | 703 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ web/style.css         | 230 ++++++++++++++++-
+ 8 files changed, 1406 insertions(+), 139 deletions(-)
+
+total 10824
+drwxr-xr-x@   33 mattriley  wheel     1056 Dec 30 20:36 .
+drwxr-xr-x@ 1261 mattriley  wheel    40352 Dec 30 20:36 ..
+drwxr-xr-x@    3 mattriley  wheel       96 Dec 30 20:21 .codex
+-rw-r--r--@    1 mattriley  wheel      337 Dec 30 20:21 .dockerignore
+-rw-r--r--@    1 mattriley  wheel       59 Dec 30 20:21 .git
+-rw-r--r--@    1 mattriley  wheel       33 Dec 30 20:21 .gitattributes
+drwxr-xr-x@    4 mattriley  wheel      128 Dec 30 20:21 .github
+-rw-r--r--@    1 mattriley  wheel      396 Dec 30 20:21 .gitignore
+-rw-r--r--@    1 mattriley  wheel       19 Dec 30 20:21 .release-please-manifest.json
+-rw-r--r--@    1 mattriley  wheel    24954 Dec 30 20:21 CHANGELOG.md
+-rw-r--r--@    1 mattriley  wheel     8353 Dec 30 20:21 CONTRIBUTING.md
+-rw-r--r--@    1 mattriley  wheel     2334 Dec 30 20:21 Dockerfile
+-rw-r--r--@    1 mattriley  wheel     1067 Dec 30 20:21 LICENSE
+-rw-r--r--@    1 mattriley  wheel     8008 Dec 30 20:21 README.md
+-rw-r--r--@    1 mattriley  wheel      650 Dec 30 20:21 SECURITY.md
+-rwxr-xr-x@    1 mattriley  wheel  5425640 Dec 30 20:36 bloodwaffle
+-rw-r--r--@    1 mattriley  wheel      493 Dec 30 20:21 compose.yaml
+drwxr-xr-x@   16 mattriley  wheel      512 Dec 30 20:21 docs
+drwxr-xr-x@    9 mattriley  wheel      288 Dec 30 20:21 mac
+
+3:import { tmpdir } from "node:os";
+25:  "app.js",
+62:const staging = await mkdtemp(join(tmpdir(), "bloodwaffle-build-"));
+
+[202] tool exec call: const result=await tools.exec_command({cmd:`python3 - <<'PY'
+from pathlib import Path
+import tempfile, shutil, subprocess
+dest=Path(tempfile.mkdtemp(dir='..',prefix='joint04.')).resolve()
+for f in ('web','src','scripts','tests','package.json','package.blood','package.lock','version.txt','node_modules'):
+ src=Path(f)
+ if src.is_symlink(): (dest/f).symlink_to(src.resolve())
+ elif src.is_dir(): shutil.copytree(src,dest/f)
+ else: shutil.copy2(src,dest/f)
+patch=subprocess.check_output(['git','-C','../work04','diff','HEAD','--','web','tests/browser.mjs'])
+subprocess.run(['git','apply','--verbose','-'],cwd=dest,input=patch,check=True)
+print(dest)
+PY`,workdir:"/private/tmp/bw141/files04"});text(result);if(result.exit_code===0)store("joint",result.output.trim().split('\n').at(-1))
+
+[203] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+{"chunk_id":"0b7a2b","wall_time_seconds":0.086634042,"exit_code":0,"original_token_count":366,"output":"Checking patch tests/browser.mjs...\nHunk #5 succeeded at 7687 (offset 304 lines).\nHunk #6 succeeded at 7769 (offset 304 lines).\nHunk #7 succeeded at 7854 (offset 304 lines).\nHunk #8 succeeded at 7866 (offset 304 lines).\nHunk #9 succeeded at 7894 (offset 304 lines).\nHunk #10 succeeded at 7908 (offset 304 lines).\nHunk #11 succeeded at 7928 (offset 304 lines).\nHunk #12 succeeded at 7960 (offset 304 lines).\nChecking patch web/app.js...\nHunk #2 succeeded at 1087 (offset 3 lines).\nHunk #3 succeeded at 1164 (offset 3 lines).\nHunk #4 succeeded at 1283 (offset 3 lines).\nHunk #5 succeeded at 1752 (offset 3 lines).\nHunk #6 succeeded at 4868 (offset 2 lines).\nHunk #7 succeeded at 4983 (offset 2 lines).\nHunk #8 succeeded at 5025 (offset 4 lines).\nHunk #9 succeeded at 5045 (offset 4 lines).\nHunk #10 succeeded at 5075 (offset 4 lines).\nHunk #11 succeeded at 5453 (offset 1 line).\nHunk #12 succeeded at 5565 (offset 1 line).\nHunk #13 succeeded at 5581 (offset 1 line).\nHunk #14 succeeded at 5611 (offset 1 line).\nHunk #15 succeeded at 6258 (offset 5 lines).\nHunk #16 succeeded at 6332 (offset 7 lines).\nHunk #17 succeeded at 6359 (offset 7 lines).\nChecking patch web/index.html...\nChecking patch web/panes.js...\nChecking patch web/style.css...\nApplied patch tests/browser.mjs cleanly.\nApplied patch web/app.js cleanly.\nApplied patch web/index.html cleanly.\nApplied patch web/panes.js cleanly.\nApplied patch web/style.css cleanly.\n/private/tmp/bw141/joint04.mba_vogd\n"}
+
+[204] tool exec call: store("jointRun",`async(cmd)=>eval(load("run"))(cmd,{workdir:load("joint"),sandbox_permissions:"require_escalated",justification:"Verify the combined Files, Changes and terminal patch against a disposable loopback browser fixture.",yield_time_ms:1})`);await eval(load("jointRun"))("npm run build");await eval(load('cmd'))("sed -n '4883,5070p;5490,5698p;6305,6381p' ../work04/web/app.js","sed -n '155,345p' ../work04/web/panes.js","rg -n 'term|dock|shell|#panel' ../work04/web/style.css | rg 'term|dock|shell' | head -65")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c89d-6133-7a12-adba-97aba4a4f6bd
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "npm run build"
+  ],
+  "cwd": "/private/tmp/bw141/joint04.mba_vogd",
+  "environment_id": "local",
+  "justification": "Verify the combined Files, Changes and terminal patch against a disposable loopback browser fixture.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
