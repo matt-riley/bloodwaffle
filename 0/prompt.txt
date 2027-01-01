@@ -1,0 +1,234 @@
+[254] assistant: I’ll capture the offline baseline with a synthetic partial reply and unsent draft, then compare it with the recovery build once it’s ready.
+
+[255] tool exec call: await eval(load("r"))(["cat ../windows06-review/capture.sh","cat ../windows06-review/capture.swift","rg -n 'offline|retryingSend|retry|partial|draft|fixtureTarget' ../base06/mac/Swift/Views/{WorkspaceView,Composer,Conversation}.swift | head -90","rg -n 'offline|partial|retry|draft' ../recovery06/mac/Swift/Views/{WorkspaceView,Composer,Conversation}.swift | head -85","cat ../194 | head -80","head -100 ../windows/long03.swift"])
+
+[256] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+set -eu
+dest="/private/tmp/bw141/windows06-review"
+cd mac/Swift
+target="$dest/$1"
+mkdir -p "$target"
+if [ "$1" = before ]; then git show b2b9fdf:mac/Swift/Stores/WorkspaceStore.swift > "$target/WorkspaceStore.swift"; else cp Stores/WorkspaceStore.swift "$target/WorkspaceStore.swift"; fi
+echo 'extension WorkspaceStore { func reviewSnapshot(_ snapshot: Snapshot?) { self.snapshot = snapshot } }' >> "$target/WorkspaceStore.swift"
+mkdir -p "$target/ui"
+find Views -name '*.swift' ! -name TerminalPane.swift -exec cp {} "$target/ui/" \;
+cp App/BundleInteraction.swift "$target/ui"
+if [ "$1" = before ]; then
+    git show b2b9fdf:mac/Swift/App/WorkspaceToolbar.swift > "$target/ui/WorkspaceToolbar.swift"
+else
+    cp App/WorkspaceToolbar.swift "$target/ui"
+fi
+sed -i '' '/^import WaffleCore/d' "$target/ui/"*.swift
+mkdir -p "$target/core"
+for path in $(find Models Stores Services Editing -name "*.swift" ! -name WorkspaceStore.swift |sort); do
+    if [ "$1" = before ]; then git show b2b9fdf:mac/Swift/"$path" > "$target/core/$(basename "$path")"; else cp "$path" "$target/core/"; fi
+done
+files="$target/core/*.swift"
+if [ "$1" = before ]; then extra=""; else extra="-DPOST"; fi
+xcrun --sdk macosx swiftc $extra -package-name WaffleUI -DGRIDDLE_EDITOR -parse-as-library -swift-version 6 -whole-module-optimization -target arm64-apple-macosx26.0 -Onone -o "$target/app" $files "$target/ui/"*.swift "$target/WorkspaceStore.swift" "$dest/capture.swift" "$dest/TerminalStub.swift"
+TZ=UTC "$target/app" "$target" -AppleLanguages "(en-GB)" -AppleLocale en_GB
+
+import SwiftUI
+@main struct Capture {
+    static func main() throws {
+        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.accessory)
+        Dispatch<truncated omitted_approx_tokens="8311" />eating:"verifyPackage(), ",count:14) + "]\nprint(title)\n\n~~~")
+            } else if scene == "evidence" {
+                add("tool","Updated two lines.",name:"edit",detail:#"{"path":"notes.md","oldText":"Draft\nUnconfirmed\n","newText":"Release\nReady\n"}"#)
+                add("tool-error","Blocked. The command could change an unrelated file.\nChoose a narrower path and try again.",name:"bash",detail:#"{"command":"npm run test:package"}"#)
+                add("assistant","I checked the notes. The project still needs another build.")
+                add("verification","Passed · npm run test:package\nUnverified · Rebuild after the last edit.",name:"Verification")
+                add("drift","The release notes changed after verification.",name:"File changes")
+            } else if !running {
+                add("assistant","The metadata check failed. The date is missing.")
+            }
+            if pending {
+                add("request","Compare the new notes against the last release before publishing.",author:2,name:"Jamie")
+                rows[1]["pendingEvent"] = events.count
+            } else { rows[1]["pendingEvent"] = 0 }
+            if review {
+                add("steer","Keep the old download available.",author:1,name:"Alex",delivery:"sending")
+                add("follow_up","Check the installer too.",author:1,name:"Alex",delivery:"queued")
+                add("follow_up","Please confirm the date.",author:1,name:"Alex",delivery:"unconfirmed")
+            }
+            json["events"] = events
+            json["rows"] = rows
+            json["live"] = live
+            json["approval"] = pending ? ["id":2,"document":0,"version":0,"model":"Test","thinking":"low","folder":"Example Project","catalog":"sample","draft":"","planning":false] as [String:Any] : nil
+
+[257] tool exec call: await eval(load("r"))(["sed -n '100,180p' ../windows/long03.swift","head -36 ../base06/mac/Swift/App/BundleInteraction.swift","sed -n '1,97p' ../base06/mac/Swift/Views/WorkspaceView.swift","sed -n '65,103p' ../base06/mac/Swift/Views/Composer.swift","rg -n 'pendingSends\\[|Command\\(op:.*text' ../base06/mac/Swift/Stores/WorkspaceStore.swift | tail -15","rg -n 'class WorkspaceTextView|class FixtureMarker' ../base06/mac/Swift"])
+
+[258] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+            json["approval"] = pending ? ["id":2,"document":0,"version":0,"model":"Test","thinking":"low","folder":"Example Project","catalog":"sample","draft":"","planning":false] as [String:Any] : nil
+            json["lastRun"] = scene == "evidence" ? ["folder":"Example Project","paths":["notes.md","docs/release.json"],"partial":true] as [String:Any] : nil
+            let state = try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: json))
+            store.reviewSnapshot(state)
+            var draft = Draft(state)
+            if running {
+                draft.audience = review ? .steer : .followUp
+                draft.targetTurn = state.live.turn
+            }
+            draft.text = draftText
+            store.draft = draft
+        let options: NSWindow.StyleMask = [.titled,.closable,.miniaturizable,.resizable]
+        let large = CommandLine.arguments.contains("--large")
+        let high = true
+        func find(_ v:NSView)->PromptText?{
+            if let p=v as? PromptText {return p}
+            for child in v.subviews { if let p=find(child) {return p} }
+            return nil
+        }
+        let font = NSFont.systemFont(ofSize:NSFont.systemFontSize)
+        print("system font",font.pointSize,"app requested enlarged environment",large)
+        for (width,height) in [(810,520),(876,600),(1190,780),(1440,900)] {
+            let content = WorkspaceView(store:store)
+                .environment(\.locale,Locale(identifier:"en_GB"))
+                .environment(\.timeZone,TimeZone(identifier:"UTC")!)
+                .dynamicTypeSize(large ? .accessibility2 : .large)
+            let frame=NSRect(x:0,y:0,width:width,height:height)
+            let window = NSWindow(contentRect:NSWindow.contentRect(forFrameRect:frame,styleMask:options),<truncated omitted_approx_tokens="2947" />                 if agent && draft.needsAttachmentReview && !place.running {
+                        Button("Reviewed") { store.draft?.needsAttachmentReview = false }
+                    } else if agent && !available && state.work && state.who == 1 {
+                        Button("Set up provider…") { store.openSettings(.add) }.fixedSize()
+                    }
+                }.font(.body)
+            }
+            VStack(spacing: 8) {
+                ZStack(alignment: .topLeading) {
+
+91:    package var retryingSend: Bool { pendingSends[selection] != nil }
+195:        pendingSends[id] = nil
+413:                pendingSends[selection] = nil
+634:                        pendingSends[id] = nil
+647:                if pendingSends[next.selected] == nil {
+1059:            let answer = try await api.perform(Command(op: "edit", id: id, version: current, text: source.text))
+1083:                ? Command(op: "create", id: draft.id, name: draft.name, kind: draft.kind.rawValue, text: draft.text, flag: draft.isolated)
+1084:                : Command(op: "edit", id: draft.id, version: draft.version, text: draft.text)
+1259:            if let pending = pendingSends[item.id] {
+1264:                pendingSends[item.id] = command
+1272:                if case ClientError.rejected = error, pendingSends[item.id]?.requestId == command.requestId {
+1273:                    pendingSends[item.id] = nil
+1279:            guard !closed, pendingSends[item.id]?.requestId == command.requestId else { return }
+1280:            pendingSends[item.id] = nil
+1483:                let command = Command(op: "widget-state", id: context.id, subject: context.source, version: version,
+
+../base06/mac/Swift/Editing/EditorTextView.swift:400:package final class WorkspaceTextView: NSTextView {
+../base06/mac/Swift/App/BundleInteraction.swift:7:private final class FixtureMarker: NSView {
+
+[259] tool exec call: store("rd","/private/tmp/bw141/recovery06-review");store("rr",`async (cmd,extra={})=>text(await tools.exec_command({cmd,workdir:load("rd"),...extra}))`)
+await eval(load("run"))(`mkdir -p ../recovery06-review`)
+
+[260] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{"chunk_id":"28f9cf","wall_time_seconds":0.000012958,"exit_code":0,"original_token_count":0,"output":""}
+
+[261] tool exec call: await eval(load("rr"))(`cat > capture.sh <<'EOF'
+set -eu
+dest="/private/tmp/bw141/recovery06-review"
+if [ "$1" = before ]; then src=base06; else src=recovery06; fi
+cd "$dest/../$src/mac/Swift"
+target="$dest/$1"
+mkdir -p "$target/core" "$target/ui"
+cp Stores/WorkspaceStore.swift "$target/WorkspaceStore.swift"
+cat >> "$target/WorkspaceStore.swift" <<'SWIFT'
+extension WorkspaceStore {
+    func fixtureState(_ snapshot: Snapshot, scenario: String) {
+        self.snapshot = snapshot
+        var draft = Draft(snapshot)
+        if scenario == "offline" {
+            draft.audience = .followUp
+            draft.targetTurn = snapshot.live.turn
+        } else {
+            draft.audience = .team
+        }
+        draft.text = "Check the last two files before publishing."
+        self.draft = draft
+        if scenario == "offline" {
+            self.offline = "Synthetic outage OFFLINE_SENTINEL_194"
+        } else {
+            self.pendingSends[selection] = Command(op: "message", id: selection, text: draft.text)
+        }
+    }
+}
+SWIFT
+find Views -name '*.swift' ! -name TerminalPane.swift -exec cp {} "$target/ui/" \\;
+cp App/BundleInteraction.swift App/WorkspaceToolbar.swift "$target/ui"
+sed -i '' -e '/^import WaffleCore/d' -e 's/private final class FixtureMarker/final class FixtureMarker/' "$target/ui/"*.swift
+find Models Stores Services Editing -name '*.swift' ! -name WorkspaceStore.swift -exec cp {} "$target/core/" \\;
+extra=""
+if grep -q 'number: Int' App/WorkspaceToolbar.swift; then extra="-DNUMBERED"; fi
+xcrun --sdk macosx swiftc $extra -package-name WaffleUI -parse-as-library -swift-version 6 -whole-module-optimization -target arm64-apple-macosx26.0 -Onone -o "$target/app" "$target/core/"*.swift "$target/ui/"*.swift "$target/WorkspaceStore.swift" "$dest/capture.swift" "$dest/TerminalStub.swift"
+TZ=UT<truncated omitted_approx_tokens="915" />r == 2)
+                    let stateName = "\\\\(scene)-\\\\(width)-\\\\(dark ? "dark" : "light")"
+                    if CGPreflightScreenCaptureAccess(), window.windowNumber > 0 {
+                        let capture=Process()
+                        capture.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture")
+                        let file = CommandLine.arguments[1] + "/" + stateName + ".png"
+                        capture.arguments=["-x","-o","-l",String(window.windowNumber), file]
+                        try capture.run()
+                        capture.waitUntilExit()
+                        precondition(capture.terminationStatus == 0)
+                    }
+                    print(stateName,"WINDOW",window.frame.size,"SELECTED",window.firstResponder===p,"DRAFT",p?.string == draftText,"EDITABLE",p?.isEditable as Any,"VISIBLE",p?.visibleRect as Any,"SENTINEL",store.offline ?? "none")
+                    for marker in markers(view) where !marker.isHiddenOrHasHiddenAncestor && !marker.visibleRect.isEmpty {
+                        let rect = marker.convert(marker.bounds, to: nil)
+                        print("marker",marker.name,marker.enabled,rect,window.contentLayoutRect.contains(rect))
+                    }
+                    print("Access",NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+                    precondition(store.draft?.text == draftText)
+                }
+                store.close()
+                window.close()
+            }
+        }
+    }
+}
+'''
+Path('capture.swift').write_text(s)
+PY
+export DEVELOPER_DIR="$(sh ../base06/scripts/select-xcode.sh)"
+sh capture.sh before > before.log 2>&1`,{sandbox_permissions:"require_escalated",yield_time_ms:1000})
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2cc98-eaab-7360-b3d6-bef17b0d09a9
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "cat > capture.sh <<'EOF'\nset -eu\ndest=\"/private/tmp/bw141/recovery06-review\"\nif [ \"$1\" = before ]; then src=base06; else src=recovery06; fi\ncd \"$dest/../$src/mac/Swift\"\ntarget=\"$dest/$1\"\nmkdir -p \"$target/core\" \"$target/ui\"\ncp Stores/WorkspaceStore.swift \"$target/WorkspaceStore.swift\"\ncat >> \"$target/WorkspaceStore.swift\" <<'SWIFT'\nextension WorkspaceStore {\n    func fixtureState(_ snapshot: Snapshot, scenario: String) {\n        self.snapshot = snapshot\n        var draft = Draft(snapshot)\n        if scenario == \"offline\" {\n            draft.audience = .followUp\n            draft.targetTurn = snapshot.live.turn\n        } else {\n            draft.audience = .team\n        }\n        draft.text = \"Check the last two files before publishing.\"\n        self.draft = draft\n        if scenario == \"offline\" {\n            self.offline = \"Synthetic outage OFFLINE_SENTINEL_194\"\n        } else {\n            self.pendingSends[selection] = Command(op: \"message\", id: selection, text: draft.text)\n        }\n    }\n}\nSWIFT\nfind Views -name '*.swift' ! -name TerminalPane.swift -exec cp {} \"$target/ui/\" \\;\ncp App/BundleInteraction.swift App/WorkspaceToolbar.swift \"$target/ui\"\nsed -i '' -e '/^import WaffleCore/d' -e 's/private final class FixtureMarker/final class FixtureMarker/' \"$target/ui/\"*.swift\nfind Models Stores Services Editing -name '*.swift' ! -name WorkspaceStore.swift -exec cp {} \"$target/core/\" \\;\nextra=\"\"\nif grep -q 'number: Int' App/WorkspaceToolbar.swift; then extra=\"-DNUMBERED\"; fi\nxcrun --sdk macosx swiftc $extra -package-name WaffleUI -parse-as-library -swift-version 6 -whole-module-optimization -target arm64-apple-macosx26.0 -Onone -o \"$target/app\" \"$target/core/\"*.swift \"$target/ui/\"*.swift \"$target/WorkspaceStore.swift\" \"$dest/capture.swift\" \"$dest/TerminalStub.swift\"\nTZ=UTC BLOODWAFFLE_SMOKE_INTERACTION=recovery \"$target/app\" \"$target\" --smoke-test -AppleLanguages \"(en-GB)\" -AppleLocale en_GB\nEOF\ncp ../windows06-review/TerminalStub.swift TerminalStub.swift\npython3 - <<'PY'\nfrom pathlib import Path\nsrc=Path('../windows/long03.swift').read_text()\ns=src[:src.index('        let scenes =')] + '''\n        for scene in [\"offline\", \"uncertain\"] {\n            let running = scene == \"offline\"\n            rows[1][\"running\"] = running\n            json[\"rows\"] = rows\n            var live:[String:Any] = [\"partial\":\"\",\"tool\":\"\",\"progress\":\"\",\"dialogs\":[]]\n            if running {\n                live[\"turn\"] = \"synthetic:1\"\n                live[\"partial\"] = \"I found a date mismatch in the release notes. The packaging check is still running.\"\n            }\n            json[\"live\"] = live\n            let state = try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: json))\n            let draftText = \"Check the last two files before publishing.\"\n            for (width,height) in [(810,520),(1190,780)] {\n                let store = WorkspaceStore(api: api)\n                store.fixtureState(state, scenario: scene)\n                let options: NSWindow.StyleMask = [.titled,.closable,.miniaturizable,.resizable]\n                func find(_ v:NSView)->PromptText?{\n                    if let p=v as? PromptText {return p}\n                    for child in v.subviews { if let p=find(child) {return p} }\n                    return nil\n                }\n                func markers(_ v:NSView) -> [FixtureMarker] {\n                    (v as? FixtureMarker).map { [$0] } ?? v.subviews.flatMap { markers($0) }\n                }\n                let content = WorkspaceView(store:store)\n                    .environment(\\\\.locale,Locale(identifier:\"en_GB\"))\n                    .environment(\\\\.timeZone,TimeZone(identifier:\"UTC\")!)\n                let frame=NSRect(x:0,y:0,width:width,height:height)\n                let window = NSWindow(contentRect:NSWindow.contentRect(forFrameRect:frame,styleMask:options),\n                         styleMask:options,backing:.buffered,defer:false)\n                window.title=\"Bloodwaffle\"\n                store.window = window\n                #if NUMBERED\n                let toolbar = WorkspaceToolbar(window:window,store:store,number:1)\n                #else\n                let toolbar = WorkspaceToolbar(window:window,store:store)\n                #endif\n                defer { withExtendedLifetime(toolbar) {} }\n                window.isReleasedWhenClosed=false\n                let view=NSHostingView(rootView:content)\n                window.contentView=view\n                window.minSize=NSSize(width:810,height:520)\n                window.setFrame(frame,display:true)\n                toolbar.resize()\n                window.alphaValue=1.0\n                window.level = NSWindow.Level(rawValue:Int(CGWindowLevelForKey(.desktopWindow))-1)\n                window.ignoresMouseEvents=true\n                window.orderBack(nil)\n                window.display()\n                RunLoop.current.run(until:Date().addingTimeInterval(0.55))\n                let p = find(view)\n                if let p {\n                    _ = window.makeFirstResponder(p)\n                    p.setSelectedRange(NSRange(location:6,length:8))\n                }\n                for dark in [false,true] {\n                    window.appearance=NSAppearance(named:dark ? .darkAqua : .aqua)\n                    view.layoutSubtreeIfNeeded()\n                    RunLoop.current.run(until:Date().addingTimeInterval(0.55))\n                    precondition(!window.isKeyWindow && window.ignoresMouseEvents && window.backingScaleFactor == 2)\n                    let stateName = \"\\\\(scene)-\\\\(width)-\\\\(dark ? \"dark\" : \"light\")\"\n                    if CGPreflightScreenCaptureAccess(), window.windowNumber > 0 {\n                        let capture=Process()\n                        capture.executableURL=URL(fileURLWithPath:\"/usr/sbin/screencapture\")\n                        let file = CommandLine.arguments[1] + \"/\" + stateName + \".png\"\n                        capture.arguments=[\"-x\",\"-o\",\"-l\",String(window.windowNumber), file]\n                        try capture.run()\n                        capture.waitUntilExit()\n                        precondition(capture.terminationStatus == 0)\n                    }\n                    print(stateName,\"WINDOW\",window.frame.size,\"SELECTED\",window.firstResponder===p,\"DRAFT\",p?.string == draftText,\"EDITABLE\",p?.isEditable as Any,\"VISIBLE\",p?.visibleRect as Any,\"SENTINEL\",store.offline ?? \"none\")\n                    for marker in markers(view) where !marker.isHiddenOrHasHiddenAncestor && !marker.visibleRect.isEmpty {\n                        let rect = marker.convert(marker.bounds, to: nil)\n                        print(\"marker\",marker.name,marker.enabled,rect,window.contentLayoutRect.contains(rect))\n                    }\n                    print(\"Access\",NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)\n                    precondition(store.draft?.text == draftText)\n                }\n                store.close()\n                window.close()\n            }\n        }\n    }\n}\n'''\nPath('capture.swift').write_text(s)\nPY\nexport DEVELOPER_DIR=\"$(sh ../base06/scripts/select-xcode.sh)\"\nsh capture.sh before > before.log 2>&1"
+  ],
+  "cwd": "/private/tmp/bw141/recovery06-review",
+  "environment_id": "local",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
