@@ -23,7 +23,10 @@ async function projectPage(t, { templates = [], skills = [] }) {
   const call = (op, fields = {}) => api(token, { op, ...fields });
   const trust = (flag) => call("defaults", { id: 2, folder, flag });
   await trust(true);
+  // A late settings refresh clears an open list, so start from current state.
+  await page.reload();
   const input = page.locator("#prompt");
+  await page.locator("#prompt:enabled").waitFor();
   const menu = page.locator("#mentions");
   const focused = () =>
     input.evaluate((el) => el === document.activeElement && !el.disabled);
