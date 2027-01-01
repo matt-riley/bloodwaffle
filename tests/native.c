@@ -95,7 +95,7 @@ static CURLMcode test_add(CURLM *multi, CURL *easy) {
 static void check_empty(int id) {
     Transfer *t = &transfers[id - 1];
     assert(!t->multi && !t->easy && !t->headers && !t->bytes);
-    assert(!t->size && !t->capacity && !t->offset && !t->done);
+    assert(!t->size && !t->capacity && !t->offset && !t->limit && !t->done);
     assert(!bw_status(id) && !bw_retry_after(id));
     char out;
     assert(bw_receive(id, &out, 1) == -1);
@@ -134,6 +134,15 @@ static void transfer_faults(void) {
         bw_disconnect(id);
         check_empty(id);
     }
+    // Configure the real endpoint without driving curl or sending a request.
+    const char jev[] = "https://api.typesafe.ai/v1/systemone";
+    assert(bw_connect(jev, strlen(jev), "", 0, "{}", 2) == 1);
+    assert(t->limit == sizeof(fragment));
+    assert(receive(fragment, 1, sizeof(fragment), t) == sizeof(fragment));
+    assert(t->capacity == sizeof(fragment) && !t->done);
+    assert(!receive("x", 1, 1, t) && t->done == -2 && t->size == sizeof(fragment));
+    bw_disconnect(1);
+    check_empty(1);
 }
 
 static int listener(int *port) {
@@ -329,7 +338,7 @@ static void creation_faults(const char *root) {
 int main(void) {
     transfer_faults();
     assert(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_THREADSAFE);
-    Transfer transfer = {0};
+    Transfer transfer = {.limit = burst_limit};
     assert(receive(NULL, 1, 0, &transfer) == 0 && !transfer.bytes);
     assert(receive("ok", 1, 2, &transfer) == 2);
     assert(receive(NULL, 1, 0, &transfer) == 0);

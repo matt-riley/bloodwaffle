@@ -41,6 +41,7 @@ package struct ToolDecisionReview: Identifiable {
     }
 
     package var canSubmit: Bool {
+        if decision.method == "disclosure" { return tool == "typesafe_ask" && !decision.message.isEmpty }
         guard decision.method == "confirm" else { return decision.method == "select" }
         guard let input else { return false }
         switch tool {
