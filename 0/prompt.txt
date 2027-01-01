@@ -1,0 +1,104 @@
+[76] tool exec call: await eval(load('sh'))(`sed -n '2920,2985p' web/app.js; sed -n '150,252p' ../day08/tests/browser/working-day.test.mjs; head -23 tests/fixture.mjs; head -52 scripts/mac.sh`)
+
+[77] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+          changes
+      : "";
+  const { outcome, failed, incomplete, reports, drift, run } = review;
+  const observed = run?.paths.length || run?.partial || drift.length;
+  const details =
+    reports.length || observed
+      ? "<details><summary>Evidence</summary>" +
+        (reports.length
+          ? "<strong>Recorded checks</strong>" +
+            reports
+              .map((text) => '<div class="record">' + esc(text) + "</div>")
+              .join("")
+          : "") +
+        (observed
+          ? "<strong>Observed activity</strong>" +
+            drift
+              .map((text) => '<div class="record">' + esc(text) + "</div>")
+              .join("") +
+            (run?.paths.length
+              ? '<div>Direct writes and edits</div><div class="record">' +
+                esc(run.paths.join("\n")) +
+                "</div>"
+              : "") +
+            (run?.partial
+              ? '<div class="attention">Some paths may be missing.</div>'
+              : "")
+          : "") +
+        "</details>"
+      : "";
+  return (
+    '<div class="outcome" role="group" aria-label="Turn outcome"><strong>' +
+    outcome +
+    "</strong></div>" +
+    '<div role="group" aria-label="Turn evidence">' +
+    (incomplete
+      ? '<span class="attention">Verification incomplete</span> · '
+      : "") +
+    (failed ? '<span class="failure">Check failed</span> · ' : "") +
+    (reports.length
+      ? "<span>Current status unknown</span>"
+      : "<span>No recorded checks</span>") +
+    details +
+    "</div>" +
+    changes
+  );
+}
+function renderChat(p, saved) {
+  const el = transcript,
+    live = state.live;
+  const same = el.firstElementChild?.dataset.room === String(p.id);
+  if (!same) reader.reset();
+  const layout =
+    '<div clas<truncated omitted_approx_tokens="1384" />
+arch=arm64
+export TARGET=darwin_arm64 MACOSX_DEPLOYMENT_TARGET=26.0
+node scripts/verify-terminal.mjs --lock-only
+mkdir -p build
+exec 9>>build/mac-build.lock
+lockf -st 0 9 || { echo "A Mac build or package is already in progress in this checkout." >&2; exit 1; }
+stage="$(mktemp -d build/bundle.XXXXXX)"
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+dest=build/Bloodwaffle.app
+app="$stage/Bloodwaffle.app"
+contents="$app/Contents"
+mkdir -p mac/build "$contents/MacOS" "$contents/Resources"
+export SDKROOT
+SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+mode=${1:-}
+set -- --release
+# Snapshot the binary before verification. A concurrent standalone build
+# can publish a replacement while Swift is compiling.
+stage_server() {
+  cp "${BW_BINARY:-bloodwaffle}" "$stage/bloodwaffle"
+  lipo "$stage/bloodwaffle" -verify_arch "$arch"
+  version=$(cat version.txt)
+  digest=$(shasum -a 256 "$stage/bloodwaffle" | cut -d' ' -f1)
+  if [ "$("$stage/bloodwaffle" --version)" != "bloodwaffle $version" ]; then
+    echo "Wrong server version. Run npm run build:mac for $version." >&2
+    exit 1
+  fi
+  printf '%s\n' "$digest" > "$contents/Resources/BuildInput.sha256"
+  cp "$stage/bloodwaffle" "$contents/MacOS/bloodwaffle-server"
+}
+# Archive the Swift targets and link the macOS slice of the pinned XCFramework.
+swift_package() {
+  subcommand=$1
+  shift
+  xcrun swift "$subcommand" --package-path mac/Swift --scratch-path build/ghostty \
+    --disable-automatic-resolution "$@"
+}
+# No dSYM ships, so skip debug info. The native harness passes the same flag,
+# which lets the two builds share WaffleCore (tests/native-build.mjs).
+swift_build() {
+  swift_package build -debug-info-format none -c release --arch "$arch" \
+    --product WaffleUI "$@"
+}
+# The app archive alone cannot satisfy 'import WaffleCore' on a fresh runner.
