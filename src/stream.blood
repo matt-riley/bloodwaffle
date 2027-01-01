@@ -71,7 +71,7 @@ fn call_delta(mut f: Flow, index: u64, id: str, name: str, args: str) {
     }
     if !name.is_empty() && name != f.calls[index].name {
         // Gateways can repeat a complete name or split it across deltas.
-        if coding_enabled(Coding {}, f.calls[index].name) { f.error = "Conflicting tool name."; return }
+        if known_tool(f.calls[index].name) { f.error = "Conflicting tool name."; return }
         f.calls[index].name.push(name)
     }
     f.calls[index].args.push(args)
@@ -121,7 +121,7 @@ fn reconcile_chat_message(mut f: Flow, message: std.json.DocNode) {
         let prior = f.calls[i]
         let next = final.calls[i]
         if (!prior.id.is_empty() && prior.id != next.id) || !next.name.starts_with(prior.name) ||
-            (coding_enabled(Coding {}, prior.name) && prior.name != next.name) || !next.args.starts_with(prior.args) {
+            (known_tool(prior.name) && prior.name != next.name) || !next.args.starts_with(prior.args) {
             f.error = "Conflicting final chat tool call."
             return
         }

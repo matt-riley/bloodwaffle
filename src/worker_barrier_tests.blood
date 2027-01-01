@@ -108,6 +108,74 @@ test "cancelled Git work exits at entry before reading a repository" {
     }
 }
 
+// The worker has already produced a patch. Nothing that changes before the
+// task consumes it may reach the conversation or the next model request.
+test "worker barrier holds a current-changes review until its evidence changes" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
+        for scenario in ["same", "file", "head", "index", "read", "access", "project"] {
+            let root = project_fixture()?
+            defer { std.sys.Fs.remove_tree(root) ?? () }
+            let folder = "$root/project"
+            std.sys.Fs.make_dir_all("$folder/.git/objects")?
+            std.sys.Fs.make_dir_all("$folder/.git/refs/heads")?
+            std.sys.Fs.write_atomic("$folder/.git/HEAD", "ref: refs/heads/main\n")?
+            std.sys.Fs.write_atomic("$folder/note.txt", "private result\n")?
+            let db = fresh("Owner", folder, 1)
+            let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Run" }, 2)?
+            let i = locate(db, id)?
+            db.places[i].running = true
+            begin_login(mut db, OWNER, "test", 2)
+            let login = db.logins[0].id
+            let rt = Runtime { db, cfg: Config { dir: "$root/site", folder: folder.clone() }, jobs: Vec.new_linear<Job>(), uptime: 3 }
+            defer close_runtime(move rt)
+            let list = Call { name: REVIEW_TOOL, id: "list", args: "{}" }
+            rt.jobs.push_linear(Job { id, turn: "test:1", who: OWNER, login, purpose: .Inspect, review: true,
+                model: Model { name: "fixture", id: "fixture", api: "", url: "" }, tools: [list], started: 2, round: 1,
+                children: Vec.new_linear<std.sys.IoChild>() })
+            let opts = effective_settings(rt.db, id, folder, .Inspect, true)
+            let listed = inspect_changes(std.json.Doc.parse("{}")?.root(), opts, rt.cfg.dir, "test:1", std.sync.Atomic.new(false))?
+            let cursor = ""
+            for line in listed.text.split("\n") {
+                if line.starts_with("listing cursor: ") { cursor = line["listing cursor: ".len()..].clone() }
+            }
+            let args = "{\"path\":\"note.txt\",\"cursor\":${q(cursor)}}"
+            for j in mut rt.jobs { j.tools[0].args = args.clone() }
+            tick(mut rt, 3)
+            let deadline = monotonic_ms() + 10000
+            while !rt.scans.threads.is_empty() {
+                assert monotonic_ms() < deadline
+                collect_scans(mut rt)
+            }
+            let .Some(result) = rt.jobs.view_linear()[0].scanResult else { assert false; return }
+            assert !result.failed && result.text.contains("1 + private result")
+            match scenario {
+                "file" => std.sys.Fs.write_atomic("$folder/note.txt", "saved later\n")?
+                "head" => std.sys.Fs.write_atomic("$folder/.git/HEAD", "ref: refs/heads/other\n")?
+                "index" => std.sys.Fs.write_atomic("$folder/.git/index", "changed")?
+                "read" => {
+                    let coding = Coding { own: true, read: false }
+                    let _ = transact(mut rt, OWNER, "test", Action { op: "coding", id, coding }, 4)?
+                }
+                "access" => rt.db.people[0].work = false
+                "project" => {
+                    std.sys.Fs.rename(folder, "$root/moved")?
+                    std.sys.Fs.make_dir_all(folder)?
+                }
+                _ => ()
+            }
+            tick(mut rt, 5)
+            let j = locate(rt.db, id)?
+            let saved = std.json.encode(rt.db.places[j].events)
+            assert saved.contains("private result") == (scenario == "same")
+            if scenario == "file" || scenario == "head" || scenario == "index" || scenario == "project" {
+                assert saved.contains("Stale comparison")
+            }
+            // No scenario records a file read.
+            assert rt.db.places[j].observed.is_empty()
+        }
+    }
+}
+
 // Hold an in-progress directory listing until the test changes ownership.
 // Recording a nested listing distinguishes stopping at the first safe
 // boundary from finishing the work and merely discarding its result.

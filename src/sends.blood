@@ -44,6 +44,11 @@ struct SendPayloadV3<F> {
     purpose: str
 }
 
+// Only a current-changes review has this field, so every earlier wire shape
+// keeps its digest and a retry cannot add or remove the activation.
+@derive(std.Json)
+struct ReviewSend { request: str, review: str }
+
 fn send_payload<F>(a: Action, move files: Vec<F>) -> SendPayload<F> {
     SendPayload<F> {
         op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
@@ -69,6 +74,11 @@ fn send_digest_v3<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Nat
 }
 
 fn receipt_hash(a: Action) -> str needs { Native } {
+    if !a.review.is_empty() {
+        let request = send_digest_v3(a, a.files.clone())
+        let digest = fingerprint(std.json.encode(ReviewSend { request, review: a.review.clone() }))
+        return "v4:$digest"
+    }
     if a.purpose.is_empty() { send_digest(a, a.files.clone()) }
     else { send_digest_v3(a, a.files.clone()) }
 }
@@ -97,6 +107,7 @@ fn preview_digest(a: Action) -> str needs { Native } {
 }
 
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
+    if !a.review.is_empty() || hash.starts_with("v4:") { return !a.review.is_empty() && hash == receipt_hash(a) }
     if hash.starts_with("v3:") {
         return !a.purpose.is_empty() && hash == send_digest_v3(a, a.files.clone())
     }
@@ -178,5 +189,13 @@ test "receipts bind purpose and remain compatible with legacy v2 receipts" {
         assert matches_receipt(v2, plain)
         assert !matches_receipt(v2, inspect)
         assert !matches_receipt(v2, code)
+
+        let review = Action { op: "prompt", id: 2, text: "Check auth", requestId: "req-1", purpose: "inspect", review: "changes" }
+        let v4 = receipt_hash(review)
+        assert v4.starts_with("v4:") && matches_receipt(v4, review)
+        assert !matches_receipt(v4, inspect) && !matches_receipt(v4, plain)
+        assert !matches_receipt(h_inspect, review) && !matches_receipt(v2, review)
+        review.purpose = ""
+        assert !matches_receipt(v4, review)
     }
 }

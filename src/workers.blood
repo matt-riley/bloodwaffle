@@ -64,6 +64,8 @@ struct Job {
     who: u64
     login: u64 = 0
     purpose: RunPurpose = .Code
+    // A person's explicit request to review current changes, for one task.
+    review: bool = false
     model: Model
     connection: i32 = 0
     lastByte: u64 = 0
@@ -130,6 +132,7 @@ struct Job {
 struct Settings {
     planning: bool = false
     inspecting: bool = false
+    reviewing: bool = false
     trusted: bool = false
     coding: Coding = Coding {}
     folder: str = ""
@@ -172,8 +175,9 @@ fn settings(db: Site, id: u64, fallback: str) -> Settings {
     out
 }
 
-fn effective_settings(db: Site, id: u64, fallback: str, purpose: RunPurpose = .Code) -> Settings {
+fn effective_settings(db: Site, id: u64, fallback: str, purpose: RunPurpose = .Code, review: bool = false) -> Settings {
     let out = settings(db, id, fallback)
+    out.reviewing = review
     if purpose == .Inspect {
         out.inspecting = true
         out.coding = effective_coding(out.coding, .Inspect)
@@ -200,6 +204,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     }
     let previous = replay_send(rt.db, who, a, now)?
     if previous is .Some(result) { return result }
+    let review = parse_review(a.review)?
     let i = locate(rt.db, a.id)?
     let draft: Option<NewPlace> = .None
     if rt.db.places[i].kind != "session" {
@@ -260,7 +265,11 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
             purpose = .Inspect
         }
     }
-    opts = effective_settings(rt.db, a.id, rt.cfg.folder, purpose)
+    if review {
+        admit_review(a, purpose, opts)?
+        purpose = .Inspect
+    }
+    opts = effective_settings(rt.db, a.id, rt.cfg.folder, purpose, review)
     if (a.op == "approve" || a.op == "approve-plan") && a.kind != "reviewed-model" {
         fail conflict("Review the current session settings before approving.")
     }
@@ -307,6 +316,10 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         if !input.label.is_empty() { input.label.push(" · ") }
         input.label.push(expansion.label)
     }
+    if review {
+        if !input.label.is_empty() { input.label.push(" · ") }
+        input.label.push("Reviewing HEAD to working tree")
+    }
     if rt.jobs.len() >= 12 { fail unavailable("All 12 agent slots are busy.") }
     let model = choose_model(rt, opts.model)?
     // Both clients bind prompts and approvals to the displayed destination.
@@ -352,7 +365,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     // so controls from a previous server cannot target a replacement job.
     let turn = "${rt.instance}:${rt.db.next}"
     let error = if saved == .Pending { "Could not confirm the prompt on disk. The agent was not started." } else { "" }
-    rt.jobs.push_linear(Job { id, turn, who, login, purpose, model, error, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
+    rt.jobs.push_linear(Job { id, turn, who, login, purpose, review, model, error, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
         task: SkillTask { latest: expansion.task, earlier: planPrefix },
         started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
@@ -370,6 +383,7 @@ fn awaiting_tool(job: Job, uptime: u64) -> bool {
 
 fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs { Native, std.sys.Fs } fails { Problem } {
     if a.op != "abort" { require_storage(rt)? }
+    if !a.review.is_empty() { fail invalid("Start a current changes review as a new prompt in an idle session.") }
     if !can_run(rt.db, who, a.id) { fail denied() }
     if (a.op == "steer" || a.op == "follow_up") && replay_send(rt.db, who, a, now)?.is_some() { return }
     let i = locate(rt.db, a.id)?
@@ -383,10 +397,10 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
             "dialog" => {
                 if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
                 if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
-                let eff = effective_settings(rt.db, j.id, rt.cfg.folder, j.purpose)
+                let eff = effective_settings(rt.db, j.id, rt.cfg.folder, j.purpose, j.review)
                 let tool_name = if j.next < j.tools.len() { j.tools[j.next].name.clone() } else { j.flow.tool.clone() }
                 if !awaiting_tool(j, rt.uptime) || !can_run(rt.db, j.who, j.id) ||
-                    (!tool_name.is_empty() && !coding_enabled(eff.coding, tool_name)) {
+                    (!tool_name.is_empty() && !tool_enabled(eff, tool_name)) {
                     fail conflict("This approval is no longer available.")
                 }
                 j.started += rt.uptime - j.waitingSince
@@ -509,7 +523,13 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         }
         let .Some(result) = std.mem.take(mut job.scanResult) else { return false }
         job.scan = 0
-        if opts.coding.maxBytes < result.coding.maxBytes || opts.coding.maxLines < result.coding.maxLines {
+        let current = match result.review {
+            .Some(guard) => review_enabled(opts) && review_is_current(guard, opts, cfg.dir)
+            .None => true
+        }
+        if !current {
+            record_tool(mut db, i, mut job, stale_review().error, true, now)
+        } else if opts.coding.maxBytes < result.coding.maxBytes || opts.coding.maxLines < result.coding.maxLines {
             record_tool(mut db, i, mut job, "Output limits changed during the search. Retry.", true, now)
         } else {
             record_tool(mut db, i, mut job, result.text, result.failed, now)
@@ -523,7 +543,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             record_tool(mut db, i, mut job, "Skipped before execution because a person steered the agent.", true, now)
             return true
         }
-        if !coding_enabled(opts.coding, call.name) || job.decision < 0 {
+        if !tool_enabled(opts, call.name) || job.decision < 0 {
             let reason = if job.decision < 0 { "A person declined this tool call. Do not retry it." } else { "This tool is disabled." }
             record_tool(mut db, i, mut job, reason, true, now)
             return true
@@ -554,7 +574,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
             return true
         }
-        if search_tool(call.name) && scans.threads.len() >= 2 {
+        if background_tool(call.name) && scans.threads.len() >= 2 {
             if job.flow.progress == "Waiting for a search slot…" { return false }
             job.flow.progress = "Waiting for a search slot…"
             return true
@@ -569,14 +589,14 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             if job.pendingSave.is_none() { db.places[i].journal.pending.clear() }
             return true
         }
-        if search_tool(call.name) {
+        if background_tool(call.name) {
             // A worker may outlive a tick. Give it a stateless filesystem
             // provider instead of borrowing the caller's service frame.
-            job.scan = provide { std.sys.SystemFs } { start_scan(mut scans, call, opts, cfg.dir) }
+            job.scan = provide { std.sys.SystemFs } { start_scan(mut scans, call, opts, cfg.dir, job.turn) }
             job.scanEpoch = scans.epoch
             if job.scan == 0 {
                 record_tool(mut db, i, mut job, "Could not start the search worker.", true, now)
-            } else { job.flow.progress = "Searching project…" }
+            } else { job.flow.progress = if call.name == REVIEW_TOOL { "Comparing current changes…" } else { "Searching project…" } }
             return true
         }
     }
@@ -869,7 +889,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         return true
     }
     if job.connection != 0 { return receive_model(mut db, i, mut job, cfg, now) }
-    let opts = effective_settings(db, job.id, cfg.folder, job.purpose)
+    let opts = effective_settings(db, job.id, cfg.folder, job.purpose, job.review)
     if job.inspection != .Idle { return inspection_step(mut db, i, mut job, mut scans, opts, cfg, now) }
     if job.next < job.tools.len() {
         let before = job.next
@@ -886,13 +906,16 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         job.task = SkillTask {}
         job.activeFrom = db.places[i].conversation.len()
         job.compact = false
+        // A follow-up is a new task. Only its own request can start a review.
+        job.review = false
+        opts.reviewing = false
         job.diagnosis = Diagnosis {}
     }
     if !job.sending.is_empty() {
         for item in job.sending {
             if item.inspect && job.purpose != .Inspect {
                 job.purpose = .Inspect
-                opts = effective_settings(db, job.id, cfg.folder, job.purpose)
+                opts = effective_settings(db, job.id, cfg.folder, job.purpose, job.review)
             }
         }
         if job.revisePlan {
