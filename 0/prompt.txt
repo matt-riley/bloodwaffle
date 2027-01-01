@@ -1,0 +1,316 @@
+[351] tool exec call: await eval(load('wd'))('policy',`sed -n '6840,6912p' tests/server.test.mjs |tail -50; rg -n 'nested private data' tests/server.test.mjs; rg -n 'git status|git diff|git log|git rev-parse|git ls-files|git show' tests/{server.test,browser,native}.mjs | head -15; rg -n 'trust|\\.bloodwaffle' docs/features.md | cut -c1-125 |head -12; rg -n "api\\(token, .*op: .upload" tests/server.test.mjs |head -5`)
+
+[352] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+  const state = await call("state", { id: 2 });
+  assert(state.capabilities.includes("project-search"));
+  const project = state.folder;
+  await writeFile(join(folder, "source.txt"), "left right");
+  const user = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id: 2, role: 3 })).token,
+  });
+  await call("work", { subject: user.id, flag: true });
+  const query = {
+    op: "project-search",
+    kind: "text",
+    name: "panel-1",
+    id: 2,
+    folder: project,
+    text: "left",
+  };
+  const poll = (pending) => ({ op: query.op, id: 2, token: pending });
+  const start = async (change = {}) =>
+    (await api(token, { ...query, ...change }, 202)).pending;
+  const old = await start();
+  const second = await start({ text: "right" });
+  const other = await start({ name: "panel-2" });
+  const last = await start({ text: "left" });
+  await api(token, poll(old), 409);
+  await api(token, poll(second), 409);
+  await api(user.token, poll(last), 403);
+  await api(token, { ...poll(last), op: "changes" }, 403);
+  await api(token, { ...poll(other), kind: "cancel" }, 204);
+  await api(token, poll(other), 409);
+  assert.equal((await api(token, poll(last))).hits[0].path, "source.txt");
+  const { pending } = await api(user.token, query, 202);
+  await call("work", { subject: user.id, flag: false });
+  await api(user.token, poll(pending), 403);
+  const next = await start();
+  await call("defaults", { id: 2, folder: await realpath(join(folder, "..")) });
+  await call("defaults", { id: 2, folder: project });
+  await api(token, poll(next), 409);
+  const busy = await Promise.all(
+    ["a", "b", "c"].map((name) => start({ name })),
+  );
+  await api(token, query, 503);
+  await api(token, { ...poll(busy[0]), kind: "cancel" }, 204);
+  assert.ok(await start());
+});
+
+test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
+  const { dir, folder, call, token, api } = await agent(t);
+  const root = await realpath(join(folder, ".."));
+6910:test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
+19:**Steer agent** lets a running command finish, skips any tools in the batch that have yet to start (including calls awaiti
+25:When all four tool settings are off, the agent uses a brief chat prompt. Workspace instructions, trusted project context, 
+67:- Open the root of a Git worktree as your project. Linked worktrees are supported. The Mac owner needs machine access, per
+129:- `.bloodwaffle/prompts/review.md` defines `/review`. Templates accept `$1`, `$2`, `$@` and `$ARGUMENTS`. Expansion treat
+130:- `.bloodwaffle/skills/check/SKILL.md` or `.agents/skills/check/SKILL.md` defines `@check`. Include a front matter `descr
+135:An Editor or Admin can create a widget inside a space or session. In the Mac app, select the parent and choose **New Widg
+147:Choose **Open web client** to run a custom widget. The Mac app requests a one-use sign-in for your account and the select
+180:This version uses one process, atomic JSON snapshots and revision-based polling. It is intended for a small trusted insta
+
+[353] tool exec call: await eval(load('wd'))('policy',`sed -n '6910,6972p' tests/server.test.mjs; rg -n 'fn simple_path' src/guardrail.blood -A9; rg -n '"trust"|trusted: true|op: "defaults".*flag' tests/server.test.mjs | head -8; rg -n 'fn (shell|environ)' src/guardrail.blood`)
+
+[354] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
+  const { dir, folder, call, token, api } = await agent(t);
+  const root = await realpath(join(folder, ".."));
+  const git = await repository(root);
+  await writeFile(join(root, ".env"), "private-marker");
+  await writeFile(join(dir, "note"), "private-marker");
+  git("add", ".env", "data/note");
+  git(
+    "-c",
+    "user.email=test@example.org",
+    "-c",
+    "user.name=Test",
+    "commit",
+    "-m",
+    "Nested files",
+  );
+  await writeFile(join(root, ".env"), "private-marker-2");
+  await writeFile(join(dir, "note"), "private-marker-2");
+  await call("defaults", { id: 2, folder: root });
+  const listing = await call("files", { id: 2 });
+  assert(!listing.files.some((f) => [".git", ".env", "data"].includes(f.name)));
+  const query = { id: 2, folder: root };
+  const search = await call("project-search", {
+    ...query,
+    kind: "text",
+    text: "private-marker",
+  });
+  assert.equal(search.hits.length, 0);
+  const local = await call("changes", { ...query, kind: "local" });
+  assert(local.repository.partial);
+  for (const path of [".env", "data/note"]) {
+    await api(token, { op: "files", id: 2, text: path }, 403);
+    await api(
+      token,
+      { op: "save-file", ...query, name: path, text: "changed" },
+      403,
+    );
+    for (const name of ["", local.history[0].oid]) {
+      const review = await call("changes", { ...query, name, text: path });
+      assert(!review.files.some((f) => f.path === path));
+      assert.equal(review.patch, "");
+    }
+    assert.equal(await readFile(join(root, path), "utf8"), "private-marker-2");
+  }
+});
+
+test("a terminal cannot take input after its effective project folder changes", async (t) => {
+  const { call, api, token, folder } = await agent(t);
+  const old = await realpath(folder);
+  const other = join(old, "other");
+  await mkdir(other);
+  const { token: shell } = await call("term-open", { id: 2, folder: old });
+  await api(token, { op: "defaults", id: 2, folder: other }, 409);
+  await call("term-close", { id: 2, token: shell });
+  await call("defaults", { id: 2, folder: other });
+  await api(token, { op: "term-open", id: 2, folder: old }, 409);
+  await api(
+    token,
+    { op: "term", id: 2, token: shell, serial: 1, text: "echo stale\n" },
+    404,
+  );
+});
+52:fn shell_words(raw: str, boundaries: bool = false) -> Vec<str> {
+103:fn shell_danger(command: str) -> Risk {
+274:fn shell_risk(command: str) -> Risk {
+
+[355] tool exec call: await eval(load("ap"))("policy",String.raw`*** Update File: src/guardrail.blood
+@@
+-test "remote, destructive and ambiguous actions ask and routine inspection remains available" {
++test "review reasons distinguish source paths from credentials and Git execution" {
++    for path in ["src/environment.ts", "lib/environ_test.go", "environment.md", "docs/environment/example"] {
++        assert shell_risk("cat $path").level == 0
++    }
++    for command in ["npm run build", "go test ./...", "blood test", "cat src/*.ts"] {
++        let risk = shell_risk(command)
++        assert risk.level == REVIEW && !risk.reason.contains("credential")
++    }
++    for command in ["cat /proc/self/environ", "git credential fill", "git credential-store get",
++        "echo $${APP_SECRET}", "cat .config/gcloud/account", "cat .config/gh/hosts.yml"] {
++        assert shell_risk(command).level == REFUSE
++    }
++    for path in [".config/gcloud", "sub/.config/gh/hosts.yml", ".bloodwaffle/providers.json",
++        "a/.bloodwaffle/login.json", ".git/config", ".env.local", "src/Credentials.JSON"] {
++        assert private_path(path) && path_risk(path, false).level == REFUSE
++    }
++    for path in ["app.config/gcloud/sdk.go", "src/environment.ts", "credentials.ts", ".env.example"] {
++        assert !private_path(path) && path_risk(path, false).level == 0
++    }
++    provide { Native, std.sys.MemFs } {
++        let folder = canonical("/tmp")?
++        for trusted in [false, true] {
++            for command in ["git status", "git log", "git diff", "git show HEAD:README.md", "git custom-alias"] {
++                let call = Call { name: "bash", id: "fixture", args: "{\"command\":\${q(command)}}" }
++                let risk = tool_risk(call, Settings { folder: folder.clone(), trusted }, Config { dir: "/site", folder: folder.clone() })
++                assert risk.level == REVIEW && risk.reason.contains("Git")
++            }
++        }
++    }
++}
++
++test "remote, destructive and ambiguous actions ask and routine inspection remains available" {
+*** Update File: tests/server.test.mjs
+@@
+   const git = await repository(root);
+   await writeFile(join(root, ".env"), "private-marker");
+   await writeFile(join(dir, "note"), "private-marker");
+-  git("add", ".env", "data/note");
++  await mkdir(join(root, ".config/gh"), { recursive: true });
++  await mkdir(join(root, ".bloodwaffle"));
++  const protectedPaths = [".env", "data/note", ".config/gh/hosts.yml", ".bloodwaffle/providers.json"];
++  for (const path of protectedPaths.slice(2)) await writeFile(join(root, path), "private-marker");
++  git("add", ...protectedPaths);
+@@
+-  await writeFile(join(root, ".env"), "private-marker-2");
+-  await writeFile(join(dir, "note"), "private-marker-2");
++  for (const path of protectedPaths) await writeFile(join(root, path), "private-marker-2");
+@@
+-  for (const path of [".env", "data/note"]) {
++  for (const path of protectedPaths) {
++    const parts = path.split("/");
++    const name = parts.pop();
++    const folder = parts.join("/");
++    if (folder && folder !== "data") {
++      const contents = await call("files", { id: 2, text: folder });
++      assert(!contents.files.some((f) => f.name === name));
++      await api(token, { op: "upload", id: 2, folder, name, text: "YQ==", root: listing.root }, 403);
++    }`.replaceAll("\\${q(","${q(").replace("$${APP_SECRET}", "$$$${APP_SECRET}").replace("$$$$"+"{APP_SECRET}", "$${APP_SECRET}"))
+await eval(load("log"))("policy","blood test -k 'review reasons'","red88")
+
+[356] tool exec result: Script failed
+Wall time 0.0 seconds
+Output:
+
+Script error:
+ReferenceError: APP_SECRET is not defined
+    at exec_main.mjs:13:19
+
+[357] tool exec call: await eval(load("ap"))("policy",String.raw`*** Update File: src/guardrail.blood
+@@
+-test "remote, destructive and ambiguous actions ask and routine inspection remains available" {
++test "review reasons distinguish source paths from credentials and Git execution" {
++    for path in ["src/environment.ts", "lib/environ_test.go", "environment.md", "docs/environment/example"] {
++        assert shell_risk("cat $path").level == 0
++    }
++    for command in ["npm run build", "go test ./...", "blood test", "cat src/*.ts"] {
++        let risk = shell_risk(command)
++        assert risk.level == REVIEW && !risk.reason.contains("credential")
++    }
++    for command in ["cat /proc/self/environ", "git credential fill", "git credential-store get",
++        "echo $$APP_SECRET", "cat .config/gcloud/account", "cat .config/gh/hosts.yml"] {
++        assert shell_risk(command).level == REFUSE
++    }
++    for path in [".config/gcloud", "sub/.config/gh/hosts.yml", ".bloodwaffle/providers.json",
++        "a/.bloodwaffle/login.json", ".git/config", ".env.local", "src/Credentials.JSON"] {
++        assert private_path(path) && path_risk(path, false).level == REFUSE
++    }
++    for path in ["app.config/gcloud/sdk.go", "src/environment.ts", "credentials.ts", ".env.example"] {
++        assert !private_path(path) && path_risk(path, false).level == 0
++    }
++    provide { Native, std.sys.MemFs } {
++        let folder = canonical("/tmp")?
++        for trusted in [false, true] {
++            for command in ["git status", "git log", "git diff", "git show HEAD:README.md", "git custom-alias"] {
++                let call = Call { name: "bash", id: "fixture", args: "{\"command\":\${q(command)}}" }
++                let risk = tool_risk(call, Settings { folder: folder.clone(), trusted }, Config { dir: "/site", folder: folder.clone() })
++                assert risk.level == REVIEW && risk.reason.contains("Git")
++            }
++        }
++    }
++}
++
++test "remote, destructive and ambiguous actions ask and routine inspection remains available" {`.replaceAll("\\${q(","${q("))
+await eval(load("log"))("policy","blood test -k 'review reasons'","red88")
+
+[358] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{}
+{"chunk_id":"b5cb0a","wall_time_seconds":0.252638083,"session_id":6628,"original_token_count":0,"output":""}
+
+[359] tool exec call: await eval(load('ap'))("policy",`*** Update File: tests/server.test.mjs
+@@
+   const git = await repository(root);
+-  await writeFile(join(root, ".env"), "private-marker");
+-  await writeFile(join(dir, "note"), "private-marker");
+-  git("add", ".env", "data/note");
++  await mkdir(join(root, ".config/gh"), { recursive: true });
++  await mkdir(join(root, ".bloodwaffle"));
++  const protectedPaths = [".env", "data/note", ".config/gh/hosts.yml", ".bloodwaffle/providers.json"];
++  for (const path of protectedPaths) await writeFile(join(root, path), "private-marker");
++  git("add", ...protectedPaths);
+@@
+-  await writeFile(join(root, ".env"), "private-marker-2");
+-  await writeFile(join(dir, "note"), "private-marker-2");
++  for (const path of protectedPaths) await writeFile(join(root, path), "private-marker-2");
+@@
+-  for (const path of [".env", "data/note"]) {
++  for (const path of protectedPaths) {
++    const parts = path.split("/");
++    const name = parts.pop();
++    const folder = parts.join("/");
++    if (folder && folder !== "data") {
++      const contents = await call("files", { id: 2, text: folder });
++      assert(!contents.files.some((f) => f.name === name));
++      await api(token, { op: "upload", id: 2, folder, name, text: "YQ==", root: listing.root }, 403);
++    }`)
+await eval(load("local"))("policy","nested private data","tests/ci-server.mjs","serverred88")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3d8-ca5f-7b63-a929-2f4c4f6457ae
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "( node --test --test-name-pattern 'nested private data' tests/ci-server.mjs ) > /private/tmp/bw66.PVOkSk/serverred88.log 2>&1; result=$?; grep -v \"ignoring cache directory\" /private/tmp/bw66.PVOkSk/serverred88.log | tail -25; exit \"$result\""
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/policy",
+  "environment_id": "local",
+  "justification": "May I run local integration tests in a disposable workspace? The sandbox prevents the test server and scripted provider from using loopback.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
