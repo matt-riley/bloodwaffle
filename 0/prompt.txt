@@ -1,0 +1,860 @@
+[68] assistant: The Responses parser now keeps a separate record for each message and call. It rebuilds the final text in output order and checks completed calls against the arguments received in earlier frames. I’m testing that against the existing provider fixtures.
+
+[72] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+ src/anthropic.blood |  32 ++++++--
+ src/responses.blood | 220 +++++++++++++++++++++++++++++++++++++++++-----------
+ src/stream.blood    |  86 ++++++++++++++++----
+ 3 files changed, 271 insertions(+), 67 deletions(-)
+ M src/anthropic.blood
+ M src/responses.blood
+ M src/stream.blood
+?? node_modules
+?? src/stream_tests.blood
+776f490 fix: invalidate outstanding owner links on sign out everywhere
+3062916 fix: validate workspace changes before copying state
+1b06f81 fix: preserve published snapshots while confirming disk sync
+src/stream_tests.blood:3:fn fragmented(api: str, data: str, width: u64) -> Flow {
+src/stream_tests.blood:16:fn frames(events: Vec<str>) -> str {
+{
+  "name": "bloodwaffle-web",
+  "private": true,
+  "description": "Locally served terminal assets and integration tests for Bloodwaffle",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "build": "node scripts/build.mjs",
+    "build:mac": "sh scripts/mac.sh --build-cli",
+    "test:browser": "node --test tests/browser.mjs",
+    "format:check": "prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' package.json",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "devDependencies": {
+    "@actions/expressions": "0.3.62",
+    "playwright": "1.63.0",
+    "prettier": "3.10.3",
+    "yaml": "2.9.1"
+  }
+}
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:time<truncated omitted_approx_tokens="313" />v.BW_BINARY,
+  } = {},
+) {
+  const root = await mkdtemp(join(tmpdir(), "bloodwaffle-integration-"));
+  const dir = join(root, "data"),
+    folder = join(root, "project");
+  const requests = [];
+  const model = createServer(async (req, res) => {
+    let json = "";
+    for await (const chunk of req) json += chunk;
+    const body = JSON.parse(json);
+    const messages = body.messages ?? body.input;
+    requests.push(messages);
+    if (onModel) return onModel({ body, req, res, turn: requests.length });
+    const reply = await respond?.(body, requests.length, req);
+    if (reply?.status) {
+      res.writeHead(reply.status);
+      return res.end();
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const send = (delta, reason = null) =>
+      res.write(
+        "data: " +
+          JSON.stringify({
+            id: "test",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "test-model",
+            choices: [{ index: 0, delta, finish_reason: reason }],
+          }) +
+          "\n\n",
+      );
+    send({ role: "assistant" });
+    const last = messages.at(-1);
+    if (reply?.calls) {
+      for (const [index, { name, args }] of reply.calls.entries()) {
+        const argument = JSON.stringify(args);
+        send({
+          tool_calls: [
+            {
+              index,
+              id: "call_" + requests.length + "_" + index,
+              type: "function",
+              function: { name, arguments: argument.slice(0, 5) },
+            },
+          ],
+        });
+        send({
+          tool_calls: [{ index, function: { arguments: argument.slice(5) } }],
+        });
+      }
+      send({}, "tool_calls");
+    } else if (typeof reply?.text === "string") {
+      send({ content: reply.text });
+      if (reply.hold) return;
+      send({}, "stop");
+
+[73] tool exec call: await eval(load('poll'))(80301,{max_output_tokens:1000,yield_time_ms:1000})
+
+[74] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"2e637e","wall_time_seconds":0.0000155,"exit_code":0,"original_token_count":18,"output":"ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0\n"}
+
+[75] tool exec call: await eval(load('append'))('src/stream_tests.blood',String.raw`
+test "ordinary JSON retains text and tools on all model adapters" {
+    for width in [1u64, 13u64, 4096u64] {
+        let chat = fragmented("openai-completions",
+            r#"{"choices":[{"message":{"content":"🦋","tool_calls":[{"id":"a","function":{"name":"repo_map","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#, width)
+        let responses = fragmented("openai-responses",
+            r#"{"object":"response","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"🦋"}]},{"type":"function_call","call_id":"a","name":"repo_map","arguments":"{}"}]}"#, width)
+        let messages = fragmented("anthropic-messages",
+            r#"{"type":"message","stop_reason":"tool_use","content":[{"type":"text","text":"🦋"},{"type":"tool_use","id":"a","name":"repo_map","input":{}}]}"#, width)
+        for f in [chat, responses, messages] {
+            assert f.error.is_empty() && f.finish == "tool_calls" && f.partial == "🦋" && f.calls.len() == 1
+            assert f.calls[0].name == "repo_map" && f.calls[0].id == "a" && f.calls[0].args == "{}"
+        }
+    }
+}
+
+test "Responses preserves distinct delta-only and done-only parts when the output list is empty" {
+    let data = frames([
+        r#"{"type":"response.output_text.delta","item_id":"a","output_index":1,"content_index":0,"delta":"Hi"}"#,
+        r#"{"type":"response.output_text.done","item_id":"a","output_index":1,"content_index":0,"text":"Hi!"}"#,
+        r#"{"type":"response.refusal.done","item_id":"a","output_index":1,"content_index":1,"refusal":"No"}"#,
+        r#"{"type":"response.output_text.delta","item_id":"b","output_index":2,"content_index":0,"delta":"😄"}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","output":[]}}"#,
+    ])
+    for width in [1u64, 11u64, data.len()] {
+        let f = fragmented("openai-responses", data, width)
+        assert f.error.is_empty() && f.finish == "stop" && f.partial == "Hi!No😄"
+    }
+}`)
+await eval(load('bsh'))("blood test -k 'ordinary JSON retains'; blood test -k 'distinct delta-only'")
+
+[76] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+{"chunk_id":"59f9b9","wall_time_seconds":0.301079917,"session_id":17364,"original_token_count":0,"output":""}
+
+[77] tool exec call: await eval(load("sh"))("sed -n '119,245p' src/anthropic.blood")
+
+[78] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+fn anthropic_chunk(mut f: Flow, n: std.json.DocNode) {
+    if !f.error.is_empty() { return }
+    let kind = field(n, "type")
+    if !f.stopReason.is_empty() && (kind.starts_with("content_block_") || kind == "message_start") {
+        f.error = "Unexpected content after the message stop reason."
+        return
+    }
+    let index: u64 = 0
+    if kind.starts_with("content_block_") {
+        let .Some(value) = n.get("index") else { f.error = "Missing content block index."; return }
+        let .Some(at) = value.as_u64() else { f.error = "Invalid content block index."; return }
+        index = at
+    }
+    match kind {
+        "content_block_start" => {
+            let .Some(block) = n.get("content_block") else { f.error = "Missing content block."; return }
+            if block_at(f.inputs, index).is_some() || block_at(f.thoughtBlocks, index).is_some() || block_at(f.textBlocks, index).is_some() {
+                f.error = "Duplicate content block index."; return
+            }
+            let tag = field(block, "type")
+            if tag == "thinking" || tag == "redacted_thinking" {
+                if f.thinking.len() >= 256 { f.error = "Too many thinking blocks."; return }
+                let thought = Thought {}
+                if tag == "thinking" {
+                    thought.thinking = field(block, "thinking")
+                    thought.signature = field(block, "signature")
+                } else {
+                    thought.data = field(block, "data")
+                    if thought.data.is_empty() { f.error = "Missing redacted thinking data."; return }
+                }
+                f.thoughtBlocks.push(ToolInput { index })
+                f.thinking.push(thought)
+            } else if tag == "tool_use" {
+                let .S<truncated omitted_approx_tokens="917" /> }
+        "message_delta" => {
+            // Only message_stop can complete a response. A provider's raw
+            // stop reason must never be treated as a normalized finish.
+            if n.get("delta") is .Some(delta) {
+                let reason = field(delta, "stop_reason")
+                if reason.is_empty() { return }
+                if !f.stopReason.is_empty() { f.error = "Duplicate message stop reason."; return }
+                f.stopReason = reason
+            }
+        }
+        "message_stop" => {
+            if f.stopReason == "max_tokens" { f.finish = "length"; return }
+            if f.truncatedInput { f.error = "Malformed tool arguments."; return }
+            for block in f.textBlocks {
+                if !block.closed { f.error = "Unfinished text block."; return }
+            }
+            for block in f.thoughtBlocks {
+                if !block.closed { f.error = "Unfinished thinking block."; return }
+            }
+            for input in f.inputs {
+                if !input.closed { f.error = "Incomplete tool input."; return }
+            }
+            f.finish = match f.stopReason {
+                "end_turn" | "stop_sequence" if f.calls.is_empty() => "stop"
+                "tool_use" if !f.calls.is_empty() => "tool_calls"
+                _ => "incomplete"
+            }
+        }
+        "error" => f.error = "The Messages request did not complete."
+        _ => {}
+    }
+}
+
+test "Messages completes an empty input only when its tool block closes" {
+    let api = "anthropic-messages"
+    let f = Flow {}
+    stream_line(mut f, api, r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"repo_map","id":"map","input":{}}}"#)
+    stream_line(mut f, api, r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":""}}"#)
+
+[79] tool exec call: await eval(load('poll'))(17364,{max_output_tokens:500,yield_time_ms:1000})
+
+[80] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"80a5c0","wall_time_seconds":5.002059625,"session_id":17364,"original_token_count":0,"output":""}
+
+[81] tool exec call: await eval(load('sh'))("sed -n '1,120p' scripts/build.mjs; sed -n '1,100p' tests/ci-server.mjs; rg -n '^test\\(' tests/server.test.mjs | head -8")
+
+[82] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+import "./assets.mjs";
+import { execFileSync } from "node:child_process";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+// Keep the working tree usable for development, even after an interrupted build.
+// The asset names are the same allowlist the HTTP router serves.
+const files = [
+  "index.html",
+  "app.js",
+  "style.css",
+  "icon.svg",
+  "manifest.webmanifest",
+  "vendor/xterm.js",
+  "vendor/fit.js",
+  "vendor/xterm.css",
+  "frame.html",
+  "widgets.js",
+];
+const source = [
+  "namespace bloodwaffle",
+  "",
+  "fn embedded_asset(file: str) -> str {",
+  "    match file {",
+];
+for (const file of files) {
+  const body = await readFile(join("web", file), "utf8");
+  if (!body.length || body.includes('"###') || body.includes("\0")) {
+    throw new Error("Cannot embed " + file + " as a Blood raw string");
+  }
+  source.push('        "' + file + '" => r###"' + body + '"###');
+}
+source.push('        _ => ""', "    }", "}", "");
+
+const staging = await mkdtemp(join(tmpdir(), "bloodwaffle-build-"));
+try {
+  for (const path of ["package.blood", "package.lock", "src"]) {
+    await cp(path, join(staging, path), { recursive: true });
+  }
+  await writeFile(join(staging, "src", "embedded.blood"), source.join("\n"));
+  const args = ["build", "--release"];
+  if (process.env.TARGET === "darwin_amd64") {
+    // Full LTO avoids invalid x86_64 Mach-O relocations with Blood 0.0.23.
+    args.push("--target", "x86_64-apple-darwin", "--lto", "full");
+  } else if (
+    process.env.TARGET === "darwin_arm64" &&
+    process.arch !== "arm64"
+  ) {
+    args.push("--target", "aarch64-apple-darwin");
+  }
+  execFileSync(
+    "blood",
+    [...args, "-o", resolve(process.env.BW_BINARY || "bloodwaffle")],
+    { cwd: staging, stdio: "inherit" },
+  );
+} finally {
+  await rm(staging, { recursive: true, force: true });
+}
+import { describe } from "node:test";
+
+// Node's --test-concurrency limits files, not cases inside one file.
+// Each setup() uses a separate workspace, server, model and loopback ports.
+// Keep the serial entry point for local debugging and older release tags.
+describe("server integration", { concurrency: 4 }, async () => {
+  await import("./server.test.mjs");
+});
+21:test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
+62:test("folder-bound native review distinguishes the index, disk and HEAD without writing", async (t) => {
+121:test("live Git review accepts Git's optional index checksum without changing the index", async (t) => {
+161:test("a concurrent listener can take the fixture port without losing the test or changing the restart address", async (t) => {
+176:test("Git review confines committed and working changes to a nested project", async (t) => {
+222:test("Git review marks a truncated commit list and still serves a requested patch", async (t) => {
+260:test("HTTP sign-in, shared places, edits, permission changes and restart", async (t) => {
+315:test("Share and grant use the same directory, and privacy does not outlive group Admin", async (t) => {
+
+[83] tool exec call: await eval(load('poll'))(17364,{max_output_tokens:500,yield_time_ms:1000})
+
+[84] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"521f3a","wall_time_seconds":0.0000115,"exit_code":1,"original_token_count":272,"output":"query-v2 test scope=workspace\nbloodwaffle.ordinary JSON retains text and tools on all model adapters (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in bloodwaffle:bloodwaffle.ordinary JSON retains text and tools on all model adapters#f0dad5d31f15 (src/stream_tests.blood:111)\n\"\" != \"tool_calls\"\n\n  rerun: blood test 'bloodwaffle.ordinary JSON retains text and tools on all model adapters' --engine native\nlisted=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0\nquery-v2 test scope=workspace\nbloodwaffle.Responses preserves distinct delta-only and done-only parts when the output list is empty (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in bloodwaffle:bloodwaffle.Responses preserves distinct delta-only and done-only parts when the output list is empty#b3047980c702 (src/stream_tests.blood:127)\n\"Hi😄\" != \"Hi!No😄\"\n\n  rerun: blood test 'bloodwaffle.Responses preserves distinct delta-only and done-only parts when the output list is empty' --engine native\nlisted=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0\n"}
+
+[85] tool exec call: let src=(await tools.exec_command({cmd:"cat src/anthropic.blood",workdir:load("cwd")})).output
+let body=src.slice(src.indexOf('fn anthropic_chunk('),src.indexOf('test "Messages completes an empty input'))
+let pieces=[]
+for(let [name,sig,invoke] of [
+ ['content_block_start','fn start_block(mut f: Flow, index: u64, block: std.json.DocNode)','start_block(mut f, index, block)'],
+ ['content_block_stop','fn stop_block(mut f: Flow, index: u64)','stop_block(mut f, index)'],
+ ['message_stop','fn finish_message(mut f: Flow)','finish_message(mut f)']
+]){
+ let begin=body.indexOf(`        "${name}" => {\n`),end=body.indexOf('\n        }\n',begin)+10
+ let chunk=body.slice(begin,end).split('\n').slice(1,-1)
+ let keep=name=="content_block_start"?chunk.shift():""
+ pieces.push(sig+" {\n"+chunk.map(l=>l.slice(8)).join('\n')+"\n}\n")
+ body=body.slice(0,begin)+`        "${name}" => `+(keep ? `{\n${keep}\n            ${invoke}\n        }` :invoke)+body.slice(end)
+}
+body=body.replace(`        "error" =>`, `        "message" => {
+            if !(f.framing is .Json) { f.error = "Unexpected standalone message in event stream."; return }
+            let .Some(parts) = n.get("content") else { f.error = "Missing message content."; return }
+            if !parts.is_array() { f.error = "Invalid message content."; return }
+            for i in 0..parts.len() {
+                let .Some(block) = parts.at(i) else { continue }
+                start_block(mut f, i, block)
+                if !f.error.is_empty() { return }
+                stop_block(mut f, i)
+                if !f.error.is_empty() { return }
+            }
+            f.stopReason = field(n, "stop_reason")
+            finish_message(mut f)
+        }
+        "error" =>`)
+await eval(load('replace'))('src/anthropic.blood','fn anthropic_chunk(', 'test "Messages completes an empty input',[...pieces,body].join('\n'))
+await eval(load('sh'))("sed -n '119,245p' src/anthropic.blood",{max_output_tokens:700})
+
+[86] tool exec result: Script completed
+Wall time 0.4 seconds
+Output:
+
+{}
+Warning: truncated output (original token count: 1664)
+Total output lines: 127
+
+fn start_block(mut f: Flow, index: u64, block: std.json.DocNode) {
+    if block_at(f.inputs, index).is_some() || block_at(f.thoughtBlocks, index).is_some() || block_at(f.textBlocks, index).is_some() {
+        f.error = "Duplicate content block index."; return
+    }
+    let tag = field(block, "type")
+    if tag == "thinking" || tag == "redacted_thinking" {
+        if f.thinking.len() >= 256 { f.error = "Too many thinking blocks."; return }
+        let thought = Thought {}
+        if tag == "thinking" {
+            thought.thinking = field(block, "thinking")
+            thought.signature = field(block, "signature")
+        } else {
+            thought.data = field(block, "data")
+            if thought.data.is_empty() { f.error = "Missing redacted thinking data."; return }
+        }
+        f.thoughtBlocks.push(ToolInput { index })
+        f.thinking.push(thought)
+    } else if tag == "tool_use" {
+        let .Some(input) = block.get("input") else { f.error = "Missing tool input."; return }
+        if !input.is_object() { f.error = "Invalid tool input."; return }
+        let args = if input.len() > 0 { input.encode() } else { "" }
+        f.inputs.push(ToolInput { index })
+        call_delta(mut f, f.calls.len(), field(block, "id"), field(block, "name"), args)
+    } else if tag == "text" {
+        f.textBlocks.push(ToolInput { index })
+        f.partial.push(field(block, "text"))
+…964 tokens truncated…          let .Some(part) = delta.get("partial_json") else { f.error = "Missing tool arguments."; return }
+                let .Some(text) = part.as_str() else { f.error = "Invalid tool arguments."; return }
+                f.calls[i].args.push(text)
+            } else if change == "input_json_delta" { f.error = "Unexpected tool arguments." }
+            else if change == "text_delta" {
+                let .Some(i) = block_at(f.textBlocks, index) else { f.error = "Unexpected text delta."; return }
+                if f.textBlocks[i].closed { f.error = "Text block already closed."; return }
+                f.partial.push(field(delta, "text"))
+            }
+        }
+        "content_block_stop" => stop_block(mut f, index)
+        "message_delta" => {
+            // Only message_stop can complete a response. A provider's raw
+            // stop reason must never be treated as a normalized finish.
+            if n.get("delta") is .Some(delta) {
+                let reason = field(delta, "stop_reason")
+                if reason.is_empty() { return }
+                if !f.stopReason.is_empty() { f.error = "Duplicate message stop reason."; return }
+                f.stopReason = reason
+            }
+        }
+        "message_stop" => finish_message(mut f)
+        "message" => {
+            if !(f.framing is .Json) { f.error = "Unexpected standalone message in event stream."; return }
+
+[87] tool exec call: await eval(load('patch'))(`*** Update File: src/responses.blood
+@@
+-struct OutputItem {
++struct OutputPart {
++    index: u64
++    text: str = ""
++    done: bool = false
++}
++
++struct OutputItem {
+@@
+     text: str = ""
++    parts: Vec<OutputPart> = []
++    partSlots: std.Map<u64, u64> = std.Map.new<u64, u64>()
+@@
+-fn responses_item(mut f: Flow, n: std.json.DocNode, index: Option<u64>, final: Option<u64>, done: bool) fails { Problem } {
++fn output_text(mut item: OutputItem, mut preview: str, n: std.json.DocNode, kind: str) fails { Problem } {
++    let index = number(n, "content_index")
++    let at = item.partSlots.get(index) ?? item.parts.len()
++    if at == item.parts.len() {
++        item.partSlots.insert(index, at)
++        item.parts.push(OutputPart { index })
++    }
++    if item.parts[at].done { fail invalid("Unexpected data after a completed output part.") }
++    if kind.ends_with(".delta") {
++        let delta = field(n, "delta")
++        item.parts[at].text.push(delta)
++        preview.push(delta)
++    } else {
++        let text = if kind == "response.refusal.done" { field(n, "refusal") } else { field(n, "text") }
++        if text.starts_with(item.parts[at].text) { preview.push(text[item.parts[at].text.len()..text.len()]) }
++        item.parts[at].text = text
++        item.parts[at].done = true
++    }
++}
++
++fn collect_parts(mut item: OutputItem) {
++    let parts = std.mem.take(mut item.parts)
++    parts.sort_by_key { part => part.index }
++    for part in parts { item.text.push(part.text) }
++}
++
++fn responses_item(mut f: Flow, n: std.json.DocNode, index: Option<u64>, final: Option<u64>, done: bool) fails { Problem } {
+@@
+         "message" => {
++            if done { collect_parts(mut f.outputs.items[at]) }
+@@
+-    for item in items { f.partial.push(item.text) }
++    for item in mut items {
++        collect_parts(mut item)
++        f.partial.push(item.text)
++    }
+@@
+-        "response.output_text.delta" | "response.refusal.delta" => {
++        "response.output_text.delta" | "response.refusal.delta" | "response.output_text.done" | "response.refusal.done" => {
+             let at = output_slot(mut f.outputs, "message", field(n, "item_id"), "", index, .None)?
+-            let delta = field(n, "delta")
+-            f.outputs.items[at].text.push(delta)
+-            f.partial.push(delta)
++            output_text(mut f.outputs.items[at], mut f.partial, n, kind)?`)
+await eval(load('bsh'))("blood check && blood lint && blood test",{max_output_tokens:500})
+
+[88] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{}
+{"chunk_id":"88a606","wall_time_seconds":0.302399375,"session_id":97359,"original_token_count":0,"output":""}
+
+[89] assistant: Two more tests exposed gaps in plain JSON Messages replies and Responses text that appears only in a completion frame. I’ve added handling for both and am running the Blood checks before exercising the server with local provider fixtures.
+
+[90] tool exec call: await eval(load('poll'))(97359,{max_output_tokens:500,yield_time_ms:1000})
+
+[91] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"da93c1","wall_time_seconds":5.000993292,"session_id":97359,"original_token_count":0,"output":""}
+
+[92] tool exec call: await eval(load('sh'))("git diff --stat 5d204d7 776f490 -- tests; sed -n '1,22p' tests/server.test.mjs; rg -n '^const agent|^async function agent|^function agent' tests/server.test.mjs; sed -n '5000,5058p' tests/server.test.mjs; rg -n 'last|output' src/anthropic.blood | head -15")
+
+[93] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+ tests/NativeIntegration.swift |   3 +
+ tests/browser.mjs             |   9 +-
+ tests/native.mjs              |   6 +
+ tests/server.test.mjs         | 325 ++++++++++++++++++++++++++++++++++++------
+ 4 files changed, 298 insertions(+), 45 deletions(-)
+import test from "node:test";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  chmod,
+  readFile,
+  realpath,
+  symlink,
+  writeFile,
+  stat,
+  mkdir,
+  rename,
+  link as hardlink,
+} from "node:fs/promises";
+import { join } from "node:path";
+import { agent, setup, until, repository } from "./fixture.mjs";
+
+test("Git review compares a mixed worktree with HEAD and shows committed patches", async (t) => {
+  const { link, api, folder } = await setup(t);
+  for (const [name, limits] of Object.entries({
+    defaults: {},
+    valid: { contextWindow: 8192, maxTokens: 512 },
+    quoted: { maxTokens: "512" },
+    negative: { contextWindow: -1 },
+    fraction: { maxTokens: 512.5 },
+    nul: { maxTokens: null },
+    flag: { contextWindow: true },
+  }))
+    providers[name] = {
+      baseUrl: providerBase,
+      models: [{ id: "test", ...limits }],
+    };
+  await writeFile(join(dir, "models.json"), JSON.stringify({ providers }));
+  await call("models");
+  const ready = await call("state");
+  assert.deepEqual(ready.models, ["defaults/test", "valid/test"]);
+  for (const name of ["quoted", "negative", "fraction", "nul", "flag"])
+    assert.match(
+      ready.modelError,
+      new RegExp(name + ".*(contextWindow|maxTokens)"),
+    );
+});
+
+const chatTool = (name, args, id = "map") => ({
+  tool_calls: [{ index: 0, id, function: { name, arguments: args } }],
+});
+test("chat rejects contradictory and late choices before dispatch and accepts usage trailers", async (t) => {
+  let reply;
+  const { call, done, requests } = await agent(t, {
+    onModel({ res, body }) {
+      if (body.messages.at(-1).role === "tool")
+        return stream(res, chatEvent({ content: "Executed" }, "stop"));
+      stream(res, ...reply);
+    },
+  });
+  for (const frames of [
+    [chatEvent(chatTool("repo_map", "{}"), "stop")],
+    [chatEvent({ content: "Incomplete" }, "tool_calls")],
+    [
+      chatEvent(chatTool("repo_map", "{"), "tool_calls"),
+      chatEvent(chatTool("repo_map", "}")),
+    ],
+    [
+      chatEvent({ content: "Ended" }, "stop"),
+      chatEvent({ content: "Too late" }),
+    ],
+    [chatEvent(chatTool("read", ""), "tool_calls")],
+    [chatEvent(chatTool("repo_map", "{"), "tool_calls")],
+  ]) {
+    reply = frames;
+    const before = requests.length;
+    const { id } = await call("prompt", { id: 2, text: "Validate stream" });
+    const state = await done(id);
+    assert.equal(state.events.at(-1).kind, "error");
+    assert.equal(requests.length, before + 1);
+    assert(!state.events.some((e) => e.kind === "tool"));
+  }
+  reply = [
+34:    ",\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":${q(level)}}"
+
+[94] tool exec call: await eval(load("poll"))(97359,{max_output_tokens:700,yield_time_ms:1000})
+
+[95] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"89bfbd","wall_time_seconds":5.001393208,"session_id":97359,"original_token_count":0,"output":""}
+
+[96] tool exec call: await eval(load('bsh'))("npm run build",{max_output_tokens:500})
+
+[97] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{"chunk_id":"868fa5","wall_time_seconds":0.302079584,"session_id":49182,"original_token_count":0,"output":""}
+
+[98] tool exec call: await eval(load('patch'))(`*** Update File: tests/server.test.mjs
+@@
+-test("context retry keeps every fitting active tool batch while dropping older turns", async (t) => {
++for (const kind of [
++  "openai-completions",
++  "openai-responses",
++  "anthropic-messages",
++]) {
++  test(kind + " validates the entire stream before dispatching a write", async (t) => {
++    const input = { path: "stream.txt", content: "once" };
++    const args = JSON.stringify(input);
++    const item = {
++      type: "function_call",
++      id: "fc",
++      call_id: "call",
++      name: "write",
++      arguments: args,
++    };
++    const complete = {
++      type: "response.completed",
++      response: { status: "completed", output: [item] },
++    };
++    const batch = {
++      "openai-completions": [
++        chatEvent(chatTool("write", args.slice(0, 7), "call")),
++        chatEvent(chatTool("write", args.slice(7), "call"), "tool_calls"),
++      ],
++      "openai-responses": [
++        { type: "response.output_item.done", output_index: 0, item },
++        complete,
++      ],
++      "anthropic-messages": [
++        blockStart(0, { type: "tool_use", id: "call", name: "write", input }),
++        blockStop(0),
++        ...endMessage("tool_use"),
++      ],
++    }[kind];
++    const text = {
++      "openai-completions": [chatEvent({ content: "Done" }, "stop")],
++      "openai-responses": [
++        { type: "response.output_text.delta", item_id: "one", delta: "D" },
++        {
++          type: "response.completed",
++          response: {
++            status: "completed",
++            output: [
++              { type: "message", id: "one", content: [{ type: "output_text", text: "Do" }] },
++              { type: "message", id: "two", content: [{ type: "refusal", refusal: "ne" }] },
++            ],
++     <truncated omitted_approx_tokens="167" />ovider", { name: "lab", kind, model: "test", folder: providerBase });
++    const conflict = {
++      "openai-completions": [
++        batch[0],
++        chatEvent(chatTool("write", args.slice(7), "other"), "tool_calls"),
++      ],
++      "openai-responses": [
++        batch[0],
++        { type: "response.completed", response: { status: "completed", output: [{ ...item, arguments: "{}" }] } },
++      ],
++      "anthropic-messages": [
++        batch[0],
++        batch[1],
++        { type: "message_delta", delta: { stop_reason: "end_turn" } },
++        ...endMessage("tool_use"),
++      ],
++    }[kind];
++    for (reply of [conflict, [...batch, batch.at(-1)], [...batch, { error: { message: "Failed" } }]]) {
++      const before = requests.length;
++      const { id } = await call("prompt", { id: 2, text: "Validate the batch" });
++      const state = await done(id);
++      assert.equal(state.events.at(-1).kind, "error");
++      assert(!state.events.some(e => e.kind === "tool"));
++      assert.equal(requests.length, before + 1);
++      await assert.rejects(readFile(join(folder, input.path)), { code: "ENOENT" });
++    }
++    const before = requests.length;
++    reply = batch;
++    const { id } = await call("prompt", { id: 2, text: "Write once" });
++    const state = await done(id);
++    assert.equal(state.events.at(-1).text, "Done");
++    assert.equal(state.events.filter(e => e.kind === "tool").length, 1);
++    assert.equal(requests.length, before + 2);
++    assert.equal(await readFile(join(folder, input.path), "utf8"), "once");
++  });
++}
++
++test("context retry keeps every fitting active tool batch while dropping older turns", async (t) => {`)
+await eval(load("sh"))("node_modules/.bin/prettier --write tests/server.test.mjs")
+await eval(load('poll'))(97359,{max_output_tokens:700,yield_time_ms:1000})
+
+[99] tool exec result: Script completed
+Wall time 2.1 seconds
+Output:
+
+{}
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/streams/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/51b712f952237aef: Operation not permitted (os error 1)
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/streams/package.json /Users/mattriley/.local/state/mise/tracked-configs/111f6debcccd3444: Operation not permitted (os error 1)
+tests/server.test.mjs 1354ms
+
+{"chunk_id":"4e4679","wall_time_seconds":0.000012334,"exit_code":0,"original_token_count":26,"output":"ok: check\nok: 0 lint findings\nok listed=0 picked=71 executed=71 passed=71 failed=0 skipped=0 refused=0\n"}
+
+[100] tool exec call: await eval(load('poll'))(49182,{max_output_tokens:500,yield_time_ms:1000})
+
+[101] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"5544c5","wall_time_seconds":5.002027334,"session_id":49182,"original_token_count":0,"output":""}
+
+[102] assistant: All 71 Blood tests passed, with no lint findings. I’ve added server tests for each adapter that verify invalid streams leave the project untouched and a valid stream writes exactly once.
+
+[103] tool exec call: await eval(load('sh'))("git diff --stat; ls -la bloodwaffle; git diff --check; git status --short; sed -n '120,216p' src/stream.blood")
+
+[104] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+ src/anthropic.blood   | 154 +++++++++++++++++++-----------
+ src/responses.blood   | 256 +++++++++++++++++++++++++++++++++++++++++---------
+ src/stream.blood      |  86 ++++++++++++++---
+ tests/server.test.mjs | 140 +++++++++++++++++++++++++++
+ 4 files changed, 519 insertions(+), 117 deletions(-)
+ls: bloodwaffle: No such file or directory
+ M src/anthropic.blood
+ M src/responses.blood
+ M src/stream.blood
+ M tests/server.test.mjs
+?? node_modules
+?? src/stream_tests.blood
+            if entry.get("index") is .Some(key) {
+                let .Some(at) = key.as_u64() else { f.error = "Invalid tool call index."; return }
+                index = at
+            } else if !full && (calls.len() > 1 || f.calls.len() > 1) {
+                // A delta array contains only changed calls. Its position does
+                // not identify a call once more than one can be in flight.
+                let matched = false
+                for j in 0..f.calls.len() {
+                    if !id.is_empty() && f.calls[j].id == id { index = j; matched = true }
+                }
+                if !matched { f.error = "Ambiguous tool call fragment."; return }
+            }
+            if seen.contains(index) { f.error = "Duplicate tool call index."; return }
+            seen.push(index)
+            call_delta(mut f, index, id, field(fun, "name"), field(fun, "arguments"))
+            if !f.error.is_empty() { return }
+        }
+    }
+}
+
+fn stream_line(mut f: Flow, api: str, line: str) {
+    if !f.error.is_empty() { return }
+    let text = line.trim()
+    if text.is_empty() || text.starts_with(":") || text.starts_with("event:") || text.starts_with("id:") || text.starts_with("retry:") { return }
+    let data = (std.text.strip_prefix(text, "data:") ?? text.clone()).trim()
+    if data == "[DONE]" { f<truncated omitted_approx_tokens="269" />k(mut f, root) }
+    if api == "openai-responses" && (try responses_chunk(mut f, root)) is .Err(e) { f.error = e.error }
+    if api == "anthropic-messages" { anthropic_chunk(mut f, root) }
+}
+
+// An SSE event ends at a blank line. Keep the event and the current byte
+// line separate so CRLF, UTF-8 and JSON tokens can cross network reads.
+fn flush_event(mut f: Flow, api: str) {
+    if f.data.is_empty() { return }
+    let data = std.mem.take(mut f.data)
+    stream_line(mut f, api, data)
+}
+
+fn stream_field(mut f: Flow, api: str) {
+    let .Ok(line) = try std.text.from_utf8(f.buffer) else { f.error = "Invalid UTF-8 in model stream."; return }
+    f.buffer.clear()
+    if f.framing is .Unknown {
+        if line.trim().is_empty() { return }
+        f.framing = if line.trim().starts_with("{") { .Json } else { .Sse }
+    }
+    if f.framing is .Json {
+        f.data.push(line)
+    } else if line.is_empty() { flush_event(mut f, api); return }
+    else if line.trim().starts_with("{") {
+        f.error = "Unexpected JSON body in an event stream."
+        return
+    } else if line.starts_with("data:") {
+        let value = line[5..line.len()]
+        f.data.push(std.text.strip_prefix(value, " ") ?? value.clone())
+    } else if line != "data" { return }
+    f.data.push("\n")
+}
+
+fn end_stream(mut f: Flow, api: str) {
+    if !f.buffer.is_empty() { stream_field(mut f, api) }
+    flush_event(mut f, api)
+}
+
+fn feed(mut f: Flow, api: str, chunk: [u8]) {
+    if !f.error.is_empty() { return }
+    f.bytes += chunk.len()
+    if f.bytes > 16 * 1024 * 1024 { f.error = "Model response exceeded 16 MiB."; return }
+    let start: u64 = 0
+    for j in 0..chunk.len() {
+        let skip = f.skipLF && chunk[j] == 10
+        f.skipLF = chunk[j] == 13
+        if chunk[j] != 10 && chunk[j] != 13 { continue }
+        if !skip {
+            f.buffer.push_bytes(chunk[start..j])
+
+[105] tool exec call: store('int',load('int').replace("#70’s","#85’s"))
+await eval(load('poll'))(49182,{max_output_tokens:500,yield_time_ms:1000})
+
+[106] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"e7a8e7","wall_time_seconds":0.000010334,"exit_code":0,"original_token_count":34,"output":"npm notice run build\nnpm notice run node scripts/build.mjs\nok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/streams/bloodwaffle\n"}
+
+[107] tool exec call: await eval(load('int'))("validates the entire stream|Responses|Messages|output limit|chat |argument-free")
+await eval(load('sh'))("git diff 5d204d7 776f490 -- src/stream.blood src/responses.blood src/anthropic.blood; git diff --stat 5d204d7 776f490 -- src/workers.blood src/context.blood src/recovery.blood; git diff 5d204d7 776f490 -- tests/server.test.mjs | grep '^@@' | head -35")
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-ee1c-7b33-9e26-4f3e861794c3
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "node --test --test-name-pattern 'validates the entire stream|Responses|Messages|output limit|chat |argument-free' tests/ci-server.mjs"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/streams",
+  "environment_id": "local",
+  "justification": "May I run #85’s integration tests against the isolated worktree? Disposable server and model fixtures need loopback sockets that the sandbox blocks.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
