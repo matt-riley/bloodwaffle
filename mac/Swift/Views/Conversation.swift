@@ -460,7 +460,7 @@ private struct EntryView: View {
                     Text("The model may have received this message. Sending it again could duplicate work. Review the text before sending.")
                 }
             }
-            if entry.isPrompt && !entry.detail.isEmpty {
+            if (entry.isPrompt || entry.kind == "jev") && !entry.detail.isEmpty {
                 Text(entry.detail).font(textSize.metadata).foregroundStyle(Reading.secondary)
             }
         }

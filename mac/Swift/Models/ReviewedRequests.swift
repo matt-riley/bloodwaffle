@@ -59,6 +59,7 @@ extension Draft {
                                              revision: revision, model: selectedModel, thinking: selectedThinking, files: files, purpose: purpose,
                                              review: audience == .review ? "changes" : nil)
             if state.supportsDecisions { command.decisions = true }
+            if op == "prompt", purpose == nil, state.jev?.direct == true { command.jevClient = true }
             return command
         }
     }

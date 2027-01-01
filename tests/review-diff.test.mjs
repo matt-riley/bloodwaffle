@@ -571,6 +571,7 @@ test("a retried review keeps its activation and cannot be changed into another r
   for (const change of [
     { review: undefined },
     { decisions: undefined },
+    { jevClient: true },
     { purpose: undefined },
     { text: "Other" },
   ])
@@ -582,12 +583,24 @@ test("a retried review keeps its activation and cannot be changed into another r
   };
   await fx.done((await fx.call("prompt", plain)).id);
   await fx.apiCall(fx.token, { ...plain, review: "changes" }, 409);
+  const capable = {
+    ...request,
+    jevClient: true,
+    requestId: "review-request-3",
+  };
+  const inspected = await fx.call("prompt", capable);
+  await fx.done(inspected.id);
+  assert.ok(toolNames(fx.bodies.at(-1)).includes(TOOL));
+  assert.ok(!toolNames(fx.bodies.at(-1)).includes("typesafe_ask"));
   await fx.stop();
   await fx.start();
+  assert.equal((await fx.call("prompt", capable)).id, inspected.id);
+  await fx.apiCall(fx.token, { ...capable, review: undefined }, 409);
+  await fx.apiCall(fx.token, { ...capable, jevClient: false }, 409);
   assert.equal((await fx.call("prompt", request)).id, first.id);
   await fx.apiCall(fx.token, { ...request, review: undefined }, 409);
   await fx.apiCall(fx.token, { ...request, decisions: false }, 409);
-  assert.equal(fx.bodies.length, count + 1);
+  assert.equal(fx.bodies.length, count + 2);
 });
 
 test("private text stays masked across page boundaries, deleted lines and both versions", async (t) => {

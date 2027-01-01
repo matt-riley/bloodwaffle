@@ -41,6 +41,9 @@ struct Composer: View {
         }
         VStack(alignment: .leading, spacing: 12) {
             PlanControls(store: store, state: state)
+            if place.kind == "session", state.jev?.direct == true, draft.audience == .agent, plan == nil {
+                AskJev(store: store, session: place.id).id(place.id).disabled(place.running)
+            }
             if store.canStartPrompt {
                 ViewThatFits(in: .horizontal) {
                     HStack {

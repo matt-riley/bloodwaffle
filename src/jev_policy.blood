@@ -1,0 +1,83 @@
+namespace bloodwaffle
+
+@derive(std.Json, Copy)
+struct JevPolicy {
+    direct: bool = false
+    disabled: bool = false
+}
+
+@derive(std.Json)
+struct JevAccess {
+    model: str = JEV_MODEL
+    project: u64 = 0
+    configured: bool = false
+    directGrant: bool = false
+    trusted: bool = false
+    direct: bool = false
+    disabled: bool = false
+}
+
+fn jev_project(db: Site, id: u64) -> Option<u64> {
+    let current = id
+    for _ in 0..db.places.len() {
+        let .Ok(i) = try locate(db, current) else { break }
+        if db.places[i].kind == "project" { return .Some(i) }
+        current = db.places[i].parent
+        if current == 0 { break }
+    }
+    .None
+}
+
+// A directory replaced at the same path or a rotated key needs fresh opt-in.
+// Keep the binding private. The credential itself stays in server memory.
+fn jev_binding(p: Place, cfg: Config) -> str needs { Native } {
+    if !p.trusted || p.folder.is_empty() || cfg.jevKey.is_empty() || inside_data(p.folder, cfg.dir) { return "" }
+    if (canonical(p.folder) ?? "") != p.folder { return "" }
+    let identity = Vec.filled(64, 0u8)
+    let n = Native.root_identity(p.folder, mut identity)
+    if n <= 0 { return "" }
+    let root = std.text.from_utf8_slice(identity.view_of()[0..n.to_u64()]) ?? ""
+    fingerprint("v1:$JEV_URL:$JEV_MODEL:${p.id}:$root:${q(p.folder)}:${cfg.jevKey}")
+}
+
+fn jev_access(db: Site, id: u64, cfg: Config) -> JevAccess needs { Native } {
+    let out = JevAccess { configured: !cfg.jevKey.is_empty() }
+    let .Some(index) = jev_project(db, id) else { return out }
+    let p = db.places[index]
+    out.project = p.id
+    out.directGrant = p.jev.direct
+    out.trusted = p.trusted && !p.folder.is_empty()
+    let .Ok(i) = try locate(db, id) else { return out }
+    out.disabled = db.places[i].jev.disabled
+    if !active(db, id) || !out.trusted || out.disabled || p.jevBinding.is_empty() ||
+        p.jevBinding != jev_binding(p, cfg) { return out }
+    let opts = settings(db, id, cfg.folder)
+    if opts.folder != p.folder || !opts.coding.read || opts.planning { return out }
+    out.direct = p.jev.direct
+    out
+}
+
+fn set_jev(mut rt: Runtime, who: u64, a: Action, now: u64) needs { Native, std.sys.Fs } fails { Problem } {
+    require_storage(rt)?
+    if who != OWNER { fail denied() }
+    let i = locate(rt.db, a.id)?
+    let db = rt.db.clone()
+    let p = db.places[i].clone()
+    if p.kind == "session" {
+        db.places[i].jev = JevPolicy { disabled: a.jev.disabled }
+    } else if p.kind == "project" {
+        let binding = jev_binding(p, rt.cfg)
+        if a.jev.direct && (binding.is_empty() || a.folder != p.folder || a.name != JEV_MODEL || !active(db, a.id)) {
+            fail invalid("Review the trusted project folder, Jev model and TYPESAFE_API_KEY before enabling.")
+        }
+        db.places[i].jevBinding = if a.jev.direct { binding } else { "" }
+        db.places[i].jev = JevPolicy { direct: a.jev.direct }
+    } else { fail invalid("Select a project or session.") }
+    let saved = checked_save(rt.cfg, now, who, db)?
+    rt.db = move db
+    rt.contentCache = ContentCache {}
+    rt.scans.epoch += 1
+    rt.revision += 1
+    saved_site(mut rt, saved)
+    if saved == .Pending { fail sync_warning() }
+}

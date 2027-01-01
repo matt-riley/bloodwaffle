@@ -35,6 +35,10 @@ struct ProviderList: View {
                         .font(.callout).foregroundStyle(.secondary)
                     if let failure { Text(failure).foregroundStyle(.red) }
                 }
+                if let state = store.snapshot, let access = state.jev, access.project != 0,
+                   state.current?.kind == "project" || state.current?.kind == "session" {
+                    JevSettings(store: store, state: state, access: access)
+                }
                 if let cards {
                     if !cards.isEmpty {
                         Section("Managed providers") {

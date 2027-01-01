@@ -809,6 +809,7 @@ function signOut(message = "", remove = true) {
   docHistory = null;
   drafts.clear();
   decisionDrafts.clear();
+  jevDrafts.clear();
   revisions.clear();
   prompt.value = "";
   folded.clear();
@@ -2545,6 +2546,112 @@ function composerNotice(p, problem) {
     return "Inspect · Read-only tools (writes, edits and Bash disabled)";
   return "";
 }
+// Disclosure drafts never enter history, localStorage or the coding prompt.
+const jevDrafts = new Map();
+const jevExample = JSON.stringify(
+  {
+    state: { symptom: "The test times out before a response arrives." },
+    questions: {
+      plausible: {
+        type: "noul",
+        instructions: "Is a network delay plausible?",
+      },
+      cause: {
+        type: "choice",
+        instructions: "Which explanation best fits?",
+        criteria: { slow: "Slow network", unknown: "Insufficient evidence" },
+      },
+      impact: {
+        type: "score",
+        instructions: "How severe is the symptom?",
+        criteria: ["Cosmetic", "Blocking"],
+      },
+    },
+  },
+  null,
+  2,
+);
+function askJev() {
+  const id = selected,
+    credential = auth;
+  if (
+    !state.jev?.direct ||
+    mode !== "prompt" ||
+    item()?.running ||
+    item()?.kind !== "session"
+  )
+    return;
+  dialog(
+    "Ask Jev",
+    "<p>Only this JSON goes to TypeSafe after you review it. The answer stays in machine activity. Your coding draft is unchanged.</p>" +
+      '<label>State and named questions<textarea rows="16" spellcheck="false" name="batch" required></textarea></label>' +
+      '<p class="dim">Up to 8 questions and 32 KiB. Noul estimates yes probability. Choice selects a named option. Score uses ordered levels starting at zero.</p>' +
+      submit("Review disclosure"),
+    async ({ batch }) => {
+      if (
+        id !== selected ||
+        credential !== auth ||
+        !state.jev?.direct ||
+        mode !== "prompt"
+      )
+        return;
+      await update("ask-jev", {
+        id,
+        jevClient: true,
+        purpose: "code",
+        text: batch,
+      });
+      const d = state.live.dialogs[0];
+      if (id === selected && d?.method === "disclosure")
+        agentDialog({ id, token: state.live.turn, name: d.id });
+    },
+    true,
+  );
+  const field = $("#dialogForm textarea");
+  field.value = jevDrafts.get(id) ?? jevExample;
+  field.oninput = () => jevDrafts.set(id, field.value);
+}
+function jevSettings() {
+  const { jev, folder } = state,
+    id = selected,
+    credential = auth;
+  if (!owner() || !jev?.project) return;
+  const session = item().kind === "session";
+  dialog(
+    "TypeSafe · Ask Jev",
+    "<p>" +
+      esc(folder) +
+      "</p><p>https://api.typesafe.ai/v1/systemone · " +
+      esc(jev.model) +
+      " · " +
+      (jev.configured
+        ? "Dedicated key configured"
+        : "Set TYPESAFE_API_KEY on the server and restart") +
+      "</p>" +
+      "<p>Each direct batch requires Send once and may incur charges. Only the displayed state and questions are sent. Answers and usage remain in machine activity. Tool answers also return to the coding model.</p>" +
+      (!jev.trusted
+        ? "<p>Trust the project folder in settings first.</p>"
+        : "") +
+      (session
+        ? '<label><input name="disabled" type="checkbox" ' +
+          (jev.disabled ? "checked" : "") +
+          "> Disable for this session</label>"
+        : '<label><input type="checkbox" name="direct" ' +
+          (jev.directGrant ? "checked" : "") +
+          "> Enable direct questions for this project</label>") +
+      submit("Save Jev settings"),
+    async (data) => {
+      if (id !== selected || credential !== auth || state.folder !== folder)
+        throw new Error("Review the project again.");
+      await update("jev-settings", {
+        id,
+        folder,
+        name: jev.model,
+        jev: { direct: !!data.direct, disabled: !!data.disabled },
+      });
+    },
+  );
+}
 function renderComposer(p) {
   const canRun = worker(p),
     isRoom = p.kind === "session";
@@ -2614,6 +2721,8 @@ function renderComposer(p) {
     esc(label + ". " + audienceHint(p) + project + " " + keys),
   );
   let actions = "";
+  if (isRoom && canRun && !p.running && mode === "prompt" && state.jev?.direct)
+    actions += button("ask-jev", "Ask Jev", "", "", "secondary");
   if (p.running && canRun)
     actions += ib("abort", "Stop agent", "stop", turnControl(p.id), "danger");
   if (setup && owner()) {
@@ -2867,6 +2976,7 @@ function eventHTML(e, p) {
     e.kind === "prompt" &&
     (e.text.length > 800 || e.text.split("\n", 10).length >= 10);
   const tag = {
+    jev: "Advisory · " + e.detail,
     message: "Team message",
     prompt: "Prompt",
     assistant: "Agent",
@@ -3906,6 +4016,7 @@ function newSend(p, text) {
           files: [],
           ...(purpose && { purpose }),
         };
+  if (op === "prompt" && state.jev?.direct) body.jevClient = true;
   return {
     mode,
     body,
@@ -6485,6 +6596,7 @@ function showToolPreview(container, blocks) {
 }
 function toolQuestion(d) {
   if (d.method === "select") return d.title;
+  if (d.method === "disclosure") return d.title;
   return (
     {
       "Allow bash?": "Run this command?",
@@ -6528,7 +6640,9 @@ function renderPendingReview(p) {
       const target =
         d.method === "select"
           ? d.recipient
-          : toolPreview(d)?.[0][1] || "Preview unavailable";
+          : d.method === "disclosure"
+            ? d.reason
+            : toolPreview(d)?.[0][1] || "Preview unavailable";
       html +=
         '<div class="line"><div class="summary"><strong>' +
         esc(toolQuestion(d)) +
@@ -6634,10 +6748,11 @@ function agentDialog(turn, review = null) {
         state.folder === folder &&
         state.live.dialogs.some(matches));
   if (!d || !turn.token || !current()) return;
+  const disclosure = d.method === "disclosure";
   const confirm = d.method === "confirm";
   const question = d.method === "select";
-  const typed = state.capabilities?.includes("decisions");
-  if (!confirm && !question) return;
+  const typed = !disclosure && state.capabilities?.includes("decisions");
+  if (!confirm && !question && !disclosure) return;
   const control =
     (question
       ? '<label>Choose an option<select name="choice"><option value="">Choose…</option>' +
@@ -6649,7 +6764,11 @@ function agentDialog(turn, review = null) {
         (question ? "Or enter your own answer" : "Reason for declining") +
         ' (optional)<textarea name="text" rows="2"></textarea></label>'
       : "");
-  const preview = confirm ? toolPreview(d) : [];
+  const preview = disclosure
+    ? [["Exact outbound JSON", d.message]]
+    : confirm
+      ? toolPreview(d)
+      : [];
   const key = JSON.stringify([turn.id, turn.token, turn.name]);
   // Escape can dismiss the review while its response is still in flight.
   if (pendingApprovals.has(key)) return toast("Updating approvals…");
@@ -6669,7 +6788,7 @@ function agentDialog(turn, review = null) {
       control,
     button(
       "agent-dialog-cancel",
-      question ? "Skip" : "Decline",
+      disclosure ? "Cancel" : question ? "Skip" : "Decline",
       "",
       "",
       question ? "outline" : "outline danger",
@@ -6677,7 +6796,7 @@ function agentDialog(turn, review = null) {
       (preview
         ? button(
             "agent-dialog-accept",
-            confirm ? "Allow once" : "Answer",
+            disclosure ? "Send once" : confirm ? "Allow once" : "Answer",
             "",
             "",
             "allow",
@@ -6686,7 +6805,8 @@ function agentDialog(turn, review = null) {
   );
   modal.classList.add("toolDecision");
   approvalIsCurrent = () => form.inert || current();
-  if (confirm) showToolPreview(form.querySelector(".toolPreview"), preview);
+  if (confirm || disclosure)
+    showToolPreview(form.querySelector(".toolPreview"), preview);
   const choice = form.elements.namedItem("choice");
   const field = form.elements.namedItem("text");
   const accept = form.querySelector("[data-act=agent-dialog-accept]");
@@ -6778,16 +6898,16 @@ function agentDialog(turn, review = null) {
           "This approval is no longer active. Review the current turn.",
         );
       }
-      await execute(
-        turnRequest("dialog", {
-          id: turn.id,
-          turn: turn.token,
-          name: turn.name,
-          kind,
-          flag,
-          text,
-        }),
-      );
+      const decision = turnRequest("dialog", {
+        id: turn.id,
+        turn: turn.token,
+        name: turn.name,
+        kind,
+        flag,
+        text: disclosure && flag ? d.message : text,
+      });
+      if (disclosure) decision.kind = flag ? "send-once" : "cancel";
+      await execute(decision);
       decisionDrafts.delete(turn.id);
       // Keep the form inert and the old approval behind the modal until
       // the session exposes the next decision, even if its title is identical.
@@ -8025,6 +8145,12 @@ async function act(key, value, size, trigger) {
     case "coding":
       if (p.id === 1) await settings("coding");
       else await codingTools(p);
+      break;
+    case "ask-jev":
+      askJev();
+      break;
+    case "jev-settings":
+      jevSettings();
       break;
     case "providers":
       await settings("providers");
@@ -9422,6 +9548,12 @@ async function providers(form) {
           "</p></div>"
         : "") +
       rows +
+      (state.jev?.project && ["project", "session"].includes(item()?.kind)
+        ? button(
+            "jev-settings",
+            "TypeSafe · Ask Jev · " + (state.jev.direct ? "On" : "Off"),
+          )
+        : "") +
       (state.models.length
         ? button("provider-check", "Check connection", "link")
         : "") +
