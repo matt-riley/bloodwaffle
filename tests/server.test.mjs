@@ -9968,7 +9968,10 @@ test("empty test runs stay incomplete alongside passing tests, and named configs
     .slice(before)
     .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
   assert.equal(reminders.length, 1);
-  assert.match(reminders[0].at(-1).content, /eslint -c \.eslintrc\.json \./);
+  assert.match(
+    reminders[0].at(-1).content,
+    /npx --no --offline eslint -c \.eslintrc\.json \./,
+  );
 
   // 3. Edited tsconfig.build.json is NOT credited for tsc --noEmit and suggests -p tsconfig.build.json
   before = requests.length;

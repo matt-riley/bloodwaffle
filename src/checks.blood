@@ -85,6 +85,7 @@ fn check_language(path: str) -> str {
 fn exec_start(words: Vec<str>) -> u64 {
     let n = words.len()
     if n >= 3 && words[0] == "pnpm" && words[1] == "exec" { return 2 }
+    if n >= 4 && words[0] == "npx" && words[1] == "--no" && words[2] == "--offline" { return 3 }
     if n >= 2 && words[0] == "npx" { return 1 }
     0
 }
@@ -93,7 +94,9 @@ fn pkg_script(words: Vec<str>, name: str) -> bool {
     let n = words.len()
     if n != 2 && (n != 3 || words[1] != "run") { return false }
     if words[0] != "npm" && words[0] != "pnpm" && words[0] != "yarn" && words[0] != "bun" { return false }
-    words[n - 1] == name && (words[0] != "npm" || n == 3)
+    // Yarn Classic reserves bare "check" for its dependency integrity check.
+    if n == 2 && (words[0] == "npm" || (words[0] == "yarn" && name == "check")) { return false }
+    words[n - 1] == name
 }
 
 fn clippy_config(path: str, scope: str, files: Vec<str>) -> bool {
@@ -131,9 +134,9 @@ fn check_hint(path: str, files: Vec<str>) -> str {
         match config {
             "tsconfig" => { scope = directory(path); command = "tsc --noEmit -p tsconfig.json" }
             "tsconfig_named" => { scope = directory(path); command = "tsc --noEmit -p ${command_name(path)}" }
-            "eslint" => { scope = directory(path); command = "eslint -c ${command_name(path)} ." }
-            "biome" => { scope = directory(path); command = "biome check ." }
-            "prettier" => { scope = directory(path); command = "prettier --check --config ${command_name(path)} ." }
+            "eslint" => { scope = directory(path); command = "npx --no --offline eslint -c ${command_name(path)} ." }
+            "biome" => { scope = directory(path); command = "npx --no --offline biome check ." }
+            "prettier" => { scope = directory(path); command = "npx --no --offline prettier --check --config ${command_name(path)} ." }
             "clippy" => {
                 scope = directory(path)
                 if clippy_config(path, scope, files) { command = "cargo clippy" }
@@ -678,8 +681,7 @@ test "static-only exception covers declarations and lint/compiler configs only" 
     assert check_hint("src/types.d.ts", files) == "tsc --noEmit -p tsconfig.json"
     assert check_hint("tsconfig.build.json", files) == "tsc --noEmit -p tsconfig.build.json"
     assert check_hint("web/tsconfig.build.json", files) == "cd web && tsc --noEmit -p tsconfig.build.json"
-    assert check_hint(".eslintrc.json", files) == "eslint -c .eslintrc.json ."
-    assert check_hint("web/.eslintrc.json", files) == "cd web && eslint -c .eslintrc.json ."
+    assert check_hint(".eslintrc.json", files) == "npx --no --offline eslint -c .eslintrc.json ."
     assert check_covers(check_hint(".eslintrc.json", []), ".eslintrc.json", [])
     assert !check_covers("npm run lint", ".eslintrc.json", files)
     assert check_covers("cd web && npm run lint", "web/.eslintrc.json", files, "eslint -c .eslintrc.json .")
@@ -701,6 +703,24 @@ test "static-only exception covers declarations and lint/compiler configs only" 
     assert check_covers("python -m py_compile src/stubs.pyi", "src/stubs.pyi", files)
     assert check_covers("python3 -m py_compile src/stubs.pyi", "src/stubs.pyi", files)
     assert evidence_kind("python -m py_compile src/stubs.pyi") == "syntax"
+}
+
+test "config hints find local tools without downloading packages" {
+    let files: Vec<str> = ["web/package.json"]
+    assert check_hint("web/.eslintrc.json", files) == "cd web && npx --no --offline eslint -c .eslintrc.json ."
+    assert check_hint("web/biome.json", files) == "cd web && npx --no --offline biome check ."
+    assert check_hint("web/.prettierrc", files) == "cd web && npx --no --offline prettier --check --config .prettierrc ."
+    for path in ["web/.eslintrc.json", "web/biome.json", "web/.prettierrc"] {
+        assert check_covers(check_hint(path, files), path, files)
+    }
+}
+
+test "a package manager builtin is not a manifest script" {
+    assert !pkg_script(["yarn", "check"], "check")
+    assert pkg_script(["yarn", "run", "check"], "check")
+    assert pkg_script(["yarn", "lint"], "lint")
+    assert pkg_script(["pnpm", "check"], "check")
+    assert !pkg_script(["npm", "check"], "check")
 }
 
 test "tool configs only credit checks that read them and support explicit project paths" {
