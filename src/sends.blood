@@ -35,6 +35,10 @@ struct SendPayload<F> {
     op: str, coding: Coding, id: u64, subject: u64, role: u64, version: u64
     name: str, kind: str, text: str, folder: str, model: Option<str>, thinking: Option<str>
     flag: bool, token: str, attachment: u64, files: Vec<F>
+    // Only the first native preview encoded these fields, even when false.
+    @std.Json(omit_empty) caseSensitive: Option<bool> = .None
+    @std.Json(omit_empty) wholeWord: Option<bool> = .None
+    @std.Json(omit_empty) useRegex: Option<bool> = .None
     after: u64, cursor: str, serial: u64, requestId: str, root: str, maxTokens: u64, contextWindow: u64
 }
 
@@ -43,6 +47,11 @@ struct SendPayloadV3<F> {
     base: SendPayload<F>
     purpose: str
 }
+
+// Only a current-changes review has this field, so every earlier wire shape
+// keeps its digest and a retry cannot add or remove the activation.
+@derive(std.Json)
+struct ReviewSend { request: str, review: str }
 
 fn send_payload<F>(a: Action, move files: Vec<F>) -> SendPayload<F> {
     SendPayload<F> {
@@ -68,46 +77,43 @@ fn send_digest_v3<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Nat
     "v3:$digest"
 }
 
+fn uses_request_controls(a: Action) -> bool {
+    a.repeatChecks || !a.review.is_empty() || a.jevClient || !a.jevStamp.is_empty() || a.jevOptOut
+}
+
 fn receipt_hash(a: Action) -> str needs { Native } {
-    if a.repeatChecks {
-        let payload = "${a.decisions}:${a.jevClient}:${a.jevOptOut}:${fingerprint(a.jevStamp)}:${send_digest_v3(a, a.files.clone())}"
-        return "v5:${fingerprint(payload)}"
+    // Keep the existing v4 receipts for review or decisions alone.
+    // A request with both fields must replay with both fields.
+    if uses_request_controls(a) {
+        let request = send_digest_v3(a, a.files.clone())
+        if a.repeatChecks {
+            let payload = "${a.decisions}:${a.jevClient}:${a.jevOptOut}:${fingerprint(a.jevStamp)}:$request"
+            request = "v5:${fingerprint(payload)}"
+        } else if !a.jevStamp.is_empty() || a.jevOptOut {
+            request = "jev2:${a.decisions}:${a.jevClient}:${a.jevOptOut}:${fingerprint(a.jevStamp)}:$request"
+        } else if a.jevClient { request = "jev1:${a.decisions}:$request" }
+        if a.review.is_empty() { return request }
+        let digest = fingerprint(std.json.encode(ReviewSend { request, review: a.review.clone() }))
+        return if a.decisions { "v5:$digest" } else { "v4:$digest" }
     }
-    if !a.jevStamp.is_empty() || a.jevOptOut {
-        return "jev2:${a.decisions}:${a.jevClient}:${a.jevOptOut}:${fingerprint(a.jevStamp)}:${send_digest_v3(a, a.files.clone())}"
-    }
-    if a.jevClient { return "jev1:${a.decisions}:${send_digest_v3(a, a.files.clone())}" }
     if a.decisions { return "v4:${fingerprint(send_digest_v3(a, a.files.clone()))}" }
     if a.purpose.is_empty() { send_digest(a, a.files.clone()) }
     else { send_digest_v3(a, a.files.clone()) }
 }
 
-// The first native preview hashed Action directly (before `purpose` existed).
-@derive(std.Json)
-struct PreviewSend {
-    op: str, coding: Coding, id: u64, subject: u64, role: u64, version: u64
-    name: str, kind: str, text: str, folder: str, model: Option<str>, thinking: Option<str>
-    flag: bool, token: str, attachment: u64, files: Vec<Attachment>
-    caseSensitive: bool, wholeWord: bool, useRegex: bool
-    after: u64, cursor: str, serial: u64, requestId: str, root: str, maxTokens: u64, contextWindow: u64
-}
-
 fn preview_digest(a: Action) -> str needs { Native } {
-    let preview = PreviewSend {
-        op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
-        name: a.name.clone(), kind: a.kind.clone(), text: a.text.clone(), folder: a.folder.clone(),
-        model: a.model.clone(), thinking: a.thinking.clone(), flag: a.flag, token: a.token.clone(),
-        attachment: a.attachment, files: a.files.clone(),
-        caseSensitive: a.caseSensitive, wholeWord: a.wholeWord, useRegex: a.useRegex,
-        after: a.after, cursor: a.cursor.clone(), serial: a.serial, requestId: a.requestId.clone(),
-        root: a.root.clone(), maxTokens: a.maxTokens, contextWindow: a.contextWindow,
-    }
+    let preview = send_payload(a, a.files.clone())
+    preview.caseSensitive = .Some(a.caseSensitive)
+    preview.wholeWord = .Some(a.wholeWord)
+    preview.useRegex = .Some(a.useRegex)
     "v2:${fingerprint(std.json.encode(preview))}"
 }
 
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
-    if a.repeatChecks || hash.starts_with("v5:") { return hash == receipt_hash(a) }
-    if !a.jevStamp.is_empty() || a.jevOptOut || hash.starts_with("jev2:") || a.jevClient || hash.starts_with("jev1:") || a.decisions || hash.starts_with("v4:") { return hash == receipt_hash(a) }
+    if a.decisions || uses_request_controls(a) ||
+        hash.starts_with("jev1:") || hash.starts_with("jev2:") || hash.starts_with("v4:") || hash.starts_with("v5:") {
+        return hash == receipt_hash(a)
+    }
     if hash.starts_with("v3:") {
         return !a.purpose.is_empty() && hash == send_digest_v3(a, a.files.clone())
     }
@@ -189,5 +195,24 @@ test "receipts bind purpose and remain compatible with legacy v2 receipts" {
         assert matches_receipt(v2, plain)
         assert !matches_receipt(v2, inspect)
         assert !matches_receipt(v2, code)
+
+        let review = Action { op: "prompt", id: 2, text: "Check auth", requestId: "req-1", purpose: "inspect", review: "changes" }
+        let v4 = receipt_hash(review)
+        assert v4.starts_with("v4:") && matches_receipt(v4, review)
+        assert !matches_receipt(v4, inspect) && !matches_receipt(v4, plain)
+        assert !matches_receipt(h_inspect, review) && !matches_receipt(v2, review)
+        let combined = review.clone()
+        combined.decisions = true
+        let both = receipt_hash(combined)
+        assert matches_receipt(both, combined) && !matches_receipt(both, review)
+        assert !matches_receipt(v4, combined)
+        let typed = inspect.clone()
+        typed.decisions = true
+        let typed_hash = receipt_hash(typed)
+        assert matches_receipt(typed_hash, typed) && !matches_receipt(typed_hash, combined)
+        assert !matches_receipt(both, typed) && !matches_receipt(typed_hash, review)
+        assert !matches_receipt(v4, typed) && !matches_receipt(h_inspect, typed)
+        review.purpose = ""
+        assert !matches_receipt(v4, review)
     }
 }

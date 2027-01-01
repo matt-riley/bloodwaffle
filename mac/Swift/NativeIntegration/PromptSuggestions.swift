@@ -21,19 +21,35 @@ extension NativeIntegration {
         for starter in PromptStarter.allCases {
             store.insertStarter(starter)
             precondition(store.draft?.text == starter.prompt)
-            precondition(store.draft?.audience == (starter.selectsInspect ? .inspect : .agent))
+            precondition(store.draft?.audience == (starter == .review ? .review : starter.selectsInspect ? .inspect : .agent))
             store.draft?.text = "keep"
             store.insertStarter(starter)
             precondition(store.draft?.text == "keep")
             store.discardComposer()
         }
-        // Verify Inspect submission carries purpose: "inspect" and preserves .inspect when attaching a document.
+        // Verify Inspect submission carries purpose: "inspect" and keeps its mode when attaching a document.
         if let state = store.detail, let current = state.current {
             store.insertStarter(.review)
             try store.attachDocument(page.id)
-            precondition(store.draft?.audience == .inspect && store.draft?.attachments.count == 1)
+            precondition(store.draft?.audience == .review && store.draft?.attachments.count == 1)
             let cmd = try store.draft!.submission(text: "Check this attachment", item: current, state: state, instance: store.instance, requestId: "inspect-mac-1")
-            precondition(cmd.op == "prompt" && cmd.purpose == "inspect" && cmd.files?.count == 1)
+            precondition(cmd.op == "prompt" && cmd.purpose == "inspect" && cmd.review == "changes" && cmd.files?.count == 1)
+            // Editing the suggestion keeps the activation. Another mode or an
+            // older server must not send it.
+            store.draft?.text = "Check only the tests"
+            let edited = try store.draft!.submission(text: "Check only the tests", item: current, state: state, instance: store.instance, requestId: "inspect-mac-2")
+            precondition(edited.review == "changes")
+            precondition(Audience.reviewNotice("test/model").contains("HEAD to working tree · Selected changes may reach test/model"))
+            store.draft?.text = "/plan Review"
+            precondition(store.draft?.deliveryProblem(in: state)?.contains("/plan") == true)
+            store.chooseMode(.inspect)
+            store.draft?.text = "Inspect"
+            let plain = try store.draft!.submission(text: "Inspect", item: current, state: state, instance: store.instance, requestId: "inspect-mac-3")
+            precondition(plain.review == nil)
+            store.discardComposer()
+            store.chooseMode(.inspect)
+            try store.attachDocument(page.id)
+            precondition(store.draft?.audience == .inspect)
             store.discardComposer()
         }
         let menu = PromptSuggestions()
@@ -111,7 +127,20 @@ extension NativeIntegration {
             preconditionFailure("An outdated suggestion was inserted")
         } catch ClientError.rejected {}
         store.discardComposer()
+        try await verifySpelling(store: store, menu: menu, prompts: prompts, skills: skills.deletingLastPathComponent())
+        // Turning trust off changes the query, so the composer reloads the list.
+        store.draft?.text = "/rev"
+        let trusted = PromptQuery(store, cursor: NSRange(location: 4, length: 0))
+        await menu.update(trusted, store: store)
+        precondition(menu.items.map(\.name) == ["review"])
         _ = try await api.perform(Command(op: "defaults", id: made.id, flag: false, folder: path.path))
+        store.refresh()
+        try await eventually("revoked trust") { trusted?.current(store) == false }
+        do {
+            _ = try await menu.choose(0, store: store)
+            preconditionFailure("A suggestion outlived project trust")
+        } catch ClientError.rejected {}
+        precondition(store.draft?.text == "/rev")
         store.refresh()
         await show("/rev")
         precondition(menu.items.isEmpty)
@@ -140,5 +169,62 @@ extension NativeIntegration {
         precondition(store.draft?.text == "")
         await show("@Des")
         precondition(menu.items.first?.document == page.id)
+    }
+
+    private static func verifySpelling(store: WorkspaceStore, menu: PromptSuggestions, prompts: URL,
+                                       skills: URL) async throws {
+        func show(_ input: String, caret: Int? = nil) async {
+            store.draft?.text = input
+            let location = caret ?? input.utf16.count
+            await menu.update(PromptQuery(store, cursor: NSRange(location: location, length: 0)), store: store)
+        }
+        // Older servers omit the source and ceiling fields.
+        let old = try! JSONDecoder().decode(PromptSuggestion.self, from: Data(#"""
+            {"name":"a","kind":"skill","description":"B","path":"p","version":"1","manual":false}
+            """#.utf8))
+        precondition(old.capped == nil && old.detail == "Project · B")
+        for (draft, choice) in [("/reveiw", "/review "), ("/revie", ""), ("@chek", "@check ")] {
+            await show(draft)
+            precondition(menu.guessing == !choice.isEmpty && store.draft?.text == draft)
+            guard !choice.isEmpty else { continue }
+            precondition(menu.items.count == 1 && menu.index == -1 && menu.items[0].detail.hasPrefix("Project · "))
+            for code: UInt16 in [36, 48, 76] {
+                precondition(!menu.key(code) { _ in preconditionFailure("An unselected hint was inserted") })
+            }
+            precondition(menu.key(125) { _ in } && menu.index == 0 && store.draft?.text == draft)
+            _ = try await menu.choose(0, store: store)
+            precondition(store.draft?.text == choice)
+        }
+        for name in ["temp", "pla"] {
+            try "Use $1".write(to: prompts.appendingPathComponent(name + ".md"), atomically: true, encoding: .utf8)
+        }
+        for draft in ["/tmp", "/plan", "/reveiw/notes", "\"/reveiw\"", "see /reveiw", "/reveiw the diff", "see @chek",
+                      "/distant-name"] {
+            await show(draft)
+            precondition(menu.items.isEmpty && !menu.guessing && store.draft?.text == draft)
+        }
+        // A caret inside the token would leave its tail behind.
+        await show("/reveiws", caret: 7)
+        precondition(!menu.guessing)
+        for name in ["temp", "pla"] { try FileManager.default.removeItem(at: prompts.appendingPathComponent(name + ".md")) }
+
+        // The list stays complete up to the discovery ceiling and says when it stops.
+        for n in 10...107 {
+            let path = skills.appendingPathComponent("bulk-\(n)")
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+            try "---\ndescription: Bulk\n---\nBody".write(to: path.appendingPathComponent("SKILL.md"),
+                                                       atomically: true, encoding: .utf8)
+        }
+        await show("@bulk")
+        precondition(menu.items.count == 98 && !menu.capped)
+        try "Use $1".write(to: prompts.appendingPathComponent("extra.md"), atomically: true, encoding: .utf8)
+        await show("@bulk-")
+        // The new template takes a place ahead of the last skill, check.
+        precondition(menu.items.count == 98 && menu.capped)
+        await show("@chec")
+        precondition(menu.items.isEmpty && menu.capped)
+        try FileManager.default.removeItem(at: prompts.appendingPathComponent("extra.md"))
+        for n in 10...107 { try FileManager.default.removeItem(at: skills.appendingPathComponent("bulk-\(n)")) }
+        store.discardComposer()
     }
 }

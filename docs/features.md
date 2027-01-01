@@ -16,7 +16,7 @@ On Mac, choose **View → Conversation Text Size** to enlarge messages, code blo
 
 ## Coding
 
-With a model configured and machine access, choose **Explore code**, **Review changes** or **Find tests** to draft a prompt. Edit it before sending. Use the paperclip to attach files or switch to a team message. During a run, open the menu beside the prompt to steer the agent or queue a follow-up. Stopping a run leaves completed changes in place.
+With a model configured and machine access, choose **Explore code**, **Review changes** or **Find tests** to draft a prompt. Edit it before sending. **Review changes** compares `HEAD` with your working tree without using Bash. The composer names the model that may receive the selected changes. You can also choose **Review changes · Read-only** from the menu beside the prompt (**Review · Inspect** on Mac). Each choice covers one prompt. The composer then stays in **Inspect** until you choose another mode. Use the paperclip to attach files or switch to a team message. During a run, open the menu beside the prompt to steer the agent or queue a follow-up. Stopping a run leaves completed changes in place.
 
 **Steer agent** lets a running command finish, skips any tools in the batch that have yet to start (including calls awaiting approval) and sends your instructions on the next model request. **Queue follow-up** waits for a reply with no further tool calls. Steering takes priority. On a trusted project, steering and follow-ups expand templates and explicitly named skills at delivery. The transcript keeps what you typed. If trust is off when a message is sent, the model receives the literal text.
 
@@ -36,6 +36,7 @@ When all four tool settings are off, the agent uses a brief chat prompt. Workspa
 | `find_references` | Find likely uses or importers by symbol, file or both |
 | `edit` | Apply a batch of unique, non-overlapping replacements together, preserving line endings and file mode |
 | `write` | Write an entire UTF-8 file and create missing parent directories |
+| `review_changes` | Only in a review you start. List uncommitted changes, then read one masked patch at a time. Private, ignored and linked paths are left out. Binary, non-UTF-8 and files over 256 KiB are reported as unavailable |
 | `bash` | Run a command in the selected project with a timeout, combined output and exit status |
 
 All four settings are initially on for machine users. **Read files and search code** controls `read` and all five navigation tools. Enable confirmation before writes, edits and commands in **Coding tools**. The server rechecks tool policy and machine access. Bash and the interactive terminal run with the operating system user's authority. Review [access and sharing](hosting.md#access-and-sharing) before granting machine access.
@@ -170,10 +171,24 @@ This setting only controls what the agent reads as project guidance. Agent Git c
 - Instructions use the first non-empty file, starting with `AGENTS.override.md`, `AGENTS.md`, then the supported casing variants and `CLAUDE.md`. A higher-priority file that cannot be read as UTF-8 within 64 KiB stops the run and names the file. Fix it or remove it before retrying.
 - `.bloodwaffle/prompts/review.md` defines `/review`. Templates accept `$1`, `$2`, `$@` and `$ARGUMENTS`. Expansion treats the arguments as text.
 - `.bloodwaffle/skills/check/SKILL.md` or `.agents/skills/check/SKILL.md` defines `@check`. Include a front matter `description` and optionally `name`. Use up to 120 ASCII letters, digits, dots, underscores or hyphens for identifiers, starting with a letter or digit. The model sees single-line descriptions of available skills. Use `disable-model-invocation: true` to keep a skill out of that catalogue.
+- Up to 2 KiB of skill metadata, including names and paths, goes to the model in full. A larger list becomes a shortlist of at most 2 KiB with descriptions cut to 160 bytes. Exact skill names in your message come first, then words shared with a skill's name or description. Ties follow folder order, with `.bloodwaffle/skills` ahead of `.agents/skills`. The request says when the list is partial. Ranking is local, uses descriptions only and adds no provider request. The selection holds while tools run, then updates after steering, a new prompt, or a change to settings, trust or a listed skill.
+- Discovery stops at 100 templates and skills combined. After the 100th entry it reads at most 100 more files to look for another. The model and both composers are told if more exist or the scan stopped there. Everything found stays in the composer list, whether or not it made the shortlist.
 - The invocation flag accepts `true` or `false`, optionally quoted and followed by a comment such as `true # manual only`. Omit the flag or set it to `false` for catalogue access. Empty, unrecognised or repeated flags require manual invocation.
 - Start the message with `@check` to include the skill body. A mention in prose or the name of an attached document stays text. Templates such as `/review plan @check` also accept skills from the model catalogue. Manual skills always require a leading command. Shared requests and approved plan drafts go through as reviewed.
 - Queued commands expand at delivery if the folder is still trusted. The transcript identifies expansions to the sender and owner. Attachments are labelled as data in both coding and chat-only prompts. These labels help the model interpret text. Review what you attach and limit tools and machine access separately.
+- The `/` and `@` lists label project entries. If the first word of a draft is one edit away from a template or skill, the composer offers that name. Your draft stays as typed until you choose it. Paths, quoted text and later words get no suggestion. An open list clears when you navigate or the project's settings change. Delivery checks the current files and trust again, and sends your text unexpanded if the entry is gone.
 - Use `@` in the composer to find a document you can read. Attach at most eight items totaling 4 MiB per prompt. Each text attachment is limited to 256 KiB. The client also accepts PNG, JPEG, GIF and WebP.
+
+### When history no longer fits
+
+Each request includes as much recent history as the model’s context window allows. Current instructions, tool definitions, the output allowance and complete tool results come first. If an earlier instruction from the current task no longer fits, Bloodwaffle adds one short block quoting it. The block uses at most 1,024 estimated tokens or 5% of the available input, whichever is smaller. It can take the place of older complete turns, but never shortens the latest tool results. If those fill the window, nothing is quoted for that request. It makes no extra model request, and the conversation stays unchanged. A session that fits sends the same request as before.
+
+- **Sources.** The task’s first prompt or a reference to the approved plan version, delivered corrections and explicit constraints, and failed checks that have not passed since. An edit, a declined rerun or a run without a clear test result does not clear a failed check. Quotes are complete, name the message and account ID, and put the newest instruction first. Older ones are marked as historical.
+- **Never quoted.** Queued, unsent or unconfirmed input, team messages, attachments, expanded templates and skills, private reasoning, generated reminders and anything from a person who has lost machine access.
+- **Task boundaries.** A new plan, a different project folder, or a prompt that starts with a phrase such as “New task” or “Unrelated” begins a new task. A queued message does so once its delivery is confirmed. After a day without a reply the boundary is unclear, so nothing earlier is quoted. Sessions from older versions have no recorded sources until their next prompt.
+- **Limits.** Steering counts as a correction. In other prompts, constraints and corrections are recognised by common English words such as “never”, “always”, “instead” or “actually”. Anything else is only counted as omitted. A session tracks 64 sources for each task. An unannounced change of topic within a day stays in the same task. Declined tool calls are not quoted.
+
+Choose **Context shortened** beside the usage in the model menu to see what was included, did not fit, is no longer stored or was left out after an access change. On Mac it is under **Last request and usage**. **Open message** shows the original in the conversation. **Quote in draft** adds it to the end of your draft with its author and date. It never sends. A message removed by [history trimming](hosting.md) is reported as unavailable. Bloodwaffle does not recover it from a backup.
 
 ## Widgets
 
@@ -222,10 +237,10 @@ One Blood server owns a site. Its [runtime](../src/workers.blood) holds live job
 | Workspace state, directory and visibility | [model](../src/model.blood), [directory](../src/directory.blood), [views](../src/views.blood), [rows](../src/rows.blood) |
 | Snapshots, content saves and host diagnostics | [storage](../src/storage.blood), [content_save](../src/content_save.blood), [operations](../src/operations.blood) |
 | Send receipts, turns and recovery | [sends](../src/sends.blood), [workers](../src/workers.blood), [recovery](../src/recovery.blood) |
-| Prompt context and planning | [project](../src/project.blood), [messages](../src/messages.blood), [context](../src/context.blood), [planning](../src/planning.blood) |
+| Prompt context and planning | [project](../src/project.blood), [skills](../src/skills.blood), [messages](../src/messages.blood), [context](../src/context.blood), [continuity](../src/continuity.blood), [planning](../src/planning.blood) |
 | Project navigation | [catalog](../src/catalog.blood), [scans](../src/scans.blood), [search](../src/search.blood), [symbols](../src/symbols.blood), [imports](../src/imports.blood) |
 | Tool calls and policy | [tools](../src/tools.blood), [commands](../src/commands.blood), [guardrail](../src/guardrail.blood), [credentials](../src/credentials.blood) |
-| Files, terminals and background project reviews | [files](../src/files.blood), [terminal](../src/terminal.blood), [reviews](../src/reviews.blood), [changes](../src/changes.blood) |
+| Files, terminals and background project reviews | [files](../src/files.blood), [terminal](../src/terminal.blood), [reviews](../src/reviews.blood), [changes](../src/changes.blood), [agent review tool](../src/review_tool.blood) |
 | Change detection and verification | [drift](../src/drift.blood), [sampling](../src/sampling.blood), [checks](../src/checks.blood), [verification](../src/verification.blood) |
 | Model formats and streaming | [providers](../src/providers.blood), [stream](../src/stream.blood), [responses](../src/responses.blood), [anthropic](../src/anthropic.blood) |
 | Native adapters | [OS functions](../src/host.c), [libcurl](../src/transport.c) |

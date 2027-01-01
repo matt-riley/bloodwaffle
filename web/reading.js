@@ -151,6 +151,7 @@ const steps = new Map([
   ["write", "Writing a file"],
   ["code_search", "Searching code"],
   ["bash", "Running a command"],
+  ["review_changes", "Comparing changes"],
   ["file_outline", "Reading an outline"],
   ["repo_map", "Mapping the project"],
   ["find_definition", "Finding a definition"],

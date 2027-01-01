@@ -198,10 +198,13 @@ fn worktree_mode(repo: git.Repo, path: str, disk: str) -> u32 needs { std.sys.Fs
     0x81a4
 }
 
+// The largest patch page sent to a client preview.
+const REVIEW_PAGE_BYTES: u64 = 131072
+
 // File list and patch limits are independent. Offsets count bytes in the
 // UTF-8 rendering. Never splice a later view onto a stale patch.
 fn patch_page(mut out: Review, a: ReviewInput) needs { Native } fails { Problem } {
-    if out.patch.len() <= 131072 && a.after == 0 && a.cursor.is_empty() { return }
+    if out.patch.len() <= REVIEW_PAGE_BYTES && a.after == 0 && a.cursor.is_empty() { return }
     let version = fingerprint("${a.base}:${a.name}:${a.text}:${fingerprint(out.patch)}")
     if a.after != 0 || !a.cursor.is_empty() {
         if a.cursor != version || a.after >= out.patch.len() || a.after != out.patch.floor_char_boundary(a.after) {
@@ -209,8 +212,8 @@ fn patch_page(mut out: Review, a: ReviewInput) needs { Native } fails { Problem 
         }
     }
     let stop = out.patch.len()
-    if stop > a.after + 131072 {
-        stop = out.patch.floor_char_boundary(a.after + 131072)
+    if stop > a.after + REVIEW_PAGE_BYTES {
+        stop = out.patch.floor_char_boundary(a.after + REVIEW_PAGE_BYTES)
         let end = stop
         while end > a.after && out.patch.byte(end-1) != '\n' { end -= 1 }
         if end > a.after { stop = end }
@@ -226,7 +229,8 @@ fn patch_page(mut out: Review, a: ReviewInput) needs { Native } fails { Problem 
 // the scan back on the request thread.
 fn review_stat(path: str) -> str needs { std.sys.Fs } {
     let .Ok(st) = try std.sys.Fs.lstat(path) else { return "missing" }
-    "${st.modified.ns}:${st.len}:${st.mode}"
+    // A replacement can keep the size and restore the modification time.
+    "${st.dev}:${st.inode}:${st.inode_hi}:${st.modified.ns}:${st.changed.ns}:${st.len}:${st.mode}"
 }
 
 fn check_review_stamps(stamps: Vec<Stamp>) needs { std.sys.Fs } fails { Problem } {
@@ -235,25 +239,36 @@ fn check_review_stamps(stamps: Vec<Stamp>) needs { std.sys.Fs } fails { Problem 
     }
 }
 
-fn review(a: ReviewInput, cancelled: std.sync.Atomic<bool>) -> ReviewResult needs { Native, std.sys.Fs } fails { Problem } {
-    let base = a.base
-    if canonical(base)? != base || inside_data(base, a.dir) { fail denied() }
-    let repo = git.open(base) ?? fail invalid("This folder is not in a Git worktree.")
+// The repository metadata that anchors a comparison.
+fn review_sources(repo: git.Repo) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
     let sources: Vec<str> = ["${repo.git_dir}/HEAD", repo.index_path(),
         "${repo.common_dir}/packed-refs", "${repo.common_dir}/config", "${repo.common_dir}/shallow"]
     let link = "${repo.root}/.git"
     if link != repo.git_dir { sources.push(link) }
     let branch = git.refs.head_branch(repo) ?? fail invalid("Cannot read the Git branch.")
     if branch is .Some(name) { sources.push("${repo.common_dir}/refs/heads/$name") }
-    if a.name.is_empty() && review_path(a.text, "", a).is_some() {
-        let path = "$base/${a.text}"
-        if (canonical(path) ?? "") == path { sources.push(path) }
-    }
+    sources
+}
+
+fn review_stamps(sources: Vec<str>, cancelled: std.sync.Atomic<bool>) -> Vec<Stamp> needs { std.sys.Fs } fails { Problem } {
     let stamps: Vec<Stamp> = []
     for path in sources {
         check_cancelled(cancelled)?
         stamps.push(Stamp { path: path.clone(), hash: review_stat(path) })
     }
+    stamps
+}
+
+fn review(a: ReviewInput, cancelled: std.sync.Atomic<bool>) -> ReviewResult needs { Native, std.sys.Fs } fails { Problem } {
+    let base = a.base
+    if canonical(base)? != base || inside_data(base, a.dir) { fail denied() }
+    let repo = git.open(base) ?? fail invalid("This folder is not in a Git worktree.")
+    let sources = review_sources(repo)?
+    if a.name.is_empty() && review_path(a.text, "", a).is_some() {
+        let path = "$base/${a.text}"
+        if (canonical(path) ?? "") == path { sources.push(path) }
+    }
+    let stamps = review_stamps(sources, cancelled)?
     let head = git.refs.resolve_head(repo) ?? fail invalid("Cannot read Git HEAD.")
     let result = review_tree(repo, head, a, cancelled)?
     check_cancelled(cancelled)?

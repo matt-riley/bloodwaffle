@@ -961,7 +961,7 @@ package final class WorkspaceStore {
     package var canInsertReference: Bool {
         guard canUseLocalFiles, !closed, !busy, !reviewingClose, !retryingSend, offline == nil, showChanges,
               let state = detail, state.canReview, state.current?.kind == "session", state.current?.running == false,
-              let draft, draft.audience == .agent else { return false }
+              let draft, draft.audience.isAgent else { return false }
         return draft.text.utf8.count < 65536
     }
 
@@ -1382,6 +1382,8 @@ package final class WorkspaceStore {
             if command.op == "prompt" { drafts[item.id]?.jevOptOut = false }
             drafts[item.id]?.text = ""
             drafts[item.id]?.plan = nil
+            // Stay read-only until the person picks a mode that can edit.
+            if current.audience == .review { drafts[item.id]?.audience = .inspect }
             messages?.record(nil, in: windowID, item: item.id)
             guard origin == navigation, selection == item.id else { return }
             let destination = command.op == "message" || command.op == "request" ? answer.destination ?? 0 : answer.id
@@ -1543,7 +1545,7 @@ extension WorkspaceStore {
         try PromptAttachment.validate(value.attachments + [item])
         value.attachmentTarget = target
         value.attachments.append(item)
-        if value.audience != .inspect {
+        if value.audience != .inspect && value.audience != .review {
             value.audience = .agent
         }
         value.targetTurn = nil

@@ -1,0 +1,204 @@
+namespace bloodwaffle
+
+// Local ranking keeps a large skill library from filling every request.
+// Only descriptors reach this file. Skill bodies load on explicit expansion.
+const SKILL_BUDGET: u64 = 2048
+const SKILL_DESCRIPTION: u64 = 160
+const SKILL_TASK_BYTES: u64 = 65536
+
+// What the person asked for, newest input first. Plans and steering keep the
+// text they refine at a lower weight. Attachments and skill bodies stay out.
+struct SkillTask { latest: str = "", earlier: str = "" }
+
+// One turn's selection. It lives in the job and is never shared or saved.
+struct SkillShortlist { key: str = "", text: str = "", chosen: Vec<Suggestion> = [], all: bool = false, capped: bool = false }
+
+fn steer_task(mut task: SkillTask, text: str) {
+    task.earlier = clip("${task.latest}\n${task.earlier}".trim(), SKILL_TASK_BYTES)
+    task.latest = clip(text, SKILL_TASK_BYTES)
+}
+
+fn skill_line(item: Suggestion, description: str) -> str {
+    "\nAvailable skill ${item.name} (description only): ${q(description)}. Read ${item.path} before using it."
+}
+
+fn automatic_skills(list: Vec<Suggestion>) -> Vec<Suggestion> {
+    let out: Vec<Suggestion> = []
+    for item in list {
+        if item.kind == "skill" && !item.manual { out.push(item.clone()) }
+    }
+    out
+}
+
+fn discovery_capped(list: Vec<Suggestion>) -> bool {
+    for item in list { if item.capped { return true } }
+    false
+}
+
+fn skill_stopword(term: str) -> bool {
+    match term {
+        "the" | "a" | "an" | "and" | "or" | "for" | "to" | "of" | "in" | "on" | "with" | "my" | "me" | "i" | "is" | "it" | "this" |
+        "that" | "how" | "do" | "does" | "use" | "using" | "when" | "what" | "which" | "can" | "should" | "need" | "want" |
+        "please" | "help" | "skill" => true
+        _ => false
+    }
+}
+
+// Separate on ASCII, Latin and CJK punctuation. Other scripts stay whole.
+fn skill_letter(c: u32) -> bool {
+    if c < 128 { return (c >= 48 && c <= 57) || (c >= 97 && c <= 122) }
+    c >= 192 && !(c >= 8192 && c <= 8303) && !(c >= 12288 && c <= 12351) && !(c >= 65280 && c <= 65295)
+}
+
+fn skill_terms(text: str) -> Vec<str> {
+    let lower = std.text.ascii_lower_str(text)
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    for c in lower.chars() {
+        let code: u32 = c
+        let width = if code < 128 { 1u64 } else if code < 2048 { 2u64 } else if code < 65536 { 3u64 } else { 4u64 }
+        if !skill_letter(code) {
+            if at > start { out.push(lower[start..at].clone()) }
+            start = at + width
+        }
+        at += width
+    }
+    if at > start { out.push(lower[start..at].clone()) }
+    out.retain { term => term.len() > 1 && !skill_stopword(term) }
+    out
+}
+
+// Fold plurals and long ASCII endings, so migrate also finds migrations.
+fn skill_stem(term: str) -> str {
+    let bytes: [u8] = term
+    for b in bytes { if b >= 128 { return term.clone() } }
+    let end = if term.len() > 4 && term.ends_with("s") { term.len() - 1 } else { term.len() }
+    term[0..std.num.min(end, 5u64)].clone()
+}
+
+struct SkillIndex { text: str, terms: Set<str>, stems: Set<str> }
+
+fn skill_index(text: str) -> SkillIndex {
+    let terms = Set.new<str>()
+    let stems = Set.new<str>()
+    for term in skill_terms(text) {
+        let _ = stems.insert(skill_stem(term))
+        let _ = terms.insert(term.clone())
+    }
+    SkillIndex { text: std.text.ascii_lower_str(text), terms, stems }
+}
+
+fn skill_matches(index: SkillIndex, text: str, exact: u64, stem: u64) -> u64 {
+    let seen = Set.new<str>()
+    let score: u64 = 0
+    for term in skill_terms(text) {
+        if !seen.insert(term.clone()) { continue }
+        if index.terms.contains(term) { score += exact }
+        else if index.stems.contains(skill_stem(term)) { score += stem }
+    }
+    score
+}
+
+fn name_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == 95 || b == 45 }
+
+// A name must stand alone, optionally after @ or /. Path segments and longer
+// identifiers do not name a skill.
+fn names_skill(index: SkillIndex, raw: str) -> bool {
+    let name = std.text.ascii_lower_str(raw)
+    let bytes: [u8] = index.text
+    let common = skill_stopword(name) || name.len() < 2
+    let from: u64 = 0
+    while (try index.text.find_from(name, from)) is .Ok(at) {
+        from = at + name.len()
+        let marked = at > 0 && (bytes[at-1] == 64 || bytes[at-1] == 47)
+        let edge = if marked { at - 1 } else { at }
+        let before = edge == 0 || !(name_byte(bytes[edge-1]) || bytes[edge-1] == 46 || bytes[edge-1] == 47)
+        let after = from == bytes.len || !(name_byte(bytes[from]) || bytes[from] == 47 ||
+            (bytes[from] == 46 && from + 1 < bytes.len && name_byte(bytes[from+1])))
+        if before && after && (marked || !common) { return true }
+    }
+    false
+}
+
+struct RankedSkill { item: Suggestion, score: u64, order: u64 }
+
+// Discovery limits names to 120 bytes and descriptions to 300, so term scores
+// stay far below the exact-name bonus and the sort key cannot underflow.
+// Exact names lead, then weighted terms. Source order settles every tie.
+fn rank_skills(skills: Vec<Suggestion>, task: SkillTask) -> Vec<RankedSkill> {
+    let latest = skill_index(task.latest)
+    let earlier = skill_index(task.earlier)
+    let out: Vec<RankedSkill> = []
+    for i in 0..skills.len() {
+        let item = skills[i]
+        let score = 2 * (skill_matches(latest, item.name, 6, 5) + skill_matches(latest, item.description, 3, 2)) +
+            skill_matches(earlier, item.name, 6, 5) + skill_matches(earlier, item.description, 3, 2)
+        if names_skill(latest, item.name) { score += 200000 }
+        else if names_skill(earlier, item.name) { score += 100000 }
+        out.push(RankedSkill { item: item.clone(), score, order: (1000000 - score) * 1000 + i })
+    }
+    out.sort_by_key { entry => entry.order }
+    out
+}
+
+fn skill_notice(list: SkillShortlist, matched: bool) -> str {
+    let text = if list.all { "\nLong skill descriptions are shortened." }
+        else if matched { "\nThis is a partial skill list, closest to the current task first." }
+        else { "\nThis is a partial skill list. None clearly matches the current task." }
+    if !list.all { text.push(" A person can start a message with @name to use another.") }
+    if list.capped { text.push(CAPPED_NOTICE) }
+    text
+}
+
+const CAPPED_NOTICE: str = "\nSkill discovery stopped at 100 project entries, so some skills may be missing."
+
+fn select_skills(skills: Vec<Suggestion>, task: SkillTask, capped: bool) -> SkillShortlist {
+    let ranked = rank_skills(skills, task)
+    let matched = !ranked.is_empty() && ranked[0].score > 0
+    // Reserve the longer notice before choosing, then state what was kept.
+    let out = SkillShortlist { capped }
+    let room = SKILL_BUDGET - std.num.max(skill_notice(out, true).len(), skill_notice(out, false).len())
+    for entry in ranked {
+        let description = entry.item.description.clone()
+        if description.len() > SKILL_DESCRIPTION { description = "${clip(description, SKILL_DESCRIPTION)}…" }
+        let line = skill_line(entry.item, description)
+        if out.text.len() + line.len() > room { continue }
+        out.text.push(line)
+        out.chosen.push(entry.item.clone())
+    }
+    out.all = out.chosen.len() == skills.len()
+    out.text.push(skill_notice(out, matched))
+    out
+}
+
+// Tool rounds reuse the same bytes until the person's input, a setting or a
+// listed skill changes. A new unlisted skill waits for the next selection.
+fn shortlist_current(current: SkillShortlist, key: str, skills: Vec<Suggestion>, capped: bool) -> bool {
+    if current.key != key || current.capped != capped || (current.all && current.chosen.len() != skills.len()) { return false }
+    for item in current.chosen {
+        let found = for other in skills {
+            if other.name == item.name && other.path == item.path && other.version == item.version { break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+fn skill_section(mut current: SkillShortlist, list: Vec<Suggestion>, task: SkillTask, permission: str) -> str needs { Native } {
+    let skills = automatic_skills(list)
+    let capped = discovery_capped(list)
+    let full = ""
+    for item in skills { full.push(skill_line(item, item.description)) }
+    if capped { full.push(CAPPED_NOTICE) }
+    if full.len() <= SKILL_BUDGET {
+        current = SkillShortlist {}
+        return full
+    }
+    let key = fingerprint("$permission\u{0}${task.latest}\u{0}${task.earlier}")
+    if !shortlist_current(current, key, skills, capped) {
+        current = select_skills(skills, task, capped)
+        current.key = key
+    }
+    current.text.clone()
+}
