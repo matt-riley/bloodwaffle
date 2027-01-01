@@ -105,6 +105,7 @@ struct Place {
     pending: u64 = 0
     conversation: Vec<Message> = []
     usage: Usage = Usage {}
+    limits: RunLimits = RunLimits {}
     journal: TurnJournal = TurnJournal {}
     recovery: str = ""
     observed: Vec<Observation> = []
@@ -132,6 +133,7 @@ struct Site {
 
 @derive(std.Json)
 struct Action {
+    limits: Option<RunLimits> = .None
     op: str
     coding: Coding = Coding {}
     id: u64 = 0
@@ -478,6 +480,7 @@ enum WorkspaceChange {
     Create(NewPlace)
     ExitPlan(u64, u64)
     Coding(u64)
+    RunPolicy(u64, RunLimits)
     Profile(u64, str)
     Work(u64)
     Block(u64)
@@ -496,6 +499,16 @@ fn prepare_change(db: Site, who: u64, a: Action, now: u64) -> WorkspaceChange fa
     match a.op {
         "create" => .Create(prepare_place(db, who, a, now)?)
         "cancel-plan" => .ExitPlan(exit_plan_target(db, who, a.id)?, u)
+        "run-limits" => {
+            if who != OWNER { fail denied() }
+            let i = check(db, who, a.id, ADMIN)?
+            if !active(db, a.id) || is_content(db.places[i].kind) { fail invalid("Choose an active space or session.") }
+            let limits = a.limits ?? fail invalid("Provide run limits.")
+            if limits.requests == 0 || limits.requests > 80 || limits.minutes == 0 || limits.minutes > 60 || limits.tokens > 9007199254740991 {
+                fail invalid("Use 1–80 requests, 1–60 active minutes and an optional token threshold up to 9,007,199,254,740,991.")
+            }
+            .RunPolicy(i, limits)
+        }
         "coding" => {
             if who != OWNER { fail denied() }
             let i = check(db, who, a.id, ADMIN)?
@@ -595,6 +608,7 @@ fn apply_change(mut db: Site, who: u64, a: Action, now: u64, move change: Worksp
             let name = db.people[u].name.clone()
             let _ = append_event(mut db, i, "notice", who, name, "Exited planning without implementing the plan.", now)
         }
+        .RunPolicy(i, limits) => db.places[i].limits = limits
         .Coding(i) => db.places[i].coding = a.coding
         .Profile(u, label) => db.people[u].name = label
         .Work(target) => db.people[target].work = a.flag

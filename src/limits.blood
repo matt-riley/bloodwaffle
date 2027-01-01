@@ -1,0 +1,94 @@
+namespace bloodwaffle
+
+@derive(std.Json, Copy, Eq)
+struct RunLimits {
+    requests: u64 = 80
+    minutes: u64 = 60
+    tokens: u64 = 0
+}
+
+fn tighter_limits(a: RunLimits, b: RunLimits) -> RunLimits {
+    let tokens = if a.tokens == 0 { b.tokens } else if b.tokens == 0 { a.tokens } else { std.num.min(a.tokens, b.tokens) }
+    RunLimits { requests: std.num.min(a.requests, b.requests), minutes: std.num.min(a.minutes, b.minutes), tokens }
+}
+
+fn request_limit(limits: RunLimits) -> str {
+    "The agent reached its ${limits.requests}-request limit."
+}
+
+@derive(std.Json)
+struct RunStatus {
+    limits: RunLimits
+    elapsedMs: u64 = 0
+    reason: str = ""
+}
+
+fn active_ms(job: Job) -> u64 {
+    let now = if job.flow.dialogs.is_empty() { job.uptime } else { job.waitingSince }
+    std.num.max(now, job.started) - job.started
+}
+
+fn time_limit(limits: RunLimits) -> str {
+    if limits.minutes == 60 { return "The agent reached its one-hour limit." }
+    "The agent reached its ${limits.minutes}-minute active time limit."
+}
+
+fn incomplete_totals(totals: UsageTotals) -> bool {
+    totals.inputReports != totals.requests || totals.outputReports != totals.requests
+}
+
+fn token_stop(usage: Usage, threshold: u64, input: u64, output: u64, primaryInput: u64, primaryOutput: u64, primaryNeeded: bool) -> str {
+    if input == 0 || output == 0 || (primaryNeeded && (primaryInput == 0 || primaryOutput == 0)) {
+        return "A token estimate or output reservation is unavailable."
+    }
+    // Subtract each component to avoid overflow. Cache counts are already
+    // included in inputTokens, including the Messages cache adjustments.
+    let remaining = threshold
+    for cost in [usage.turn.inputTokens, usage.turn.outputTokens, usage.jev.inputTokens, usage.jev.outputTokens,
+        input, output, primaryInput, primaryOutput] {
+        if cost > remaining { return "The next request would exceed the $threshold-token stopping threshold." }
+        remaining -= cost
+    }
+    ""
+}
+
+// Call once when an admitted Jev request settles. An interruption with no
+// counters leaves the reserved request uncovered, rather than reporting zero.
+fn record_jev_usage(mut usage: Usage, current: Usage) {
+    add_usage_counts(mut usage.jev, current)
+}
+
+// Check already exhausted runs before starting another tool or waiting for
+// a retry. The fitted request also has to fit in the remaining token room.
+fn continuation_limit(job: Job, usage: Usage) -> str {
+    let limits = job.limits
+    if active_ms(job) >= limits.minutes * 60000 { return time_limit(limits) }
+    if job.round + job.jevAttempts >= limits.requests { return request_limit(limits) }
+    if limits.tokens != 0 {
+        if incomplete_totals(usage.turn) || incomplete_totals(usage.jev) {
+            return "Prior token usage is incomplete. The agent stopped before another request."
+        }
+        let reported = usage.turn.inputTokens + usage.turn.outputTokens + usage.jev.inputTokens + usage.jev.outputTokens
+        if reported >= limits.tokens { return "The agent reached its ${limits.tokens}-token stopping threshold." }
+    }
+    ""
+}
+
+// The runtime holds the workspace lock across admission and transport launch.
+fn reserve_request(mut job: Job, mut usage: Usage, live: RunLimits, input: u64, output: u64,
+    jev: bool = false, primaryInput: u64 = 0, primaryOutput: u64 = 0, primaryNeeded: bool = false) -> str {
+    job.limits = tighter_limits(job.limits, live)
+    let limits = job.limits
+    if job.stopping || job.ended || !job.error.is_empty() { return "This turn has stopped." }
+    let reason = continuation_limit(job, usage)
+    if !reason.is_empty() { return reason }
+    if primaryNeeded && job.round + job.jevAttempts + 1 >= limits.requests { return request_limit(limits) }
+    if limits.tokens != 0 {
+        let reason = token_stop(usage, limits.tokens, input, output, primaryInput, primaryOutput, primaryNeeded)
+        if !reason.is_empty() { return reason }
+    }
+    usage.run = .Some(RunStatus { limits, elapsedMs: active_ms(job) })
+    if jev { job.jevAttempts += 1; usage.jev.requests += 1 }
+    else { job.round += 1; usage.turn.requests += 1; usage.session.requests += 1 }
+    ""
+}

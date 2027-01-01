@@ -70,6 +70,7 @@ struct Snapshot {
     cursor: str = ""
     append: bool = false
     usage: Usage = Usage {}
+    limits: Option<RunLimits> = .None
     lastRun: Option<RunFiles> = .None
     live: Live = Live {}
     actions: Vec<AgentAction> = []
@@ -172,7 +173,9 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
     let machine = work && role >= PARTICIPATE
     if machine {
         out.usage = p.usage.clone()
-        out.folder = settings(rt.db, id, rt.cfg.folder).folder
+        let current = settings(rt.db, id, rt.cfg.folder)
+        out.limits = .Some(current.limits)
+        out.folder = current.folder
         if !p.running && !p.lastRun.folder.is_empty() && p.lastRun.folder == out.folder && active(rt.db, id) {
             out.lastRun = .Some(p.lastRun.clone())
         }
@@ -301,6 +304,9 @@ struct Sharing {
     trusted: bool = false
     coding: Coding = Coding {}
     effective: Coding = Coding {}
+    limits: Option<RunLimits> = .None
+    inheritedLimits: Option<RunLimits> = .None
+    effectiveLimits: Option<RunLimits> = .None
     rows: Vec<AccessRow> = []
     invites: Vec<Pending> = []
     folder: str = ""
@@ -327,12 +333,17 @@ fn sharing(db: Site, who: u64, id: u64, now: u64) -> Sharing fails { Problem } {
         out.capacity = .Some(capacity(db))
         out.coding = db.places[i].coding
         out.trusted = db.places[i].trusted
-        out.effective = inherited_settings(db, id, "").coding
+        let current = inherited_settings(db, id, "")
+        out.effective = current.coding
+        out.limits = .Some(db.places[i].limits)
+        out.effectiveLimits = .Some(current.limits)
+        out.inheritedLimits = .Some(RunLimits {})
         out.folder = db.places[i].folder.clone()
         out.model = db.places[i].model.clone()
         let parent = db.places[i].parent
         if parent != 0 {
             let parentSettings = inherited_settings(db, parent, "")
+            out.inheritedLimits = .Some(parentSettings.limits)
             out.inheritedModel = parentSettings.model.clone()
             out.inheritedThinking = parentSettings.thinking.clone()
         }
