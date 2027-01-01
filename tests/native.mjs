@@ -422,6 +422,52 @@ async function runNative(
   });
 }
 
+test("native repeat approval covers three starts and can be revoked", async (t) => {
+  const command = "node --test item.test.mjs";
+  const fixture = await setup(t, {
+    executable: process.env.BW_NATIVE_SERVER,
+    toolPath: true,
+    respond({ messages }) {
+      const prompt = messages.at(-1).content;
+      if (prompt === "Run four checks" || prompt === "Revoke repeats") {
+        const check = { name: "bash", args: { command, timeout: 30 } };
+        return {
+          calls: Array(prompt === "Run four checks" ? 4 : 2).fill(check),
+        };
+      }
+      return { text: "Done" };
+    },
+  });
+  const { dir, folder, requests } = fixture;
+  const tools = join(dir, "../tools");
+  await mkdir(tools);
+  await writeFile(join(folder, "item.test.mjs"), "// Disposable test\n");
+  // Hold each start outside the project so the client can see the live
+  // allowance before the next request, without changing project controls.
+  await writeFile(
+    join(tools, "node"),
+    `#!/bin/sh
+echo "$*" >> ../starts
+number=$(wc -l < ../starts | tr -d ' ')
+while [ ! -e "../release-$number" ]; do sleep 0.02; done
+printf '# tests 1\\n# pass 1\\n'
+`,
+    { mode: 0o700 },
+  );
+  await runNative(fixture, ["--repeat-checks"], folder, 60000);
+  assert.deepEqual(
+    (await readFile(join(folder, "../starts"), "utf8")).trim().split("\n"),
+    Array(4).fill("--test item.test.mjs"),
+  );
+  assert.equal(requests.length, 4);
+  assert.deepEqual(
+    requests.map(
+      (messages) => messages.filter((m) => m.role === "tool").length,
+    ),
+    [0, 4, 0, 2],
+  );
+});
+
 test("native suggestions stay scoped to the current source", async (t) => {
   const { base, link, folder } = await setup(t, {
     executable: process.env.BW_NATIVE_SERVER,

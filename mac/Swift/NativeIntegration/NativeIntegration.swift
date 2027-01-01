@@ -24,6 +24,10 @@ struct NativeIntegration {
         precondition(WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=short") == nil)
         guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
         try await api.signIn()
+        if scenario == "--repeat-checks", let project = readLine() {
+            try await verifyRepeatChecks(api: api, project: project)
+            return
+        }
         if scenario == "--jev", let project = readLine(), let batch = readLine() {
             try await verifyJev(api: api, project: project, batch: batch)
             return

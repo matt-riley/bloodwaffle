@@ -20,6 +20,75 @@ extension NativeIntegration {
         }
     }
 
+    static func verifyRepeatChecks(api: WorkspaceAPI, project: String) async throws {
+        let command = "node --test item.test.mjs"
+        _ = try await api.perform(Command(op: "defaults", id: 2, flag: true, folder: project))
+        var recipe = CheckRecipe(command: command)
+        recipe.repeatable = true
+        _ = try await api.perform(Command(op: "checks", id: 2, checks: [recipe]))
+        let root = URL(fileURLWithPath: project).deletingLastPathComponent()
+        func starts() -> Int {
+            let text = try? String(contentsOf: root.appendingPathComponent("starts"), encoding: .utf8)
+            return text?.split(separator: "\n").count ?? 0
+        }
+        func release(_ number: Int) throws {
+            try Data().write(to: root.appendingPathComponent("release-\(number)"))
+        }
+
+        for revoke in [false, true] {
+            let prompt = revoke ? "Revoke repeats" : "Run four checks"
+            let session = try await api.perform(Command(op: "create", id: 2, name: prompt, kind: "session"))
+            let store = WorkspaceStore(api: api)
+            defer { store.close() }
+            store.select(session.id)
+            try await eventually("repeat session") { store.detail?.selected == session.id }
+            precondition(store.detail?.supportsRepeatChecks == true)
+            store.draft?.text = prompt
+            await store.send()
+            try await eventually("repeat decision") { store.detail?.pendingDecision != nil }
+            let review = ToolDecisionReview(store.detail!)!
+            let preview = review.decision.repeatCheck!
+            precondition(review.canSubmit && review.input?.command == command && review.input?.timeout == 30)
+            precondition(preview.contains(command) && preview.contains("Changed project and test code"))
+            await store.respond(in: session.id, to: review.decision, allow: true, turn: review.turn, repeatCheck: true)
+
+            let first = revoke ? 4 : 1
+            let last = revoke ? 4 : 3
+            for number in first...last {
+                let remaining = 3 - (number - first + 1)
+                try await eventually("start \(number) and remaining allowance") {
+                    let grant = store.detail?.live.repeatGrant
+                    return starts() == number && (remaining == 0 ? grant == nil : grant?.remaining == UInt64(remaining))
+                }
+                if let grant = store.detail?.live.repeatGrant {
+                    precondition(grant.id == review.id && grant.preview == preview && grant.reviewer == "Matt")
+                    precondition((1...600).contains(grant.seconds))
+                    if revoke {
+                        await store.revokeRepeats(in: session.id, turn: review.turn, grant: grant.id)
+                        try await eventually("visible revocation") {
+                            store.detail?.live.repeatGrant == nil &&
+                                store.detail?.events.contains { $0.author == 1 && $0.text == "Revoked repeat checks." } == true
+                        }
+                    }
+                }
+                try release(number)
+            }
+            try await eventually("fresh approval after repeats") {
+                store.detail?.pendingDecision != nil && store.detail?.pendingDecision?.id != review.id
+            }
+            let next = store.detail!.pendingDecision!
+            precondition(next.repeatCheck == preview && store.detail?.live.repeatGrant == nil)
+            precondition(starts() == last)
+            let uses = store.detail!.events.filter { $0.text.hasPrefix("Approved check start") }
+            let counts = revoke ? [2] : [2, 1, 0]
+            precondition(uses.map(\.author) == Array(repeating: 1, count: counts.count))
+            precondition(uses.map(\.text) == counts.map { "Approved check start · \($0) remaining." })
+            await store.respond(in: session.id, to: next, allow: false, turn: review.turn)
+            try await eventually("settled repeat turn") { store.detail?.current?.running == false }
+            precondition(starts() == last && store.error == nil)
+        }
+    }
+
     static func verifyTurns(api: WorkspaceAPI, project: String) async throws {
         let payload = #"""
         {"partial":"","tool":"bash","progress":"","dialogs":[],
