@@ -1,0 +1,152 @@
+[471] tool exec result: Script running with cell ID g8:721
+Wall time 0.0 seconds
+Output:
+
+[472] tool wait call: {"cell_id":"g8:721"}
+
+[476] tool exec call: await eval(load("wd"))("packaging",`cat scripts/check-mac-bundle.sh;sed -n '56,110p' scripts/mac.sh;rg -n 'GhosttyKit_GhosttyTerminal|Contents/Resources/(ghostty|terminfo|en)|DisplayLink' scripts/{publish,verify-terminal}.mjs tests/{signing,publish}.test.mjs;rg -n 'SwiftPM|Ghostty|bundle|Contents/Resources' docs/terminal-dependency.md|head -11; rg 'stdout:|DEBUG|✔|✖|diagnostic|error:' ../it123-6.log|cut -c1-400|head -11;tail -3 ../it123-6.log|cut -c1-130`)
+
+[477] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+#!/bin/sh
+set -eu
+contents=$1/Contents
+resources=$contents/Resources
+arch=$2
+cli=$3
+notice=$4
+for key in CFBundleShortVersionString CFBundleVersion; do
+  test "$(plutil -extract "$key" raw "$contents/Info.plist")" = "$(cat version.txt)"
+done
+for binary in "$cli" "$contents/MacOS/Bloodwaffle" "$contents/MacOS/bloodwaffle-server"; do
+  lipo "$binary" -verify_arch "$arch"
+done
+if [ "$(shasum -a 256 "$cli" | cut -d' ' -f1)" != "$(cat "$resources/BuildInput.sha256")" ]; then
+  echo "CLI does not match the bundle. Run npm run build:mac." >&2
+  exit 1
+fi
+cmp "$notice" "$resources/NOTICE.txt"
+cmp mac/Bloodwaffle.icns "$resources/Bloodwaffle.icns"
+for path in Licenses/manifest.json Licenses/DisplayLink.txt Licenses/ghostty/LICENSE \
+  Licenses/libghostty-spm/LICENSE Licenses/ghostty/source.patch \
+  GhosttyKit_GhosttyTerminal.bundle/Contents/Info.plist \
+  GhosttyKit_GhosttyTerminal.bundle/Contents/Resources/Ghostty/shell-integration/bash/ghostty.bash \
+  GhosttyKit_GhosttyTerminal.bundle/Contents/Resources/terminfo/78/xterm-ghostty \
+  GhosttyKit_GhosttyTerminal.bundle/Contents/Resources/en.lproj/Localizable.strings; do
+  if [ ! -s "$resources/$path" ]; then
+    echo "Missing Mac resource $path. Run npm run build:mac." >&2
+    exit 1
+  fi
+done
+codesign --verify --strict --deep "$1"
+# both compilers to succeed before staging anything from either one.
+if [ "$mode" = --build-cli ]; then
+  build_ui &
+  ui_pid=$!
+  cli_status=0
+  npm run build || cli_status=$?
+  wait "$ui_pid"
+  if [ "$cli_status" -ne 0 ]; then exit "$cli_status"; fi
+  stage_server
+else
+  stage_server
+  build_ui
+fi
+products="$(build_ui --show-bin-path)"
+node scripts/verify-terminal.mjs
+ghostty=build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64
+cp "$products/libWaffleUI.a" mac/build<truncated omitted_approx_tokens="657" /> Binary target | [GhosttyKit.xcframework.zip](https://github.com/Lakr233/libghostty-spm/releases/tag/upstream.5123a918e0fc), 82,886,856 bytes. GitHub’s asset digest, the Swift manifest, the locked workspace and the cached download agreed on SHA-256 `912230b02123410c73223bfbc200bcd6e25f2de3aeb7a234d23dfa02c6df7ae1`. |
+12:| Ghostty | [Ghostty.ref](https://github.com/Lakr233/libghostty-spm/blob/5a46e0cd370b139ca8c5f59ccf85ac1fafaa419d/Ghostty.ref) and the bundled manifest identify [5123a918e0fcac363bbeeb8fbb906a72eaa7a6d8](https://github.com/ghostty-org/ghostty/commit/5123a918e0fcac363bbeeb8fbb906a72eaa7a6d8). GitHub’s source tree matches `ae01a5b0dce99e57dc328ed7a0a91bb2e3f7c730`. The shipped source patch has SHA-256 `eb4bfd6e10cef3619763859b46561112e766dfd9c68f90b3cd3f340b17982a43`. |
+14:| Notices | The app’s `Contents/Resources/Licenses` contains the two component licences, the Ghostty patch, `manifest.json` (SHA-256 `e036d23ab185501513aae222b907314e9c4848d12d684c35261a137358caf894`) and `DisplayLink.txt`. The resource bundle also ships Ghostty shell integration and terminfo. |
+16:The [builder](../scripts/mac.sh) checks both package pins before resolution, uses locked SwiftPM resolution and verifies the resolved checkouts and extracted inputs before linking. [The independent digest list](../scripts/verify-terminal.mjs) covers the public header, module definition and distribution notices. Run `node --test tests/terminal-dependency.test.mjs`, then `npm run build:mac` in a clean checkout. Use `node scripts/verify-terminal.mjs` to recheck the resolved inputs. For a retained ZIP, compare `shasum -a 256 GhosttyKit.xcframework.zip` with the reviewed digest.
+build/bundle.hvs9HV/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server: replacing existing signature
+build/bundle.hvs9HV/Bloodwaffle.app: replacing existing signature
+Built build/Bloodwaffle.app
+
+[478] tool exec call: // @exec: {"yield_time_ms": 1}
+store("assetFetch",`async (tag,name)=>{let r=load('release'+tag);let asset=r.assets.find(x=>x.name===name);let response=await eval(load('gitwd'))("packaging","gh release download "+tag+" --repo matt-riley/bloodwaffle --pattern "+name+" --output ../"+tag+"-"+name+" && shasum -a 256 ../"+tag+"-"+name,"May I inspect the published Bloodwaffle downloads to verify their checksums and the SwiftPM resource layouts used by the hosted runners?",{yield_time_ms:30000});if(response.exit_code!==0||!response.output.includes(asset.digest.slice(7)))throw Error("digest mismatch");return true}`)
+await Promise.all(['darwin_arm64','darwin_amd64'].map(async a=>{let name='bloodwaffle_'+a+'.tar.gz';if(await eval(load("assetFetch"))('v0.1.7',name))await eval(load('wd'))('packaging',`tar -tzf ../v0.1.7-${name} |grep 'GhosttyKit_GhosttyTerminal.bundle/'|grep -E 'Info.plist|xterm-ghostty$|ghostty.bash$|Localizable.strings$'|head -11`)}))
+
+[479] tool exec result: Script running with cell ID g8:724
+Wall time 0.0 seconds
+Output:
+
+[480] assistant: Fourteen PRs have merged, including the first release. Two Linux jobs caught a timing assumption in the worker tests. I’ve fixed it and the repeated local checks passed. A Mac runner also produced a different resource layout, so I’m comparing both published Mac archives before updating the verifier.
+
+[481] tool exec call: await eval(load("poll"))(18427,{max_output_tokens:130});await eval(load("wd"))("interaction",`rg 'stdout:|DEBUG|✔|✖|diagnostic|error:' ../it123-6.log|cut -c1-548|head -13; tail -2 ../barrier-settle.log|cut -c1-160; git -C ../approval-sync log -1 --oneline; git status --short|head -6`);text(load("firstSet").filter(n=>load("merged"+n)));text(load("mheads")[270])
+
+[482] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[128,"error: 1Password: failed to fill whole buffer\n\nfatal: failed to write commit object\n"]
+✖ ApprovalView approves exactly one harmless fixture command (15460.141791ms)
+✔ ChangesView cancels staging with the same selection and index (1293.140209ms)
+✔ WorkspaceWindow cancels close with both drafts intact (566.227584ms)
+✔ AccountView blocks sign-out while a draft is open (621.657583ms)
+✖ failing tests:
+✖ ApprovalView approves exactly one harmless fixture command (15460.141791ms)
+ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+bdba5a5 fix: surface waiting tool decisions in web and Mac review queues
+ M .github/workflows/release.yml
+ M mac/Swift/App/Application.swift
+ M mac/Swift/Stores/WorkspaceStore.swift
+ M mac/Swift/Views/AccountView.swift
+ M mac/Swift/Views/ApprovalView.swift
+ M mac/Swift/Views/ChangesView.swift
+
+[224,237,238,240,227,239,225,241,246]
+5c61658
+
+[483] tool exec call: await eval(load('poll'))(37329,{max_output_tokens:340});text([251,243,245].map(n=>load('merged'+n)?.slice(0,7)))
+
+[484] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[1,"build/bundle.hvs9HV/Bloodwaffle.app/Contents/MacOS/bloodwaffle-server: replacing existing signature\nbuild/bundle.hvs9HV/Bloodwaffle.app: replacing existing signature\nBuilt build/Bloodwaffle.app\n✖ ApprovalView approves exactly one harmless fixture command (15460.141791ms)\n✔ ChangesView cancels staging with the same selection and index (1293.140209ms)\n✔ WorkspaceWindow cancels close with both drafts intact (566.227584ms)\n✔ AccountView blocks sign-out while a draft is open (621.657583ms)\nℹ tests 4\nℹ suites 0\nℹ pass 3\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 17981.232875\n\n✖ failing tests:\n\ntest at tests/mac-interactions.mjs:27:1\n✖ ApprovalView approves exactly one harmless fixture command (15460.141791ms)\n  Error: Timed out waiting for state\n      at until (file:///private/tmp/bw66.PVOkSk/interaction/tests/fixture.mjs:360:9)\n      at async TestContext.<anonymous> (file:///private/tmp/bw66.PVOkSk/interaction/tests/mac-interactions.mjs:31:3)\n      at async Test.run (node:internal/test_runner/test:1453:7)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3)\n"]
+["2a1bf16","e0274b0","1f87d78"]
+
+[485] tool exec call: await eval(load("replace"))("interaction",{"tests/mac-interactions.mjs":[['  const {id} = await site.call("prompt",{id:2,text:"Ask before printing"});','  await site.call("coding",{id:2,coding:{own:true,confirm:true}});\n  const {id} = await site.call("prompt",{id:2,text:"Ask before printing"});']]})
+await eval(load("macsmoke"))("interaction","node --test tests/mac-interactions.mjs","it123-7")
+
+[486] tool exec result: Script completed
+Wall time 3.3 seconds
+Output:
+
+{"chunk_id":"068572","wall_time_seconds":0.251497583,"session_id":61126,"original_token_count":0,"output":""}
+
+[487] tool wait call: {"cell_id":"g8:724","yield_time_ms":1000}
+
+[488] tool wait result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[0,"0131e068cb1a2e41e4ab57d075b12468c424af78c3ad760a8a21c7e1c62858b0  ../v0.1.7-bloodwaffle_darwin_arm64.tar.gz\n"]
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/Info.plist
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/Ghostty/shell-integration/bash/ghostty.bash
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/hi.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/bn.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/id.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/fr.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/ru.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/vi.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/pt-br.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/tr.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/terminfo/78/xterm-ghostty
+
+[0,"ddc6cc05544fa61b712c28f9336fe33cfa73b135c61539567472bbbdb22b7e5d  ../v0.1.7-bloodwaffle_darwin_amd64.tar.gz\n"]
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/Info.plist
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/Ghostty/shell-integration/bash/ghostty.bash
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/hi.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/bn.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/id.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/fr.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/ru.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/vi.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/pt-br.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/tr.lproj/Localizable.strings
+Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle/terminfo/78/xterm-ghostty
