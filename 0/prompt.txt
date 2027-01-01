@@ -1,0 +1,332 @@
+[40] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[41] tool exec call: await eval(load("patch"))(`*** Update File: src/catalog_tests.blood
+@@
+-        for text in [search, refs] {
++        for text in [search.clone(), refs.clone()] {`)
+await eval(load("bsh"))("blood test -k 'catalog coverage reports'")
+await eval(load("sh"))("git show --stat --oneline a809e09 | head -30; git diff --name-only HEAD...a809e09 | rg 'catalog|imports|symbols|search|scans|settings|server.test|worker_barrier|ProjectNav'")
+
+[42] tool exec result: Script completed
+Wall time 0.7 seconds
+Output:
+
+{}
+{"chunk_id":"d40d45","wall_time_seconds":0.3023185,"session_id":88708,"original_token_count":0,"output":""}
+a809e09 Merge operations while retaining usage accounting and retry checks
+
+ .github/workflows/release.yml           |   5 +
+ .github/workflows/storage-benchmark.yml |  48 ++
+ .gitignore                              |   1 +
+ README.md                               |   2 +-
+ docs/features.md                        |   8 +-
+ docs/hosting.md                         |  42 ++
+ docs/storage-benchmark-linux.md         |  53 +++
+ docs/storage-benchmark-mac.md           |  53 +++
+ docs/storage-benchmark.md               |  46 ++
+ mac/Swift/Models/PromptCompletion.swift |   2 +-
+ mac/Swift/Views/Conversation.swift      |   2 +-
+ src/content_save.blood                  |   2 +
+ src/credentials.blood                   |  97 ++++-
+ src/drift.blood                         |  12 +-
+ src/files.blood                         |  65 +--
+ src/guardrail.blood                     |  74 ++--
+ src/host.c                              | 172 +++++---
+ src/main.blood                          |  38 +-
+ src/messages.blood                      |   2 +-
+ src/model_tests.blood                   |  13 +
+ src/operations.blood                    |  84 ++++
+ src/project.blood                       |  63 ++-
+ src/publication_tests.blood             | 202 ++++++++-
+ src/recovery.blood                      |   5 +-
+ src/retention.blood                     |  48 +-
+ src/sends.blood                         |  32 +-
+ src/server.blood                        |  38 +-
+ src/storage.blood                       |  38 +-
+tests/server.test.mjs
+
+[43] tool exec call: await eval(load("poll"))(88708,{max_output_tokens:300})
+
+[44] tool exec result: Script completed
+Wall time 3.2 seconds
+Output:
+
+{"chunk_id":"ebb148","wall_time_seconds":3.197780625,"exit_code":1,"original_token_count":134,"output":"query-v2 test scope=workspace\nbloodwaffle.catalog coverage reports skipped files once per search and suggests a fallback (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in bloodwaffle:bloodwaffle.catalog coverage reports skipped files once per search and suggests a fallback#d845d0f0a114 (src/catalog_tests.blood:50)\n\n  rerun: blood test 'bloodwaffle.catalog coverage reports skipped files once per search and suggests a fallback' --engine native\nlisted=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0\n"}
+
+[45] tool exec call: await eval(load('patch'))(String.raw`*** Update File: src/catalog.blood
+@@
+     let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(file, 262144) else { return false }
+     let .Ok(text) = try raw.to_str() else { return false }
++    if text.contains("\u{0}") { return false }
+@@
+-    if (canonical(exclude) ?? "") == exclude && !inside_data(exclude, dir) {
+-        if !read_ignore(mut ig, exclude, "") { c.partial = true; return c }
++    match try std.sys.Fs.lstat(exclude) {
++        .Ok(stat) => {
++            if !(stat.kind is .File) || (canonical(exclude) ?? "") != exclude || inside_data(exclude, dir) ||
++                !read_ignore(mut ig, exclude, "") { c.partial = true; return c }
++        }
++        .Err(e) => {
++            // A linked worktree can have a .git file instead of a directory.
++            if !(e.kind is .NotFound) && !(e.kind is .NotDir) { c.partial = true; return c }
++        }
+@@
+-fn source_text(root: str, rel: str, dir: str, limit: u64 = SCAN_FILE_BYTES) -> Option<str> needs { Native, std.sys.Fs } {
++enum SourceSkip { Binary, Unsupported, Oversized, Unreadable }
++
++fn read_source(root: str, rel: str, dir: str, limit: u64 = SCAN_FILE_BYTES) -> str needs { Native, std.sys.Fs } fails { SourceSkip } {
+     let abs = "$root/$rel"
+-    if (canonical(abs) ?? "") != abs || inside_data(abs, dir) { return .None }
+-    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(abs, limit) else { return .None }
+-    let .Ok(s) = try bytes.to_str() else { return .None }
+-    if s.contains("\u{0}") { return .None }
+-    .Some(s)
++    if (canonical(abs) ?? "") != abs || inside_data(abs, dir) { fail SourceSkip.Unreadable }
++    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(abs, limit) else {
++        if (try std.sys.Fs.lstat(abs)) is .Ok(info) && info.kind is .File && info.len > limit { fail<truncated omitted_approx_tokens="150" />= 0
++    unreadable: u64 = 0
++    otherLanguages: u64 = 0
++    partial: bool = false
++}
++
++fn covered_text(mut scan: ScanCoverage, root: str, file: str, dir: str, limit: u64 = SCAN_FILE_BYTES) -> Option<str>
++    needs { Native, std.sys.Fs } {
++    // Symbol resolution can encounter a file more than once.
++    if scan.skipped.get(file) ?? false { return .None }
++    match try read_source(root, file, dir, limit) {
++        .Ok(text) => return .Some(text)
++        .Err(reason) => {
++            scan.skipped.insert(file.clone(), true)
++            if !(reason is .Binary) { scan.partial = true }
++            match reason {
++                .Binary => scan.binary += 1
++                .Unsupported => scan.unsupported += 1
++                .Oversized => scan.oversized += 1
++                .Unreadable => scan.unreadable += 1
++            }
++        }
++    }
++    .None
++}
++
++fn skipped_files(scan: ScanCoverage) -> str {
++    let reasons: Vec<str> = []
++    if scan.binary != 0 { reasons.push("$`+`{scan.binary} binary") }
++    if scan.unsupported != 0 { reasons.push("\${scan.unsupported} unsupported encoding") }
++    if scan.oversized != 0 { reasons.push("\${scan.oversized} oversized") }
++    if scan.unreadable != 0 { reasons.push("\${scan.unreadable} unreadable") }
++    if scan.otherLanguages != 0 { reasons.push("\${scan.otherLanguages} unsupported language") }
++    if reasons.is_empty() { return "" }
++    "Skipped \${std.text.join(reasons, ", ")}."
+ }
+*** Update File: src/sampling.blood
+@@
+-        let .Some(body) = source_text(root, path, dir) else { result.partial = true; continue }
++        let body = match try read_source(root, path, dir) {
++            .Ok(text) => text
++            .Err(.Binary) => continue
++            .Err(_) => { result.partial = true; continue }
++        }`)
+await eval(load('bsh'))("blood test -k 'incomplete shell samples'")
+
+[46] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{}
+{"chunk_id":"77a0d5","wall_time_seconds":0.301730667,"session_id":59558,"original_token_count":0,"output":""}
+
+[47] tool exec call: await eval(load('poll'))(59558,{max_output_tokens:500});await eval(load('sh'))(`tail -88 src/catalog.blood`)
+
+[48] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"cdca79","wall_time_seconds":0.000008791,"exit_code":0,"original_token_count":18,"output":"ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0\n"}
+fn project_catalog(root: str, dir: str, cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false)) -> Catalog needs { Native, std.sys.Fs } {
+    let c = Catalog {}
+    let ig = walk.Ignore.empty()
+    let exclude = "$root/.git/info/exclude"
+    match try std.sys.Fs.lstat(exclude) {
+        .Ok(stat) => {
+            if !(stat.kind is .File) || (canonical(exclude) ?? "") != exclude || inside_data(exclude, dir) ||
+                !read_ignore(mut ig, exclude, "") { c.partial = true; return c }
+        }
+        .Err(e) => {
+            // A linked worktree can have a .git file instead of a directory.
+            if !(e.kind is .NotFound) && !(e.kind is .NotDir) { c.partial = true; return c }
+        }
+    }
+    catalog_dir(mut c, mut ig, root, dir, "", 0, cancelled)
+    c
+}
+
+enum SourceSkip { Binary, Unsupported, Oversized, Unreadable }
+
+fn read_source(root: str, rel: str, dir: str, limit: u64 = SCAN_FILE_BYTES) -> str needs { Native, std.sys.Fs } fails { SourceSkip } {
+    let abs = "$root/$rel"
+    if (canonical(abs) ?? "") != abs || inside_data(abs, dir) { fail SourceSkip.Unreadable }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(abs, limit) else {
+        if (try std.sys.Fs.lstat(abs)) is .Ok(info) && info.kind is .File && info.len > limit { fail SourceSkip.Oversized }
+        fail SourceSkip.Unreadable
+    }
+    // Test the bytes first. A binary may also contain invalid UTF-8.
+    if std.bytes.find_byte_opt(bytes.view_of(), 0u8).is_some() { fail SourceSkip.Binary }
+    bytes.to_str() ?? fail SourceSkip.Unsupported
+}
+
+fn source_text(root: str, rel: str, dir: str, lim<truncated omitted_approx_tokens="99" />le: str, dir: str, limit: u64 = SCAN_FILE_BYTES) -> Option<str>
+    needs { Native, std.sys.Fs } {
+    // Symbol resolution can encounter a file more than once.
+    if scan.skipped.get(file) ?? false { return .None }
+    match try read_source(root, file, dir, limit) {
+        .Ok(text) => return .Some(text)
+        .Err(reason) => {
+            scan.skipped.insert(file.clone(), true)
+            if !(reason is .Binary) { scan.partial = true }
+            match reason {
+                .Binary => scan.binary += 1
+                .Unsupported => scan.unsupported += 1
+                .Oversized => scan.oversized += 1
+                .Unreadable => scan.unreadable += 1
+            }
+        }
+    }
+    .None
+}
+
+fn skipped_files(scan: ScanCoverage) -> str {
+    let reasons: Vec<str> = []
+    if scan.binary != 0 { reasons.push("${scan.binary} binary") }
+    if scan.unsupported != 0 { reasons.push("${scan.unsupported} unsupported encoding") }
+    if scan.oversized != 0 { reasons.push("${scan.oversized} oversized") }
+    if scan.unreadable != 0 { reasons.push("${scan.unreadable} unreadable") }
+    if scan.otherLanguages != 0 { reasons.push("${scan.otherLanguages} unsupported language") }
+    if reasons.is_empty() { return "" }
+    "Skipped ${std.text.join(reasons, ", ")}."
+}
+
+fn search_scope(c: Catalog, input: str) -> str fails { Problem } {
+    let path = std.text.strip_prefix(input, "./") ?? input.clone()
+    if path.is_empty() || path == "." { return "" }
+    if path.starts_with("/") || path.contains("\u{0}") || path.split("/").contains("..") { fail denied() }
+    if path.ends_with("/") { path = path[0..path.len()-1].clone() }
+    if !c.files.contains(path) && !c.folders.contains(path) {
+        fail invalid("That path is unavailable or excluded. Use repo_map or retry code_search with only query to find accessible files.")
+    }
+    path
+}
+
+[49] assistant: The new shell fixture passes. A known binary now leaves unrelated additions visible, and oversized files or unreadable ignore rules still mark the sample incomplete. I’m adding the skip reasons to agent search results and the Mac search panel.
+
+[50] tool exec call: await eval(load('patch'))(`*** Update File: src/search.blood
+@@
+-    let partial = c.partial
++    let scan = ScanCoverage { partial: c.partial }
+     for file in c.files {
+         if !in_scope(file, scope) { continue }
+-        let .Some(s) = source_text(opts.folder, file, dir) else { continue }
++        let .Some(s) = covered_text(mut scan, opts.folder, file, dir) else { continue }
+         total += s.len()
+-        if total > SCAN_BYTES || hits.len() >= 4096 { partial = true; break }
++        if total > SCAN_BYTES || hits.len() >= 4096 { scan.partial = true; break }
+@@
+-            if hits.len() >= 4096 { partial = true; break }
++            if hits.len() >= 4096 { scan.partial = true; break }
+@@
+-    let digest = fingerprint(stamp)
++    let skipped = skipped_files(scan)
++    let digest = fingerprint("$stamp/\${scan.partial}/$skipped")
+@@
+-    if partial { text.push(" [partial scan, narrow the path]") }
++    if scan.partial { text.push(" [partial scan, narrow the path]") }
++    if !skipped.is_empty() { text.push(" $skipped") }
+@@
+ struct ProjectResults {
+@@
+     partial: bool = false
++    skipped: str = ""
+@@
+-    let out = ProjectResults { partial: catalog.partial }
++    let out = ProjectResults {}
++    let scan = ScanCoverage { partial: catalog.partial }
+@@
+-        if cancelled.load(.Relaxed) { break }
+-        let .Some(source) = source_text(root, path, a.dir, EDIT_FILE_LIMIT) else { continue }
++        if cancelled.load(.Relaxed) { scan.partial = true; break }
++        let .Some(source) = covered_text(mut scan, root, path, a.dir, EDIT_FILE_LIMIT) else { continue }
+         total += source.len()
+-        if total > SCAN_BYTES { out.partial = true; break }
++        if total > SCAN_BYTES { scan.partial = true; break }
+@@
+-            if cancelled.load(.Relaxed) { return out }
++            if cancelled.load(.Relaxed) { out.partial = true; break }
+             let .Some(span) = regex.find(pattern, lines[i]) else { continue }
+-            if out.hits.len() >= 300 { out.partial = true; return out }
++            if out.hits.len() >= 300 { out.partial = true; break }
+@@
+                 snippet, token: hash.clone() })
+         }
++        if out.partial { break }
+     }
++    out.partial = out.partial || scan.partial
++    out.skipped = skipped_files(scan)
+     out
+ }
+*** Update File: mac/Swift/Models/ProjectNavigation.swift
+@@
+     let partial: Bool
++    let skipped: String?
+*** Update File: mac/Swift/Views/ProjectNavigator.swift
+@@
+     @State private var partial = false
++    @State private var skipped = ""
+@@
+-            if partial {
+-                Text("Partial results. The project scan or 300 matching line limit was reached.")
++            if partial || !skipped.isEmpty {
++                Text((partial ? "Partial results. " : "") + skipped)
+                     .foregroundStyle(.secondary).font(.callout)
+@@
+         partial = false
++        skipped = ""
+@@
+                 partial = result.partial
++                skipped = result.skipped ?? ""`)
+await eval(load('swiftbuild'))()
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3dc-ee1c-7b33-9e26-4f3e861794c3
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "xcrun swift build --package-path mac/Swift --scratch-path build/ghostty --disable-automatic-resolution -c release --arch arm64 --product WaffleUI"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/streams",
+  "environment_id": "local",
+  "justification": "May I compile the Mac UI inside this isolated worktree using the pinned Swift dependencies to verify the project navigation partial result notices?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
