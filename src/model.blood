@@ -74,6 +74,7 @@ struct CheckRecipe {
     directory: str = ""
     prefix: str = ""
     kind: str = "test"
+    repeatable: bool = false
 }
 
 // Direct tool activity, independent of Git status. A shell or another
@@ -182,6 +183,7 @@ struct Action {
     contextWindow: u64 = 32768
     purpose: str = ""
     decisions: bool = false
+    repeatChecks: bool = false
 }
 
 @derive(std.Json)
@@ -544,7 +546,12 @@ fn prepare_change(db: Site, who: u64, a: Action, now: u64) -> WorkspaceChange fa
             if who != OWNER { fail denied() }
             let i = check(db, who, a.id, ADMIN)?
             if !active(db, a.id) || is_content(db.places[i].kind) { fail invalid("Choose an active space or session.") }
-            .Checks(i, validated_checks(a.checks)?)
+            let checks = validated_checks(a.checks)?
+            if !repeat_definition(checks).is_empty() &&
+                (!db.places[i].trusted || db.places[i].kind != "project" || db.places[i].folder.is_empty()) {
+                fail invalid("Repeat approvals need a trusted project.")
+            }
+            .Checks(i, checks)
         }
         "profile" => .Profile(u, clean_name(a.name)?)
         "work" | "block" => {
@@ -683,6 +690,7 @@ fn apply_change(mut db: Site, who: u64, a: Action, now: u64, move change: Worksp
                         if db.places[i].folder != a.folder || !a.flag {
                             db.places[i].jev = JevPolicy {}
                             db.places[i].jevBinding = ""
+                            for recipe in mut db.places[i].checks { recipe.repeatable = false }
                         }
                         db.places[i].folder = a.folder.clone()
                         db.places[i].trusted = !a.folder.is_empty() && a.flag

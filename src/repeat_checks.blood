@@ -1,0 +1,183 @@
+namespace bloodwaffle
+
+const REPEAT_TTL: u64 = 600000
+
+// Only the definition is persistent. No journal or transcript can restore a grant.
+struct RepeatGrant {
+    id: str = ""
+    signature: str = ""
+    preview: str = ""
+    expires: u64 = 0
+    remaining: u64 = 0
+}
+
+@derive(std.Json)
+struct RepeatView {
+    id: str
+    preview: str
+    reviewer: str
+    remaining: u64
+    expiresMs: u64
+}
+
+fn repeat_test_path(command: str) -> str {
+    let path = std.text.strip_prefix(command, "node --test ") ?? return ""
+    if path.len() > 256 || !simple_path(path) || !is_test_filename(command_name(path), false) ||
+        !(path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".cjs")) ||
+        path_risk(path, true).level != 0 || obvious_secret(command) { return "" }
+    for part in path.split("/") {
+        if part.is_empty() || part.starts_with(".") || part.starts_with("-") || skip_entry(part) { return "" }
+    }
+    path
+}
+
+// Resolve the runner from the same absolute PATH as Bash. Refuse ambiguous
+// search paths and project-local programs, including linked executables.
+fn repeat_runner(cfg: Config, folder: str) -> str needs { Native, std.sys.Fs } {
+    for entry in cfg.shell_env {
+        let .Ok(path) = try std.text.strip_prefix(entry, "PATH=") else { continue }
+        let dirs = path.split(":")
+        if dirs.len() > 32 { return "" }
+        for dir in dirs {
+            if !dir.starts_with("/") { return "" }
+            let candidate = "$dir/node"
+            match try std.sys.Fs.lstat(candidate) {
+                .Err(e) => { if !(e.kind is .NotFound) { return "" } }
+                .Ok(_) => {
+                    let actual = canonical(candidate) ?? return ""
+                    if inside_data(actual, folder) || inside_data(actual, cfg.dir) { return "" }
+                    let st = std.sys.Fs.stat(actual) ?? return ""
+                    if !(st.kind is .File) || st.mode & 73 == 0 { return "" }
+                    return "$actual:${st.dev}:${st.inode}:${st.inode_hi}:${st.mode}:${st.len}:${st.modified.ns}:${st.changed.ns}"
+                }
+            }
+        }
+    }
+    ""
+}
+
+// Direct Node tests have no package-manager step. Hash control contents,
+// including hidden files, independently of ignore rules. JS source may change.
+fn repeat_controls(root: str, dir: str) -> str needs { Native, std.sys.Fs } {
+    let queue: Vec<str> = [root.clone()]
+    let next: u64 = 0
+    let entries: u64 = 0
+    let bytes: u64 = 0
+    let controls = ""
+    while next < queue.len() {
+        let folder = queue[next].clone()
+        next += 1
+        if inside_data(folder, dir) || (canonical(folder) ?? "") != folder { return "" }
+        let rows = std.sys.Fs.list(folder) ?? return ""
+        if rows.len() > 512 - entries { return "" }
+        entries += rows.len()
+        rows.sort_by_key { row => row.name.clone() }
+        for row in rows {
+            let path = "$folder/${row.name}"
+            if row.name == ".git" && row.kind is .Dir && folder == root { continue }
+            if skip_entry(row.name) || inside_data(path, dir) { return "" }
+            if row.kind is .Dir {
+                if queue.len() >= 64 { return "" }
+                queue.push(path)
+                continue
+            }
+            if !(row.kind is .File) { return "" }
+            let name = std.text.lower(row.name)
+            let source = name.ends_with(".js") || name.ends_with(".mjs") || name.ends_with(".cjs")
+            if source && !name.starts_with(".") && !name.contains(".config.") && path_risk(path, true).level == 0 { continue }
+            let file = std.sys.Fs.read_regular_bounded_nofollow(path, 1048576 - bytes) ?? return ""
+            bytes += file.len()
+            let text = file.to_str() ?? return ""
+            controls.push("${q(path)}:${fingerprint(text)}")
+        }
+    }
+    fingerprint(controls)
+}
+
+fn repeat_signature(db: Site, job: Job, opts: Settings, cfg: Config, epoch: u64, now: u64, risk: Risk)
+    -> str needs { Native, std.sys.Fs } {
+    if !job.repeatChecks || !risk.projectCode || job.purpose != .Code || opts.planning ||
+        !opts.trusted || !opts.coding.bash || !opts.coding.read || opts.coding.confirm ||
+        !job.recovery.is_empty() || !job.steer.is_empty() || !job.follow.is_empty() ||
+        !can_run(db, job.who, job.id) || !has_login(db, job.who, job.login, now) { return "" }
+    let call = job.tools[job.next]
+    if call.name != "bash" || call.args.len() > 1024 || inspect_arguments(call.args).level != 0 { return "" }
+    let doc = std.json.Doc.parse(call.args) ?? return ""
+    let args = doc.root()
+    let command = repeat_definition(opts.checks)
+    if command.is_empty() || field(args, "command") != command { return "" }
+    let seen: Vec<str> = []
+    let fields = args.fields()
+    while fields.next(args) is .Some(entry) {
+        let key = entry.key_str()
+        if seen.contains(key) || (key != "command" && key != "timeout") { return "" }
+        seen.push(key)
+    }
+    let timeout = number(args, "timeout", 120)
+    if timeout == 0 || timeout > 1800 || (args.get("timeout") is .Some(value) && value.as_u64().is_none()) { return "" }
+    let path = repeat_test_path(command)
+    if path.is_empty() || obvious_secret(opts.folder) || inside_data(cfg.dir, opts.folder) { return "" }
+    let testFile = "${opts.folder}/$path"
+    if (canonical(testFile) ?? "") != testFile { return "" }
+    let file = std.sys.Fs.lstat(testFile) ?? return ""
+    if !(file.kind is .File) { return "" }
+    let root = directory_identity(opts.folder) ?? return ""
+    let runner = repeat_runner(cfg, opts.folder)
+    if runner.is_empty() { return "" }
+    let controls = repeat_controls(opts.folder, cfg.dir)
+    if controls.is_empty() { return "" }
+    let role = access(db, job.who, job.id)
+    fingerprint("${job.turn}:${job.id}:${job.who}:${job.login}:$role:$epoch:$root:$runner:$controls:${std.json.encode(opts)}:${call.args}")
+}
+
+fn repeat_preview(opts: Settings, call: Call) -> str {
+    let doc = std.json.Doc.parse(call.args) ?? return ""
+    let timeout = number(doc.root(), "timeout", 120)
+    let command = field(doc.root(), "command")
+    "$command\n${opts.folder} · $timeout seconds per start\nAllow this start and up to two more requests in this turn within ten minutes. Changed project and test code will run with the host account’s authority and may have side effects."
+}
+
+fn clear_repeat(mut job: Job) {
+    job.repeatOffer = ""
+    job.repeatGrant = RepeatGrant {}
+    if !job.flow.dialogs.is_empty() { job.flow.dialogs[0].repeatCheck = "" }
+    if job.decision == 2 && job.children.is_empty() { job.decision = -1 }
+}
+
+test "repeat approval expires at the monotonic deadline before another launch" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        let temp = std.r#test.TempDir.with_prefix("bw-repeat-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = canonical(temp.path())?
+        let folder = "$root/project"
+        let dir = "$root/site"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$folder/item.test.mjs", "test")?
+        let runner = std.sys.AtomicFile.create("$root/node", 448)?
+        std.sys.AtomicFile.commit(move runner)?
+        let db = fresh("Owner", folder, 1)
+        db.places[1].trusted = true
+        db.places[1].checks = [CheckRecipe { command: "node --test item.test.mjs", repeatable: true }]
+        let id = new_place(mut db, OWNER, Action { op: "create", id: 2, kind: "session", name: "Run" }, 2)?
+        let i = locate(db, id)?
+        begin_login(mut db, OWNER, "test", 2)
+        let login = db.logins[0].id
+        let cfg = Config { dir, folder: folder.clone(), shell_env: ["PATH=$root"] }
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        let call = Call { name: "bash", id: "check", args: r#"{"command":"node --test item.test.mjs"}"# }
+        let job = Job { id, who: OWNER, login, model, tools: [call.clone()], started: 1, uptime: REPEAT_TTL + 1,
+            repeatChecks: true, turn: "turn", children: Vec.new_linear<std.sys.IoChild>() }
+        defer close_job(move job)
+        let scans = Scans {}
+        defer close_scans(move scans)
+        let opts = settings(db, id, folder)
+        let signature = repeat_signature(db, job, opts, cfg, scans.epoch, 3, tool_risk(call, opts, cfg))
+        assert !signature.is_empty()
+        job.repeatGrant = RepeatGrant { id: "grant", signature, expires: REPEAT_TTL + 1, remaining: 2 }
+        assert handle_tool(mut db, i, mut job, mut scans, opts, cfg, 3)
+        assert job.repeatGrant.remaining == 0 && job.flow.dialogs.len() == 1
+        assert !job.flow.dialogs[0].repeatCheck.is_empty()
+        assert job.children.is_empty() && db.places[i].journal.pending.is_empty()
+    }
+}

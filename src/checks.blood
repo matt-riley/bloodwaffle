@@ -236,7 +236,9 @@ fn normalized_recipe(recipe: CheckRecipe) -> Option<CheckRecipe> {
     let .Some(prefix) = relative_scope(recipe.prefix) else { return .None }
     let kind = recipe_kind(recipe.kind)
     if kind.is_empty() || directory.len() > 256 || prefix.len() > 256 { return .None }
-    .Some(CheckRecipe { command, directory, prefix, kind })
+    if recipe.repeatable && (kind != "test" || !directory.is_empty() || !prefix.is_empty() ||
+        repeat_test_path(command).is_empty()) { return .None }
+    .Some(CheckRecipe { command, directory, prefix, kind, repeatable: recipe.repeatable })
 }
 
 fn normalize_checks(checks: Vec<CheckRecipe>) -> (Vec<CheckRecipe>, str) {
@@ -251,6 +253,7 @@ fn normalize_checks(checks: Vec<CheckRecipe>) -> (Vec<CheckRecipe>, str) {
         if total > 16384 { return ([], "Project checks exceed 16 KiB.") }
         for j in 0..i {
             let prior = out[j]
+            if prior.repeatable && recipe.repeatable { return ([], "Choose one repeatable project check.") }
             if prior.directory == recipe.directory &&
                 (prior.prefix == recipe.prefix ||
                  (prior.command == recipe.command && prefixes_overlap(prior.prefix, recipe.prefix))) {
@@ -260,6 +263,15 @@ fn normalize_checks(checks: Vec<CheckRecipe>) -> (Vec<CheckRecipe>, str) {
         out.push(recipe)
     }
     (out, "")
+}
+
+fn repeat_definition(checks: Vec<CheckRecipe>) -> str {
+    let (recipes, why) = normalize_checks(checks)
+    if !why.is_empty() { return "" }
+    for recipe in recipes {
+        if recipe.repeatable { return recipe.command.clone() }
+    }
+    ""
 }
 
 fn validated_checks(checks: Vec<CheckRecipe>) -> Vec<CheckRecipe> fails { Problem } {

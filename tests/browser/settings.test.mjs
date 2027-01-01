@@ -183,7 +183,7 @@ test("project settings edit scoped checks and show their effective source", asyn
   await dialog.waitFor({ state: "hidden" });
   const share = await api(token, { op: "share", id: 2 });
   assert.deepEqual(share.checks, [
-    { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+    { command: "npm test", directory: "", prefix: "tests", kind: "test", repeatable: false },
   ]);
   assert.equal(share.checksActive, true);
   assert.equal(share.effectiveChecks.length, 1);

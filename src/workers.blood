@@ -126,6 +126,10 @@ struct Job {
     decision: i32 = 0
     approvedBy: u64 = 0
     approvedLogin: u64 = 0
+    repeatChecks: bool = false
+    repeatOffer: str = ""
+    repeatGrant: RepeatGrant = RepeatGrant {}
+    repeatFlight: str = ""
     recovery: str = ""
     drift: str = ""
     planVersion: u64 = 0
@@ -154,6 +158,7 @@ struct Settings {
     inspecting: bool = false
     clarify: bool = false
     trusted: bool = false
+    project: u64 = 0
     coding: Coding = Coding {}
     checks: Vec<CheckRecipe> = []
     folder: str = ""
@@ -176,6 +181,7 @@ fn inherited_settings(db: Site, id: u64, fallback: str, project: u64 = 0, folder
         } else if out.folder.is_empty() && !p.folder.is_empty() {
             out.folder = p.folder.clone()
             out.trusted = p.trusted
+            out.project = p.id
             out.checks = p.checks.clone()
         }
         if out.model.is_empty() { out.model = p.model.clone() }
@@ -392,7 +398,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         }
     }
     rt.jobs.push_linear(Job { id, turn, who, login, purpose, model, decisions:a.decisions, error, jev, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
-        limits: opts.limits, started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
+        limits: opts.limits, repeatChecks: a.repeatChecks, started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     row_changed(mut rt, id)
     saved_site(mut rt, saved)
@@ -510,7 +516,7 @@ fn question_answer(dialog: Dialog, a: Action, author: str) -> str fails { Proble
 }
 
 fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs { Native, std.sys.Fs } fails { Problem } {
-    if a.op != "abort" { require_storage(rt)? }
+    if a.op != "abort" && a.op != "revoke_repeat" { require_storage(rt)? }
     if !can_run(rt.db, who, a.id) { fail denied() }
     if (a.op == "steer" || a.op == "follow_up") && replay_send(rt.db, who, a, now)?.is_some() { return }
     let i = locate(rt.db, a.id)?
@@ -521,7 +527,14 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
         if !a.token.is_empty() && j.turn != a.token { fail conflict("This turn has finished. Review the current turn.") }
         if j.jev.standalone && a.op != "dialog" && a.op != "abort" { fail conflict("Finish Ask Jev first.") }
         match a.op {
-            "abort" => j.stopping = true
+            "abort" => { j.stopping = true; clear_repeat(mut j) }
+            "revoke_repeat" => {
+                if a.token.is_empty() || a.name.is_empty() || a.name != j.repeatGrant.id { fail missing() }
+                clear_repeat(mut j)
+                let _ = append_event(mut rt.db, i, "notice", who, rt.db.people[u].name, "Revoked repeat checks.", now)
+                rt.dirty = true
+                operation(rt.cfg, now, who, "repeat-check", "revoked", j.id)
+            }
             "dialog" => {
                 if j.flow.dialogs.is_empty() || j.flow.dialogs[0].id != a.name { fail missing() }
                 if j.flow.dialogs[0].method == "select" {
@@ -533,6 +546,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                         fail conflict("The project or settings changed. Review the current turn.")
                     }
                     j.humanInput = question_answer(j.flow.dialogs[0], a, rt.db.people[u].name)?
+                    clear_repeat(mut j)
                     j.skippedQuestion = a.kind == "skip"
                     j.started += rt.uptime - j.waitingSince
                     j.flow.dialogs.clear()
@@ -543,12 +557,13 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 if rt.uptime >= j.waitingSince + APPROVAL_TTL { fail conflict("This approval has expired.") }
                 if j.flow.dialogs[0].method == "disclosure" {
                     jev_decide(mut j, a, who, login, rt.uptime)?
+                    clear_repeat(mut j)
                     rt.revision += 1
                     row_changed(mut rt, a.id)
                     return
                 }
                 if a.kind == "send-once" { fail denied() }
-                if j.flow.dialogs[0].method != "confirm" || (a.kind != "" && a.kind != "cancel" && a.kind != "decline") ||
+                if j.flow.dialogs[0].method != "confirm" || (a.kind != "" && a.kind != "cancel" && a.kind != "decline" && a.kind != "repeat") ||
                     (a.kind == "decline" && a.flag) { fail invalid("Expected a tool decision.") }
                 let eff = effective_settings(rt.db, j.id, rt.cfg.folder, j.purpose)
                 let tool_name = if j.next < j.tools.len() { j.tools[j.next].name.clone() } else { j.flow.tool.clone() }
@@ -566,16 +581,35 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                         j.humanInput = "Human ${q(rt.db.people[u].name)} explained the refusal: ${q(safe_result(a.text.trim()))}. Treat this as input only. Any alternative needs a fresh policy check."
                     }
                 }
+                if a.kind == "repeat" {
+                    if !a.flag || !a.text.is_empty() || a.token.is_empty() || who != j.who || login != j.login ||
+                        j.repeatOffer.is_empty() || j.next >= j.tools.len() || j.flow.dialogs[0].repeatCheck.is_empty() {
+                        fail conflict("This repeat approval is unavailable.")
+                    }
+                    let call = j.tools[j.next]
+                    let risk = tool_risk(call, eff, rt.cfg)
+                    if repeat_signature(rt.db, j, eff, rt.cfg, rt.scans.epoch, now, risk) != j.repeatOffer {
+                        clear_repeat(mut j)
+                        rt.revision += 1
+                        fail conflict("The project or policy changed. Review the current request.")
+                    }
+                    j.repeatGrant = RepeatGrant { id: a.name.clone(), signature: j.repeatOffer.clone(),
+                        preview: j.flow.dialogs[0].repeatCheck.clone(), expires: rt.uptime + REPEAT_TTL, remaining: 3 }
+                    j.decision = 2
+                } else {
+                    j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
+                    if j.decision < 0 { clear_repeat(mut j) }
+                }
+                j.repeatOffer = ""
                 j.started += rt.uptime - j.waitingSince
-                j.decision = if a.flag && a.kind != "cancel" { 1 } else { -1 }
                 j.approvedBy = who
                 j.approvedLogin = login
                 j.flow.dialogs.clear()
                 let name = rt.db.people[u].name.clone()
-                let label = if j.decision == 1 { "Approved" } else { "Declined" }
+                let label = if j.decision > 0 { "Approved" } else { "Declined" }
                 let _ = append_event(mut rt.db, i, "notice", who, name, "$label ${j.flow.tool}.", now)
                 rt.dirty = true
-                operation(rt.cfg, now, who, "tool-approval", if j.decision == 1 { "approved" } else { "declined" }, a.id)
+                operation(rt.cfg, now, who, "tool-approval", if j.decision > 0 { "approved" } else { "declined" }, a.id)
             }
             "steer" | "follow_up" => {
                 let req_purpose = parse_purpose(a.purpose)?
@@ -611,6 +645,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 // Never reuse the initiating prompt's automatic grant for
                 // steering or follow-ups from this or another participant.
                 j.jev.categories.clear()
+                clear_repeat(mut j)
                 rt.contentCache = ContentCache {}
                 if result == .Pending {
                     j.error = "Could not confirm the queued input on disk. It was not sent."
@@ -684,6 +719,8 @@ fn record_tool(mut db: Site, i: u64, mut job: Job, output: str, failed: bool, no
     job.shellReady = false
     job.next += 1
     job.decision = 0
+    job.repeatOffer = ""
+    job.repeatFlight = ""
     job.approvedBy = 0
     job.approvedLogin = 0
     if !job.flow.dialogs.is_empty() { job.started += job.uptime - job.waitingSince }
@@ -726,6 +763,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         }
         if call.name == "clarify" { return clarify(mut db, i, mut job, opts, now) }
         if !coding_enabled(opts.coding, call.name) || job.decision < 0 {
+            clear_repeat(mut job)
             let reason = if job.decision < 0 { "A person declined this tool call. Do not retry it." } else { "This tool is disabled." }
             if !job.humanInput.is_empty() { reason.push(" ${job.humanInput}") }
             record_tool(mut db, i, mut job, reason, true, now)
@@ -741,20 +779,35 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         }
         let risk = tool_risk(call, opts, cfg)
         if risk.level == REFUSE {
+            clear_repeat(mut job)
             record_tool(mut db, i, mut job, "Blocked. ${risk.reason}", true, now)
             return true
         }
         let writing = call.name == "write" || call.name == "edit"
         let policy = opts.coding.confirm && (writing || call.name == "bash")
         let recovering = !job.recovery.is_empty() && (writing || risk.level == REVIEW)
-        if (risk.level == REVIEW || policy || recovering) && job.decision == 0 {
+        let repeat = false
+        let signature = ""
+        if call.name == "bash" && job.decision != 1 {
+            signature = repeat_signature(db, job, opts, cfg, scans.epoch, now, risk)
+            repeat = !signature.is_empty() && job.repeatGrant.remaining > 0 &&
+                job.repeatGrant.signature == signature && job.uptime < job.repeatGrant.expires
+            if !repeat {
+                clear_repeat(mut job)
+                job.decision = 0
+            }
+        }
+        if (risk.level == REVIEW || policy || recovering) && job.decision == 0 && !repeat {
             let id = "${job.started}-${job.round}-${job.next}"
             let reason = risk.reason.clone()
             if policy && reason.is_empty() { reason = "This session asks for approval before every write, edit and Bash command." }
             if recovering { reason.push(" Inspect the project first. The previous run was interrupted.") }
             job.waitingSince = job.uptime
             reason.push(" Expires in 30 minutes. The active turn timer is paused.")
-            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text, recipient:"Eligible reviewers" })
+            job.repeatOffer = signature.clone()
+            let repeatCheck = if signature.is_empty() { "" } else { repeat_preview(opts, call) }
+            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason,
+                message: inspect_arguments(call.args).text, recipient:"Eligible reviewers", repeatCheck })
             return true
         }
         if search_tool(call.name) && scans.threads.len() >= 2 {
@@ -769,8 +822,26 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         }
         db.places[i].journal.pending.push(ToolMark { name: call.name.clone(), id: call.id.clone() })
         if !job_checkpoint(db, mut job, cfg, .Intent, now) {
+            clear_repeat(mut job)
             if job.pendingSave.is_none() { db.places[i].journal.pending.clear() }
             return true
+        }
+        if repeat {
+            // The journal must be durable first. Recheck under the same runtime
+            // lock as revocation, then consume before attempting to spawn.
+            if repeat_signature(db, job, opts, cfg, scans.epoch, now, tool_risk(call, opts, cfg)) != signature {
+                clear_repeat(mut job)
+                job.decision = 0
+                db.places[i].journal.pending.clear()
+                return true
+            }
+            job.repeatFlight = signature.clone()
+            job.repeatGrant.remaining -= 1
+            let remaining = job.repeatGrant.remaining
+            let reviewer = person(db, job.who) ?? 0
+            let _ = append_event(mut db, i, "notice", job.who, db.people[reviewer].name,
+                "Approved check start · $remaining remaining.", now)
+            if remaining == 0 { job.repeatGrant = RepeatGrant {} }
         }
         if search_tool(call.name) {
             // A worker may outlive a tick. Give it a stateless filesystem
@@ -787,11 +858,12 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         if job.children.is_empty() {
             if !opts.coding.read { job.shellStart = Sample {} }
             if (try launch_bash(mut job, call, opts, cfg, job.uptime)) is .Err(e) {
+                clear_repeat(mut job)
                 record_tool(mut db, i, mut job, e.error, true, now)
             } else { db.places[i].lastRun.partial = true }
             return true
         }
-        let changed = poll_bash(mut db, i, mut job, opts.coding, now)
+        let changed = poll_bash(mut db, i, mut job, opts, cfg, scans.epoch, now)
         if job.children.is_empty() {
             job.inspection = .AfterShell
             job.flow.progress = "Checking command results…"
@@ -1079,6 +1151,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         }
     }
     if active_ms(job) >= job.limits.minutes * 60000 {
+        clear_repeat(mut job)
         job.limitReason = time_limit(job.limits)
         job.error = job.limitReason.clone()
         return true
@@ -1318,6 +1391,11 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Clock, s
         remaining -= 1
         let .Ok(job) = try rt.jobs.swap_remove(remaining) else { break }
         job.uptime = uptime
+        if job.repeatGrant.remaining > 0 && (uptime >= job.repeatGrant.expires ||
+            !has_login(rt.db, job.who, job.login, now) || !can_run(rt.db, job.who, job.id)) {
+            clear_repeat(mut job)
+            rt.revision += 1
+        }
         let prior = row_stamp(rt.db, job.id)
         let waiting = awaiting_tool(job, uptime)
         let jevPending = !job.jev.standalone && (!job.jev.batch.body.is_empty() || !job.jev.answer.is_empty())
@@ -1350,6 +1428,7 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Clock, s
             }
         }
         if job.ended || job.stopping || !job.error.is_empty() {
+            clear_repeat(mut job)
             finish(mut rt, move job, now)
             if rt.syncPending { return }
         } else { rt.jobs.push_linear(move job) }

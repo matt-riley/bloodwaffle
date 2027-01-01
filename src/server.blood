@@ -110,6 +110,12 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
         }
         _ => ()
     }
+    if sending || a.op == "checks" || a.op == "run-limits" || a.op == "coding" || a.op == "defaults" || a.op == "retire" || a.op == "work" ||
+        a.op == "block" || a.op == "member" || a.op == "grant" || a.op == "inherit" || a.op == "archive" || a.op == "privacy" {
+        for job in mut rt.jobs {
+            if !sending || job.id == result.destination { clear_repeat(mut job) }
+        }
+    }
     if a.op == "retire" || (a.op == "block" && a.flag) { rt.online.retain { p => p.who != a.subject } }
     if !rt.shells.is_empty() { close_shells(mut rt, now) }
     // Ordinary logout leaves authorised background work running. Apply
@@ -247,7 +253,7 @@ fn api(mut rt: Runtime, req: http.Request) -> http.Response needs { Native, Host
             http.Response.json(200, Answer {})
         }
         "approve" | "prompt" | "plan" | "approve-plan" => http.Response.json(200, prompt_action(mut rt, who, digest, a, now)?)
-        "abort" | "steer" | "follow_up" | "dialog" => {
+        "abort" | "steer" | "follow_up" | "dialog" | "revoke_repeat" => {
             let login = login_id(rt.db, who, digest, now)?
             control(mut rt, who, a, now, login)?
             http.Response.json(200, Answer {})

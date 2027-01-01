@@ -69,6 +69,10 @@ fn send_digest_v3<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Nat
 }
 
 fn receipt_hash(a: Action) -> str needs { Native } {
+    if a.repeatChecks {
+        let payload = "${a.decisions}:${a.jevClient}:${a.jevOptOut}:${fingerprint(a.jevStamp)}:${send_digest_v3(a, a.files.clone())}"
+        return "v5:${fingerprint(payload)}"
+    }
     if !a.jevStamp.is_empty() || a.jevOptOut {
         return "jev2:${a.decisions}:${a.jevClient}:${a.jevOptOut}:${fingerprint(a.jevStamp)}:${send_digest_v3(a, a.files.clone())}"
     }
@@ -102,6 +106,7 @@ fn preview_digest(a: Action) -> str needs { Native } {
 }
 
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
+    if a.repeatChecks || hash.starts_with("v5:") { return hash == receipt_hash(a) }
     if !a.jevStamp.is_empty() || a.jevOptOut || hash.starts_with("jev2:") || a.jevClient || hash.starts_with("jev1:") || a.decisions || hash.starts_with("v4:") { return hash == receipt_hash(a) }
     if hash.starts_with("v3:") {
         return !a.purpose.is_empty() && hash == send_digest_v3(a, a.files.clone())

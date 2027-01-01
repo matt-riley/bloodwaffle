@@ -149,6 +149,7 @@ package struct CheckRecipe: Codable, Equatable {
     package var directory: String
     package var prefix: String
     package var kind: String
+    package var repeatable: Bool?
 
     package init(command: String = "", directory: String = "", prefix: String = "", kind: String = "test") {
         self.command = command
@@ -203,8 +204,9 @@ package struct AgentSettings: Decodable, Equatable {
 
     package func defaultsCommand(for place: Place) -> Command {
         let project = place.kind == "project"
+        let trust = project && !folder.isEmpty && trusted
         return Command(op: "defaults", id: place.id, text: instructions, model: model, thinking: thinking,
-                       flag: project && !folder.isEmpty && trusted, folder: project ? folder : "")
+                       flag: trust, folder: project ? folder : "")
     }
 
     package func toolsCommand(for place: Place) -> Command {

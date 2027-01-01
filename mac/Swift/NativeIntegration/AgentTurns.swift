@@ -21,6 +21,13 @@ extension NativeIntegration {
     }
 
     static func verifyTurns(api: WorkspaceAPI, project: String) async throws {
+        let payload = #"""
+        {"partial":"","tool":"bash","progress":"","dialogs":[],
+         "repeatGrant":{"id":"check-1","reviewer":"Matt","remaining":2,"expiresMs":600000,"preview":"node --test item.test.mjs"}}
+        """#
+        let grant = try JSONDecoder().decode(Snapshot.Live.self, from: Data(payload.utf8)).repeatGrant!
+        precondition(grant.reviewer == "Matt" && grant.remaining == 2 && grant.seconds == 600)
+        precondition(grant.preview == "node --test item.test.mjs")
         let session = try await api.perform(Command(op: "create", id: 2, name: "Delivery", kind: "session"))
         let store = WorkspaceStore(api: api)
         defer { store.close() }

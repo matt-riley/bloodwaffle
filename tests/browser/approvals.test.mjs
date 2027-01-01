@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { repository, until } from "../fixture.mjs";
 import {
   agent,
@@ -889,4 +889,51 @@ test("a clarification keeps the draft across dismissal and submits only an answe
   assert.ok(!body.flag);
   await page.getByText("Format selected.", { exact: true }).waitFor();
   assert.equal(requests.length, 2);
+});
+
+test("repeat checks show the exact warning and revoke the live allowance", async (t) => {
+  const command = "node --test item.test.mjs";
+  const check = { name: "bash", args: { command, timeout: 15 } };
+  const { page, dir, folder, api } = await ownerPage(t, {
+    toolPath: true,
+    respond: () => ({ calls: [check, check] }),
+  });
+  const token = await browserToken(page);
+  await mkdir(join(dir, "../tools"));
+  await writeFile(
+    join(dir, "../tools/node"),
+    "#!/bin/sh\nwhile [ ! -e ../release ]; do sleep 0.02; done\n",
+    { mode: 0o700 },
+  );
+  await writeFile(join(folder, "item.test.mjs"), "// Test");
+  await api(token, {
+    op: "defaults",
+    id: 2,
+    folder,
+    flag: true,
+  });
+  await api(token, {
+    op: "checks",
+    id: 2,
+    checks: [{ command, repeatable: true }],
+  });
+  const { id } = await api(token, {
+    op: "prompt",
+    id: 2,
+    text: "Check",
+    repeatChecks: true,
+  });
+  await page.goto(page.url().split("#")[0] + "#" + id);
+  const review = page.getByRole("dialog");
+  await toolReview(page, "Run this command?").click();
+  await review.getByText(/Changed project and test code/).waitFor();
+  assert.ok(await btn(review, "Allow once").isVisible());
+  await click(review, "Allow up to 3 starts");
+  await page.getByText("Matt · 2 repeats remaining").waitFor();
+  await page.locator(".repeatTime").filter({ hasText: /left/ }).waitFor();
+  await click(page, "Revoke");
+  await btn(page, "Revoke").waitFor({ state: "hidden" });
+  await writeFile(join(folder, "../release"), "");
+  await toolReview(page, "Run this command?").waitFor();
+  await api(token, { op: "abort", id });
 });

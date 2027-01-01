@@ -79,7 +79,11 @@ test("browser request contract matches shared fixtures and the live API", async 
         if (op === "prompt" || op === "plan") return promptRequest(op, body);
         if (op === "approve" || op === "approve-plan")
           return approvalRequest(body.approval, body.subject);
-        if (["abort", "dialog", "follow_up", "steer"].includes(op))
+        if (
+          ["abort", "dialog", "follow_up", "steer", "revoke_repeat"].includes(
+            op,
+          )
+        )
           return turnRequest(op, body);
         return accessRequest(op, body, stamp);
       } catch (error) {
@@ -6582,7 +6586,7 @@ test("project check mappings validate scopes and expose responsible effective li
   ];
   await call("checks", { id: 2, checks });
   let share = await call("share", { id: 2 });
-  assert.deepEqual(share.checks, checks);
+  assert.deepEqual(share.checks, checks.map((check) => ({ ...check, repeatable: false })));
   assert.equal(share.checksActive, true);
   assert.equal(share.checksError, "");
   assert.equal(share.effectiveChecks.length, 1);

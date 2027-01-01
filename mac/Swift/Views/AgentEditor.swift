@@ -157,7 +157,15 @@ struct AgentEditor: View {
             ForEach(Array(settings.checks.indices), id: \.self) { index in
                 let recipe = Binding(
                     get: { value.wrappedValue.checks[index] },
-                    set: { value.wrappedValue.checks[index] = $0 }
+                    set: { updated in
+                        var next = updated
+                        let previous = value.wrappedValue.checks[index]
+                        if next.command != previous.command || next.directory != previous.directory ||
+                            next.prefix != previous.prefix || next.kind != previous.kind {
+                            next.repeatable = false
+                        }
+                        value.wrappedValue.checks[index] = next
+                    }
                 )
                 VStack(alignment: .leading, spacing: 6) {
                     TextField("Command", text: recipe.command, prompt: Text("npm test"))
@@ -167,6 +175,19 @@ struct AgentEditor: View {
                         ForEach(["test", "static", "lint", "syntax", "build", "check"], id: \.self) {
                             Text($0).tag($0)
                         }
+                    }
+                    if store.snapshot?.supportsRepeatChecks == true && settings.trusted &&
+                        recipe.wrappedValue.kind == "test" && recipe.wrappedValue.directory.isEmpty &&
+                        recipe.wrappedValue.prefix.isEmpty && recipe.wrappedValue.command.hasPrefix("node --test ") {
+                        Toggle("Offer repeat approval for this test", isOn: Binding(
+                            get: { recipe.wrappedValue.repeatable == true },
+                            set: { enabled in
+                                for i in value.wrappedValue.checks.indices {
+                                    value.wrappedValue.checks[i].repeatable = enabled && i == index
+                                }
+                            }))
+                        Text("Each turn needs a separate choice. Edited code can run with your host account’s authority.")
+                            .foregroundStyle(.secondary)
                     }
                     Button("Remove check", role: .destructive) {
                         value.wrappedValue.checks.remove(at: index)

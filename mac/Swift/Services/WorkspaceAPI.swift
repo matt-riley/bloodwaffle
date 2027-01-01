@@ -33,6 +33,7 @@ package struct Command: Encodable, Sendable {
     package var jev: JevPolicy?
     package var jevClient, jevOptOut: Bool?
     package var jevStamp: String?
+    package var repeatChecks: Bool?
 
     package static func encoder() -> JSONEncoder {
         // Keep retries byte-identical and avoid doubling slash-heavy base64

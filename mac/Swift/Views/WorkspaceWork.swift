@@ -131,6 +131,7 @@ struct WorkspaceWork: View {
                         .accessibilityHidden(!showingEditor)
                     }
                 }
+                if !showingConversation { RepeatChecks(store: store, state: state) }
                 if !showingConversation, let decision = state.pendingDecision {
                     ApprovalPrompt(store: store, state: state).id(decision.id)
                 }

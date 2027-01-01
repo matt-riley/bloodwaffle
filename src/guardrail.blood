@@ -5,7 +5,7 @@ namespace bloodwaffle
 const REVIEW: u64 = 1
 const REFUSE: u64 = 2
 
-struct Risk { level: u64 = 0, reason: str = "" }
+struct Risk { level: u64 = 0, reason: str = "", projectCode: bool = false }
 
 fn ask_review(reason: str) -> Risk { Risk { level: REVIEW, reason: reason.clone() } }
 fn refuse_call(reason: str) -> Risk { Risk { level: REFUSE, reason: reason.clone() } }
@@ -278,7 +278,9 @@ fn shell_risk(command: str) -> Risk {
         for ch in ["|", "&", ">", "<", "$$", "\u{60}", "(", ")", "{", "}"] {
             if part.contains(ch) { return ask_review("Review shell expansion, redirection or combined commands before running.") }
         }
-        if !simple_inspection(part) { return ask_review("This command may execute project code or modify the machine.") }
+        if !simple_inspection(part) {
+            return Risk { level: REVIEW, projectCode: part == command, reason: "This command may execute project code or modify the machine." }
+        }
     }
     Risk {}
 }
@@ -368,7 +370,7 @@ fn tool_risk(call: Call, opts: Settings, cfg: Config) -> Risk needs { Native, st
                 return refuse_call("This command names a path outside the project.")
             }
             let file = path_risk(std.text.strip_prefix(resolved, "${opts.folder}/") ?? resolved.clone(), false)
-            if file.level == REFUSE { return file }
+            if file.level != 0 { return file }
         }
         return risk
     }

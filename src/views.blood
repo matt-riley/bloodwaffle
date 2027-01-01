@@ -33,6 +33,7 @@ struct Live {
     advisory: str = ""
     dialogs: Vec<Dialog> = []
     approvalMs: u64 = 0
+    repeatGrant: Option<RepeatView> = .None
 }
 
 @derive(std.Json)
@@ -44,7 +45,7 @@ struct ModelOptions { name: str, levels: Vec<str>, contextWindow: u64, maxTokens
 @derive(std.Json)
 struct Snapshot {
     jev: Option<JevAccess> = .None
-    capabilities: Vec<str> = ["project-search", "inspect", "decisions", "jev"]
+    capabilities: Vec<str> = ["project-search", "inspect", "decisions", "jev", "repeatChecks"]
     revision: u64
     who: u64
     accessSource: str = ""
@@ -268,8 +269,15 @@ fn snapshot(rt: Runtime, who: u64, id: u64, cursor: str = "", after: u64 = 0,
             out.live.waitingForModel = job.connection != 0 && !job.stopping && !job.ended
             out.live.progress = safe_result(job.flow.progress)
             if active(rt.db, id) { out.live.advisory = safe_result(job.diagnosis.reason) }
+            if job.repeatGrant.remaining > 0 && job.repeatGrant.expires > rt.uptime && !job.stopping &&
+                !job.ended && job.error.is_empty() && can_run(rt.db, who, id) && can_run(rt.db, job.who, id) {
+                let reviewer = person(rt.db, job.who)?
+                out.live.repeatGrant = .Some(RepeatView { id: job.repeatGrant.id.clone(), preview: job.repeatGrant.preview.clone(),
+                    reviewer: rt.db.people[reviewer].name.clone(), remaining: job.repeatGrant.remaining, expiresMs: job.repeatGrant.expires - rt.uptime })
+            }
             if visible_decision(rt, job, who, login) {
                 out.live.dialogs = job.flow.dialogs.clone()
+                if who != job.who || login != job.login { out.live.dialogs[0].repeatCheck = "" }
                 out.live.approvalMs = job.waitingSince + APPROVAL_TTL - rt.uptime
             }
         }

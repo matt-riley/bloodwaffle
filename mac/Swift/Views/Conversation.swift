@@ -323,6 +323,7 @@ struct Conversation: View {
                     readingControls(proxy)
                 }
             }
+            RepeatChecks(store: store, state: state)
             if let decision = state.pendingDecision {
                 ApprovalPrompt(store: store, state: state).id(decision.id)
             } else if let request = state.pendingRequest {
