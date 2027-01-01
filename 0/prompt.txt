@@ -1,0 +1,569 @@
+[156] assistant: I’ll review the integrated code against Reviews 3 and 4 of #66, checking each acceptance criterion against the implementation and tests. The review will be read-only.
+
+[171] tool exec call: eval(load("reviewAccept"))(110,128)
+
+[179] tool exec call: await eval(load("reviewGit"))(`review_show src/checks.blood | sed -n '244,346p';review_show src/verification.blood|sed -n '72,152p'`,{max_output_tokens:2850})
+
+[181] tool exec call: await eval(load("reviewGit"))(`review_show src/provider_check.blood | head -150; review_find 'probe|testProvider|checkProvider|provider-check|check-connection' web/app.js mac/Swift/Views/ProviderSettings.swift src/{providers,server,workers}.blood; review_find 'use.*usage|Usage|cacheRead|cacheWrite|cacheCreation' src/{model,stream,views,workers,providers,context,anthropic}.blood | head -72`,{max_output_tokens:2450})
+
+[183] assistant: I’ve checked the acceptance criteria for all 39 issues in Reviews 3 and 4. The requested revision predates some work still in progress, so I’m separating those known omissions from gaps in the integrated changes.
+
+[184] tool exec call: await eval(load("reviewGit"))(`review_show src/context.blood | sed -n '1,90p;128,230p';review_find 'read_usage|add_request|reported_usage' src | head -42; review_find 'probe.deadline|close_probe' src; review_find 'claim|grant|partial' tests/server.test.mjs | grep -i usage | head`)
+
+[185] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 2719)
+Total output lines: 214
+
+     1	namespace bloodwaffle
+     2	
+     3	// Each counter has its own coverage. A provider can report just one field
+     4	// or explicitly report zero. A missing value is never a measured zero.
+     5	@derive(std.Json)
+     6	struct UsageTotals {
+     7	    requests: u64 = 0
+     8	    inputReports: u64 = 0
+     9	    outputReports: u64 = 0
+    10	    cachedReports: u64 = 0
+    11	    creationReports: u64 = 0
+    12	    inputTokens: u64 = 0
+    13	    outputTokens: u64 = 0
+    14	    cachedTokens: u64 = 0
+    15	    creationTokens: u64 = 0
+    16	}
+    17	
+    18	@derive(std.Json)
+    19	struct Usage {
+    20	    inputTokens: u64 = 0
+    21	    outputTokens: u64 = 0
+    22	    cachedTokens: u64 = 0
+    23	    creationTokens: u64 = 0
+    24	    inputKnown: bool = false
+    25	    outputKnown: bool = false
+    26	    cachedKnown: bool = false
+    27	    creationKnown: bool = false
+    28	    turn: UsageTotals = UsageTotals {}
+    29	    session: UsageTotals = UsageTotals {}
+    30	    contextWindow: u64 = 0
+    31	    outputLimit: u64 = 0
+    32	    estimatedInput: u64 = 0
+    33	    omitted: u64 = 0
+    34	    shortened: u64 = 0
+    35	    previous: u64 = 0
+    36	}
+    37	
+    38	fn usage_count(n: std.json.DocNode, key: str) -> Option<u64> {
+    39	    let .Some(field) = n.get(key) else { return .None }
+    40	    let .Some(value) = field.as_u64() else { return .None }
+    41	    .Some(std.num.min(value, 100000000u64))
+    42	}
+    43	
+    44	fn read_usage(mut usage: Usage, api: str, node: std.json.DocNode) {
+    45	    let .Some(data) = node.get("usage") else { return }
+    46	    if !data.is_object() { return }
+    47	    let chat = api == "openai-completions"
+    48	    let mess<truncated omitted_approx_tokens="1601" />   while batch > current {
+src/context.blood:44:fn read_usage(mut usage: Usage, api: str, node: std.json.DocNode) {
+src/context.blood:72:fn add_request(mut totals: UsageTotals, current: Usage) {
+src/context.blood:82:fn reported_usage(current: Usage) -> Usage {
+src/context.blood:84:    add_request(mut result.turn, current)
+src/context.blood:85:    add_request(mut result.session, current)
+src/context_tests.blood:72:        let current = reported_usage(flow.usage)
+src/context_tests.blood:81:    assert reported_usage(chat.usage).session.outputReports == 0
+src/context_tests.blood:83:    let totals = reported_usage(chat.usage).session
+src/stream.blood:156:    read_usage(mut f.usage, api, root)
+src/stream.blood:157:    if api == "anthropic-messages" && root.get("message") is .Some(m) { read_usage(mut f.usage, api, m) }
+src/stream.blood:158:    if api == "openai-responses" && root.get("response") is .Some(r) { read_usage(mut f.usage, api, r) }
+src/workers.blood:565:            db.places[i].usage = reported_usage(job.flow.usage)
+src/workers.blood:577:    db.places[i].usage = reported_usage(job.flow.usage)
+src/workers.blood:800:            db.places[i].usage = reported_usage(job.flow.usage)
+src/main.blood:119:    if rt.probe.handle != 0 && (rt.uptime >= rt.probe.deadline || rt.syncPending ||
+src/main.blood:120:        !has_login(rt.db, OWNER, rt.probe.login, now)) { close_probe(mut rt.probe) }
+src/provider_check.blood:28:fn close_probe(mut probe: ProviderProbe) needs { HostControl } {
+src/provider_check.blood:67:    if rt.uptime >= rt.probe.deadline && rt.probe.handle != 0 { close_probe(mut rt.probe) }
+src/provider_check.blood:74:        close_probe(mut rt.probe)
+src/workers.blood:969:    close_probe(mut rt.probe)
+tests/server.test.mjs:5318:test("later provider errors after partial output retain reported usage and do not retry", async (t) => {
+
+[186] tool exec call: await eval(load("reviewGit"))(`review_show src/workers.blood | sed -n '529,614p;782,809p';review_show src/retries.blood | sed -n '50,83p';review_find 'response received|retry.*steer|retry.*changed|queued.*retry|backoff' tests/server.test.mjs src/workers.blood; review_find 'awaitingTool|terminal|background|Visibility' mac/Swift/Services/Terminal* | head -38`,{max_output_tokens:2120})
+
+[187] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+   529	
+   530	fn append_inputs(mut p: Place, prepared: Vec<str>) {
+   531	    for text in prepared { p.conversation.push(Message { role: "user", text: text.clone() }) }
+   532	}
+   533	
+   534	// A collaborator can lose access while their instructions are queued.
+   535	// Check before steering can skip a tool or change the next model request.
+   536	fn recheck_inputs(mut db: Site, i: u64, mut positions: Vec<QueuedInput>, now: u64) -> bool {
+   537	    let kept: u64 = 0
+   538	    for n in 0..positions.len() {
+   539	        let queued = positions[n]
+   540	        let at = queued.at
+   541	        let who = db.places[i].events[at].author
+   542	        if has_login(db, who, queued.login, now) && can_run(db, who, db.places[i].id) {
+   543	            positions[kept] = queued
+   544	            kept += 1
+   545	        } else { set_delivery(mut db.places[i], at, "unsent") }
+   546	    }
+   547	    if kept == positions.len() { return false }
+   548	    positions.truncate(kept)
+   549	    true
+   550	}
+   551	
+   552	fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, HostControl, std.sys.Fs } {
+   553	    let chunk = Vec.filled(262144, 0u8)
+   554	    let n = HostControl.receive(job.connection, mut chunk)
+   555	    if n == 0 {
+   556	        job.error = model_timeout(job.started, job.lastByte, job.uptime)
+   557	        return !job.error.is_empty()
+   558	    }
+   559	    let status = HostControl.http_status(job.connection)
+   560	    if n > 0 {
+   561	        job.lastByte = job.uptime
+   562	        let received = chunk.view_of()[0..n.to_u64()]
+   563	        if status == 200 {
+   564	            feed(mut job.flow, job.model.api, received)
+   565	            db.places[i].usage = reported_usage(job.flow.usage)
+  <truncated omitted_approx_tokens="1065" />interrupted HTTP error body. The previous tool results are
+    56	    // already durable and job.next stays past them throughout the retry.
+    57	    let opening = job.round == job.retries + 1
+    58	    let rejected = status > 0 && result == -status && (job.flow.buffer.is_empty() || !detail.is_empty())
+    59	    let overload = rejected && (status == 429 || status == 502 || status == 503 || status == 529)
+    60	    let reduce = rejected && !job.refitUsed && !job.compact && job.flow.usage.previous > 0 && context_error(status, detail)
+    61	    let first = opening && (status == 0 || rejected) && transient_failure(status, result)
+    62	    if (reduce || overload || first) && job.flow.bytes == 0 &&
+    63	        job.steer.is_empty() && job.follow.is_empty() && job.sending.is_empty() {
+    64	        if delay > 30 { job.error = "$reason Retry-After exceeds 30 seconds."; return }
+    65	        if job.retries >= 2 { job.error = "$reason The turn used both retries."; return }
+    66	        if job.round >= 80 { job.error = "$reason The agent reached its 80-request limit."; return }
+    67	        let backoff: u64 = if job.retries == 0 { 500 } else { 1000 }
+    68	        job.retryAt = now + std.num.max(backoff, delay * 1000)
+    69	        if job.retryAt >= job.started + 3600000 {
+    70	            job.retryAt = 0
+    71	            job.error = "$reason Retrying would exceed the one-hour limit."
+    72	            return
+    73	        }
+    74	        job.retryReason = reason
+    75	        job.retries += 1
+    76	        if reduce { job.compact = true; job.refitUsed = true }
+    77	        job.flow = Flow { tool: if reduce { "Shortening context…" } else { "Retrying provider (${job.retries}/2)…" } }
+    78	        return
+    79	    }
+    80	    job.error = reason
+    81	}
+zsh:3: no matches found: mac/Swift/Services/Terminal*
+
+[188] tool exec call: text(load("reviewIssue97").body);await eval(load("reviewGit"))(`review_show src/workers.blood | sed -n '727,761p';review_find 'retries|retrying|Retry-After|429\\b|503\\b' src/retries_tests.blood tests/server.test.mjs | head -53; review_show src/transport.c | sed -n '130,182p'`)
+
+[189] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **M** · `G05` `G07`
+
+The current documented policy stops after a later-round HTTP rejection even when the previous tool result is durable. Existing tests deliberately enforce this policy.
+
+## Scope
+
+Permit narrowly bounded retries for explicit eligible overload responses before model output, and a single eligible context refit. Keep per-turn attempt, elapsed-time and Retry-After limits. Clarify timeout exclusions. Revalidate frozen inputs before retrying.
+
+**Boundary and regression risk** — No general stream retry, automatic provider switch or automatic replay of tools. An empty response by itself is insufficient evidence.
+
+**Dependencies** — #85, #86, #96
+
+## Acceptance and verification
+
+- [ ] A later eligible rejection can recover with each previous tool executed exactly once. Queued instructions, changed permissions, ambiguous transport failure, partial output and cancellation prevent automatic redispatch.
+- [ ] Long delays and exhausted budgets stop visibly with accurate recovery and usage state.
+- [ ] Update the policy tests deliberately. Script a read and a write followed by rejection and success, rejection after output, an interrupted retry and a restart. Count server requests and on-disk side effects.
+
+## Source at 5d204d7
+
+- [src/retries.blood:29-65](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/retries.blood#L29-L65)
+- [src/workers.blood:476-507](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/workers.blood#L476-L507)
+- [src/workers.blood:637-691](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/src/workers.blood#L637-L691)
+- [tests/server.test.m<truncated omitted_approx_tokens="766" />0" });
+   130	
+   131	int32_t bw_status(int32_t id) {
+   132	    if (id <= 0 || id > slots || !transfers[id - 1].easy) return 0;
+   133	    long status = 0;
+   134	    curl_easy_getinfo(transfers[id - 1].easy, CURLINFO_RESPONSE_CODE, &status);
+   135	    return (int32_t)status;
+   136	}
+   137	
+   138	uint64_t bw_retry_after(int32_t id) {
+   139	    if (id <= 0 || id > slots || !transfers[id - 1].easy) return 0;
+   140	    curl_off_t seconds = 0;
+   141	    curl_easy_getinfo(transfers[id - 1].easy, CURLINFO_RETRY_AFTER, &seconds);
+   142	    return seconds > 0 ? (uint64_t)seconds : 0;
+   143	}
+   144	
+   145	// Positive is data, zero means pending. End returns a negative HTTP status
+   146	// or -(1000 + CURLcode) for transport failures.
+   147	int32_t bw_receive(int32_t id, char *out, size_t cap) {
+   148	    if (id <= 0 || id > slots) return -1;
+   149	    Transfer *t = &transfers[id - 1];
+   150	    if (!t->easy) return -1;
+   151	    if (!t->size && !t->done) {
+   152	        int active = 0;
+   153	        if (curl_multi_perform(t->multi, &active) != CURLM_OK) return -1;
+   154	        if (t->done == -2) return -2;
+   155	        if (!active) {
+   156	            long status = 0;
+   157	            int left = 0;
+   158	            CURLMsg *m = curl_multi_info_read(t->multi, &left);
+   159	            curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
+   160	            t->done = m && m->msg == CURLMSG_DONE ?
+   161	                (m->data.result == CURLE_OK && status > 0 ? -(int)status : -1000-(int)m->data.result) : -1;
+   162	        }
+   163	    }
+   164	    size_t n = t->size - t->offset;
+   165	    if (!n) return t->done;
+   166	    if (n > cap) n = cap;
+   167	    memcpy(out, t->bytes + t->offset, n);
+   168	    t->offset += n;
+   169	    if (t->offset == t->size) t->size = t->offset = 0;
+   170	    return (int32_t)n;
+   171	}
+
+[190] tool exec call: await eval(load("reviewGit"))(`review_show src/scans.blood | sed -n '1,155p';review_find '(^test|cancel|barrier)' src/worker_barrier_tests.blood | head -58; review_find 'cancelled.load|fn .*\\(' src/sampling.blood | head -38;review_find 'fn .*\\(|cancelled' src/changes.blood | tail -32`,{max_output_tokens:2380})
+
+[191] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+Warning: truncated output (original token count: 2847)
+Total output lines: 180
+
+     1	namespace bloodwaffle
+     2	
+     3	// Bound concurrent filesystem work across all sessions, including cancelled
+     4	// scans. Workers own just the query and its project boundary. No reference
+     5	// to the server, model, credentials or session state crosses the thread.
+     6	struct ScanTask { serial: u64, call: Call, folder: str, dir: str, coding: Coding }
+     7	struct ScanResult { serial: u64, text: str, failed: bool, coding: Coding }
+     8	
+     9	struct ProjectWork<T> { input: T, flag: std.sync.Shared<std.sync.Atomic<bool>> }
+    10	struct ProjectWorker<T> {
+    11	    serial: u64, epoch: u64, flag: std.sync.Shared<std.sync.Atomic<bool>>, thread: std.sys.Thread<T>
+    12	}
+    13	
+    14	struct Scans {
+    15	    serial: u64 = 0
+    16	    epoch: u64 = 0
+    17	    inspections: Vec<ProjectWorker<Inspection>> = Vec.new_linear<ProjectWorker<Inspection>>()
+    18	    threads: Vec<ProjectWorker<ScanResult>> = Vec.new_linear<ProjectWorker<ScanResult>>()
+    19	}
+    20	
+    21	fn scan_project(task: ScanTask, cancelled: std.sync.Atomic<bool>) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    22	    let opts = Settings { folder: task.folder.clone(), coding: task.coding }
+    23	    let doc = std.json.Doc.parse(task.call.args) ?? fail invalid("Malformed tool arguments.")
+    24	    search_project(task.call.name, doc.root(), opts, task.dir, cancelled)?
+    25	}
+    26	
+    27	fn start_scan(mut scans: Scans, call: Call, opts: Settings, dir: str) -> u64 needs { Native, std.sys.Fs, std.sys.Threads } {
+    28	    scans.serial += 1
+    29	    let task = ScanTask { serial: scans.serial, call: call.clone(), folder: opts.folder.clone(),
+    30	        dir: dir.clone(), coding: opts.coding }
+    <truncated omitted_approx_tokens="1469" />read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+src/changes.blood:106:priv fn git_snapshot(repo: git.Repo, format: git.ObjectFormat) -> GitSnapshot needs { Native, std.sys.Fs } fails { Problem } {
+src/changes.blood:133:priv fn git_file_version(path: str, dir: str) -> str needs { Native, std.sys.Fs } {
+src/changes.blood:146:priv fn local_patch(repo: git.Repo, mut store: git.object.Store, old_tree: Option<git.Oid>,
+src/changes.blood:181:fn worktree_mode(repo: git.Repo, path: str, disk: str) -> u32 needs { std.sys.Fs } fails { Problem } {
+src/changes.blood:200:fn patch_page(mut out: Review, a: ReviewInput) needs { Native } fails { Problem } {
+src/changes.blood:224:fn review_stat(path: str) -> str needs { std.sys.Fs } {
+src/changes.blood:229:fn check_review_stamps(stamps: Vec<Stamp>) needs { std.sys.Fs } fails { Problem } {
+src/changes.blood:235:fn review(a: ReviewInput, cancelled: std.sync.Atomic<bool>) -> ReviewResult needs { Native, std.sys.Fs } fails { Problem } {
+src/changes.blood:251:        check_cancelled(cancelled)?
+src/changes.blood:255:    let result = review_tree(repo, head, a, cancelled)?
+src/changes.blood:256:    check_cancelled(cancelled)?
+src/changes.blood:264:fn review_tree(repo: git.Repo, head: Option<git.Oid>, a: ReviewInput, cancelled: std.sync.Atomic<bool>) -> Review needs { Native, std.sys.Fs } fails { Problem } {
+src/changes.blood:265:    check_cancelled(cancelled)?
+src/changes.blood:279:            check_cancelled(cancelled)?
+src/changes.blood:306:            check_cancelled(cancelled)?
+src/changes.blood:309:                check_cancelled(cancelled)?
+src/changes.blood:323:    check_cancelled(cancelled)?
+src/changes.blood:327:            check_cancelled(cancelled)?
+src/changes.blood:334:            check_cancelled(cancelled)?
+src/changes.blood:351:        check_cancelled(cancelled)?
+
+[192] tool exec call: await eval(load("reviewGit"))(`review_show mac/Swift/Services/GitChild.swift | sed -n '1,230p';review_show mac/Swift/Services/GitProcess.swift | sed -n '1,160p'`, {max_output_tokens:3450})
+
+[193] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+     1	import Darwin
+     2	import Foundation
+     3	import Synchronization
+     4	
+     5	// A single serial queue owns the child, its wait status and the continuation.
+     6	// Cancellation sets a synchronous prelaunch marker before entering that queue.
+     7	final class GitChild: @unchecked Sendable {
+     8	    enum Stop: String, Error { case cancelled, timeout = "timed out" }
+     9	
+    10	    private let queue = DispatchQueue(label: "Bloodwaffle.GitChild", qos: .userInitiated)
+    11	    private let cancelled = Mutex(false)
+    12	    private var completion: CheckedContinuation<Int32, Error>?
+    13	    private var exitSource: DispatchSourceProcess?
+    14	    private var timer: DispatchSourceTimer?
+    15	    private var pid: pid_t = 0
+    16	    private var ownsGroup = false
+    17	    private var stop: Stop?
+    18	    private var forced = false
+    19	    private let timeout, grace: DispatchTimeInterval
+    20	
+    21	    init(timeout: DispatchTimeInterval, grace: DispatchTimeInterval) {
+    22	        self.timeout = timeout
+    23	        self.grace = grace
+    24	    }
+    25	
+    26	    func run(root: String, arguments: [String], environment: [String: String], input: FileHandle?,
+    27	             output: FileHandle, errors: FileHandle) async throws -> Int32 {
+    28	        try await withTaskCancellationHandler {
+    29	            try await withCheckedThrowingContinuation { continuation in
+    30	                queue.async { [self] in
+    31	                    completion = continuation
+    32	                    do {
+    33	                        try launch(root, arguments, environment, input, output, errors)
+    34	                        watch()
+    35	                    } catch { finish(.failure(error)) }
+    36	                }
+   <truncated omitted_approx_tokens="2520" />tch let reason as GitChild.Stop {
+    76	            if network { throw ClientError.rejected("Git transfer \(reason.rawValue). The remote may have changed. Fetch and review its state before retrying.") }
+    77	            throw ClientError.rejected("Git \(reason.rawValue). Review the current branch and staged files before retrying.")
+    78	        }
+    79	        if message != nil && status == 0 { return Data() }
+    80	        try errors.seek(toOffset: 0)
+    81	        try output.seek(toOffset: 0)
+    82	        guard status == 0 else {
+    83	            let diagnostic = try errors.read(upToCount: 4096) ?? Data()
+    84	            if allowAbsent && status == 1 && diagnostic.isEmpty { return Data() }
+    85	            let text = try diagnostic.isEmpty ? output.read(upToCount: 4096) ?? Data() : diagnostic
+    86	            let detail = String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    87	            if message != nil && (detail.contains("identity unknown") || detail.contains("empty ident name")) {
+    88	                throw ClientError.rejected("Git needs your name and email. Choose Review Commit and set them for this commit.")
+    89	            }
+    90	            if message != nil {
+    91	                throw ClientError.rejected("Git could not create the commit. Check staged files, hooks and signing settings.")
+    92	            }
+    93	            throw GitSyncError.diagnostic(detail, network: network)
+    94	        }
+    95	        // Bound both the staged-path check and the branch inventory.
+    96	        let limit = 10 * 1024 * 1024
+    97	        let data = try output.read(upToCount: limit + 1) ?? Data()
+    98	        guard data.count <= limit else { throw ClientError.rejected("Git output was too large to verify.") }
+    99	        return data
+   100	    }
+   101	}
+
+[194] tool exec call: text(load("reviewIssue120").body);await eval(load("reviewGit"))(`review_show tests/GitProcessLifecycle.swift | sed -n '1,205p';review_show mac/Swift/Services/GitSyncActions.swift | sed -n '1,169p'`, {max_output_tokens:2460})
+
+[195] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **M** · `N02`
+
+Synchronous waits can occupy a cooperative executor thread for minutes. Stopping only the immediate child does not establish that its helpers have exited.
+
+## Scope
+
+Adapt the process lifetime through an asynchronous completion path with one owner, timeout, cancellation and exactly one completion. Use a safely owned process group when supported. Reconcile uncertain transfers and index state before offering retry.
+
+**Boundary and regression risk** — Never signal an unverified group or assume cancelling a task undoes a commit or push.
+
+**Dependencies** — #119
+
+## Acceptance and verification
+
+- [ ] A slow local helper does not prevent unrelated Swift work. Cancellation, timeout and normal exit release the lock and all owned test processes once.
+- [ ] An interrupted transfer never repeats automatically and the UI explains that the destination may have changed.
+- [ ] Add deterministic local helper fixtures for prelaunch cancellation, delayed descendants, exit races and a completed commit with a later failure. Record child and lock cleanup.
+
+## Source at 5d204d7
+
+- [mac/Swift/Services/GitProcess.swift:66-96](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/mac/Swift/Services/GitProcess.swift#L66-L96)
+- [mac/Swift/Services/GitRepository.swift:72-125](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/mac/Swift/Services/GitRepository.swift#L72-L125)
+- [mac/Swift/Services/GitSyncActions.swift:109-128](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/mac/Swift/Services/GitSyncActions.swift#L109-L128)
+- [mac/Swift/Stores/WorkspaceStore.swift:617-627](https://githu<truncated omitted_approx_tokens="2039" />4	            return .done("Switched to \(request.name), tracking \(branch.display).")
+   145	        case .rename(let branch):
+   146	            try await git.run(["branch", "-m", "--", branch.name, request.name])
+   147	            return .done("Renamed \(branch.name) to \(request.name) locally.")
+   148	        case .delete(let branch):
+   149	            // Git -d may compare against the upstream instead of HEAD. Require
+   150	            // the reviewed tip to be contained in this checkout as well.
+   151	            guard !snapshot.head.isEmpty,
+   152	                  try await text(["rev-list", "--max-count=1", "\(snapshot.head)..\(branch.oid)", "--"]).isEmpty
+   153	            else { throw ClientError.rejected("This branch has commits missing from HEAD. Merge them before deleting it.") }
+   154	            try await git.run(["branch", "-d", "--", branch.name])
+   155	            return .done("Deleted local branch \(branch.name).")
+   156	        case .track(let branch):
+   157	            guard let target = branch.target else { throw GitSyncRequest.stale }
+   158	            try await setUpstream(target, local: snapshot.branch)
+   159	            return .done("\(snapshot.branch) now tracks \(target.display).")
+   160	        case .fetch(let remote):
+   161	            try await checkTrackingRefs(remote, target: nil)
+   162	            try await fetch(remote)
+   163	            return .done("Fetched branches from \(remote.name).")
+   164	        case .pull(let remote):
+   165	            guard let transfer = request.transfer else {
+   166	                guard let upstream = state.upstream else { throw GitSyncRequest.stale }
+   167	                try await checkTrackingRefs(remote, target: upstream)
+   168	                try await fetch(remote, branch: upstream.branch)
+   169	                let fresh = try await recheck(request)
+
+[196] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[197] tool exec call: text(load("reviewIssue110").body.split("## Source")[0]);await eval(load("reviewGit"))(`review_show web/widgets.js | head -180;review_find 'Widget|suggest|confirm|frame\\b|widget' web/app.js | grep -E 'confirm|frame|[Ww]idget' | tail -54;review_find 'widget|VoiceOver' tests/browser.mjs|tail -35`)
+
+[198] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **M** · `W17` `W18` `W19` `Q09`
+
+The widget bridge already validates state and coalesces presence. The confirmation gesture needs testing with assistive technology. Large proposals and repeated state changes need predictable limits.
+
+## Scope
+
+Verify VoiceOver and keyboard activation first. Support a fresh deliberate accessible action while retaining focus, visibility, trusted activation and timing checks. Bound proposed downloads, share safe filename handling and coalesce redundant state work without losing version conflicts.
+
+**Boundary and regression risk** — Do not grant extra iframe capabilities, relax origin restrictions or allow a synthetic click to authorise an action.
+
+**Dependencies** — #74, #84
+
+## Acceptance and verification
+
+- [ ] A fresh keyboard, pointer or supported assistive activation can confirm exactly once. An obscured, stale or automatically triggered proposal cannot proceed.
+- [ ] Oversized or malformed proposals fail cleanly and repeated work remains bounded. A real content change preserves version checks.
+- [ ] Test the existing confirmation suite, markup rendering, origin/channel isolation and state conflicts in both engines. Record manual VoiceOver results with OS and browser versions.
+
+
+Warning: truncated output (original token count: 3234)
+Total output lines: 269
+
+     1	// Trusted half of the widget protocol. The message channel belongs to exactly
+     2	// one frame and one version. A frame may never choose an operation on another
+     3	// item, the account used, a destination session, or a host file path.
+     4	const size = (text) => new TextEncoder().encode(text).length;
+     5	export function downloadName(value) {
+     6	  const clean = value
+     7	    .<truncated omitted_approx_tokens="1924" />text and keep the reviewed filename", async (t) => {
+tests/browser.mjs:3773:  const { page, frame, offer } = await widgetProposal(t);
+tests/browser.mjs:3809:test("widget state bounds queued changes, coalesces repeats and retries a real conflict", async (t) => {
+tests/browser.mjs:3810:  const { page, frame, api, token, id } = await widgetProposal(t);
+tests/browser.mjs:3815:    if (body.op === "widget-state") {
+tests/browser.mjs:3842:  allowApiFailure(page, "widget-state", 409);
+tests/browser.mjs:3858:test("replacing widget markup dismisses a stale download proposal", async (t) => {
+tests/browser.mjs:3859:  const { page, frame, offer, api, token, id } = await widgetProposal(t);
+tests/browser.mjs:3876:test("widget keeps its original channel and skips unchanged data on unrelated polls", async (t) => {
+tests/browser.mjs:3877:  const { page, frame, api, token, id } = await widgetProposal(t);
+tests/browser.mjs:3878:  await page.locator("#widget iframe").evaluate((iframe) => {
+tests/browser.mjs:3907:    op: "widget-state",
+tests/browser.mjs:3919:test("widget requests need fresh confirmation after presentation", async (t) => {
+tests/browser.mjs:3931:    kind: "widget",
+tests/browser.mjs:3936:  const frame = page.frameLocator("#widget iframe").locator("p");
+tests/browser.mjs:4246:test("widget state keeps both versions and requires a fresh action on a replacement server", async (t) => {
+tests/browser.mjs:4253:    kind: "widget",
+tests/browser.mjs:4264:  const frame = page.frameLocator("#widget iframe").locator("p");
+tests/browser.mjs:4266:  const firstFrame = await page.locator("#widget iframe").elementHandle();
+tests/browser.mjs:4267:  const posts = await restartBeforeAction(fixture, "widget-state");
+tests/browser.mjs:4269:    const result = apiResponse(page, "widget-state");
+tests/browser.mjs:4281:    .getByText("Server restarted. The widget has been reloaded.")
+
+[199] tool exec call: await eval(load("reviewGit"))(`review_find 'askWidget|clicked|isTrusted|trusted|assistive' web/app.js | tail -28;review_show web/app.js | sed -n '4345,4490p';review_show src/sampling.blood | sed -n '1,115p'`, {max_output_tokens:2450})
+
+[200] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 2873)
+Total output lines: 262
+
+web/app.js:2876:          (data.trusted ? "checked" : "") +
+web/app.js:4386:function askWidget(title, text, accept) {
+web/app.js:4399:    pointer = !control.disabled && e.isTrusted && e.button === 0 && e.isPrimary;
+web/app.js:4411:  // Keyboard and assistive activation can produce a trusted click without
+web/app.js:4424:      !e.isTrusted ||
+web/app.js:4476:    !(await askWidget(
+web/app.js:4531:    ask: askWidget,
+  4345	    );
+  4346	  }
+  4347	});
+  4348	document.addEventListener("keydown", (e) => {
+  4349	  if (navigation || !state || app.hidden || e.defaultPrevented || e.isComposing)
+  4350	    return;
+  4351	  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+  4352	    e.preventDefault();
+  4353	    if (!modal.open) search();
+  4354	    else $("#query")?.select();
+  4355	  }
+  4356	  if (
+  4357	    (e.metaKey || e.ctrlKey) &&
+  4358	    e.key.toLowerCase() === "s" &&
+  4359	    edit &&
+  4360	    !modal.open
+  4361	  ) {
+  4362	    e.preventDefault();
+  4363	    run(saveDoc);
+  4364	  }
+  4365	  if (e.key === "Escape" && !modal.open) {
+  4366	    if (app.classList.contains("open")) {
+  4367	      setDrawer(false);
+  4368	      $("#bar .collapse").focus();
+  4369	    } else if (panel) closePanel();
+  4370	  }
+  4371	});
+  4372	for (const elem of document.querySelectorAll("[data-icon]"))
+  4373	  elem.innerHTML = icon(elem.dataset.icon);
+  4374	app.classList.toggle("collapsed", readLocal("collapsed") === "1");
+  4375	run(boot);
+  4376	poll();
+  4377	
+  4378	function stopWidget() {
+  4379	  if (modal.querySelector("[data-widget-proposal]")) modal.close();
+  4380	  if (widget) widget.close();
+  4381	  widget = null;
+  4382	<truncated omitted_approx_tokens="1574" />into the bounded sample.
+    75	        let known: Option<str> = try prior.get(file.path)
+    76	        if old.partial && known.is_none() { continue }
+    77	        let hash = known ?? "missing"
+    78	        if hash != file.hash {
+    79	            changes.push(Delta { path: file.path.clone(), before: hash, after: file.hash.clone() })
+    80	        }
+    81	    }
+    82	    for file in old.files {
+    83	        if cancelled.load(.Relaxed) { return [] }
+    84	        if present.get(file.path) ?? false { continue }
+    85	        // Losing visibility through ignores or a scan limit is not a deletion.
+    86	        if (try std.sys.Fs.lstat("${current.root}/${file.path}")) is .Err(e) {
+    87	            if e.kind is .NotFound {
+    88	                changes.push(Delta { path: file.path.clone(), before: file.hash.clone(), after: "missing" })
+    89	            }
+    90	        }
+    91	    }
+    92	    changes
+    93	}
+    94	
+    95	test "partial samples do not invent additions or deletions at the boundary" {
+    96	    provide { std.sys.MemFs } {
+    97	        std.sys.Fs.make_dir_all("/repo")?
+    98	        std.sys.Fs.write_atomic("/repo/kept", "ok")?
+    99	        let first = Sample {root: "/repo", partial: true, files: [
+   100	            Stamp {path:"kept",hash:"a"}, Stamp {path:"changed",hash:"b"}, Stamp {path:"gone",hash:"c"}]}
+   101	        let next = Sample {root: "/repo", partial: true, files: [
+   102	            Stamp {path:"changed",hash:"new"}, Stamp {path:"shifted",hash:"d"}]}
+   103	        let changes = differences(first, next)
+   104	        assert changes.len() == 2
+   105	        assert changes[0].path == "changed" && changes[1].path == "gone"
+   106	        first.partial = false
+   107	        assert differences(first, next).len() == 3
+   108	    }
+   109	}
