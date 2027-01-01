@@ -1,0 +1,595 @@
+[209] assistant: I’ll use the Mac test-triage skill and a disposable Git REDACTED to investigate the native timeout. I’ll check both the 120-second and five-second deadlines, and keep the cancellation and process ownership checks intact.
+
+[212] tool exec call: await eval(load("sh"))("cat "+load("macSkill")+"/test-triage/SKILL.md; cat mac/Swift/Services/GitProcess.swift; cat tests/GitProcessLifecycle.swift",{max_output_tokens:5120})
+
+[214] tool exec call: await eval(load("sh"))("cat mac/Swift/Services/GitChild.swift; rg -n 'GitProcess\\(|\\.timeout\\b|verifyGit|(.seconds\\(5\\))|git\\.run' tests/{GitChanges,GitSyncIntegration,NativeIntegration,GitProcessLifecycle}.swift mac/Swift/Services/Git*.swift | head -104; cat tests/native-build.mjs | head -113; rg -n 'timeout|NODE|env|cache|REDACTED|HOME|BW_NATIVE|binary|Git' tests/native.mjs | head -66",{max_output_tokens:4070})
+
+[215] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 4147)
+Total output lines: 293
+
+import Darwin
+import Foundation
+import Synchronization
+
+// A single serial queue owns the child, its wait status and the continuation.
+// Cancellation sets a synchronous prelaunch marker before entering that queue.
+final class GitChild: @unchecked Sendable {
+    enum Stop: String, Error { case cancelled, timeout = "timed out" }
+
+    private let queue = DispatchQueue(label: "Bloodwaffle.GitChild", qos: .userInitiated)
+    private let cancelled = Mutex(false)
+    private var completion: CheckedContinuation<Int32, Error>?
+    private var exitSource: DispatchSourceProcess?
+    private var timer: DispatchSourceTimer?
+    private var pid: pid_t = 0
+    private var ownsGroup = false
+    private var stop: Stop?
+    private enum Phase { case running, terminating, forced }
+    private var phase: Phase = .running
+    private let timeout, grace: DispatchTimeInterval
+
+    init(timeout: DispatchTimeInterval, grace: DispatchTimeInterval) {
+        self.timeout = timeout
+        self.grace = grace
+    }
+
+    func run(root: String, arguments: [String], environment: [String: String], input: FileHandle?,
+             output: FileHandle, errors: FileHandle) async throws -> Int32 {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async { [self] in
+                    completion = continuation
+                    do {
+                        try launch(root, arguments, environment, input, output, errors)
+                        watch()
+                    } catch { finish(.failure(error)) }
+                }
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+            queue.async <truncated omitted_approx_tokens="3173" />    "mac/Swift/Views/EditorTextView.swift",
+    "mac/Swift/Views/PromptEditor.swift",
+    "mac/Swift/Views/ProjectEditorHost.swift",
+    "mac/Swift/Views/DownloadPanel.swift",
+    ...files("tests").filter((file) => file !== "tests/mac-window.swift"),
+    "-o",
+    "build/native-integration",
+  ],
+  { stdio: "inherit" },
+);
+9:import { setup, repository } from "./REDACTED.mjs";
+180:              cachedTokens: 45,
+310:  if (!process.env.BW_NATIVE_EXECUTABLE) await import("./native-build.mjs");
+311:  return process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
+314:test("native request contract matches shared REDACTEDs and the live API", async (t) => {
+315:  const binary = await integrationBinary();
+320:        execFileSync(binary, ["--request-contract"], {
+323:          timeout: 15000,
+326:    process.env.BW_NATIVE_SERVER,
+332:    executable: process.env.BW_NATIVE_SERVER,
+335:  const binary = await integrationBinary();
+338:      binary,
+341:        timeout: 30000,
+342:        env: {
+343:          ...process.env,
+344:          HOME: join(folder, ".."),
+345:          XDG_CONFIG_HOME: join(folder, "..", "config"),
+358:  const binary = await integrationBinary();
+441:      binary,
+443:      { timeout: 30000 },
+469:    executable: process.env.BW_NATIVE_SERVER,
+525:                content: "api_key=REDACTED,
+542:  await writeFile(join(samples, "binary"), Buffer.from([0, 1, 2]));
+551:  const binary = await integrationBinary();
+555:      binary,
+557:        timeout: 180000,
+558:        env: {
+559:          ...process.env,
+560:          HOME: join(folder, ".."),
+561:          XDG_CONFIG_HOME: join(folder, "..", "config"),
+582:      env: {
+583:        PATH: process.env.PATH,
+584:        HOME: join(folder, ".."),
+608:    await readFile(join(samples, "binary")),
+680:  assert.ok(!JSON.stringify(requests).includes("REDACTED_value"));
+
+[216] tool exec call: await eval(load("sh"))("mkdir -p build/REDACTED/home/config build/REDACTED/work build/REDACTED/temp build/cache; sed -n '56,100p' mac/Swift/Services/GitRepository.swift; rg -n 'GitProcess\\(.*timeout|\\.timeout = \\.seconds\\(' mac/Swift tests/*.swift | head -21; sed -n '1,75p' tests/GitSyncIntegration.swift; ls -la build; rg -n 'GitIdentity|enum GitSyncError' mac/Swift/")
+
+[217] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+    private func verifyFile(_ file: GitChange) throws {
+        var info = stat()
+        let path = state.root + "/" + file.path
+        if lstat(path, &info) != 0 {
+            guard errno == ENOENT && file.version == "missing" else { throw GitRequest.stale }
+        } else {
+            guard info.st_mode & S_IFMT == S_IFREG && file.version != "missing" else { throw GitRequest.stale }
+        }
+    }
+
+    private func revalidate() async throws {
+        let current = try await api.changes(id: request.project, folder: state.root, kind: "local")
+        try request.validate(current)
+    }
+
+    // A hook can still be running after Git has moved HEAD. A short local
+    // probe must complete even if the original task was cancelled.
+    private func headAfterCommit() async -> String? {
+        let git = GitProcess(root: state.root, timeout: .seconds(5))
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let raw = try? await git.run(["rev-parse", "--verify", "--quiet", "HEAD"], allowAbsent: true) else { return nil }
+            return String(decoding: raw, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }.value
+    }
+
+    // Called off the main actor, only after the owner has chosen an action.
+    @concurrent func apply() async throws -> GitApplyResult {
+        var git = GitProcess(root: state.root)
+        let destination = try await git.run(["rev-parse", "--show-toplevel", "--absolute-git-dir"])
+        guard destination == Data("\(state.root)\n\(state.gitDir)\n".utf8) else { throw GitRequest.stale }
+        let lock = index + ".lock"
+        let fd = open(lock, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            if errno == EEXIST { throw ClientError.<truncated omitted_approx_tokens="1065" />ncRequest(state: state, action: action))
+            else { preconditionFailure("Expected review") }
+            return plan
+        }
+        let empty = try await load()
+        check(empty.snapshot.head.isEmpty && empty.current == nil && empty.branches.isEmpty)
+        try await reject("first commit", GitSyncRequest(state: empty, action: .create, name: "test"))
+        try write(repo, "one\n")
+        try await commit(repo, "Initial")
+        let local = try await load()
+        check(local.remotes.isEmpty && local.current?.name == "main")
+        try await reject("valid local branch", GitSyncRequest(state: local, action: .create, name: "--force"))
+        try await reject("branch name", GitSyncRequest(state: local, action: .create, name: "bad..branch"))
+        try await reject("already exists", GitSyncRequest(state: local, action: .create, name: "main"))
+        let privateURL = "REDACTED"
+        try await reject("Leave REDACTEDs", GitSyncRequest(state: local, action: .addRemote, name: "origin", address: privateURL))
+        try await apply(GitSyncRequest(state: local, action: .addRemote, name: "origin", address: remote.path))
+        let first = try await load()
+total 0
+drwxr-xr-x@  4 mattriley  wheel   128 Dec 30 01:07 .
+drwxr-xr-x@ 33 mattriley  wheel  1056 Dec 30 01:07 ..
+drwxr-xr-x@  2 mattriley  wheel    64 Dec 30 01:07 cache
+drwxr-xr-x@  5 mattriley  wheel   160 Dec 30 01:07 REDACTED
+mac/Swift/Services/GitSyncRepository.swift:6:enum GitSyncError {
+mac/Swift/Services/GitProcess.swift:37:             identity: GitIdentity? = nil, transport: Transport = .local) async throws -> Data {
+mac/Swift/Views/ChangesView.swift:501:    @State private var identity = GitIdentity()
+mac/Swift/Models/GitReview.swift:110:struct GitIdentity: Sendable {
+mac/Swift/Models/GitReview.swift:135:    var identity: GitIdentity?
+
+[218] tool exec call: store("gitRun",`async(cmd,params={})=>eval(load("sh"))('export HOME="$PWD/build/REDACTED/home" XDG_CONFIG_HOME="$PWD/build/REDACTED/home/config" TMPDIR="$PWD/build/REDACTED/temp" CLANG_MODULE_CACHE_PATH="$PWD/build/cache" SWIFT_MODULECACHE_PATH="$PWD/build/cache" PATH="/usr/bin:/bin:/usr/sbin:/sbin"; '+cmd,{yield_time_ms:300,max_output_tokens:500,...params})`)
+await eval(load("sh"))(String.raw`cat >build/FastGit.swift <<'SWIFT'
+import Foundation
+import Darwin
+
+enum ClientError: Error { case malformed, rejected(String) }
+
+@main struct Stress {
+    static func main() async throws {
+        let home = ProcessInfo.processInfo.environment["HOME"]!
+        let env = ["PATH": "/usr/bin:/bin", "LC_ALL":"C", "HOME":home, "GIT_ALLOW_PROTOCOL":"", "GIT_OPTIONAL_LOCKS":"0", "GIT_TERMINAL_PROMPT":"0", "GIT_NO_LAZY_FETCH":"1", "XDG_CONFIG_HOME":home+"/config"]
+        let root = home + "/../work"
+        let tasks = Int(CommandLine.arguments[1])!, runs = Int(CommandLine.arguments[2])!, timeout = Int(CommandLine.arguments[3])!
+        let start = ContinuousClock.now
+        let errors = await withTaskGroup(of: Int.self, returning:Int.self) { g in
+            for thread in 0..<tasks {
+                g.addTask {
+                    var errors = 0
+                    let out = FileHandle(forWritingAtPath:"/dev/null")!
+                    for iteration in 0..<runs {
+                        let child = GitChild(timeout:.milliseconds(timeout),grace:.milliseconds(75))
+                        do {
+                            let status = try await child.run(root:root,arguments:["--no-pager","-c","core.fsmonitor=false","--version"],environment:env,input:nil,output:out,errors:out)
+                            if status != 0 { errors += 1; print("thread \(thread) iteration \(iteration) status \(status)") }
+          <truncated omitted_approx_tokens="27" />      }
+                    }
+                    return errors
+                }
+            }
+            var sum = 0
+            for await n in g { sum += n }
+            return sum
+        }
+        print("Finished \(tasks * runs) children, \(errors) failed, in \(start.duration(to: .now))")
+        if errors != 0 { exit(1) }
+    }
+}
+SWIFT
+cat >build/observe.mjs <<'NODE'
+import {readFileSync,writeFileSync} from "node:fs"
+let s=readFileSync("mac/Swift/Services/GitChild.swift","utf8")
+s=s.replace("private var ownsGroup = false","private var ownsGroup = false, didExit = false, didRegister = false, exitEarly = false")
+.replace("exits.setEventHandler { [self] in reap() }", "exits.setEventHandler { [self] in didExit = true; reap() }")
+.replace("exits.setRegistrationHandler { [self] in reap() }","exits.setRegistrationHandler { [self] in didRegister = true; reap() }")
+.replace("phase = .terminating",String.rawx)
+.replace("guard info.si_pid == pid else { return }","guard info.si_pid == pid else { if didExit { exitEarly = true }; return }")
+writeFileSync("build/ObservedChild.swift",s)
+NODE`.replace("String.rawx",`'"""protocol\\n""".replacingOccurrences'`.replace(`'"""protocol\\n""".replacingOccurrences'`,`'if reason == .timeout { var detail = siginfo_t(); let rc = waitid(P_PID, id_t(pid), &detail, WEXITED | WNOHANG | WNOWAIT); print("deadline", pid, "owned", ownsGroup, "registered", didRegister, "exit", didExit, "early", exitEarly, "waitid", rc, "ready", detail.si_pid, "status", detail.si_status) }; phase = .terminating'`)))
+await eval(load("sh"))("node build/observe.mjs; rg -n 'deadline.*waitid|early|didExit' build/ObservedChild.swift | tail -6")
+await eval(load("gitRun"))("xcrun swiftc -swift-version 6 -parse-as-library -Onone build/FastGit.swift build/ObservedChild.swift -o build/probe && build/probe 6 300 1300")
+
+[219] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/git-timeout/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/ee4e4edc8caa0bb1: Operation not permitted (os error 1)
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/git-timeout/package.json /Users/mattriley/.local/state/mise/tracked-configs/bb0e4ead4126a0a7: Operation not permitted (os error 1)
+16:    private var ownsGroup = false, didExit = false, didRegister = false, exitEarly = false
+103:        exits.setEventHandler { [self] in didExit = true; reap() }
+114:        if reason == .timeout { var detail = siginfo_t(); let rc = waitid(P_PID, id_t(pid), &detail, WEXITED | WNOHANG | WNOWAIT); print("deadline", pid, "owned", ownsGroup, "registered", didRegister, "exit", didExit, "early", exitEarly, "waitid", rc, "ready", detail.si_pid, "status", detail.si_status) }; phase = .terminating
+139:                guard info.si_pid == pid else { if didExit { exitEarly = true }; return }
+
+{"chunk_id":"672c77","wall_time_seconds":0.302151958,"session_id":36182,"original_token_count":27,"output":"2026-12-30 01:08:09.834 xcodebuild[67979:4201227]  DVTFilePathFSEvents: Failed to start fs event stream.\n"}
+
+[220] tool exec call: await eval(load("poll"))(36182,{yield_time_ms:1000,max_output_tokens:540})
+
+[221] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"72ae87","wall_time_seconds":5.002521083,"session_id":36182,"original_token_count":146,"output":"2026-12-30 01:08:10.016 xcodebuild[67979:4201226] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \"Input/output error\". Using NSCachesDirectory instead.\n2026-12-30 01:08:10.428 xcodebuild[67980:4201255]  DVTFilePathFSEvents: Failed to start fs event stream.\n2026-12-30 01:08:10.526 xcodebuild[67980:4201253] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \"Input/output error\". Using NSCachesDirectory instead.\n"}
+
+[222] tool exec call: await eval(load("sh"))("ls -lh build/probe; head -35 build/observe.mjs; ls -ldt build/REDACTED/*; rg -n 'Git .*timed out|Git \\S*\\(' mac/Swift/Services/Git*.swift | tail -9")
+
+[223] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+-rwxr-xr-x@ 1 mattriley  wheel   171K Dec 30 01:08 build/probe
+import {readFileSync,writeFileSync} from "node:fs"
+let s=readFileSync("mac/Swift/Services/GitChild.swift","utf8")
+s=s.replace("private var ownsGroup = false","private var ownsGroup = false, didExit = false, didRegister = false, exitEarly = false")
+.replace("exits.setEventHandler { [self] in reap() }", "exits.setEventHandler { [self] in didExit = true; reap() }")
+.replace("exits.setRegistrationHandler { [self] in reap() }","exits.setRegistrationHandler { [self] in didRegister = true; reap() }")
+.replace("phase = .terminating",'if reason == .timeout { var detail = siginfo_t(); let rc = waitid(P_PID, id_t(pid), &detail, WEXITED | WNOHANG | WNOWAIT); print("deadline", pid, "owned", ownsGroup, "registered", didRegister, "exit", didExit, "early", exitEarly, "waitid", rc, "ready", detail.si_pid, "status", detail.si_status) }; phase = .terminating')
+.replace("guard info.si_pid == pid else { return }","guard info.si_pid == pid else { if didExit { exitEarly = true }; return }")
+writeFileSync("build/ObservedChild.swift",s)
+drwxr-xr-x@ 3 mattriley  wheel  96 Dec 30 01:08 build/REDACTED/temp
+drwxr-xr-x@ 2 mattriley  wheel  64 Dec 30 01:07 build/REDACTED/work
+drwxr-xr-x@ 3 mattriley  wheel  96 Dec 30 01:07 build/REDACTED/home
+mac/Swift/Services/GitProcess.swift:77:            throw ClientError.rejected("Git \(reason.rawValue). Review the current branch and staged files before retrying.")
+
+[224] tool exec call: await eval(load("poll"))(36182,{yield_time_ms:1000,max_output_tokens:600})
+
+[225] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"dd4d5f","wall_time_seconds":0.000005417,"exit_code":1,"original_token_count":176,"output":"deadline 68062 owned true registered true exit true early true waitid 0 ready 68062 status 0\nthread 1 iteration 8 error timeout\ndeadline 68362 owned true registered true exit true early true waitid 0 ready 68362 status 0\nthread 0 iteration 58 error timeout\ndeadline 68421 owned true registered true exit true early true waitid 0 ready 68421 status 0\nthread 5 iteration 73 error timeout\ndeadline 68887 owned true registered true exit true early true waitid 0 ready 68887 status 0\nthread 4 iteration 213 error timeout\ndeadline 69788 owned true registered true exit true early true waitid 0 ready 69788 status 0\nthread 1 iteration 272 error timeout\nFinished 1800 children, 5 failed, in 5.169973083 seconds\n"}
+
+[226] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[227] assistant: I reproduced five false timeouts across 1,800 fast Git commands. In every case, macOS sent the exit notification before the wait call could read the result. By the deadline, Git had exited successfully. I’ll add a deterministic test for that ordering and make the app check again after an early notification.
+
+[228] tool exec call: await eval(load("sh"))("cat /Users/mattriley/Documents/projects/personal/pi-extensions/.agents/skills/test-driven-development/SKILL.md | head -85; sed -n '1,68p' mac/Swift/Services/GitSyncRepository.swift; rg -n 'GitChild\\(' mac tests | head -14; rg -n '^(@main|enum NativeIntegration|struct NativeIntegration|.*MainActor)' tests/NativeIntegration.swift | head -12; cat tests/native.mjs | sed -n '464,479p;537,573p'")
+
+[229] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+---
+name: test-driven-development
+description: Write behavior-focused tests, regression tests for bugs, or implement a feature in tested vertical slices. Use for test-driven development and test quality; cover observable behavior, failures and edge cases without coupling tests to implementation details.
+---
+
+# Behavior-driven testing
+
+Use the repository's framework, conventions and existing test seams. Test the contract that callers rely on independently of private functions.
+
+1. Read the requirement, affected callers and existing tests. Choose a small observable behavior.
+2. For a bug or new behavior, write one focused test before changing production code. Run it and confirm it fails for the intended missing behavior, not a syntax error, bad REDACTED or missing dependency. If the reported bug cannot be reproduced at this seam, find the real seam before fixing it.
+3. Make the smallest change that passes that test. Complete one tested vertical slice at a time rather than writing a speculative batch of tests and a separate implementation batch.
+4. Refactor while green when it makes the code simpler. Preserve the behavior and rerun the focused test after each meaningful change. Routine names and internal structure do not need user approval; product ambiguity and compatibility changes do.
+5. Cover relevant boundaries and failure paths: empty input, invalid input, exact limits, cancellation, timeouts, retries, partial failures and cleanup. Pick cases justified by this code, not a universal checklist.
+6. Run the focused tests and the repository's required checks on the final diff. Report commands, observed results and anything unverified.
+
+When adding tests for behavior that already works, start from the passing baseline. Demonstrate sensitivity to a plausible defect with an<truncated omitted_approx_tokens="1524" /> streaming model", async (t) => {
+  const turns = [];
+  const checks = [];
+  const { link, base, providerBase, requests, folder } = await setup(t, {
+    blank: true,
+    executable: process.env.BW_NATIVE_SERVER,
+    respond(body, _n, req) {
+      if (body.messages[0]?.content === "Reply OK.") {
+        checks.push({
+          body,
+          authorized:
+            req.headers.authorization === "Bearer disposable-server-only",
+        });
+        return body.model === "reject" ? { status: 401 } : { text: "OK" };
+      }
+      turns.push({
+  await repository(folder);
+  const samples = join(folder, "Samples");
+  await mkdir(samples);
+  await writeFile(join(samples, "empty"), "");
+  await writeFile(join(samples, "résumé.txt"), "A λ and a waffle 🧇\n");
+  await writeFile(join(samples, "binary"), Buffer.from([0, 1, 2]));
+  await writeFile(join(samples, "large"), Buffer.alloc(512 * 1024 + 1, 65));
+  await writeFile(
+    join(samples, "edit.swift"),
+    'let title = "🧇" // café\r\nlet count = 42\r\n',
+  );
+  await writeFile(join(folder, "recovery.swift"), "let original = true\r\n");
+  await writeFile(join(folder, "watch.swift"), "original\r\n");
+  const proxy = await unreliableLink(t, base);
+  const binary = await integrationBinary();
+  await new Promise((resolve, reject) => {
+    // Pass the one-use credential over stdin, never in argv or test output.
+    const child = execFile(
+      binary,
+      {
+        timeout: 180000,
+        env: {
+          ...process.env,
+          HOME: join(folder, ".."),
+          XDG_CONFIG_HOME: join(folder, "..", "config"),
+        },
+      },
+      (err, stdout, stderr) => {
+        if (err) return reject(new Error(stderr || stdout || err.message));
+        resolve();
+      },
+    );
+    child.stdin.end(
+      [proxy.url + "/#owner=" + link, providerBase, ""].join("\n"),
+    );
+  });
+  proxy.verify();
+
+[230] tool exec call: await eval(load("gitRun"))("xcrun swift -e 'import Darwin; print(type(of:waitid)); print(type(of:WEXITED))'")
+
+[231] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{"chunk_id":"a6a646","wall_time_seconds":0.303223917,"session_id":52843,"original_token_count":0,"output":""}
+
+[232] tool exec call: await eval(load("poll"))(52843,{max_output_tokens:200})
+
+[233] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"ea3c36","wall_time_seconds":0.000008166,"exit_code":0,"original_token_count":21,"output":"(idtype_t, UInt32, Optional<UnsafeMutablePointer<__siginfo>>, Int32) -> Int32\nInt32\n"}
+
+[234] assistant: The five-second check can’t produce this error because it catches failures and returns no result. I’ll test the 120-second path with a short REDACTED deadline and deliberately delay the child’s status, so the regression doesn’t depend on scheduling luck.
+
+[235] tool exec call: store("gitTimeoutTest",String.raw`*** Update File: tests/GitProcessLifecycle.swift
+@@
+ import Darwin
+ import Foundation
++import Synchronization
+@@
+         let git = GitProcess(root: folder.path)
+         try await git.run(["init", "-q"])
++        try await verifyEarlyGitExit(in: folder)
+         try await verifyGitHookExit(in: folder)
+@@
+-    static func verifyGitHookExit(in folder: URL) async throws {
++    static func verifyEarlyGitExit(in folder: URL) async throws {
++        // Darwin can deliver NOTE_EXIT before the wait status is available.
++        // Keep the real child unreaped through launch, registration and exit,
++        // then let the kernel publish its actual nonzero exit status.
++        let pending = Mutex(4)
++        let child = GitChild(timeout: .seconds(3), grace: .milliseconds(100)) { type, id, info, flags in
++            if pending.withLock({ remaining in
++                guard remaining > 0 else { return false }
++                remaining -= 1
++                return true
++            }) { return 0 }
++            return waitid(type, id, info, flags)
++        }
++        let status = try await child.run(root: folder.path, arguments: ["-c", "alias.probe=!exit 7", "probe"],
++                                         environment: ["HOME": folder.path, "PATH": "/usr/bin:/bin", "GIT_ALLOW_PROTOCOL": ""],
++                                         input: nil, output: .nullDevice, errors: .nullDevice)
++        precondition(status == 7)
++        precondition(pending.withLock { $0 == 0 })
++    }
++
++    static func verifyGitHookExit(in folder: URL) async throws {`)
+store("gitTimeoutSeam",String.raw`*** Update File: mac/Swift/Services/GitChild.swift
+@@
+     private var phase: Phase = .running
+     private let timeout, grace: DispatchTimeInterval
++    typealias WaitID = @Sendable (idtype_t, id_t, UnsafeMutablePoi<truncated omitted_approx_tokens="43" />val, queryStatus: @escaping WaitID = waitid) {
+         self.timeout = timeout
+         self.grace = grace
++        self.queryStatus = queryStatus
+@@
+-            repeat { observed = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) }
++            repeat { observed = queryStatus(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) }`)
+await eval(load("patch"))(load("gitTimeoutTest"))
+await eval(load("patch"))(load("gitTimeoutSeam"))
+await eval(load("sh"))(String.raw`cat >build/Fixture.swift <<'SWIFT'
+import Foundation
+import Darwin
+enum ClientError: LocalizedError {
+    case malformed, rejected(String)
+    var errorDescription: String? { if case .rejected(let text) = self { return text }; return "Malformed" }
+}
+struct GitIdentity { let name, email: String }
+enum GitSyncError { static func diagnostic(_ text:String,network:Bool)->ClientError { .rejected("Git failed: "+text) } }
+@main @MainActor struct NativeIntegration {
+    static func main() async {
+        let path = URL(fileURLWithPath:ProcessInfo.processInfo.environment["HOME"]!).appendingPathComponent(UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at:path,withIntermediateDirectories:true)
+            defer { try? FileManager.default.removeItem(at:path) }
+            if CommandLine.arguments.last == "full" { try await verifyGitProcess(in:path) }
+            else { try await verifyEarlyGitExit(in:path) }
+            print("Passed \(CommandLine.arguments.last!)")
+        } catch { print("Failed: \(error)"); exit(1) }
+    }
+}
+SWIFT`)
+store("buildTimeoutFixture",`xcrun swiftc -swift-version 6 -parse-as-library -Onone build/Fixture.swift mac/Swift/Services/GitChild.swift mac/Swift/Services/GitProcess.swift tests/GitProcessLifecycle.swift -o build/REDACTED-cli`)
+await eval(load("gitRun"))(load("buildTimeoutFixture")+" && build/REDACTED-cli early")
+
+[236] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+{}
+{}
+{"chunk_id":"83a541","wall_time_seconds":0.305349792,"session_id":91826,"original_token_count":0,"output":""}
+
+[237] tool exec call: await eval(load("poll"))(91826,{max_output_tokens:500,yield_time_ms:1000})
+
+[238] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"f24cb1","wall_time_seconds":0.000014083,"exit_code":1,"original_token_count":23,"output":"Failed: rejected(\"Cannot start /usr/bin/git. Check the installed Git command line tools.\")\n"}
+
+[239] tool exec call: await eval(load("patch"))(String.raw`*** Update File: tests/GitProcessLifecycle.swift
+@@
+-        let status = try await child.run(root: folder.path, arguments: ["-c", "alias.probe=!exit 7", "probe"],
++        let sink = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
++        let status = try await child.run(root: folder.path, arguments: ["-c", "alias.probe=!exit 7", "probe"],
+                                          environment: ["HOME": folder.path, "PATH": "/usr/bin:/bin", "GIT_ALLOW_PROTOCOL": ""],
+-                                         input: nil, output: .nullDevice, errors: .nullDevice)
++                                         input: nil, output: sink, errors: sink)`)
+await eval(load("gitRun"))("cd build/REDACTED/work; /usr/bin/git -c 'alias.probe=!exit 7' probe; echo 'probe exit status' $?; cd ../../..; "+load("buildTimeoutFixture")+" && build/REDACTED-cli early")
+
+[240] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{}
+{"chunk_id":"4470d2","wall_time_seconds":0.302794542,"session_id":15975,"original_token_count":86,"output":"2026-12-30 01:10:21.783 xcodebuild[74169:4216098]  DVTFilePathFSEvents: Failed to start fs event stream.\n2026-12-30 01:10:21.879 xcodebuild[74169:4216090] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \"Input/output error\". Using NSCachesDirectory instead.\n"}
+
+[241] tool exec call: await eval(load("poll"))(15975,{max_output_tokens:500,yield_time_ms:1000})
+
+[242] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"ea81e0","wall_time_seconds":0.000011375,"exit_code":1,"original_token_count":9,"output":"probe exit status 7\nFailed: timeout\n"}
+
+[243] tool exec call: store("gitTimeoutFix",String.raw`*** Update File: mac/Swift/Services/GitChild.swift
+@@
+-        exits.setEventHandler { [self] in reap() }
++        exits.setEventHandler { [self] in reapAfterExit() }
+@@
+             kill(ownsGroup ? -pid : pid, SIGKILL)
+             phase = .forced
+-            reap()
++            reapAfterExit()
+         }
+         timer?.schedule(deadline: .now() + grace)
+     }
+ 
++    // Darwin can send its only exit notification before waitid or waitpid
++    // can report the child. Keep the queue available for cancellation and
++    // the original deadline. The grace timer owns reaping during termination.
++    private func reapAfterExit() {
++        reap()
++        guard completion != nil, phase != .terminating else { return }
++        queue.asyncAfter(deadline: .now() + .milliseconds(10)) { [self] in reapAfterExit() }
++    }
++
+     private func reap() {`)
+await eval(load("patch"))(load("gitTimeoutFix"))
+await eval(load("gitRun"))(load("buildTimeoutFixture")+" && build/REDACTED-cli early && build/REDACTED-cli full")
+await eval(load("gitRun"))("xcrun swiftc -swift-version 6 -parse-as-library -Onone build/FastGit.swift mac/Swift/Services/GitChild.swift -o build/probe-fixed && build/probe-fixed 6 300 1300")
+
+[244] tool exec result: Script completed
+Wall time 0.9 seconds
+Output:
+
+{}
+{"chunk_id":"3dbfc2","wall_time_seconds":0.30100125,"session_id":21182,"original_token_count":0,"output":""}
+{"chunk_id":"f475c6","wall_time_seconds":0.303626917,"session_id":67561,"original_token_count":0,"output":""}
+
+[245] tool exec call: await Promise.all([21182,67561].map(s=>eval(load("poll"))(s,{yield_time_ms:1000,max_output_tokens:500})))
+
+[246] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"163232","wall_time_seconds":0.000013125,"exit_code":0,"original_token_count":7,"output":"Passed early\nPassed full\n"}
+{"chunk_id":"8c590b","wall_time_seconds":0.0000165,"exit_code":0,"original_token_count":15,"output":"Finished 1800 children, 0 failed, in 3.243705542 seconds\n"}
+
+[247] assistant: The new regression timed out on the original logic. With the fix, the same test preserved Git’s expected exit status, all 1,800 fast commands passed, and the cancellation and hook-cleanup checks passed. I’ll now run the native suite that first exposed the timeout.
+
+[248] tool exec call: await eval(load("sh"))("command -v node; node -p 'process.execPath'; rg -n '(https?://|execFile|command|HOME|git )' tests/REDACTED.mjs | head -31; git diff --stat; git status --short; ls -l ../release-rehearsal/bloodwaffle; rg -n 'appendingPathComponent\\(\\\"\\.|ssh|remote|GIT_CONFIG|config\\\"|https' tests/GitSyncIntegration.swift | tail -28",{max_output_tokens:700})
+
+[249] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 979)
+Total output lines: 49
+
+/Users/mattriley/.local/share/mise/shims/node
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/git-timeout/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/ee4e4edc8caa0bb1: Operation not permitted (os error 1)
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/git-timeout/package.json /Users/mattriley/.local/state/mise/tracked-configs/bb0e4ead4126a0a7: Operation not permitted (os error 1)
+/Users/mattriley/.local/share/mise/installs/node/26.15.1/bin/node
+2:import { execFileSync, spawn } from "node:child_process";
+12:  const git = (...args) =>
+13:    execFileSync("git", args, {
+17:        HOME: folder,
+42:// A minimal PATH and an empty HOME isolate the REDACTED. Only the model is
+178:  const providerBase = "http://127.0.0.1:" + provider + "/v1";
+186:            baseUrl: "http://127.0.0.1:" + provider + "/v1",
+205:    HOME: root,
+211:    execFileSync(exe, [...args, "--dir", dir], {
+287:        base: "http://127.0.0.1:" + port,
+ mac/Swift/Services/GitChild.swift | 20 ++++++++++++++++----
+ tests/GitProcessLifecycle.swift   | 23 +++++++++++++++++++++++
+ 2 files changed, 39 insertions(+), 4 deletions(-)
+ M mac/Swift/Services/GitChild.swift
+ M tests/GitProcessLifecycle.swift
+?? node_modules
+-rwxr-xr-x@ 1 mattriley  wheel  5294264 Dec 30 01:02 ../release-rehearsal/bloodwaffle
+130:        try await git(repo, "config", "remote.origin.pus…279 tokens truncated…transfer?.target == GitTarget(remote: "origin", branch: "releases/v2"))
+227:        let primary = fresh.branches.first { $0.name == "main" && $0.remote == nil }!
+241:        check(try await git(remote, "show", "main:price.txt") == "outgoing too")
+252:        check(try await git(remote, "show", "main:price.txt") == "peer wins")
+255:        // remote credentials nor arbitrary server diagnostics reach SwiftUI.
+256:        try await git(repo, "config", "remote.origin.mirror", "true")
+258:        try await git(repo, "config", "--unset", "remote.origin.mirror")
+259:        try await git(repo, "remote", "set-url", "--push", "origin", secondary.path)
+266:        check(try await git(remote, "show", "main:price.txt") == "peer wins")
+280:        try await git(repo, "remote", "set-url", "--add", "--push", "origin", remote.path)
+282:        let secret = "REDACTED"
+283:        check(GitSyncRepository.endpoint(secret)?.label == "https://host.invalid/team/project.git")
+288:        check(GitSyncRepository.endpoint("https://host.invalid/repo")?.insecure == false)
+290:        check(GitSyncRepository.validAddress(remote.absoluteString))
+292:        check(!GitSyncRepository.validAddress("REDACTED"))
+293:        check(!GitSyncRepository.validAddress("https://host.invalid/team/repo?token=foo"))
+
+[250] tool exec call: await eval(load("patch"))(String.raw`*** Update File: tests/GitProcessLifecycle.swift
+@@
+-        let pending = Mutex(4)
++        // The alias waits for EOF so Git is alive for process-group verification.
++        let input = Pipe()
++        let writer = input.fileHandleForWriting
++        let pending = Mutex(4)
+@@
+-                guard remaining > 0 else { return false }
++                if remaining == 4 { try? writer.close() }
++                guard remaining > 0 else { return false }
+@@
+-        let status = try await child.run(root: folder.path, arguments: ["-c", "alias.probe=!exit 7", "probe"],
++        let status = try await child.run(root: folder.path, arguments: ["-c", "alias.probe=!read line; exit 7", "probe"],
+                                          environment: ["HOME": folder.path, "PATH": "/usr/bin:/bin", "GIT_ALLOW_PROTOCOL": ""],
+-                                         input: nil, output: sink, errors: sink)
++                                         input: input.fileHandleForReading, output: sink, errors: sink)`)
+await eval(load("gitRun"))(load("buildTimeoutFixture")+" && build/REDACTED-cli early && build/REDACTED-cli full")
+
+[251] tool exec result: Script completed
+Wall time 0.5 seconds
+Output:
+
+{}
+{"chunk_id":"d16ea6","wall_time_seconds":0.30175375,"session_id":44572,"original_token_count":0,"output":""}
