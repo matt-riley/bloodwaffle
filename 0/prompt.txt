@@ -1,0 +1,276 @@
+[140] tool exec call: await eval(load("wd"))("unicode-check",`git diff -- mac/Swift/Models/ProjectFiles.swift mac/Swift/Views/WorkspaceView.swift tests/FileTransfers.swift |head -72; tail -7 ../nativeRepeat.log; git diff --check; rg -n 'components =|navigate\\(|\\.task\\(id|pathBytes|folder' mac/Swift/Views/ProjectBrowser.swift | head -32`);text((await eval(load("api"))("pulls/271","{state,branch:.head.ref,sha:.head.sha,merged,mergeable_state}")).split("\n")[0])
+
+[141] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+diff --git i/mac/Swift/Models/ProjectFiles.swift w/mac/Swift/Models/ProjectFiles.swift
+index b56c6b5..1a73a9a 100644
+--- i/mac/Swift/Models/ProjectFiles.swift
++++ w/mac/Swift/Models/ProjectFiles.swift
+@@ -4,7 +4,7 @@ struct ProjectFiles: Decodable {
+     struct Item: Decodable, Identifiable {
+         let name: String
+         let directory: Bool
+-        var id: String { name }
++        var id: Data { name.pathBytes }
+     }
+     let directory: Bool
+     let files: [Item]
+diff --git i/mac/Swift/Views/WorkspaceView.swift w/mac/Swift/Views/WorkspaceView.swift
+index fb75366..e1ae5d8 100644
+--- i/mac/Swift/Views/WorkspaceView.swift
++++ w/mac/Swift/Views/WorkspaceView.swift
+@@ -94,7 +94,7 @@ struct WorkspaceView: View {
+                                 VStack(spacing: 0) {
+                                     if showingFiles && detail.canReview {
+                                         ProjectBrowser(store: store, id: detail.selected, folder: detail.folder)
+-                                            .id(detail.folder)
++                                            .id(detail.folder.pathBytes)
+                                         if let decision = detail.pendingDecision {
+                                             ApprovalPrompt(store: store, state: detail, decision: decision).id(decision.id)
+                                         }
+diff --git i/tests/FileTransfers.swift w/tests/FileTransfers.swift
+index e87b955..8e434cc 100644
+--- i/tests/FileTransfers.swift
++++ w/tests/FileTransfers.swift
+@@ -1,7 +1,22 @@
+ import AppKit
+ 
+ extension NativeIntegration {
++    // A linked Linux workspace can list both names even on a Mac that cannot
++    // create them side by side. The directory sorts first and must not win.
++    static func verifyProjectFileIdentity() throws {
++        let directo<truncated omitted_approx_tokens="560" />    navigate(components + [item.name])
+70:                            Image(systemName: item.directory ? "folder.fill" : "doc.text")
+82:                            Text(items.isEmpty ? "Empty folder" : "No matches").foregroundStyle(.secondary)
+89:                        ContentUnavailableView("Cannot open folder", systemImage: "folder.badge.questionmark",
+93:                        FilePreview(store: store, id: id, folder: folder, path: path, listed: location?.child(name))
+94:                            .id(Listing(path: path.pathBytes, reload: store.fileRevision + previewRevision))
+102:        .onChange(of: store.instance) { navigate([]) }
+103:        .task(id: directory.pathBytes) {
+105:            await ProjectFileWatcher.observe(folder: folder, path: directory, initial: false) {
+109:        .task(id: selected) {
+112:            await ProjectFileWatcher.observe(folder: folder, path: path, initial: false) {
+116:        .task(id: Listing(path: directory.pathBytes, reload: reload)) {
+122:                let listing = try await store.api.files(id: id, path: directory, folder: folder)
+124:                guard listing.directory else { throw ClientError.rejected("This path is no longer a folder.") }
+157:                    guard location == target else { throw ClientError.rejected("The open folder changed.") }
+175:    private func navigate(_ path: [String]) {
+182:        components = path
+195:    let folder: String
+273:                let file = try await store.api.files(id: id, path: path, folder: folder)
+275:                guard store.selection == id, store.detail?.folder.utf8.elementsEqual(folder.utf8) == true else { return }
+288:                    editable = ProjectDraft(id: id, folder: folder, path: path, file: file)
+
+{"branch":"ci/blood-scanner","mergeable_state":"unstable","merged":false,"sha":"f26c8c6daa5ff44b19fdda7466516df5b31aa397","state":"open"}
+
+[142] tool exec call: text(load("egate"));await eval(load('wd'))('release-rehearsal','rg -n "GitChild|timeout|timeout:|\\.seconds" mac/Swift/Services/GitProcess.swift |head; tail -7 ../nativeRepeat.log; du -sh ../git-timeout/build/; ls -1 ../ |grep -E "^build-|^macos|^releas|perfgate" |head -20')
+
+[143] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+(name,label)=>eval(load('log'))(name,"git diff --check && git diff --cached --check && blood test && blood test --release && blood check && blood lint && npm run build && npm run format:check",label,{sandbox_permissions:"require_escalated",justification:"May I validate the combined PR changes in this disposable checkout with Blood’s local package receipts? The sandbox blocked the package cache."})
+11:    var timeout: DispatchTimeInterval = .seconds(120)
+73:            status = try await GitChild(timeout: timeout, grace: grace).run(root: root, arguments: arguments,
+75:        } catch let reason as GitChild.Stop {
+(node:67469) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw66.PVOkSk/release-rehearsal/web/widgets.js is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw66.PVOkSk/release-rehearsal/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ native request contract matches shared fixtures and the live API (3149.726708ms)
+✔ native suggestions stay scoped to the current source (2195.3995ms)
+✔ native connection lifetime and bounded responses (3132.43225ms)
+ 29M	../git-timeout/build/
+release-rehearsal
+release123.log
+release264Integrated.log
+
+[144] tool exec call: store("importPatch",`async (name,files,work='toolchain-ci',base=load('aggregate'))=>{if(!/^[a-z-]+$/.test(name)||!/^[a-zA-Z0-9._ \\/-]+$/.test(files)||files.includes('..'))throw Error("Invalid input");let v=await eval(load('cmd'))(work,'set -euo pipefail\\ntest "$(git rev-parse HEAD)" = '+base+'\\ntest "$(git -C ../'+name+' rev-parse HEAD)" = '+base+'\\ngit diff HEAD --exit-code -- '+files+'\\ngit -C ../'+name+' diff HEAD --check -- '+files+'\\ngit -C ../'+name+' diff --binary HEAD -- '+files+' | git apply --whitespace=error -\\nfor file in '+files+'; do cmp -s "$file" "../'+name+'/$file"; done\\ngit diff --stat -- '+files);if(!v.exit_code)store('parts'+name,files);return v}`);await eval(load("importPatch"))("unicode-check","mac/Swift/Models/ProjectFiles.swift mac/Swift/Views/ProjectBrowser.swift mac/Swift/Views/WorkspaceView.swift tests/FileTransfers.swift")
+
+[145] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+[0," mac/Swift/Models/ProjectFiles.swift  |  2 +-\n mac/Swift/Views/ProjectBrowser.swift | 35 ++++++++++++++++++-----------------\n mac/Swift/Views/WorkspaceView.swift  |  2 +-\n tests/FileTransfers.swift            | 15 +++++++++++++++\n 4 files changed, 35 insertions(+), 19 deletions(-)\n"]
+
+[146] tool exec call: await Promise.all([eval(load("reviewProgress"))(),eval(load('wd'))('release-rehearsal','tail -6 ../nativeRepeat.log; git -C ../git-timeout diff --stat; git -C ../auth-check diff --stat; git diff --stat; git status --short; ls -la ../git-timeout/build | tail -7'),eval(load("jobs"))(52644545526)])
+
+[147] tool exec result: Script completed
+Wall time 1.7 seconds
+Output:
+
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw66.PVOkSk/release-rehearsal/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ native request contract matches shared fixtures and the live API (3149.726708ms)
+✔ native suggestions stay scoped to the current source (2195.3995ms)
+✔ native connection lifetime and bounded responses (3132.43225ms)
+ src/credentials.blood | 59 +++++++++++++++++++++++++++++++++++++++++++++------
+ tests/server.test.mjs | 28 ++++++++++++++++++------
+ 2 files changed, 73 insertions(+), 14 deletions(-)
+?? node_modules
+?? staged/
+drwxr-xr-x@ 33 mattriley  wheel    1056 Dec 30 01:07 ..
+-rw-r--r--@  1 mattriley  wheel    1876 Dec 30 01:08 FastGit.swift
+-rw-r--r--@  1 mattriley  wheel    7968 Dec 30 01:08 ObservedChild.swift
+drwxr-xr-x@ 23 mattriley  wheel     736 Dec 30 01:08 cache
+drwxr-xr-x@  5 mattriley  wheel     160 Dec 30 01:07 fixture
+-rw-r--r--@  1 mattriley  wheel    1028 Dec 30 01:08 observe.mjs
+-rwxr-xr-x@  1 mattriley  wheel  175112 Dec 30 01:08 probe
+
+[52644545526,6,[["Build and test darwin_arm64","queued",[],162920420692]]]
+[13,13,[[260,"darwin_arm64"],[261,"Bootstrap the Intel Blood compiler","darwin_amd64"],[268,"Bootstrap the Intel Blood compiler"],[274,"linux_amd64","Verify Docker Compose"],[276,"Bootstrap the Intel Blood compiler"]]]
+
+[148] tool exec call: await eval(load('wd'))('auth-check',`git diff -- src/credentials.blood | head -92; git diff -- tests/server.test.mjs |grep -E 'Digest|proxy-Authorization|visible|separate' |head -12; tail -7 ../nativeRepeat.log; ls -1 build/ |head -12`)
+
+[149] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+diff --git i/src/credentials.blood w/src/credentials.blood
+index 0d3c8a8..73ca125 100644
+--- i/src/credentials.blood
++++ w/src/credentials.blood
+@@ -141,7 +141,8 @@ priv fn block_value(bytes: [u8], start: u64) -> bool {
+ // Use the key's indentation, including sequence markers. With an explicit
+ // indentation indicator the first line can be deeper than later content.
+ // Leave the line break before a sibling for the source pager.
+-fn block_end(bytes: [u8], key: u64, start: u64) -> u64 {
++fn block_end(text: str, key: u64, start: u64, plain_header: bool = false) -> u64 {
++    let bytes: [u8] = text
+     let line = key
+     while line > 0 && bytes[line-1] != 10 && bytes[line-1] != 13 { line -= 1 }
+     let column = skip_blanks(bytes, line)
+@@ -158,15 +159,22 @@ fn block_end(bytes: [u8], key: u64, start: u64) -> u64 {
+         let content = skip_blanks(bytes, next)
+         if content == bytes.len { return end }
+         if bytes[content] != 10 && bytes[content] != 13 && content - next <= indent { return end }
++        // An independently logged JSON object after a plain header needs its
++        // own field-by-field masking. Never split an explicit block or quote.
++        if plain_header && bytes[content] == 123 {
++            let stop = content
++            while stop < bytes.len && bytes[stop] != 10 && bytes[stop] != 13 { stop += 1 }
++            if (try std.json.Doc.parse(text[content..stop])) is .Ok(doc) && doc.root().is_object() { return end }
++        }
+         end = content
+     }
+     end
+ }
+ 
+ // Authentication schemes may have multiple comma-separated parameters,
+-// embedded spaces and quoted strings. Only the enclosing quote or a line
+-// boundary ends the field. An unfinished quote consumes the rest of the line.
+-fn mask_header(mut out: Scrubbed, t<truncated omitted_approx_tokens="735" />uthorization: Digest username=\"fixture-alpha\", signature=\"fixture-beta\"\n    {\"proxy-Authorization\":\"Token fixture-gamma fixture-delta\",\"note\":\"fixture-only\"}",
++    ] {
++        let text = "headers:\n$header\n  next: safe"
++        let source = inspect_credentials(text, .Source)
++        assert source.text.lines().len() == text.lines().len()
++        for result in [safe_result(text), source.text, provider_detail(text, ""), inspect_arguments("{\"content\":${q(text)}}").text] {
+     "visible-title",
+               edit("visible-title", "[redacted]"),
+               edit("visible-title", "new-title"),
+     original.replace("visible-title", "new-title"),
+     'Authorization: Digest username="fixture-alpha", signature="fixture-beta"',
+     '  {"proxy-Authorization":"Token fixture-gamma fixture-delta","note":"visible"}',
++    "    next: visible sibling",
+-      /begin sample.*\[redacted\].*visible.*end sample/s,
++      /begin sample.*\[redacted\].*visible.*next: visible sibling.*end sample/s,
+(node:67469) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw66.PVOkSk/release-rehearsal/web/widgets.js is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw66.PVOkSk/release-rehearsal/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ native request contract matches shared fixtures and the live API (3149.726708ms)
+✔ native suggestions stay scoped to the current source (2195.3995ms)
+✔ native connection lifetime and bounded responses (3132.43225ms)
+before
+blood-green.log
+blood-red.log
+build-after.log
+build-before.log
+darwin_arm64.cli
+diag-red.log
+page-red.log
+provider-2red.log
+provider-green.log
+provider-red.log
+
+[150] tool exec call: text(ALL_TOOLS.filter(x=>x.name.endsWith('github_fetch_file')||x.name.endsWith('github_get_file_contents')).map(x=>x.description.slice(-1200)));text([load("tap"),load("tapcheck"),load("verifyTap"),load("homebrewVerification")]);await eval(load('wd'))('toolchain-ci','rg -n "homebrew-tools|Formula/|Casks/|tap |formula=" .github/workflows/homebrew.yml | head -15; tail -7 ../nativeRepeat.log; git -C ../git-timeout diff --stat')
+
+[151] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+["Codex\n\nexec tool declaration:\n```ts\ndeclare const tools: { mcp__codex_apps__github_fetch_file(args: {\n  // One of utf-8 or base64. Default is utf-8.\n  encoding?: \"utf-8\" | \"base64\";\n  // Optional 1-based last line to return.\n  end_line?: number | null;\n  // Repository path for the file to fetch.\n  path: string;\n  // Optional branch, tag, or commit ref to read from. Omit this unless the ref is known; the repository default branch will be used when omitted.\n  ref?: string | null;\n  // Repository in `owner/name` form, such as `octocat/Hello-World`. This maps to GitHub REST `owner` and `repo` path parameters: https://docs.github.com/en/rest/repos/repos#get-a-repository\n  repository_full_name: string;\n  // Optional 1-based first line to return.\n  start_line?: number | null;\n}): Promise<CallToolResult<{\n  // Fetched content.\n  content: string;\n  // File name for display.\n  display_title: string;\n  // Browser URL for the file.\n  display_url: string;\n  // Encoding of the file content.\n  encoding: string;\n  // When true, content contains a Git LFS pointer. Fetch the referenced object to read the file.\n  git_lfs_pointer?: boolean;\n  // Blob SHA of the fetched file.\n  sha: string;\n}>>; };\n```"]
+[null,null,null,null]
+61:      tap-repo: matt-riley/homebrew-tools
+89:          repositories: homebrew-tools
+99:          tap=repos/matt-riley/homebrew-tools
+100:          path=Casks/bloodwaffle-app.rb
+(node:67469) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw66.PVOkSk/release-rehearsal/web/widgets.js is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw66.PVOkSk/release-rehearsal/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ native request contract matches shared fixtures and the live API (3149.726708ms)
+✔ native suggestions stay scoped to the current source (2195.3995ms)
+✔ native connection lifetime and bounded responses (3132.43225ms)
+
+[152] tool exec call: store("tapRead",`async (ref)=>Promise.all(['Formula/bloodwaffle.rb','Casks/bloodwaffle-app.rb'].map(async path=>{let v=await eval(load('init'))('fetch_file',{repository_full_name:"matt-riley/homebrew-tools",path,...(ref?{ref}:{})});return v.content || ''}))`);let taps=await eval(load("tapRead"))("c401732044daa064d27bff3e712735cdd841d8d3");store('tapsv0.1.7',taps);for(let t of taps)text(t.split("\n").filter(l=>l.match(/version|url |sha256|caveats|ad.hoc/i)).join("\n"))
+
+[153] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+  version '0.1.7'
+      url 'https://github.com/matt-riley/bloodwaffle/releases/download/v0.1.7/bloodwaffle_darwin_amd64.tar.gz'
+      sha256 'ddc6cc05544fa61b712c28f9336fe33cfa73b135c61539567472bbbdb22b7e5d'
+      url 'https://github.com/matt-riley/bloodwaffle/releases/download/v0.1.7/bloodwaffle_darwin_arm64.tar.gz'
+      sha256 '0131e068cb1a2e41e4ab57d075b12468c424af78c3ad760a8a21c7e1c62858b0'
+      url 'https://github.com/matt-riley/bloodwaffle/releases/download/v0.1.7/bloodwaffle_linux_amd64.tar.gz'
+      sha256 'c4b972182da15181e1b974ff9372e89b669b50ddaa9d1d6bffd6168792481409'
+      url 'https://github.com/matt-riley/bloodwaffle/releases/download/v0.1.7/bloodwaffle_linux_arm64.tar.gz'
+      sha256 '50884e8e9eefe42af9ca71c3863cf0cffa19e8a771066c0be8992e0f38838421'
+    system bin/'bloodwaffle', '--version'
+  version "0.1.7"
+  sha256 arm:   "0131e068cb1a2e41e4ab57d075b12468c424af78c3ad760a8a21c7e1c62858b0",
+  url "https://github.com/matt-riley/bloodwaffle/releases/download/v#{version}/bloodwaffle_darwin_#{arch}.tar.gz?download=1"
+  caveats <<~EOS
+    Bloodwaffle.app is ad-hoc signed and has no Apple notarization.
+
+[154] tool exec call: text(load("tapsv0.1.7")[1].slice(0,320));await eval(load('wd'))('release-rehearsal','tail -10 ../nativeRepeat.log; git -C ../git-timeout diff --stat; git -C ../unicode-check status --short; ls ../auth-check/build/*-red.log| wc -l')
+
+[155] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+cask "bloodwaffle-app" do
+  arch arm: "arm64", intel: "amd64"
+
+  version "0.1.7"
+  sha256 arm:   "0131e068cb1a2e41e4ab57d075b12468c424af78c3ad760a8a21c7e1c62858b0",
+         intel: "ddc6cc05544fa61b712c28f9336fe33cfa73b135c61539567472bbbdb22b7e5d"
+
+  # Keep the cask's quarantined download in a separate cache entry from
+(node:67469) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw66.PVOkSk/release-rehearsal/web/widgets.js is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /private/tmp/bw66.PVOkSk/release-rehearsal/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ native request contract matches shared fixtures and the live API (3149.726708ms)
+✔ native suggestions stay scoped to the current source (2195.3995ms)
+✔ native connection lifetime and bounded responses (3132.43225ms)
+ M mac/Swift/Models/ProjectFiles.swift
+ M mac/Swift/Views/ProjectBrowser.swift
+ M mac/Swift/Views/WorkspaceView.swift
+ M tests/FileTransfers.swift
+?? node_modules
+       4
+
+[156] tool exec call: store("tapVerify",String.raw`async(tag,ref,existing=null)=>{let r=load("release"+tag);let t=existing||await eval(load("tapRead"))(ref);let [f,c]=t;if(!r||!f||!c){text('missing release or tap');return false}let urls=[...f.matchAll(/url\s+'(https:\/\/github\.com\/matt-riley\/bloodwaffle\/releases\/download\/[^']+)'\s+sha256\s+'([a-f0-9]{64})'/g)].map(m=>[m[1],m[2]]);let count=0,appCount=0;for(let a of r.assets.filter(x=>x.name.endsWith(".tar.gz"))){let d=a.digest.slice(7);if(urls.some(([url,dig])=>url.endsWith("/"+tag+"/"+a.name)&&dig===d))count++;if(!a.name.includes('darwin'))continue;let label=a.name.includes('arm64')?'arm':'intel';if(c.replace(/\s+/g,' ').includes(label+': "'+d+'"'))appCount++}let matches=f.includes("version '"+tag.slice(1)+"'")&&c.includes('version "'+tag.slice(1)+'"')&&c.includes('arch arm: "arm64", intel: "amd64"')&&c.includes('https://github.com/matt-riley/bloodwaffle/releases/download/v#{version}/bloodwaffle_darwin_#{arch}.tar.gz');let note=c.includes('ad-hoc signed');let result={tag,ref,count,appCount,matches,note};text(result);if(count===4&&urls.length===4&&appCount===2&&matches&&note){store('taps'+tag,t);store("verifiedTap"+tag,result);return true}return false}`);await eval(load('tapVerify'))("v0.1.7","c401732044daa064d27bff3e712735cdd841d8d3",load("tapsv0.1.7"));await eval(load("poll"))(27128,{yield_time_ms:1000,max_output_tokens:170})
+
+[157] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+{"tag":"v0.1.7","ref":"c401732044daa064d27bff3e712735cdd841d8d3","count":4,"appCount":2,"matches":true,"note":true}
+[1,"Warning: truncated output (original token count: 287)\nTotal output lines: 25\n\n(Use `node --trace-warnings ...` to show where the warning was created)\n✔ native request contract matches shared fixtures and the live API (3149.726708ms)\n✔ native suggestions stay scoped to the current source (2195.3995ms)\n✔ native connection lifetime and bounded responses (3132.43225ms)\n✖ native store drives an isolated Blood se…117 tokens truncated…e retrying.\")\n  \n      at file:///private/tmp/bw66.PVOkSk/release-rehearsal/tests/native.mjs:565:32\n      at ChildProcess.exithandler (node:child_process:430:5)\n      at ChildProcess.emit (node:events:514:20)\n      at maybeClose (node:internal/child_process:1157:16)\n      at ChildProcess._handle.onexit (node:internal/child_process:335:5)\n"]
