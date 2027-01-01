@@ -11,7 +11,7 @@ struct Suggestion {
     version: str
     manual: bool = false
     source: str = "project"
-    // Set on the final entry when more exist beyond the discovery ceiling.
+    // Set on the final entry when the scan stopped early, so more may exist.
     capped: bool = false
 }
 
@@ -125,9 +125,15 @@ fn command_description(raw: str) -> str {
     clip(line, 300)
 }
 
+// Invalid or duplicate files cannot prove that a full catalogue is complete.
+// Read up to one more catalogue's worth, then report the ceiling instead.
+const DISCOVERY_LIMIT: u64 = 100
+const DISCOVERY_PROBES: u64 = 100
+
 fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native, std.sys.Fs } {
     let out: Vec<Suggestion> = []
     if !opts.trusted { return out }
+    let probes: u64 = 0
     for base in [".bloodwaffle/prompts", ".bloodwaffle/skills", ".agents/skills"] {
         let .Ok(path) = try tool_path(opts, dir, base) else { continue }
         let .Ok(list) = try std.sys.Fs.list(path) else { continue }
@@ -146,6 +152,13 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
                 relative.push("/SKILL.md")
             }
             if !command_identifier(name) { continue }
+            if out.len() >= DISCOVERY_LIMIT {
+                if probes == DISCOVERY_PROBES {
+                    out[out.len()-1].capped = true
+                    return out
+                }
+                probes += 1
+            }
             let source = local_text(opts, dir, relative)
             let (header, body) = split_markdown(source)
             if body.trim().is_empty() { continue }
@@ -163,7 +176,7 @@ fn project_commands(opts: Settings, dir: str) -> Vec<Suggestion> needs { Native,
                 if item.kind == kind && item.name == name { break true }
             } else { false }
             if !duplicate {
-                if out.len() >= 100 {
+                if out.len() >= DISCOVERY_LIMIT {
                     out[out.len()-1].capped = true
                     return out
                 }

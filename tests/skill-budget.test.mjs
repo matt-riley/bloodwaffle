@@ -485,3 +485,24 @@ test("a missing file or an unknown command sends the original text without expan
     assert.equal(event.detail, "");
   }
 });
+
+test("a full catalogue stops probing invalid files after a fixed number of reads", async (t) => {
+  const { folder, trust, call } = await project(t);
+  await library(folder, 100);
+  const invalid = async (n) => {
+    const path = join(folder, ".agents/skills", "zzz-" + pad(n));
+    await mkdir(path, { recursive: true });
+    await writeFile(join(path, "SKILL.md"), "No description.");
+  };
+  for (let n = 0; n < 100; n++) await invalid(n);
+  await trust(true);
+  const capped = async () => {
+    const list = await call("suggestions", { id: 2 });
+    assert.equal(list.length, 100);
+    return list.at(-1).capped;
+  };
+  // The whole folder fits in the allowance, so the catalogue is complete.
+  assert.equal(await capped(), false);
+  await invalid(100);
+  assert.equal(await capped(), true);
+});
