@@ -1,0 +1,159 @@
+[101] tool exec call: await eval(load('poll'))(40320)
+await eval(load("sh"))(`cd ${load('ghost04')}; rg -n 'enum TerminalTheme|struct TerminalTheme|enum TerminalColor|struct TerminalColor' |head -15; rg -n 'func.*(Palette|palette)|background|colorScheme' GhosttyTerminal/Configuration/TerminalConfiguration.swift|head -18; cd - >/dev/null; sed -n '70,117p' scripts/mac.sh; sed -n '200,307p' mac/Swift/Models/WorkspaceNavigation.swift; rg -n 'openTerminal|closeTerminal|\\.connected|\\.terminal\\b|terminal-proof' tests/*.swift |head -37; cat mac/Swift/Stores/WorkspaceFocus.swift|head -90`)
+
+[102] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+{"chunk_id":"b630a5","wall_time_seconds":0.000014042,"exit_code":0,"original_token_count":0,"output":""}
+GhosttyTerminal/Surface/TerminalSurfaceViewDelegate.swift:137:public enum TerminalColorChangeKind: Hashable, Sendable {
+GhosttyTerminal/Surface/TerminalSurfaceViewDelegate.swift:151:public struct TerminalColorChange: Hashable, Sendable {
+GhosttyTerminal/Configuration/TerminalTheme.swift:8:public struct TerminalTheme: Sendable, Hashable {
+GhosttyTerminal/Configuration/TerminalColor.swift:9:public struct TerminalColor: Hashable, Sendable {
+GhosttyTerminal/Configuration/TerminalColorScheme.swift:8:public enum TerminalColorScheme: Sendable {
+29:    case background(String)
+38:    case backgroundOpacity(Double)
+39:    case backgroundBlur(Int)
+59:        case let .background(value): "background = \(value)"
+61:        case let .selectionBackground(value): "selection-background = \(value)"
+66:        case let .backgroundOpacity(value): "background-opacity = \(configLiteral(value, maximumFractionDigits: 3))"
+67:        case let .backgroundBlur(value): "background-blur = \(value)"
+105:        public mutating func withBackground(_ value: String) { commands.append(.background(value)) }
+110:        public mutating func withPalette(_ index: Int, color: String) { commands.append(.palette(index: index, color: color)) }
+112:        public mutating func withBackgroundOpacity(_ value: Double) { commands.append(.backgroundOpacity(value)) }
+113:        public mutating func withBackgroundBlur(_ value: Int) { commands.append(.backgroundBlur(value)) }
+148:    public func background(_ value: String) -> TerminalConfiguration { appending(.background(value)) }
+153:    public func palette(_ index: Int, color: String) -> TerminalConfiguration { appending(.palette(index: index, color: color)) }
+155:    pub<truncated omitted_approx_tokens="2163" />weak var responder: NSResponder?
+    private weak var window: NSWindow?
+    private var item: UInt64?
+
+    func capture(_ id: UInt64, window: NSWindow?) {
+        self.window = window
+        responder = window?.firstResponder
+        item = id
+    }
+
+    func reset() {
+        item = nil
+        responder = nil
+        window = nil
+    }
+
+    func restore(_ id: UInt64) {
+        guard id == item, let responder, let window, window.attachedSheet == nil else { return }
+        if let view = responder as? NSView, view.window !== window || view.isHiddenOrHasHiddenAncestor { return }
+        window.makeFirstResponder(responder)
+    }
+}
+
+extension WorkspaceStore {
+    var showingPane: Bool { showFiles || planPane != nil }
+
+    var placement: WorkspacePlacement {
+        geometry.placement(width: window?.contentLayoutRect.width ?? 1190, files: showingPane)
+    }
+
+    var showingDetails: Bool { compactDetails || placement.details > 0 }
+
+    func toggleDetails() {
+        if showingDetails {
+            compactDetails = false
+            detailsVisible = false
+        } else {
+            detailsFocus.capture(selection, window: window)
+            detailsVisible = true
+            compactDetails = placement.details == 0
+        }
+    }
+
+    func toggleFiles() {
+        if showFiles && (reviewSelected || placement.review > 0) {
+            showFiles = false
+            reviewSelected = false
+        } else {
+            if planPane == nil { conversationFocus.capture(selection, window: window) }
+            closePlan()
+            showFiles = true
+            reviewSelected = true
+        }
+    }
+
+    func switchPane(toReview: Bool) {
+        guard showingPane, toReview != reviewSelected else { return }
+        let current = toReview ? conversationFocus : reviewFocus
+        current.capture(selection, window: window)
+        reviewSelected = toReview
+    }
+}
+
+[103] tool exec call: await eval(load('sh'))(`sed -n '220,275p' tests/NativeIntegration.swift; rg -n 'terminal|adjustText|TextSize|workspaceCommand' mac/Swift/App/Application.swift; cd ${load('ghost04')}/GhosttyTerminal/Configuration; cat TerminalTheme.swift |head -72; cat TerminalColor.swift |head -68; sed -n '139,170p' TerminalConfiguration.swift; cd - >/dev/null; cat ../windows/editor04.sh|head -18; rg -n 'func (review|.*Terminal|verify)|case ".*"' mac/Swift/App/BundleInteraction.swift|head -25; rg -n 'terminal|Terminal' tests/mac* |head -10`)
+
+[104] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+                precondition(tabs.active === second)
+            }
+        }
+
+        verifyMergeRules()
+        try await verifyTreeWatching()
+        try await verifyWatching(api: api, code: code)
+        try await verifyDraftRecovery(api: api, code: code, nextToken: nextToken)
+        store.openTerminal()
+        guard let shell = store.terminal else { exit(1) }
+        var buffer = Data()
+        shell.output = { buffer.append($0) }
+        func output() -> String { String(decoding: buffer, as: UTF8.self) }
+        shell.resize(columns: 95, rows: 32)
+        shell.start()
+        shell.send("echo once >> terminal-proof; pwd; stty size; printf 'value=%s\\n' ")
+        shell.send("$((9+2)); cat Samples/résumé.txt\r")
+        try await wait("terminal input, size and UTF-8 output") {
+            output().contains("value=11") && output().contains("32 95") && output().contains("A λ and a waffle 🧇")
+        }
+        precondition(output().contains(shell.folder) && shell.connected)
+        shell.send("printf 'idle=%s\\n' foreground\r")
+        try await wait("foreground marker") { output().contains("idle=foreground") }
+        try await Task.sleep(for: .milliseconds(1800))
+        shell.send("printf 'idle=%s\\n' hidden; sleep 2; head -c 131072 /dev/zero | tr '\\0' x; printf 'busy=%s\\n' drained\r")
+        try await wait("background marker") { output().contains("idle=hidden") }
+        store.setVisible(false)
+        try await wait("drain background PTY") { output().contains("busy=drained") }
+        let burst = buffer.split(whereSeparator: { $0 != 120 }).map(\.count).max()
+        precondition(burst == 131072, "The whole background burst should arrive exactly once")
+        store.setVisible(true)
+        for n in 1...3 {
+            shell.send("prin<truncated omitted_approx_tokens="2224" />GB)" -AppleLocale en_GB
+103:        case "reading":
+141:        case "composer": try await verifyComposer()
+142:        case "readingAnchor":
+177:        case "grouping", "groupingCompact":
+212:        case "code": try await verifyCode()
+213:        case "stream": try await verifyStream(state)
+214:        case "document": try await verifyDocument(id: id)
+215:        case "split": try await verifySplit(id: id, folder: folder)
+216:        case "decision": try await verifyDecision(compact: true)
+217:        case "decisionInline": try await verifyDecision(compact: false)
+218:        case "requestReview": try await verifyRequestReview()
+219:        case "planReview": try await verifyPlanReview()
+220:        case "approval":
+240:        case "staging":
+252:        case "close":
+258:        case "account":
+272:    func verifyPlanReview() async throws {
+327:    func verifyRequestReview() async throws {
+360:    func verifyDecision(compact: Bool) async throws {
+425:    func verifyComposer() async throws {
+480:    func verifySearchSelection() async throws {
+522:    private func verifyStream(_ state: Snapshot) async throws {
+593:    private func verifyCode() async throws {
+630:    func verifyWorkspacePanes() async throws {
+694:    func verifyReadingSize() async throws {
+tests/mac-release-smoke.mjs:108:        serial === 1 ? "printf 'ready-%s\\n' terminal | tee proof.txt\r" : "";
+tests/mac-release-smoke.mjs:112:      if (output.includes("ready-terminal")) break;
+tests/mac-release-smoke.mjs:113:      assert(!result.ended && output.length < 65536, "No terminal output");
+tests/mac-release-smoke.mjs:118:      "ready-terminal\n",
+tests/mac-release-smoke.mjs:177:      " CLI, bundled server, navigation, terminal, local Git review and shutdown",
+tests/mac.sh:13:test -d build/Bloodwaffle.app/Contents/Resources/GhosttyKit_GhosttyTerminal.bundle
