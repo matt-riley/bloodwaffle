@@ -5,6 +5,17 @@ const JEV_MODEL: str = "jev-1.14.0"
 
 struct JevBatch { body: str = "", count: u64 = 0 }
 
+// Catch protected paths embedded in prose, including quoted names and
+// common punctuation around a path in an error or instruction.
+fn jev_private(value: str) -> bool {
+    if private_path(value) { return true }
+    let plain = value.replace("\\", "/").replace(":", " ").replace("?", " ").replace("!", " ")
+    for word in shell_words(plain) {
+        if private_path(word) || (word.ends_with(".") && private_path(word[0..word.len()-1])) { return true }
+    }
+    false
+}
+
 // Inspect decoded keys and values, including criteria. A scrubbed approximation
 // isn't what the sender wrote and must never become an outbound request.
 fn jev_safe(node: std.json.DocNode, depth: u64 = 0, credential: str = "") -> bool {
@@ -14,7 +25,7 @@ fn jev_safe(node: std.json.DocNode, depth: u64 = 0, credential: str = "") -> boo
         let seen = std.Map.new<str, bool>()
         while it.next(node) is .Some(entry) {
             let key = entry.key_str()
-            if (!credential.is_empty() && key.contains(credential)) || seen.contains(key) || private_path(key) || !jev_safe(entry.value, depth + 1, credential) { return false }
+            if (!credential.is_empty() && key.contains(credential)) || seen.contains(key) || jev_private(key) || !jev_safe(entry.value, depth + 1, credential) { return false }
             seen.insert(key, true)
         }
     } else if node.is_array() {
@@ -23,7 +34,7 @@ fn jev_safe(node: std.json.DocNode, depth: u64 = 0, credential: str = "") -> boo
             if !jev_safe(child, depth + 1, credential) { return false }
         }
     } else if node.as_str() is .Some(value) {
-        if (!credential.is_empty() && value.contains(credential)) || private_path(value) || value.contains("\u{0}") { return false }
+        if (!credential.is_empty() && value.contains(credential)) || jev_private(value) || value.contains("\u{0}") { return false }
     } else if node.as_bool().is_none() && node.encode() != "null" {
         let .Some(n) = node.as_f64() else { return false }
         if !(n >= -9007199254740991.0 && n <= 9007199254740991.0) { return false }

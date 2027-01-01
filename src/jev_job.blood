@@ -139,7 +139,7 @@ fn jev_receive(mut db: Site, i: u64, mut job: Job, now: u64, allowed: bool) -> b
     true
 }
 
-fn jev_step(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u64) -> bool needs { Native, HostControl, std.sys.Fs } {
+fn jev_step(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u64) -> bool needs { Native, HostControl, std.sys.Clock, std.sys.Fs } {
     let allowed = jev_available(db, job, cfg, epoch, now)
     if job.connection != 0 { return jev_receive(mut db, i, mut job, now, allowed) }
     if !allowed || job.jev.sent || job.decision < 0 {
@@ -174,6 +174,14 @@ fn jev_step(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u6
     job.jev.event = append_event(mut db, i, "jev", job.who, "Ask Jev", "Send once · delivery uncertain · possible charge · usage unknown", now,
         "$JEV_MODEL · ${job.jev.batch.count} question(s) · $audience · ${job.turn}")
     if !job_checkpoint(db, mut job, cfg, .Attempt, now) { return true }
+    // Persistence can block. Recheck elapsed time, the login and the root
+    // identity at the last boundary before releasing the reviewed bytes.
+    job.uptime = monotonic_ms()
+    if active_ms(job) >= job.limits.minutes * 60000 || job.uptime >= job.jev.began + 15000 ||
+        !jev_available(db, job, cfg, epoch, timestamp()) {
+        jev_done(mut db, i, mut job, now, "Access or time expired before transmission. No request sent.", true)
+        return true
+    }
     job.flow.progress = "Asking Jev…"
     job.connection = HostControl.connect(JEV_URL, "Content-Type: application/json\nAuthorization: Bearer ${cfg.jevKey}", job.jev.batch.body)
     if job.connection == 0 { jev_done(mut db, i, mut job, now, "Could not start TypeSafe. No retry.", true) }
