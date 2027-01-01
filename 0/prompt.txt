@@ -1,0 +1,316 @@
+[120] tool exec call: await eval(load('r6'))(`rg -n 'enum.*(api|agent)|\\.modelError|function .*error|function .*Error' web/app.js |head -16;rg -n '(\\.modelError|/error|waiting|response)' tests/browser/attachments.test.mjs | head -12;tail -9 ../mac06a.log|cut -c1-144;rg -n 'model name|10 s|10s|retry' ../141 ../143 |head -8|cut -c1-261`)
+
+[121] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+332:function toast(message, error = false) {
+345:function showError(error) {
+847:function loginError(field, message) {
+1061:function diagnostic(error) {
+1312:function retryStartup(route, error) {
+5325:  if (state.models.length && state.modelError && owner())
+5326:    list += '<p class="error">' + esc(state.modelError) + "</p>";
+5332:          ? state.modelError || "Add a provider to run the agent."
+6100:async function panelError(el, error) {
+7841:function attachmentStatus(text, error = false) {
+8141:      (state.modelError
+8142:        ? '<p class="dim">' + esc(state.modelError) + "</p>"
+34:    const response = await route.fetch();
+36:    await route.fulfill({ response });
+125:      if (this.name === "waiting.txt")
+132:  await dropAttachment(page, "waiting.txt", 256 * 1024);
+153:    "waiting.txt",
+251:  await format.selectOption("openai-responses");
+263:  await format.selectOption("openai-responses");
+509:      const response = apiResponse(page, "edit");
+520:      assert.equal((await response).status(), status);
+698:  const response = apiResponse(page, "prompt");
+700:  const sent = (await response).request().postDataJSON();
+Building for production...
+[1 / 5] WaffleCore
+[2 / 6] WaffleCore
+[6 / 8] NativeIntegration-product
+../143:40:Delay structural loading placeholders for 250 ms, show explanatory text by 3 s, name an actual model wait after 10 s. Keep Retry and pending work reachable. Routine feedback uses a polite status, local Copied for 1.5 s or a 3.5 s nonessential notice. 
+../141:150:- [ ] #194 — **Web + Mac** · Make failures actionable without losing drafts or implying a retry succeeded · P1 / M
+../141:188:**CI integration** — #296 changed how the native integration test is compiled and cached. The rebased stack includes both new Swift inputs in the compiler arguments. Isolated edits to each new source or test changed the key. An unrelated conversation
+../141:194:The preview with #305 and #307 passed 41 build, toolchain and workflow checks and 218 server and related tests with Node 24. [Chromium on #316](https://github.com/matt-riley/bloodwaffle/actions/runs/52799622019/job/163447410879) passed on retry. #320
+../141:200:[WebKit on #351](https://github.com/matt-riley/bloodwaffle/actions/runs/52823925846/job/163518832978) reported an undelivered resize during the access test. Thirty local repeats passed. The Linux package reproduced it in one of twelve runs when a fil
+
+[122] assistant: Agent message from /root/windows06:
+Message Type: FINAL_ANSWER
+Task name: /root
+Sender: /root/windows06
+Payload:
+#193 is staged and ready to integrate. Each local owner window now restores its own frame and split preferences. AppKit shows unsaved work per window and distinguishes duplicate titles with session-local window numbers.
+
+Both packaged smoke paths, all 22 Mac interaction and lifecycle checks, and native files, routes and Git tests passed. A separate AppKit probe verified two-window relaunch and a simulated full-screen transition. [Review evidence](/private/tmp/bw141/windows06-review)
+
+Physical display disconnection, VoiceOver, Full Keyboard Access, system accessibility variants and macOS 26 runtime remain unverified.
+
+[123] tool exec call: await eval(load('p6'))(`*** Update File: src/views.blood
+@@
+ struct Live {
+     turn: str = ""
+     model: str = ""
++    waitingForModel: bool = false
+@@
+             out.live.model = job.model.name.clone()
++            out.live.waitingForModel = job.connection != 0 && !job.stopping && !job.ended
+*** Update File: src/workers.blood
+@@
+-        job.error = provider_detail(job.flow.error, job.model.key)
++        job.error = "Model provider error. " + provider_detail(job.flow.error, job.model.key)
+*** Update File: web/reading.js
+@@
+-    explained = false;
++    model,
++    explained = "";
+@@
+-    explained = false;
++    explained = "";
+@@
+-    const text = slow ? "No reply yet" : label;
++    const text = slow && seconds >= 10 && model ? "Waiting for " + model : slow ? "No reply yet" : label;
+@@
+-    if (slow && !explained) {
+-      explained = true;
++    if (slow && explained !== text) {
++      explained = text;
+@@
+     waiting = !reviewing && !live.tool && !live.partial && !live.progress;
++    model = live.waitingForModel && live.turn && live.model;
+*** Update File: tests/browser/streaming.test.mjs
+@@
+   assert.deepEqual(await page.evaluate(() => window.changes), ["No reply yet"]);
++  await update({ live: { ...original.live, turn: "quiet", model: "local/test", waitingForModel: true } });
++  assert.equal(await page.locator(".liveStep").textContent(), "Waiting for local/test");
+   await update({ live: { ...original.live, turn: "quiet", tool: "read" } });
+*** Update File: web/app.js
+@@
+ function details(text) {
+   return "<details><summary>Technical details</summary>" + esc(text) + "</details>";
+ }
++// Normalise before appending, copying or announcing anything from a provider.
++function prepareRecovery(next) {
++  if (next.modelError && !next.modelError.startsWith("Add a provider")) {
++    next.modelError<truncated omitted_approx_tokens="185" />te the reply. Check Providers before sending again."
++      : "The agent encountered an error. Ask the host for details.";
++    event.providerIssue = true;
++  }
++}
+@@
+   const pending = pendingSends.get(selected);
+@@
+     ". In this tab only. " + button("review-send", "Review message","","","secondary") + details(pending.failure));
++  const failure = state?.events.findLast(event => ["prompt","assistant","error"].includes(event.kind));
++  if (state?.providerIssue || failure?.providerIssue) {
++    const message = state.providerIssue ? state.modelError : "The model provider couldn’t complete the reply.";
++    messages.push(esc(owner() ? message : "The agent is unavailable. Ask the host for help.") +
++      (owner() && connected ? " " + button("providers", "Providers","","","secondary") : "") +
++      (owner() && failure?.providerIssue && failure.detail ? details(failure.detail) : ""));
++  }
+@@
+-    if (next.append)
++    prepareRecovery(next);
++    if (next.append)
+@@
+   const submit = sendActions.querySelector("button[type=submit]");
++  const stop = sendActions.querySelector('[data-act="abort"]');
++  if (stop) stop.disabled = !connected;
+@@
+     case "abort": {
++      if (!connected) return;
+       const turn = JSON.parse(value);
+*** Update File: tests/browser/attachments.test.mjs
+@@
+   await writeFile(path, JSON.stringify(config));
++  const warning = page.locator("#warning");
++  await btn(warning, "Providers").waitFor();
++  assert.match(await warning.innerText(), /unavailable.*environment/i);
++  assert.doesNotMatch(await warning.textContent(), /MISSING/);
+   await page.locator('#actions [data-act="model"]').click();`)
+await eval(load('r6'))(`rg -n 'waitingForModel|struct Live|^ *model,' web/reading.js;tail -12 ../mac06a.log |cut -c1-143;rg -n 'const warning|unavailable.*environment' tests/browser/attachments.test.mjs`)
+
+[124] tool exec result: Script completed
+Wall time 1.2 seconds
+Output:
+
+{}
+169:    model,
+216:    model = live.waitingForModel && live.turn && live.model;
+▶ native integration
+  ✔ native agent turns, tools, plans and attachments (16381.0515ms)
+  ✔ native routes, accounts, widgets and projection (10558.611333ms)
+✔ native integration (16381.931791ms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 72906.572042
+316:  const warning = page.locator("#warning");
+318:  assert.match(await warning.innerText(), /unavailable.*environment/i);
+323:  assert.match(await dialog.innerText(), /unavailable.*environment/i);
+
+[125] tool exec call: await eval(load('poll'))(80772,1000,140);await eval(load('r6'))(`rg -n ' = "[^"]+" \\+ ' src/*.blood|head -6;head -30 tests/browser/streaming.test.mjs;rg -n 'function readingPage|const update =' tests/browser/helpers.mjs|head;rg 'error|challenge' tests/browser/navigation.test.mjs|head -9;rg -n 'function (arm|load|open)|#gate|app.hidden' web/app.js |head -13`)
+
+[126] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{"chunk_id":"3a53a0","wall_time_seconds":0.000011042,"exit_code":0,"original_token_count":91,"output":"Native offline state requests over 500ms 2\n▶ native integration\n  ✔ native agent turns, tools, plans and attachments (16381.0515ms)\n  ✔ native routes, accounts, widgets and projection (10558.611333ms)\n✔ native integration (16381.931791ms)\nℹ tests 2\nℹ suites 1\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 72906.572042\n"}
+src/workers.blood:579:        job.error = "Model provider error. " + provider_detail(job.flow.error, job.model.key)
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { repository, until } from "../fixture.mjs";
+import {
+  agent,
+  browserName,
+  btn,
+  click,
+  saveDocument,
+  toolReview,
+  allowApiFailure,
+  newPage,
+  capture,
+  snap,
+  ownerPage,
+  readingPage,
+  restoreText,
+  browserToken,
+  anotherDevice,
+  apiResponse,
+  prepareProjectChange,
+} from "./helpers.mjs";
+
+test("a streaming turn leaves another client's document intact without repeated rendering", async (t) => {
+  let stream;
+  const { base, api, call } = await agent(t, {
+    onModel({ res }) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+147:export async function readingPage(
+    return route.fulfill({ status: 503, json: { error: "Interrupted load" } });
+      json: { error: "Old credential expired" },
+24:const gate = $("#gate"),
+370:    app.hidden ||
+626:function loadTabDrafts() {
+781:  const notice = $("#gate .error");
+795:  app.hidden = true;
+823:  const first = $("#gate form input, #gate form button");
+826:  $("#gate form").onsubmit = (e) => {
+1298:    app.hidden = false;
+1316:    if (!app.hidden) {
+1379:  if (!app.hidden) {
+1397:    if (app.hidden) retryStartup(route, error);
+1417:  if (state && !app.hidden && !document.hidden)
+4052:async function openAccess(id, render) {
+
+[127] tool exec call: await eval(load('t6'))('src/workers.blood',['job.error = "Model provider error. " + provider_detail(job.flow.error, job.model.key)','job.error = "Model provider error. ${provider_detail(job.flow.error, job.model.key)}"'])
+await eval(load('r6'))(`sed -n '147,183p' tests/browser/helpers.mjs;rg -n 'agent\\.test|native|ts' ../commands06-source.tree; tail -2 ../commands06-final-routes.log`)
+
+[128] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+export async function readingPage(
+  t,
+  initial,
+  reply = "The change is ready.",
+  options = {},
+) {
+  const { base, token, call, done } = await agent(t, {
+    respond: () => ({ text: reply }),
+  });
+  const { id } = await call("prompt", { id: 2, text: "Check the change." });
+  const original = await done(id);
+  const page = await newPage(t, options);
+  page.setDefaultTimeout(6500);
+  await page.addInitScript((token) => {
+    localStorage.setItem("bloodwaffle.auth", token);
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (value) => {
+          window.copied = value;
+        },
+      },
+    });
+  }, token);
+  let snapshot = { ...original, events: initial ?? original.events };
+  await page.route("**/api", async (route) => {
+    const req = route.request().postDataJSON();
+    if (req.op !== "state") return route.continue();
+    if (req.after === snapshot.revision) return route.fulfill({ status: 204 });
+    return route.fulfill({ json: snapshot });
+  });
+  await page.goto(base + "/#" + id);
+  await page.locator("#transcript .committed").waitFor({ state: "attached" });
+  async function update(changes) {
+    snapshot = { ...snapshot, ...changes, revision: snapshot.revision + 1 };
+    const loaded = page.waitForResponse(
+      (response) =>
+        response.url() === base + "/api" &&
+ℹ todo 0
+ℹ duration_ms 19114.335125
+
+[129] tool exec call: await eval(load('p6'))(`*** Update File: tests/browser/streaming.test.mjs
+@@
+-test("a quiet turn explains only the observed delay once and stops timing on completion", async (t) => {
++test("provider faults use a scoped action and only disclose the HTTP status", async (t) => {
++  const { page, original, update } = await readingPage(t);
++  const event = { ...original.events.at(-1), kind: "error", text: "Model provider returned HTTP 401. private-provider-sentinel", detail: "" };
++  await update({events: [event]});
++  const warning = page.locator("#warning");
++  await btn(warning, "Providers").waitFor();
++  await warning.getByText("Technical details").click();
++  assert.match(await warning.innerText(), /HTTP 401/);
++  assert.equal(await btn(warning,"Retry connection").count(),0);
++  await update({events:[event,{...event,id:event.id+1,kind:"message",text:"A team update"}]});
++  await btn(warning, "Providers").waitFor();
++  assert.doesNotMatch(await page.locator("body").textContent(),/private-provider-sentinel/);
++  await update({events:original.events});
++  await warning.waitFor({state:"hidden"});
++});
++
++test("a quiet turn explains only the observed delay once and stops timing on completion", async (t) => {`)
+await eval(load('local'))(load('toolenv')+`cd ../recovery06 && (blood check && blood lint && npm run build && blood test && blood test --release) >../server06b.log 2>&1; ok=$?;tail -9 ../server06b.log | cut -c1-170;exit $ok`)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=\"$HOME/.local/share/mise/installs/node/24/bin:$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.28:$PATH\"; cd ../recovery06 && (blood check && blood lint && npm run build && blood test && blood test --release) >../server06b.log 2>&1; ok=$?;tail -9 ../server06b.log | cut -c1-170;exit $ok"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use local Blood and Swift caches, disposable loopback test servers and test browsers to validate batch 06?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
