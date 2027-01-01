@@ -1,0 +1,365 @@
+[122] tool exec call: await eval(load('c'))('cat tests/mac-interactions.mjs','rg -n -C4 "verifyRequestReview|verifyComposer|verifyWorkspacePanes|sheet\\.press" mac/Swift/App/BundleInteraction.swift','rg -n -C2 "Coordinator|firstResponder|onChange\\(of: store.focusComposer" mac/Swift/Views/Composer.swift mac/Swift/Views/PromptEditor.swift')
+
+[123] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+// Each case gets its own extracted app process, actual local Blood server,
+// empty home and synthetic provider. An app failure only ends that case.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
+import { agent, repository, until } from "./fixture.mjs";
+
+const mac = resolve("build/Bloodwaffle.app/Contents/MacOS");
+const executable = join(mac, "bloodwaffle-server");
+
+async function interact({ dir, folder, base }, scenario, id = 2) {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ["tests/mac-smoke.mjs", join(mac, "Bloodwaffle"), "--interaction"],
+    {
+      timeout: 75000,
+      killSignal: "SIGKILL",
+      env: {
+        HOME: dirname(dir),
+        TMPDIR: dirname(dir),
+        PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        BLOODWAFFLE_DIR: await realpath(dir),
+        BLOODWAFFLE_FOLDER: await realpath(folder),
+        BLOODWAFFLE_PORT: new URL(base).port,
+        BLOODWAFFLE_SMOKE_INTERACTION: scenario,
+        BLOODWAFFLE_SMOKE_SELECTION: String(id),
+      },
+    },
+  );
+  assert(
+    stdout.includes("Desktop interaction passed " + scenario),
+    scenario + " never reached the expected result",
+  );
+}
+
+test("Workspace shows a mixed reply and keeps the selected draft through conversation text size changes", async (t) => {
+  const site = await agent(t, {
+    executable,
+    respond: () => ({
+      text: [
+        "> Keep the release notes while checking the archive.",
+        "- [x] Read the samples\n- [ ] Rebuild the test project",
+        "Check eac<truncated omitted_approx_tokens="3351" />      if window?.firstResponder === self && handleSend(event) { return true }
+mac/Swift/Views/PromptEditor.swift-98-        return super.performKeyEquivalent(with: event)
+mac/Swift/Views/PromptEditor.swift-99-    }
+--
+mac/Swift/Views/PromptEditor.swift-129-    private var size: CGFloat { bodySize * textSize.scale }
+mac/Swift/Views/PromptEditor.swift-130-
+mac/Swift/Views/PromptEditor.swift:131:    func makeCoordinator() -> Coordinator { Coordinator(self) }
+mac/Swift/Views/PromptEditor.swift-132-
+mac/Swift/Views/PromptEditor.swift-133-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+--
+mac/Swift/Views/PromptEditor.swift-141-    }
+mac/Swift/Views/PromptEditor.swift-142-
+mac/Swift/Views/PromptEditor.swift:143:    final class Coordinator: NSObject, NSTextViewDelegate {
+mac/Swift/Views/PromptEditor.swift-144-        var parent: PromptEditor
+mac/Swift/Views/PromptEditor.swift-145-        var updating = false
+--
+mac/Swift/Views/PromptEditor.swift-208-    }
+mac/Swift/Views/PromptEditor.swift-209-
+mac/Swift/Views/PromptEditor.swift:210:    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+mac/Swift/Views/PromptEditor.swift-211-        guard let view = scroll.documentView as? PromptText else { return }
+mac/Swift/Views/PromptEditor.swift-212-        if coordinator.parent.focus.view === view { coordinator.parent.focus.view = nil }
+--
+mac/Swift/Views/Composer.swift-180-        }
+mac/Swift/Views/Composer.swift-181-        .task(id: query) { await suggestions.update(query, store: store) }
+mac/Swift/Views/Composer.swift:182:        .onChange(of: store.focusComposer) { focus.request(after: store.draft?.text) }
+mac/Swift/Views/Composer.swift-183-        .onDisappear { suggestions.cancel() }
+mac/Swift/Views/Composer.swift-184-        .disabled(store.busy || store.offline != nil)
+
+[124] tool exec call: await eval(load('wait'))(24712)
+
+[125] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"9dc613","wall_time_seconds":5.003145333,"session_id":24712,"original_token_count":0,"output":""}
+
+[126] tool exec call: await eval(load('c'))('sed -n "260,365p;549,607p" mac/Swift/App/BundleInteraction.swift','rg -n "func verify|func key|func press|frame|sheet" mac/Swift/App/BundleInteraction.swift | head -90','rg -n "agent\\(" -A80 tests/fixture.mjs')
+
+[127] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+
+private extension BundleInteraction {
+    func verifyRequestReview() async throws {
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+        store.draft?.text = "Keep this draft"
+        try await wait("Collaborator request missing.") {
+            store.detail?.pendingRequest?.name == "Reviewer" && find("reviewRequest", in: window.contentView) != nil
+        }
+        guard let request = store.detail?.pendingRequest, let prompt = control(PromptText.self, in: window.contentView),
+              window.makeFirstResponder(prompt) else { throw ClientError.malformed }
+        try await press("reviewRequest")
+        try await wait("The run request did not open with its evidence and action.") {
+            find("requestEvidence", in: window.attachedSheet?.contentView) != nil &&
+                find("approveRequest", in: window.attachedSheet?.contentView) != nil
+        }
+        // A second reviewer may resolve the request while this sheet is open.
+        _ = try await store.api.perform(Command(op: "dismiss", id: store.selection, subject: request.id))
+        store.refresh()
+        try await wait("A resolved request still displayed a run action or the old evidence.") {
+            store.detail?.pendingRequest == nil && find("requestEvidence", in: window.attachedSheet?.contentView) == nil &&
+                find("approveRequest", in: window.attachedSheet?.contentView) == nil && store.draft?.text == "Keep this draft"
+        }
+    }
+
+    func pressReturn(_ flags: NSEvent.ModifierFlags = [], repeated: Bool = false) throws {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+ <truncated omitted_approx_tokens="2972" />sync throws {
+452:        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+485:            let frame = view.convert(view.bounds, to: clip)
+486:            return clip.bounds.intersects(frame) ? frame.minY - clip.bounds.minY : nil
+497:        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+517:    private func verifyCode() async throws {
+540:        let plain = NSTextView(frame: .zero)
+551:    func verifyWorkspacePanes() async throws {
+577:        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1440, height: 900)), display: true)
+585:        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 810, height: 520)), display: true)
+604:        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 1190, height: 780)), display: true)
+615:    func verifyReadingSize() async throws {
+666:    func verifyDocument(id: UInt64) async throws {
+718:    func verifySplit(id: UInt64, folder: String) async throws {
+
+313:export async function agent(t, options) {
+314-  const fixture = await setup(t, options);
+315-  const { api, link } = fixture;
+316-  const { token } = await api("", { op: "join", kind: "owner", token: link });
+317-  const call = (op, opts = {}) => api(token, { op, ...opts });
+318-  const done = (id) =>
+319-    until(async () => {
+320-      const s = await call("state", { id });
+321-      return !s.rows.find((r) => r.id === id)?.running && s;
+322-    });
+323-  return { ...fixture, call, token, done };
+324-}
+325-
+326-export async function until(f, timeout = 15000) {
+327-  const end = Date.now() + timeout;
+328-  while (Date.now() < end) {
+329-    const r = await f();
+330-    if (r) return r;
+331-    await delay(90);
+332-  }
+333-  throw new Error("Timed out waiting for state");
+334-}
+
+[128] tool exec call: await eval(load('wait'))(94039)
+
+[129] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"5c8c6c","wall_time_seconds":5.003801916,"session_id":94039,"original_token_count":15,"output":"[155 / 169] GhosttyTerminal\n[162 / 170] WaffleUI\n"}
+
+[130] tool exec call: await eval(load('wait'))(24712)
+
+[131] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"8dbed8","wall_time_seconds":5.003143541,"session_id":24712,"original_token_count":0,"output":""}
+
+[132] tool exec call: await eval(load('patch'))(`*** Begin Patch
+*** Update File: @/mac/Swift/App/BundleInteraction.swift
+@@
+         case "requestReview": try await verifyRequestReview()
++        case "planReview": try await verifyPlanReview()
+@@
+ private extension BundleInteraction {
++    func verifyPlanReview() async throws {
++        window.alphaValue = 0
++        window.ignoresMouseEvents = true
++        window.orderBack(nil)
++        func resize(_ width: CGFloat, _ height: CGFloat) {
++            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: width, height: height)), display: true)
++        }
++        resize(810, 520)
++        let draft = "Keep my discussion"
++        store.draft?.text = draft
++        try await wait("Plan route unavailable.") {
++            find("reviewPlan", in: window.contentView) != nil && store.detail?.planDocument?.version == 2
++        }
++        guard let prompt = control(PromptText.self, in: window.contentView), window.makeFirstResponder(prompt)
++        else { throw ClientError.malformed }
++        let selection = NSRange(location: 1, length: 3)
++        prompt.setSelectedRange(selection)
++        try await press("reviewPlan")
++        try await wait("The compact plan did not expose both revision and source controls.") {
++            find("plan", in: window.contentView) != nil && find("planSource", in: window.contentView) != nil &&
++                find("planCompare", in: window.contentView) != nil && find("planReview", in: window.contentView) != nil
++        }
++        try await press("planSource")
++        resize(1190, 780)
++        try await wait("The plan and conversation did not share the work area.") {
++            find("plan", in: window.contentView) != nil && find("conversation", in: window.contentView) != nil
++        }
++        try await press("planReview")
++     <truncated omitted_approx_tokens="282" />Repeat: false,
++              keyCode: 53) else { throw ClientError.malformed }
++        sheet.sendEvent(escape)
++        try await wait("Escape did not return to the current plan.") {
++            window.attachedSheet == nil && store.planReview == nil && store.currentPlan?.current?.version == 3
++        }
++        try await press("closePlan")
++        try await wait("Closing the plan lost the discussion draft or selection.") {
++            store.planPane == nil && window.firstResponder === prompt && prompt.selectedRange() == selection &&
++                prompt.string == draft && store.draft?.text == draft
++        }
++    }
++
+     func verifyRequestReview() async throws {
+*** Update File: @/tests/mac-interactions.mjs
+@@
+-test("ApprovalView approves exactly one harmless fixture command", async (t) => {
++test("Plan review keeps the draft and invalidates a changed revision", async (t) => {
++  const site = await agent(t, {
++    executable,
++    respond: () => ({ text: "# Release\\n## Verification\\n- Check v1" }),
++  });
++  const { id } = await site.call("plan", { id: 2, text: "Plan the release" });
++  const state = await site.done(id);
++  const document = state.actions.find((action) => action.op === "open").id;
++  await site.call("edit", {
++    id: document,
++    version: 1,
++    text: "# Release\\n## Verification\\n- Check v2",
++  });
++  await interact(site, "planReview", id);
++  const after = await site.done(id);
++  assert.equal(after.rows.find((row) => row.id === document).version, 3);
++  assert.equal(after.status, "Planning · Read-only tools");
++  assert.equal(after.events.some((event) => event.text.includes("Approved plan")), false);
++  assert.equal(after.events.some((event) => event.text === "Keep my discussion"), false);
++});
++
++test("ApprovalView approves exactly one harmless fixture command", async (t) => {
+*** End Patch`)
+
+[133] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{}
+
+[134] tool exec call: await eval(load('wait'))(94039)
+
+[135] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"f6c2d3","wall_time_seconds":0.000006917,"exit_code":1,"original_token_count":260,"output":"[165 / 172] WaffleUI\n[172 / 172] WaffleUI-product\nBuild complete! (50.35 secs)\nVerified Ghostty 5123a918e0fcac363bbeeb8fbb906a72eaa7a6d8 XCFramework SHA-256 912230b02123410c73223bfbc200bcd6e25f2de3aeb7a234d23dfa02c6df7ae1\nok: built desktop.main -> ../build/bundle.eKlPGM/Bloodwaffle.app/Contents/MacOS/Bloodwaffle\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>com.apple.actool.compilation-results</key>\n\t<dict>\n\t\t<key>output-files</key>\n\t\t<array>\n\t\t\t<string>/private/tmp/bw141/macplan03/build/bundle.eKlPGM/icon/Info.plist</string>\n\t\t\t<string>/tmp/bw141/macplan03/build/bundle.eKlPGM/icon/Assets.car</string>\n\t\t\t<string>/tmp/bw141/macplan03/build/bundle.eKlPGM/icon/Bloodwaffle.icns</string>\n\t\t</array>\n\t</dict>\n</dict>\n</plist>\nbuild/bundle.eKlPGM/Bloodwaffle.app/Contents/Info.plist: OK\ncp: web/vendor/LICENSE-xterm: No such file or directory\ncp: web/vendor/LICENSE-fit: No such file or directory\n"}
+
+[136] tool exec call: await eval(load('c'))('cat package.json','cat scripts/assets.mjs','ls -l web/vendor','rg -n "module|provider|agent" tests/fixture.mjs | head -40')
+
+[137] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{
+  "name": "bloodwaffle-web",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "description": "Locally served terminal assets and integration tests for Bloodwaffle",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "build": "node scripts/build.mjs",
+    "build:mac": "sh scripts/mac.sh --build-cli",
+    "test:browser": "node --test tests/browser.mjs",
+    "format:check": "prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' package.json",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "devDependencies": {
+    "@actions/expressions": "0.3.62",
+    "playwright": "1.63.0",
+    "prettier": "3.10.3",
+    "yaml": "2.9.1"
+  }
+}
+
+import { copyFile, mkdir } from "node:fs/promises";
+await mkdir("web/vendor", { recursive: true });
+for (const [file, name] of [
+  ["xterm/lib/xterm.js", "xterm.js"],
+  ["xterm/css/xterm.css", "xterm.css"],
+  ["addon-fit/lib/addon-fit.js", "fit.js"],
+  ["xterm/LICENSE", "LICENSE-xterm"],
+  ["addon-fit/LICENSE", "LICENSE-fit"],
+])
+  await copyFile("node_modules/@xterm/" + file, "web/vendor/" + name);
+
+ls: web/vendor: No such file or directory
+
+175:  const provider = await listen(model);
+178:  const providerBase = "http://127.0.0.1:" + provider + "/v1";
+184:        providers: {
+186:            baseUrl: "http://127.0.0.1:" + provider + "/v1",
+309:    providerBase,
+313:export async function agent(t, options) {
+
+[138] tool exec call: await eval(load('run'))('npm run assets')
+
+[139] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+{"chunk_id":"eb6e36","wall_time_seconds":0.006446834,"exit_code":0,"original_token_count":16,"output":"npm notice run assets\nnpm notice run node scripts/assets.mjs\n"}
+
+[140] tool exec call: await eval(load('pack'))()
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c84e-40ea-7f13-90a9-efa06ff3985f
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "env -u BW_SWIFT_CACHE BW_BINARY=/private/tmp/bw141/macplan03/build/bloodwaffle sh scripts/mac.sh"
+  ],
+  "cwd": "/private/tmp/bw141/macplan03",
+  "environment_id": "local",
+  "justification": "May I build and sign the isolated #172 test app with the pinned Swift package dependencies and local server copy?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
