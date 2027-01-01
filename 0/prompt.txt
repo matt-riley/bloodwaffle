@@ -1,0 +1,191 @@
+[19] tool send_message call: {"target":"/root/edit04","message":"REDACTED"}
+
+[20] tool exec call: await eval(load('runner'))(['sed -n "240,385p" mac/Swift/Models/Workspace.swift','cat mac/Swift/Models/PromptCompletion.swift | head -65','rg -n "ProjectReview|review =|review:" mac/Swift/Views/Conversation.swift','head -65 mac/Swift/Models/WorkspaceLayout.swift','sed -n "304,352p" mac/Swift/App/Application.swift','rg -n "insert reference|Insert reference|insertReference|reference" web -g "*.js" | head -35','rg -n "native-integration|NATIVE|native-build|fixture" tests/native.mjs | head -45','ls -d build mac/.build node_modules','sed -n "1,140p" mac/Swift/Models/GitSync.swift'])
+
+[21] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+    case followUp = "Queue follow-up"
+    var isRequest: Bool { self == .request || self == .requestPlan }
+    var duringTurn: Bool { self == .steer || self == .followUp }
+}
+
+struct Draft: Equatable {
+    let id = UUID()
+    var attachments: [PromptAttachment] = []
+    var attachmentTarget: AttachmentTarget?
+    var text = ""
+    var plan: PlanAction?
+    var needsPlanReview = false
+    var needsAttachmentReview = false
+    var audience: Audience
+    var targetTurn: String?
+    private(set) var selectedModel: String?
+    private(set) var selectedThinking: String?
+    private var savedModel, savedThinking: String
+    var model: String {
+        get { selectedModel ?? savedModel }
+        set { selectedModel = newValue }
+    }
+    var thinking: String {
+        get { selectedThinking ?? savedThinking }
+        set { selectedThinking = newValue }
+    }
+
+    mutating func refreshSettings(model: String, thinking: String) {
+        savedModel = model
+        savedThinking = thinking
+    }
+
+    // Machine access can change while the author still has permission to
+    // write here. Retain the text and audience, discard machine-only data.
+    func withoutMachineAccess(_ state: Snapshot) -> Draft {
+        var retained = Draft(state)
+        retained.audience = audience
+        retained.text = text
+        retained.needsPlanReview = needsPlanReview || plan != nil
+        retained.needsAttachmentReview = needsAttachmentReview || !attachments.isEmpty
+        return retained
+    }
+
+    func deliveryProblem(in state: Snapshot) -> String? {
+        if audience.isRequest && !state.canRequest { return "Your access changed. Review the destination before sending." }
+        if audience.isRequest && !attachments.isEmpty { return "Remove attachments before requesting a run." }
+        if (audienc<truncated omitted_approx_tokens="4180" />      case .rename(let branch):
+            if branch.remote != nil { return "Only local branches can be renamed." }
+        case .checkout(let branch), .track(let branch):
+            guard let target = branch.target else { return "Select a remote branch." }
+            if case .track = action {
+                if current == nil { return "Switch to a local branch to set its upstream." }
+                if upstream == target { return "Already tracking this branch." }
+            }
+        case .fetch(let remote):
+            if remote.fetch == nil { return "Choose a remote with a single supported fetch URL." }
+        case .pull(let remote):
+            guard current != nil, let upstream, upstream.remote.utf8.elementsEqual(remote.name.utf8) else {
+                return "Select the upstream remote or choose a remote branch and set it as upstream."
+            }
+            if remote.fetch == nil { return "This remote has no supported fetch URL." }
+        case .push(let remote):
+            if current == nil { return "Switch to a local branch with a commit before pushing." }
+            if remote.push == nil { return "Pushing requires a single supported destination and a non-mirror remote." }
+        }
+        if action.updatesFiles {
+            if drafts { return "Save or close unsaved project drafts in all windows first." }
+            if trackedChanges { return "Commit the staged and modified files before switching or pulling." }
+        }
+        return nil
+    }
+}
+
+enum GitSyncAction: Sendable {
+    case create, addRemote
+    case switchTo(GitBranch), rename(GitBranch), delete(GitBranch)
+    case checkout(GitBranch), track(GitBranch)
+    case fetch(GitRemote), pull(GitRemote), push(GitRemote)
+
+    var branch: GitBranch? {
+        switch self {
+        case .switchTo(let b), .rename(let b), .delete(let b), .checkout(let b), .track(let b): b
+
+[22] tool exec call: await eval(load('runner'))(['head -65 tests/NativeIntegration.swift','head -38 mac/Swift/Views/Conversation.swift','sed -n "100,160p" mac/Swift/Views/ChangesView.swift','rg -n "func .*Change|func changes|patchTruncated|patchCursor" mac/Swift/Services','rg -n "showFiles|showChanges|showingPane" tests/*.swift','rg -n "native-integration|native.mjs|build:mac|native-integration" ../*.sh | head -40','rg -n "git|patch|hunk|diff" mac/Swift/Views/ToolCallView.swift','rg -n "func .*Draft|current|canReview|canWrite" mac/Swift/Models/Workspace.swift | head -45','sed -n "170,230p" mac/Swift/Stores/WorkspaceStore.swift'])
+
+[23] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+import Foundation
+import AppKit
+
+@main @MainActor
+struct NativeIntegration {
+    static func main() async throws {
+        let scenario = CommandLine.arguments.dropFirst().first
+        if scenario == "--request-contract" {
+            try encodeRequests()
+            return
+        }
+        if scenario == "--connections", let link = readLine() {
+            try await verifyConnections(link)
+            return
+        }
+        let key = String(repeating: "a", count: 64)
+        precondition(WorkspaceAPI(link: "REDACTED") == nil)
+        precondition(WorkspaceAPI(link: "http://127.0.0.1:REDACTED/#owner=short") == nil)
+        guard let link = readLine(), let api = WorkspaceAPI(link: link) else { exit(1) }
+        try await api.signIn()
+        if let scenario {
+            guard let folder = readLine() else { exit(1) }
+            switch scenario {
+            case "--suggestions":
+                try await verifySuggestions(api: api, project: folder)
+            case "--git-changes":
+                _ = NSApplication.shared
+                try await verifyGitChanges(api: api, project: folder)
+            case "--git-sync":
+                _ = NSApplication.shared
+                try await verifyGitSync(api: api, project: folder)
+            default:
+                exit(1)
+            }
+            return
+        }
+        let store = WorkspaceStore(api: api)
+        defer { store.close() }
+        func wait(_ label: String, until condition: () -> Bool) async throws {
+            for _ in 0..<150 {
+                if condition() { return }
+                if store.error != nil || store.offline != nil { break }
+                try await Task.sleep(for: .milliseconds(80))
+            }
+            throw ClientError.rejected("Failed: \(label<truncated omitted_approx_tokens="2333" />       stored[id]?.text.utf8.elementsEqual(draft.text.utf8) != true)
+        }
+    }
+
+    func setConversationRecovery(_ enabled: Bool) {
+        guard api.localOwner, snapshot?.who == 1, let messages else { return }
+        messages.setEnabled(enabled)
+        if enabled {
+            updateConversationRecovery()
+            recoveryChanged?()
+        }
+        messages.flush()
+        workspaceChanged?()
+    }
+
+    func updateConversationRecovery() {
+        guard api.localOwner, snapshot?.who == 1, messages?.enabled == true else { return }
+        for (item, value) in drafts { messages?.record(value, in: windowID, item: item) }
+    }
+
+    func discardComposer() {
+        guard !busy, !navigating else { return }
+        draft = nil
+    }
+
+    func discardMessages() {
+        messages?.forget(windowID)
+        drafts.removeAll()
+        pendingSends.removeAll()
+    }
+
+    private func restoreConversation(_ state: Snapshot) {
+        guard api.localOwner, let messages, state.who == 1, messages.enabled else { return }
+        messages.restrict(to: state)
+        guard let item = state.current, item.canWrite, drafts[item.id] == nil,
+              let copy = messages.copies(for: windowID)[item.id],
+              copy.audience == .team || state.work else { return }
+        var restored = Draft(state)
+        restored.text = copy.text
+        restored.audience = copy.audience
+        // Never reconstruct a plan revision or grant approval on relaunch.
+        restored.needsPlanReview = copy.planning
+        restored.needsAttachmentReview = copy.hadAttachments == true
+        drafts[item.id] = restored
+    }
+
+    func openTerminal() {
+        guard let state = detail, state.canReview, !closed, offline == nil else { return }
+        closeTerminal()
+        terminal = TerminalSession(api: api, id: state.selected, folder: state.folder, instance: instance)
