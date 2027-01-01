@@ -66,7 +66,10 @@ struct ReviewFile {
     from: u32 = 0
 }
 
-struct ReviewListing { files: Vec<ReviewFile> = [], excluded: u64 = 0, truncated: bool = false }
+struct ReviewListing {
+    files: Vec<ReviewFile> = [], excluded: u64 = 0, truncated: bool = false
+    rules: ReviewRules = ReviewRules {}
+}
 
 fn stale_review() -> Problem {
     conflict("Stale comparison. The changes or review settings moved on. Call review_changes without arguments for a fresh listing.")
@@ -103,6 +106,8 @@ struct ReviewRules {
     head: walk.Ignore = walk.Ignore.empty()
     seen: std.Map<str, bool> = std.Map.new<str, bool>()
     blocked: Vec<str> = []
+    exclude: Stamp = Stamp { path: "", hash: "" }
+    stamps: std.Map<str, Vec<Stamp>> = std.Map.new<str, Vec<Stamp>>()
 }
 
 priv fn head_rules(mut rules: ReviewRules, mut store: git.object.Store, tree: Option<git.Oid>, file: str, folder: str) -> bool needs { std.sys.Fs } fails { Problem } {
@@ -120,8 +125,11 @@ priv fn head_rules(mut rules: ReviewRules, mut store: git.object.Store, tree: Op
 priv fn load_rules(mut rules: ReviewRules, root: str, mut store: git.object.Store, tree: Option<git.Oid>, folder: str) needs { std.sys.Fs } fails { Problem } {
     if rules.seen.get(folder) ?? false { return }
     rules.seen.insert(folder.clone(), true)
+    let stamps: Vec<Stamp> = []
     for name in [".gitignore", ".ignore"] {
         let file = if folder.is_empty() { name.clone() } else { "$folder/$name" }
+        // Stamp before reading. Absence counts, since a new file can exclude.
+        stamps.push(Stamp { path: "$root/$file", hash: review_stat("$root/$file") })
         match try std.sys.Fs.lstat("$root/$file") {
             .Ok(stat) => {
                 if !(stat.kind is .File) || !read_ignore(mut rules.work, "$root/$file", folder) { rules.blocked.push(folder.clone()) }
@@ -130,6 +138,27 @@ priv fn load_rules(mut rules: ReviewRules, root: str, mut store: git.object.Stor
         }
         if !head_rules(mut rules, mut store, tree, file, folder)? { rules.blocked.push(folder.clone()) }
     }
+    rules.stamps.insert(folder.clone(), stamps)
+}
+
+// Every ignore file that decided whether these paths could be shown. Limit
+// the work the request thread must repeat when it consumes the result.
+priv fn rule_stamps(rules: ReviewRules, prefix: str, files: Vec<ReviewFile>) -> Vec<Stamp> fails { Problem } {
+    let out: Vec<Stamp> = [rules.exclude.clone()]
+    let known = std.Map.new<str, bool>()
+    for file in files {
+        let parts = "$prefix${file.path}".split("/")
+        let folder = ""
+        for part in parts {
+            if !(known.get(folder) ?? false) {
+                known.insert(folder.clone(), true)
+                for stamp in rules.stamps.get(folder) ?? [] { out.push(stamp.clone()) }
+                if out.len() > 8192 { fail no_comparison("the changes span too many folders.") }
+            }
+            folder = if folder.is_empty() { part.clone() } else { "$folder/$part" }
+        }
+    }
+    out
 }
 
 priv fn rule_excluded(mut rules: ReviewRules, root: str, mut store: git.object.Store, tree: Option<git.Oid>, path: str) -> bool needs { std.sys.Fs } fails { Problem } {
@@ -148,6 +177,7 @@ priv fn rule_excluded(mut rules: ReviewRules, root: str, mut store: git.object.S
 
 priv fn exclude_rules(mut rules: ReviewRules, repo: git.Repo) needs { std.sys.Fs } fails { Problem } {
     let file = "${repo.common_dir}/info/exclude"
+    rules.exclude = Stamp { path: file.clone(), hash: review_stat(file) }
     match try std.sys.Fs.lstat(file) {
         .Ok(stat) => {
             if !(stat.kind is .File) || !read_ignore(mut rules.work, file, "") || !read_ignore(mut rules.head, file, "") {
@@ -192,6 +222,7 @@ priv fn list_changes(repo: git.Repo, root: str, prefix: str, mut store: git.obje
             out.files.push(ReviewFile { path: rel, status, version, old, from })
         }
     }
+    out.rules = rules
     out
 }
 
@@ -199,6 +230,31 @@ priv fn review_text(bytes: Vec<u8>) -> str fails { Problem } {
     if bytes.len() > 262144 { fail no_patch("the file exceeds 256 KiB.") }
     if std.bytes.find_byte_opt(bytes.view_of(), 0u8).is_some() { fail no_patch("this is a binary file.") }
     std.text.from_utf8(bytes) ?? fail no_patch("the file is not UTF-8 text.")
+}
+
+priv fn edge_mark(b: u8) -> bool { b > 32 && b < 127 && !std.text.is_ascii_alnum(b) }
+
+// Drop the quotes or punctuation around a value, which the other version may
+// not repeat. A cookie or header also holds values that can move on their own.
+priv fn add_hidden(raw: str, mut out: Vec<str>) {
+    let value = raw.trim()
+    if value.is_empty() { return }
+    let bytes: [u8] = value
+    let start: u64 = 0
+    let end = bytes.len
+    while start < end && edge_mark(bytes[start]) { start += 1 }
+    while end > start && edge_mark(bytes[end-1]) { end -= 1 }
+    let inner = if start == end { value.clone() } else { value[start..end].clone() }
+    if !out.contains(inner) { out.push(inner) }
+    let from = start
+    for i in start..end + 1 {
+        if i < end && !std.text.is_ascii_space(bytes[i]) && !std.bytes.of_str("=;,:&\"'").contains(bytes[i]) { continue }
+        if i - from >= 8 {
+            let part = value[from..i].clone()
+            if !out.contains(part) { out.push(part) }
+        }
+        from = i + 1
+    }
 }
 
 // Collect the exact text hidden on each line. The other version may contain
@@ -226,8 +282,7 @@ priv fn hidden_values(raw: str, safe: str, mut out: Vec<str>) -> bool {
                 end = before[i].find_from(marks[j], at) ?? return false
             } else { continue }
             if end < at { return false }
-            let value = before[i][at..end].trim()
-            if !value.is_empty() && !out.contains(value) { out.push(value) }
+            add_hidden(before[i][at..end], mut out)
             if out.len() > 256 { return false }
             at = std.num.min(before[i].len(), end + marks[j].len())
         }
@@ -235,13 +290,9 @@ priv fn hidden_values(raw: str, safe: str, mut out: Vec<str>) -> bool {
     true
 }
 
+// A short value can hide ordinary lines too. Showing less is the safe error.
 priv fn hides_value(line: str, values: Vec<str>) -> bool {
-    let text = line.trim()
-    for value in values {
-        if text == value { return true }
-        if value.len() >= 8 { if line.contains(value) { return true } }
-        else if value.len() >= 4 && contains_phrase(line, value) { return true }
-    }
+    for value in values { if line.contains(value) { return true } }
     false
 }
 
@@ -334,8 +385,8 @@ priv fn review_bytes(a: ReviewInput, file: ReviewFile, mut store: git.object.Sto
         old = store.read_blob(id) ?? fail no_patch("the HEAD version cannot be read.")
     }
     let new: Vec<u8> = []
+    let disk = "${a.base}/${file.path}"
     if file.version != "missing" {
-        let disk = "${a.base}/${file.path}"
         match try std.sys.Fs.read_regular_bounded_nofollow(disk, 262144) {
             .Ok(data) => new = std.bytes.Bytes.into_vec(move data)
             .Err(_) => {
@@ -344,8 +395,9 @@ priv fn review_bytes(a: ReviewInput, file: ReviewFile, mut store: git.object.Sto
                 fail no_patch("the working tree file cannot be read.")
             }
         }
-        if git_file_version(disk, a.dir) != file.version { fail stale_review() }
     }
+    // Includes a deleted file that someone has since recreated.
+    if git_file_version(disk, a.dir) != file.version { fail stale_review() }
     (old, new)
 }
 
@@ -380,7 +432,8 @@ fn inspect_changes(n: std.json.DocNode, opts: Settings, dir: str, task: str, can
     let listing = list_changes(repo, root, prefix, mut store, tree, input, cancelled)?
     check_cancelled(cancelled)?
 
-    let bytes = std.num.min(REVIEW_PAGE_BYTES, opts.coding.maxBytes) - 2048
+    // The transcript must keep everything the model receives.
+    let bytes = std.num.min(EVENT_BYTES, opts.coding.maxBytes) - 2048
     let count = std.num.min(opts.coding.maxLines, 100000u64) - 12
     let stamp = "${q(task)}${q(base)}$identity/HEAD:worktree/${first.identity}/${first.head}/${first.index}/${first.branch}/${first.operation}/$bytes/$count/${listing.excluded}/${listing.truncated}"
     for file in listing.files { stamp.push("${q(file.path)}${q(file.status)}${file.version}/${file.from}") }
@@ -395,16 +448,20 @@ fn inspect_changes(n: std.json.DocNode, opts: Settings, dir: str, task: str, can
     let out = "Comparison · $source to working tree, staged and unstaged combined"
     if wanted.is_empty() {
         list_page(mut out, listing, page, bytes, count, digest, !prefix.is_empty())?
+        for stamp in rule_stamps(listing.rules, prefix, listing.files)? { stamps.push(stamp.clone()) }
     } else {
         let found: Option<ReviewFile> = for file in listing.files { if file.path == wanted { break .Some(file.clone()) } } else { .None }
         // Use one answer for private, ignored, outside and missing paths.
         let .Some(file) = found else { fail invalid("That path is not available in the current listing. Choose a listed path.") }
+        for stamp in rule_stamps(listing.rules, prefix, [file.clone()])? { stamps.push(stamp.clone()) }
         let disk = "$base/${file.path}"
         stamps.push(Stamp { path: disk.clone(), hash: review_stat(disk) })
         let (old, new) = review_bytes(input, file, mut store)?
         check_cancelled(cancelled)?
         let patch = safe_patch(review_text(old)?, review_text(new)?)?
-        let to = if file.version == "missing" { 0u32 } else { worktree_mode(repo, "$prefix${file.path}", "$base/${file.path}")? }
+        let to = if file.version == "missing" { 0u32 } else {
+            provide { ReviewIndex(repo.index_path(), store.format) } { worktree_mode(repo, "$prefix${file.path}", disk)? }
+        }
         patch_text(mut out, file, patch, to, page, cursor, digest, bytes, count)?
     }
     let fresh = git_snapshot(repo, store.format)?
@@ -438,7 +495,7 @@ priv fn list_page(mut out: str, listing: ReviewListing, start: u64, bytes: u64, 
 }
 
 priv fn mode_name(mode: u32) -> str {
-    if mode == 0 { "none" } else if mode & 64 != 0 { "executable" } else { "regular" }
+    if mode & 64 != 0 { "executable" } else { "regular" }
 }
 
 priv fn patch_text(mut out: str, file: ReviewFile, patch: SafePatch, to: u32, page: u64, cursor: str, digest: str, bytes: u64, count: u64)
@@ -450,7 +507,8 @@ priv fn patch_text(mut out: str, file: ReviewFile, patch: SafePatch, to: u32, pa
         if given != token || page >= starts.len() { fail stale_review() }
     }
     out.push("\n${file.status} ${q(file.path)}")
-    if file.from != 0 && to != 0 && mode_name(file.from) != mode_name(to) { out.push(" · mode ${mode_name(file.from)} to ${mode_name(to)}") }
+    if file.from == 0 || to == 0 { out.push(" · mode ${mode_name(file.from | to)}") }
+    else if mode_name(file.from) != mode_name(to) { out.push(" · mode ${mode_name(file.from)} to ${mode_name(to)}") }
     if patch.masked { out.push("\nPrivate values are masked in both versions. Changes inside masked text are not shown.") }
     if patch.lines.is_empty() {
         out.push(if patch.masked { "\nIncomplete patch. The only text differences are masked." } else { "\nNo combined text difference from HEAD." })
@@ -505,6 +563,20 @@ test "a patch hides the same value in both versions and keeps line numbers" {
     // Nothing visible differs, so the caller must say the patch is incomplete.
     let only = safe_patch("token: synthetic-one-value\n", "token: synthetic-two-value\n")?
     assert only.masked && only.lines.is_empty()
+}
+
+test "a patch hides every occurrence of a short or embedded value" {
+    for (secret, moved) in [("ab1", "const note = \"ab1\";"), ("hunt5", "const note = prefixhunt5suffix;"),
+        ("x9", "x9"), ("longer-value-77", "call('longer-value-77')")] {
+        for label in ["password: $secret", "password=\"$secret\""] {
+            for (old, new) in [("$label\nq\n", "$moved\nq\nz\n"), ("$moved\nq\n", "$label\nq\nz\n")] {
+                let text = std.text.join(safe_patch(old, new)?.lines, "\n")
+                assert !text.contains(secret) && text.contains("3 + z")
+            }
+        }
+    }
+    let cookie = safe_patch("Cookie: id=abcdefgh12; b=2\n", "say abcdefgh12\nz\n")?
+    assert !std.text.join(cookie.lines, "\n").contains("abcdefgh12")
 }
 
 test "review pages end on whole lines and refuse a line that cannot fit" {
