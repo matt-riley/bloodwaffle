@@ -1,0 +1,99 @@
+[320] assistant: Agent message from /root/preflight:
+Message Type: FINAL_ANSWER
+Task name: /root
+Sender: /root/preflight
+Payload:
+Both browser fixes are staged separately and ready for integration. Chromium and WebKit each passed 7 sidebar checks and 9 approval checks. Both fixes also passed on the original failing revisions. The isolated tests reproduced both races, though CI logs alone cannot confirm the exact timing. No commits or pushes were made.
+
+[321] tool exec call: store("readwd",`async(name,cmd)=>{let r=await tools.exec_command({cmd,workdir:eval(load("dir"))(name),max_output_tokens:50000});if(r.exit_code!==0)throw Error(r.output.slice(-480));return r.output}`);store("mergeData",`async(name,n,parents,paths,msg)=>{let rd=eval(load('readwd')),gh=eval(load('init')),repo=load('repo'),common={repository_full_name:repo};let [first,second]=parents;let branch=load("p"+n).head;if(!branch||branch==="main"||!first||!second)throw Error("missing inputs");let snap=(await rd(name,"git diff --cached --check && git diff --exit-code && git rev-parse HEAD MERGE_HEAD HEAD^{tree} && git diff --cached --name-only --no-renames")).trim().split("\\n");if(snap[0]!==first||snap[1]!==second||snap.slice(3).sort().join(" ")!==paths.split(" ").sort().join(" "))throw Error("Wrong change set "+snap);let expected=await eval(load("gitwd"))(name,"git write-tree","May I verify the conflict resolution tree before synchronizing the PR branch?");if(expected.exit_code!==0)return;let tree=expected.output.trim();let base=JSON.parse((await eval(load("api"))("pulls/"+n,"{sha:.head.sha,branch:.head.ref,state}")).split("\\n")[0]);if(base.sha!==first||base.branch!==branch||base.state!=='open')throw Error('branch moved');let entries=await Promise.all(snap.slice(3).map(async path=>{if(!/^[a-zA-Z0-9._/-]+$/.test(path)||!(await rd(name,"git ls-files -s -- "+path)).startsWith('100644 '))throw Error('bad path');return {path,mode:"100644",type:"blob",content:await rd(name,"git show :"+path)}}));let t=await gh("create_tree",{...common,base_tree_sha:snap[2],tree_elements:entries});if(t.sha!==tree){text(["tree mismatch",tree,JSON.stringify(t).slice(0,320)]);return}let c=await gh('create_commit',{...common,parent_sha:first,additional_parent_shas:[second],tree_sha:tree,message:msg});if(!c.sha){text(c);return}let v=JSON.parse((await eval(load("api"))("commits/"+c.sha,"{sha,author:.author.login,tree:.commit.tree.sha,parents:[.parents[].sha],verified:.commit.verification.verified,reason:.commit.verification.reason}")).split("\\n")[0]);text(v);if(v.parents.length!==2||v.parents[0]!==first||v.parents[1]!==second||v.tree!==tree||v.sha!==c.sha||v.author!=="matt-riley")throw Error("unexpected merge");store('mergetree'+n,v);let updated=await gh("update_ref",{...common,branch_name:branch,expected_sha:first,sha:v.sha,force:false});text(updated);if(updated.success){store('newTip'+n,v.sha);store("mheads",{...load("mheads"),[n]:v.sha});return v.sha}}`);text(load("p274").head);text(load("newTip274"));await Promise.all([eval(load("wd"))("toolchain-ci","git diff --cached --stat; git diff --cached -- .github/workflows/release.yml |head -110; git diff --cached -- tests/toolchain.test.mjs | head -80; git status --short;git rev-parse HEAD MERGE_HEAD"),eval(load("wd"))("bundle-host","git diff --cached --stat;git diff --stat; git status --short; git diff --stat 070f765 origin/main -- .github/workflows")])
+
+[322] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+fix/review-followups
+e8eb5c22c17a4239c927450a09643494d5f86c0c
+ .github/workflows/mac-host.yml | Unmerged
+ .github/workflows/release.yml  | 37 +++++++++++++++++++++++--
+ tests/workflow.test.mjs        | 62 +++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 96 insertions(+), 3 deletions(-)
+ .github/workflows/mac-host.yml | Unmerged
+ .github/workflows/mac-host.yml |  65 ++++++++++++++++++--------
+ scripts/check-mac-bundle.sh    |  16 ++++++-
+ tests/toolchain.test.mjs       |  21 ++++++++-
+ tests/workflow.test.mjs        | 101 ++++++++++++++++++++++++++++++++++-------
+ 4 files changed, 164 insertions(+), 39 deletions(-)
+UU .github/workflows/mac-host.yml
+M  .github/workflows/release.yml
+ M scripts/check-mac-bundle.sh
+ M tests/toolchain.test.mjs
+MM tests/workflow.test.mjs
+?? node_modules
+ .github/workflows/homebrew.yml          |  31 ++-------
+ .github/workflows/mac-host.yml          |  95 ++++++++++++++--------------
+ .github/workflows/release.yml           | 107 +++++++++++++-------------------
+ .github/workflows/storage-benchmark.yml |   4 --
+ 4 files changed, 96 insertions(+), 141 deletions(-)
+
+ .github/workflows/mac-host.yml |  65 +++++++++++++------
+ .github/workflows/release.yml  |  37 ++++++++++-
+ tests/toolchain.test.mjs       |  21 ++++++-
+ tests/workflow.test.mjs        | 139 +++++++++++++++++++++++++++++++++++++++--
+ 4 files changed, 234 insertions(+), 28 deletions(-)
+diff --git c/.github/workflows/release.yml i/.github/workflows/release.yml
+index 017ae3f..5af2292 100644
+--- c/.github/workflows/release.yml
++++ i/.github/workflows/release.yml
+@@ -5,6 +5,8 @@ on:
+     branches: [main]
+   pull_request:
+     branches: [main]
++    # Leaving draft must start the Mac jobs that the draft skipped.
++    types: [opened, synchronize, reopened, ready_for_review]
+   wor<truncated omitted_approx_tokens="385" />  (needs.request.result == 'success' && needs.request.outputs.mode == 'publish')) &&
++      (github.event_name != 'pull_request' ||
++      (!github.event.pull_request.draft && needs.changes.outputs.mac != 'false'))
+     name: Build and test ${{ matrix.platform }}
+     runs-on: macos-latest
+     timeout-minutes: 30
+diff --git c/tests/toolchain.test.mjs i/tests/toolchain.test.mjs
+index a697259..e501d01 100644
+--- c/tests/toolchain.test.mjs
++++ i/tests/toolchain.test.mjs
+@@ -132,9 +132,28 @@ test("Node has an explicit local floor and a tested major in CI", () => {
+   }
+ });
+ 
++test("both Mac host jobs select Xcode before compiling", () => {
++  const { cache, compiler, intel } = workflow("mac-host").jobs;
++  const selector = (step) => step.run?.includes("sh scripts/select-xcode.sh");
++  assert(!cache.steps.some(selector));
++  for (const { steps } of [compiler, intel]) {
++    const select = steps.findIndex(selector);
++    const build = steps.findIndex((step) => step.run?.includes("blood build"));
++    assert(select >= 0 && !steps[select].if && select < build);
++    assert.match(steps[select].run, /DEVELOPER_DIR=.*GITHUB_ENV/);
++  }
++});
++
+ test("the Intel developer path tracks its direct inputs", () => {
+-  const paths = workflow("mac-host").on.pull_request.paths;
++  const { on } = workflow("mac-host");
++  const paths = on.pull_request.paths;
++  assert.deepEqual(on.push.paths, paths);
+   for (const path of [
++    ".github/workflows/mac-host.yml",
++    ".github/workflows/release.yml",
++    ".github/workflows/homebrew.yml",
++    ".github/workflows/storage-benchmark.yml",
++    "Dockerfile",
+     "mac/**",
+     "src/**",
+     "web/**",
+M  .github/workflows/mac-host.yml
+M  .github/workflows/release.yml
+M  tests/toolchain.test.mjs
+M  tests/workflow.test.mjs
+?? node_modules
+e8eb5c22c17a4239c927450a09643494d5f86c0c
+f448cc0cdf5d507784ff7e65fbea9535797c0a47
