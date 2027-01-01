@@ -723,12 +723,7 @@ test("a page is stale after HEAD, the file, the index or the output policy chang
 test("a nested project, private names and ignored paths expose nothing about the larger repository", async (t) => {
   const fx = await review(t);
   const top = join(fx.folder, "..");
-  const git = (...args) =>
-    execFileSync(
-      "git",
-      ["-c", "user.name=T", "-c", "user.email=t@example.org", ...args],
-      { cwd: top, encoding: "utf8" },
-    );
+  const git = (...args) => fx.git("-C", top, ...args);
   git("init", "--quiet", "--initial-branch=main");
   await writeFile(join(top, ".gitignore"), "data/\n.bash*\nproject/ignored/\n");
   await writeFile(join(top, "outsidefile.js"), "const outsidevalue = 1;\n");
