@@ -44,6 +44,10 @@ When a tool needs approval, reviewers see it in the session list and in **Inbox*
 
 While editing or reviewing Git changes, choose **Review waiting tool** in the browser or **Review in New Window** on the Mac. The browser keeps the editor and panel open. The Mac opens the waiting session in another window using the same account. Choose **Review…** there. Closing a preview leaves the decision pending.
 
+For a consequential choice the project cannot settle, the agent can ask the runner up to three questions per coding or planning turn. Choose an option or enter your own answer, then choose **Answer**. **Skip** ends the turn with the question in chat. **Review later** keeps the question open and the draft in this window. A question expires after 30 minutes. Older clients receive questions in chat.
+
+**Decline** refuses the proposed tool call. You can add a reason or suggest another approach. Answers and reasons accept up to 1 KiB of UTF-8 text. The model receives them as attributed human input in its private conversation history. Each proposed alternative goes through the usual tool checks. **Allow once** applies to the displayed call. Use the plan review action to approve implementation.
+
 Turning off confirmations leaves any outstanding request waiting for an explicit decision. Disabling the tool cancels the pending call. Wait for a run to finish or stop it before changing the project folder it uses. You can still change folders for unrelated sessions.
 
 On macOS, **Quick Open** (⌘P) and **Search project** (⇧⌘F) use the project file list available to people with machine access and Participant rights. They work without a model. The list respects .gitignore, .ignore and local Git exclusions, skips symlinks and common secret and dependency paths, and includes up to 4,096 files. Text search scans up to 16 MiB of saved UTF-8 source, up to 512 KiB per file, and shows the first match on each of up to 300 matching lines. Queries can contain up to 256 bytes on one line. The panel flags partial scans. Refresh after external changes to get current results.

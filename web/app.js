@@ -319,6 +319,7 @@ let model = "",
 const drafts = new Map(),
   revisions = new Map(),
   pendingApprovals = new Set(),
+  decisionDrafts = new Map(),
   folded = new Set();
 const pendingSends = new Map();
 let failedRoute = null,
@@ -590,6 +591,12 @@ function post(op, body, credential) {
 }
 async function api(op, body = {}) {
   const credential = auth;
+  if (
+    state?.capabilities?.includes("decisions") &&
+    ["prompt", "plan", "approve", "approve-plan"].includes(op)
+  ) {
+    body = { ...body, decisions: true };
+  }
   const r = await post(op, body, credential);
   if (r.status === 204) return null;
   const data = await r.json().catch((error) => {
@@ -800,6 +807,7 @@ function signOut(message = "", remove = true) {
   edit = null;
   docHistory = null;
   drafts.clear();
+  decisionDrafts.clear();
   revisions.clear();
   prompt.value = "";
   folded.clear();
@@ -1350,6 +1358,16 @@ async function refresh(force = false, route = null) {
     instance = next.instance;
     const previous = state;
     state = next;
+    for (const [id, draft] of decisionDrafts) {
+      if (
+        !row(id)?.awaitingTool ||
+        (id === selected &&
+          (state.live.turn !== draft.turn ||
+            !state.live.dialogs.some((d) => d.id === draft.name)))
+      ) {
+        decisionDrafts.delete(id);
+      }
+    }
     if (!previous) loadTabDrafts();
     let finished = false;
     if (previous?.selected === state.selected) {
@@ -1378,7 +1396,9 @@ async function refresh(force = false, route = null) {
         $("#updates").replaceChildren(
           document.createTextNode(
             dialog
-              ? "Approval required. " + toolQuestion(dialog)
+              ? (dialog.method === "select"
+                  ? "Question. "
+                  : "Approval required. ") + toolQuestion(dialog)
               : request
                 ? "A teammate is waiting for review."
                 : reply
@@ -1704,7 +1724,9 @@ function decisions() {
 }
 function decisionButton({ p, tool }) {
   const kind = tool
-    ? "Tool approval"
+    ? p.awaitingQuestion
+      ? "Question"
+      : "Tool approval"
     : p.pending + (p.pending === 1 ? " request" : " requests");
   const label = tool ? kind + " · " + p.name : p.name + " · " + kind;
   const where = row(p.parent)?.name || "Direct access";
@@ -2045,7 +2067,9 @@ function renderBar(p) {
           "</strong>" +
           button(
             "review-tool",
-            "Review waiting tool",
+            pending[0].awaitingQuestion
+              ? "Review question"
+              : "Review waiting tool",
             "inbox",
             pending[0].id,
             "outline small",
@@ -2053,7 +2077,11 @@ function renderBar(p) {
       : pending.length
         ? button(
             "inbox",
-            "Review waiting tools (" + pending.length.toLocaleString() + ")",
+            (pending.some((p) => p.awaitingQuestion)
+              ? "Review decisions ("
+              : "Review waiting tools (") +
+              pending.length.toLocaleString() +
+              ")",
             "inbox",
             "",
             "outline small",
@@ -6193,6 +6221,7 @@ function showToolPreview(container, blocks) {
   }
 }
 function toolQuestion(d) {
+  if (d.method === "select") return d.title;
   return (
     {
       "Allow bash?": "Run this command?",
@@ -6233,7 +6262,10 @@ function renderPendingReview(p) {
     }
     if (waitingTool(p)) {
       const d = state.live.dialogs[0];
-      const target = toolPreview(d)?.[0][1] || "Preview unavailable";
+      const target =
+        d.method === "select"
+          ? d.recipient
+          : toolPreview(d)?.[0][1] || "Preview unavailable";
       html +=
         '<div class="line"><div class="summary"><strong>' +
         esc(toolQuestion(d)) +
@@ -6320,6 +6352,9 @@ function agentDialog(turn, review = null) {
   const folder = (review || state).folder;
   const matches = (entry) =>
     entry.id === turn.name &&
+    entry.method === d.method &&
+    entry.recipient === d.recipient &&
+    JSON.stringify(entry.options) === JSON.stringify(d.options) &&
     entry.message === d.message &&
     entry.reason === d.reason &&
     entry.title === d.title;
@@ -6336,16 +6371,22 @@ function agentDialog(turn, review = null) {
         state.folder === folder &&
         state.live.dialogs.some(matches));
   if (!d || !turn.token || !current()) return;
-  const control =
-    d.method === "select"
-      ? '<select name="text">' +
-        d.options.map((o) => opt(o, o, null)).join("") +
-        "</select>"
-      : d.method === "confirm"
-        ? ""
-        : '<textarea name="text" rows="4" aria-label="Response"></textarea>';
   const confirm = d.method === "confirm";
-  const preview = confirm ? toolPreview(d) : [["Message", d.message]];
+  const question = d.method === "select";
+  const typed = state.capabilities?.includes("decisions");
+  if (!confirm && !question) return;
+  const control =
+    (question
+      ? '<label>Choose an option<select name="choice"><option value="">Choose…</option>' +
+        d.options.map((o) => opt(o, o, null)).join("") +
+        "</select></label>"
+      : "") +
+    (typed
+      ? "<label>" +
+        (question ? "Or enter your own answer" : "Reason for declining") +
+        ' (optional)<textarea name="text" rows="2"></textarea></label>'
+      : "");
+  const preview = confirm ? toolPreview(d) : [];
   const key = JSON.stringify([turn.id, turn.token, turn.name]);
   // Escape can dismiss the review while its response is still in flight.
   if (pendingApprovals.has(key)) return toast("Updating approvals…");
@@ -6353,16 +6394,27 @@ function agentDialog(turn, review = null) {
     confirm ? toolQuestion(d) : d.title || "Approval required",
     '<p class="approvalTime" role="timer"></p>' +
       '<p class="dim">' +
-      esc(row(turn.id).name + " · " + folder) +
+      esc(
+        row(turn.id).name +
+          " · " +
+          folder +
+          (d.recipient ? " · " + d.recipient : ""),
+      ) +
       "</p>" +
       (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
       '<div class="toolPreview"></div>' +
       control,
-    button("agent-dialog-cancel", "Decline", "", "", "outline danger") +
+    button(
+      "agent-dialog-cancel",
+      question ? "Skip" : "Decline",
+      "",
+      "",
+      question ? "outline" : "outline danger",
+    ) +
       (preview
         ? button(
             "agent-dialog-accept",
-            confirm ? "Allow once" : "Submit",
+            confirm ? "Allow once" : "Answer",
             "",
             "",
             "allow",
@@ -6371,7 +6423,35 @@ function agentDialog(turn, review = null) {
   );
   modal.classList.add("toolDecision");
   approvalIsCurrent = () => form.inert || current();
-  showToolPreview(form.querySelector(".toolPreview"), preview);
+  if (confirm) showToolPreview(form.querySelector(".toolPreview"), preview);
+  const choice = form.elements.namedItem("choice");
+  const field = form.elements.namedItem("text");
+  const accept = form.querySelector("[data-act=agent-dialog-accept]");
+  const decline = form.querySelector("[data-act=agent-dialog-cancel]");
+  if (field) {
+    const draft = decisionDrafts.get(turn.id);
+    if (draft?.key === key) {
+      field.value = draft.text;
+      if (choice) choice.value = draft.choice;
+    }
+    const update = (event) => {
+      if (choice && event?.target === choice && choice.value) field.value = "";
+      if (choice && event?.target === field && field.value) choice.value = "";
+      const long = new TextEncoder().encode(field.value).length > 1024;
+      field.setCustomValidity(long ? "Enter up to 1 KiB of text." : "");
+      if (question)
+        accept.disabled = long || !(choice.value || field.value.trim());
+      else decline.disabled = long;
+      decisionDrafts.set(turn.id, {
+        ...turn,
+        key,
+        text: field.value,
+        choice: choice?.value,
+      });
+    };
+    form.oninput = update;
+    update();
+  }
   function showTime() {
     if (!form.isConnected || !modal.open) return;
     const timer = form.querySelector(".approvalTime");
@@ -6388,16 +6468,30 @@ function agentDialog(turn, review = null) {
     setTimeout(showTime, Math.min(1000, deadline - performance.now()));
   }
   showTime();
-  form.querySelector("[data-act=agent-dialog-cancel]").onclick = (e) => {
+  decline.onclick = (e) => {
     e.stopPropagation();
-    run(() => respond(false));
+    run(() =>
+      respond(
+        false,
+        question ? "skip" : typed ? "decline" : undefined,
+        question ? "" : field?.value,
+      ),
+    );
   };
   if (preview)
-    form.querySelector("[data-act=agent-dialog-accept]").onclick = (e) => {
+    accept.onclick = (e) => {
       e.stopPropagation();
-      run(() => respond(true, form.elements.namedItem("text")?.value || ""));
+      run(() =>
+        question
+          ? respond(
+              false,
+              choice.value ? "answer" : "custom",
+              choice.value || field.value,
+            )
+          : respond(true),
+      );
     };
-  async function respond(flag, text = "") {
+  async function respond(flag, kind, text = "") {
     if (form.inert || !form.isConnected || !modal.open || credential !== auth)
       return;
     form.inert = true;
@@ -6426,10 +6520,12 @@ function agentDialog(turn, review = null) {
           id: turn.id,
           turn: turn.token,
           name: turn.name,
+          kind,
           flag,
           text,
         }),
       );
+      decisionDrafts.delete(turn.id);
       // Keep the form inert and the old approval behind the modal until
       // the session exposes the next decision, even if its title is identical.
       await refresh(true);

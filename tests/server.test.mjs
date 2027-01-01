@@ -9899,3 +9899,402 @@ test("empty test runs stay incomplete alongside passing tests, and named configs
     /tsc --noEmit -p tsconfig\.build\.json/,
   );
 });
+
+test("a clarification is private to the runner and produces one attributed result", async (t) => {
+  const calls = [];
+  const { call, api, token, done, requests } = await agent(t, {
+    respond: (body, turn) => {
+      calls.push(body);
+      return turn === 1
+        ? {
+            calls: [
+              {
+                name: "clarify",
+                args: { question: "Which format?", options: ["CSV", "JSON"] },
+              },
+            ],
+          }
+        : { text: "Done." };
+    },
+  });
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Migration",
+  });
+  const invite = await call("invite", { id, role: 2 });
+  const guest = await api("", {
+    op: "join",
+    name: "Reviewer",
+    token: invite.token,
+  });
+  await call("work", { subject: guest.id, flag: true });
+  await call("prompt", { id, decisions: true, text: "Migrate the records" });
+  const state = await until(async () => {
+    const current = await call("state", { id });
+    return (
+      (current.live.dialogs.length ||
+        !current.rows.find((row) => row.id === id).running) &&
+      current
+    );
+  });
+  assert.ok(state.capabilities.includes("decisions"));
+  assert.ok(calls[0].tools.some((tool) => tool.function.name === "clarify"));
+  const [dialog] = state.live.dialogs;
+  assert.equal(dialog.recipient, "Matt");
+  assert.deepEqual(dialog.options, ["CSV", "JSON"]);
+  const native = await call("state", { id, kind: "native-review" });
+  assert.deepEqual(native.live.dialogs, state.live.dialogs);
+  const other = await api(guest.token, { op: "state", id });
+  assert.equal(other.live.dialogs.length, 0);
+  assert.equal(other.rows.find((row) => row.id === id).awaitingTool, false);
+  const answer = {
+    op: "dialog",
+    id,
+    name: dialog.id,
+    token: state.live.turn,
+    kind: "answer",
+    text: "CSV",
+  };
+  await api(guest.token, answer, 409);
+  await api(token, { ...answer, kind: "", flag: true }, 400);
+  await api(token, { ...answer, text: "XML" }, 400);
+  await api(token, { ...answer, kind: "custom", text: "é".repeat(513) }, 400);
+  await api(token, { ...answer, token: "" }, 409);
+  await api(token, answer);
+  await api(token, { ...answer, text: "JSON" }, 404);
+  const final = await done(id);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].filter((m) => m.role === "tool").length, 1);
+  assert.match(requests[1].at(-1).content, /Matt.*CSV/);
+  assert.ok(
+    !final.events.some(
+      (e) => e.text.includes("Approved") || e.text.includes("CSV"),
+    ),
+  );
+});
+
+test("a decline explanation remains private and a substitute needs fresh permission", async (t) => {
+  const { call, api, token, done, requests, folder } = await agent(t, {
+    respond: (_, turn) =>
+      turn < 3
+        ? {
+            calls: [
+              {
+                name: "write",
+                args: {
+                  path: turn === 1 ? "first.txt" : "second.txt",
+                  content: "Hi",
+                },
+              },
+            ],
+          }
+        : { text: "Stopped." },
+  });
+  const { id } = await call("create", {
+    id: 2,
+    kind: "session",
+    name: "Review",
+  });
+  await call("coding", { id, coding: { own: true, confirm: true } });
+  await call("prompt", { id, text: "Save a note" });
+  const pending = () =>
+    until(async () => {
+      const { live } = await call("state", { id });
+      if (live.dialogs.length)
+        return { op: "dialog", id, token: live.turn, name: live.dialogs[0].id };
+    });
+  const first = await pending();
+  await api(token, { ...first, kind: "answer", flag: true, text: "Yes" }, 400);
+  await api(token, { ...first, kind: "decline", text: "x".repeat(1025) }, 400);
+  const reason = "Try second.txt instead";
+  await api(token, { ...first, kind: "decline", text: reason });
+  const second = await pending();
+  assert.notEqual(first.name, second.name);
+  await api(token, { ...first, flag: true }, 404);
+  assert.match(requests[1].at(-1).content, /declined.*Matt.*Try second.txt/);
+  await api(token, { ...second, kind: "cancel" });
+  const final = await done(id);
+  assert.equal(requests.length, 3);
+  assert.ok(!final.events.some((event) => event.text.includes(reason)));
+  for (const name of ["first.txt", "second.txt"])
+    await assert.rejects(stat(join(folder, name)), { code: "ENOENT" });
+});
+
+test("legacy and inspection turns omit clarification and use chat fallback", async (t) => {
+  const bodies = [];
+  const { call, done, requests } = await agent(t, {
+    respond: (body) => {
+      bodies.push(body);
+      return {
+        calls: [
+          {
+            name: "clarify",
+            args: { question: "Which format?", options: ["CSV", "JSON"] },
+          },
+        ],
+      };
+    },
+  });
+  for (const fields of [{}, { decisions: true, purpose: "inspect" }]) {
+    const { id } = await call("prompt", {
+      id: 2,
+      text: "Check migration formats",
+      ...fields,
+    });
+    const final = await done(id);
+    assert.ok(
+      !bodies.at(-1).tools.some((tool) => tool.function.name === "clarify"),
+    );
+    assert.deepEqual(final.live.dialogs, []);
+    assert.match(final.events.at(-1).text, /Which format\?/);
+  }
+  assert.equal(requests.length, 2);
+});
+
+test("questions are capped at three and a fourth falls back to chat", async (t) => {
+  const bodies = [];
+  const { call, done, requests } = await agent(t, {
+    respond: (body, turn) => {
+      bodies.push(body);
+      return {
+        calls: [
+          {
+            name: "clarify",
+            args: {
+              question: "Format " + turn + "?",
+              options: ["CSV", "JSON"],
+            },
+          },
+        ],
+      };
+    },
+  });
+  const { id } = await call("plan", {
+    id: 2,
+    decisions: true,
+    text: "Plan the migration",
+  });
+  for (let n = 1; n <= 3; n++) {
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs[0]?.title === "Format " + n + "?" && current;
+    });
+    await call("dialog", {
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "custom",
+      text: "é".repeat(512),
+    });
+  }
+  const final = await done(id);
+  assert.equal(requests.length, 4);
+  assert.match(final.events.at(-1).text, /Format 4\?/);
+  assert.deepEqual(
+    bodies.map((body) =>
+      body.tools.some((tool) => tool.function.name === "clarify"),
+    ),
+    [true, true, true, false],
+  );
+  assert.ok(
+    bodies.every(
+      (body) => !body.tools.some((tool) => tool.function.name === "write"),
+    ),
+  );
+});
+
+test("steering, Stop and restart cancel an unanswered clarification", async (t) => {
+  const { call, done, requests, stop, start, api, token } = await agent(t, {
+    respond: (body) =>
+      body.messages.at(-1).content === "Change course"
+        ? { text: "Changed." }
+        : {
+            calls: [
+              {
+                name: "clarify",
+                args: { question: "Which format?", options: ["CSV", "JSON"] },
+              },
+            ],
+          },
+  });
+  for (const op of ["steer", "abort", "restart"]) {
+    const { id } = await call("prompt", {
+      id: 2,
+      decisions: true,
+      text: "Migrate",
+    });
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs.length && current;
+    });
+    const answer = {
+      op: "dialog",
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "JSON",
+    };
+    if (op === "restart") {
+      await stop();
+      await start();
+    } else
+      await call(op, {
+        id,
+        token: live.turn,
+        ...(op === "steer" && { text: "Change course" }),
+      });
+    const final = await done(id);
+    assert.deepEqual(final.live.dialogs, []);
+    assert.equal(final.rows.find((row) => row.id === id).awaitingTool, false);
+    await api(token, answer, 409);
+  }
+  assert.equal(requests.length, 4);
+  assert.equal(requests[1].at(-1).content, "Change course");
+});
+
+test("each provider receives one bounded clarification result with its original call ID", async (t) => {
+  for (const kind of [
+    "openai-completions",
+    "openai-responses",
+    "anthropic-messages",
+  ]) {
+    const bodies = [];
+    const query = { question: "Which format?", options: ["CSV", "JSON"] };
+    const { call, providerBase, done, requests } = await agent(t, {
+      blank: true,
+      onModel({ body, res, turn }) {
+        bodies.push(body);
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const send = (data) =>
+          res.write("data: " + JSON.stringify(data) + "\n\n");
+        const args = JSON.stringify(query);
+        const first = turn === 1;
+        if (kind === "openai-responses") {
+          const item = {
+            type: "function_call",
+            id: "fc_1",
+            call_id: "c1",
+            name: "clarify",
+            arguments: args,
+          };
+          if (first)
+            send({ type: "response.output_item.done", output_index: 0, item });
+          else send({ type: "response.output_text.delta", delta: "Done." });
+          send({
+            type: "response.completed",
+            response: { status: "completed", output: first ? [item] : [] },
+          });
+        } else if (kind === "anthropic-messages") {
+          send({
+            type: "message_start",
+            message: { role: "assistant", content: [] },
+          });
+          const block = first
+            ? { type: "tool_use", id: "c1", name: "clarify", input: {} }
+            : { type: "text", text: "Done." };
+          send({ type: "content_block_start", index: 0, content_block: block });
+          if (first)
+            send({
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "input_json_delta", partial_json: args },
+            });
+          send({ type: "content_block_stop", index: 0 });
+          send({
+            type: "message_delta",
+            delta: { stop_reason: first ? "tool_use" : "end_turn" },
+          });
+          send({ type: "message_stop" });
+        } else {
+          const delta = first
+            ? {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "c1",
+                    type: "function",
+                    function: { name: "clarify", arguments: args },
+                  },
+                ],
+              }
+            : { content: "Done." };
+          send({
+            choices: [
+              { index: 0, delta, finish_reason: first ? "tool_calls" : "stop" },
+            ],
+          });
+        }
+        res.end();
+      },
+    });
+    await call("add-provider", {
+      name: "lab",
+      kind,
+      model: "coder",
+      folder: providerBase,
+      text: "test-only",
+    });
+    const { id } = await call("prompt", {
+      id: 2,
+      decisions: true,
+      text: "Migrate",
+    });
+    const live = await until(async () => {
+      const current = (await call("state", { id })).live;
+      return current.dialogs.length && current;
+    });
+    await call("dialog", {
+      id,
+      token: live.turn,
+      name: live.dialogs[0].id,
+      kind: "answer",
+      text: "CSV",
+    });
+    const state = await done(id);
+    assert.equal(state.events.at(-1).text, "Done.");
+    assert.equal(requests.length, 2);
+    const sizes = bodies.map((body) => Buffer.byteLength(JSON.stringify(body)));
+    t.diagnostic(kind + " request bytes " + sizes.join(", "));
+    assert.ok(sizes[0] > 0 && sizes[1] > sizes[0]);
+    assert.ok(
+      bodies[0].tools.some(
+        (tool) => (tool.function ?? tool).name === "clarify",
+      ),
+    );
+    const last = requests[1].at(-1);
+    const result = kind === "anthropic-messages" ? last.content[0] : last;
+    assert.equal(
+      result.call_id ?? result.tool_use_id ?? result.tool_call_id,
+      "c1",
+    );
+    assert.match(result.output ?? result.content, /Matt.*CSV/);
+    assert.equal(JSON.stringify(requests[1]).split("answered:").length, 2);
+  }
+});
+
+test("a clarification continuation obeys the live request limit", async (t) => {
+  const { call, requests, done } = await agent(t, {
+    respond: () => ({
+      calls: [
+        {
+          name: "clarify",
+          args: { question: "Which format?", options: ["CSV", "JSON"] },
+        },
+      ],
+    }),
+  });
+  const { id } = await call("prompt", {
+    id: 2,
+    decisions: true,
+    text: "Migrate",
+  });
+  await until(async () => (await call("state", { id })).live.dialogs.length);
+  await call("run-limits", { id, limits: { requests: 1 } });
+  const final = await done(id);
+  assert.equal(requests.length, 1);
+  assert.equal(final.usage.turn.requests, 1);
+  assert.match(final.usage.run.reason, /1-request limit/);
+  assert.deepEqual(final.live.dialogs, []);
+});

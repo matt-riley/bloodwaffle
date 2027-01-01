@@ -837,3 +837,40 @@ test("Needs you exposes only eligible requests and restores focus when one resol
     "Needs you",
   );
 });
+
+test("a clarification keeps the draft across dismissal and submits only an answer", async (t) => {
+  const { page, requests } = await ownerPage(t, {
+    respond: (_, turn) =>
+      turn === 1
+        ? {
+            calls: [
+              {
+                name: "clarify",
+                args: { question: "Which format?", options: ["CSV", "JSON"] },
+              },
+            ],
+          }
+        : { text: "Format selected." },
+  });
+  const prompt = page.locator("#prompt");
+  await prompt.fill("Migrate the records.");
+  await prompt.press("Enter");
+  const open = toolReview(page, "Which format?");
+  await open.click();
+  const review = page.getByRole("dialog");
+  const answer = btn(review, "Answer");
+  assert.ok(await answer.isDisabled());
+  assert.equal(await btn(review, "Allow once").count(), 0);
+  await review.getByRole("combobox").selectOption("CSV");
+  await page.keyboard.press("Escape");
+  await open.click();
+  assert.equal(await review.getByRole("combobox").inputValue(), "CSV");
+  const reply = apiResponse(page, "dialog");
+  await answer.press("Enter");
+  const body = (await reply).request().postDataJSON();
+  assert.equal(body.kind, "answer");
+  assert.equal(body.text, "CSV");
+  assert.ok(!body.flag);
+  await page.getByText("Format selected.", { exact: true }).waitFor();
+  assert.equal(requests.length, 2);
+});

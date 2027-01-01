@@ -6,13 +6,19 @@ Bloodwaffle uses a flat JSON object at `POST /api`. Start with [the web builders
 | --- | --- |
 | `prompt`, `plan` | `id` identifies the session or parent space. Send `kind: "reviewed-model"`, the model catalogue in `token`, the effective model in `name`, effective thinking in `cursor` and the selected project in `folder`. Include both `subject` (document ID) and `version` for a plan revision. A web `/plan` prompt is converted to a plan by the server before receipt comparison. |
 | `approve`, `approve-plan` | Take the same model fields from the session's approval target. `subject` identifies the shared request or plan document. `serial` holds the active plan document, `version` its reviewed version and `flag` the planning state. Retain zero and false when there is no plan. The server reads the original shared text. |
-| `steer`, `follow_up`, `abort`, `dialog` | `token` identifies the displayed live turn, including its server instance. `dialog` adds the decision ID in `name` and consent in `flag`. Declining clears any response text. |
+| `steer`, `follow_up`, `abort`, `dialog` | `token` identifies the displayed live turn, including its server instance. `dialog` adds the decision ID in `name`. For a confirmation, `flag: true` allows one call. Legacy `kind: "cancel"` declines without an explanation. |
 | `invite`, `withdraw`, `grant`, `inherit`, `privacy` | `id` identifies the shared place and `token` is the stamp returned by its `share` call. Invitation roles are 1 through 4. A direct grant may use 0. Removing a grant uses `inherit`. |
 | `work`, `block`, `member`, `group`, `retire`, administrator `pair` | `token` is the directory stamp from `share` on id 1. `member` uses the group ID and person subject. `retire` includes the displayed name and kind. Pairing your own device outside the directory does not require admin access. |
 
 Omitting `model` or `thinking` keeps the saved selection. An explicit empty string restores inheritance. These values are independent of the effective model and thinking captured for review. A model selection is limited to 256 UTF-8 bytes.
 
 Use up to 65,536 UTF-8 bytes of prompt or queued text and a nonempty `requestId` of up to 100 bytes. Send at most eight attachments, 4 MiB total and 256 KiB for each text item. A document carries its ID and version. A project file carries its path and the listing's `root` transfer token. A local file carries its name and base64 bytes. Never substitute a turn or instance token for a file root.
+
+## Typed decisions
+
+When the snapshot advertises `decisions`, send `decisions: true` on a run start to enable interactive questions. Only the starting account and login can answer. A `select` dialog carries the question in `title`, its two to four options in `options` and the addressee in `recipient`. Send `kind: "answer"` with an exact option, `kind: "custom"` with free text or `kind: "skip"` with empty text. Omit `flag`. For a `confirm` dialog, `kind: "decline"` accepts an optional explanation. Both kinds require the original live turn token. Text is limited to 1,024 UTF-8 bytes.
+
+The first valid response consumes the dialog. Steering, Stop, expiry, loss of access and restart invalidate it. The model receives the attributed answer or refusal as a tool result. The public transcript records the outcome without the private text.
 
 ## Compatibility and retries
 
