@@ -1,0 +1,332 @@
+[56] assistant: #77 is committed. Eleven focused tests passed in each browser, along with four server checks. For #79, I’ll bind approval to the parent session’s settings and the reviewed draft, including when someone approves from a child document.
+
+[57] tool exec call: await eval(load("run"))(`rg -n 'function (render\\(|update\\()|modal.addEventListener\\("close"|function thinkingLabel' web/app.js; sed -n '1,66p' src/views.blood; rg -n 'fn expand_prompt|attr|\\$prompt' src/project.blood | head; rg -n '^test\\(".*(collab|plan|request|approval)' tests/server.test.mjs; sed -n '1,57p' tests/server.test.mjs; sed -n '1,75p' tests/browser.mjs; rg -n 'native-integration|BW_' tests/native.mjs; command -v swift`)
+
+[58] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+993:function render(unchangedRows = false) {
+1843:async function update(op, data) {
+3566:  modal.addEventListener("close", () => clearTimeout(timer), { once: true });
+3615:    modal.addEventListener("close", () => resolve(false), { once: true });
+namespace bloodwaffle
+
+@derive(std.Json)
+struct Row {
+    id: u64
+    parent: u64
+    name: str
+    kind: str
+    role: u64
+    isolated: bool
+    pinned: bool
+    archived: bool
+    active: bool
+    updated: u64
+    version: u64
+    running: bool
+    pending: u64 = 0
+    pendingEvent: u64 = 0
+    documentBytes: u64 = 0
+}
+
+@derive(std.Json)
+struct Live {
+    turn: str = ""
+    partial: str = ""
+    tool: str = ""
+    progress: str = ""
+    dialogs: Vec<Dialog> = []
+}
+
+@derive(std.Json)
+struct Peer { id: u64, name: str, frame: str, since: u64, value: str }
+
+@derive(std.Json)
+struct ModelOptions { name: str, levels: Vec<str>, contextWindow: u64, maxTokens: u64 }
+
+@derive(std.Json)
+struct Snapshot {
+    capabilities: Vec<str> = ["project-search"]
+    revision: u64
+    who: u64
+    name: str
+    work: bool
+    publicHost: str = ""
+    rows: Vec<Row> = []
+    partialRows: bool = false
+    online: Vec<Peer> = []
+    models: Vec<str> = []
+    modelOptions: Vec<ModelOptions> = []
+    modelCatalog: str = ""
+    inheritedModel: str = ""
+    inheritedThinking: str = ""
+    modelError: str = ""
+    missingDefault: bool = false
+    loading: bool = false
+    selected: u64 = 0
+    text: str = ""
+    html: str = ""
+    data: str = "{}"
+    dataVersion: u64 = 0
+    events: Vec<Event> = []
+    cursor: str = ""
+    append: bool = false
+    usage: Usage = Usage {}
+    live: Live = Live {}
+    actions: Vec<AgentAction> = []
+172:fn expand_prompt(opts: Settings, dir: str, text: str) -> str needs { Native, std.sys.Fs<truncated omitted_approx_tokens="1231" />ror: status
+        ? "Failed to load resource: the server responded with a status of " +
+          status +
+          " ("
+        : "Failed to load resource: net::ERR_FAILED",
+    });
+  };
+  page.on(event, record);
+}
+async function newPage(t, browser, options) {
+  const context = await browser.newContext(options);
+  const errors = [],
+    messages = [];
+  context.on("page", (page) => allowances.set(page, []));
+  context.on("weberror", (event) => {
+    const error = event.error();
+    errors.push(error.stack || error.message);
+  });
+  context.on("console", (message) => {
+    if (["error", "warning"].includes(message.type())) messages.push(message);
+  });
+  t.after(() => {
+    for (const message of messages) {
+      const expected = allowances.get(message.page()) ?? [];
+      const index = expected.findIndex(
+        ({ url, error }) =>
+          message.type() === "error" &&
+          message.location().url === url &&
+          message.text().startsWith(error),
+      );
+      if (index >= 0) expected.splice(index, 1);
+      else errors.push(message.type() + ": " + message.text());
+    }
+    if (!errors.length) return;
+    if (t.passed === false) t.diagnostic(errors.join("\n"));
+    else assert.fail(errors.join("\n"));
+  });
+  return context.newPage();
+}
+
+async function capture(page, name) {
+  if (process.env.BW_SHOTS)
+    await page.screenshot({ path: join(process.env.BW_SHOTS, name + ".png") });
+}
+const snap = async (page, name) => {
+  if (name === "mobile" || name === "compact" || name === "guest") {
+    const clipped = await page
+      .locator("#actions .choice .ellipsis")
+172:    executable: process.env.BW_NATIVE_SERVER,
+242:  const binary = process.env.BW_NATIVE_EXECUTABLE || "build/native-integration";
+243:  if (!process.env.BW_NATIVE_EXECUTABLE) await import("./native-build.mjs");
+/usr/bin/swift
+
+[59] tool exec call: await eval(load("run"))(`sed -n '163,198p' src/project.blood; sed -n '1,70p;266,317p' tests/fixture.mjs; sed -n '1828,1855p' web/app.js; sed -n '1,93p' scripts/mac.sh`)
+
+[60] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+            i += 1
+        }
+        if output.len() > 262144 { return clip(output, 262144) }
+        start = i
+    }
+    output.push(template[start..template.len()])
+    output
+}
+
+fn expand_prompt(opts: Settings, dir: str, text: str) -> str needs { Native, std.sys.Fs } {
+    let entries = project_commands(opts, dir)
+    let words = std.text.split_whitespace(text)
+    let out = text.clone()
+    if words.is_empty() { return out }
+    for item in entries {
+        if item.kind == "template" && words[0] == "/${item.name}" && text.starts_with("/") {
+            let (_, body) = split_markdown(local_text(opts, dir, item.path))
+            out = fill_template(body, text[words[0].len()..text.len()].trim())
+            break
+        }
+    }
+    for item in entries {
+        if item.kind == "skill" && words.contains("@${item.name}") {
+            let skill = local_text(opts, dir, item.path)
+            out.push("\n\nSkill ${item.name} from ${item.path}:\n$skill")
+            if out.len() >= 262144 { break }
+        }
+    }
+    out
+}
+
+test "template placeholders, defaults and Unicode arguments are data" {
+    assert fill_template(r#"First $1 | $@ | $ARGUMENTS | $2"#, "a b") == "First a | a b | a b | b"
+    assert fill_template(r#"$1 and $2"#, r#"$2 café"#) == r#"$2 and café"#
+}
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+export async function repository(folder) {
+  const git = (...args) =>
+    execFileSync(<truncated omitted_approx_tokens="1359" />=build/ghostty/artifacts/libghostty-spm/libghostty/GhosttyKit.xcframework/macos-arm64_x86_64
+cp "$products/libWaffleUI.a" mac/build/libWaffleUI.a
+install -m 644 "$ghostty/libghostty.a" mac/build/libghostty.a
+for archive in mac/build/libWaffleUI.a mac/build/libghostty.a; do
+  lipo "$archive" -verify_arch "$arch"
+done
+ditto "$ghostty/Headers/Licenses" "$contents/Resources/Licenses"
+install -m 644 build/ghostty/checkouts/DisplayLink/LICENSE "$contents/Resources/Licenses/DisplayLink.txt"
+ditto "$products/GhosttyKit_GhosttyTerminal.bundle" "$contents/Resources/GhosttyKit_GhosttyTerminal.bundle"
+# The Blood linker drives clang, which needs Swift's back-deployment archives.
+swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/macosx"
+(cd mac && LIBRARY_PATH="$swift_lib${LIBRARY_PATH:+:$LIBRARY_PATH}" blood build "$@" -o "../$contents/MacOS/Bloodwaffle")
+cp mac/Info.plist "$contents/Info.plist"
+plutil -lint "$contents/Info.plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+  test "$(plutil -extract "$key" raw "$contents/Info.plist")" = "$(cat version.txt)"
+done
+sh scripts/notices.sh "$stage/legal"
+cp mac/Bloodwaffle.icns "$stage/legal/NOTICE.txt" "$contents/Resources/"
+cp "${BW_BINARY:-bloodwaffle}" "$contents/MacOS/bloodwaffle-server"
+for binary in "$contents/MacOS/"*; do
+  lipo "$binary" -verify_arch "$arch"
+done
+codesign --force --sign - --timestamp=none "$contents/MacOS/bloodwaffle-server"
+codesign --force --sign - --timestamp=none "$app"
+codesign --verify --strict --deep "$app"
+# Replace the generated bundle only after a clean build passes verification.
+if [ -e "$dest" ] || [ -L "$dest" ]; then mv "$dest" "$stage/previous"; fi
+if ! mv "$app" "$dest"; then
+  if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then mv "$stage/previous" "$dest"; fi
+  exit 1
+fi
+echo "Built $dest"
+
+[61] tool exec call: await eval(load("patch"))(`*** Begin Patch
+*** Update File: tests/server.test.mjs
+@@
+-test("plan mode survives restart, suppresses changes and binds implementation to an approved document version", async (t) => {
++function reviewedApproval({ approval: target }) {
++  return {
++    kind: "reviewed-model",
++    token: target.catalog,
++    name: target.model,
++    cursor: target.thinking,
++    folder: target.folder,
++    flag: target.planning,
++    serial: target.document,
++    version: target.version,
++  };
++}
++
++test("request and plan approvals bind the session, draft and inherited settings through collaborative edits", async (t) => {
++  const draft = "# Work\\n\\nRead the notes.\\n\\n## Verification\\nCheck it.";
++  const changed = draft.replace("notes", "guide");
++  const revised = changed.replace("guide", "handbook");
++  const tools = [];
++  const { call, api, token, requests, done } = await agent(t, {
++    reasoning: true,
++    respond(body, turn) {
++      tools.push((body.tools ?? []).map((tool) => tool.function.name));
++      return { text: [draft, revised, "Discussion only.", "Implemented."][turn - 1] };
++    },
++  });
++  const { id } = await call("plan", { id: 2, text: "Prepare notes" });
++  const doc = (await done(id)).actions.find((a) => a.op === "open").id;
++  const invitation = await call("invite", { id, role: 2 });
++  const guest = await api("", { op: "join", token: invitation.token, name: "Team member" });
++  const request = async (text) => (await api(guest.token, { op: "request", id, text })).id;
++  const state = (id) => call("state", { id });
++  const subject = await request("/plan Use the handbook");
++  const pending = await state(id);
++  const approval = { op: "approve", id, subject };
++  await api(token, approval, 409);
++  assert.equal(pending.approval.draft, draft);
++  assert.<truncated omitted_approx_tokens="205" />ert.ok(requests[1].at(-1).content.includes("Use the handbook"));
++  const question = await request("Why this guide?");
++  await call("approve", { id, subject: question, ...reviewedApproval(await state(id)) });
++  await done(id);
++  assert.match(requests[2].at(-1).content, /Discussion only/);
++  for (const offered of tools) for (const name of ["bash", "edit", "write"]) assert(!offered.includes(name));
++  await call("defaults", { id: doc, thinking: "high" });
++  const child = await state(doc);
++  assert.equal(child.thinking, "high");
++  assert.equal(child.approval.thinking, "low");
++  assert.equal(child.approval.id, id);
++  assert.equal(child.text, revised);
++  const implement = child.actions.find((a) => a.op === "approve-plan");
++  await api(token, implement, 409);
++  await call("defaults", { id: 2, thinking: "medium" });
++  await api(token, { ...implement, ...reviewedApproval(child) }, 409);
++  assert.equal(requests.length, 3);
++  await api(token, { ...implement, ...reviewedApproval(await state(doc)) });
++  await done(id);
++  assert.ok(requests[3].at(-1).content.endsWith(revised));
++  assert.ok(tools[3].includes("write"));
++  assert.equal((await state(id)).thinking, "");
++});
++
++test("plan mode survives restart, suppresses changes and binds implementation to an approved document version", async (t) => {
+@@
+-  await api(token, { ...approval, version: 2 });
++  await api(token, { ...approval, ...reviewedApproval(await call("state", { id: doc })) });
+@@
+-  await call("approve", {
++  const subject = await request("/plan Review the task");
++  await call("approve", {
+     id,
+-    subject: await request("/plan Review the task"),
++    subject,
++    ...reviewedApproval(await call("state", { id })),
+*** End Patch`)
+await eval(load("check"))(`node --test --test-name-pattern='request and plan approvals' tests/server.test.mjs`)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3e6-6fb2-7fd3-9a16-a2ecf866f5c0
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_BINARY=/private/tmp/bw66.PVOkSk/catalog/bloodwaffle BW_WEB=\"$PWD/web\" probe=/private/tmp/bw66.PVOkSk/web-probe\nnode --test --test-name-pattern='request and plan approvals' tests/server.test.mjs"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/web-review",
+  "environment_id": "local",
+  "justification": "Can I run the isolated Bloodwaffle regression checks outside the sandbox so Chromium and WebKit can launch and reach their disposable loopback fixtures?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
