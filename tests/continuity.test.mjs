@@ -633,7 +633,7 @@ test("a retry for a smaller window never grows, and omits the block when it cann
 test("an unresolved check and an interrupted command stay visible after their output is dropped", async (t) => {
   const command = "node --test";
   let step = 0;
-  const { send, bury, seen, dir, call, crash, start } = await kitchen(t, {
+  const { send, bury, seen, dir, call, done, crash, start } = await kitchen(t, {
     toolPath: true,
     respond: ({ body, turn }) => {
       const last = messages(body).at(-1);
@@ -662,10 +662,13 @@ test("an unresolved check and an interrupted command stay visible after their ou
   });
   const tools = join(dir, "../tools");
   await mkdir(tools);
-  const script = (code) =>
+  const script = (code, pass = !code) =>
     writeFile(
       join(tools, "node"),
-      "#!/bin/sh\necho 'ℹ tests 1'\nexit " + code,
+      "#!/bin/sh\necho 'ℹ tests 1'\necho 'ℹ " +
+        (pass ? "pass" : "fail") +
+        " 1'\nexit " +
+        code,
       {
         mode: 0o755,
       },
@@ -715,7 +718,24 @@ test("an unresolved check and an interrupted command stay visible after their ou
     "recovery",
   );
 
-  // The same command passing later resolves the earlier report.
+  // Exit code zero with a failed test does not resolve the earlier report.
+  await script(0, false);
+  await allow(id, "Run the tests again", idle);
+  await bury(id);
+  assert(brief(seen.at(-1)).includes("Failed check, event " + report.id));
+
+  // A declined rerun stays in history without hiding the failure.
+  await call("prompt", { id, text: "Run the tests again" });
+  const asked = await until(async () => {
+    const current = await call("state", { id });
+    return current.live.dialogs[0];
+  });
+  await call("dialog", { id, name: asked.id, flag: false });
+  await done(id);
+  assert.match(contents(seen.at(-1)), /declined this tool call/);
+  assert(brief(seen.at(-1)).includes("Failed check, event " + report.id));
+
+  // The same command passing later resolves it.
   await script(0);
   await allow(id, "Run the tests again", idle);
   await bury(id);

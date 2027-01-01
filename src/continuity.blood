@@ -206,16 +206,48 @@ fn event_command(e: Event) -> str {
     field(doc.root(), "command").trim()
 }
 
-// The newest recorded run of this command in the task, if it is retained.
-fn command_event(p: Place, command: str) -> Option<u64> {
+@derive(Copy)
+enum CheckOutcome { Unknown, Passed, Failed }
+
+// Read one recorded Bash result as verification does. A call that was
+// declined or skipped never ran, and exit code zero alone proves no test.
+fn check_outcome(command: str, output: str, error: bool) -> CheckOutcome {
+    if error {
+        let last = ""
+        for line in output.lines() { last = line.clone() }
+        for ending in ["Command exited with code ", "Command stopped by signal ", "Command timed out.", "Unknown command status."] {
+            if last.starts_with(ending) { return .Failed }
+        }
+        return .Unknown
+    }
+    if evidence_kind(command) != "project tests" { return .Passed }
+    match test_activity(output) {
+        .Ran => .Passed
+        .Failed => .Failed
+        _ => .Unknown
+    }
+}
+
+// Saved reports keep only the start of a long command.
+fn same_check(a: str, b: str) -> bool { clip(a, 256) == clip(b, 256) }
+
+fn has_check(list: Vec<str>, command: str) -> bool {
+    for item in list { if same_check(item, command) { return true } }
+    false
+}
+
+fn bash_event(e: Event) -> bool { e.name == "bash" && (e.kind == "tool" || e.kind == "tool-error") }
+
+// The newest recorded failure of this command, also before this task.
+fn failure_event(p: Place, command: str) -> Option<u64> {
     let n = p.events.len()
     let seen: u64 = 0
     while n > 0 && seen < 400 {
         n -= 1
         seen += 1
         let e = p.events[n]
-        if e.id < p.task.since { break }
-        if e.name == "bash" && (e.kind == "tool" || e.kind == "tool-error") && event_command(e) == command { return .Some(n) }
+        if bash_event(e) && same_check(event_command(e), command) &&
+            check_outcome(command, e.text, e.kind == "tool-error") is .Failed { return .Some(e.id) }
     }
     .None
 }
@@ -227,39 +259,61 @@ fn check_fact(event: u64, command: str) -> Fact {
         text: command.clone(), command: command.clone() }
 }
 
-// Checks after the latest edit of this turn come from the live evidence.
-// Otherwise use the newest report, unless the same command passed later.
+// Evidence from this turn comes first, then the task's records from newest
+// to oldest. The first definite outcome of a command settles it, so a failure
+// stays until that check passes. An edit or an unclear rerun settles nothing.
 fn failed_checks(p: Place, gate: Verification) -> Vec<Fact> {
     let out: Vec<Fact> = []
-    let commands: Vec<str> = []
-    if !gate.edits.is_empty() {
-        for entry in gate.edits {
-            for check in entry.checks {
-                if !check.failed || commands.contains(check.command) || commands.len() >= 4 { continue }
-                commands.push(check.command.clone())
-                let event = if command_event(p, check.command) is .Some(j) { p.events[j].id } else { 0 }
-                out.push(check_fact(event, check.command))
+    let settled: Vec<str> = []
+    let unclear: Vec<str> = []
+    for entry in gate.edits {
+        for check in entry.checks {
+            if !check.failed {
+                if evidence_kind(check.command) == "project tests" && !(check.activity is .Ran) { unclear.push(check.command.clone()) }
+                continue
             }
+            if has_check(settled, check.command) { continue }
+            settled.push(check.command.clone())
+            let event = failure_event(p, check.command) ?? 0
+            // The same turn can have continued into a new task.
+            if event != 0 && event < p.task.since { continue }
+            out.push(check_fact(event, check.command))
         }
-        return out
+    }
+    for entry in gate.edits {
+        for check in entry.checks {
+            if !has_check(settled, check.command) && !has_check(unclear, check.command) { settled.push(check.command.clone()) }
+        }
     }
     let n = p.events.len()
-    while n > 0 {
+    while n > 0 && out.len() < 4 {
         n -= 1
         let e = p.events[n]
         if e.id < p.task.since { break }
-        if e.kind != "verification" || e.detail.is_empty() { continue }
-        let .Ok(summary) = try std.json.decode<VerificationSummary>(e.detail) else { break }
-        for check in summary.checks {
-            if check.outcome != "failed" || commands.contains(check.command) || commands.len() >= 4 { continue }
-            commands.push(check.command.clone())
-            if command_event(p, check.command) is .Some(j) {
-                if p.events[j].id > e.id && p.events[j].kind == "tool" { continue }
+        if bash_event(e) {
+            let command = event_command(e)
+            if !has_check(settled, command) && check_outcome(command, e.text, e.kind == "tool-error") is .Passed {
+                settled.push(command)
             }
+            continue
+        }
+        if e.kind != "verification" || e.detail.is_empty() { continue }
+        let .Ok(summary) = try std.json.decode<VerificationSummary>(e.detail) else { continue }
+        let uncertain: Vec<str> = []
+        for check in summary.checks {
+            if check.outcome != "failed" {
+                if check.outcome != "passed" { uncertain.push(check.command.clone()) }
+                continue
+            }
+            if has_check(settled, check.command) { continue }
+            settled.push(check.command.clone())
             out.push(check_fact(e.id, check.command))
         }
-        break
+        for check in summary.checks {
+            if !has_check(settled, check.command) && !has_check(uncertain, check.command) { settled.push(check.command.clone()) }
+        }
     }
+    out.truncate(4)
     out
 }
 
@@ -307,16 +361,31 @@ fn order_facts(facts: Vec<Fact>) -> Vec<Fact> {
     out
 }
 
+// Only a failing result shows the failure. A call alone can be a rerun that
+// was declined, skipped or passed.
+fn shows_failure(history: Vec<Message>, command: str) -> bool {
+    let batch: u64 = 0
+    for i in 0..history.len() {
+        let m = history[i]
+        if m.role == "assistant" { batch = i; continue }
+        if m.role != "tool" || history[batch].role != "assistant" { continue }
+        for call in history[batch].calls {
+            if call.id == m.ref && same_check(bash_command(call), command) &&
+                check_outcome(command, m.text, m.error) is .Failed { return true }
+        }
+    }
+    false
+}
+
 // A fact already in the request needs no second copy.
 fn missing_facts(recall: Continuity, history: Vec<Message>) -> Vec<Fact> {
     let out: Vec<Fact> = []
     for fact in recall.facts {
-        let found = for m in history {
-            if fact.kind == "check" {
-                let ran = for call in m.calls { if bash_command(call) == fact.command { break true } } else { false }
-                if ran { break true }
-            } else if m.origin != 0 && (m.origin == fact.event || (!fact.text.is_empty() && m.text == fact.text)) { break true }
-        } else { false }
+        let found = if fact.kind == "check" { shows_failure(history, fact.command) } else {
+            for m in history {
+                if m.origin != 0 && (m.origin == fact.event || (!fact.text.is_empty() && m.text == fact.text)) { break true }
+            } else { false }
+        }
         if found { continue }
         let repeated = for other in out {
             if !fact.text.is_empty() && other.kind != "check" && fact.kind != "check" && other.text == fact.text { break true }
