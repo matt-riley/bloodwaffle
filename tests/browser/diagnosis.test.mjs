@@ -56,5 +56,5 @@ test("current activity details show the diagnosis advisory while keeping tool fa
 
   release();
   await advisory.waitFor({ state: "hidden" });
-  await page.getByText("Checked.").waitFor();
+  await page.getByText("Checked.", { exact: true }).waitFor();
 });
