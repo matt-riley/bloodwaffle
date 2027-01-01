@@ -1,0 +1,520 @@
+[263] assistant: I’ll review #67–89 against the combined revision, checking issue acceptance criteria, dependencies and test coverage. I’ll keep this read-only and report any reproducible gaps with file and line references.
+
+[276] tool exec call: await eval(load('rrc'))("review_show src/host.c |sed -n '55,257p'; review_show src/files.blood |sed -n '39,141p'; review_show src/workers.blood |sed -n '386,424p;504,533p'",{max_output_tokens:3490})
+
+[278] tool exec call: await eval(load('rrc'))("review_show src/host.c |sed -n '204,235p'; review_show src/files.blood|sed -n '46,80p'; review_find 'snapshot|publish|preflight|copy|tombstone|sign_out|logout|revok|claim' src/{server,recovery,content_save,retention,storage,auth}.blood | head -105; review_find '^test \"' src/{publication_tests,delivery_tests,credentials,guardrail}.blood |head -40",{max_output_tokens:2400})
+
+[280] tool exec call: await eval(load('rrc'))("review_show src/credentials.blood |sed -n '25,99p;149,286p;318,355p'; review_show src/guardrail.blood |sed -n '1,57p'; review_show src/auth.blood |sed -n '203,257p'; review_find '^test \"' src/server_tests.blood |head -15",{max_output_tokens:3300})
+
+[282] tool exec call: await eval(load('rrc'))("review_show src/credentials.blood |sed -n '209,323p'; review_find 'inspect_credentials\\(|inspect_arguments\\(' src |grep -v -E 'tests|guardrail.blood:[4-9][0-9][0-9]|credentials.blood' |head -40; review_find 'publish|require_durable|durability|sync_needed|pending_sync|preflight|copy' src/{server,recovery,content_save,workers,retention}.blood |head -69",{max_output_tokens:2540})
+
+[284] tool exec call: text(load("reviewIssue68").body);await eval(load('rrc'))("review_show src/credentials.blood |sed -n '109,149p;355,467p'; review_show src/retries.blood |sed -n '1,12p'; review_find 'safe_result\\(|inspect_credentials|inspect_arguments|redacted' src/{views,commands,workers,model}.blood |head -36",{max_output_tokens:1850})
+
+[286] tool exec call: await eval(load('rrc'))("review_show src/credentials.blood|sed -n '383,425p'; review_show src/commands.blood|sed -n '20,69p'; review_find 'synthetic|fixture.*(alpha|private)|yaml|YAML|authentication headers|multiline values' tests/server.test.mjs | head -46; review_show src/credentials.blood|sed -n '318,355p'; review_find 'looks_like|safe_result\\(' src |grep -v 'test' |head -35",{max_output_tokens:1830})
+
+[287] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 2683)
+Total output lines: 167
+
+   383	test "YAML credential values stay private across indentation, header policy and paging" {
+   384	    for key in ["token", "clientSecret", "Authorization", "proxy-Authorization", "X-Api-Key", "Cookie", "Set-Cookie"] {
+   385	        for marker in ["|", ">-", "|+", "|2-", ">+2", "!!str |2", "&sample >2-"] {
+   386	            let extra = if marker.contains("2") { "  " } else { "" }
+   387	            let yaml = "before\r\n  \"$key\": $marker # sample\r\n\r\n    ${extra}fixture-first\r\n    fixture-last\r\n  next: safe"
+   388	            let preview = inspect_arguments("{\"content\":${q(yaml)}}")
+   389	            let source = inspect_credentials(yaml, .Source)
+   390	            assert source.text.lines().len() == yaml.lines().len()
+   391	            let level = if key.ends_with("Authorization") { REFUSE } else { REVIEW }
+   392	            assert source.level == level && preview.level == level
+   393	            for result in [safe_result(yaml), source.text, provider_detail(yaml, ""), preview.text] {
+   394	                assert result.contains("[redacted]") && !result.contains("fixture-")
+   395	                assert result.contains("before") && result.contains("next: safe")
+   396	            }
+   397	        }
+   398	    }
+   399	    let list = "- token: |2\n      fixture-one\n    fixture-two\n  title: visible"
+   400	    assert safe_result(list) == "- token: [redacted]\n  title: visible"
+   401	    let separate = "Authorization:\n  >-\n    fixture-value\nnext: safe"
+   402	    assert !safe_result(separate).contains("fixture-value") && safe_result(separate).ends_with("next: safe")
+   403	}
+   404	
+   405	test "result and diagnostic sc<truncated omitted_approx_tokens="950" />) == source
+src/credentials.blood:434:        for safe in [safe_result(text), inspect_credentials(text, .Source).text, provider_detail(text, "")] {
+src/credentials.blood:445:    assert safe_result(json) == r#"{"Authorization":"[redacted]","note":"safe"}"#
+src/credentials.blood:447:    assert safe_result(command) == "curl -H 'Proxy-Authorization: [redacted]' -v"
+src/credentials.blood:449:    assert safe_result(data) == "Authorization = '[redacted]' end"
+src/credentials.blood:461:        assert !safe_result(raw).contains("fixture-")
+src/guardrail.blood:394:    assert safe_result(ordinary) == ordinary
+src/guardrail.blood:397:    assert safe_result(package) == package
+src/guardrail.blood:402:        assert safe_result(mixed) == "π [redacted] ! [redacted] · task-list-item-checkbox"
+src/guardrail.blood:404:    assert safe_result("https://user:example@example.org/docs") == "https://[redacted]@example.org/docs"
+src/guardrail.blood:405:    assert safe_result("Authorization: Bearer example-value\nnext line") == "Authorization: Bearer [redacted]\nnext line"
+src/guardrail.blood:406:    assert safe_result("password='example only' tail") == "password='[redacted]' tail"
+src/guardrail.blood:407:    assert safe_result("before\nREDACTED\nincomplete") == "plain\n[redacted]"
+src/views.blood:224:            out.live.progress = safe_result(job.flow.progress)
+
+[288] assistant: I’ve checked the file replacement, publication and owner sign-out paths against their regression tests. I’m now tracing credential masking through tool results and checking how both clients handle stale approvals.
+
+[289] tool exec call: text((await tools.exec_command({cmd:"cat ../pi-extensions/.agents/skills/implementation-review/SKILL.md | head -74"})).output);await eval(load('rrc'))(`${load('node24')}/node --input-type=module -e 'import { parse } from "yaml"; for(const text of ["Authorization: Bearer\\n  fixture-only\\nnext: safe","Authorization: \\"Bearer\\n  fixture-only\\"\\nnext: safe","Cookie: \\"demo=\\n  fixture-only\\"\\nnext: safe","token: first\\n  fixture-only\\nnext: safe"]) console.log(parse(text))'; review_show src/credentials.blood |sed -n '317,346p'; review_show src/commands.blood|sed -n '30,88p'; review_find 'authentication headers|auth source|multiline values' tests/server.test.mjs`,{max_output_tokens:1180})
+
+[290] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+---
+name: implementation-review
+description: Review a PR, staged diff, commit or implementation for actionable bugs, correctness, security and regressions. Use for code review and audits; report evidence-backed findings without editing files.
+---
+
+# Implementation review
+
+Review only the requested change. Do not edit files unless the user explicitly asks for fixes.
+
+1. Establish the target: PR/base/head, commit, or staged diff (fall back to unstaged changes). Inspect status and untracked files so omissions are explicit. If there is no change, say so; do not silently audit the whole repository.
+2. Read the diff and surrounding code. Trace affected callers, validation, error paths and tests before deciding an issue is real. A shared helper change can break callers outside the diff.
+3. Look first for incorrect behavior, security boundaries, data loss, compatibility breaks and failures under realistic edge cases. Style preferences and speculative abstractions are not defects.
+4. For each candidate, identify the triggering input or condition, the actual incorrect result, and why existing safeguards do not prevent it. Separate a demonstrated failure from an inference that still depends on an assumption. Drop unsupported candidates.
+5. Check test quality independently: would a plausible broken implementation fail? Look for copied implementation logic, self-derived expectations, mocks of the behavior under test, and checks that pass with zero items. Name the missing scenario rather than demanding coverage percentages.
+6. Recheck paths, line numbers and exact code quotations against the reviewed revision. If `verify_findings` is available, pass the target diff explicitly; treat its judgment as additional evidence, not proof. If it is unavailable, do the same grounding check manually and state<truncated omitted_approx_tokens="975" />() else { return false }
+    58	    let error = ""
+    59	    let complete = false
+    60	    let eof = false
+    61	    let changed = false
+    62	    if job.uptime >= job.deadline && job.drainUntil == 0 { error = "Command timed out." }
+    63	    if error.is_empty() {
+    64	        for _ in 0..8 {
+    65	            let buf = std.bytes.Bytes.new()
+    66	            let r = try child.read_stdout_within(mut buf, 0)
+    67	            if r is .Err(e) {
+    68	                if !(e.kind is .TimedOut) && !(e.kind is .WouldBlock) { error = "Failed to read command output." }
+    69	                break
+    70	            }
+    71	            if buf.is_empty() { eof = true; break }
+    72	            changed = true
+    73	            if job.withheld { continue }
+    74	            job.output.push_bytes(buf.view_of())
+    75	            let end = job.output.len()
+    76	            if end > policy.maxBytes {
+    77	                // Do not discard the only evidence that subsequent bytes
+    78	                // belong to a key. Never expose a suffix of an assignment.
+    79	                let start = end - policy.maxBytes
+    80	                if std.text.from_utf8_lossy(job.output.view_of()).contains("-----BEGIN ") {
+    81	                    job.withheld = true
+    82	                    job.output = std.bytes.of_str("\n[Output withheld. Sensitive block exceeded the byte limit.]")
+    83	                } else {
+    84	                    job.output = job.output.slice(start, end)
+    85	                }
+    86	                job.clipped = true
+    87	            }
+    88	        }
+tests/server.test.mjs:3228:test("auth source stays readable, paging withholds multiline values and only visible edits apply", async (t) => {
+tests/server.test.mjs:5053:test("authentication headers stay private from live output through provider diagnostics", async (t) => {
+
+[291] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[292] tool exec call: text(ALL_TOOLS.filter(t=>t.name.includes("verify_findings")));await eval(load('rrc'))("git --no-optional-locks status --short; review_show src/server.blood|sed -n '29,150p'; review_show src/recovery.blood|sed -n '46,134p'; review_show src/content_save.blood |sed -n '1,64p'; review_find 'load|generation|revision|same_model|model_stamp|review_token' src/providers.blood |head -35",{max_output_tokens:2550})
+
+[293] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[]
+Warning: truncated output (original token count: 3654)
+Total output lines: 279
+
+?? node_modules
+    29	fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answer needs { Native, HostControl, std.sys.Random, std.sys.Fs } fails { Problem } {
+    30	    require_storage(rt)?
+    31	    if a.op == "widget-state" && !a.root.is_empty() && a.root != rt.instance {
+    32	        fail conflict("The server restarted. Open the checklist again.")
+    33	    }
+    34	    if a.op == "edit" || a.op == "widget-state" { return save_content(mut rt, who, a, now)? }
+    35	    let sending = a.op == "message" || a.op == "request"
+    36	    if sending && !a.requestId.is_empty() {
+    37	        let previous = replay_send(rt.db, who, a, now)?
+    38	        if previous is .Some(result) { return result }
+    39	    }
+    40	    // A native sheet can stay open while a second Admin edits access.
+    41	    // Older clients omit the optional review stamp.
+    42	    if !a.token.is_empty() {
+    43	        let scope = match a.op {
+    44	            "work" | "block" | "member" | "group" | "retire" | "pair" => ROOT
+    45	            "invite" | "withdraw" | "privacy" | "grant" | "inherit" => a.id
+    46	            _ => 0
+    47	        }
+    48	        if scope != 0 && access_panel(rt.db, who, scope, now)?.stamp != a.token {
+    49	            fail conflict("Access changed. Review the current list and try again.")
+    50	        }
+    51	    }
+    52	    let cmd = a.clone()
+    53	    if (cmd.op == "create" || cmd.op == "defaults") && !cmd.folder.is_empty() {
+    54	        if who != OWNER || !cmd.folder.starts_with("/") { fail invalid("Only the owner can set an absolute folder path.") }
+    55	        cmd.folder = folder_path(cmd.folder)?
+    56	    <truncated omitted_approx_tokens="1659" />  37	
+    38	fn commit_content(mut rt: Runtime, i: u64) -> Publication needs { std.sys.Fs } fails { Problem } {
+    39	    // Retention can also change the backup slot. Use the normal path for
+    40	    // it and for interleaved model work with unsaved journal entries.
+    41	    if !rt.jobs.is_empty() || rt.dirty || rt.failed || old_editions(rt.db.places[i]) != 0 {
+    42	        rt.contentCache = ContentCache {}
+    43	        return save_history(mut rt.db, rt.cfg.dir, i)?
+    44	    }
+    45	    let id = rt.db.places[i].id
+    46	    let path = "${rt.cfg.dir}/site.json"
+    47	    if rt.contentCache.id == id && rt.contentCache.revision == rt.revision {
+    48	        let item = std.json.encode(rt.db.places[i])
+    49	        let saved = published(write_parts(path, item, rt.contentCache))?
+    50	        rt.contentCache.revision += 1
+    51	        return saved
+    52	    }
+    53	    rt.contentCache = ContentCache {}
+    54	    let encoded = std.json.encode(rt.db)
+    55	    let saved = published(write_parts(path, encoded))?
+    56	    if saved == .Pending || encoded.len() < 131072 || encoded.len() > 32 * MIB { return saved }
+    57	    // A Place is a whole JSON object with a unique ID. Encoded strings
+    58	    // containing JSON cannot match the unescaped keys of this object.
+    59	    let item = std.json.encode(rt.db.places[i])
+    60	    let .Ok(pair) = try std.text.split_once(encoded, item) else { return saved }
+    61	    if pair.after.contains(item) { return saved }
+    62	    rt.contentCache = ContentCache { id, revision: rt.revision + 1, before: pair.before.clone(), after: pair.after.clone() }
+    63	    saved
+    64	}
+src/providers.blood:216:fn reload_models(mut rt: Runtime) needs { std.sys.Env, std.sys.Fs } {
+src/providers.blood:231:    rt.revision += 1
+src/providers.blood:399:    reload_models(mut rt)
+
+[294] tool exec call: await eval(load('rrc'))("review_show tests/browser.mjs | sed -n '1,115p'; review_find '\\.newPage\\(|newContext\\(|pageerror|allowApiFailure|waitForResponse' tests/browser.mjs |head -60; review_find 'accessStamp|sharing|grant|accessMutation|sharePanel|invite|revoke|ownerAction|pair\\(|withdraw|catalogue|pendingSend|retrySend|sendDraft|preparing|planRequest|approveRequest|turnId|liveTurn|displayedTurn|approveTool|declineTool|stopTurn' web/app.js |head -110; review_show src/providers.blood|sed -n '180,235p'",{max_output_tokens:2220})
+
+[295] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 3700)
+Total output lines: 278
+
+     1	import { test } from "node:test";
+     2	import assert from "node:assert/strict";
+     3	import * as pw from "playwright";
+     4	import { join } from "node:path";
+     5	import { readFile, mkdir, writeFile } from "node:fs/promises";
+     6	import { agent, setup, repository, until } from "./fixture.mjs";
+     7	const browserName = process.env.BW_BROWSER || "chromium";
+     8	const btn = (page, name) => page.getByRole("button", { name, exact: true });
+     9	const click = (page, name) => btn(page, name).click();
+    10	// Match a single resource error on the affected page to an actual API
+    11	// rejection. Browser logs can arrive before the corresponding response.
+    12	const allowances = new WeakMap();
+    13	function allowApiFailure(page, op, status) {
+    14	  const event = status ? "response" : "requestfailed";
+    15	  const record = (item) => {
+    16	    const request = status ? item.request() : item;
+    17	    if (
+    18	      !request.url().endsWith("/api") ||
+    19	      request.postDataJSON()?.op !== op ||
+    20	      (status
+    21	        ? item.status() !== status
+    22	        : item.failure()?.errorText !== "net::ERR_FAILED")
+    23	    )
+    24	      return;
+    25	    page.off(event, record);
+    26	    allowances.get(page).push({
+    27	      url: request.url(),
+    28	      error: status
+    29	        ? "Failed to load resource: the server responded with a status of " +
+    30	          status +
+    31	          " ("
+    32	        : "Failed to load resource: net::ERR_FAILED",
+    33	    });
+    34	  };
+    35	  page.on(event, record);
+    36	}
+    37	async function newPage(t, browser, options) {
+    38	  const context =<truncated omitted_approx_tokens="1337" />   }
+   198	}
+   199	
+   200	fn resolve_default(mut list: ModelList) {
+   201	    if list.preferred.is_empty() || list.missingDefault { return }
+   202	    for i in 0..list.models.len() {
+   203	        if list.models[i].name == list.preferred {
+   204	            let old = list.models[0].clone()
+   205	            list.models[0] = list.models[i].clone()
+   206	            list.models[i] = old
+   207	            return
+   208	        }
+   209	    }
+   210	    list.missingDefault = true
+   211	    warn_provider(mut list, "models.json", "The configured default is unavailable. Choose a model explicitly.")
+   212	}
+   213	
+   214	fn model_catalog(rt: Runtime) -> str { "${rt.instance}:${rt.modelGeneration}" }
+   215	
+   216	fn reload_models(mut rt: Runtime) needs { std.sys.Env, std.sys.Fs } {
+   217	    let list = read_models(rt.cfg.dir)
+   218	    // Resolution puts the effective default first. Compare every field
+   219	    // (including resolved credentials) here, never in the public token.
+   220	    if rt.modelGeneration == 0 || rt.missingDefault != list.missingDefault || rt.providers != list.models {
+   221	        rt.modelGeneration += 1
+   222	    }
+   223	    rt.models.clear()
+   224	    for m in list.models { rt.models.push(m.name.clone()) }
+   225	    rt.providers = list.models
+   226	    rt.modelError = list.warnings
+   227	    rt.missingDefault = list.missingDefault
+   228	    if rt.models.is_empty() && rt.modelError.is_empty() {
+   229	        rt.modelError = "Add a provider to run the agent. You can already chat and edit documents."
+   230	    }
+   231	    rt.revision += 1
+   232	}
+   233	
+   234	fn choose_model(rt: Runtime, wanted: str) -> Model needs { Native } fails { Problem } {
+   235	    if rt.providers.is_empty() || (wanted.is_empty() && rt.missingDefault) { fail invalid(rt.modelError) }
+
+[296] tool exec call: await eval(load('rrc'))("review_find '\\.newPage\\(|newContext\\(|pageerror|waitForResponse|screenshot|capture\\(' tests/browser.mjs|head -42; review_find 'pendingSend|retrySend|sendDraft|preparing|planRequest|approveRequest|turnId|liveTurn|displayedTurn|approveTool|declineTool|stopTurn|submitPrompt|reviewed|sendReview|pendingApproval|approval\\(|queue\\(|accountChanged|offlineLogout|localStorage|storageKey|switchAccount|accessPanel|accessChange|changeAccess|openAccess|runReviewed' web/app.js |head -100; review_find 'check_(turn|approval|send)|request_id|reviewed|\\.root|\\.run|\\.stamp|approv|bind_target|turn_token' src/workers.blood|head -70",{max_output_tokens:1530})
+
+[297] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 2195)
+Total output lines: 112
+
+tests/browser.mjs:38:  const context = await browser.newContext(options);
+tests/browser.mjs:65:  return context.newPage();
+tests/browser.mjs:68:async function capture(page, name) {
+tests/browser.mjs:70:    await page.screenshot({ path: join(process.env.BW_SHOTS, name + ".png") });
+tests/browser.mjs:83:  await capture(page, name);
+tests/browser.mjs:421:    await capture(a, "failure-desktop").catch(() => {});
+tests/browser.mjs:422:    await capture(b, "failure-mobile").catch(() => {});
+tests/browser.mjs:559:    await capture(p, "failure-setup").catch(() => {});
+tests/browser.mjs:1105:    const ended = page.waitForResponse(
+tests/browser.mjs:1753:    const next = page.waitForResponse(
+tests/browser.mjs:1829:  const peer = await page.context().newPage();
+tests/browser.mjs:2257:  page.waitForResponse(
+tests/browser.mjs:2668:  await capture(page, "pending-in-editor");
+tests/browser.mjs:2698:  await capture(page, "project-after-turn");
+tests/browser.mjs:2969:  const reset = page.waitForResponse(
+tests/browser.mjs:3098:  const denied = page.waitForResponse((r) => r.status() === 401);
+tests/browser.mjs:3536:  const changed = page.waitForResponse(
+tests/browser.mjs:4238:  const response = page.waitForResponse(
+tests/browser.mjs:4658:  await page.waitForResponse(
+tests/browser.mjs:4698:    page.waitForResponse(async (response) => {
+web/app.js:164:const storageKey = "bloodwaffle.auth";
+web/app.js:168:    return localStorage.getItem(key);
+web/app.js:175:    localStorage.setItem(key, value);
+web/app.js:183:  const saved = readLocal(storageKey);
+web/app.js:187:    localStorage.removeItem(storageKey);
+web/app.js:190:    if (readLocal(storageKey) === credential) writeLocal(storageKey, "");
+web/app.js:194:let auth = re<truncated omitted_approx_tokens="623" />unt no longer has access.", true, now)
+src/workers.blood:466:            if policy && reason.is_empty() { reason = "This session asks for approval before every write, edit and Bash command." }
+src/workers.blood:740:            operation(cfg, now, 0, "tool-approval", "expired", job.id)
+src/workers.blood:858:        rt.db.places[i].running = false
+src/workers.blood:984:            db.places[i].running = true
+src/workers.blood:1009:            db.places[i].running = true
+src/workers.blood:1025:            assert !p.running && p.conversation.is_empty()
+src/workers.blood:1033:test "a calendar jump cannot consume an active turn or extend a stale approval" {
+src/workers.blood:1054:            db.places[i].running = true
+src/workers.blood:1067:            assert offscreen.live.dialogs.is_empty() && offscreen.live.approvalMs == 0
+src/workers.blood:1069:            assert detail.live.approvalMs == APPROVAL_TTL && detail.live.dialogs.len() == 1
+src/workers.blood:1077:test "approval pauses the hour budget and rejects stale answers at the exact deadline" {
+src/workers.blood:1086:            let answer = Action { op:"dialog", name:"approval", id, flag:true }
+src/workers.blood:1089:                let flow = Flow { dialogs: [Dialog { id:"approval", method:"confirm", title:"Allow?", message:"Write" }] }
+src/workers.blood:1094:                assert state.live.approvalMs == APPROVAL_TTL - wait
+src/workers.blood:1133:test "a saved approval stops authorising work when its login ends before dispatch" {
+src/workers.blood:1146:            let flow = Flow { dialogs: [Dialog { id:"approval", method:"confirm", title:"Allow?", message:"Write" }] }
+src/workers.blood:1150:            control(mut rt, OWNER, Action { op:"dialog", name:"approval", id, flag:true }, 3, phone)?
+src/workers.blood:1156:            assert rt.db.places[i].conversation[0].text.contains("approving device")
+
+[298] tool exec call: await eval(load('rrc'))("review_show web/app.js |sed -n '194,215p;506,560p;645,740p;2031,2189p'; review_show web/requests.js |head -134",{max_output_tokens:3020})
+
+[299] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 4336)
+Total output lines: 460
+
+   194	let auth = readLocal(storageKey) || "",
+   195	  memoryOnly = false,
+   196	  joining = null;
+   197	function currentCredential(credential) {
+   198	  if (credential !== auth) return false;
+   199	  if (!auth || memoryOnly) return true;
+   200	  const saved = readLocal(storageKey);
+   201	  if (saved !== undefined) return saved === credential;
+   202	  memoryOnly = true;
+   203	  renderWarning();
+   204	  return true;
+   205	}
+   206	const frame = crypto.randomUUID();
+   207	let widget,
+   208	  reads = 0;
+   209	let state,
+   210	  selected = 0,
+   211	  instance = "",
+   212	  panel = "",
+   213	  attachments = [],
+   214	  edit = null,
+   215	  widgetDraft = null,
+   506	          mode,
+   507	          restored: {
+   508	            plan: /^\s*\/plan(?:\s|$)/.test(text),
+   509	            files: !!flags?.files,
+   510	            turn: !!flags?.turn || queuedMode(mode),
+   511	          },
+   512	        });
+   513	    if (!prompt.value) prompt.value = drafts.get(selected)?.text || "";
+   514	  } catch {
+   515	    clearTabDrafts();
+   516	  }
+   517	}
+   518	prompt.addEventListener("input", () => {
+   519	  if (!prompt.value) restored = null;
+   520	  if (mode === "prompt") {
+   521	    if (!prompt.value) modeTurn = "";
+   522	    else if (item()?.running) modeTurn ||= state.live.turn;
+   523	  }
+   524	  if (!/^\s*\/plan(?:\s|$)/.test(prompt.value)) {
+   525	    revisions.delete(selected);
+   526	    if (restored) restored.plan = false;
+   527	  }
+   528	  saveTabDrafts();
+   529	});
+   530	window.addEventListener("pagehide", saveTabDrafts);
+   531	window.addEventListener("storage", (e) => {
+   532	  if (<truncated omitted_approx_tokens="2156" />ag ? text || "" : "",
+    80	        ...(!flag && { kind: "cancel" }),
+    81	      };
+    82	    default:
+    83	      throw new RangeError("Unknown turn control.");
+    84	  }
+    85	}
+    86	
+    87	export function accessRequest(
+    88	  op,
+    89	  { id, subject, role, name, kind, flag },
+    90	  stamp,
+    91	) {
+    92	  required(stamp, "Reopen the access list to make changes.");
+    93	  const body = { op, token: stamp };
+    94	  switch (op) {
+    95	    case "grant":
+    96	    case "invite":
+    97	      required(id && (op === "invite" || subject));
+    98	      required(
+    99	        Number.isInteger(role) && role >= (op === "grant" ? 0 : 1) && role <= 4,
+   100	      );
+   101	      return { ...body, id, role, ...(op === "grant" && { subject }) };
+   102	    case "inherit":
+   103	    case "withdraw":
+   104	      required(id && subject);
+   105	      return { ...body, id, subject };
+   106	    case "privacy":
+   107	      required(id && typeof flag === "boolean");
+   108	      return { ...body, id, flag };
+   109	    case "work":
+   110	    case "block":
+   111	      required(subject && typeof flag === "boolean");
+   112	      return { ...body, subject, flag };
+   113	    case "pair":
+   114	      required(subject);
+   115	      return { ...body, subject };
+   116	    case "group":
+   117	      required(name);
+   118	      return { ...body, name };
+   119	    case "member":
+   120	      required(id && subject && typeof flag === "boolean");
+   121	      return { ...body, id, subject, flag };
+   122	    case "retire":
+   123	      required(subject && name && (kind === "group" || kind === "person"));
+   124	      return { ...body, subject, kind, name };
+   125	    default:
+   126	      throw new RangeError("Unknown access change.");
+   127	  }
+   128	}
+
+[300] tool exec call: await eval(load('rrc'))("review_show web/app.js | sed -n '272,352p;551,611p;2057,2162p;2486,2550p'; review_find 'access_panel|\\.stamp|stamp:|waiting|awaiting' src/views.blood src/rows.blood |head -44",{max_output_tokens:2580})
+
+[301] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 3195)
+Total output lines: 321
+
+   272	  while (p && p.kind !== "project" && p.kind !== "global") p = row(p.parent);
+   273	  return p;
+   274	}
+   275	function setHTML(el, markup) {
+   276	  if (el._markup !== markup) {
+   277	    el.innerHTML = markup;
+   278	    el._markup = markup;
+   279	  }
+   280	}
+   281	function markdown(html) {
+   282	  // Blood's md escapes raw HTML. Limit the fragment to presentation tags too.
+   283	  const t = document.createElement("template");
+   284	  t.innerHTML = html;
+   285	  const allowed = new Set(
+   286	    "A H1 H2 H3 H4 H5 H6 P BR STRONG EM DEL S OL UL LI CODE PRE BLOCKQUOTE HR TABLE TH TD TR THEAD TBODY".split(
+   287	      " ",
+   288	    ),
+   289	  );
+   290	  for (const el of t.content.querySelectorAll("*")) {
+   291	    if (!allowed.has(el.tagName)) {
+   292	      if (el.tagName === "IMG") el.replaceWith(el.getAttribute("alt") || "");
+   293	      else if (el.matches('input[type="checkbox"][disabled]'))
+   294	        el.replaceWith(el.checked ? "☑" : "☐");
+   295	      else el.replaceWith(el.textContent);
+   296	      continue;
+   297	    }
+   298	    const href = el.getAttribute("href") || "",
+   299	      start = el.getAttribute("start") || "";
+   300	    for (const attr of [...el.attributes]) el.removeAttribute(attr.name);
+   301	    if (el.tagName === "OL" && /^\d{1,9}$/.test(start))
+   302	      el.start = Number(start);
+   303	    if (el.tagName === "A" && /^(https?:\/\/|mailto:)/i.test(href)) {
+   304	      el.href = href;
+   305	      el.target = "_blank";
+   306	      el.rel = "noopener noreferrer";
+   307	    }
+   308	  }
+   309	  return t.innerHTML;
+   310	}
+   311	function toast(message, error = false) {
+   312	<truncated omitted_approx_tokens="1701" /> if (!current()) return;
+  2525	    if (result?.token && (op === "invite" || op === "pair")) {
+  2526	      inviteLink(result.token, op === "pair" ? "login" : "invite");
+  2527	      return;
+  2528	    }
+  2529	    let next;
+  2530	    try {
+  2531	      next = await api("share", { id });
+  2532	    } catch (e) {
+  2533	      if (!current()) return;
+  2534	      modal.close();
+  2535	      throw error || e;
+  2536	    }
+  2537	    if (!current()) return;
+  2538	    render(next, op === "group" ? result?.id : undefined);
+  2539	    modal.querySelector(focus)?.focus({ preventScroll: true });
+  2540	    modal.scrollTop = scroll;
+  2541	    if (error) {
+  2542	      showError(error);
+  2543	      $("#modalError").scrollIntoView({ block: "nearest" });
+  2544	    }
+  2545	    if (["grant", "inherit", "privacy"].includes(op)) await refresh(true);
+  2546	  }
+  2547	  return (...args) => commit(...args).catch(showError);
+  2548	}
+  2549	function sharing(id, data, invitationRole = 1) {
+  2550	  const members = data.rows
+src/views.blood:17:    awaitingTool: bool = false
+src/views.blood:134:            if !awaiting_tool(job, rt.uptime) || !can_run(rt.db, job.who, job.id) { continue }
+src/views.blood:136:                if row.id == job.id && row.active && row.role >= PARTICIPATE { row.awaitingTool = true }
+src/views.blood:225:            if awaiting_tool(job, rt.uptime) && can_run(rt.db, who, id) && can_run(rt.db, job.who, id) {
+src/views.blood:227:                out.live.approvalMs = job.waitingSince + APPROVAL_TTL - rt.uptime
+src/views.blood:278:    stamp: str = ""
+src/views.blood:296:fn access_panel(db: Site, who: u64, id: u64, now: u64) -> Sharing needs { Native } fails { Problem } {
+src/views.blood:299:    out.stamp = fingerprint("$who:$id:${std.json.encode(db.places[i].name)}${std.json.encode(out)}")
