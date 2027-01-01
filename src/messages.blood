@@ -108,20 +108,49 @@ fn contains_phrase(haystack: str, phrase: str) -> bool {
     false
 }
 
-fn raw_has_no_edit_constraint(norm: str) -> bool {
+fn raw_has_whole_request_no_edit_constraint(norm: str) -> bool {
     for phrase in [
-        "read-only", "read only",
-        "without editing", "without modifying", "without changing", "without writing",
+        "without editing anything", "without modifying anything", "without changing anything",
+        "without writing anything", "without altering anything",
         "without making any changes", "without making changes", "without making edits",
-        "without altering", "without running commands",
-        "do not edit", "don't edit", "do not modify", "don't modify",
-        "do not change", "don't change", "do not write", "don't write",
-        "do not alter", "don't alter", "do not touch",
+        "without running commands",
+        "do not edit anything", "don't edit anything",
+        "do not modify anything", "don't modify anything",
+        "do not change anything", "don't change anything",
+        "do not write anything", "don't write anything",
+        "do not alter anything", "don't alter anything",
+        "do not touch anything", "don't touch anything",
         "do not make changes", "don't make changes", "do not make any changes", "don't make any changes",
         "do not run commands", "don't run commands",
         "no edits", "no file changes", "no writes", "no modifications", "no shell", "no bash",
     ] {
         if contains_phrase(norm, phrase) { return true }
+    }
+    false
+}
+
+fn raw_has_no_edit_constraint(norm: str) -> bool {
+    if raw_has_whole_request_no_edit_constraint(norm) { return true }
+    for phrase in [
+        "read-only", "read only",
+        "without editing", "without modifying", "without changing", "without writing",
+        "without altering",
+        "do not edit", "don't edit", "do not modify", "don't modify",
+        "do not change", "don't change", "do not write", "don't write",
+        "do not alter", "don't alter", "do not touch", "don't touch",
+    ] {
+        if contains_phrase(norm, phrase) { return true }
+    }
+    false
+}
+
+fn starts_with_run_review(body: str) -> bool {
+    for prefix in [
+        "run code review", "run a code review", "run review", "run a review",
+        "run an audit", "run a security review", "run a security audit",
+        "run a read-only", "run a read only", "run inspection", "run an inspection",
+    ] {
+        if body.starts_with(prefix) { return true }
     }
     false
 }
@@ -134,6 +163,7 @@ fn starts_with_implementation_verb(norm: str) -> bool {
             break
         }
     }
+    if starts_with_run_review(body) { return false }
     for prefix in [
         "fix ", "implement ", "edit ", "write ", "create ", "update ",
         "refactor ", "delete ", "remove ", "add ", "apply ", "change ",
@@ -149,14 +179,17 @@ fn raw_requests_inspect(raw: str) -> bool {
     if inspect_command(trimmed) { return true }
     let norm = normalize_cue_text(trimmed)
     if norm.is_empty() { return false }
+    if raw_has_whole_request_no_edit_constraint(norm) { return true }
     if starts_with_implementation_verb(norm) { return false }
     if raw_has_no_edit_constraint(norm) { return true }
     for target in [
         "code review", "review the changes", "review these changes", "review my changes",
+        "review of the changes", "review of these changes", "review of my changes",
         "review uncommitted changes", "review the uncommitted changes",
-        "review the diff", "review this diff", "review the patch", "review this patch",
-        "review the pr", "review this pr", "review pull request",
-        "review the code", "review this code",
+        "review the diff", "review this diff", "review of the diff", "review of this diff",
+        "review the patch", "review this patch",
+        "review the pr", "review this pr", "review of the pr", "review of this pr", "review pull request",
+        "review the code", "review this code", "review of the code", "review of this code",
     ] {
         if contains_phrase(norm, target) { return true }
     }
@@ -232,10 +265,12 @@ You are Bloodwaffle, a coding agent in a shared, self-hosted workspace. Inspect 
         }
     }
     if !opts.instructions.is_empty() { text.push("\nWorkspace instructions:\n${opts.instructions}") }
-    if opts.planning {
+    if opts.inspecting {
+        if c.read || c.write || c.edit || c.bash {
+            text.push("\nRead-only inspection mode. File writes, edits and Bash are disabled. Report findings with file paths and line numbers; if the request might also imply edits, ask for the intended scope before suggesting a coding turn.")
+        }
+    } else if opts.planning {
         text.push("\nRead-only planning mode. Inspect relevant files with the available read and search tools. Ask concise questions for significant missing decisions. Never implement, run commands or include proposed file contents. Answer discussion questions in chat. Only draft or revise a plan when requested. Only a person using the review action can start implementation.\nWrite the complete plan in plain Markdown without code fences. Use these headings, each on its own line:\n## Scope\n## Files and steps\n## Verification\nUnder Verification, list specific checks for the planned change.")
-    } else if opts.inspecting && (c.read || c.write || c.edit || c.bash) {
-        text.push("\nRead-only inspection mode. File writes, edits and Bash are disabled. Report findings with file paths and line numbers; if the request might also imply edits, ask for the intended scope before suggesting a coding turn.")
     }
     text
 }
@@ -259,6 +294,12 @@ test "purpose selection and effective tool masks enforce read-only inspection" {
     assert raw_requests_inspect("Review the changes and maybe fix anything broken")
     assert raw_requests_inspect("Read-only audit of the parser")
     assert raw_requests_inspect("/inspect auth flow")
+    assert raw_requests_inspect("Please run a code review without making any changes")
+    assert raw_requests_inspect("Run a code review")
+    assert raw_requests_inspect("Please run a review of the changes")
+    assert raw_requests_inspect("Run a read-only audit of src/workers.blood")
+    assert !raw_requests_inspect("Run the tests")
+    assert !raw_requests_inspect("Run the tests without editing the snapshots")
     assert !raw_requests_inspect("Fix the bug found in review the changes")
     assert !raw_requests_inspect("Implement a read-only endpoint")
     assert !raw_requests_inspect("Fix the login bug but don't edit the tests")
@@ -300,6 +341,26 @@ test "prompts reflect available tools and avoid including the host path" {
     assert coding.contains("relative paths")
     assert coding.contains("coding agent")
     assert coding.contains(opts.instructions)
+
+    let inspect_during_plan = Settings {
+        folder: "/private/project",
+        planning: true,
+        inspecting: true,
+        coding: effective_coding(Coding { own: true, read: true, write: true, edit: true, bash: true }, .Inspect),
+    }
+    let inspect_prompt = system_prompt(inspect_during_plan)
+    assert inspect_prompt.contains("Read-only inspection mode.")
+    assert !inspect_prompt.contains("Read-only planning mode.")
+
+    let inspect_chat_during_plan = Settings {
+        folder: "/private/project",
+        planning: true,
+        inspecting: true,
+        coding: Coding { own: true, read: false, write: false, edit: false, bash: false },
+    }
+    let inspect_chat_prompt = system_prompt(inspect_chat_during_plan)
+    assert !inspect_chat_prompt.contains("Read-only planning mode.")
+    assert !inspect_chat_prompt.contains("Read-only inspection mode.")
 }
 
 fn chat_message(m: Message) -> str {

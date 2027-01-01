@@ -1499,7 +1499,9 @@ extension WorkspaceStore {
         try PromptAttachment.validate(value.attachments + [item])
         value.attachmentTarget = target
         value.attachments.append(item)
-        value.audience = .agent
+        if value.audience != .inspect {
+            value.audience = .agent
+        }
         value.targetTurn = nil
         draft = value
     }

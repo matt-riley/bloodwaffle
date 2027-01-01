@@ -40,32 +40,28 @@ struct SendPayload<F> {
 
 @derive(std.Json)
 struct SendPayloadV3<F> {
-    op: str, coding: Coding, id: u64, subject: u64, role: u64, version: u64
-    name: str, kind: str, text: str, folder: str, model: Option<str>, thinking: Option<str>
-    flag: bool, token: str, attachment: u64, files: Vec<F>
-    after: u64, cursor: str, serial: u64, requestId: str, root: str, maxTokens: u64, contextWindow: u64
+    base: SendPayload<F>
     purpose: str
 }
 
-fn send_digest<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Native } {
-    let payload = SendPayload<F> {
+fn send_payload<F>(a: Action, move files: Vec<F>) -> SendPayload<F> {
+    SendPayload<F> {
         op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
         name: a.name.clone(), kind: a.kind.clone(), text: a.text.clone(), folder: a.folder.clone(),
         model: a.model.clone(), thinking: a.thinking.clone(), flag: a.flag, token: a.token.clone(),
         attachment: a.attachment, files, after: a.after, cursor: a.cursor.clone(),
         serial: a.serial, requestId: a.requestId.clone(), root: a.root.clone(), maxTokens: a.maxTokens, contextWindow: a.contextWindow,
     }
-    let digest = fingerprint(std.json.encode(payload))
+}
+
+fn send_digest<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Native } {
+    let digest = fingerprint(std.json.encode(send_payload(a, move files)))
     "v2:$digest"
 }
 
 fn send_digest_v3<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Native } {
     let payload = SendPayloadV3<F> {
-        op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
-        name: a.name.clone(), kind: a.kind.clone(), text: a.text.clone(), folder: a.folder.clone(),
-        model: a.model.clone(), thinking: a.thinking.clone(), flag: a.flag, token: a.token.clone(),
-        attachment: a.attachment, files, after: a.after, cursor: a.cursor.clone(),
-        serial: a.serial, requestId: a.requestId.clone(), root: a.root.clone(), maxTokens: a.maxTokens, contextWindow: a.contextWindow,
+        base: send_payload(a, move files),
         purpose: a.purpose.clone(),
     }
     let digest = fingerprint(std.json.encode(payload))

@@ -27,11 +27,13 @@ extension NativeIntegration {
             precondition(store.draft?.text == "keep")
             store.discardComposer()
         }
-        // Verify Inspect submission carries purpose: "inspect" and refuses older servers.
+        // Verify Inspect submission carries purpose: "inspect" and preserves .inspect when attaching a document.
         if let state = store.detail, let current = state.current {
             store.insertStarter(.review)
-            let cmd = try store.draft!.submission(text: PromptStarter.review.prompt, item: current, state: state, instance: store.instance, requestId: "inspect-mac-1")
-            precondition(cmd.op == "prompt" && cmd.purpose == "inspect")
+            try store.attachDocument(page.id)
+            precondition(store.draft?.audience == .inspect && store.draft?.attachments.count == 1)
+            let cmd = try store.draft!.submission(text: "Check this attachment", item: current, state: state, instance: store.instance, requestId: "inspect-mac-1")
+            precondition(cmd.op == "prompt" && cmd.purpose == "inspect" && cmd.files?.count == 1)
             store.discardComposer()
         }
         let menu = PromptSuggestions()
