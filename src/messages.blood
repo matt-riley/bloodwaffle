@@ -66,6 +66,11 @@ fn inspect_command(text: str) -> bool {
         text.starts_with("/inspect\t") || text.starts_with("/inspect\r")
 }
 
+fn strip_inspect_command(text: str) -> Option<str> {
+    let trimmed = text.trim()
+    if inspect_command(trimmed) { .Some(trimmed[8..].trim()) } else { .None }
+}
+
 // Normalise raw human text for read-only intent cues. Never run this on
 // expanded templates, skills or attachments.
 fn normalize_cue_text(raw: str) -> str {
@@ -122,12 +127,19 @@ fn raw_has_no_edit_constraint(norm: str) -> bool {
 }
 
 fn starts_with_implementation_verb(norm: str) -> bool {
+    let body = norm.clone()
+    for lead in ["please ", "can you ", "could you "] {
+        if body.starts_with(lead) {
+            body = body[lead.len()..].trim()
+            break
+        }
+    }
     for prefix in [
         "fix ", "implement ", "edit ", "write ", "create ", "update ",
         "refactor ", "delete ", "remove ", "add ", "apply ", "change ",
         "modify ", "run ",
     ] {
-        if norm.starts_with(prefix) { return true }
+        if body.starts_with(prefix) { return true }
     }
     false
 }
@@ -137,8 +149,8 @@ fn raw_requests_inspect(raw: str) -> bool {
     if inspect_command(trimmed) { return true }
     let norm = normalize_cue_text(trimmed)
     if norm.is_empty() { return false }
-    if raw_has_no_edit_constraint(norm) { return true }
     if starts_with_implementation_verb(norm) { return false }
+    if raw_has_no_edit_constraint(norm) { return true }
     for target in [
         "code review", "review the changes", "review these changes", "review my changes",
         "review uncommitted changes", "review the uncommitted changes",
@@ -238,6 +250,9 @@ test "purpose selection and effective tool masks enforce read-only inspection" {
     assert inspect_command("/inspect check auth")
     assert inspect_command("/inspect")
     assert !inspect_command("/inspector")
+    assert strip_inspect_command("  /inspect check auth  ") == .Some("check auth")
+    assert strip_inspect_command("/inspect") == .Some("")
+    assert strip_inspect_command("check auth") == .None
 
     assert raw_requests_inspect("Review the uncommitted changes for bugs and missing tests. Point to the relevant files and lines without editing anything.")
     assert raw_requests_inspect("Please check src/main.blood — don’t edit anything.")
@@ -245,6 +260,10 @@ test "purpose selection and effective tool masks enforce read-only inspection" {
     assert raw_requests_inspect("Read-only audit of the parser")
     assert raw_requests_inspect("/inspect auth flow")
     assert !raw_requests_inspect("Fix the bug found in review the changes")
+    assert !raw_requests_inspect("Implement a read-only endpoint")
+    assert !raw_requests_inspect("Fix the login bug but don't edit the tests")
+    assert !raw_requests_inspect("Please fix the login bug, don't edit the tests")
+    assert !raw_requests_inspect("Can you implement a read-only endpoint?")
     assert !raw_requests_inspect("Implement the fix in src/workers.blood")
     assert !raw_requests_inspect("Review incomplete previews")
     assert !raw_requests_inspect("Preview these changes")

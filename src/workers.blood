@@ -229,12 +229,11 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         if req_inspect && a.purpose == "code" {
             fail conflict("This request is read-only inspection and cannot be widened.")
         }
-        if req_inspect && planning { fail invalid("Choose either Inspect or Plan.") }
+        if (req_inspect || requested_purpose == .Inspect) && planning { fail invalid("Choose either Inspect or Plan.") }
         if req_inspect || requested_purpose == .Inspect {
             purpose = .Inspect
-            let trimmed = prompt.trim()
-            if inspect_command(trimmed) {
-                prompt = trimmed[8..].trim()
+            if strip_inspect_command(prompt) is .Some(rest) {
+                prompt = rest
                 if prompt.is_empty() { fail invalid("Enter a question or review request after /inspect.") }
             }
         } else if planning {
@@ -249,9 +248,8 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         }
     }
     if a.op == "prompt" {
-        let trimmed = prompt.trim()
-        if inspect_command(trimmed) {
-            prompt = trimmed[8..].trim()
+        if strip_inspect_command(prompt) is .Some(rest) {
+            prompt = rest
             if prompt.is_empty() { fail invalid("Start with /inspect and a question or review request.") }
             purpose = .Inspect
         } else if requested_purpose == .Inspect || raw_requests_inspect(prompt) {
@@ -406,7 +404,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 if a.text.trim().is_empty() || a.text.len() > 65536 { fail invalid("Enter up to 64 KiB of text.") }
                 let trimmed = a.text.trim()
                 if plan_command(trimmed) { fail conflict("Wait for this turn to finish before using plan commands.") }
-                if inspect_command(trimmed) && trimmed[8..].trim().is_empty() {
+                if strip_inspect_command(trimmed) is .Some(rest) && rest.is_empty() {
                     fail invalid("Enter a question or review request after /inspect.")
                 }
                 if j.purpose == .Inspect && a.purpose == "code" {
@@ -414,6 +412,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 }
                 if j.steer.len() + j.follow.len() >= 16 { fail conflict("The message queue is full.") }
                 let narrow = req_purpose == .Inspect || raw_requests_inspect(a.text)
+                let effective_inspect = j.purpose == .Inspect || narrow
                 let db = rt.db.clone()
                 // A new task ends the replacement window. Publish the last
                 // complete answer before the steering event, in one snapshot.
@@ -424,7 +423,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 }
                 let at = db.places[i].events.len()
                 let name = db.people[u].name.clone()
-                let _ = append_event(mut db, i, a.op, who, name, a.text, now, "", if narrow { "inspect" } else { "" })
+                let _ = append_event(mut db, i, a.op, who, name, a.text, now, "", if effective_inspect { "inspect" } else { "" })
                 db.places[i].events[at].delivery = "queued"
                 remember_send(mut db, who, a, Answer {}, now)
                 let result = checked_save(rt.cfg, now, who, db)?
@@ -448,8 +447,8 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                         let _ = append_event(mut rt.db, i, "notice", 0, "Bloodwaffle", note, now)
                         rt.dirty = true
                     }
-                    j.steer.push(QueuedInput { at, login, inspect: narrow })
-                } else { j.follow.push(QueuedInput { at, login, inspect: narrow }) }
+                    j.steer.push(QueuedInput { at, login, inspect: effective_inspect })
+                } else { j.follow.push(QueuedInput { at, login, inspect: effective_inspect }) }
             }
             _ => fail invalid("Unknown agent action.")
         }
@@ -786,9 +785,7 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     // The transcript keeps the user's text. The private history must match
     // the transmitted bytes even if a template changes while the model runs.
     for item in job.sending {
-        let raw = place.events[item.at].text.clone()
-        let trimmed = raw.trim()
-        if inspect_command(trimmed) { raw = trimmed[8..].trim() }
+        let raw = strip_inspect_command(place.events[item.at].text) ?? place.events[item.at].text.clone()
         let expansion = expand_prompt(opts, cfg.dir, raw, [])
         place.events[item.at].detail = expansion.label.clone()
         job.prepared.push(expansion.text.clone())

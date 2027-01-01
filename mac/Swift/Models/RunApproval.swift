@@ -22,7 +22,7 @@ package struct RunApproval: Identifiable {
         if trimmed == "/plan" || trimmed.hasPrefix("/plan ") || trimmed.hasPrefix("/plan\n") || trimmed.hasPrefix("/plan\t") {
             return false
         }
-        return request.purpose == "inspect" || trimmed == "/inspect" || trimmed.hasPrefix("/inspect ") || trimmed.hasPrefix("/inspect\n") || trimmed.hasPrefix("/inspect\t")
+        return request.purpose == "inspect"
     }
 
     package var command: Command {

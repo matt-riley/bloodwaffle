@@ -30,7 +30,7 @@ extension WorkspaceStore {
 
     package func insertStarter(_ starter: PromptStarter) {
         guard canStartPrompt else { return }
-        if starter.selectsInspect && detail?.supportsInspect == true {
+        if starter.selectsInspect {
             draft?.audience = .inspect
             draft?.plan = nil
         }

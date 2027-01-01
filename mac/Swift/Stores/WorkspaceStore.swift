@@ -686,7 +686,7 @@ package final class WorkspaceStore {
                 }
                 if !next.work {
                     for id in drafts.keys {
-                        guard let draft = drafts[id], draft.audience == .agent || draft.audience.duringTurn else { continue }
+                        guard let draft = drafts[id], draft.audience.isAgent || draft.audience.duringTurn else { continue }
                         drafts[id] = draft.withoutMachineAccess(next)
                         pendingSends[id] = nil
                     }
@@ -1299,7 +1299,7 @@ package final class WorkspaceStore {
 
     package func editForResend(_ entry: Entry) {
         guard canResend(entry) else { return }
-        chooseMode(entry.purpose == "inspect" && detail?.supportsInspect == true ? .inspect : .agent)
+        chooseMode(entry.purpose == "inspect" ? .inspect : .agent)
         draft?.text = entry.text
     }
 

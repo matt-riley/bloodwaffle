@@ -2343,11 +2343,14 @@ const promptMode = (m = mode) => m === "prompt" || m === "inspect";
 const requestMode = (m = mode) => m === "request" || m === "request_inspect";
 const supportsInspect = () => !!state?.capabilities?.includes("inspect");
 const planningDraft = () => /^\/plan(?:\s|$)/.test(prompt.value.trim());
-const inspectDraft = () =>
-  mode === "inspect" ||
-  mode === "request_inspect" ||
-  mode === "steer_inspect" ||
-  /^\/inspect(?:\s|$)/.test(prompt.value.trim());
+const inspectTextMode = (m = mode) =>
+  promptMode(m) || requestMode(m) || queuedMode(m);
+const inspectCommand = (text) => /^\/inspect(?:\s|$)/.test(text.trim());
+const inspectDraft = (m = mode, text = prompt.value) =>
+  m === "inspect" ||
+  m === "request_inspect" ||
+  m === "steer_inspect" ||
+  (inspectTextMode(m) && inspectCommand(text));
 const audienceLabel = (p) =>
   ({
     message: "Message team",
@@ -3352,7 +3355,7 @@ function trackPrompt() {
   else if (
     state &&
     !promptReview &&
-    mode === "prompt" &&
+    promptMode() &&
     worker(item()) &&
     !item().running &&
     state.models.length
@@ -3422,11 +3425,7 @@ function reviewApproval(action, request, view) {
         ? view.current()
         : sameTarget(state));
   const planning = request && /^\/plan(?:\s|$)/.test(request.text.trim());
-  const inspecting =
-    request &&
-    !planning &&
-    (request.purpose === "inspect" ||
-      /^\/inspect(?:\s|$)/.test(request.text.trim()));
+  const inspecting = request && !planning && request.purpose === "inspect";
   const access = planning
     ? "Read-only planning. Implementation needs separate approval."
     : inspecting
@@ -3661,12 +3660,7 @@ async function deliver(id, request) {
   }
 }
 function newSend(p, text) {
-  const inspecting =
-    mode === "inspect" ||
-    mode === "request_inspect" ||
-    mode === "steer_inspect" ||
-    /^\/inspect(?:\s|$)/.test(text.trim());
-  if (inspecting && !supportsInspect())
+  if (inspectDraft(mode, text) && !supportsInspect())
     throw new Error(
       "This server does not support read-only inspection. Update the server or choose another mode.",
     );
@@ -3792,7 +3786,6 @@ async function send(original = null) {
   }
   const request = original || newSend(p, text);
   if (!request) return;
-  const sentMode = request.mode;
   busy = true;
   if (!$("#composer").hidden) renderComposer(p);
   try {
@@ -3813,14 +3806,15 @@ async function send(original = null) {
       await refresh(true);
       return;
     }
+    const sentPrompt = request.body.op === "prompt";
     revisions.delete(p.id);
     if (p.id !== selected || navigation) {
       const draft = drafts.get(p.id);
       if (p.id === selected) {
         if (prompt.value.trim() === text) prompt.value = "";
-        if (sentMode === "prompt" && !p.running) attachments = [];
+        if (sentPrompt) attachments = [];
       } else if (draft?.text.trim() === text) {
-        if (sentMode !== "prompt" && draft.attachments?.length) draft.text = "";
+        if (!sentPrompt && draft.attachments?.length) draft.text = "";
         else drafts.delete(p.id);
       }
       saveTabDrafts();
@@ -3833,7 +3827,7 @@ async function send(original = null) {
       restored = null;
     }
     attachmentStatus("");
-    if (sentMode === "prompt" && !p.running) attachments = [];
+    if (sentPrompt) attachments = [];
     saveTabDrafts();
     sizePrompt();
     if (id !== selected) await navigate(id);
@@ -7728,7 +7722,7 @@ async function act(key, value, size, trigger) {
     case "starter": {
       const starter = starters[id];
       if (starter && !$("#starters").hidden && !prompt.value) {
-        if (starter.mode === "inspect" && supportsInspect()) mode = "inspect";
+        if (starter.mode === "inspect") mode = "inspect";
         prompt.value = starter.text;
         saveTabDrafts();
         sizePrompt();
@@ -7854,7 +7848,7 @@ async function act(key, value, size, trigger) {
         toast("Send or clear the current draft before restoring a message.");
         break;
       }
-      mode = "prompt";
+      mode = entry.purpose === "inspect" ? "inspect" : "prompt";
       prompt.value = entry.text;
       saveTabDrafts();
       clearSuggestions();

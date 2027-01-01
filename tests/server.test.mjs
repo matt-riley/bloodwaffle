@@ -9460,4 +9460,46 @@ test("templates, participant requests, no-edit cues and steer narrowing cannot w
   );
   await done(id);
   await assert.rejects(stat(join(folder, "raced.txt")), { code: "ENOENT" });
+
+  // 5. /plan request cannot be approved with purpose: "inspect".
+  const planReq = await api(guest.token, {
+    op: "request",
+    id,
+    text: "/plan refactor auth",
+  });
+  const pendingPlan = await call("state", { id });
+  await api(
+    token,
+    {
+      op: "approve",
+      id,
+      subject: planReq.id,
+      purpose: "inspect",
+      ...reviewedApproval(pendingPlan),
+    },
+    400,
+  );
+  await call("dismiss", { id, subject: planReq.id });
+
+  // 6. Implementation prompts mentioning read-only or scoped exclusions stay writable.
+  await call("coding", {
+    id: 2,
+    coding: {
+      own: true,
+      read: true,
+      write: true,
+      edit: true,
+      bash: true,
+      confirm: false,
+      maxBytes: 51200,
+      maxLines: 2000,
+    },
+  });
+  const beforeCodeTurn = offered.length;
+  await call("prompt", {
+    id,
+    text: "Implement a read-only endpoint without editing the tests",
+  });
+  await done(id);
+  assert(offered[beforeCodeTurn].includes("write"));
 });

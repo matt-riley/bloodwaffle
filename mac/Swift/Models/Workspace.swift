@@ -408,7 +408,8 @@ package struct Draft: Equatable {
     package func deliveryProblem(in state: Snapshot) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let inspectCommand = trimmed == "/inspect" || trimmed.hasPrefix("/inspect ") || trimmed.hasPrefix("/inspect\n") || trimmed.hasPrefix("/inspect\t")
-        if (audience.isInspect || inspectCommand) && !state.supportsInspect {
+        let canInspectText = audience.isAgent || audience == .request || audience.duringTurn
+        if (audience.isInspect || (canInspectText && inspectCommand)) && !state.supportsInspect {
             return "This server does not support read-only inspection. Update the server or choose another mode."
         }
         if audience.isRequest && !state.canRequest { return "Your access changed. Review the destination before sending." }
