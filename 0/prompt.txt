@@ -1,0 +1,114 @@
+[5] tool exec call: text([load("dir"),load("bash"),load("check"),load('poll')]); await eval(load("poll"))(77858,{max_output_tokens:400})
+
+[6] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+["/private/tmp/bw66.PVOkSk/durability","async(cmd,params={})=>{let v=await tools.exec_command({cmd,workdir:load(\"dir\"),...params});text(v.session_id?v:v.output)}","async (cmd,params={})=>eval(load('blood'))(\"set -o pipefail; (\"+cmd+\") 2>&1 | grep -v 'blood: ignoring cache directory' | grep -v 'tracking config:'\",{max_output_tokens:1200,...params})","async(id,params={})=>{let v=await tools.write_stdin({session_id:id,chars:\"\",...params});text(v.session_id?v:[v.exit_code,v.output])}"]
+[0,"npm notice run format:check\nnpm notice run prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' package.json\nChecking formatting...\nAll matched files use Prettier code style!\nnpm notice run build\nnpm notice run node scripts/build.mjs\nok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/durability/bloodwaffle\n"]
+
+[7] tool exec call: text([load("patch"),load("blood")]); await eval(load("bash"))("sed -n '56,85p' src/publication_tests.blood; git status --short; rg -n 'old-server|supportsProjectSearch|let pending|BW_NATIVE_SERVER' tests/NativeIntegration.swift tests/native.mjs; rg -n 'pending = rt.syncPending|rt.syncPending' src/workers.blood")
+
+[8] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+["async input=>text(await tools.apply_patch('*** Begin Patch\\n'+input.trim().replace(/\\*\\*\\* (Update|Add|Delete) File: /g,(_,s)=>'*** '+s+' File: '+load('dir')+'/')+'\\n*** End Patch'))","async(cmd,params={})=>eval(load(\"bash\"))(\"export PATH=/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$PATH; \"+cmd,{yield_time_ms:500,...params})"]
+test "snapshot faults keep an idle edit consistent with disk and restart" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        for stage in ["write", "sync", "rename", "directory"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let db = load_site("/site", "Owner", "/work", 1)?
+                let rt = Runtime { db, jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                let prior = rt.db.places[2].text.clone()
+                let edit = Action { op: "edit", id: 3, version: 1, text: "First" }
+                provide { SnapshotFault(stage) } {
+                    let result = try save_content(mut rt, OWNER, edit, 2)
+                    assert result.is_err()
+                }
+                let expected = if stage == "directory" { "First" } else { prior.clone() }
+                assert read_snapshot("/site/site.json")?.places[2].text == expected
+                assert rt.db.places[2].text == expected
+                assert rt.failed == (stage == "directory")
+                assert std.sys.Fs.list("/site")?.len() == 1
+                assert load_site("/site", "Owner", "/work", 3)?.places[2].text == expected
+            }
+        }
+    }
+}
+
+test "queued input with uncertain storage is not delivered or silently acknowledged" {
+    provide { Native, HostControl, std.sys.Host, std.sys.Threads.Denied } {
+        for op in ["steer", "follow_up"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+ M docs/hosting.md
+ M mac/Swift/Models/Workspace.swift
+ M mac/Swift/Views/WorkspaceView.swift
+ M src/content_save.blood
+ M src/main.blood
+ M src/recovery.blood
+ M src/retention.blood
+ M src/server.blood
+ M src/storage.blood
+ M src/views.blood
+ M src/workers.blood
+ M tests/browser.mjs
+ M web/app.js
+?? build-check.log
+?? node_modules
+?? src/publication_tests.blood
+tests/native.mjs:84:          if (body.name === "old-server") {
+tests/native.mjs:172:    executable: process.env.BW_NATIVE_SERVER,
+tests/NativeIntegration.swift:27:        let prior = try await api.read(id: space.id, frame: "old-server", revision: 0, instance: "")
+tests/NativeIntegration.swift:28:        precondition(prior?.0.supportsProjectSearch == false)
+tests/NativeIntegration.swift:30:        precondition(current?.0.supportsProjectSearch == true && current?.1 != prior?.1)
+806:    if rt.syncPending {
+838:            if rt.syncPending { return }
+843:        let pending = rt.syncPending
+846:        if rt.failed != before || rt.syncPending != pending { rt.revision += 1 }
+
+[9] tool exec call: await eval(load("patch"))(`*** Update File: src/publication_tests.blood
+@@
+-                let expected = if stage == "directory" { "First" } else { prior.clone() }
++                let expected = if stage == "directory" { "First" } else { prior }
+`)
+await eval(load("check"))("blood check && blood lint && blood test && blood test --release")
+store("integration",`async(cmd,params={})=>eval(load('bash'))('set -o pipefail; ('+cmd+') 2>&1 | tail -65',{sandbox_permissions:'require_escalated',justification:'Can I run the Bloodwaffle integration suite using isolated servers, projects and local loopback providers blocked by the sandbox?',yield_time_ms:500,max_output_tokens:1000,...params})`)
+await eval(load("integration"))('node --test tests/ci-server.mjs tests/sampling.test.mjs')
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "set -o pipefail; (node --test tests/ci-server.mjs tests/sampling.test.mjs) 2>&1 | tail -65"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/durability",
+  "environment_id": "local",
+  "justification": "Can I run the Bloodwaffle integration suite using isolated servers, projects and local loopback providers blocked by the sandbox?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
