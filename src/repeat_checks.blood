@@ -94,11 +94,14 @@ fn repeat_controls(root: str, dir: str) -> str needs { Native, std.sys.Fs } {
     fingerprint(controls)
 }
 
-fn repeat_signature(db: Site, job: Job, opts: Settings, cfg: Config, epoch: u64, now: u64, risk: Risk)
+fn repeat_signature(db: Site, job: Job, opts: Settings, cfg: Config, now: u64, risk: Risk)
     -> str needs { Native, std.sys.Fs } {
+    // Queued input ends authority for future starts. An already running check
+    // still owes its result, subject to all the same policy and project checks.
+    if job.repeatFlight.is_empty() && (!job.steer.is_empty() || !job.follow.is_empty()) { return "" }
     if !job.repeatChecks || !risk.projectCode || job.purpose != .Code || opts.planning ||
         !opts.trusted || !opts.coding.bash || !opts.coding.read || opts.coding.confirm ||
-        !job.recovery.is_empty() || !job.steer.is_empty() || !job.follow.is_empty() ||
+        !job.recovery.is_empty() ||
         !can_run(db, job.who, job.id) || !has_login(db, job.who, job.login, now) { return "" }
     let call = job.tools[job.next]
     if call.name != "bash" || call.args.len() > 1024 || inspect_arguments(call.args).level != 0 { return "" }
@@ -127,7 +130,7 @@ fn repeat_signature(db: Site, job: Job, opts: Settings, cfg: Config, epoch: u64,
     let controls = repeat_controls(opts.folder, cfg.dir)
     if controls.is_empty() { return "" }
     let role = access(db, job.who, job.id)
-    fingerprint("${job.turn}:${job.id}:${job.who}:${job.login}:$role:$epoch:$root:$runner:$controls:${std.json.encode(opts)}:${call.args}")
+    fingerprint("${job.turn}:${job.id}:${job.who}:${job.login}:$role:${job.repeatEpoch}:$root:$runner:$controls:${std.json.encode(opts)}:${call.args}")
 }
 
 fn repeat_preview(opts: Settings, call: Call) -> str {
@@ -141,13 +144,34 @@ fn clear_repeat(mut job: Job) {
     job.repeatOffer = ""
     job.repeatGrant = RepeatGrant {}
     if !job.flow.dialogs.is_empty() { job.flow.dialogs[0].repeatCheck = "" }
-    if job.decision == 2 && job.children.is_empty() { job.decision = -1 }
+}
+
+fn update_repeat_policy(mut job: Job, before: Site, after: Site, folder: str, now: u64) {
+    if job.repeatOffer.is_empty() && job.repeatGrant.remaining == 0 && job.repeatFlight.is_empty() { return }
+    if !can_run(after, job.who, job.id) || !has_login(after, job.who, job.login, now) ||
+        access(before, job.who, job.id) != access(after, job.who, job.id) ||
+        std.json.encode(settings(before, job.id, folder)) != std.json.encode(settings(after, job.id, folder)) {
+        // Even a change reverted before the check exits invalidates its result.
+        job.repeatEpoch += 1
+        clear_repeat(mut job)
+    }
 }
 
 priv layer RepeatDeadlineClock: std.sys.Clock needs { std.sys.Clock } {
     fn now() -> u64 { (REPEAT_TTL + 1) * 1000000 }
     fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 3000000 } }
     ..
+}
+
+test "clearing repeat authority cannot record a human refusal" {
+    provide { HostControl, std.sys.Host } {
+        let model = Model { name: "fixture", id: "fixture", api: "", url: "" }
+        let job = Job { id: 2, who: OWNER, login: 1, model, started: 1, decision: 2,
+            repeatGrant: RepeatGrant { remaining: 3 }, children: Vec.new_linear<std.sys.IoChild>() }
+        defer close_job(move job)
+        clear_repeat(mut job)
+        assert job.repeatGrant.remaining == 0 && job.decision == 2
+    }
 }
 
 test "repeat approval expires at the monotonic deadline before another launch" {
@@ -178,7 +202,7 @@ test "repeat approval expires at the monotonic deadline before another launch" {
         let scans = Scans {}
         defer close_scans(move scans)
         let opts = settings(db, id, folder)
-        let signature = repeat_signature(db, job, opts, cfg, scans.epoch, 3, tool_risk(call, opts, cfg))
+        let signature = repeat_signature(db, job, opts, cfg, 3, tool_risk(call, opts, cfg))
         assert !signature.is_empty()
         job.repeatGrant = RepeatGrant { id: "grant", signature, expires: REPEAT_TTL + 1, remaining: 2 }
         assert handle_tool(mut db, i, mut job, mut scans, opts, cfg, 3)

@@ -96,6 +96,10 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             }
         }
     } else { checked_save(rt.cfg, now, who, db)? }
+    for job in mut rt.jobs {
+        update_repeat_policy(mut job, rt.db, db, rt.cfg.folder, now)
+        if sending && job.id == result.destination { clear_repeat(mut job) }
+    }
     rt.db = move db
     rt.contentCache = ContentCache {}
     match a.op {
@@ -109,12 +113,6 @@ fn transact(mut rt: Runtime, who: u64, digest: str, a: Action, now: u64) -> Answ
             }
         }
         _ => ()
-    }
-    if sending || a.op == "checks" || a.op == "run-limits" || a.op == "coding" || a.op == "defaults" || a.op == "retire" || a.op == "work" ||
-        a.op == "block" || a.op == "member" || a.op == "grant" || a.op == "inherit" || a.op == "archive" || a.op == "privacy" {
-        for job in mut rt.jobs {
-            if !sending || job.id == result.destination { clear_repeat(mut job) }
-        }
     }
     if a.op == "retire" || (a.op == "block" && a.flag) { rt.online.retain { p => p.who != a.subject } }
     if !rt.shells.is_empty() { close_shells(mut rt, now) }

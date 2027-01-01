@@ -388,6 +388,14 @@ struct NativeIntegration {
         try await store.configure(Command(op: "models"))
         var defaults = try await api.settings(for: space)
         precondition(!defaults.trusted && !defaults.folder.isEmpty)
+        var draft = defaults
+        draft.trusted = true
+        precondition(!draft.canOfferRepeatApproval(saved: defaults))
+        let trusted = draft
+        precondition(draft.canOfferRepeatApproval(saved: trusted))
+        draft.folder += "/other"
+        precondition(!draft.canOfferRepeatApproval(saved: trusted))
+        precondition(!defaults.canOfferRepeatApproval(saved: trusted))
         defaults.model = "localtest/alternate"
         defaults.thinking = "medium"
         defaults.instructions = "Native settings integration"

@@ -219,6 +219,10 @@ package struct AgentSettings: Decodable, Equatable {
         return Command(op: "coding", id: place.id, coding: policy)
     }
 
+    package func canOfferRepeatApproval(saved: AgentSettings?) -> Bool {
+        trusted && !folder.isEmpty && saved?.trusted == true && saved?.folder == folder
+    }
+
     package func checksCommand(for place: Place) -> Command {
         Command(op: "checks", id: place.id, checks: checks)
     }

@@ -181,11 +181,42 @@ test("a legacy client only receives one-shot approval", async (t) => {
   await f.call("abort", { id });
 });
 
+test("a sibling's access and settings leave the offer, running result and grant intact", async (t) => {
+  const f = await fixture(t, [check, check], true);
+  const sibling = await f.call("create", {
+    id: 1,
+    kind: "project",
+    name: "Other",
+  });
+  const run = await begin(f);
+  await f.call("privacy", { id: sibling.id, flag: true });
+  const offered = await f.call("state", { id: run.id });
+  assert.ok(offered.live.dialogs[0].repeatCheck);
+  await f.api(f.token, { ...run.approval, kind: "repeat" });
+  await until(async () => (await f.starts()).length === 1);
+  await f.call("checks", { id: sibling.id, checks: [{ command }] });
+  await f.call("coding", {
+    id: sibling.id,
+    coding: { own: true, confirm: true },
+  });
+  const running = await f.call("state", { id: run.id });
+  assert.equal(running.live.repeatGrant?.remaining, 2);
+  await writeFile(join(f.folder, "../release"), "");
+  const { events } = await f.done(run.id);
+  assert.deepEqual(await f.starts(), ["first", "first"]);
+  assert.equal(
+    events.filter((e) => e.kind === "tool" && e.text.includes("# pass 1"))
+      .length,
+    2,
+  );
+});
+
 for (const op of [
   "revoke_repeat",
   "follow_up",
   "coding",
   "checks",
+  "checks restored",
   "abort",
   "restart",
 ]) {
@@ -203,8 +234,13 @@ for (const op of [
       await f.start();
     } else if (op === "coding") {
       await f.call("coding", { id: 2, coding: { own: true, confirm: true } });
-    } else if (op === "checks") {
+    } else if (op === "checks" || op === "checks restored") {
       await f.call("checks", { id: 2, checks: [{ command }] });
+      if (op === "checks restored")
+        await f.call("checks", {
+          id: 2,
+          checks: [{ command, repeatable: true }],
+        });
     } else if (op === "follow_up") {
       await f.call(op, { id: run.id, token: run.token, text: "More input" });
     } else {
@@ -217,10 +253,24 @@ for (const op of [
     await writeFile(join(f.folder, "../release"), "");
     if (op === "restart" || op === "abort") await f.done(run.id);
     else await run.pending();
-    assert.equal(
-      (await f.call("state", { id: run.id })).live.repeatGrant,
-      null,
-    );
+    const after = await f.call("state", { id: run.id });
+    assert.equal(after.live.repeatGrant, null);
+    if (op === "follow_up") {
+      assert.ok(
+        after.events.some(
+          (e) => e.kind === "tool" && e.text.includes("# pass 1"),
+        ),
+      );
+      assert.equal(after.live.dialogs[0].repeatCheck, "");
+    }
+    if (op === "checks restored")
+      assert.ok(
+        after.events.some(
+          (e) =>
+            e.kind === "tool-error" &&
+            e.text.includes("Check result discarded"),
+        ),
+      );
     assert.deepEqual(await f.starts(), ["first"]);
     if (op !== "restart" && op !== "abort")
       await f.call("abort", { id: run.id });

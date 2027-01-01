@@ -176,7 +176,7 @@ struct AgentEditor: View {
                             Text($0).tag($0)
                         }
                     }
-                    if store.snapshot?.supportsRepeatChecks == true && settings.trusted &&
+                    if store.snapshot?.supportsRepeatChecks == true && settings.canOfferRepeatApproval(saved: original) &&
                         recipe.wrappedValue.kind == "test" && recipe.wrappedValue.directory.isEmpty &&
                         recipe.wrappedValue.prefix.isEmpty && recipe.wrappedValue.command.hasPrefix("node --test ") {
                         Toggle("Offer repeat approval for this test", isOn: Binding(
@@ -202,6 +202,10 @@ struct AgentEditor: View {
         } header: {
             Text("Project checks")
         } footer: {
+            if store.snapshot?.supportsRepeatChecks == true && settings.trusted &&
+                !settings.canOfferRepeatApproval(saved: original) {
+                Text("Save project trust before enabling repeat approvals.")
+            }
             Text("Literal foreground commands scoped by directory and affected path prefix. They only suggest or match completed runs; nothing starts automatically. Up to 16 entries.")
         }
         Section {

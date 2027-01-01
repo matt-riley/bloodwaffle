@@ -130,6 +130,7 @@ struct Job {
     repeatOffer: str = ""
     repeatGrant: RepeatGrant = RepeatGrant {}
     repeatFlight: str = ""
+    repeatEpoch: u64 = 0
     recovery: str = ""
     drift: str = ""
     planVersion: u64 = 0
@@ -588,7 +589,7 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                     }
                     let call = j.tools[j.next]
                     let risk = tool_risk(call, eff, rt.cfg)
-                    if repeat_signature(rt.db, j, eff, rt.cfg, rt.scans.epoch, now, risk) != j.repeatOffer {
+                    if repeat_signature(rt.db, j, eff, rt.cfg, now, risk) != j.repeatOffer {
                         clear_repeat(mut j)
                         rt.revision += 1
                         fail conflict("The project or policy changed. Review the current request.")
@@ -789,7 +790,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         let repeat = false
         let signature = ""
         if call.name == "bash" && job.decision != 1 {
-            signature = repeat_signature(db, job, opts, cfg, scans.epoch, now, risk)
+            signature = repeat_signature(db, job, opts, cfg, now, risk)
             repeat = !signature.is_empty() && job.repeatGrant.remaining > 0 &&
                 job.repeatGrant.signature == signature && job.uptime < job.repeatGrant.expires
             if !repeat {
@@ -829,7 +830,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
         if repeat {
             // The journal must be durable first. Recheck under the same runtime
             // lock as revocation, then consume before attempting to spawn.
-            let current = repeat_signature(db, job, opts, cfg, scans.epoch, now, tool_risk(call, opts, cfg))
+            let current = repeat_signature(db, job, opts, cfg, now, tool_risk(call, opts, cfg))
             job.uptime = monotonic_ms()
             if current != signature || job.uptime >= job.repeatGrant.expires ||
                 !has_login(db, job.who, job.login, timestamp()) || limit_reached(mut job, db.places[i].usage) {
@@ -866,7 +867,7 @@ fn handle_tool(mut db: Site, i: u64, mut job: Job, mut scans: Scans, opts: Setti
             } else { db.places[i].lastRun.partial = true }
             return true
         }
-        let changed = poll_bash(mut db, i, mut job, opts, cfg, scans.epoch, now)
+        let changed = poll_bash(mut db, i, mut job, opts, cfg, now)
         if job.children.is_empty() {
             job.inspection = .AfterShell
             job.flow.progress = "Checking command results…"
