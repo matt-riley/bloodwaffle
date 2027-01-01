@@ -1,0 +1,210 @@
+[199] tool send_message call: {"target":"/root/preflight","message":"REDACTED"}
+
+[200] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[201] tool exec call: await eval(load("run"))(`rg -n 'let reason = risk.reason|Expires in|waitingSince = job' -A7 src/workers.blood; rg -n '^\\.review|\\.approvalTime|dialog .*pre|dialog[^a-z]' web/style.css | head -32; sed -n '2758,2824p' web/app.js; rg -n 'Review every|Ask before writes|Confirm' README.md docs/features.md tests/*swift | head -20`)
+
+[202] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+440:            let reason = risk.reason.clone()
+441-            if recovering { reason.push(" Inspect the project first. The previous run was interrupted.") }
+442:            job.waitingSince = job.uptime
+443:            reason.push(" Expires in 30 minutes. The active turn timer is paused.")
+444-            job.flow.dialogs.push(Dialog { id, method: "confirm", title: "Allow ${call.name}?", reason, message: inspect_arguments(call.args).text })
+445-            return true
+446-        }
+447-        if search_tool(call.name) && scans.threads.len() >= 2 {
+448-            if job.flow.progress == "Waiting for a search slot…" { return false }
+449-            job.flow.progress = "Waiting for a search slot…"
+450-            return true
+411:.approvalTime {
+415:.approvalTime:empty {
+940:dialog {
+951:dialog.wide {
+954:dialog::backdrop {
+958:dialog:has(#query) {
+982:.dialogTitle {
+991:.dialogTitle h2 {
+1647:.review {
+  renderComposer(item());
+  prompt.focus();
+}
+function agentDialog(turn) {
+  const credential = auth;
+  const d = state.live.dialogs.find((d) => d.id === turn.name);
+  if (!d || !currentTurn(turn)) return;
+  const control =
+    d.method === "select"
+      ? '<select name="text">' +
+        d.options.map((o) => opt(o, o, null)).join("") +
+        "</select>"
+      : d.method === "confirm"
+        ? ""
+        : '<textarea name="text" rows="4" aria-label="Response"></textarea>';
+  let message = d.message;
+  try {
+    message = JSON.stringify(JSON.parse(d.message), null, 2);
+  } catch {}
+  dialog(
+    d.title || "Approval required",
+    '<p class="approvalTime" role="timer"></p>' +
+      (d.reason ? "<p>" + esc(d.reason) + "</p>" : "") +
+      '<pre class="review">' +
+      esc(message) +
+      "</pre>" +
+      control +
+      '<div class="line">' +
+      button("agent-dialog-ca<truncated omitted_approx_tokens="381" />owner settings.
+README.md:85:Select **Ask agent** in the composer and press **⌘Return** to send. If the reply is lost, retry the unchanged draft to recover the original submission. Editing the message or switching its audience starts a new submission. In a long conversation, scroll up to read older messages and choose **Latest** to follow the live turn again. Expand a tool call to inspect its arguments, result or error. To review every write, edit and shell command, enable **Ask before writes, edits and commands** in **Settings → Coding tools**. Some actions always require approval or are blocked by the server.
+README.md:91:Open **Changes** (⇧⌘G) from the workspace or project editor. In **Local changes**, select an **Unstaged** file to compare the saved copy with the index. **Stage File** stages the whole saved file, including any edits that were already on disk. Unsaved editor drafts stay out. Select a **Staged** file to see what would go into the commit relative to HEAD. **Unstage File** leaves the copy on disk alone. Confirm the repository and file for each index change. Local Git settings and filters can run commands. Incomplete reviews stay read-only. A file with both kinds of edits appears in both lists.
+README.md:140:The Mac app recognizes the [unmodified checklist](docs/features.md#widgets) and displays native controls. It treats all HTML and JavaScript as text. For other widgets, choose **Open web client** to use the browser sandbox. Confirm the one-use sign-in link in the browser. Keep the app running while using its bundled server. The steps below describe the web client.
+README.md:145:2. **Choose what the agent can do.** File access and Bash are on by default. In **Settings → Coding tools**, enable **Ask before writes, edits and commands** to review each proposed change or command. You can disable Bash and still search the code.
+
+[203] tool exec call: await eval(load("patch"))(`*** Begin Patch
+*** Update File: web/app.js
+@@
+-function agentDialog(turn) {
++// Display only the server's scrubbed strings. A malformed or withheld
++// preview must never fall back to raw arguments or a local file.
++function toolPreview(d) {
++  let args;
++  try {
++    args = JSON.parse(d.message);
++  } catch {
++    return null;
++  }
++  const text = (value) => typeof value === "string";
++  if (!args || typeof args !== "object" || "withheld" in args) return null;
++  if (d.title === "Allow bash?" && text(args.command) && args.command.trim()) {
++    const blocks = [["Command", args.command]];
++    if (args.timeout !== undefined) {
++      if (!Number.isSafeInteger(args.timeout)) return null;
++      blocks.push(["Timeout", args.timeout + " seconds"]);
++    }
++    return blocks;
++  }
++  if (!text(args.path) || !args.path) return null;
++  const blocks = [["Path", args.path]];
++  if (d.title === "Allow write?" && text(args.content))
++    return [...blocks, ["File contents", args.content]];
++  if (d.title !== "Allow edit?") return null;
++  const edits = args.edits === undefined ? [args] : args.edits;
++  if (!Array.isArray(edits) || !edits.length) return null;
++  for (const [index, edit] of edits.entries()) {
++    if (!text(edit?.oldText) || !text(edit?.newText)) return null;
++    const label = "Replacement " + (index + 1);
++    blocks.push([label + " · Old text", edit.oldText], [label + " · New text", edit.newText]);
++  }
++  return blocks;
++}
++function showToolPreview(container, blocks) {
++  if (!blocks) {
++    container.textContent = "No safe preview is available. Decline this operation and ask for a new proposal.";
++    return;
++  }
++  for (const [label, text] of blocks) {
++    const title = document.createElement("strong");
++    title.textContent = label + (text ? "" : " (empty)");
++    con<truncated omitted_approx_tokens="340" /> blocked.</p>" +
++      "<p>Even when off, the server still reviews changes to control files, dependency manifests and commands that may modify the machine. Blocked actions stay blocked. Each approval applies once.</p>" +
++      "<p>These settings apply only to the agent. Bash and the interactive terminal can reach files outside the project.</p>" +
+*** Update File: web/style.css
+@@
+ .review {
+   max-height: 45vh;
+   overflow: auto;
+   white-space: pre-wrap;
+   overflow-wrap: anywhere;
+ }
++.toolPreview {
++  margin-block: 16px;
++}
++.toolPreview .review {
++  margin: 5px 0 16px;
++  white-space: break-spaces;
++  tab-size: 4;
++  user-select: text;
++}
+*** Update File: src/workers.blood
+@@
+             let reason = risk.reason.clone()
++            if policy && reason.is_empty() { reason = "This session asks for approval before every write, edit and Bash command." }
+             if recovering { reason.push(" Inspect the project first. The previous run was interrupted.") }
+*** Update File: mac/Swift/Views/AgentEditor.swift
+@@
+-                Toggle("Ask before writes, edits and commands", isOn: policy.confirm)
++                Toggle("Review every write, edit and Bash command", isOn: policy.confirm)
+@@
+-                Text("These controls apply to the agent. Bash can access files outside the project. Some actions always require approval or are blocked.")
++                Text("Even when off, the server still reviews changes to control files, dependency manifests and commands that may modify the machine. Blocked actions stay blocked. Each approval applies once. Bash can access files outside the project.")
+*** End Patch`)
+await eval(load("run"))(`node_modules/.bin/prettier --write web/app.js web/style.css; git diff --check; rg -n '^test\\(".*(draft|stale|approval|workspace|blank server|streaming)' tests/browser.mjs | head -23; git diff --stat`)
+
+[204] tool exec result: Script completed
+Wall time 1.8 seconds
+Output:
+
+{}
+web/app.js 517ms
+web/style.css 278ms (unchanged)
+301:test("blank server setup, project prompts, machine tool approval and device management", async (t) => {
+438:test("resend restores unsent text for review without sending or losing a new draft", async (t) => {
+483:test("reviewing a shared plan request flags a changed draft and binds the fresh revision", async (t) => {
+571:test("a person can plan, review, revise and approve from the workspace", async (t) => {
+689:test("search keeps drafts safe and opens only the selected current result", async (t) => {
+757:test("mobile navigation, prompt ideas and draft audience survive resizing", async (t) => {
+980:test("streaming keeps selected text, focus, open progress and the reader's scroll position", async (t) => {
+1093:test("widget drafts survive dismissals and compare concurrent edits before saving", async (t) => {
+1312:test("private drafts are opt-in, reload only text and clear on logout", async (t) => {
+1727:test("the session list and Inbox lead to live tool approvals from another space", async (t) => {
+1818:test("a stale approval cannot answer the next dialog and a valid decision settles once", async (t) => {
+1849:test("a draft typed during a turn requires a new choice after replacement", async (t) => {
+1969:test("a stale invitation login can retry in place with a name", async (t) => {
+2246:test("losing access elsewhere preserves this draft, widget and document attachment", async (t) => {
+ mac/Swift/Views/AgentEditor.swift |   4 +-
+ src/workers.blood                 |   1 +
+ tests/browser.mjs                 | 160 ++++++++++++++++++++++++++++++++++++--
+ web/app.js                        |  76 +++++++++++++++---
+ web/style.css                     |   9 +++
+ 5 files changed, 229 insertions(+), 21 deletions(-)
+
+[205] tool exec call: store("80filter","tool previews|session list and Inbox|blank server setup|a person can plan|a stale approval|Allow once stays bound|Decline stays bound|streaming keeps|reviewing a shared plan")
+await eval(load("check"))(`mkdir -p "$probe"/80shots; for engine in chromium webkit; do BW_SHOTS="$probe"/80shots BW_BROWSER=$engine node --test --test-name-pattern='tool previews' tests/browser.mjs >"$probe"/80-$engine.log 2>&1 & done; wait; cat "$probe"/80-*.log`)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3e6-6fb2-7fd3-9a16-a2ecf866f5c0
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_BINARY=\"$PWD/bloodwaffle\" BW_WEB=\"$PWD/web\" probe=/private/tmp/bw66.PVOkSk/web-probe\nmkdir -p \"$probe\"/80shots; for engine in chromium webkit; do BW_SHOTS=\"$probe\"/80shots BW_BROWSER=$engine node --test --test-name-pattern='tool previews' tests/browser.mjs >\"$probe\"/80-$engine.log 2>&1 & done; wait; cat \"$probe\"/80-*.log"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/web-review",
+  "environment_id": "local",
+  "justification": "Can I run the isolated Bloodwaffle regression checks outside the sandbox so Chromium and WebKit can launch and reach their disposable loopback fixtures?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
