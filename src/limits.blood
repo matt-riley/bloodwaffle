@@ -54,7 +54,7 @@ fn token_stop(usage: Usage, threshold: u64, input: u64, output: u64, primaryInpu
 
 // Call once when an admitted Jev request settles. An interruption with no
 // counters leaves the reserved request uncovered, rather than reporting zero.
-fn record_jev_usage(mut usage: Usage, current: Usage) {
+priv fn record_jev_usage(mut usage: Usage, current: Usage) {
     add_usage_counts(mut usage.jev, current)
 }
 
@@ -74,8 +74,15 @@ fn continuation_limit(job: Job, usage: Usage) -> str {
     ""
 }
 
+fn limit_reached(mut job: Job, usage: Usage) -> bool {
+    job.limitReason = continuation_limit(job, usage)
+    if job.limitReason.is_empty() { return false }
+    job.error = job.limitReason.clone()
+    true
+}
+
 // The runtime holds the workspace lock across admission and transport launch.
-fn reserve_request(mut job: Job, mut usage: Usage, live: RunLimits, input: u64, output: u64,
+priv fn reserve_request(mut job: Job, mut usage: Usage, live: RunLimits, input: u64, output: u64,
     jev: bool = false, primaryInput: u64 = 0, primaryOutput: u64 = 0, primaryNeeded: bool = false) -> str {
     job.limits = tighter_limits(job.limits, live)
     let limits = job.limits

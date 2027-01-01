@@ -273,6 +273,7 @@ package struct Snapshot: Decodable {
     package let modelCatalog, inheritedModel, inheritedThinking: String?
     package let missingDefault: Bool?
     package let usage: ModelUsage?
+    package let limits: RunLimits?
     package let live: Live
     package let online: [Peer]
     package var current: Place? { rows.first { $0.id == selected } }

@@ -205,3 +205,34 @@ test("workspace settings distinguish the server default and an item override", a
   await page.getByLabel("Run Bash commands").waitFor();
   assert.match(await dialog.innerText(), /Bash.*outside the project/s);
 });
+
+test("run limits inherit into sessions and show a denied first dispatch", async (t) => {
+  const { page, requests } = await ownerPage(t);
+  await click(page, "Settings");
+  await click(page, "Run limits");
+  await page.getByLabel("Maximum requests").fill("2");
+  await page.getByLabel("Active minutes").fill("5");
+  await page.getByLabel("Token threshold").fill("1");
+  await click(page, "Save limits");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await click(page, "Workspace options");
+  await click(page.locator("#chooser"), "Run limits");
+  await page.getByLabel("Maximum requests").waitFor();
+  assert.match(
+    await page.getByRole("dialog").innerText(),
+    /Inherited.*2 requests.*5 active minutes.*1 token/,
+  );
+  await page.keyboard.press("Escape");
+  await page.locator("#prompt").fill("Too large");
+  await click(page, "Send");
+  await page
+    .getByText(/next request would exceed/)
+    .first()
+    .waitFor();
+  assert.equal(requests.length, 0);
+  await page.locator('#actions [data-act="model"]').click();
+  const usage = await page.getByRole("menu").innerText();
+  assert.match(usage, /0 of 2 requests/);
+  assert.match(usage, /1-token stopping threshold/);
+  assert.match(usage, /Estimated input/);
+});

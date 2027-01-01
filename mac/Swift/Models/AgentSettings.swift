@@ -5,6 +5,7 @@ package enum SettingsPage: String, Identifiable {
     case add = "Add provider"
     case defaults = "Agent"
     case tools = "Coding tools"
+    case runLimits = "Run limits"
     case recovery = "Drafts"
     case account = "Account"
     case people = "People and groups"
@@ -111,7 +112,40 @@ package struct ToolPolicy: Codable, Equatable {
     package var maxBytes, maxLines: Int
 }
 
+package struct RunLimits: Codable, Equatable, Sendable {
+    package let requests, minutes, tokens: UInt64
+
+    package var summary: String {
+        let threshold = tokens > 0 ? quantity(tokens, "token", locale: .current) : "No token threshold"
+        return [quantity(requests, "request", locale: .current), quantity(minutes, "active minute", locale: .current), threshold]
+            .joined(separator: " · ")
+    }
+}
+
+package struct RunLimitFields: Equatable {
+    package var requests, minutes, tokens: String
+
+    package init(_ limits: RunLimits?) {
+        requests = String(limits?.requests ?? 80)
+        minutes = String(limits?.minutes ?? 60)
+        tokens = limits.flatMap { $0.tokens == 0 ? nil : String($0.tokens) } ?? ""
+    }
+
+    package func command(for place: Place) throws -> Command {
+        guard let requests = UInt64(requests), (1...80).contains(requests),
+              let minutes = UInt64(minutes), (1...60).contains(minutes),
+              let tokens = tokens.isEmpty ? 0 : UInt64(tokens),
+              self.tokens.isEmpty || (1...9_007_199_254_740_991).contains(tokens) else {
+            throw ClientError.rejected("Enter 1–80 requests, 1–60 active minutes and an optional positive token threshold up to 9,007,199,254,740,991.")
+        }
+        var command = Command(op: "run-limits", id: place.id)
+        command.limits = RunLimits(requests: requests, minutes: minutes, tokens: tokens)
+        return command
+    }
+}
+
 package struct AgentSettings: Decodable, Equatable {
+    package let limits, inheritedLimits, effectiveLimits: RunLimits?
     package var folder, model, thinking, instructions: String
     package let inheritedModel, inheritedThinking: String?
     package var trusted: Bool
@@ -226,7 +260,16 @@ package struct UsageDetails {
     package let items: [String]
 }
 
+package struct RunStatus: Decodable {
+    package let limits: RunLimits
+    package let elapsedMs: UInt64
+    package let reason: String
+}
+
 package struct ModelUsage: Decodable {
+    package let run: RunStatus?
+    package let jev: UsageTotals?
+    package var available: Bool { contextWindow > 0 || run != nil }
     package let inputTokens, outputTokens, cachedTokens, contextWindow, outputLimit: UInt64
     package let estimatedInput, omitted, shortened: UInt64
     package let creationTokens: UInt64?
@@ -241,12 +284,24 @@ package struct ModelUsage: Decodable {
                                  creationReports: creationKnown == true || (creationTokens ?? 0) > 0 ? 1 : 0,
                                  inputTokens: inputTokens, outputTokens: outputTokens,
                                  cachedTokens: cachedTokens, creationTokens: creationTokens ?? 0)
-        var lines = [latest.details("Last request", last: true, locale: locale)]
+        var lines: [UsageDetails] = []
+        if let run {
+            let attempts = (turn?.requests ?? 0) + (jev?.requests ?? 0)
+            var items = ["\(attempts) of " + quantity(run.limits.requests, "request", locale: locale),
+                         quantity(run.elapsedMs / 1000, "active second", locale: locale) + " of " +
+                         quantity(run.limits.minutes, "minute", locale: locale)]
+            if run.limits.tokens > 0 { items.append(quantity(run.limits.tokens, "token", locale: locale) + " threshold") }
+            if !run.reason.isEmpty { items.append(run.reason) }
+            lines.append(UsageDetails(title: "Run", items: items))
+        }
+        if contextWindow > 0 { lines.append(latest.details("Last request", last: true, locale: locale)) }
+        if let jev, jev.requests > 0 { lines.append(jev.details("Jev", locale: locale)) }
         if let turn, turn.requests > 0 { lines.append(turn.details("Turn", locale: locale)) }
         if let session, session.requests > 0 { lines.append(session.details("Session", locale: locale)) }
+        guard contextWindow > 0 || estimatedInput > 0 else { return lines }
         let output = outputLimit > 0 ? quantity(outputLimit, "token", locale: locale) : "unknown"
         var budget = [quantity(estimatedInput, "token", locale: locale),
-                      "Context window " + quantity(contextWindow, "token", locale: locale),
+                      contextWindow > 0 ? "Context window " + quantity(contextWindow, "token", locale: locale) : "Context window unknown",
                       "Output limit " + output]
         if omitted != 0 { budget.append(quantity(omitted, "older message", locale: locale) + " omitted") }
         if shortened != 0 { budget.append(quantity(shortened, "tool result", locale: locale) + " shortened") }

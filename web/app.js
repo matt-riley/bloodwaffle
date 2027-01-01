@@ -4243,6 +4243,7 @@ function itemMenu(p, trigger, creation = false) {
       if (!["document", "widget"].includes(p.kind) && owner()) {
         add("defaults", "Settings", "settings");
         add("coding", "Coding tools", "terminal");
+        add("run-limits", "Run limits", "settings");
       }
       if (p.id !== 1)
         add("privacy", p.isolated ? "Inherit access" : "Make private", "lock");
@@ -5169,6 +5170,7 @@ const settingsSections = {
   providers: "Providers",
   agent: "Agent",
   coding: "Coding tools",
+  "run-limits": "Run limits",
   people: "People and groups",
 };
 const compactSettings = matchMedia("(width < 760px)");
@@ -5188,7 +5190,7 @@ function settingsPanel(section, title, html, onSubmit = null) {
       link("devices") +
       (owner()
         ? "<h3>Workspace</h3>" +
-          ["defaults", "providers", "agent", "coding", "people"]
+          ["defaults", "providers", "agent", "coding", "run-limits", "people"]
             .map(link)
             .join("")
         : "") +
@@ -5344,6 +5346,7 @@ async function settings(
     else if (section === "providers") await providers(form);
     else if (section === "people") await openAccess(1, people);
     else if (section === "coding") await codingTools(row(1), form);
+    else if (section === "run-limits") await runLimits(row(1), form);
     else await defaults(row(1), form);
     if (
       previous?.focus &&
@@ -5935,9 +5938,17 @@ function choices(trigger) {
       JSON.stringify(destination(state, overrides)) === displayed,
   );
 }
+function limitSummary(limits) {
+  return [
+    quantity(limits.requests, "request"),
+    quantity(limits.minutes, "active minute"),
+    limits.tokens ? quantity(limits.tokens, "token") : "No token threshold",
+  ].join(" · ");
+}
+
 function usageNote() {
   const u = state.usage;
-  if (!u?.contextWindow)
+  if (!u?.contextWindow && !u?.run && !state.limits)
     return '<p class="dim">No context estimate available.</p>';
   function counts(label, report) {
     const n = report.requests;
@@ -5969,20 +5980,44 @@ function usageNote() {
     }
     return parts.join(" · ");
   }
-  const lines = [counts("Last request", u)];
+  const lines = [];
+  if (state.limits)
+    lines.push("Current limits · " + limitSummary(state.limits));
+  if (u.run) {
+    const { limits, elapsedMs, reason } = u.run;
+    const attempts = (u.turn?.requests || 0) + (u.jev?.requests || 0);
+    lines.push(
+      "Run · " +
+        attempts +
+        " of " +
+        quantity(limits.requests, "request") +
+        " · " +
+        quantity(Math.floor(elapsedMs / 1000), "active second") +
+        " of " +
+        quantity(limits.minutes, "minute") +
+        (limits.tokens
+          ? " · " + quantity(limits.tokens, "token") + " threshold"
+          : ""),
+    );
+    if (reason) lines.push(reason);
+  }
+  if (u.contextWindow) lines.push(counts("Last request", u));
+  if (u.jev?.requests) lines.push(counts("Jev", u.jev));
   if (u.turn?.requests) lines.push(counts("Turn", u.turn));
   if (u.session?.requests) lines.push(counts("Session", u.session));
   const budget = [
     "Estimated input",
     u.estimatedInput == null ? "unknown" : quantity(u.estimatedInput, "token"),
-    "Context window " + quantity(u.contextWindow, "token"),
+    u.contextWindow
+      ? "Context window " + quantity(u.contextWindow, "token")
+      : "Context window unknown",
     "Output limit " +
       (u.outputLimit ? quantity(u.outputLimit, "token") : "unknown"),
   ];
   if (u.omitted) budget.push(quantity(u.omitted, "older message") + " omitted");
   if (u.shortened)
     budget.push(quantity(u.shortened, "tool result") + " shortened");
-  lines.push(budget.join(" · "));
+  if (u.contextWindow || u.estimatedInput) lines.push(budget.join(" · "));
   return lines
     .map((line) => '<p class="dim usage">' + esc(line) + "</p>")
     .join("");
@@ -7321,6 +7356,7 @@ const placeActions = new Set([
   "versions",
   "defaults",
   "coding",
+  "run-limits",
   "privacy",
   "share",
 ]);
@@ -7622,6 +7658,10 @@ async function act(key, value, size, trigger) {
     case "defaults":
       if (p.id === 1) await settings("defaults");
       else await defaults(p);
+      break;
+    case "run-limits":
+      if (p.id === 1) await settings("run-limits");
+      else await runLimits(p);
       break;
     case "coding":
       if (p.id === 1) await settings("coding");
@@ -8872,6 +8912,53 @@ $("#composer").addEventListener("drop", (e) => {
     id = selected;
   run(() => attachLocal(files, id));
 });
+
+async function runLimits(p, form) {
+  const { limits, inheritedLimits, effectiveLimits } = await api("share", {
+    id: p.id,
+  });
+  if (form && (!form.isConnected || !modal.open)) return;
+  const render = form ? settingsPanel.bind(null, "run-limits") : dialog;
+  const field = (name, label, max) =>
+    "<label>" +
+    label +
+    '<input name="' +
+    name +
+    '" type="number" min="1" max="' +
+    max +
+    '" value="' +
+    (limits[name] || "") +
+    '"' +
+    (name === "tokens" ? ' placeholder="Optional"' : " required") +
+    "></label>";
+  render(
+    form ? "Run limits" : p.name + " · Run limits",
+    (p.id === 1
+      ? ""
+      : "<p>Inherited · " + limitSummary(inheritedLimits) + "</p>") +
+      "<p>Effective · " +
+      limitSummary(effectiveLimits) +
+      "</p>" +
+      field("requests", "Maximum requests", 80) +
+      field("minutes", "Active minutes", 60) +
+      field("tokens", "Token threshold", Number.MAX_SAFE_INTEGER) +
+      "<p>The lowest limits apply. Retries and verification count. Approval pauses active time. Lower limits apply to running turns. Increases apply to new turns.</p>" +
+      "<p>Leave tokens blank to inherit. The agent checks reported usage, estimated input and reserved output before sending. Missing counts stop further requests. Actual usage can exceed the threshold.</p>" +
+      submit("Save limits"),
+    async (d) => {
+      await update("run-limits", {
+        id: p.id,
+        limits: {
+          requests: Number(d.requests),
+          minutes: Number(d.minutes),
+          tokens: Number(d.tokens),
+        },
+      });
+      toast("Run limits updated");
+    },
+  );
+  if (!form) trackSettings($("#dialogForm"));
+}
 
 async function codingTools(p, form) {
   const { coding, effective } = await api("share", { id: p.id });

@@ -64,12 +64,17 @@ fn model_failure(mut job: Job, status: i32, result: i32, delay: u64, now: u64) {
         job.steer.is_empty() && job.follow.is_empty() && job.sending.is_empty() {
         if delay > 30 { job.error = "$reason Retry-After exceeds 30 seconds."; return }
         if job.retries >= 2 { job.error = "$reason The turn used both retries."; return }
-        if job.round + job.jevAttempts >= job.limits.requests { job.error = "$reason ${request_limit(job.limits)}"; return }
+        if job.round + job.jevAttempts >= job.limits.requests {
+            job.limitReason = request_limit(job.limits)
+            job.error = "$reason ${job.limitReason}"
+            return
+        }
         let backoff: u64 = if job.retries == 0 { 500 } else { 1000 }
         job.retryAt = now + std.num.max(backoff, delay * 1000)
         if job.retryAt >= job.started + job.limits.minutes * 60000 {
             job.retryAt = 0
-            job.error = "$reason Retrying would exceed the ${job.limits.minutes}-minute active time limit."
+            job.limitReason = "Retrying would exceed the ${job.limits.minutes}-minute active time limit."
+            job.error = "$reason ${job.limitReason}"
             return
         }
         job.retryReason = reason

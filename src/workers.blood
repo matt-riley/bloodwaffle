@@ -95,6 +95,7 @@ struct Job {
     unsaved: bool = false
     pendingSave: Option<JobSave> = .None
     error: str = ""
+    limitReason: str = ""
     children: Vec<std.sys.IoChild>
     scan: u64 = 0
     scanEpoch: u64 = 0
@@ -644,6 +645,7 @@ fn recheck_inputs(mut db: Site, i: u64, mut positions: Vec<QueuedInput>, now: u6
 }
 
 fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> bool needs { Native, HostControl, std.sys.Fs } {
+    job.flow.usage.run = .Some(RunStatus { limits: job.limits, elapsedMs: active_ms(job) })
     let chunk = Vec.filled(262144, 0u8)
     let n = HostControl.receive(job.connection, mut chunk)
     if n == 0 {
@@ -847,11 +849,14 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
             return true
         }
     }
-    if active_ms(job) >= job.limits.minutes * 60000 { job.error = time_limit(job.limits); return true }
+    if active_ms(job) >= job.limits.minutes * 60000 {
+        job.limitReason = time_limit(job.limits)
+        job.error = job.limitReason.clone()
+        return true
+    }
     if job.connection == 0 && (job.retryAt != 0 ||
         (job.next < job.tools.len() && job.children.is_empty() && job.scan == 0)) {
-        job.error = continuation_limit(job, db.places[i].usage)
-        if !job.error.is_empty() { return true }
+        if limit_reached(mut job, db.places[i].usage) { return true }
     }
     let retrying = job.retryAt != 0
     if retrying {
@@ -880,8 +885,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         if before != job.next { let _ = job_checkpoint(db, mut job, cfg, .Result, now) }
         return changed
     }
-    job.error = continuation_limit(job, db.places[i].usage)
-    if !job.error.is_empty() { return true }
+    if limit_reached(mut job, db.places[i].usage) { return true }
     if !job.steer.is_empty() {
         job.sending = std.mem.take(mut job.steer)
         job.diagnosis = Diagnosis {}
@@ -973,7 +977,9 @@ fn finish_in_memory(mut rt: Runtime, move job: Job, now: u64) -> Option<u64> nee
     if (try locate(rt.db, job.id)) is .Ok(i) {
         changed = .Some(i)
         rt.db.places[i].running = false
-        let reason = if job.stopping { "Stopped." } else { job.error.clone() }
+        // The shared usage panel must never expose private provider errors.
+        let reason = if job.stopping { "Stopped." } else if !job.limitReason.is_empty() { job.limitReason.clone() }
+            else if !job.error.is_empty() { "The turn ended with an error." } else { "" }
         rt.db.places[i].usage.run = .Some(RunStatus { limits: job.limits, elapsedMs: active_ms(job), reason })
         // The live job knows these calls never left the server. A crash
         // before this point conservatively leaves recovery to the journal.
