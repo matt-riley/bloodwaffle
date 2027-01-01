@@ -8,6 +8,8 @@ struct JevRun {
     epoch: u64 = 0
     batch: JevBatch = JevBatch {}
     sent: bool = false
+    answer: str = ""
+    resultIndex: u64 = 0
     event: u64 = 0
     began: u64 = 0
     bytes: Vec<u8> = []
@@ -31,7 +33,7 @@ fn start_jev(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) needs {
         !has_login(rt.db, who, login, now) || !jev_access(rt.db, a.id, rt.cfg).direct { fail denied() }
     let i = locate(rt.db, a.id)?
     if rt.db.places[i].kind != "session" || rt.db.places[i].running || rt.jobs.len() >= 12 { fail conflict("Choose an idle coding session.") }
-    let batch = jev_batch(JEV_MODEL, a.text)?
+    let batch = jev_batch(JEV_MODEL, a.text, rt.cfg.jevKey)?
     let db = rt.db.clone()
     let turn = "${rt.instance}:jev:${mint(mut db)}"
     let opts = settings(db, a.id, rt.cfg.folder)
@@ -89,7 +91,12 @@ fn jev_done(mut db: Site, i: u64, mut job: Job, now: u64, text: str, failed: boo
     if job.jev.standalone { job.ended = true }
     else {
         let call = job.tools[job.next]
-        db.places[i].conversation.push(Message { role:"tool", ref:call.id.clone(), text:text.clone(), error:failed })
+        if !failed {
+            job.jev.answer = text.clone()
+            job.jev.resultIndex = db.places[i].conversation.len()
+        }
+        let history = if failed { text.clone() } else { "Jev answer was not delivered." }
+        db.places[i].conversation.push(Message { role:"tool", ref:call.id.clone(), text:history, error:failed })
         if sent { record_finish(mut db.places[i].journal, failed) }
         job.next += 1
     }
@@ -142,7 +149,7 @@ fn jev_step(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u6
     }
     if !job.flow.dialogs.is_empty() { return false }
     if job.decision == 0 {
-        match try jev_batch(JEV_MODEL, job.tools[job.next].args) {
+        match try jev_batch(JEV_MODEL, job.tools[job.next].args, cfg.jevKey) {
             .Ok(batch) => jev_review(mut job, move batch)
             .Err(e) => jev_done(mut db, i, mut job, now, e.error, true)
         }

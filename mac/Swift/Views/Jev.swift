@@ -22,10 +22,10 @@ struct JevSettings: View {
                     save(JevPolicy(direct: false, disabled: !access.disabled))
                 }
             } else {
-                Button(access.direct ? "Disable direct questions" : "Enable direct questions for this project") {
-                    save(JevPolicy(direct: !access.direct, disabled: false))
+                Button(access.directGrant ? "Disable direct questions" : "Enable direct questions for this project") {
+                    save(JevPolicy(direct: !access.directGrant, disabled: false))
                 }
-                .disabled(!access.direct && (!access.configured || !access.trusted))
+                .disabled(!access.directGrant && (!access.configured || !access.trusted))
             }
         }
     }

@@ -7,23 +7,26 @@ struct JevBatch { body: str = "", count: u64 = 0 }
 
 // Inspect decoded keys and values, including criteria. A scrubbed approximation
 // isn't what the sender wrote and must never become an outbound request.
-fn jev_safe(node: std.json.DocNode, depth: u64 = 0) -> bool {
+fn jev_safe(node: std.json.DocNode, depth: u64 = 0, credential: str = "") -> bool {
     if depth > 16 { return false }
     if node.is_object() {
         let it = node.fields()
         let seen = std.Map.new<str, bool>()
         while it.next(node) is .Some(entry) {
             let key = entry.key_str()
-            if seen.contains(key) || private_path(key) || !jev_safe(entry.value, depth + 1) { return false }
+            if (!credential.is_empty() && key.contains(credential)) || seen.contains(key) || private_path(key) || !jev_safe(entry.value, depth + 1, credential) { return false }
             seen.insert(key, true)
         }
     } else if node.is_array() {
         for i in 0..node.len() {
             let .Some(child) = node.at(i) else { return false }
-            if !jev_safe(child, depth + 1) { return false }
+            if !jev_safe(child, depth + 1, credential) { return false }
         }
     } else if node.as_str() is .Some(value) {
-        if private_path(value) || value.contains("\u{0}") { return false }
+        if (!credential.is_empty() && value.contains(credential)) || private_path(value) || value.contains("\u{0}") { return false }
+    } else if node.as_bool().is_none() && node.encode() != "null" {
+        let .Some(n) = node.as_f64() else { return false }
+        if !(n >= -9007199254740991.0 && n <= 9007199254740991.0) { return false }
     }
     true
 }
@@ -73,7 +76,7 @@ fn jev_question(state: std.json.DocNode, item: std.json.DocNode) -> bool {
     false
 }
 
-fn jev_batch(model: str, raw: str) -> JevBatch fails { Problem } {
+fn jev_batch(model: str, raw: str, credential: str = "") -> JevBatch fails { Problem } {
     let bad = invalid("Supply state and 1–8 named Noul, Choice or Score questions with instructions and valid criteria.")
     if model != JEV_MODEL || raw.len() > 32768 { fail invalid("Check the Jev model and 32 KiB limit.") }
     let doc = std.json.Doc.parse(raw) ?? fail bad
@@ -84,7 +87,7 @@ fn jev_batch(model: str, raw: str) -> JevBatch fails { Problem } {
     if state.as_str() is .Some(text) {
         if text.trim().is_empty() { fail bad }
     } else if (!state.is_object() && !state.is_array()) || state.len() == 0 { fail bad }
-    if !jev_safe(root) || inspect_value(root, 0).level != 0 { fail invalid("Remove private or ambiguous data before asking Jev.") }
+    if !jev_safe(root, 0, credential) || inspect_value(root, 0).level != 0 { fail invalid("Remove private or ambiguous data before asking Jev.") }
     let it = questions.fields()
     while it.next(questions) is .Some(entry) {
         if !portable_id(entry.key_str()) || !jev_question(state, entry.value) { fail bad }

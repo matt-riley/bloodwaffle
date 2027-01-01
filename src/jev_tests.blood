@@ -91,3 +91,21 @@ test "Jev disclosure binds login, turn, bytes and audience before a one-shot dec
         }
     }
 }
+
+test "Jev never previews the configured key hidden in decoded questions or lossy numbers" {
+    let bad = JEV_EXAMPLE.replace("Slow network", r#"stub-\u006fnly"#)
+    assert (try jev_batch(JEV_MODEL, bad, "stub-only")).is_err()
+    assert (try jev_batch(JEV_MODEL, JEV_EXAMPLE.replace("\"no response\"", "1e9999"))).is_err()
+}
+
+test "Jev holds the answer outside replayable history until a permitted continuation" {
+    provide { Native, HostControl, std.sys.Host } {
+        let db = fresh("Owner", "/work", 1)
+        let model = Model { name:"model", api:"", id:"fixture", url:"" }
+        let job = Job { id:2, who:OWNER, model, tools:[Call { id:"call", name:"typesafe_ask", args:"{}" }],
+            started:1, children:Vec.new_linear<std.sys.IoChild>() }
+        defer close_job(move job)
+        jev_done(mut db, 1, mut job, 2, "private answer", false)
+        assert !db.places[1].conversation[0].text.contains("private answer")
+    }
+}

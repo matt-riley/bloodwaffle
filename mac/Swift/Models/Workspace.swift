@@ -135,7 +135,7 @@ package struct PlanAction: Decodable, Equatable {
 
 package struct JevAccess: Decodable {
     package let project: UInt64
-    package let configured, trusted, direct, disabled: Bool
+    package let configured, trusted, direct, directGrant, disabled: Bool
     package let model: String
 }
 

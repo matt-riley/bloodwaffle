@@ -2608,7 +2608,7 @@ function jevSettings() {
           (jev.disabled ? "checked" : "") +
           "> Disable for this session</label>"
         : '<label><input type="checkbox" name="direct" ' +
-          (jev.direct ? "checked" : "") +
+          (jev.directGrant ? "checked" : "") +
           "> Enable direct questions for this project</label>") +
       submit("Save Jev settings"),
     async (data) => {
@@ -6377,7 +6377,9 @@ function renderPendingReview(p) {
       const target =
         d.method === "select"
           ? d.recipient
-          : toolPreview(d)?.[0][1] || "Preview unavailable";
+          : d.method === "disclosure"
+            ? d.reason
+            : toolPreview(d)?.[0][1] || "Preview unavailable";
       html +=
         '<div class="line"><div class="summary"><strong>' +
         esc(toolQuestion(d)) +

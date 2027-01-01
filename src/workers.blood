@@ -952,6 +952,10 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
         let _ = append_event(mut db, i, "assistant", 0, "Bloodwaffle", job.flow.partial, now, job.model.name)
     }
     for call in job.flow.calls {
+        if call.name == "typesafe_ask" && job.flow.calls.len() != 1 {
+            job.error = "Ask Jev must be the only call in a response."
+            return true
+        }
         if call.name == "clarify" && job.flow.calls.len() != 1 {
             job.error = "A clarification must be the only call. Ask the question in chat."
             return true
@@ -1004,12 +1008,14 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
         place.conversation.push(Message { role: "user", text: job.diagnosis.pendingNote.clone() })
     }
     for input in job.decisionInputs { place.conversation[input.result].text = input.text.clone() }
+    if !job.jev.answer.is_empty() { place.conversation[job.jev.resultIndex].text = job.jev.answer.clone() }
     let result = try request_model(mut job, mut place.usage, opts, place.conversation)
     place.conversation.truncate(history)
     match result {
         .Ok(handle) => handle
         .Err(e) => {
             for input in job.decisionInputs { place.conversation[input.result].text = "Human input was not delivered." }
+            if !job.jev.answer.is_empty() { place.conversation[job.jev.resultIndex].text = "Jev answer was not delivered." }
             fail e
         }
     }
@@ -1080,6 +1086,10 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         return changed
     }
     if limit_reached(mut job, db.places[i].usage) { return true }
+    if !job.jev.answer.is_empty() && !jev_available(db, job, cfg, scans.epoch, now) {
+        job.jev.answer = ""
+        let _ = append_event(mut db, i, "jev", job.who, "Ask Jev", "Access changed. Answer withheld from the coding model.", now, JEV_MODEL)
+    }
     if !job.steer.is_empty() {
         job.decisionInputs.clear()
         job.humanInput = ""
@@ -1115,6 +1125,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         .Ok(handle) => {
             job.decisionInputs.clear()
             job.humanInput = ""
+            job.jev.answer = ""
             job.connection = handle
             job.lastByte = job.uptime
             let _ = job_checkpoint(db, mut job, cfg, .Attempt, now)
@@ -1260,7 +1271,8 @@ fn tick(mut rt: Runtime, now: u64) needs { Native, HostControl, std.sys.Fs, std.
         job.uptime = uptime
         let prior = row_stamp(rt.db, job.id)
         let waiting = awaiting_tool(job, uptime)
-        if (job.retryAt != 0 && uptime >= job.retryAt || !job.decisionInputs.is_empty()) && !job.stopping && job.error.is_empty() {
+        let jevPending = !job.jev.standalone && (!job.jev.batch.body.is_empty() || !job.jev.answer.is_empty())
+        if (job.retryAt != 0 && uptime >= job.retryAt || !job.decisionInputs.is_empty() || jevPending) && !job.stopping && job.error.is_empty() {
             let selected = settings(rt.db, job.id, rt.cfg.folder).model
             let same = (try choose_model(rt, selected)) is .Ok(model) && model == job.model
             if !same { job.error = "The provider changed while waiting. Choose the model again." }
