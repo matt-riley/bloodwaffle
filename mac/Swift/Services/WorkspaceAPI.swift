@@ -17,6 +17,8 @@ package struct Command: Encodable, Sendable {
     package var folder: String?
     package var root: String?
     package var coding: ToolPolicy?
+    package var limits: RunLimits?
+    package var checks: [CheckRecipe]?
     package var caseSensitive: Bool?
     package var wholeWord: Bool?
     package var useRegex: Bool?
@@ -28,6 +30,7 @@ package struct Command: Encodable, Sendable {
     package var maxTokens: Int?
     package var purpose: String?
     package var review: String?
+    package var decisions: Bool?
 
     package static func encoder() -> JSONEncoder {
         // Keep retries byte-identical and avoid doubling slash-heavy base64
@@ -36,7 +39,7 @@ package struct Command: Encodable, Sendable {
         encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
         return encoder
     }
-    package init(op: String, id: UInt64? = nil, subject: UInt64? = nil, version: UInt64? = nil, name: String? = nil, kind: String? = nil, text: String? = nil, model: String? = nil, thinking: String? = nil, flag: Bool? = nil, token: String? = nil, after: UInt64? = nil, cursor: String? = nil, folder: String? = nil, root: String? = nil, coding: ToolPolicy? = nil, caseSensitive: Bool? = nil, wholeWord: Bool? = nil, useRegex: Bool? = nil, serial: UInt64? = nil, requestId: String? = nil, role: UInt64? = nil, files: [PromptFile]? = nil, contextWindow: Int? = nil, maxTokens: Int? = nil, purpose: String? = nil, review: String? = nil) {
+    package init(op: String, id: UInt64? = nil, subject: UInt64? = nil, version: UInt64? = nil, name: String? = nil, kind: String? = nil, text: String? = nil, model: String? = nil, thinking: String? = nil, flag: Bool? = nil, token: String? = nil, after: UInt64? = nil, cursor: String? = nil, folder: String? = nil, root: String? = nil, coding: ToolPolicy? = nil, checks: [CheckRecipe]? = nil, caseSensitive: Bool? = nil, wholeWord: Bool? = nil, useRegex: Bool? = nil, serial: UInt64? = nil, requestId: String? = nil, role: UInt64? = nil, files: [PromptFile]? = nil, contextWindow: Int? = nil, maxTokens: Int? = nil, purpose: String? = nil, review: String? = nil) {
         self.op = op
         self.id = id
         self.subject = subject
@@ -53,6 +56,7 @@ package struct Command: Encodable, Sendable {
         self.folder = folder
         self.root = root
         self.coding = coding
+        self.checks = checks
         self.caseSensitive = caseSensitive
         self.wholeWord = wholeWord
         self.useRegex = useRegex

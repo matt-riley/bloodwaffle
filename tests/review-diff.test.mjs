@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFile,
+  chmod,
   mkdir,
   readFile,
   rm,
@@ -558,14 +559,18 @@ test("a retried review keeps its activation and cannot be changed into another r
     text: "Review",
     purpose: "inspect",
     review: "changes",
+    decisions: true,
     requestId: "review-request-1",
   };
   const first = await fx.call("prompt", request);
   await fx.done(first.id);
   const count = fx.bodies.length;
+  assert.ok(toolNames(fx.bodies[0]).includes(TOOL));
+  assert.ok(!toolNames(fx.bodies[0]).includes("clarify"));
   assert.equal((await fx.call("prompt", request)).id, first.id);
   for (const change of [
     { review: undefined },
+    { decisions: undefined },
     { purpose: undefined },
     { text: "Other" },
   ])
@@ -581,6 +586,7 @@ test("a retried review keeps its activation and cannot be changed into another r
   await fx.start();
   assert.equal((await fx.call("prompt", request)).id, first.id);
   await fx.apiCall(fx.token, { ...request, review: undefined }, 409);
+  await fx.apiCall(fx.token, { ...request, decisions: false }, 409);
   assert.equal(fx.bodies.length, count + 1);
 });
 
@@ -906,4 +912,121 @@ test("Stop, settings, role loss and restart discard a review without resuming it
   assert.ok(!after.live?.turn);
   const next = await fx.run([() => [call()]], { review: undefined });
   assert.match(next.tools[0].text, /disabled/);
+});
+
+test("every page fits the transcript, whatever the output limit", async (t) => {
+  const fx = await review(t);
+  fx.git("init", "--quiet", "--initial-branch=main");
+  await fx.put(
+    "big.js",
+    "const wide = '0123456789012345678901234567890';\n".repeat(3000),
+  );
+  await fx.coding({ maxBytes: 1048576, maxLines: 100000 });
+  const out = await fx.patch("big.js");
+  assert.ok(out.pages.length >= 3);
+  for (const [i, page] of out.pages.entries()) {
+    assert.ok(Buffer.byteLength(page) <= 51200);
+    assert.equal(out.tools[i + 1].text, page);
+  }
+});
+
+test("a zeroed index checksum and ignored file modes still allow a patch", async (t) => {
+  const fx = await review(t);
+  fx.git("init", "--quiet", "--initial-branch=main");
+  await fx.put("run.sh", "echo one\n");
+  fx.git("add", ".");
+  fx.git("commit", "-q", "-m", "Base");
+  fx.git("config", "core.filemode", "false");
+  fx.git("config", "index.skipHash", "true");
+  fx.git("update-index", "--chmod=+x", "run.sh");
+  const index = await readFile(join(fx.folder, ".git/index"));
+  assert.ok(index.subarray(-20).every((byte) => byte === 0));
+  await fx.put("run.sh", "echo two\n");
+  const out = await fx.patch("run.sh");
+  assert.match(
+    out.pages[0],
+    /^modified "run.sh" · mode regular to executable$/m,
+  );
+  assert.match(out.pages[0], /^1 \+ echo two$/m);
+});
+
+test("added and deleted files state their mode", async (t) => {
+  const fx = await review(t);
+  fx.git("init", "--quiet", "--initial-branch=main");
+  await fx.put("old.sh", "echo old\n");
+  await chmod(join(fx.folder, "old.sh"), 0o755);
+  fx.git("add", ".");
+  fx.git("commit", "-q", "-m", "Base");
+  await rm(join(fx.folder, "old.sh"));
+  await fx.put("new.sh", "echo new\n");
+  await chmod(join(fx.folder, "new.sh"), 0o755);
+  await fx.put("plain.txt", "plain\n");
+  for (const [path, line] of [
+    ["old.sh", /^deleted "old.sh" · mode executable$/m],
+    ["new.sh", /^untracked "new.sh" · mode executable$/m],
+    ["plain.txt", /^untracked "plain.txt" · mode regular$/m],
+  ])
+    assert.match((await fx.patch(path)).pages[0], line);
+});
+
+test("submodules stay private and merge conflicts are labelled", async (t) => {
+  const fx = await review(t);
+  fx.git("init", "--quiet", "--initial-branch=main");
+  await fx.put("both.txt", "base\n");
+  await fx.put("nested/inner.txt", "innervalue\n");
+  fx.git("-C", "nested", "init", "--quiet", "--initial-branch=main");
+  fx.git("-C", "nested", "add", ".");
+  fx.git("-C", "nested", "commit", "-q", "-m", "Inner");
+  fx.git("add", "both.txt", "nested");
+  assert.match(fx.git("ls-files", "--stage", "nested"), /^160000 /);
+  fx.git("commit", "-q", "-m", "Base");
+  fx.git("checkout", "-q", "-b", "side");
+  await fx.put("both.txt", "side\n");
+  fx.git("commit", "-q", "-am", "Side");
+  fx.git("checkout", "-q", "main");
+  await fx.put("both.txt", "main\n");
+  fx.git("commit", "-q", "-am", "Main");
+  assert.throws(() => fx.git("merge", "-q", "side"));
+  await fx.put("nested/inner.txt", "innervalue changed\n");
+  fx.git("-C", "nested", "commit", "-q", "-am", "Moved");
+  fx.git("add", "nested");
+  assert.match(fx.git("status", "--porcelain"), /^M. nested$/m);
+  const out = await fx.run([
+    () => [call()],
+    (text) =>
+      ["both.txt", "nested", "nested/inner.txt"].map((path) =>
+        call({ path, cursor: listing(text) }),
+      ),
+  ]);
+  const texts = out.tools.map((e) => e.text);
+  assert.match(texts[0], /^modified, unresolved conflict "both.txt"$/m);
+  assert.match(texts[0], /^1 changed path is excluded/m);
+  assert.match(texts[1], /^\d+ \+ <<<<<<< HEAD$/m);
+  for (const text of texts.slice(2))
+    assert.match(text, /not available in the current listing/);
+  assert.ok(!out.raw.join("").includes("innervalue"));
+});
+
+test("a listing stops at 2000 files and says so", async (t) => {
+  const fx = await review(t);
+  fx.git("init", "--quiet", "--initial-branch=main");
+  await fx.put("many/0.txt", "x\n");
+  await Promise.all(
+    Array.from({ length: 2001 }, (_, i) =>
+      writeFile(join(fx.folder, "many", i + ".txt"), "x\n"),
+    ),
+  );
+  const out = await fx.run([
+    () => [call()],
+    (text) => [
+      call({ cursor: text.match(/^next listing page cursor: (\S+)$/m)?.[1] }),
+    ],
+  ]);
+  for (const e of out.tools) {
+    assert.equal(e.kind, "tool");
+    assert.match(e.text, /^Incomplete listing\. Only the first 2000/m);
+    assert.match(e.text, /^2000 changed files available · showing/m);
+  }
+  const names = out.tools.map((e) => e.text.match(/^untracked .*$/gm));
+  assert.equal(new Set(names.flat()).size, names.flat().length);
 });

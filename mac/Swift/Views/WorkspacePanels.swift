@@ -397,7 +397,7 @@ struct AwaitingApproval: View {
                         Label(tree.label(for: route.place),
                               systemImage: route.event == nil ? "hand.raised" : "bubble.left")
                         Spacer()
-                        Text(route.event == nil ? "Tool approval" : route.count == 1
+                        Text(route.event == nil ? (route.place.awaitingQuestion == true ? "Question" : "Tool approval") : route.count == 1
                              ? "Run request" : "\(route.count) requests · Oldest first")
                         Image(systemName: "chevron.right")
                     }.contentShape(Rectangle()).padding(.vertical, 6)

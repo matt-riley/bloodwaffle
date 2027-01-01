@@ -62,7 +62,8 @@ struct Diagnosis {
 }
 
 fn diag_call_key(call: Call) -> str needs { Native } {
-    fingerprint("${call.name}\u{0}${inspect_arguments(call.args).text}")
+    // Compare decoded, scrubbed values. Leave provider-signed arguments untouched.
+    fingerprint("${call.name}\u{0}${inspect_arguments(call.args, true).text}")
 }
 
 fn diag_command_key(command: str) -> str needs { Native } {
@@ -216,6 +217,15 @@ fn diag_maybe_advise_call(mut d: Diagnosis, callKey: str, revision: str) {
     diag_set_advisory(mut d, move DiagAdvisory { note, reason, key: callKey.clone(), kind: .Call })
 }
 
+fn diag_clear_call(mut d: Diagnosis, key: str) {
+    if key.is_empty() { return }
+    d.records.retain { r => r.callKey != key }
+    d.advisedCalls.retain { k => k != key }
+    if d.advisoryKind == .Call && d.advisoryKey == key {
+        diag_clear_pending(mut d)
+    }
+}
+
 fn diagnosis_after_shell(mut d: Diagnosis, outcome: ShellOutcome) {
     diag_reset_reads(mut d)
     if outcome.changedFiles || outcome.partial {
@@ -226,20 +236,19 @@ fn diagnosis_after_shell(mut d: Diagnosis, outcome: ShellOutcome) {
         if outcome.uncertain { return }
         if outcome.recognised && !outcome.commandKey.is_empty() {
             let ck = outcome.commandKey.clone()
+            // A successful retry can have different tool arguments (e.g. timeout).
+            let calls: Vec<str> = []
+            for record in d.records {
+                if record.commandKey == ck { diag_push_key(mut calls, record.callKey) }
+            }
+            for key in calls { diag_clear_call(mut d, key) }
             d.records.retain { r => r.commandKey != ck }
             d.advisedChecks.retain { k => k != ck }
             if d.advisoryKind == .Check && d.advisoryKey == ck {
                 diag_clear_pending(mut d)
             }
         }
-        if !outcome.callKey.is_empty() {
-            let key = outcome.callKey.clone()
-            d.records.retain { r => r.callKey != key }
-            d.advisedCalls.retain { k => k != key }
-            if d.advisoryKind == .Call && d.advisoryKey == key {
-                diag_clear_pending(mut d)
-            }
-        }
+        diag_clear_call(mut d, outcome.callKey)
         return
     }
     let commandKey = if outcome.recognised { outcome.commandKey.clone() } else { "" }
@@ -278,18 +287,14 @@ fn diagnosis_after_shell(mut d: Diagnosis, outcome: ShellOutcome) {
 fn diagnosis_tool_result(mut d: Diagnosis, call: Call, safeOutput: str, failed: bool, opts: Settings, gate: Verification) needs { Native } {
     let callKey = diag_call_key(call)
     let revision = diag_revision(gate)
-    if !diag_is_read_tool(call.name) {
+    if failed || !diag_is_read_tool(call.name) {
         diag_reset_reads(mut d)
     }
     if !failed {
         if call.name == "write" || call.name == "edit" {
             d.writeEpoch += 1
         }
-        d.records.retain { r => r.callKey != callKey }
-        d.advisedCalls.retain { k => k != callKey }
-        if d.advisoryKind == .Call && d.advisoryKey == callKey {
-            diag_clear_pending(mut d)
-        }
+        diag_clear_call(mut d, callKey)
         let editing = !opts.planning && !opts.inspecting && (opts.coding.write || opts.coding.edit)
         if editing && diag_is_read_tool(call.name) {
             let resultHash = fingerprint(safeOutput)

@@ -664,7 +664,9 @@ test("a tool review arrives beside a touch draft and can be reopened without ans
   assert.equal(decisions[0].id, id);
   assert.equal(decisions[0].token, turn);
   assert.equal(decisions[0].name, dialogs[0].id);
-  assert.equal(decisions[0].flag, false);
+  assert.equal(decisions[0].kind, "decline");
+  assert.equal(decisions[0].text, "");
+  assert.equal(Object.hasOwn(decisions[0], "flag"), false);
   assert.equal(
     await field.inputValue(),
     "A draft\n".repeat(25) + "Still typing",

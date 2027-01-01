@@ -71,7 +71,7 @@ struct Composer: View {
                 }
                 if !suggestions.items.isEmpty { choices }
                 if suggestions.capped {
-                    Text("First 100 project entries. Others are not listed.")
+                    Text("First 100 project entries. Others may not be listed.")
                         .font(textSize.metadata).foregroundStyle(Reading.secondary)
                 }
             }
@@ -183,8 +183,7 @@ struct Composer: View {
                 }
             }
             if draft.audience == .review {
-                // Name both sides and the recipient before content can leave.
-                Text("Review · HEAD to working tree · Selected changes may reach \(state.effectiveModel(draft.model) ?? "the chosen model") · Read-only tools")
+                Text(verbatim: Audience.reviewNotice(state.effectiveModel(draft.model)))
                     .font(textSize.metadata).foregroundStyle(Reading.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if agent && !place.running && state.effectiveModel(draft.model) != state.effectiveModel(state.model) {
@@ -240,7 +239,7 @@ struct Composer: View {
             }
             if state.canReview {
                 mode(.agent, draft)
-                mode(.inspect, draft)
+                if state.supportsInspect { mode(.inspect, draft) }
                 if state.supportsReview { mode(.review, draft) }
                 if let plan = state.actions.first(where: { $0.op == "compose" }) {
                     Button {
@@ -254,7 +253,7 @@ struct Composer: View {
             }
             if state.canRequest {
                 mode(.request, draft)
-                mode(.requestInspect, draft)
+                if state.supportsInspect { mode(.requestInspect, draft) }
                 mode(.requestPlan, draft)
             }
             mode(.team, draft)
@@ -474,7 +473,8 @@ private struct ModelMenu: View {
                     .pickerStyle(.inline)
             }
             if let limits = state.options(model: model)?.limits { Text(limits) }
-            if let usage = state.usage, usage.contextWindow > 0 {
+            if let limits = state.limits { Text("Run limits · " + limits.summary) }
+            if let usage = state.usage, usage.available {
                 Menu("Last request and usage") {
                     ForEach(usage.details(), id: \.title) { group in
                         Section(group.title) {

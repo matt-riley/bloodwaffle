@@ -112,7 +112,7 @@ test "cancelled Git work exits at entry before reading a repository" {
 // task consumes it may reach the conversation or the next model request.
 test "worker barrier holds a current-changes review until its evidence changes" {
     provide { Native, HostControl, std.sys.Host, std.sys.Threads.Live } {
-        for scenario in ["same", "file", "head", "index", "read", "access", "project"] {
+        for scenario in ["same", "file", "content", "ignore", "dotignore", "exclude", "head", "index", "read", "access", "project"] {
             let root = project_fixture()?
             defer { std.sys.Fs.remove_tree(root) ?? () }
             let folder = "$root/project"
@@ -150,6 +150,20 @@ test "worker barrier holds a current-changes review until its evidence changes" 
             assert !result.failed && result.text.contains("1 + private result")
             match scenario {
                 "file" => std.sys.Fs.write_atomic("$folder/note.txt", "saved later\n")?
+                "content" => {
+                    // Same size and modification time, so only identity differs.
+                    let before = std.sys.Fs.lstat("$folder/note.txt")?
+                    std.sys.Fs.write_atomic("$folder/note.txt", "changed result\n")?
+                    std.sys.Fs.set_times("$folder/note.txt", .Omit, .At(before.modified))?
+                    let after = std.sys.Fs.lstat("$folder/note.txt")?
+                    assert after.modified == before.modified && after.len == before.len && after.mode == before.mode
+                }
+                "ignore" => std.sys.Fs.write_atomic("$folder/.gitignore", "note.txt\n")?
+                "dotignore" => std.sys.Fs.write_atomic("$folder/.ignore", "note.txt\n")?
+                "exclude" => {
+                    std.sys.Fs.make_dir_all("$folder/.git/info")?
+                    std.sys.Fs.write_atomic("$folder/.git/info/exclude", "note.txt\n")?
+                }
                 "head" => std.sys.Fs.write_atomic("$folder/.git/HEAD", "ref: refs/heads/other\n")?
                 "index" => std.sys.Fs.write_atomic("$folder/.git/index", "changed")?
                 "read" => {
@@ -167,12 +181,30 @@ test "worker barrier holds a current-changes review until its evidence changes" 
             let j = locate(rt.db, id)?
             let saved = std.json.encode(rt.db.places[j].events)
             assert saved.contains("private result") == (scenario == "same")
-            if scenario == "file" || scenario == "head" || scenario == "index" || scenario == "project" {
+            if scenario != "same" && scenario != "read" && scenario != "access" {
                 assert saved.contains("Stale comparison")
             }
             // No scenario records a file read.
             assert rt.db.places[j].observed.is_empty()
         }
+    }
+}
+
+test "a deleted file recreated after the listing is stale" {
+    provide { Native, std.sys.Host } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        std.sys.Fs.make_dir_all("$folder/.git/objects")?
+        std.sys.Fs.make_dir_all("$folder/.git/refs/heads")?
+        std.sys.Fs.write_atomic("$folder/.git/HEAD", "ref: refs/heads/main\n")?
+        let store = git.object.Store.open(git.open(folder)?)?
+        let input = ReviewInput { token: "", base: folder.clone(), dir: "$root/site", name: "", text: "", cursor: "", after: 0, kind: "local" }
+        let file = ReviewFile { path: "gone.txt", status: "deleted", version: "missing" }
+        assert (try review_bytes(input, file, mut store)).is_ok()
+        std.sys.Fs.write_atomic("$folder/gone.txt", "back\n")?
+        let .Err(problem) = try review_bytes(input, file, mut store) else { assert false; return }
+        assert problem.error.contains("Stale comparison")
     }
 }
 

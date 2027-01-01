@@ -39,6 +39,7 @@ extension NativeIntegration {
             store.draft?.text = "Check only the tests"
             let edited = try store.draft!.submission(text: "Check only the tests", item: current, state: state, instance: store.instance, requestId: "inspect-mac-2")
             precondition(edited.review == "changes")
+            precondition(Audience.reviewNotice("test/model").contains("HEAD to working tree · Selected changes may reach test/model"))
             store.draft?.text = "/plan Review"
             precondition(store.draft?.deliveryProblem(in: state)?.contains("/plan") == true)
             store.chooseMode(.inspect)

@@ -18,6 +18,15 @@ extension NativeIntegration {
         let usage = try JSONDecoder().decode(ModelUsage.self, from: report)
         precondition(usage.summary.contains("Last request · 0 input tokens · 1 output token"))
         precondition(usage.summary.contains("Output limit unknown · 1 older message omitted · 2 tool results shortened"))
+        let blocked = Data("""
+        {"inputTokens":0,"outputTokens":0,"cachedTokens":0,"contextWindow":0,"outputLimit":4096,
+         "estimatedInput":123,"omitted":0,"shortened":0,
+         "run":{"limits":{"requests":2,"minutes":5,"tokens":1},"elapsedMs":1400,"reason":"Token threshold exceeded."}}
+        """.utf8)
+        let denied = try JSONDecoder().decode(ModelUsage.self, from: blocked)
+        precondition(denied.summary.contains("0 of 2 requests"))
+        precondition(denied.summary.contains("Token threshold exceeded."))
+        precondition(denied.summary.contains("Estimated input · 123 tokens"))
         let german = usage.details(locale: Locale(identifier: "de_DE"))
         precondition(german.last?.items.prefix(2) == ["123.456 tokens", "Context window 2.000.000 tokens"])
     }

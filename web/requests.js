@@ -90,7 +90,7 @@ export function approvalRequest(target, event, purpose) {
 
 export function turnRequest(
   op,
-  { id, turn, name, flag, text, requestId, purpose },
+  { id, turn, name, flag, text, requestId, purpose, kind },
 ) {
   required(turn, "Review the current turn.");
   const body = { op, id, token: turn };
@@ -105,6 +105,15 @@ export function turnRequest(
     case "abort":
       return body;
     case "dialog":
+      if (kind) {
+        required(
+          name &&
+            !flag &&
+            ["answer", "custom", "skip", "decline"].includes(kind),
+        );
+        required(bytes(text || "") <= 1024, "Enter up to 1 KiB of text.");
+        return { ...body, name, kind, text: kind === "skip" ? "" : text || "" };
+      }
       required(name && typeof flag === "boolean");
       return {
         ...body,
