@@ -130,7 +130,8 @@ extension NativeIntegration {
         """)
         precondition(report.map(\.severity) == [.high, .medium, .low])
         precondition(report.map(\.evidence.path) == ["src/a b.swift", "web/app.js", "README.md"])
-        precondition(report.map(\.evidence.line) == [12, 3, 1])
+        precondition(report.map(\.evidence.line) == [12, 3, 1] && report[1].evidence.text == "web/app.js:3-9")
+        precondition(report.map { String($0.detail.characters) } == ["Loses the draft", "Skips a check", "Stale name"])
         for prose in ["**High** risk", "See **High** `a.swift:1`", "**Critical** `a.swift:1`", "High `a.swift:1`",
                       "**High** [`a.swift:1`](https://example.org)", "    **High** `a.swift:1`", "# **High** `a.swift:1`",
                       "**High** and `a.swift:1`"] {

@@ -101,7 +101,7 @@ package struct ReviewFinding: Equatable, Sendable {
     package enum Severity: String, Sendable { case high = "High", medium = "Medium", low = "Low" }
 
     package struct Evidence: Equatable, Sendable {
-        package let path: String
+        package let text, path: String
         package let line: Int
 
         package init?(_ text: String) {
@@ -113,6 +113,7 @@ package struct ReviewFinding: Equatable, Sendable {
                   !path.unicodeScalars.contains(where: { hidden.contains($0.properties.generalCategory) }),
                   path.split(separator: "/", omittingEmptySubsequences: false)
                       .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+            self.text = text
             self.path = path
             self.line = line
         }
@@ -120,8 +121,7 @@ package struct ReviewFinding: Equatable, Sendable {
 
     package let severity: Severity
     package let evidence: Evidence
-    // Positions in the paragraph, for styling the label and the reference.
-    package let label, reference: Range<AttributedString.Index>
+    package let detail: AttributedString
 
     package init?(_ paragraph: NativeMarkdown.Paragraph) {
         guard !paragraph.code, paragraph.heading == nil else { return nil }
@@ -134,7 +134,8 @@ package struct ReviewFinding: Equatable, Sendable {
               let evidence = Evidence(String(text[code.range].characters)) else { return nil }
         self.severity = severity
         self.evidence = evidence
-        label = strong.range
-        reference = code.range
+        let rest = text[code.range.upperBound...]
+        let start = rest.characters.firstIndex { !$0.isWhitespace } ?? rest.endIndex
+        detail = AttributedString(rest[start...])
     }
 }

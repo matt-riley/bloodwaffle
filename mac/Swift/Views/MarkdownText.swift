@@ -17,7 +17,7 @@ struct MarkdownText: View {
             ForEach(blocks.indices, id: \.self) { index in
                 Group {
                     switch blocks[index] {
-                    case .paragraph(let value): paragraph(value, at: index)
+                    case .paragraph(let value): paragraph(value)
                     case .table(let grid): table(grid)
                     case .plain(let text): prose(Text(verbatim: text))
                     }
@@ -27,18 +27,7 @@ struct MarkdownText: View {
         .textSelection(.enabled)
         .foregroundStyle(Reading.text)
         .tint(Reading.link)
-        .environment(\.openURL, OpenURLAction { url in
-            // The parser drops every other scheme, so only a label made here
-            // can carry this one. It holds a position, never model text.
-            if url.scheme == Self.evidenceScheme {
-                if let evidence, let index = Int(url.lastPathComponent), blocks.indices.contains(index),
-                   case .paragraph(let value) = blocks[index], let finding = ReviewFinding(value) {
-                    evidence(finding.evidence)
-                }
-                return .handled
-            }
-            return NativeMarkdown.canOpen(url) ? .systemAction : .discarded
-        })
+        .environment(\.openURL, OpenURLAction { NativeMarkdown.canOpen($0) ? .systemAction : .discarded })
     }
 
     @ViewBuilder private func prose(_ text: Text) -> some View {
@@ -48,9 +37,31 @@ struct MarkdownText: View {
         } else { text.readingProse() }
     }
 
-    private static let evidenceScheme = "bloodwaffle-evidence"
+    // The severity is a word as well as a color. The reference is a button,
+    // never a URL, so it can only reach the handler that checks the file.
+    private func finding(_ value: ReviewFinding, open: @escaping (ReviewFinding.Evidence) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(value.severity.rawValue).bold().foregroundStyle(
+                    value.severity == .high ? Reading.danger : value.severity == .medium ? Reading.attention : Reading.secondary)
+                Button { open(value.evidence) } label: {
+                    Text(verbatim: value.evidence.text).font(Font.body.monospaced().scaled(by: textSize.scale))
+                        .underline().multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.plain).foregroundStyle(Reading.link)
+                .help("Open this line").accessibilityHint("Opens this line in the editor")
+                .fixtureTarget("evidence")
+            }
+            if !value.detail.characters.isEmpty { prose(Text(inline(value.detail))) }
+        }
+    }
 
-    private func paragraph(_ value: Paragraph, at index: Int) -> some View {
+    private func paragraph(_ value: Paragraph) -> some View {
+        let report = evidence == nil ? nil : ReviewFinding(value)
+        return paragraph(value, report: report)
+    }
+
+    private func paragraph(_ value: Paragraph, report: ReviewFinding?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let marker = value.marker { Text(verbatim: marker).monospacedDigit() }
             if let checked = value.checked {
@@ -65,8 +76,10 @@ struct MarkdownText: View {
                     .font((level == 1 ? Font.title2.bold() : level == 2 ? .title3.bold() : .headline)
                         .scaled(by: textSize.scale))
                     .accessibilityAddTraits(.isHeader)
+            } else if let report, let evidence {
+                finding(report, open: evidence)
             } else {
-                prose(Text(inline(value, at: index)))
+                prose(Text(inline(value.text)))
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -80,24 +93,13 @@ struct MarkdownText: View {
             }
         }
         .padding(.leading, CGFloat(min(value.depth, 20)) * 18)
-        .accessibilityElement(children: value.code ? .contain : .combine)
+        .accessibilityElement(children: value.code || report != nil ? .contain : .combine)
     }
 
-    private func inline(_ value: Paragraph, at index: Int) -> AttributedString {
-        let text = value.text
+    private func inline(_ text: AttributedString) -> AttributedString {
         var result = text
         for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true && run.link == nil {
             result[run.range].foregroundColor = Reading.syntaxName
-        }
-        if evidence != nil, let finding = ReviewFinding(value) {
-            result[finding.label].foregroundColor = switch finding.severity {
-            case .high: Reading.danger
-            case .medium: Reading.attention
-            case .low: Reading.secondary
-            }
-            result[finding.reference].foregroundColor = Reading.link
-            result[finding.reference].underlineStyle = .single
-            result[finding.reference].link = URL(string: Self.evidenceScheme + ":/\(index)")
         }
         return result
     }
