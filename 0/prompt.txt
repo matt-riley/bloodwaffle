@@ -1,0 +1,105 @@
+[120] tool exec call: text(await tools.apply_patch(`*** Begin Patch
+*** Update File: tests/browser.mjs
+@@
+     await a.setViewportSize({ width: 1280, height: 800 });
+     await click(a, "Share");
+-    await snap(a, "sharing");
+     await a.getByLabel("Invitation role").selectOption("2");
++    await snap(a, "sharing");
+@@
+     await p.getByText("Agent ready").waitFor();
+@@
+     await page.setViewportSize({ width: 320, height: 640 });
+@@
+     await snap(page, "verified");
++    assert(await footer.locator(":scope > .ellipsis").evaluate(
++      (el) => el.scrollWidth <= el.clientWidth,
++    ), "Workspace name should fit beside the session controls");
++    await page.waitForFunction(() => {
++      const log = document.querySelector("#transcript");
++      return log.scrollHeight - log.clientHeight - log.scrollTop < 4;
++    });
+@@
+     assert.match(await selected.innerText(), /Welcome/);
++    await snap(p, "search");
+@@
+ });
++
++test("mobile navigation, prompt ideas and draft audience survive resizing", async (t) => {
++  const { base, link, requests } = await setup(t);
++  const browser = await pw[browserName].launch({ headless: true });
++  const p = await browser.newPage({ viewport: { width: 320, height: 640 } });
++  p.setDefaultTimeout(5000);
++  try {
++    await p.goto(base + "/#owner=" + link);
++    await btn(p, "Explore code").waitFor();
++    for (const [width, height] of [[320,640],[380,460],[768,768],[1220,800]]) {
++      await p.setViewportSize({width,height});
++      const clipped = await p.locator("#starters .ellipsis, #actions .ellipsis, #where > .ellipsis").evaluateAll((els) =>
++        els.filter((el) => el.scrollWidth > el.clientWidth + 1 ||
++          el.clientHeight > parseFloat(getComputedStyle(el).lineHeight) + 1
++        ).map((el) => el.innerText)
++      );
++      assert.deepEqual(clipped, [], "Labels fit at " + width + "px");
++    }
++    await p.setViewportSize({width: 375, height: 812});
++    await click(p, "Show sidebar");
++    assert(await p.locator("#work").evaluate((el) => el.inert));
++    await p.keyboard.press("Escape");
++    assert(await btn(p, "Show sidebar").evaluate(el => el === document.activeElement));
++    await click(p, "Attach or change message mode");
++    await click(p, "Message people");
++    const draft = p.locator("#prompt");
++    await draft.fill("A question for the team");
++    await click(p, "Show sidebar");
++    await click(p, "Welcome");
++    await p.locator("#document h1").waitFor();
++    await click(p, "Show sidebar");
++    await click(p, "Workspace");
++    await p.getByText("Start a conversation").waitFor();
++    assert.equal(await draft.inputValue(), "A question for the team");
++    await click(p, "Send");
++    await p.locator("article.entry.message").waitFor();
++    assert.equal(requests.length, 0);
++  } finally {
++    await browser.close();
++  }
++});
+*** End Patch`))
+await eval(load("sh"))(`BW_WEB=web node --test --test-name-pattern="mobile navigation|a person can plan" tests/browser.mjs`, {...load('perm'),yield_time_ms:100})
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2b975-7167-73c3-80f9-61e035bfeca7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "BW_WEB=web node --test --test-name-pattern=\"mobile navigation|a person can plan\" tests/browser.mjs"
+  ],
+  "cwd": "/Users/mattriley/Documents/projects/personal/bloodwaffle",
+  "environment_id": "local",
+  "justification": "May I run Bloodwaffle’s Playwright tests against the local disposable server and capture desktop and mobile screenshots? The sandbox blocks loopback connections.",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
