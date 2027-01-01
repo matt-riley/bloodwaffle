@@ -1,0 +1,242 @@
+[25] assistant: Compose passed with the default port, a `.env` setting, and a shell override. The development example also passed in a disposable repository. I’m now testing the shared-agent workflow with two scripted roles and a local synthetic provider.
+
+[26] tool exec call: text([load("dir"),load("dir140"),load('issue140')?.title,load('runbuild'),load("bash"),load("poll"),load("integration"),load("write"),load("patch"),load("git"),load("pilot")])
+
+[27] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+["/private/tmp/bw66.PVOkSk/shared-pilot","/private/tmp/bw66.PVOkSk/shared-pilot","Evaluate the shared agent workflow before expanding the product surface","async(cmd,params={})=>eval(load(\"bash\"))(\"export PATH=\"+load(\"node24\")+\":\"+load(\"bin\")+\":$PATH; \"+cmd,{yield_time_ms:500,max_output_tokens:600,...params})","async(cmd,params={})=>{let v=await tools.exec_command({cmd,workdir:load(\"dir\"),...params});text(v.session_id?v:v.output)}","async(id,params={})=>{let v=await tools.write_stdin({session_id:id,chars:\"\",...params});text(v.session_id?v:[v.exit_code,v.output])}","async(cmd,params={})=>eval(load('bash'))('set -o pipefail; ('+cmd+') 2>&1 | tail -65',{sandbox_permissions:'require_escalated',justification:'Can I run the Bloodwaffle integration suite using isolated servers, projects and local loopback providers blocked by the sandbox?',yield_time_ms:500,max_output_tokens:1000,...params})","async (file,body)=>eval(load('bash'))(\"cat > \"+file+\" <<'PROGRAM'\\n\"+body.trim()+\"\\nPROGRAM\")","async input=>text(await tools.apply_patch('*** Begin Patch\\n'+input.trim().replace(/\\*\\*\\* (Update|Add|Delete) File: /g,(_,s)=>'*** '+s+' File: '+load('dir')+'/')+'\\n*** End Patch'))","async(cmd)=>eval(load('bash'))('git '+cmd,{sandbox_permissions:'require_escalated',justification:'Can I stage and commit the isolated Bloodwaffle issue changes in this local Git worktree?',yield_time_ms:1000})",null]
+
+[28] tool exec call: text(load("issue140")?.body); await eval(load("poll"))(30430,{max_output_tokens:300});await eval(load("bash"))("git status --short; git log -3 --oneline; tail -7 build/runtime.log; ls -l bloodwaffle; rg -n '(verdict|verification|reminder)' src/verification.blood src/workers.blood | head -32; cat package.json | head -62")
+
+[29] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[Review tracker](https://github.com/matt-riley/bloodwaffle/issues/66) · **P2** · Effort **M** · `S08` `S21`
+
+Strong scripted integration tests establish protocol behaviour. They do not measure whether real users finish shared work, notice approvals or benefit from reminders.
+
+## Scope
+
+Prepare a small repeatable exercise with a disposable repository, two roles and representative review tasks. Measure correct outcomes, missed approvals, re-reads, recovery, latency and request usage. Compare selected heuristics against a simpler baseline. Keep extra editor and Git feature work paused during the pilot.
+
+**Boundary and regression risk** — No public rollout, live credentials in fixtures, automatic telemetry or deletion of established workflows based on code size.
+
+**Dependencies** — #67, #80, #81, #98
+
+## Acceptance and verification
+
+- [ ] Publish an anonymised scorecard with task definitions, failures, participant feedback and the features that helped. Record which behaviours to keep, simplify or drop and the evidence behind that choice.
+- [ ] Use scripted fixtures first, then consenting trusted users. Run real providers only with an approved budget and synthetic content. Distinguish pilot results from automated regressions.
+
+## Source at 5d204d7
+
+- [README.md:145-154](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/README.md#L145-L154)
+- [README.md:177](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/README.md#L177)
+- [docs/features.md:178-180](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/docs/features.md#L178-L180)
+- [src/verification.blood:169-182](https://github.com/matt-riley/bloodwaffle/blob/5d204d73e00189eae75249f25e06cd8226cccf36/s<truncated omitted_approx_tokens="625" />   job.gate.reminders += 1
+src/workers.blood:624:fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, verdict: Verdict) -> bool needs { std.sys.Fs } {
+src/workers.blood:632:    // Keep verification context private and append-only for that adapter.
+src/workers.blood:634:    if preserve && !job.reminder.is_empty() {
+src/workers.blood:635:        db.places[i].conversation.push(Message { role: "user", text: job.reminder.clone() })
+src/workers.blood:637:    job.reminder = ""
+src/workers.blood:659:        if !verdict.reminder.is_empty() && job.round < 80 {
+src/workers.blood:661:            job.reminder = verdict.reminder.clone()
+src/workers.blood:662:            job.reminderRevision = verdict.revision.clone()
+src/workers.blood:669:        if !verdict.report.is_empty() {
+src/workers.blood:670:            let _ = append_event(mut db, i, "verification", 0, "Verification", verdict.report, now)
+src/workers.blood:704:    let inputs = fingerprint("$role:$history:${job.activeFrom}:${std.json.encode(opts)}:${job.reminder}")
+src/workers.blood:719:    if !job.reminder.is_empty() {
+{
+  "name": "bloodwaffle-web",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "description": "Locally served terminal assets and integration tests for Bloodwaffle",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "build": "node scripts/build.mjs",
+    "build:mac": "sh scripts/mac.sh --build-cli",
+    "test:browser": "node --test tests/browser.mjs",
+    "format:check": "prettier --check 'web/*.{js,css,html}' 'scripts/*.mjs' 'tests/*.mjs' package.json",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "devDependencies": {
+    "@actions/expressions": "0.3.62",
+    "playwright": "1.63.0",
+    "prettier": "3.10.3",
+    "yaml": "2.9.1"
+  }
+}
+
+[30] tool exec call: store('pilot',`async(cmd,params={})=>eval(load('runbuild'))("set -o pipefail; "+cmd,{sandbox_permissions:'require_escalated',justification:'Can I run the shared-work pilot using only disposable local repositories, isolated browsers and local synthetic providers?',yield_time_ms:500,max_output_tokens:500,...params})`)
+await eval(load("bash"))("sed -n '1,30p' build/runtime.log; sed -n '1,140p;205,240p;290,348p' tests/fixture.mjs; sed -n '1,80p' scripts/build.mjs; ls -a | head -40")
+
+[31] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+npm notice run build
+npm notice run node scripts/build.mjs
+blood: ignoring cache directory "/Users/mattriley/.cache/blood" (is not writable); using "/tmp/blood-cache-501"
+blood: ignoring cache directory "/Users/mattriley/.cache/blood" (is not writable); using "/tmp/blood-cache-501"
+error: package.lock: ansi (blake3:b864048934c46c722a31dd0620dedaff891ec6af515303737d317db56d186634): missing or invalid package provenance receipt for ansi; run blood pkg fetch
+node:internal/errors:986
+  const err = new Error(message);
+              ^
+
+Error: Command failed: blood build --release -o /private/tmp/bw66.PVOkSk/shared-pilot/.bloodwaffle-build-D8oify/bloodwaffle
+    at genericNodeError (node:internal/errors:986:15)
+    at wrappedFn (node:internal/errors:540:14)
+    at checkExecSyncError (node:child_process:942:11)
+    at execFileSync (node:child_process:978:15)
+    at file:///private/tmp/bw66.PVOkSk/shared-pilot/scripts/build.mjs:84:5 {
+  status: 1,
+  signal: null,
+  output: [ null, null, null ],
+  pid: 2964,
+  stdout: null,
+  stderr: null
+}
+
+Node.js v24.21.0
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+export async function repository(folder) {
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: folder,
+      env: {
+        PATH: process.env.PATH,
+        HOME: folder,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+      },
+    });
+  git("init", "-<truncated omitted_approx_tokens="1810" />ame allowlist the HTTP router serves.
+const files = [
+  "index.html",
+  "app.js",
+  "style.css",
+  "icon.svg",
+  "manifest.webmanifest",
+  "vendor/xterm.js",
+  "vendor/fit.js",
+  "vendor/xterm.css",
+  "frame.html",
+  "widgets.js",
+  "requests.js",
+];
+const source = [
+  "namespace bloodwaffle",
+  "",
+  "fn embedded_asset(file: str) -> str {",
+  "    match file {",
+];
+for (const file of files) {
+  const body = await readFile(join("web", file), "utf8");
+  if (!body.length || body.includes('"###') || body.includes("\0")) {
+    throw new Error("Cannot embed " + file + " as a Blood raw string");
+  }
+  source.push('        "' + file + '" => r###"' + body + '"###');
+}
+source.push('        _ => ""', "    }", "}", "");
+
+const staging = await mkdtemp(join(tmpdir(), "bloodwaffle-build-"));
+try {
+  for (const path of ["package.blood", "package.lock", "src"]) {
+    await cp(path, join(staging, path), { recursive: true });
+  }
+  await writeFile(join(staging, "src", "embedded.blood"), source.join("\n"));
+  const args = ["build", "--release"];
+  if (target === "darwin_amd64") {
+    // Full LTO avoids invalid x86_64 Mach-O relocations with Blood 0.0.23.
+    args.push("--target", "x86_64-apple-darwin", "--lto", "full");
+  } else if (target === "darwin_arm64" && process.arch !== "arm64") {
+    args.push("--target", "aarch64-apple-darwin");
+  }
+  // Place the complete executable on the same filesystem as its destination.
+  const output = resolve(process.env.BW_BINARY || "bloodwaffle");
+.
+..
+.codex
+.dockerignore
+.git
+.gitattributes
+.github
+.gitignore
+.release-please-manifest.json
+CHANGELOG.md
+Dockerfile
+LICENSE
+README.md
+build
+compose.yaml
+docs
+mac
+mise.toml
+node_modules
+notices
+package-lock.json
+package.blood
+package.json
+package.lock
+release-please-config.json
+script
+scripts
+src
+tests
+version.txt
+web
+
+[32] tool exec call: await eval(load("pilot"))("npm run build >build/runtime.log 2>&1 || tail -35 build/runtime.log; ls -l bloodwaffle"); await eval(load("bash"))("sed -n '348,402p' tests/fixture.mjs; rg -n 'function pairedTurn|localStorage.setItem|\\btoken' tests/browser.mjs | head -15; sed -n '570,670p' tests/browser.mjs; rg -n 'Verification reminder|bash -n build.sh|role: 2' tests/server.test.mjs | head -24; cat tests/storage-bench.sh | head -62")
+
+>>> TRANSCRIPT END
+
+Reviewed Codex session id: 01a2c3dc-d637-7f70-ad86-66f100a3efc7
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=/Users/mattriley/.local/share/mise/installs/node/24.21.0/bin:/Users/mattriley/.local/share/mise/installs/github-anomalyco-blood/0.0.23:$PATH; set -o pipefail; npm run build >build/runtime.log 2>&1 || tail -35 build/runtime.log; ls -l bloodwaffle"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/shared-pilot",
+  "environment_id": "local",
+  "justification": "Can I run the shared-work pilot using only disposable local repositories, isolated browsers and local synthetic providers?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
