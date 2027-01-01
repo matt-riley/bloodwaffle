@@ -17,11 +17,13 @@ struct Inspection {
 }
 
 struct InspectionTask {
-    state: Inspection, dir: str, coding: Coding, call: Call = Call {}, output: str = "", failed: bool = false, timedOut: bool = false
+    state: Inspection, dir: str, coding: Coding, checks: Vec<CheckRecipe> = [], trusted: bool = false
+    call: Call = Call {}, output: str = "", failed: bool = false, timedOut: bool = false
 }
 
 fn inspect_project(mut task: InspectionTask, cancelled: std.sync.Atomic<bool>) needs { Native, std.sys.Fs } {
-    let opts = Settings { folder: task.state.root.clone(), coding: task.coding }
+    let opts = Settings { folder: task.state.root.clone(), coding: task.coding,
+        checks: task.checks.clone(), trusted: task.trusted }
     match task.state.kind {
         .Drift => task.state.note = drift_note(mut task.state.observed, task.state.baseline, opts, task.dir,
             mut task.state.partial, cancelled)
@@ -59,7 +61,8 @@ fn collect_inspections(mut rt: Runtime) {
 
 fn start_inspection(mut scans: Scans, job: Job, place: Place, opts: Settings, dir: str) -> u64 needs { Native, std.sys.Fs, std.sys.Threads } {
     scans.serial += 1
-    let input = InspectionTask { dir: dir.clone(), coding: opts.coding, state: Inspection {
+    let input = InspectionTask { dir: dir.clone(), coding: opts.coding, checks: opts.checks.clone(),
+        trusted: opts.trusted, state: Inspection {
         serial: scans.serial, epoch: scans.epoch, kind: job.inspection, root: opts.folder.clone() } }
     if job.inspection != .Settle { input.state.observed = place.observed.clone() }
     match job.inspection {

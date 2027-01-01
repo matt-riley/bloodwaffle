@@ -6416,6 +6416,215 @@ test("file-scoped repository maps do not repeat a filename as a folder", async (
   await done(id);
   assert.match(requests[1].at(-1).content, /^src\/item\.js$/m);
 });
+test("verification warns about changed checks beside a successful run without changing the outcome", async (t) => {
+  const { call, dir, done, folder, requests } = await agent(t, {
+    toolPath: true,
+    respond: ({ messages }) => {
+      const prompt = messages.at(-1).content;
+      if (prompt === "Add skip")
+        return {
+          calls: [
+            { name: "read", args: { path: "tests/app.test.js" } },
+            {
+              name: "edit",
+              args: {
+                path: "tests/app.test.js",
+                edits: [
+                  {
+                    oldText: 'test("existing"',
+                    newText: 'test.skip("existing"',
+                  },
+                ],
+              },
+            },
+            {
+              name: "bash",
+              args: { command: "node --test tests/app.test.js" },
+            },
+          ],
+        };
+      if (prompt === "Shell skip")
+        return {
+          calls: [
+            {
+              name: "bash",
+              args: {
+                command:
+                  'printf \'test.skip("existing", () => {});\\ntest("bounds", () => { expect(count).toBeGreaterThan(1); });\\nit.only("new", () => {});\\n\' > tests/app.test.js',
+              },
+            },
+            {
+              name: "bash",
+              args: { command: "node --test tests/app.test.js" },
+            },
+          ],
+        };
+      if (prompt === "Reduce threshold")
+        return {
+          calls: [
+            { name: "read", args: { path: "tests/app.test.js" } },
+            {
+              name: "edit",
+              args: {
+                path: "tests/app.test.js",
+                edits: [
+                  {
+                    oldText: "expect(count).toBeGreaterThan(5);",
+                    newText: "expect(count).toBeGreaterThan(1);",
+                  },
+                ],
+              },
+            },
+            {
+              name: "bash",
+              args: { command: "node --test tests/app.test.js" },
+            },
+          ],
+        };
+      return { text: "Done." };
+    },
+  });
+  await writeFile(join(folder, "package.json"), '{"name":"review-demo"}\n');
+  await mkdir(join(folder, "tests"));
+  await writeFile(
+    join(folder, "tests/app.test.js"),
+    'test("existing", () => {});\ntest("bounds", () => { expect(count).toBeGreaterThan(5); });\n',
+  );
+  await mkdir(join(dir, "../tools"));
+  await writeFile(
+    join(dir, "../tools/node"),
+    '#!/bin/sh\necho "# tests 1"\necho "# pass 1"\necho "# fail 0"\nexit 0\n',
+    { mode: 0o700 },
+  );
+
+  let before = requests.length;
+  let { id } = await call("prompt", { id: 2, text: "Add skip" });
+  let approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  let state = await done(id);
+  let ev = state.events.find((e) => e.kind === "verification");
+  assert.match(
+    ev.text,
+    /Passed · project tests · node --test tests\/app\.test\.js/,
+  );
+  assert.match(
+    ev.text,
+    /Review warning · test\.skip · "tests\/app\.test\.js:1" · high/,
+  );
+  let detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "tested");
+  assert.equal(detail.evidence, "tests");
+  assert.equal(detail.failed, false);
+  assert.equal(detail.incomplete, true);
+  assert.equal(detail.review[0].rule, "test.skip");
+  assert.equal(detail.review[0].path, "tests/app.test.js");
+  assert.equal(detail.review[0].line, 1);
+  let reminders = requests
+    .slice(before)
+    .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
+  assert.equal(reminders.length, 1);
+  assert.match(reminders[0].at(-1).content, /Review the changed checks/);
+
+  before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Reduce threshold" }));
+  approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(
+    ev.text,
+    /Passed · project tests · node --test tests\/app\.test\.js/,
+  );
+  assert.match(
+    ev.text,
+    /Review warning · threshold · toBeGreaterThan · "tests\/app\.test\.js:2" · high/,
+  );
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "tested");
+  assert.equal(detail.failed, false);
+  assert.equal(detail.review.length, 1);
+  assert.equal(detail.review[0].rule, "threshold");
+
+  before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Shell skip" }));
+  for (let i = 0; i < 2; i++) {
+    approval = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: approval.id, flag: true });
+  }
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(
+    ev.text,
+    /Passed · project tests · node --test tests\/app\.test\.js/,
+  );
+  assert.match(
+    ev.text,
+    /Review warning · it\.only · "tests\/app\.test\.js:3" · possible/,
+  );
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "tested");
+  assert.equal(detail.review[0].rule, "it.only");
+  assert.equal(detail.review[0].confidence, "possible");
+});
+
+test("project check mappings validate scopes and expose responsible effective listings", async (t) => {
+  const { call, api, token, folder } = await agent(t);
+  await call("defaults", { id: 2, folder, flag: true });
+  const checks = [
+    { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+  ];
+  await call("checks", { id: 2, checks });
+  let share = await call("share", { id: 2 });
+  assert.deepEqual(share.checks, checks);
+  assert.equal(share.checksActive, true);
+  assert.equal(share.checksError, "");
+  assert.equal(share.effectiveChecks.length, 1);
+  assert.equal(share.effectiveChecks[0].source, "configured");
+  assert.equal(share.effectiveChecks[0].prefix, "tests");
+  assert.equal(share.effectiveChecks[0].kind, "test");
+  for (const invalid of [
+    [
+      {
+        command: "npm test",
+        directory: "",
+        prefix: "../outside",
+        kind: "test",
+      },
+    ],
+    [
+      {
+        command: "npm test; echo ok",
+        directory: "",
+        prefix: "tests",
+        kind: "test",
+      },
+    ],
+    [
+      { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+      { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+    ],
+    [
+      { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+      { command: "npm run lint", directory: "", prefix: "tests", kind: "lint" },
+    ],
+  ])
+    await api(token, { op: "checks", id: 2, checks: invalid }, 400);
+  await call("defaults", { id: 2, folder, flag: false });
+  share = await call("share", { id: 2 });
+  assert.equal(share.checksActive, false);
+  assert.equal(share.effectiveChecks[0].source, "configured");
+  assert.match(
+    share.effectiveChecks[0].reason,
+    /Inactive until project trust is enabled/,
+  );
+});
+
 test("verification reports only new debug lines, with locations", async (t) => {
   const { folder, call, done } = await agent(t, {
     respond: (_, turn) =>
@@ -9114,6 +9323,63 @@ test("project search tickets coalesce by panel, cancel and recheck machine acces
   await api(token, query, 503);
   await api(token, { ...poll(busy[0]), kind: "cancel" }, 204);
   assert.ok(await start());
+});
+
+test("affected test search follows imports and stops without read permission", async (t) => {
+  const { call, folder } = await agent(t);
+  await mkdir(join(folder, "src"), { recursive: true });
+  await mkdir(join(folder, "tests"), { recursive: true });
+  await writeFile(
+    join(folder, "package.json"),
+    '{"scripts":{"test":"node --test"}}\n',
+  );
+  await writeFile(join(folder, "src/util.ts"), "export const value = 1;\n");
+  await writeFile(
+    join(folder, "src/barrel.ts"),
+    'export { value } from "./util";\n',
+  );
+  await writeFile(
+    join(folder, "tests/direct.test.ts"),
+    'import { value } from "../src/barrel";\n',
+  );
+  await call("defaults", { id: 2, folder, flag: true });
+  const project = (await call("state", { id: 2 })).folder;
+  await call("coding", {
+    id: 1,
+    coding: { own: true, read: true, write: true, edit: true, bash: true },
+  });
+  await call("checks", {
+    id: 2,
+    checks: [
+      { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+    ],
+  });
+  const query = {
+    op: "project-search",
+    id: 2,
+    folder: project,
+    kind: "affected",
+    name: "affected",
+    path: "src/util.ts",
+  };
+  const result = await call("project-search", query);
+  assert.equal(result.target, "src/util.ts");
+  assert.equal(result.partial, false);
+  assert.deepEqual(
+    result.affected.map((item) => [item.path, item.kind, item.command]),
+    [
+      ["src/barrel.ts", "caller", "npm test"],
+      ["tests/direct.test.ts", "test", "npm test"],
+    ],
+  );
+  assert(result.affected[1].chain.join(" > ").endsWith("src/util.ts"));
+  assert.match(result.reason, /^$/);
+  await call("coding", { id: 1, coding: { own: true, read: false } });
+  const denied = await call("project-search", query);
+  assert.equal(denied.partial, true);
+  assert.deepEqual(denied.affected, []);
+  assert.equal(denied.fallback, "");
+  assert.match(denied.reason, /File reading is disabled/);
 });
 
 test("nested private data and credential paths stay out of listings, edits, search and Git", async (t) => {
