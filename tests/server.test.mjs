@@ -9786,3 +9786,116 @@ test("duplicate basenames keep unrelated changed files unverified during settlem
     0,
   );
 });
+
+test("empty test runs stay incomplete alongside passing tests, and named configs need matching checks", async (t) => {
+  const { call, dir, done, folder, requests } = await agent(t, {
+    toolPath: true,
+    respond: ({ messages }) => {
+      const prompt = messages.at(-1).content;
+      if (prompt === "Empty plus passing test")
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: "src/item.mjs", content: "export const n = 2;\n" },
+            },
+            {
+              name: "bash",
+              args: { command: "node --test tests/item.test.mjs" },
+            },
+            { name: "bash", args: { command: "node --test" } },
+          ],
+        };
+      if (prompt === "Edit eslintrc")
+        return {
+          calls: [
+            {
+              name: "write",
+              args: { path: ".eslintrc.json", content: '{"rules":{}}\n' },
+            },
+          ],
+        };
+      if (prompt === "Edit tsconfig.build")
+        return {
+          calls: [
+            {
+              name: "write",
+              args: {
+                path: "tsconfig.build.json",
+                content: '{"compilerOptions":{}}\n',
+              },
+            },
+            { name: "bash", args: { command: "tsc --noEmit" } },
+          ],
+        };
+      return { text: "Done." };
+    },
+  });
+  await writeFile(join(folder, "package.json"), '{"name":"cfg-demo"}\n');
+  await writeFile(join(folder, "tsconfig.json"), "{}\n");
+  await mkdir(join(dir, "../tools"));
+  await writeFile(
+    join(dir, "../tools/tsc"),
+    "#!/bin/sh\necho 'tsc ok'\nexit 0\n",
+    { mode: 0o700 },
+  );
+  await writeFile(
+    join(dir, "../tools/node"),
+    '#!/bin/sh\nif [ "$2" = "tests/item.test.mjs" ]; then echo "# tests 0"; echo "# pass 0"; echo "# fail 0"; exit 0; fi\necho "# tests 1"\necho "# pass 1"\necho "# fail 0"\nexit 0\n',
+    { mode: 0o700 },
+  );
+
+  // 1. Empty targeted test + passing suite still flags incomplete
+  let { id } = await call("prompt", { id: 2, text: "Empty plus passing test" });
+  for (let i = 0; i < 2; i++) {
+    const approval = await until(
+      async () => (await call("state", { id })).live.dialogs[0],
+    );
+    await call("dialog", { id, name: approval.id, flag: true });
+  }
+  let state = await done(id);
+  let ev = state.events.find((e) => e.kind === "verification");
+  assert.match(ev.text, /No tests ran · node --test tests\/item\.test\.mjs/);
+  assert.match(ev.text, /Passed · project tests · node --test/);
+  let detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "tested");
+  assert.equal(detail.evidence, "tests");
+  assert.equal(detail.incomplete, true);
+
+  // 2. Edited .eslintrc.json without lint is unverified (not unsupported) and suggests npm run lint
+  let before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Edit eslintrc" }));
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(ev.text, /Unverified · "\.eslintrc\.json"/);
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "unverified");
+  assert.deepEqual(detail.unsupported, []);
+  let reminders = requests
+    .slice(before)
+    .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
+  assert.equal(reminders.length, 1);
+  assert.match(reminders[0].at(-1).content, /npm run lint/);
+
+  // 3. Edited tsconfig.build.json is NOT credited for tsc --noEmit and suggests -p tsconfig.build.json
+  before = requests.length;
+  ({ id } = await call("prompt", { id: 2, text: "Edit tsconfig.build" }));
+  const approval = await until(
+    async () => (await call("state", { id })).live.dialogs[0],
+  );
+  await call("dialog", { id, name: approval.id, flag: true });
+  state = await done(id);
+  ev = state.events.find((e) => e.kind === "verification");
+  assert.match(ev.text, /Unverified · "tsconfig\.build\.json"/);
+  detail = JSON.parse(ev.detail);
+  assert.equal(detail.result, "unverified");
+  assert.equal(detail.incomplete, true);
+  reminders = requests
+    .slice(before)
+    .filter((ms) => /Verification reminder/.test(ms.at(-1).content));
+  assert.equal(reminders.length, 1);
+  assert.match(
+    reminders[0].at(-1).content,
+    /tsc --noEmit -p tsconfig\.build\.json/,
+  );
+});
