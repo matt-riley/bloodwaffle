@@ -1,0 +1,247 @@
+[46] assistant: The original server returned the synthetic value when a page began on the continuation line. The focused tests now pass. I’m checking that the fix also handles JSON inside a folded value while keeping separate diagnostic records readable.
+
+[71] assistant: The fix now masks the entire folded value, including any indented JSON, and preserves a separate record under the next key. All 127 Blood tests pass in both build modes, along with five focused provider tests. The full server suite is running.
+
+[88] tool exec call: await eval(load('rrc'))("review_show src/files.blood |sed -n '1,38p';review_show src/guardrail.blood |sed -n '1,57p;409,472p';review_find 'secret_name|private_path\\(|hidden_entry\\(' src |grep -v 'tests.blood' |tail -32;review_find 'reason|risk|warning' mac/Swift/Views |grep -iE 'dialog|warning|approv' |head -12;review_find 'reason|risk|warning' web/app.js |grep -E 'd\\.|reason|dialog' |head -22",{max_output_tokens:1850})
+
+[90] tool exec call: await eval(load('poll'))(46484,{max_output_tokens:380}); await eval(load('bash'))("grep -E '^ *✖|^[^ ]*fail' build/full.log |head -4; tail -10 build/full.log; git diff --check; git status --short;git diff --stat")
+
+[91] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[0,"✔ authentication headers stay private from live output through provider diagnostics (1819.177459ms)\n✔ provider errors include redacted detail and never retry a permanent HTTP rejection (786.641541ms)\nℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 6141.564834\n✔ revoking a pending shell leaves the project untouched and saves a final sample (724.517625ms)\nℹ tests 209\nℹ suites 1\nℹ pass 209\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 57041.77025\n"]
+✔ shell-only scan with oversized code (868.12425ms)
+✔ revoking a pending shell leaves the project untouched and saves a final sample (724.517625ms)
+ℹ tests 209
+ℹ suites 1
+ℹ pass 209
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 57041.77025
+ M src/credentials.blood
+ M src/retries.blood
+ M tests/server.test.mjs
+?? node_modules
+ src/credentials.blood | 47 ++++++++++++++++++++++++++++++++++++++++++-----
+ src/retries.blood     |  3 ++-
+ tests/server.test.mjs | 28 +++++++++++++++++++++-------
+ 3 files changed, 65 insertions(+), 13 deletions(-)
+
+[92] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[93] tool exec call: text(load("reviewIssue87").body.split("## Acceptance")[0]);text(load("reviewIssue88").body.split("## Acceptance")[0]);await eval(load('rrc'))("review_show src/credentials.blood |sed -n '258,339p;376,418p'; review_show src/catalog.blood|sed -n '16,47p'; review_find 'path_risk\\(' src |grep -v 'assert ' |head -27",{max_output_tokens:2030})
+
+[95] tool exec call: await eval(load('runbuild'))(`node -e 'const yaml=require("yaml"); console.log(yaml.parse("token: first\\n  synthetic-block-value\\nnext: safe"))'`);await eval(load('rrc'))("review_show src/credentials.blood |sed -n '94,119p;230,258p';review_show src/tools.blood |sed -n '75,91p';review_find 'readId|.Source' src |grep -E 'tools.blood|messages.blood|context.blood|workers.blood' |head -15; review_find 'quarantine|watched|expectedFailure|context\\.on\\(' tests/browser.mjs|head -18",{max_output_tokens:960})
+
+[96] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+{ token: 'first synthetic-block-value', next: 'safe' }
+
+Warning: truncated output (original token count: 1360)
+Total output lines: 83
+
+    94	    match name {
+    95	        "accesstoken" | "authtoken" | "refreshtoken" | "clientsecret" | "accesskey" | "secretaccesskey" |
+    96	        "cookie" | "set_cookie" => true
+    97	        _ => key.ends_with("Token") || key.ends_with("Password") || key.ends_with("Secret") || key.ends_with("ApiKey")
+    98	    }
+    99	}
+   100	
+   101	// Preserve source syntax only for unquoted values. Quoted values and
+   102	// structured configuration entries remain sensitive even if they look like code.
+   103	priv fn source_reference(label: str, value: str, colon: bool, declaration: bool, closed_call: bool) -> bool {
+   104	    if colon {
+   105	        match value {
+   106	            "string" | "str" | "String" | "Option<str>" | "Option<String>" | "number" | "boolean" => return true
+   107	            _ => {}
+   108	        }
+   109	    }
+   110	    // Validate each component. A value merely ending in .token may be
+   111	    // opaque material, not a member access. Only expand the exceptions for
+   112	    // an explicit declaration, never for a configuration value or argument.
+   113	    if value.len() > 256 { return false }
+   114	    let call = closed_call && value.ends_with("(")
+   115	    let expr = if call { value[0..value.len()-1].clone() } else { value.clone() }
+   116	    let parts = expr.split(".")
+   117	    for part in parts { if !symbol_name(part) { return false } }
+   118	    if call { return declaration || (colon && parts.len() == 1) }
+   119	    if (colon || declaration) && (value == label || value.ends_with(".$label")) { return true }
+   230	                source = key.clone()
+   231	                let<truncated omitted_approx_tokens="81" />r(n, "limit", opts.coding.maxLines)
+    77	            // A page may start in the middle of a sensitive block. Mask
+    78	            // first while keeping source line numbers stable.
+    79	            let safe = inspect_credentials(original, .Source)
+    80	            let result = read_lines(safe.text, offset, limit, opts.coding)?
+    81	            remember_file(mut seen, path, fingerprint(original))
+    82	            // Line paging normalises separators. A full read must also
+    83	            // preserve the final newline and the original CRLF bytes.
+    84	            if result.complete && safe.level == 0 && original.len() <= opts.coding.maxBytes {
+    85	                return FileResult { text: original, fullRead: path }
+    86	            }
+    87	            return FileResult { text: result.text }
+    88	        }
+    89	        let expected = fingerprint(original)
+    90	        check_revision(seen, path, expected)?
+    91	        let updated = edit_content(original, n)?
+src/context.blood:197:        batch[i].readId = 0
+src/messages.blood:21:    readId: u64 = 0
+src/messages.blood:236:        if msg.role == "tool" && !msg.error && msg.readId != 0 {
+src/messages.blood:237:            delivered.push(DeliveredRead { id: msg.readId, hash: fingerprint(msg.text) })
+src/tools.blood:79:            let safe = inspect_credentials(original, .Source)
+src/workers.blood:398:    let readId: u64 = 0
+src/workers.blood:401:            if obs.path == fullRead { obs.readId = id; readId = id; break }
+src/workers.blood:404:    db.places[i].conversation.push(Message { role: "tool", ref: call.id, text: safe.text, error: failed, readId })
+tests/browser.mjs:41:  context.on("page", (page) => allowances.set(page, []));
+tests/browser.mjs:42:  context.on("weberror", (event) => {
+tests/browser.mjs:46:  context.on("console", (message) => {
+
+[97] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[98] tool exec call: await eval(load('rrc'))("review_show web/app.js |sed -n '163,210p;507,568p;660,710p;766,813p';review_find 'store|storage|cannot|delayed|iteration|offline|expired|dismiss|replace|via.*review' tests/browser.mjs|grep 'test(' |head -35;review_find 'server|folder|instance|ticket' web/widgets.js web/terminal.js web/project.js |head -30",{max_output_tokens:1820})
+
+[99] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 2640)
+Total output lines: 236
+
+   163	  names.map((name, i) => (i || extra ? opt(i, name, current) : "")).join("");
+   164	const storageKey = "bloodwaffle.auth";
+   165	// An inaccessible storage area is different from an empty one.
+   166	function readLocal(key) {
+   167	  try {
+   168	    return localStorage.getItem(key);
+   169	  } catch {
+   170	    return undefined;
+   171	  }
+   172	}
+   173	function writeLocal(key, value) {
+   174	  try {
+   175	    localStorage.setItem(key, value);
+   176	    return true;
+   177	  } catch {
+   178	    return false;
+   179	  }
+   180	}
+   181	function removeLogin(credential) {
+   182	  if (!credential) return true;
+   183	  const saved = readLocal(storageKey);
+   184	  if (saved === undefined) return false;
+   185	  if (saved !== credential) return true;
+   186	  try {
+   187	    localStorage.removeItem(storageKey);
+   188	    return true;
+   189	  } catch {
+   190	    if (readLocal(storageKey) === credential) writeLocal(storageKey, "");
+   191	    return false;
+   192	  }
+   193	}
+   194	let auth = readLocal(storageKey) || "",
+   195	  memoryOnly = false,
+   196	  joining = null;
+   197	function currentCredential(credential) {
+   198	  if (credential !== auth) return false;
+   199	  if (!auth || memoryOnly) return true;
+   200	  const saved = readLocal(storageKey);
+   201	  if (saved !== undefined) return saved === credential;
+   202	  memoryOnly = true;
+   203	  renderWarning();
+   204	  return true;
+   205	}
+   206	const frame = crypto.randomUUID();
+   207	let widget,
+   208	  reads = 0;
+   209	let state,
+   210	  selected = 0,
+   507	          restored: {
+   508	            plan: /^\s*\/plan(?:\s|$)/.test(text),
+   509	            files: !!flags?.files,
+   51<truncated omitted_approx_tokens="928" />t turn cannot inherit an approval opened over an editor", async (t) => {
+tests/browser.mjs:2828:test("a stale approval cannot answer the next dialog and a valid decision settles once", async (t) => {
+tests/browser.mjs:2859:test("a draft typed during a turn requires a new choice after replacement", async (t) => {
+tests/browser.mjs:2887:test("an ambiguous queue response replays the original body after a replacement starts", async (t) => {
+tests/browser.mjs:3013:test("a second client starting a run cannot turn attachments into a silent text-only submission", async (t) => {
+tests/browser.mjs:3082:test("a delayed denial cannot erase a newer device login", async (t) => {
+tests/browser.mjs:3312:test("a remote archive preserves authorised edits until restore", async (t) => {
+tests/browser.mjs:3674:test("panel toggles and prompt combobox follow keyboard selection and dismissal", async (t) => {
+tests/browser.mjs:3771:test("a trimmed event cannot copy a missing or newer message", async (t) => {
+tests/browser.mjs:3824:test("a superseded item menu cannot act on a newly archived row", async (t) => {
+tests/browser.mjs:3905:test("a synthetic or obscured widget activation cannot spend a pending pointer gesture", async (t) => {
+tests/browser.mjs:4021:test("replacing widget markup dismisses a stale download proposal", async (t) => {
+tests/browser.mjs:4389:test("terminal opening cannot start a shell on a replacement server", async (t) => {
+tests/browser.mjs:4409:test("widget state keeps both versions and requires a fresh action on a replacement server", async (t) => {
+tests/browser.mjs:4601:test("offline state polls back off and an online event refreshes immediately", async (t) => {
+web/widgets.js:76:          root: initial.instance,
+web/widgets.js:125:          !(r.blob instanceof Blob) ||
+web/widgets.js:179:    instance: initial.instance,
+
+[100] tool exec call: await eval(load('rrc'))("review_find 'terminalOpen|terminal-open|function terminal|root:|instance !==|instance ===|a\\.root' web/app.js web/widgets.js src/{terminal,views,server,files}.blood|head -58;review_show web/widgets.js |sed -n '53,96p;171,188p';review_show src/credentials.blood |sed -n '228,253p'; review_find 'currentCredential\\(' web/app.js |head -23;", {max_output_tokens:1280})
+
+[101] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+Warning: truncated output (original token count: 1418)
+Total output lines: 108
+
+src/files.blood:11:    root: str = ""
+src/files.blood:38:fn confirm_root(rt: Runtime, who: u64, id: u64, root: str) needs { Native } fails { Problem } {
+src/files.blood:94:    confirm_root(rt, who, a.id, a.root)?
+src/files.blood:116:fn create_project(root: str, path: str, data: [u8]) needs { Native, std.sys.Random } fails { Problem } {
+src/server.blood:31:    if a.op == "widget-state" && !a.root.is_empty() && a.root != rt.instance {
+src/terminal.blood:81:        if (!a.folder.is_empty() && folder != a.folder) || (!a.root.is_empty() && a.root != rt.instance) {
+src/views.blood:377:    editToken: str = "", root: str = "", files: Vec<FileInfo> = [], truncated: bool = false
+web/app.js:240:    if (!state || next.instance !== state.instance || next.who !== state.who)
+web/app.js:3256:    review.instance !== instance ||
+web/app.js:3272:      ? review.instance === instance &&
+web/app.js:3348:          (checked.instance !== review.instance ||
+web/app.js:3723:async function terminal() {
+web/app.js:4220:      attach([{ path: value, size, root: folderRoot }]);
+web/app.js:4547:  const restarted = widget?.id === p.id && widget.instance !== state.instance;
+web/app.js:4831:  const r = await api("download", { id, root: folderRoot, folder: path });
+web/widgets.js:76:          root: initial.instance,
+    53	      name: q.name,
+    54	      person: q.id,
+    55	      frame: q.id + "-" + q.frame,
+    56	      me: q.id === current.who && q.frame === frame,
+    57	      since: q.since,
+    58	      visible: true,
+    59	      value: JSON.parse(q.value),
+    60	    })),
+    61	  });
+    62	  async function handle(r) {
+    63	    if (!alive()) throw new Error("Widget closed.");
+    64	    if (r.op === "change") {
+<truncated omitted_approx_tokens="380" /> text[0..start]
+   232	                declaration = before.ends_with("const ") || before.ends_with("let ") || before.ends_with("var ")
+   233	            }
+   234	            // A source literal such as "api_key=" contains no value. The
+   235	            // closing quote belongs to the marker, not to a new string.
+   236	            if start > 0 && end == pos && at < bytes.len && bytes[start-1] == bytes[at] &&
+   237	                (bytes[at] == 34 || bytes[at] == 39) { continue }
+   238	            let auth = label == "authorization" || label.ends_with("-authorization") || label == "proxy_authorization"
+   239	            if auth { level = REFUSE }
+   240	            let value = skip_blanks(bytes, at)
+   241	            if b == 58 && block_value(bytes, value) {
+   242	                at = block_end(bytes, start, value)
+   243	                if at > value { mask_span(mut out, text, value, at, level) }
+   244	                continue
+   245	            }
+   246	            if auth || label.starts_with("x-") || label == "cookie" || label == "set-cookie" {
+   247	                let wrapper = if !quoted && start > 0 && (bytes[start-1] == 34 || bytes[start-1] == 39) { bytes[start-1] } else { 0u8 }
+   248	                at = mask_header(mut out, text, at, wrapper, level)
+   249	                continue
+   250	            }
+   251	        } else if b == 45 && (pos == 0 || std.text.is_ascii_space(bytes[pos-1])) {
+   252	            if text[pos..].starts_with("--password") { at = pos + 10 }
+   253	            else if text[pos..].starts_with("--token") { at = pos + 7 }
+web/app.js:197:function currentCredential(credential) {
+web/app.js:413:  if (!currentCredential(credential)) {
+web/app.js:684:    if (!currentCredential(prior) || joining !== link) return;
+web/app.js:4184:      if (currentCredential(credential)) await logout(key, credential);
