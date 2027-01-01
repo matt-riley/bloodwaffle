@@ -1,0 +1,72 @@
+[276] tool exec call: await eval(load("py"))(`from pathlib import Path
+p=Path("mac/Swift/App/BundleLayout.swift")
+s=p.read_text()
+a=s.index('    private func verifySearchLayout')
+s=s[:a]+'''    // The marker uses the same foreground as the result text. Sample its
+    // centre and the blank trailing part of that row in backing pixels.
+    private func verifyContrast(in sheet: NSWindow, marker: CGRect, scene: String) throws {
+        guard let view = sheet.contentView,
+              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        else { throw ClientError.rejected("Search bitmap unavailable: " + scene) }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+        let y = Int((view.bounds.height - marker.midY) * scale)
+        func luminance(_ x: CGFloat) throws -> CGFloat {
+            guard let color = bitmap.colorAt(x: Int(x * scale), y: y)?.usingColorSpace(.sRGB) else {
+                throw ClientError.rejected("Search colour unavailable: " + scene)
+            }
+            func linear(_ channel: CGFloat) -> CGFloat {
+                channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) +
+                0.0722 * linear(color.blueComponent) + 0.05
+        }
+        let text = try luminance(marker.midX)
+        let background = try luminance(view.bounds.midX)
+        let ratio = max(text, background) / min(text, background)
+        guard ratio >= 4.5 else {
+            throw ClientError.rejected("Selected search contrast \\\\(ratio):1 below 4.5:1: " + scene)
+        }
+        FileHandle.standardOutput.write(Data(("Search contrast " + scene + " \\\\(ratio)\\\\n").utf8))
+    }
+
+'''+s[a:]
+s=s.replace('        try await capture.save(scene, window: sheet,','        try verifyContrast(in: sheet, marker: indicator, scene: scene)\\n        try await capture.save(scene, window: sheet,')
+s=s.replace('        guard let directory else { return }\\n        FileHandle.standardOutput.write', '        guard let directory else { return }\\n        FileHandle.standardOutput.write')
+p.write_text(s)`)
+await eval(load("run"))(load("fast")+" && "+eval(load("capture"))("contrast-red"))
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2cd35-bc16-73c1-b05c-0c87f5933772
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=\"$HOME/.local/share/mise/installs/node/24/bin:$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.28:$PATH\"; sh ../mac08-fast.sh > ../mac08-fast.log 2>&1 && BW_LAYOUT_OUTPUT=/private/tmp/bw141/mac08-contrast-red BW_LAYOUT_REVISION=7cb223e node --test --test-name-pattern='native layout' tests/mac-interactions.mjs > ../mac08-contrast-red.log 2>&1"
+  ],
+  "cwd": "/private/tmp/bw141/mac08",
+  "environment_id": "local",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
