@@ -1,0 +1,150 @@
+[43] tool send_message call: {"target":"/root/reply03","message":"REDACTED"}
+
+[44] tool exec call: await eval(load("cmd"))("ls ../windows | rg 'native|post|size|regular|app|work|before|after'|head -30","cat tests/mac-interactions.mjs | head -185","sed -n '193,218p;322,334p' mac/Swift/Stores/WorkspaceStore.swift","ps -ax -o pid,comm,etime | rg 'swiftc|swift-frontend|native-integration|bloodwaffle' | head -14")
+
+[45] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+Hit-post
+hit-post.log
+inspect-app
+nav-post
+nav-post.log
+size-base
+size-base.log
+sizes01
+sizes01.log
+zoom-app
+
+// Each case gets its own extracted app process, actual local Blood server,
+// empty home and synthetic provider. An app failure only ends that case.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { agent, repository, until } from "./fixture.mjs";
+
+const mac = resolve("build/Bloodwaffle.app/Contents/MacOS");
+const executable = join(mac, "bloodwaffle-server");
+
+async function interact({ dir, folder, base }, scenario, id = 2) {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ["tests/mac-smoke.mjs", join(mac, "Bloodwaffle"), "--interaction"],
+    {
+      timeout: 75000,
+      killSignal: "SIGKILL",
+      env: {
+        HOME: dirname(dir),
+        TMPDIR: dirname(dir),
+        PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        BLOODWAFFLE_DIR: await realpath(dir),
+        BLOODWAFFLE_FOLDER: await realpath(folder),
+        BLOODWAFFLE_PORT: new URL(base).port,
+        BLOODWAFFLE_SMOKE_INTERACTION: scenario,
+        BLOODWAFFLE_SMOKE_SELECTION: String(id),
+      },
+    },
+  );
+  assert(
+    stdout.includes("Desktop interaction passed " + scenario),
+    scenario + " never reached the expected result",
+  );
+}
+
+test("Workspace shows a mixed reply and keeps the selected draft through conversation text size changes", async (t) => {
+  const site = await agent(t, {
+    executable,
+    respond: () => ({
+      text: [
+        "> Keep the release notes while checking the archive.",
+        "- [x<truncated omitted_approx_tokens="851" />/ " + path + "\n");
+  await interact(site, "split");
+  for (const path of paths)
+    assert.equal(
+      await readFile(join(site.folder, path), "utf8"),
+      "// " + path + "\n",
+    );
+});
+
+    func discardComposer() {
+        guard !busy, !navigating else { return }
+        draft = nil
+    }
+
+    func discardMessages() {
+        messages?.forget(windowID)
+        drafts.removeAll()
+        pendingSends.removeAll()
+    }
+
+    private func restoreConversation(_ state: Snapshot) {
+        guard api.localOwner, let messages, state.who == 1, messages.enabled else { return }
+        messages.restrict(to: state)
+        guard let item = state.current, item.canWrite, drafts[item.id] == nil,
+              let copy = messages.copies(for: windowID)[item.id],
+              copy.audience == .team || state.work else { return }
+        var restored = Draft(state)
+        restored.text = copy.text
+        restored.audience = copy.audience
+        // Never reconstruct a plan revision or grant approval on relaunch.
+        restored.needsPlanReview = copy.planning
+        restored.needsAttachmentReview = copy.hadAttachments == true
+        drafts[item.id] = restored
+    }
+
+
+    var detail: Snapshot? { !navigating && selection != 0 && snapshot?.selected == selection ? snapshot : nil }
+    var draft: Draft? {
+        get { navigating ? nil : drafts[selection] ?? detail.map(Draft.init) }
+        set {
+            guard !navigating, !expired, !closed else { return }
+            if drafts[selection] != newValue || drafts[selection]?.text.utf8.elementsEqual(newValue?.text.utf8 ?? "".utf8) == false {
+                pendingSends[selection] = nil
+            }
+            drafts[selection] = newValue
+            if snapshot?.who == 1 { messages?.record(newValue, in: windowID, item: selection) }
+        }
+    }
+
+zsh:1: operation not permitted: ps
+
+[46] tool exec call: await eval(load("poll"))(73349)
+
+[47] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"d4cd07","wall_time_seconds":0.000013541,"exit_code":1,"original_token_count":189,"output":"✖ native suggestions stay scoped to the current source (31262.468375ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 31301.190375\n\n✖ failing tests:\n\ntest at tests/native.mjs:370:1\n✖ native suggestions stay scoped to the current source (31262.468375ms)\n  Error: sandbox_extension_consume failed: 1 (Operation not permitted)\n  main/PromptSuggestions.swift:125: Precondition failed\n  \n      at file:///private/tmp/bw141/speak03/tests/native.mjs:361:25\n      at ChildProcess.exithandler (node:child_process:430:5)\n      at ChildProcess.emit (node:events:514:20)\n      at maybeClose (node:internal/child_process:1157:16)\n      at ChildProcess._handle.onexit (node:internal/child_process:335:5)\n"}
+
+[48] tool exec call: await eval(load("patch"))(`*** Update File: mac/Swift/Models/PromptCompletion.swift
+@@
+-    func insertStarter(_ starter: PromptStarter) {
+-        guard canSuggest, draft?.hasContent == false else { return }
++    var canStartPrompt: Bool {
++        canSuggest && detail?.events.isEmpty == true && detail?.current?.pending == 0 &&
++            draft?.hasContent == false && draft?.needsAttachmentReview == false
++    }
++
++    func insertStarter(_ starter: PromptStarter) {
++        guard canStartPrompt else { return }
+*** Update File: mac/Swift/Views/Composer.swift
+@@
+-            if store.canSuggest && !draft.hasContent {
++            if store.canStartPrompt {
+@@
+-            if !suggestions.items.isEmpty && suggestions.query == query { choices }
++            if let query, suggestions.query == query {
++                if suggestions.items.isEmpty {
++                    Text("No matching suggestions").font(textSize.metadata).foregroundStyle(Reading.secondary)
++                } else { choices }
++            }`)
+
+[49] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
