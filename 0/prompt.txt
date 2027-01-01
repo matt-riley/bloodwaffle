@@ -1,0 +1,149 @@
+[148] tool send_message call: {"target":"preflight","message":"REDACTED"}
+
+[149] tool send_message call: {"target":"durability","message":"REDACTED"}
+
+[150] tool exec call: await eval(load('poll'))(84429,{max_output_tokens:300})
+await eval(load('status'))([223,224])
+await eval(load('wd'))('files',`sed -n '30,142p' src/tools.blood; sed -n '85,98p' src/main.blood; rg -n 'fn (handle_tool|pump|tick)|handle_tool\\(' src/workers.blood; rg -n 'write_project\\(|preserve_group|bw_project_group|bw_replace_file' --glob '!*.lock' | head -40; sed -n '1,55p' src/drift.blood`)
+
+[151] tool exec result: Script completed
+Wall time 3.5 seconds
+Output:
+
+[1,"▶ server integration\n  ✖ the editor and agent refuse linked, read-only and special-mode files (1708.202459ms)\n✖ server integration (1714.660666ms)\nℹ tests 1\nℹ suites 1\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1864.8775\n\n✖ failing tests:\n\ntest at tests/server.test.mjs:5122:1\n✖ the editor and agent refuse linked, read-only and special-mode files (1708.202459ms)\n  AssertionError [ERR_ASSERTION]: {\"path\":\"hard.txt\",\"content\":\"wrong\"}\n  + actual - expected\n  \n  + 'tool'\n  - 'tool-error'\n         ^\n  \n      at TestContext.<anonymous> (file:///private/tmp/bw66.PVOkSk/files/tests/server.test.mjs:5153:42)\n      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n      at async Test.run (node:internal/test_runner/test:1453:7) {\n    generatedMessage: false,\n    code: 'ERR_ASSERTION',\n    actual: 'tool',\n    expected: 'tool-error',\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n"]
+[224,"a8df074","open",true,null,"CI and release",52626265324,"in_progress",null,0,[["Verify Docker Compose","in_progress"],["Build and test darwin_amd64","in_progress"],["Build and test linux_amd64","in_progress"],["Build and test darwin_arm64","in_progress"],["Build and test linux_arm64","in_progress"]]]
+[223,"43d9e11","open",true,null,"CI and release",52625588232,"in_progress",null,3,[["Build and test darwin_arm64","in_progress"],["Build and test darwin_amd64","in_progress"],["Test the web client in webkit","in_progress"],["Test the web client in chromium","in_progress"]]]
+    if dest == base && !(intent is .Inspect) { fail invalid("Expected a file path.") }
+    dest
+}
+
+struct FileResult { text: str, fullRead: str = "" }
+
+fn run_tool(call: Call, opt<truncated omitted_approx_tokens="2128" /> permission.
+    readId: u64 = 0
+}
+
+struct DeliveredRead { id: u64, hash: str }
+
+fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
+    let st = try std.sys.Fs.lstat(path)
+    match st {
+        .Err(e) => {
+            if e.kind is .NotFound { return "missing" }
+            fail invalid("Cannot check the current file.")
+        }
+        .Ok(info) => {
+            if !(info.kind is .File) || canonical(path)? != path { fail denied() }
+        }
+    }
+    let bytes = file_bytes(path)?
+    let text = std.text.from_utf8(bytes) ?? fail invalid("Expected a UTF-8 file.")
+    fingerprint(text)
+}
+
+fn remember_file(mut seen: Vec<Observation>, path: str, hash: str) {
+    seen.retain { item => item.path != path }
+    if seen.len() >= 256 { seen.drop_front(1) }
+    seen.push(Observation { path: path.clone(), hash: hash.clone() })
+}
+
+fn stale_file() -> Problem {
+    conflict("The file changed since it was read. Read it again and reconsider the change before retrying.")
+}
+
+// A drift hash alone permits only a targeted edit. Old snapshots, new
+// writes and partial reads have no matching complete result in the request.
+fn check_revision(seen: Vec<Observation>, path: str, hash: str, replace: bool = false, delivered: Vec<DeliveredRead> = []) fails { Problem } {
+    for obs in seen {
+        if obs.path != path { continue }
+        if obs.hash != hash { fail stale_file() }
+        if !replace || hash == "missing" { return }
+        for read in delivered {
+            if obs.readId != 0 && read.id == obs.readId && read.hash == hash { return }
+        }
+        fail conflict("A complete unmasked read must be in this request. Read the file again and wait for the result, or use a targeted edit.")
+    }
+    if hash != "missing" { fail conflict("Read the existing file before editing or overwriting it.") }
+}
+
+[152] tool exec call: await eval(load('ap'))("files",`*** Update File: src/drift.blood
+@@
+-fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
++struct FileVersion { hash: str, text: str = "" }
++
++fn disk_version(path: str) -> FileVersion needs { Native, std.sys.Fs } fails { Problem } {
+@@
+-            if e.kind is .NotFound { return "missing" }
++            if e.kind is .NotFound { return FileVersion { hash: "missing" } }
+@@
+-    fingerprint(text)
++    FileVersion { hash: fingerprint(text), text }
++}
++
++fn disk_hash(path: str) -> str needs { Native, std.sys.Fs } fails { Problem } {
++    disk_version(path)?.hash
+ }
+*** Update File: src/files.blood
+@@
+-    let nonce = secret()?
+-    let temp = ".bloodwaffle-$nonce"
+-    let result = Native.replace_file(path, current.text, a.text, temp)
+-    if result == 1 { fail conflict("The file changed. Review the latest version.") }
+-    if result != 0 { fail unavailable("Cannot replace this file. Check file permissions, links and free space.") }
++    replace_project(path, current.text, a.text)?
+     Answer { id: a.id, token: file_token(path, a.text) }
+ }
++
++// Both callers supply the exact bytes they checked. A directory sync
++// failure is reported separately because the rename has already happened.
++fn replace_project(path: str, prior: str, text: str) needs { Native, std.sys.Random } fails { Problem } {
++    let nonce = secret()?
++    let result = Native.replace_file(path, prior, text, ".bloodwaffle-$nonce")
++    if result == 1 { fail stale_file() }
++    if result == 2 { fail unavailable("The change is visible but the folder could not be synced. Check the file before taking further action. Do not retry the save.") }
++    if result != 0 { fail unavailable("Cannot replace this file. Check file permissions, links and free space.") }
++}
+*** Update File: src/tools.blood
+@@
+-enum Operan<truncated omitted_approx_tokens="691" />   }
+-    if expected != "missing" && Native.preserve_group(path, file.temp_path().to_str() ?? "", mode) != 1 {
+-        std.sys.AtomicFile.abort(move file)
+-        fail conflict("Cannot safely preserve file ownership and permissions. Check the owner and group.")
+-    }
+@@
+-    if expected == "missing" {
+-        // Publish without replacing a file that appeared during staging.
+-        let linked = try std.sys.Fs.link_os(file.temp_path(), std.path.OsPath.from_str(path))
+-        std.sys.AtomicFile.abort(move file)
+-        if linked.is_err() { fail conflict("Could not create the file exclusively. Read it before retrying.") }
+-        return
+-    }
+-    if (disk_hash(path) ?? "") != expected {
+-        std.sys.AtomicFile.abort(move file)
+-        fail stale_file()
+-    }
+-    std.sys.AtomicFile.commit(move file) ?? fail unavailable("Could not publish the change.")
++    let linked = try std.sys.Fs.link_os(file.temp_path(), std.path.OsPath.from_str(path))
++    std.sys.AtomicFile.abort(move file)
++    if linked.is_err() { fail conflict("Could not create the file exclusively. Read it before retrying.") }
+*** Update File: src/storage.blood
+@@
+-    fn preserve_group(original: [u8], staged: [u8], mode: u32) -> i32 = "bw_preserve_group"`)
+await eval(load('cmd'))('files',`python3 - <<'PY'
+from pathlib import Path
+for name in ['workers','main']:
+ p=Path('src/'+name+'.blood')
+ lines=p.read_text().splitlines(keepends=True)
+ p.write_text("".join(line.replace('std.sys.Threads }', 'std.sys.Threads, std.sys.Random }') if line.startswith(('fn handle_tool(', 'fn pump(', 'fn tick(', 'fn pulse(')) else line for line in lines))
+p=Path('src/host.c')
+s=p.read_text()
+p.write_text(s[:s.index('// A staged file normally')] + s[s.index('// Refuse shared or symlinked state dirs'):])
+PY
+node_modules/.bin/prettier --write tests/server.test.mjs; blood check`,{yield_time_ms:1})
+
+[153] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+{}
+{"chunk_id":"9c44d3","wall_time_seconds":0.252545541,"session_id":52219,"original_token_count":0,"output":""}
