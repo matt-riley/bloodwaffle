@@ -1,0 +1,251 @@
+[221] tool exec call: await eval(load("run"))("cat ../windows/ax03.sh ../windows/ax03.swift","cat ../windows/searchDirty.swift | head -150","ls -la ../windows | head -25","rg -n 'WorkspaceView|ProjectFileEditor|NSHostingView|capture\\(' ../windows/*.swift | head -60")
+
+[222] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+#!/bin/bash
+set -eu
+dest="/private/tmp/bw141/windows"
+export DEVELOPER_DIR="$(sh "$1/scripts/select-xcode.sh")"
+cd "$1/mac/Swift"
+mkdir -p "$dest/$2"
+target="$dest/$2"
+cp Stores/WorkspaceStore.swift "$target/WorkspaceStore.swift"
+echo 'extension WorkspaceStore { func reviewSnapshot(_ snapshot: Snapshot) { self.snapshot = snapshot } }' >> "$target/WorkspaceStore.swift"
+files=$(find Models Stores Services Views -name '*.swift' ! -name TerminalPane.swift ! -name WorkspaceStore.swift |sort)
+extra=""
+if test -f App/WorkspaceToolbar.swift; then extra="-DGRIDDLE_TOOLBAR App/WorkspaceToolbar.swift"; fi
+xcrun --sdk macosx swiftc $extra -parse-as-library -swift-version 6 -whole-module-optimization -target arm64-apple-macosx26.0 -Onone -o "$target/app" $files App/BundleInteraction.swift "$target/WorkspaceStore.swift" "$dest/ax03.swift" "$dest/../reading/TerminalStub.swift"
+xcrun swiftc "$dest/access03.swift" -o "$target/inspect"
+TZ=UTC "$target/inspect" "$2"
+import SwiftUI
+@main struct Capture {
+    static func main() throws {
+        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.accessory)
+        DispatchQueue.main.async {
+            do { try review(); exit(0) } catch {exit(1)}
+        }
+        NSApplication.shared.run()
+    }
+    @MainActor static func review() throws {
+        let api = WorkspaceAPI(link: "http://127.0.0.1:8798/#owner=" + String(repeating: "a", count: 64))!
+        
+        let data = """
+        {"revision":1,"selected":2,"who":1,"name":"Alex","model":"Test","thinking":"low","folder":"/tmp/scratch",
+        "status":"","modelError":"","text":"","work":true,"failed":false,"loading":false,"rows":[{"id":2,"parent":1,
+        "role":4,"updated":0,"pending":0,"version":1,"name":"Review","kind":"session","active":tru<truncated omitted_approx_tokens="4633" />et content = WorkspaceView(store:store)
+../windows/long03.swift:136:            let view=NSHostingView(rootView:content)
+../windows/ordered.swift:65:                let content = WorkspaceView(store: store)
+../windows/ordered.swift:73:                let view = NSHostingView(rootView:content)
+../windows/varied.swift:76:                let content = WorkspaceView(store: store)
+../windows/varied.swift:84:                let view = NSHostingView(rootView:content)
+../windows/review.swift:65:                let content = WorkspaceView(store: store)
+../windows/review.swift:73:                let view = NSHostingView(rootView:content)
+../windows/search.swift:76:                let content = WorkspaceView(store: store)
+../windows/search.swift:84:                let view = NSHostingView(rootView:content)
+../windows/twinbody.swift:13:            window.contentView=NSHostingView(rootView:WorkspaceView(store:store))
+../windows/typeprobe.swift:15:            let view = NSHostingView(rootView: TypeProbe().dynamicTypeSize(level))
+../windows/review02.swift:65:                let content = WorkspaceView(store: store)
+../windows/review02.swift:78:                let view = NSHostingView(rootView:content)
+../windows/planAx03.swift:124:                    WorkspaceView(store:store)
+../windows/planAx03.swift:141:                let view = NSHostingView(rootView:content)
+../windows/sibling03.swift:51:            window.contentView=NSHostingView(rootView:WorkspaceView(store:store))
+../windows/twin.swift:82:            window.contentView=NSHostingView(rootView:WorkspaceView(store:store))
+../windows/typecheck.swift:74:            let content = WorkspaceView(store:store)
+../windows/typecheck.swift:83:            let view=NSHostingView(rootView:content)
+../windows/select03.swift:41:        let host=NSHostingView(rootView:WorkspaceView(store:store))
+
+[223] tool exec call: await eval(load("run"))("cat ../windows/access03.swift","cat ../windows/select03.sh","rg -n 'struct PendingToolReview' mac/Swift/Views/*.swift","git rev-parse HEAD","rg -n 'showingEditor' ../work04/mac/Swift/Views/WorkspaceWork.swift")
+
+[224] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+import ApplicationServices
+import Foundation
+
+func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+    var item: CFTypeRef?
+    let code=AXUIElementCopyAttributeValue(node,key as CFString,&item)
+    guard code == .success else {if key==kAXWindowsAttribute {print("windows error",code.rawValue)};return nil}
+    return item
+}
+func string(_ node: AXUIElement, _ key: String) -> String {
+    (attribute(node,key) as? String) ?? ""
+}
+func geometry(_ node:AXUIElement)->CGRect{
+    var location = CGPoint.zero
+    var size = CGSize.zero
+    if let point = attribute(node,kAXPositionAttribute), CFGetTypeID(point)==AXValueGetTypeID(){
+        _=AXValueGetValue(point as! AXValue,.cgPoint,&location)
+    }
+    if let dims = attribute(node,kAXSizeAttribute), CFGetTypeID(dims)==AXValueGetTypeID(){
+        _=AXValueGetValue(dims as! AXValue,.cgSize,&size)
+    }
+    return CGRect(origin:location,size:size)
+}
+func examine(_ node:AXUIElement, depth:Int, result:inout [String]) {
+    guard result.count < 1200, depth<35 else {return}
+    let role=string(node,kAXRoleAttribute)
+    if role.isEmpty {return}
+    let names = [kAXTitleAttribute,kAXDescriptionAttribute,kAXValueAttribute,kAXHelpAttribute]
+        .map{ String(string(node,$0).prefix(110)).replacingOccurrences(of:"\n",with:" ") }
+        .filter{ !$0.isEmpty }.joined(separator:" · ")
+    let rect=geometry(node)
+    result.append("\(depth) \(role) \(names) \(rect)")
+    if let children=attribute(node,kAXChildrenAttribute) as? [AXUIElement] {
+        for child in children {examine(child,depth:depth+1,result:&result)}
+    }
+}
+guard AXIsProcessTrusted() else {print("No external access");exit(2)}
+let root=URL(fileURLWithPath:"/private/tmp/bw141/windows/")
+let child=Process()
+let dirname=CommandLine.arguments[1]
+guard dirna<truncated omitted_approx_tokens="265" />guard result.count > 0, (try? String(contentsOf:stateFile,encoding:.utf8)) == state else {continue}
+        let file = folder.appendingPathComponent("tree-\(state).txt")
+        last=state
+        try result.joined(separator:"\n").write(to:file,atomically:true,encoding:.utf8)
+        print(sample,state,result.count,result.first ?? "empty")
+        sample+=1
+    }
+}
+child.waitUntilExit()
+print("child",child.terminationStatus,"samples",sample)
+
+set -eu
+dest="/private/tmp/bw141/windows"
+src="/private/tmp/bw141/layers"
+export DEVELOPER_DIR="$(sh "$src/scripts/select-xcode.sh")"
+cd "$src/mac/Swift"
+target="$dest/select03"
+mkdir -p "$target"
+cp Stores/WorkspaceStore.swift "$target/WorkspaceStore.swift"
+echo 'extension WorkspaceStore { func reviewSnapshot(_ snapshot: Snapshot) { self.snapshot = snapshot }; func revealReading(_ id: UInt64) {history.pending = .init(target: .init(id: selection, event: id),direction: .visit); history.accept(selection) } }' >> "$target/WorkspaceStore.swift"
+sed -e 's/private final class FixtureMarker/final class FixtureMarker/' -e 's/static let enabled = CommandLine.arguments.contains(.*$/static let enabled = true \/\//' -e '/ProcessInfo.processInfo.environment.*BLOODWAFFLE_SMOKE_INTERACTION.*!= nil$/d' App/BundleInteraction.swift > "$target/BundleInteraction.swift"
+files=$(find Models Stores Services Views -name '*.swift' ! -name TerminalPane.swift ! -name WorkspaceStore.swift |sort)
+xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -whole-module-optimization -target arm64-apple-macosx26.0 -Onone -o "$target/app" $files App/WorkspaceToolbar.swift "$target/BundleInteraction.swift" "$target/WorkspaceStore.swift" "$dest/select03.swift" "$dest/../reading/TerminalStub.swift"
+TZ=UTC "$target/app"
+
+mac/Swift/Views/ApprovalView.swift:3:struct PendingToolReview: View {
+
+169ef2caeb0469f6d3a45efde6e596185089addc
+
+[225] tool exec call: await eval(load("py"))(`from pathlib import Path
+w=Path("../windows")
+w.joinpath("editor04.sh").write_text("""#!/bin/bash
+set -eu
+dest="/private/tmp/bw141/windows"
+export DEVELOPER_DIR="$(sh "$1/scripts/select-xcode.sh")"
+cd "$1/mac/Swift"
+mkdir -p "$dest/$2"
+target="$dest/$2"
+cp Stores/WorkspaceStore.swift "$target/WorkspaceStore.swift"
+echo 'extension WorkspaceStore { func reviewSnapshot(_ snapshot: Snapshot) { self.snapshot = snapshot } }' >> "$target/WorkspaceStore.swift"
+files=$(find Models Stores Services Views -name '*.swift' ! -name TerminalPane.swift ! -name WorkspaceStore.swift |sort)
+extra=""
+if grep -q 'ProjectFileEditor(' Views/WorkspaceWork.swift; then extra="-DGRIDDLE_EDITOR"; fi
+xcrun --sdk macosx swiftc $extra -parse-as-library -swift-version 6 -whole-module-optimization -target arm64-apple-macosx26.0 -Onone -o "$target/app" $files App/BundleInteraction.swift App/WorkspaceToolbar.swift "$target/WorkspaceStore.swift" "$dest/editor04.swift" "$dest/../reading/TerminalStub.swift"
+TZ=UTC "$target/app" "$target" -AppleLanguages "(en-GB)" -AppleLocale en_GB
+""")
+s=w.joinpath("ax03.swift").read_text()
+s=s[:s.index('        var json =')] + r'''        let json = try JSONSerialization.jsonObject(with: Data(data.utf8)) as! [String:Any]
+        var fixture = json
+        fixture["folder"] = "/tmp/Synthetic project"
+        fixture["capabilities"] = ["project-search"]
+        var events = fixture["events"] as! [[String:Any]]
+        events.append(["id":4,"author":0,"kind":"assistant","name":"Bloodwaffle","text":"The release notes need a date. The packaging check failed on the version field.","time":1715000120000,"detail":""])
+        fixture["events"] = events
+        let state = try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: fixture))
+        let source =<truncated omitted_approx_tokens="878" />,display:true)
+                #if GRIDDLE_EDITOR
+                toolbar.resize()
+                #endif
+                window.level = NSWindow.Level(rawValue:Int(CGWindowLevelForKey(.desktopWindow))-1)
+                window.ignoresMouseEvents=true
+                window.orderBack(nil)
+                window.display()
+                RunLoop.current.run(until:Date().addingTimeInterval(0.55))
+                for dark in [false,true] {
+                    window.appearance=NSAppearance(named:dark ? .darkAqua : .aqua)
+                    view.layoutSubtreeIfNeeded()
+                    RunLoop.current.run(until:Date().addingTimeInterval(0.55))
+                    precondition(!window.isKeyWindow && window.ignoresMouseEvents && window.backingScaleFactor == 2)
+                    let stateName = "\\(scene)-\\(width)-\\(dark ? "dark" : "light")"
+                    let file = CommandLine.arguments[1] + "/" + stateName + ".png"
+                    if CGPreflightScreenCaptureAccess(), window.windowNumber > 0 {
+                        let capture=Process()
+                        capture.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture")
+                        capture.arguments=["-x","-o","-l",String(window.windowNumber), file]
+                        try capture.run()
+                        capture.waitUntilExit()
+                        precondition(capture.terminationStatus == 0)
+                    }
+                    print(stateName,window.frame.size,editor.active.surface.view.visibleRect.size,editor.active.surface.view.isHiddenOrHasHiddenAncestor)
+                    precondition(editor.active.surface.view.window === window && editor.active.dirty)
+                }
+                store.close()
+                window.close()
+            }
+        }
+    }
+}
+'''
+w.joinpath("editor04.swift").write_text(s)
+`)
+
+[226] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[227] tool exec call: await eval(load("py"))(`from pathlib import Path
+import subprocess, tarfile, io
+dest=Path("build/before")
+dest.mkdir(exist_ok=True)
+data=subprocess.check_output(["git","archive","HEAD","mac/Swift","scripts/select-xcode.sh","mise.toml"])
+with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+    archive.extractall(dest,filter="data")
+`)
+
+[228] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+[229] tool exec call: store("capture",`async (target,label)=>eval(load("cmd"))("bash ../windows/editor04.sh "+target+" "+label,{yield_time_ms:500,sandbox_permissions:"require_escalated",justification:"Can I compile and capture the isolated synthetic editor windows in light and dark appearances for before/after comparison?"})`);await eval(load("capture"))(load("w")+"/build/before","editor04before")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c89d-8cb8-7c21-80cb-e7f5d603daaf
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "bash ../windows/editor04.sh /private/tmp/bw141/edit04/build/before editor04before"
+  ],
+  "cwd": "/private/tmp/bw141/edit04",
+  "environment_id": "local",
+  "justification": "Can I compile and capture the isolated synthetic editor windows in light and dark appearances for before/after comparison?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
