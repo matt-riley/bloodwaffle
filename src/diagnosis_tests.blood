@@ -397,3 +397,66 @@ test "steer preserves in-flight diagnosis note for Anthropic thinking prefix whi
         }
     }
 }
+
+test "empty or unknown test runs do not clear diagnosis failure streak" {
+    provide { Native, std.sys.Host } {
+        let tmp = canonical("/tmp")?
+        let seed = std.sys.Random.bytes(8)?
+        let root = "$tmp/bw-diag-empty-${fingerprint(std.json.encode(seed))}"
+        std.sys.Fs.make_dir_all(root)?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        std.sys.Fs.write_atomic("$root/package.json", "{}\n")?
+        std.sys.Fs.write_atomic("$root/app.mjs", "export const v = 0;\n")?
+        let opts = Settings { folder: root.clone(), coding: Coding { own: true, read: true, write: true, edit: true, bash: true } }
+        let gate = Verification {}
+        let d = Diagnosis {}
+        let seen: Vec<Observation> = []
+        let cancel = std.sync.Atomic.new(false)
+        let testCall = Call { name: "bash", args: r#"{"command":"node --test"}"# }
+
+        let orig = disk_hash("$root/app.mjs") ?? ""
+
+        // Revision 1 fails tests.
+        std.sys.Fs.write_atomic("$root/app.mjs", "export const v = 1;\n")?
+        let v1 = disk_hash("$root/app.mjs") ?? ""
+        mark_edit(mut gate, "app.mjs", orig, v1, [])
+        let s1 = sample_project(opts, "/site", true, seen, cancel)
+        let o1 = shell_evidence(mut gate, s1, true, opts, "/site", testCall, "# tests 1\n# fail 1\n", mut seen, cancel)
+        assert o1.failed && !o1.uncertain && o1.recognised && !o1.revision.is_empty()
+        diagnosis_after_shell(mut d, o1)
+        assert d.pendingNote.is_empty() && d.records.len() == 1
+
+        // Empty test run (exits 0 with 0 tests) does not clear the failure streak.
+        let sEmpty = sample_project(opts, "/site", true, seen, cancel)
+        let oEmpty = shell_evidence(mut gate, sEmpty, false, opts, "/site", testCall, "# tests 0\n# pass 0\n", mut seen, cancel)
+        assert !oEmpty.failed && oEmpty.uncertain
+        diagnosis_after_shell(mut d, oEmpty)
+        assert d.records.len() == 1
+
+        // Unknown test output (exits 0 with no runner summary) also does not clear the streak.
+        let sUnknown = sample_project(opts, "/site", true, seen, cancel)
+        let oUnknown = shell_evidence(mut gate, sUnknown, false, opts, "/site", testCall, "ok\n", mut seen, cancel)
+        assert !oUnknown.failed && oUnknown.uncertain
+        diagnosis_after_shell(mut d, oUnknown)
+        assert d.records.len() == 1
+
+        // Revision 2 fails tests -> advisory still fires because streak was retained.
+        std.sys.Fs.write_atomic("$root/app.mjs", "export const v = 2;\n")?
+        let v2 = disk_hash("$root/app.mjs") ?? ""
+        mark_edit(mut gate, "app.mjs", v1, v2, [])
+        let s2 = sample_project(opts, "/site", true, seen, cancel)
+        let o2 = shell_evidence(mut gate, s2, true, opts, "/site", testCall, "# tests 1\n# fail 1\n", mut seen, cancel)
+        assert o2.failed && !o2.uncertain && o2.recognised && o2.revision != o1.revision
+        diagnosis_after_shell(mut d, o2)
+        assert d.pendingNote.contains("Two attempted fixes")
+        diagnosis_consume_advisory(mut d)
+        assert !d.advisedChecks.is_empty()
+
+        // A real passing test run clears both records and advisedChecks.
+        let sPass = sample_project(opts, "/site", true, seen, cancel)
+        let oPass = shell_evidence(mut gate, sPass, false, opts, "/site", testCall, "# tests 1\n# pass 1\n", mut seen, cancel)
+        assert !oPass.failed && !oPass.uncertain && oPass.recognised
+        diagnosis_after_shell(mut d, oPass)
+        assert d.records.is_empty() && d.advisedChecks.is_empty()
+    }
+}
