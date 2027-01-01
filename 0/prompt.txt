@@ -1,0 +1,66 @@
+[42] tool exec call: text([load('run68'),load('rrc'),load('dir'),load('readDir')]);await eval(load("bash"))("git diff -- src/credentials.blood; tail -7 build/build-after.log; tail -14 build/provider-green.log; tail -9 build/page-red.log; git status --short",{max_output_tokens:1600})
+
+[43] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+["async(cmd,params={})=>eval(load('runbuild'))(\"set -o pipefail; \"+cmd,{sandbox_permissions:'require_escalated',justification:'Can I verify the folded header fix using synthetic canaries, disposable local workspaces and loopback fixtures?',yield_time_ms:500,max_output_tokens:500,...params})","async(cmd,params={})=>eval(load('read'))(\"review_show() { git show 0ab5b3e:\\\"$1\\\" | nl -ba; }\\nreview_find() { git grep -n -E \\\"$1\\\" 0ab5b3e -- \\\"${@:2}\\\" | cut -d: -f2-; }\\nreview_changes() { git diff -U1 5d204d7 0ab5b3e -- \\\"$@\\\"; }\\n\"+cmd,params)","/private/tmp/bw66.PVOkSk/auth-check","/private/tmp/bw66.PVOkSk/toolchain-ci"]
+Warning: truncated output (original token count: 1677)
+Total output lines: 127
+
+diff --git i/src/credentials.blood w/src/credentials.blood
+index 0d3c8a8..a1a0e58 100644
+--- i/src/credentials.blood
++++ w/src/credentials.blood
+@@ -141,7 +141,8 @@ priv fn block_value(bytes: [u8], start: u64) -> bool {
+ // Use the key's indentation, including sequence markers. With an explicit
+ // indentation indicator the first line can be deeper than later content.
+ // Leave the line break before a sibling for the source pager.
+-fn block_end(bytes: [u8], key: u64, start: u64) -> u64 {
++fn block_end(text: str, key: u64, start: u64, plain_header: bool = false) -> u64 {
++    let bytes: [u8] = text
+     let line = key
+     while line > 0 && bytes[line-1] != 10 && bytes[line-1] != 13 { line -= 1 }
+     let column = skip_blanks(bytes, line)
+@@ -158,15 +159,22 @@ fn block_end(bytes: [u8], key: u64, start: u64) -> u64 {
+         let content = skip_blanks(bytes, next)
+         if content == bytes.len { return end }
+         if bytes[content] != 10 && bytes[content] != 13 && content - next <= indent { return end }
++        // An independentl<truncated omitted_approx_tokens="872" />    for result in [safe_result(text), source.text, provider_detail(text, ""), inspect_arguments("{\"content\":${q(text)}}").text] {
++            assert result.contains("[redacted]") && !result.contains("fixture-")
++            assert result.contains("headers:") && result.contains("next: safe")
++        }
++    }
++    assert safe_result("Authorization: \"sample\"\n  visible") == "Authorization: \"[redacted]\"\n  visible"
++    assert safe_result("curl -H 'Authorization: Basic sample'\n  --verbose") == "curl -H 'Authorization: Basic [redacted]'\n  --verbose"
++}
++
+ test "result and diagnostic scrubbing agree on configuration, headers and structured values" {
+     for label in ["DB_PASSWORD", "aws_secret_access_key", "STRIPE_API_KEY", "accessToken", "apiKey",
+         "x-api-key", "clientSecret", "secret", "token", "authorization"] {
+npm notice run build
+npm notice run node scripts/build.mjs
+ok: built bloodwaffle.main -> /private/tmp/bw66.PVOkSk/auth-check/.bloodwaffle-build-fsaZ3y/bloodwaffle
+✔ auth source stays readable, paging withholds multiline values and only visible edits apply (1104.710459ms)
+✔ credential aliases, control file writes and tool output cannot leak recognized secrets to the conversation (1141.288791ms)
+✔ authentication headers stay private from live output through provider diagnostics (1787.288375ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4082.839292
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '  synthetic-block-value',
+    expected: '[redacted]',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+ M src/credentials.blood
+ M tests/server.test.mjs
+?? node_modules
