@@ -513,7 +513,10 @@ for (const [label, commandBody, continues] of [
       (continues ? " keeps" : " revokes") +
       " the remaining allowance",
     async (t) => {
-      const short = { name: "bash", args: { command, timeout: label === "timeout" ? 4 : 20 } };
+      const short = {
+        name: "bash",
+        args: { command, timeout: label === "timeout" ? 4 : 20 },
+      };
       const f = await fixture(t, [short, short, short, short]);
       await writeFile(
         join(f.dir, "../tools/node"),
@@ -537,7 +540,10 @@ fi
 }
 
 test("an intervening one-shot decision ends earlier repeat authority", async (t) => {
-  const intervention = { name: "write", args: { path: "package.json", content: "{}" } };
+  const intervention = {
+    name: "write",
+    args: { path: "package.json", content: "{}" },
+  };
   const f = await fixture(t, [check, intervention, check]);
   const { id, approval, pending } = await begin(f);
   await f.api(f.token, { ...approval, kind: "repeat" });
