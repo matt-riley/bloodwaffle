@@ -122,6 +122,7 @@ struct Job {
     diagnosis: Diagnosis = Diagnosis {}
     reminder: str = ""
     reminderRevision: str = ""
+    changeReported: bool = false
 }
 
 @derive(std.Json)
@@ -762,6 +763,14 @@ fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, 
         }
         if !verdict.report.is_empty() {
             let _ = append_event(mut db, i, "verification", 0, "Verification", verdict.report, now, verdict.detail)
+        }
+    }
+    if settling && !job.changeReported && !job.gate.changes.is_empty() {
+        let summary = change_summary(job.gate, job.turn)
+        let report = change_report(job.gate, summary)
+        if !report.is_empty() {
+            let _ = append_event(mut db, i, "changes", 0, "Changes", report, now, std.json.encode(summary))
+            job.changeReported = true
         }
     }
     if job.flow.calls.is_empty() && job.steer.is_empty() && db.places[i].plan.active && job.purpose != .Inspect {

@@ -58,6 +58,23 @@ test("turn review uses only the latest authorised records", async () => {
       assert.equal(review?.evidence, fixture.evidence, fixture.name);
     if (fixture.staticOnly !== undefined)
       assert.equal(review?.staticOnly, fixture.staticOnly, fixture.name);
+    const format = (item) =>
+      `${item.path} · ${item.operation} · ${item.confidence} · ${item.complete ? "complete" : "incomplete"} · ${item.origin}`;
+    assert.deepEqual(
+      review?.changes?.direct.map(format) ?? [],
+      fixture.changeDirect ?? [],
+      fixture.name,
+    );
+    assert.deepEqual(
+      review?.changes?.observed.map(format) ?? [],
+      fixture.changeObserved ?? [],
+      fixture.name,
+    );
+    assert.equal(
+      review?.changes?.incomplete ?? false,
+      fixture.changeIncomplete ?? false,
+      fixture.name,
+    );
   }
 });
 

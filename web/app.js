@@ -2997,17 +2997,52 @@ function reviewHTML(p) {
     incomplete,
     reports,
     drift,
+    changes,
     run,
   } = review;
+  const changed =
+    changes?.direct.length ||
+    changes?.observed.length ||
+    changes?.truncated ||
+    changes?.partial ||
+    changes?.incomplete;
+  const changeLine = (entry, label) =>
+    '<div class="record">' +
+    esc(
+      (label ? label + " · " : "") +
+        entry.path +
+        " · " +
+        entry.operation +
+        " · " +
+        entry.confidence +
+        (entry.complete ? "" : " · incomplete"),
+    ) +
+    "</div>";
   const observed = run?.paths.length || run?.partial || drift.length;
   const details =
-    reports.length || observed
+    reports.length || observed || changed
       ? "<details><summary>Evidence</summary>" +
         (reports.length
           ? "<strong>Recorded checks</strong>" +
             reports
               .map((text) => '<div class="record">' + esc(text) + "</div>")
               .join("")
+          : "") +
+        (changed
+          ? "<strong>Changes</strong>" +
+            (changes.direct.length
+              ? "<div>Edited by a tool</div>" +
+                changes.direct.map((entry) => changeLine(entry)).join("")
+              : "") +
+            (changes.observed.length
+              ? "<div>Observed during commands</div>" +
+                changes.observed
+                  .map((entry) => changeLine(entry, "observed"))
+                  .join("")
+              : "") +
+            (changes.truncated || changes.partial || changes.incomplete
+              ? '<div class="attention">Change record incomplete. Some paths or observations may be missing or uncertain.</div>'
+              : "")
           : "") +
         (observed
           ? "<strong>Observed activity</strong>" +

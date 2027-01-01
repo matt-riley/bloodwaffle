@@ -14,6 +14,8 @@ struct Modification {
 
 struct Verification {
     edits: Vec<Modification> = []
+    changes: Vec<ChangeRecord> = []
+    changesTruncated: bool = false
     failures: u64 = 0
     warned: u64 = 0
     lastRevision: str = ""
@@ -142,6 +144,9 @@ fn shell_evidence(mut gate: Verification, start: Sample, failed: bool, opts: Set
         }
         let prior: Vec<str> = []
         for marker in markers { if marker.path == delta.path { prior.push(marker.hash.clone()) } }
+        let complete = !start.partial && !now.partial
+        let confidence = if complete { "possible" } else { "uncertain" }
+        mark_change(mut gate, delta.path, delta.before, delta.after, false, complete, confidence)
         mark_edit(mut gate, delta.path, delta.before, delta.after, prior)
     }
     outcome.changedFiles = !updates.is_empty()

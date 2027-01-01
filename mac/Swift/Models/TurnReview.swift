@@ -1,12 +1,30 @@
 import Foundation
 
+package struct ChangeItem: Identifiable, Equatable {
+    package let path, operation, confidence, origin: String
+    package let complete: Bool
+    package var id: String { "\(origin):\(path):\(operation)" }
+}
+
 package struct TurnReview: Identifiable {
     package let id: UInt64
     package let outcome: Activity
     package let result, evidence: String
     package let reports, drift: [String]
     package let staticOnly, failed, incomplete: Bool
+    package let changeDirect, changeObserved: [ChangeItem]
+    package let changeIncomplete: Bool
     package let run: Snapshot.RunFiles?
+
+    private struct ChangeEntry: Decodable {
+        let path, operation, confidence, origin: String
+        let complete: Bool?
+    }
+
+    private struct ChangeDetail: Decodable {
+        let direct, observed: [ChangeEntry]
+        let truncated, partial: Bool?
+    }
 
     private struct StructuredSummary: Decodable {
         let result, evidence: String
@@ -61,6 +79,32 @@ package struct TurnReview: Identifiable {
         reports = verifications.map(\.text)
         let summaries = verifications.map(Self.parse)
         drift = machine.filter { $0.kind == "drift" }.map(\.text)
+        var direct: [ChangeItem] = [], observed: [ChangeItem] = []
+        var missingChangeDetail = false, truncated = false, partial = false
+        for entry in machine where entry.kind == "changes" {
+            let trimmed = entry.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(ChangeDetail.self, from: data) else {
+                missingChangeDetail = true
+                continue
+            }
+            for item in decoded.direct {
+                direct.append(ChangeItem(path: item.path, operation: item.operation,
+                                         confidence: item.confidence, origin: item.origin,
+                                         complete: item.complete ?? true))
+            }
+            for item in decoded.observed {
+                observed.append(ChangeItem(path: item.path, operation: item.operation,
+                                           confidence: item.confidence, origin: item.origin,
+                                           complete: item.complete ?? true))
+            }
+            truncated = truncated || decoded.truncated == true
+            partial = partial || decoded.partial == true
+        }
+        changeDirect = direct
+        changeObserved = observed
+        changeIncomplete = missingChangeDetail || truncated || partial ||
+            direct.contains { !$0.complete } || observed.contains { !$0.complete }
         failed = summaries.contains(where: \.failed)
         staticOnly = summaries.contains(where: \.staticOnly)
         evidence = if summaries.contains(where: { $0.evidence == "tests" }) { "tests" }

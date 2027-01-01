@@ -7,6 +7,10 @@ struct TurnReviewView: View {
     let result: TurnReview
     let onDisclosure: () -> Void
 
+    private var hasChanges: Bool {
+        !result.changeDirect.isEmpty || !result.changeObserved.isEmpty || result.changeIncomplete
+    }
+
     private var observed: Bool {
         !result.drift.isEmpty || result.run?.paths.isEmpty == false || result.run?.partial == true
     }
@@ -38,12 +42,33 @@ struct TurnReviewView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(status)
                     .foregroundStyle(result.failed ? Reading.danger : result.incomplete ? Reading.attention : Reading.secondary)
-                if !result.reports.isEmpty || observed {
+                if !result.reports.isEmpty || hasChanges || observed {
                     DisclosureGroup("Evidence", isExpanded: $expanded) {
                         VStack(alignment: .leading, spacing: 4) {
                             if !result.reports.isEmpty {
                                 Text("Recorded checks").font(textSize.label)
                                 records(result.reports)
+                            }
+                            if hasChanges {
+                                Text("Changes").font(textSize.label)
+                                if !result.changeDirect.isEmpty {
+                                    Text("Edited by a tool")
+                                    records(result.changeDirect.map { item in
+                                        "\(item.path) · \(item.operation) · \(item.confidence)" +
+                                            (item.complete ? "" : " · incomplete")
+                                    })
+                                }
+                                if !result.changeObserved.isEmpty {
+                                    Text("Observed during commands")
+                                    records(result.changeObserved.map { item in
+                                        "observed · \(item.path) · \(item.operation) · \(item.confidence)" +
+                                            (item.complete ? "" : " · incomplete")
+                                    })
+                                }
+                                if result.changeIncomplete {
+                                    Text("Change record incomplete. Some paths or observations may be missing or uncertain.")
+                                        .foregroundStyle(Reading.attention)
+                                }
                             }
                             if observed {
                                 Text("Observed activity").font(textSize.label)

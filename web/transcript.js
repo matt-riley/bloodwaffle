@@ -77,6 +77,7 @@ export function transcriptGroups(events) {
         "steer",
         "follow_up",
         "verification",
+        "changes",
         "drift",
       ].includes(event.kind)
     )
@@ -162,6 +163,62 @@ function verificationSummary(event) {
   };
 }
 
+function changeEntry(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+  const text = (value) => (typeof value === "string" ? value : null);
+  const path = text(entry.path),
+    operation = text(entry.operation),
+    confidence = text(entry.confidence),
+    origin = text(entry.origin);
+  if (!path || !operation || !confidence || !origin) return;
+  return {
+    path,
+    operation,
+    confidence,
+    origin,
+    before: text(entry.before) ?? "",
+    current: text(entry.current) ?? "",
+    revision: text(entry.revision) ?? "",
+    complete: entry.complete !== false,
+  };
+}
+
+function changeSummary(event) {
+  try {
+    const parsed = JSON.parse(event.detail ?? "");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return null;
+    if (!Array.isArray(parsed.direct) || !Array.isArray(parsed.observed))
+      return null;
+    const map = (list) => {
+      const out = [];
+      for (const item of list) {
+        const entry = changeEntry(item);
+        if (!entry || !["tool", "observed"].includes(entry.origin)) return null;
+        out.push(entry);
+      }
+      return out;
+    };
+    const direct = map(parsed.direct),
+      observed = map(parsed.observed);
+    if (!direct || !observed) return null;
+    const truncated = parsed.truncated === true;
+    const partial = parsed.partial === true || truncated;
+    return {
+      direct,
+      observed,
+      truncated,
+      partial,
+      incomplete:
+        partial ||
+        direct.some((entry) => !entry.complete) ||
+        observed.some((entry) => !entry.complete),
+    };
+  } catch {
+    return null;
+  }
+}
+
 // The server records checks as text and structured detail. Keep the report
 // intact and surface its warnings ahead of it. Neither the report nor the
 // write list binds a check to the checkout as it exists now.
@@ -191,6 +248,25 @@ export function turnReview(snapshot, row) {
   const reports = verifications.map((e) => e.text);
   const summaries = verifications.map(verificationSummary);
   const drift = machine.filter((e) => e.kind === "drift").map((e) => e.text);
+  const changes = {
+    direct: [],
+    observed: [],
+    truncated: false,
+    partial: false,
+    incomplete: false,
+  };
+  for (const event of machine.filter((e) => e.kind === "changes")) {
+    const summary = changeSummary(event);
+    if (!summary) {
+      changes.incomplete = true;
+      continue;
+    }
+    changes.direct.push(...summary.direct);
+    changes.observed.push(...summary.observed);
+    changes.truncated ||= summary.truncated;
+    changes.partial ||= summary.partial;
+    changes.incomplete ||= summary.incomplete;
+  }
   const run =
     snapshot.lastRun?.folder === snapshot.folder ? snapshot.lastRun : undefined;
   const failed = summaries.some((s) => s.failed);
@@ -244,6 +320,7 @@ export function turnReview(snapshot, row) {
     incomplete,
     reports,
     drift,
+    changes,
     run,
   };
 }
