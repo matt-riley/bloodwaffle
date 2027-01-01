@@ -1,0 +1,106 @@
+[187] tool exec call: await eval(load('sh'))(`git show --stat 4f6e4d6; git show 4f6e4d6:tests/browser.mjs | head -150; git show 4f6e4d6:tests/browser.mjs | grep -nE 'expect|allow|waitForResponse\\(|partialRows|capture' | tail -38; git -C ${load('tmp')}/durability log -1 --oneline`)
+
+[188] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+commit 4f6e4d6160b3eaaceff345774c95ea8c0f6a58cf
+Author: Matt Riley <matt@mattriley.me>
+Date:   13 seconds ago
+
+    test(web): catch errors across browser contexts and await incremental rows
+
+ tests/browser.mjs | 181 ++++++++++++++++++++++++++++++++++++++----------------
+ 1 file changed, 127 insertions(+), 54 deletions(-)
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as pw from "playwright";
+import { join } from "node:path";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { setup, repository } from "./fixture.mjs";
+const browserName = process.env.BW_BROWSER || "chromium";
+const btn = (page, name) => page.getByRole("button", { name, exact: true });
+const click = (page, name) => btn(page, name).click();
+// Match a single resource error on the affected page to an actual API
+// rejection. Browser logs can arrive before the corresponding response.
+const allowances = new WeakMap();
+function allowApiFailure(page, op, status) {
+  const event = status ? "response" : "requestfailed";
+  const record = (item) => {
+    const request = status ? item.request() : item;
+    if (
+      !request.url().endsWith("/api") ||
+      request.postDataJSON()?.op !== op ||
+      (status
+        ? item.status() !== status
+        : item.failure()?.errorText !== "net::ERR_FAILED")
+    )
+      return;
+    page.off(event, record);
+    allowances.get(page).push({
+      url: request.url(),
+      error: status
+        ? "Failed to load resource: the server responded with a status of " +
+          status +
+          " ("
+        : "Failed to load resource: net::ERR_FAILED",
+    });
+  };
+  page.on(event, record);
+}
+async function newPage(t, browser, options) {
+  const context = await browser.newContext(options);
+  const errors = <truncated omitted_approx_tokens="1051" />Message");
+    await click(b, "Request a run");
+    await b.locator("#prompt").fill("Create a short note in proof.txt.");
+    await click(b, "Send");
+12:const allowances = new WeakMap();
+13:function allowApiFailure(page, op, status) {
+26:    allowances.get(page).push({
+41:  context.on("page", (page) => allowances.set(page, []));
+51:      const expected = allowances.get(message.page()) ?? [];
+52:      const index = expected.findIndex(
+58:      if (index >= 0) expected.splice(index, 1);
+68:async function capture(page, name) {
+83:  await capture(page, name);
+286:    await capture(a, "failure-desktop").catch(() => {});
+287:    await capture(b, "failure-mobile").catch(() => {});
+412:    allowApiFailure(mobile, "state", 401);
+416:    await capture(p, "failure-setup").catch(() => {});
+771:          allowApiFailure(page, "term");
+797:    const ended = page.waitForResponse(
+837:          allowApiFailure(page, "message");
+1018:  allowApiFailure(page, "edit", 409);
+1027:  allowApiFailure(page, "edit", 409);
+1169:      allowApiFailure(page, "widget-state", 503);
+1185:    const next = page.waitForResponse(
+1326:    allowApiFailure(page, "state", 503);
+1437:  allowApiFailure(page, "follow_up", 409);
+1463:  allowApiFailure(page, "join", 401);
+1489:  allowApiFailure(page, "state", 401);
+1490:  const denied = page.waitForResponse((r) => r.status() === 401);
+1547:  allowApiFailure(page, "state", 401);
+1724:        allowApiFailure(page, "state", 503);
+1765:        allowApiFailure(page, "prompt", 504);
+1804:  const response = page.waitForResponse(
+1808:  allowApiFailure(page, "upload", 409);
+1904:      allowApiFailure(page, "state");
+1921:  await page.waitForResponse(
+1958:    page.waitForResponse(async (response) => {
+1973:  assert.equal(body.partialRows, true);
+5d204d7 Merge pull request #60 from matt-riley/release-please--branches--main
+
+[189] tool exec call: // @exec: {"yield_time_ms": 1}
+store("prcommit",`async(sha,branch,title,body)=>{let r=await eval(load("git"))('git push origin '+sha+':refs/heads/'+branch,'May I push the tested commits for '+branch+' and open the requested pull request?'); if(r.exit_code===0) return eval(load("create"))(branch,title,body)}`)
+await eval(load("prcommit"))("4f6e4d6","test/browser-errors","test(web): catch errors across browser contexts and await incremental rows",`Closes #74. Part of #66 (Q01–Q03).
+
+Collect exceptions and console errors across all test pages. Match expected API failures to the individual page, operation, status and resource message. Keep failure screenshots best effort, preserve the original error, and wait for the parsed rename response before checking incremental rows.
+
+### Verification
+- 41/41 Playwright cases passed in Chromium and 41/41 in WebKit. Repeated the incremental-row scenario three times per engine.
+- Deliberately failed isolated copies for a secondary tab, page exception and screenshot failure in each engine. Verified the original error survived and omitted these probes from the repository.
+- Formatting and diff checks passed.`)
+
+[190] tool exec result: Script running with cell ID g8:75
+Wall time 0.0 seconds
+Output:
