@@ -1,0 +1,73 @@
+[42] tool exec call: await eval(load("insertUI"))(String.raw`test("a trimmed event cannot copy a missing or newer message", async (t) => {
+  const { page, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  const { id } = await api(token, { op: "message", kind: "session", id: 2, text: "First post", requestId: "first" });
+  await click(page, "First post");
+  const old = await btn(page, "Copy message").elementHandle();
+  await page.evaluate(() => {
+    window.copied = [];
+    Object.defineProperty(navigator, "clipboard", {value: {writeText: async (s) => window.copied.push(s)}});
+  });
+  // Simulate the server returning a replacement projection after retention.
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== "state" || body.id !== id) return route.continue();
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const data = await response.json();
+    if (data) {
+      data.append = false;
+      data.events = data.events.filter((e) => e.text !== "First post");
+    }
+    await route.fulfill({ response, json: data });
+  });
+  await api(token, {op: "message", id, text: "Newer post", requestId: "newer"});
+  await page.locator(".entry .body").getByText("Newer post").waitFor();
+  await old.evaluate((button) => {
+    document.body.append(button);
+    button.click();
+    button.remove();
+  });
+  await page.getByText("This message is no longer available.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.copied), []);
+  await click(page, "Copy message");
+  await page.getByText("Copied", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.copied), ["Newer post"]);
+});`)
+await eval(load("pair"))("111trim","trimmed event")
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3e6-6fb2-7fd3-9a16-a2ecf866f5c0
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export BW_BINARY=\"$PWD/bloodwaffle\" BW_WEB=\"$PWD/web\" probe=/private/tmp/bw66.PVOkSk/web-probe\nfor engine in chromium webkit; do mkdir -p \"$probe\"/111trimshots-$engine; BW_SHOTS=\"$probe\"/111trimshots-$engine BW_BROWSER=$engine node --test --test-name-pattern='trimmed event' tests/browser.mjs >\"$probe\"/111trim-$engine.log 2>&1 & done;  wait; for log in \"$probe\"/111trim-*.log; do echo \"$log\"; tail -12 \"$log\"; done"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/web-ui",
+  "environment_id": "local",
+  "justification": "Can I run the isolated Bloodwaffle regression checks outside the sandbox so Chromium and WebKit can launch and reach their disposable loopback fixtures?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
