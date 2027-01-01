@@ -55,8 +55,10 @@ extension Draft {
                 action.subject == 0 && action.version == 0 ? nil :
                     ReviewedRevision(subject: action.subject, version: action.version)
             }
-            return try Command.prompt(op, id: item.id, text: text, requestId: requestId, target: target,
-                                      revision: revision, model: selectedModel, thinking: selectedThinking, files: files, purpose: purpose)
+            var command = try Command.prompt(op, id: item.id, text: text, requestId: requestId, target: target,
+                                             revision: revision, model: selectedModel, thinking: selectedThinking, files: files, purpose: purpose)
+            if state.supportsDecisions { command.decisions = true }
+            return command
         }
     }
 }

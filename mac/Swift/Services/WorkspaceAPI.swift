@@ -29,6 +29,7 @@ package struct Command: Encodable, Sendable {
     package var contextWindow: Int?
     package var maxTokens: Int?
     package var purpose: String?
+    package var decisions: Bool?
 
     package static func encoder() -> JSONEncoder {
         // Keep retries byte-identical and avoid doubling slash-heavy base64
