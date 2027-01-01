@@ -1,0 +1,85 @@
+namespace bloodwaffle
+
+test "affected analysis follows imports and re-exports through cycles in deterministic order" {
+    provide { Native, std.sys.Host } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        let dir = "$root/site"
+        std.sys.Fs.write_atomic("$folder/package.json", "{\"scripts\":{\"test\":\"node --test\"}}\n")?
+        std.sys.Fs.make_dir_all("$folder/src")?
+        std.sys.Fs.make_dir_all("$folder/tests")?
+        std.sys.Fs.write_atomic("$folder/src/util.ts", "export const value = 1;\n")?
+        std.sys.Fs.write_atomic("$folder/src/barrel.ts", "export { value } from \"./util\";\n")?
+        std.sys.Fs.write_atomic("$folder/src/cycle.ts", "import { value } from \"./util\";\nimport { back } from \"./loop\";\nexport const x = value;\n")?
+        std.sys.Fs.write_atomic("$folder/src/loop.ts", "import { x } from \"./cycle\";\nexport const back = x;\n")?
+        std.sys.Fs.write_atomic("$folder/src/mid.ts", "import { value } from \"./barrel\";\nexport const used = value;\n")?
+        std.sys.Fs.write_atomic("$folder/src/other.ts", "export const unrelated = 1;\n")?
+        std.sys.Fs.write_atomic("$folder/tests/direct.test.ts", "import { value } from \"../src/util\";\n")?
+        std.sys.Fs.write_atomic("$folder/tests/chain.test.ts", "import { used } from \"../src/mid\";\n")?
+        std.sys.Fs.write_atomic("$folder/tests/loop.test.ts", "import { back } from \"../src/loop\";\n")?
+        std.sys.Fs.write_atomic("$folder/tests/unrelated.test.ts", "import { unrelated } from \"../src/other\";\n")?
+        let catalog = project_catalog(folder, dir)
+        let opts = Settings { folder: folder.clone() }
+        let cancel = std.sync.Atomic.new(false)
+        let result = affected_analysis(["src/util.ts"], catalog, opts, dir, cancel)
+        assert !result.partial
+        let paths: Vec<str> = []
+        for item in result.items { paths.push(item.path.clone()) }
+        assert std.text.join(paths, ",") == "src/barrel.ts,src/cycle.ts,tests/direct.test.ts,src/loop.ts,src/mid.ts,tests/chain.test.ts,tests/loop.test.ts"
+        assert result.items[2].kind == "test" && result.items[2].chain.len() == 2
+        assert result.items[2].command == "npm test"
+        assert result.items[5].kind == "test" && result.items[5].chain.len() == 4
+        assert !paths.contains("tests/unrelated.test.ts")
+        let looped = affected_analysis(["src/loop.ts"], catalog, opts, dir, cancel)
+        assert looped.items.len() == 2
+        assert looped.items[0].path == "src/cycle.ts" && looped.items[1].path == "tests/loop.test.ts"
+    }
+}
+
+test "affected analysis reports incomplete graphs and respects read policy" {
+    provide { Native, std.sys.Host } {
+        let root = project_fixture()?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let folder = "$root/project"
+        let dir = "$root/site"
+        std.sys.Fs.write_atomic("$folder/package.json", "{\"scripts\":{\"test\":\"node --test\"}}\n")?
+        std.sys.Fs.write_atomic("$folder/pyproject.toml", "[project]\nname = \"demo\"\n")?
+        std.sys.Fs.make_dir_all("$folder/src")?
+        std.sys.Fs.write_atomic("$folder/src/util.ts", "export const value = 1;\n")?
+        std.sys.Fs.write_atomic("$folder/src/util.test.ts", "import { value } from \"./util\";\n")?
+        std.sys.Fs.write_atomic("$folder/src/dynamic.ts", "export async function load() { return import(\"./util\"); }\n")?
+        std.sys.Fs.write_atomic("$folder/src/alias.ts", "import { value } from \"@/util\";\n")?
+        std.sys.Fs.write_atomic("$folder/script.py", "value = 1\n")?
+        let catalog = project_catalog(folder, dir)
+        let opts = Settings { folder: folder.clone() }
+        let cancel = std.sync.Atomic.new(false)
+        let dynamic = affected_analysis(["src/util.ts"], catalog, opts, dir, cancel)
+        assert dynamic.partial && dynamic.reason.contains("Dynamic imports")
+        assert dynamic.reason.contains("Path aliases")
+        assert dynamic.items.len() == 3 && dynamic.items[0].path == "src/util.ts"
+        assert dynamic.items[0].kind == "fallback" && dynamic.items[2].path == "src/util.test.ts"
+        assert dynamic.fallback == "npm test"
+        let deleted = affected_analysis(["src/deleted.ts"], catalog, opts, dir, cancel)
+        assert deleted.partial && deleted.reason.contains("missing or excluded")
+        assert deleted.items.len() == 1 && deleted.items[0].path == "src/deleted.ts"
+        assert deleted.items[0].kind == "fallback" && deleted.items[0].command == "npm test"
+        let python = affected_analysis(["script.py"], catalog, opts, dir, cancel)
+        assert python.partial && python.reason.contains("No import graph")
+        assert python.items.len() == 1 && python.items[0].command == "python -m pytest"
+        let deniedOpts = Settings { folder: folder.clone(), coding: Coding { read: false } }
+        let denied = affected_analysis(["src/util.ts"], catalog, deniedOpts, dir, cancel)
+        assert denied.partial && denied.reason.contains("File reading is disabled")
+        assert denied.items.is_empty() && denied.fallback.is_empty()
+        let invalid = affected_analysis(["../secret.ts"], catalog, opts, dir, cancel)
+        assert invalid.partial && invalid.items.is_empty() && invalid.fallback.is_empty()
+        let privatePath = affected_analysis([".env"], catalog, opts, dir, cancel)
+        assert privatePath.partial && privatePath.items.is_empty() && privatePath.fallback.is_empty()
+        let complete = affected_analysis(["src/util.ts"], Catalog { files: ["package.json", "src/util.ts", "src/util.test.ts"] }, opts, dir, cancel)
+        assert !complete.partial && complete.items.len() == 1 && complete.items[0].kind == "test"
+        assert complete.fallback.is_empty()
+        let bareFiles = affected_analysis(["src/util.ts"], Catalog { files: ["package.json", "src/util.ts"] }, opts, dir, cancel)
+        assert bareFiles.items.len() == 1 && bareFiles.items[0].command == "npm test"
+        assert bareFiles.fallback == "npm test"
+    }
+}

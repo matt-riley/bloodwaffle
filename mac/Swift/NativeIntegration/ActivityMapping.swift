@@ -94,6 +94,15 @@ extension NativeIntegration {
             precondition((review?.reports ?? []) == (fixture["reports"] as? [String] ?? []), name)
             precondition((review?.run?.paths ?? []) == (fixture["paths"] as? [String] ?? []), name)
             precondition((review?.incomplete ?? false) == (fixture["incomplete"] as? Bool ?? false), name)
+            let direct = (review?.changeDirect ?? []).map { item in
+                "\(item.path) · \(item.operation) · \(item.confidence) · \(item.complete ? "complete" : "incomplete") · \(item.origin)"
+            }
+            let observed = (review?.changeObserved ?? []).map { item in
+                "\(item.path) · \(item.operation) · \(item.confidence) · \(item.complete ? "complete" : "incomplete") · \(item.origin)"
+            }
+            precondition(direct == (fixture["changeDirect"] as? [String] ?? []), name)
+            precondition(observed == (fixture["changeObserved"] as? [String] ?? []), name)
+            precondition((review?.changeIncomplete ?? false) == (fixture["changeIncomplete"] as? Bool ?? false), name)
             precondition((review?.failed ?? false) == (fixture["failed"] as? Bool ?? false), name)
             if let expectedResult = fixture["result"] as? String {
                 precondition(review?.result == expectedResult, name)

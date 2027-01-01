@@ -72,6 +72,7 @@ fn simple_path(path: str) -> bool {
 fn check_language(path: str) -> str {
     let name = command_name(path)
     if std.text.lower(name).ends_with(".pyi") { return "Python" }
+    if std.text.lower(name).ends_with(".swift") { return "Swift" }
     match name {
         "package.blood" | "package.lock" => "Blood"
         "Cargo.toml" | "Cargo.lock" => "Rust"
@@ -93,7 +94,14 @@ fn pkg_script(words: Vec<str>, name: str) -> bool {
     let n = words.len()
     if n != 2 && (n != 3 || words[1] != "run") { return false }
     if words[0] != "npm" && words[0] != "pnpm" && words[0] != "yarn" && words[0] != "bun" { return false }
-    words[n - 1] == name
+    words[n - 1] == name && (words[0] != "npm" || n == 3)
+}
+
+fn clippy_config(path: str, scope: str, files: Vec<str>) -> bool {
+    let prefix = if scope.is_empty() { "" } else { "$scope/" }
+    if directory(path) != scope || !files.contains("${prefix}Cargo.toml") { return false }
+    // Clippy prefers the dotfile when both spellings exist.
+    command_name(path) == ".clippy.toml" || !files.contains("${prefix}.clippy.toml")
 }
 
 fn tsc_selects_config(words: Vec<str>, rel: str) -> bool {
@@ -114,8 +122,220 @@ fn tsc_selects_config(words: Vec<str>, rel: str) -> bool {
     false
 }
 
-fn check_hint(path: str, files: Vec<str>) -> str {
+fn recipe_kind(value: str) -> str {
+    match std.text.lower(value.trim()) {
+        "test" | "tests" | "project tests" | "project-tests" => "test"
+        "static" | "typecheck" | "type-check" | "type check" => "static"
+        "lint" => "lint"
+        "syntax" => "syntax"
+        "build" => "build"
+        "check" | "project check" | "project-check" => "check"
+        _ => ""
+    }
+}
+
+fn recipe_evidence_kind(kind: str) -> str {
+    match kind {
+        "test" => "project tests"
+        "static" => "static"
+        "lint" => "lint"
+        "syntax" => "syntax"
+        _ => "project check"
+    }
+}
+
+fn recipe_kind_rank(kind: str) -> u64 {
+    match kind {
+        "test" => 5
+        "static" => 4
+        "lint" => 3
+        "build" => 2
+        "check" => 1
+        _ => 0
+    }
+}
+
+fn command_char(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == 95 || b == 45 || b == 46 || b == 47 ||
+        b == 58 || b == 64 || b == 61 || b == 43 || b == 44
+}
+
+fn literal_command(raw: str) -> Option<str> {
+    let s = raw.trim()
+    if s.is_empty() || s.len() > 1024 { return .None }
+    let words = std.text.split_whitespace(s)
+    if words.is_empty() { return .None }
+    let out: Vec<str> = []
+    for i in 0..words.len() {
+        let word = words[i]
+        if word.is_empty() { return .None }
+        if i == 0 && word.starts_with("-") { return .None }
+        if word.starts_with("/") || word.contains("~") || word.contains("..") { return .None }
+        let bytes: [u8] = word
+        for b in bytes { if !command_char(b) { return .None } }
+        out.push(word.clone())
+    }
+    .Some(std.text.join(out, " "))
+}
+
+// One exact trailing 2>&1 is shell syntax around a simple foreground command,
+// never a way to smuggle a pipeline, fallback or background completion.
+fn simple_segment(raw: str) -> Option<str> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    for marker in [";", "|", "&", "<", ">", "`", "$$", "\\", "*", "'", "\"", "(", ")", "#"] {
+        if s.contains(marker) { return .None }
+    }
+    .Some(s.clone())
+}
+
+fn simple_command(raw: str) -> Option<str> {
+    let s = raw.trim()
+    if s.is_empty() || s.len() > 1024 || s.contains("\n") || s.contains("\r") { return .None }
+    let base = if s.ends_with(" 2>&1") { s[0..s.len()-5].trim().clone() } else { s.clone() }
+    if base.is_empty() || base.contains("2>&1") { return .None }
+    if base.starts_with("cd ") {
+        let .Ok(parts) = try std.text.split_once(base, "&&") else { return .None }
+        let dir = parts.before[3..].trim()
+        if dir.is_empty() || !simple_path(dir) { return .None }
+        let .Some(rest) = simple_segment(parts.after) else { return .None }
+        return .Some("cd $dir && $rest")
+    }
+    let .Some(segment) = simple_segment(base) else { return .None }
+    .Some(segment)
+}
+
+fn trailing_redirect_stripped(command: str) -> str {
+    let s = command.trim()
+    if s.ends_with(" 2>&1") && !s[0..s.len()-5].contains("2>&1") { return s[0..s.len()-5].trim().clone() }
+    s.clone()
+}
+
+fn relative_scope(raw: str) -> Option<str> {
+    let s = raw.trim()
+    while s.starts_with("./") { s = s[2..].clone() }
+    while s.ends_with("/") { s = s[0..s.len()-1].clone() }
+    if s == "." { s = "" }
+    if s.is_empty() { return .Some("") }
+    if s.starts_with("/") || s.contains("//") || s.contains("\\") || s.contains("..") { return .None }
+    let parts = s.split("/")
+    for part in parts { if part.is_empty() || part == "." || part == ".." { return .None } }
+    if !simple_path(s) { return .None }
+    .Some(s)
+}
+
+fn prefixes_overlap(a: str, b: str) -> bool {
+    if a == b { return true }
+    if a.is_empty() || b.is_empty() { return true }
+    a.starts_with("$b/") || b.starts_with("$a/")
+}
+
+fn normalized_recipe(recipe: CheckRecipe) -> Option<CheckRecipe> {
+    let .Some(command) = literal_command(recipe.command) else { return .None }
+    let .Some(directory) = relative_scope(recipe.directory) else { return .None }
+    let .Some(prefix) = relative_scope(recipe.prefix) else { return .None }
+    let kind = recipe_kind(recipe.kind)
+    if kind.is_empty() || directory.len() > 256 || prefix.len() > 256 { return .None }
+    .Some(CheckRecipe { command, directory, prefix, kind })
+}
+
+fn normalize_checks(checks: Vec<CheckRecipe>) -> (Vec<CheckRecipe>, str) {
+    if checks.len() > 16 { return ([], "Use up to 16 project checks.") }
+    let out: Vec<CheckRecipe> = []
+    let total: u64 = 0
+    for i in 0..checks.len() {
+        let .Some(recipe) = normalized_recipe(checks[i]) else {
+            return ([], "Each check needs a literal foreground command, a project-relative directory and prefix, and a known kind.")
+        }
+        total += recipe.command.len() + recipe.directory.len() + recipe.prefix.len() + recipe.kind.len()
+        if total > 16384 { return ([], "Project checks exceed 16 KiB.") }
+        for j in 0..i {
+            let prior = out[j]
+            if prior.directory == recipe.directory &&
+                (prior.prefix == recipe.prefix ||
+                 (prior.command == recipe.command && prefixes_overlap(prior.prefix, recipe.prefix))) {
+                return ([], "Duplicate or ambiguous project check mapping.")
+            }
+        }
+        out.push(recipe)
+    }
+    (out, "")
+}
+
+fn validated_checks(checks: Vec<CheckRecipe>) -> Vec<CheckRecipe> fails { Problem } {
+    let (out, why) = normalize_checks(checks)
+    if !why.is_empty() { fail invalid(why) }
+    out
+}
+
+fn check_config_error(checks: Vec<CheckRecipe>) -> str {
+    let (_, why) = normalize_checks(checks)
+    why
+}
+
+@derive(std.Json)
+struct CheckListing {
+    command: str
+    directory: str
+    prefix: str
+    kind: str
+    source: str
+    identity: str
+    reason: str = ""
+}
+
+fn check_listings(checks: Vec<CheckRecipe>, trusted: bool) -> (Vec<CheckListing>, str) {
+    let (recipes, why) = normalize_checks(checks)
+    if !why.is_empty() { return ([], why) }
+    let out: Vec<CheckListing> = []
+    for recipe in recipes {
+        out.push(CheckListing { command: recipe.command.clone(), directory: recipe.directory.clone(),
+            prefix: recipe.prefix.clone(), kind: recipe.kind.clone(), source: "configured",
+            identity: "configured:${recipe.directory}:${recipe.prefix}:${recipe.kind}:${recipe.command}",
+            reason: if trusted { "Configured project check" } else { "Inactive until project trust is enabled" } })
+    }
+    (out, "")
+}
+
+fn prefix_matches(path: str, prefix: str) -> bool {
+    prefix.is_empty() || path == prefix || path.starts_with("$prefix/")
+}
+
+fn configured_recipe(path: str, checks: Vec<CheckRecipe>, trusted: bool) -> Option<CheckRecipe> {
+    if !trusted { return .None }
+    let (recipes, why) = normalize_checks(checks)
+    if !why.is_empty() { return .None }
+    let best: Option<CheckRecipe> = .None
+    let score: u64 = 0
+    for recipe in recipes {
+        if !prefix_matches(path, recipe.prefix) { continue }
+        let next = recipe.prefix.len() * 10 + recipe_kind_rank(recipe.kind)
+        if best is .None || next > score {
+            best = .Some(recipe.clone())
+            score = next
+        }
+    }
+    best
+}
+
+fn scoped_command(directory: str, command: str) -> str {
+    if directory.is_empty() { command } else { "cd $directory && $command" }
+}
+
+fn configured_hint(path: str, checks: Vec<CheckRecipe>, trusted: bool) -> str {
+    let .Some(recipe) = configured_recipe(path, checks, trusted) else { return "" }
+    scoped_command(recipe.directory, recipe.command)
+}
+
+fn suggestion_kind(path: str, files: Vec<str>, checks: Vec<CheckRecipe>, trusted: bool) -> str {
+    let .Some(recipe) = configured_recipe(path, checks, trusted) else { return "" }
+    recipe_evidence_kind(recipe.kind)
+}
+
+fn check_hint(path: str, files: Vec<str>, checks: Vec<CheckRecipe> = [], trusted: bool = false) -> str {
     if !simple_path(path) { return "" }
+    let configured = configured_hint(path, checks, trusted)
+    if !configured.is_empty() { return configured }
     if path.ends_with(".sh") || path.ends_with(".bash") { return "bash -n $path" }
     let command = ""
     let scope = ""
@@ -124,39 +344,12 @@ fn check_hint(path: str, files: Vec<str>) -> str {
         match config {
             "tsconfig" => { scope = directory(path); command = "tsc --noEmit -p tsconfig.json" }
             "tsconfig_named" => { scope = directory(path); command = "tsc --noEmit -p ${command_name(path)}" }
-            "eslint" => {
-                let pkgScope = scope_for(files, path, "package.json")
-                if !pkgScope.is_empty() || files.contains("package.json") {
-                    scope = pkgScope
-                    command = "npm run lint"
-                }
-            }
-            "biome" => {
-                let pkgScope = scope_for(files, path, "package.json")
-                if !pkgScope.is_empty() || files.contains("package.json") {
-                    scope = pkgScope
-                    command = "npm run lint"
-                } else {
-                    scope = directory(path)
-                    command = "biome check ."
-                }
-            }
-            "prettier" => {
-                let pkgScope = scope_for(files, path, "package.json")
-                if !pkgScope.is_empty() || files.contains("package.json") {
-                    scope = pkgScope
-                    command = "npm run format:check"
-                } else {
-                    scope = directory(path)
-                    command = "prettier --check ."
-                }
-            }
+            "eslint" => { scope = directory(path); command = "eslint -c ${command_name(path)} ." }
+            "biome" => { scope = directory(path); command = "biome check ." }
+            "prettier" => { scope = directory(path); command = "prettier --check --config ${command_name(path)} ." }
             "clippy" => {
-                let rustScope = scope_for(files, path, "Cargo.toml")
-                if !rustScope.is_empty() || files.contains("Cargo.toml") {
-                    scope = rustScope
-                    command = "cargo clippy"
-                }
+                scope = directory(path)
+                if clippy_config(path, scope, files) { command = "cargo clippy" }
             }
             "rustfmt" => {
                 let rustScope = scope_for(files, path, "Cargo.toml")
@@ -203,6 +396,10 @@ fn check_hint(path: str, files: Vec<str>) -> str {
                 scope = pkgScope
                 command = "npm test"
             } else if !path.ends_with(".jsx") { command = "node --check $path" }
+        }
+        "Swift" => {
+            scope = scope_for(files, path, "Package.swift")
+            if !scope.is_empty() || files.contains("Package.swift") { command = "swift test" }
         }
         "Python" => {
             let pyScope = scope_for(files, path, "pyproject.toml")
@@ -270,22 +467,17 @@ fn related_test(target: str, rel: str, python: bool, scope: str, files: Vec<str>
     let sourceRawDir = directory(rel)
     let sourceDir = strip_source_root(sourceRawDir)
     if testDir == sourceRawDir || testDir == sourceDir { return true }
-    if !testDir.is_empty() { return false }
-    // testDir is empty while sourceDir is non-empty: allow only if no other
-    // source file in the same manifest scope shares this basename/stem.
+    // A suite may use a category (e.g. tests/unit) instead of mirroring src.
     let stem = module_stem(source)
     let fullSource = if scope.is_empty() { rel.clone() } else { "$scope/$rel" }
     for candidate in files {
         if candidate == fullSource || !in_scope(candidate, scope) { continue }
-        if scope_for(files, candidate, manifest) != scope { continue }
         let candFile = command_name(candidate)
         if is_test_filename(candFile, python) { continue }
-        if python {
-            if candFile == source { return false }
-        } else if (language(candFile) == "JavaScript" || language(candFile) == "TypeScript") &&
-            module_stem(candFile) == stem {
-            return false
+        let same = if python { candFile == source } else {
+            module_stem(candFile) == stem && (language(candFile) == "JavaScript" || language(candFile) == "TypeScript")
         }
+        if same && scope_for(files, candidate, manifest) == scope { return false }
     }
     true
 }
@@ -300,7 +492,7 @@ fn check_scope(command: str) -> str {
 }
 
 fn evidence_kind(command: str) -> str {
-    let cmd = command.trim()
+    let cmd = trailing_redirect_stripped(command)
     if (try std.text.split_once(cmd, "&&")) is .Ok(pair) { cmd = pair.after.trim() }
     if cmd.contains("py_compile ") || cmd.starts_with("node --check ") || cmd.starts_with("node -c ") ||
         cmd.starts_with("luac -p ") || cmd.starts_with("sh -n ") || cmd.starts_with("bash -n ") { return "syntax" }
@@ -432,8 +624,6 @@ fn checks_tool_config(config: str, words: Vec<str>, path: str, rel: str, scope: 
         "tsconfig" => tsc_selects_config(words, rel) || (scope == dir &&
             (cmd == "tsc --noEmit" || cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit"))
         "eslint" => {
-            let inPkg = scope == scope_for(files, path, "package.json") && (!scope.is_empty() || files.contains("package.json"))
-            if inPkg && pkg_script(words, "lint") { return true }
             let s = exec_start(words)
             if s >= n || words[s] != "eslint" { return false }
             if scope == dir && n == s + 2 && words[s + 1] == "." { return true }
@@ -441,23 +631,19 @@ fn checks_tool_config(config: str, words: Vec<str>, path: str, rel: str, scope: 
                 (std.text.strip_prefix(words[s + 2], "./") ?? words[s + 2].clone()) == rel && words[s + 3] == "."
         }
         "biome" => {
-            let inPkg = scope == scope_for(files, path, "package.json") && (!scope.is_empty() || files.contains("package.json"))
-            if inPkg && (pkg_script(words, "lint") || pkg_script(words, "check")) { return true }
             let s = exec_start(words)
             if scope != dir || s + 1 >= n || words[s] != "biome" { return false }
             let sub = words[s + 1]
             (sub == "check" || sub == "lint" || sub == "ci") && (n == s + 2 || (n == s + 3 && words[s + 2] == "."))
         }
         "prettier" => {
-            let inPkg = scope == scope_for(files, path, "package.json") && (!scope.is_empty() || files.contains("package.json"))
-            if inPkg && pkg_script(words, "format:check") { return true }
             let s = exec_start(words)
             if s >= n || words[s] != "prettier" { return false }
             if scope == dir && n == s + 3 && words[s + 1] == "--check" && words[s + 2] == "." { return true }
             n == s + 5 && words[s + 1] == "--check" && words[s + 2] == "--config" &&
                 (std.text.strip_prefix(words[s + 3], "./") ?? words[s + 3].clone()) == rel && words[s + 4] == "."
         }
-        "clippy" => scope == scope_for(files, path, "Cargo.toml") &&
+        "clippy" => clippy_config(path, scope, files) &&
             (cmd == "cargo clippy" || cmd == "cargo clippy --workspace" || cmd == "cargo clippy --all-targets")
         "rustfmt" => scope == scope_for(files, path, "Cargo.toml") &&
             (cmd == "cargo fmt --check" || cmd == "cargo fmt -- --check")
@@ -586,6 +772,11 @@ fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool 
             }
         }
         "Lua" => cmd == "busted" || cmd == "busted -v" || cmd == "busted --verbose" || cmd == "selene $rel"
+        "Swift" => {
+            let manifest = scope_for(files, path, "Package.swift")
+            let inPackage = !manifest.is_empty() || files.contains("Package.swift")
+            inPackage && scope == manifest && cmd == "swift test"
+        }
         "Python" => {
             let lower = std.text.lower(path)
             if (lower.ends_with(".py") || lower.ends_with(".pyi")) &&
@@ -611,9 +802,18 @@ fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool 
     }
 }
 
+struct CheckMatch {
+    kind: str = ""
+    source: str = ""
+    reason: str = ""
+    identity: str = ""
+    scope: str = ""
+    matched: str = ""
+}
+
 // Accept only an unambiguous foreground invocation. A pipeline, fallback,
 // wrapper, filter or background launch cannot establish a passing exit code.
-fn check_covers(command: str, path: str, files: Vec<str>) -> bool {
+fn builtin_covers(command: str, path: str, files: Vec<str>, script: str = "") -> bool {
     if command.len() > 1024 || !simple_path(path) { return false }
     let scope = ""
     let text = command.trim()
@@ -624,10 +824,50 @@ fn check_covers(command: str, path: str, files: Vec<str>) -> bool {
         scope = check_directory(dir)
         text = parts.after.trim()
     }
+    if !script.is_empty() && !tool_config_kind(path).is_empty() {
+        if scope != scope_for(files, path, "package.json") { return false }
+        text = script.clone()
+    }
     for marker in [";", "|", "&", "\n", "\r", "\u{60}", "$$", "<", ">", "\\", "*", "'", "\"", "(", ")", "#"] {
         if text.contains(marker) { return false }
     }
     checks_file(std.text.split_whitespace(text), path, scope, files)
+}
+
+fn match_check(command: str, path: str, files: Vec<str>, checks: Vec<CheckRecipe> = [], trusted: bool = false, script: str = "") -> CheckMatch {
+    if !simple_path(path) { return CheckMatch {} }
+    let .Some(clean) = simple_command(command) else { return CheckMatch {} }
+    let scope = check_scope(clean)
+    let .Some(tail) = simple_command(if clean.starts_with("cd ") {
+        let .Ok(parts) = try std.text.split_once(clean, "&&") else { return CheckMatch {} }
+        parts.after.trim()
+    } else { clean.clone() }) else { return CheckMatch {} }
+    if trusted {
+        let (recipes, why) = normalize_checks(checks)
+        if why.is_empty() {
+            match literal_command(tail) {
+                .Some(tail_command) => {
+                    for recipe in recipes {
+                        if recipe.directory != scope || !prefix_matches(path, recipe.prefix) { continue }
+                        if recipe.command != tail_command { continue }
+                        let scopeLabel = if recipe.prefix.is_empty() { "the project" } else { "${q(recipe.prefix)}" }
+                        return CheckMatch { kind: recipe_evidence_kind(recipe.kind), source: "configured",
+                            reason: "Configured check for $scopeLabel",
+                            identity: "configured:${recipe.directory}:${recipe.prefix}:${recipe.kind}:${recipe.command}",
+                            scope, matched: recipe.prefix.clone() }
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    if !builtin_covers(clean, path, files, script) { return CheckMatch {} }
+    CheckMatch { kind: evidence_kind(clean), source: "builtin", reason: "Built-in check",
+        identity: "builtin:$clean", scope }
+}
+
+priv fn check_covers(command: str, path: str, files: Vec<str>, checks: Vec<CheckRecipe> = [], trusted: bool = false) -> bool {
+    !match_check(command, path, files, checks, trusted).kind.is_empty()
 }
 
 test "checks must be relevant to the edit and report their own exit status" {
@@ -705,11 +945,12 @@ test "static-only exception covers declarations and lint/compiler configs only" 
     assert check_hint("src/types.d.ts", files) == "tsc --noEmit -p tsconfig.json"
     assert check_hint("tsconfig.build.json", files) == "tsc --noEmit -p tsconfig.build.json"
     assert check_hint("web/tsconfig.build.json", files) == "cd web && tsc --noEmit -p tsconfig.build.json"
-    assert check_hint(".eslintrc.json", files) == "npm run lint"
-    assert check_hint("web/.eslintrc.json", files) == "cd web && npm run lint"
-    assert check_hint(".eslintrc.json", []).is_empty()
-    assert check_covers("npm run lint", ".eslintrc.json", files)
-    assert check_covers("cd web && npm run lint", "web/.eslintrc.json", files)
+    assert check_hint(".eslintrc.json", files) == "eslint -c .eslintrc.json ."
+    assert check_hint("web/.eslintrc.json", files) == "cd web && eslint -c .eslintrc.json ."
+    assert check_covers(check_hint(".eslintrc.json", []), ".eslintrc.json", [])
+    assert !check_covers("npm run lint", ".eslintrc.json", files)
+    assert builtin_covers("cd web && npm run lint", "web/.eslintrc.json", files, "eslint -c .eslintrc.json .")
+    assert !builtin_covers("cd web && npm run lint", "web/.eslintrc.json", files, "eslint -c other.json .")
     assert !check_covers("tsc --noEmit", "tsconfig.build.json", files)
     assert !check_covers("tsc --noEmit -p tsconfig.json", "tsconfig.build.json", files)
     assert !check_covers("npm test", "tsconfig.build.json", files)
@@ -756,11 +997,15 @@ test "tool configs only credit checks that read them and support explicit projec
     assert check_covers("eslint -c web/.eslintrc.json .", "web/.eslintrc.json", files)
 
     assert !check_covers("npm test", "biome.json", files)
-    assert check_covers("npm run lint", "biome.json", files)
+    assert !check_covers("npm run lint", "biome.json", files)
+    assert !builtin_covers("npm run lint", "biome.json", files, "eslint .")
+    assert !builtin_covers("npm run lint", "biome.json", files, "biome check . || true")
+    assert builtin_covers("npm run lint", "biome.json", files, "biome check .")
     assert check_covers("biome check .", "biome.json", files)
     assert !check_covers("npm test", ".prettierrc.json", files)
     assert !check_covers("npm run lint", ".prettierrc.json", files)
-    assert check_covers("npm run format:check", ".prettierrc.json", files)
+    assert !check_covers("npm run format:check", ".prettierrc.json", files)
+    assert builtin_covers("npm run format:check", ".prettierrc.json", files, "prettier --check .")
     assert check_covers("npx prettier --check .", ".prettierrc.json", files)
 
     assert check_hint("clippy.toml", files) == "cargo clippy"
@@ -800,6 +1045,41 @@ test "tool configs only credit checks that read them and support explicit projec
     assert !check_covers("stylua --check selene.toml", "selene.toml", files)
     assert check_covers("selene .", "selene.toml", files)
     assert check_covers("selene --config sub/selene.toml .", "sub/selene.toml", files)
+}
+
+test "Swift package hints require an actual package manifest in scope" {
+    let files: Vec<str> = ["Package.swift", "Sources/App/App.swift", "sub/Package.swift", "sub/Sources/Sub/Thing.swift", "other/Sources/Other/Thing.swift"]
+    assert check_hint("Package.swift", files) == "swift test"
+    assert check_hint("Sources/App/App.swift", files) == "swift test"
+    assert check_hint("sub/Sources/Sub/Thing.swift", files) == "cd sub && swift test"
+    assert check_hint("other/Sources/Other/Thing.swift", files) == "swift test"
+    assert check_covers("swift test", "Sources/App/App.swift", files)
+    assert check_covers("swift test", "other/Sources/Other/Thing.swift", files)
+    assert check_covers("cd sub && swift test", "sub/Sources/Sub/Thing.swift", files)
+    assert !check_covers("swift test", "sub/Sources/Sub/Thing.swift", files)
+    assert !check_covers("cd other && swift test", "other/Sources/Other/Thing.swift", files)
+    let standalone: Vec<str> = ["Sources/App/App.swift"]
+    assert check_hint("Sources/App/App.swift", standalone).is_empty()
+    assert !check_covers("swift test", "Sources/App/App.swift", standalone)
+}
+
+test "a test category can differ from the unique module directory within a package" {
+    let files: Vec<str> = ["package.json", "src/foo.mjs", "tests/unit/foo.test.mjs",
+        "tools/package.json", "tools/src/foo.mjs", "tools/tests/unit/foo.test.mjs"]
+    assert check_covers("node --test tests/unit/foo.test.mjs", "src/foo.mjs", files)
+    assert !check_covers("node --test tools/tests/unit/foo.test.mjs", "src/foo.mjs", files)
+    files.push("other/foo.ts")
+    assert !check_covers("node --test tests/unit/foo.test.mjs", "src/foo.mjs", files)
+    assert check_covers("pytest tests/unit/test_foo.py", "src/foo.py", ["src/foo.py", "tests/unit/test_foo.py"])
+}
+
+test "Cargo config evidence needs the config at the selected manifest" {
+    let files: Vec<str> = ["Cargo.toml", "src/clippy.toml", "lib/Cargo.toml", "lib/.clippy.toml"]
+    assert !check_covers("cargo clippy", "src/clippy.toml", files)
+    assert !check_covers("cargo clippy", "lib/.clippy.toml", files)
+    assert check_covers("cd lib && cargo clippy", "lib/.clippy.toml", files)
+    assert !check_covers("cargo clippy", "clippy.toml", [])
+    assert check_hint("src/clippy.toml", files).is_empty()
 }
 
 test "matching subdirectory names like lib are preserved when normalizing test paths" {

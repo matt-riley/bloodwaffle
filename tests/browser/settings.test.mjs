@@ -168,6 +168,44 @@ test("phone settings return to the section list without dropping provider edits"
   );
 });
 
+test("project settings edit scoped checks and show their effective source", async (t) => {
+  const { page, api, folder } = await ownerPage(t);
+  const token = await browserToken(page);
+  await api(token, { op: "defaults", id: 2, folder, flag: true });
+  await click(page, "Workspace options");
+  await click(page.locator("#chooser"), "Settings");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("Project checks", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Add check" }).click();
+  await dialog.getByLabel("Command").fill("npm test");
+  await dialog.getByLabel("Path prefix").fill("tests");
+  await click(page, "Save settings");
+  await dialog.waitFor({ state: "hidden" });
+  const share = await api(token, { op: "share", id: 2 });
+  assert.deepEqual(share.checks, [
+    { command: "npm test", directory: "", prefix: "tests", kind: "test" },
+  ]);
+  assert.equal(share.checksActive, true);
+  assert.equal(share.effectiveChecks.length, 1);
+  assert.equal(share.effectiveChecks[0].source, "configured");
+  await click(page, "Workspace options");
+  await click(page.locator("#chooser"), "Settings");
+  await dialog.getByText("Effective checks", { exact: true }).waitFor();
+  assert.match(await dialog.innerText(), /npm test.*Source: configured/is);
+  assert.match(await dialog.innerText(), /Path prefix: tests/is);
+  await dialog.getByLabel("Path prefix").fill("../outside");
+  allowApiFailure(page, "checks", 400);
+  await click(page, "Save settings");
+  await dialog
+    .getByRole("alert")
+    .filter({ hasText: /project-relative/ })
+    .waitFor();
+  assert.equal(
+    (await api(token, { op: "share", id: 2 })).checks[0].prefix,
+    "tests",
+  );
+});
+
 test("workspace settings distinguish the server default and an item override", async (t) => {
   const { page, api } = await ownerPage(t);
   const token = await browserToken(page);
@@ -204,4 +242,37 @@ test("workspace settings distinguish the server default and an item override", a
   await click(page, "Coding tools");
   await page.getByLabel("Run Bash commands").waitFor();
   assert.match(await dialog.innerText(), /Bash.*outside the project/s);
+});
+
+test("run limits inherit into sessions and show a denied first dispatch", async (t) => {
+  const { page, requests } = await ownerPage(t);
+  await click(page, "Settings");
+  await click(page, "Run limits");
+  await page.getByLabel("Maximum requests").fill("2");
+  await page.getByLabel("Active minutes").fill("5");
+  await page.getByLabel("Token threshold").fill("1");
+  await click(page, "Save limits");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await click(page, "Workspace options");
+  await click(page.locator("#chooser"), "Run limits");
+  await page.getByLabel("Maximum requests").waitFor();
+  assert.match(
+    await page.getByRole("dialog").innerText(),
+    /Inherited.*2 requests.*5 active minutes.*1 token/,
+  );
+  await page.keyboard.press("Escape");
+  await page.locator("#prompt").fill("Too large");
+  await click(page, "Send");
+  await page
+    .getByText(/next request would exceed/)
+    .first()
+    .waitFor();
+  assert.equal(requests.length, 0);
+  await page.locator('#actions [data-act="model"]').click();
+  const menu = page.getByRole("menu");
+  await menu.getByText(/Estimated input/).waitFor();
+  const usage = await menu.innerText();
+  assert.match(usage, /0 of 2 requests/);
+  assert.match(usage, /1-token stopping threshold/);
+  assert.match(usage, /Estimated input/);
 });

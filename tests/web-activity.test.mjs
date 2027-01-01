@@ -58,7 +58,70 @@ test("turn review uses only the latest authorised records", async () => {
       assert.equal(review?.evidence, fixture.evidence, fixture.name);
     if (fixture.staticOnly !== undefined)
       assert.equal(review?.staticOnly, fixture.staticOnly, fixture.name);
+    const format = (item) =>
+      `${item.path} · ${item.operation} · ${item.confidence} · ${item.complete ? "complete" : "incomplete"} · ${item.origin}`;
+    assert.deepEqual(
+      review?.changes?.direct.map(format) ?? [],
+      fixture.changeDirect ?? [],
+      fixture.name,
+    );
+    assert.deepEqual(
+      review?.changes?.observed.map(format) ?? [],
+      fixture.changeObserved ?? [],
+      fixture.name,
+    );
+    assert.equal(
+      review?.changes?.incomplete ?? false,
+      fixture.changeIncomplete ?? false,
+      fixture.name,
+    );
+    if (fixture.review) {
+      assert.deepEqual(
+        review.review.map(
+          (item) =>
+            `${item.path}:${item.line} · ${item.rule} · ${item.detail} · ${item.confidence}`,
+        ),
+        fixture.review,
+        fixture.name,
+      );
+    }
+    if (fixture.checks) {
+      assert.deepEqual(
+        review.checks.map(
+          (item) =>
+            `${item.outcome} · ${item.kind} · ${item.source} · ${item.matched}`,
+        ),
+        fixture.checks,
+        fixture.name,
+      );
+    }
   }
+});
+
+test("a review warning stays separate from a successful check", async () => {
+  const fixtures = JSON.parse(await readFile("tests/turn-review.json", "utf8"));
+  const fixture = fixtures.find(
+    (item) => item.name === "structured review warning beside a successful run",
+  );
+  const events = fixture.events.map((event, index) => ({
+    id: index * 2 + 1,
+    author: 0,
+    name: "",
+    text: "",
+    ...event,
+  }));
+  const review = turnReview(
+    { work: true, selected: 3, events, folder: "" },
+    { id: 3, role: 4, active: true, running: false, kind: "session" },
+  );
+  assert.equal(review.failed, false);
+  assert.equal(review.result, "tested");
+  assert.equal(review.incomplete, true);
+  assert.equal(review.review[0].rule, "test.skip");
+  assert.equal(review.review[0].path, "tests/app.test.mjs");
+  assert.equal(review.review[0].line, 12);
+  assert.equal(review.checks[0].source, "configured");
+  assert.equal(review.checks[0].matched, "tests");
 });
 
 const activityFixtures = JSON.parse(

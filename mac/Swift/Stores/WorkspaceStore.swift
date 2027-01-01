@@ -48,6 +48,7 @@ package final class WorkspaceStore {
     package private(set) var busy = false
     package private(set) var gitBusy = false
     private var submitted: [UInt64: String] = [:]
+    package var decisionDrafts: [UInt64: DecisionDraft] = [:]
     private var drafts: [UInt64: Draft] = [:]
     private var pendingSends: [UInt64: PendingSend] = [:]
     package private(set) var navigation = UUID()
@@ -303,6 +304,7 @@ package final class WorkspaceStore {
         messages?.forget(windowID)
         drafts.removeAll()
         pendingSends.removeAll()
+        decisionDrafts.removeAll()
     }
 
     private func restoreConversation(_ state: Snapshot) {
@@ -676,6 +678,10 @@ package final class WorkspaceStore {
                 }
                 if let shareItem, next.place(shareItem.id)?.canShare != true { self.shareItem = nil }
                 if submitted[next.selected] != next.pendingDecision?.id { submitted[next.selected] = nil }
+                decisionDrafts = decisionDrafts.filter { id, draft in
+                    next.place(id)?.needsToolReview == true &&
+                        (id != next.selected || (draft.turn == next.live.turn && draft.id == next.pendingDecision?.id))
+                }
                 let writable = Set(next.rows.filter(\.canKeepDraft).map(\.id))
                 let before = unsentDrafts.count
                 drafts = drafts.filter { id, draft in
@@ -1241,7 +1247,9 @@ package final class WorkspaceStore {
                   source.who == detail?.who, source.revision >= (detail?.revision ?? 0) else {
                 throw ClientError.rejected("The plan or its destination changed. Review it again.")
             }
-            let result = try await api.perform(approval.command)
+            var command = try approval.command
+            if source.supportsDecisions { command.decisions = true }
+            let result = try await api.perform(command)
             guard review.scope == planScope else { return }
             if planPane != nil { closePlan() }
             else if selection != result.id { select(result.id) }
@@ -1386,13 +1394,22 @@ package final class WorkspaceStore {
             !reviewingClose && !busy && offline == nil
     }
 
-    package func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil) async {
+    package func respond(in id: UInt64, to decision: Decision, allow: Bool, text: String = "", turn: String? = nil, custom: Bool = false) async {
         guard let detail, let review = ToolDecisionReview(detail), review.session == id, review.decision == decision,
               review.decision.message.utf8.elementsEqual(decision.message.utf8),
               turn == nil || turn == review.turn, !allow || review.canSubmit, canAnswer(review) else { return }
         await write {
-            _ = try await api.perform(Command.turn("dialog", id: id, turn: review.turn,
-                                                   name: decision.id, flag: allow, text: text))
+            var command = try Command.turn("dialog", id: id, turn: review.turn,
+                                           name: decision.id, flag: allow, text: text)
+            if decision.method == "select" {
+                command.kind = allow ? (custom ? "custom" : "answer") : "skip"
+                command.flag = nil
+            } else if !allow && detail.supportsDecisions {
+                command.kind = "decline"
+                command.text = text
+            }
+            _ = try await api.perform(command)
+            decisionDrafts[id] = nil
             submitted[id] = decision.id
         }
     }
@@ -1404,7 +1421,9 @@ package final class WorkspaceStore {
         }
         let original = selection
         await write {
-            let result = try await api.perform(review.command)
+            var command = try review.command
+            if detail?.supportsDecisions == true { command.decisions = true }
+            let result = try await api.perform(command)
             if selection == original && result.id != selection { select(result.id) }
         }
     }

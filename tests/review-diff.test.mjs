@@ -559,14 +559,18 @@ test("a retried review keeps its activation and cannot be changed into another r
     text: "Review",
     purpose: "inspect",
     review: "changes",
+    decisions: true,
     requestId: "review-request-1",
   };
   const first = await fx.call("prompt", request);
   await fx.done(first.id);
   const count = fx.bodies.length;
+  assert.ok(toolNames(fx.bodies[0]).includes(TOOL));
+  assert.ok(!toolNames(fx.bodies[0]).includes("clarify"));
   assert.equal((await fx.call("prompt", request)).id, first.id);
   for (const change of [
     { review: undefined },
+    { decisions: undefined },
     { purpose: undefined },
     { text: "Other" },
   ])
@@ -582,6 +586,7 @@ test("a retried review keeps its activation and cannot be changed into another r
   await fx.start();
   assert.equal((await fx.call("prompt", request)).id, first.id);
   await fx.apiCall(fx.token, { ...request, review: undefined }, 409);
+  await fx.apiCall(fx.token, { ...request, decisions: false }, 409);
   assert.equal(fx.bodies.length, count + 1);
 });
 

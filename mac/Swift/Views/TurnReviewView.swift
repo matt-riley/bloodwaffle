@@ -7,8 +7,45 @@ struct TurnReviewView: View {
     let result: TurnReview
     let onDisclosure: () -> Void
 
+    private var hasChanges: Bool {
+        !result.changeDirect.isEmpty || !result.changeObserved.isEmpty || result.changeIncomplete
+    }
+
     private var observed: Bool {
         !result.drift.isEmpty || result.run?.paths.isEmpty == false || result.run?.partial == true
+    }
+
+    private var hasDetails: Bool {
+        !result.reports.isEmpty || hasChanges || observed ||
+            !result.checks.isEmpty || !result.review.isEmpty || !result.suggestions.isEmpty
+    }
+
+    private func outcomeLabel(_ value: String) -> String {
+        switch value {
+        case "passed": "Passed"
+        case "failed": "Failed"
+        case "empty": "No tests ran"
+        case "unknown": "Activity unknown"
+        default: value
+        }
+    }
+
+    private func sourceLabel(_ value: String) -> String {
+        value == "configured" ? "configured" : "inferred"
+    }
+
+    private func checkLine(_ item: CheckItem) -> String {
+        let where_ = item.matched.isEmpty
+            ? (item.scope.isEmpty ? "scope project" : "scope \(item.scope)")
+            : "matched path \(item.matched)"
+        return "\(outcomeLabel(item.outcome)) · \(item.kind) · \(item.command) · \(sourceLabel(item.source)) · \(where_)" +
+            (item.reason.isEmpty ? "" : " · \(item.reason)")
+    }
+
+    private func reviewLine(_ item: ReviewItem) -> String {
+        let location = item.path.isEmpty ? "" : " · \(item.path)" + (item.line > 0 ? ":\(item.line)" : "")
+        return "Review warning · \(item.rule)" +
+            (item.detail.isEmpty ? "" : " · \(item.detail)") + location + " · \(item.confidence)"
     }
 
     private var status: String {
@@ -20,8 +57,8 @@ struct TurnReviewView: View {
             labels.append("Static check passed")
             labels.append(
                 result.evidence == "tests"
-                    ? "No behavioural tests for some changes"
-                    : "No behavioural tests"
+                    ? "No confirmed tests for some changes"
+                    : "No confirmed behavioural tests"
             )
         } else if result.result == "static" {
             labels.append("Static check passed")
@@ -38,12 +75,52 @@ struct TurnReviewView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(status)
                     .foregroundStyle(result.failed ? Reading.danger : result.incomplete ? Reading.attention : Reading.secondary)
-                if !result.reports.isEmpty || observed {
+                if hasDetails {
                     DisclosureGroup("Evidence", isExpanded: $expanded) {
                         VStack(alignment: .leading, spacing: 4) {
                             if !result.reports.isEmpty {
                                 Text("Recorded checks").font(textSize.label)
                                 records(result.reports)
+                            }
+                            if !result.checks.isEmpty {
+                                Text("Matched checks").font(textSize.label)
+                                records(result.checks.map(checkLine))
+                            }
+                            if !result.review.isEmpty {
+                                Text("Review warnings").font(textSize.label)
+                                ForEach(result.review) { item in
+                                    Text(verbatim: reviewLine(item))
+                                        .foregroundStyle(Reading.attention).readingCode()
+                                }
+                            }
+                            if !result.suggestions.isEmpty {
+                                Text("Suggested checks").font(textSize.label)
+                                records(result.suggestions.map { item in
+                                    "\(item.kind.isEmpty ? "check" : item.kind) · \(item.command) · \(sourceLabel(item.source))" +
+                                        (item.path.isEmpty ? "" : " · path \(item.path)") +
+                                        (item.reason.isEmpty ? "" : " · \(item.reason)")
+                                })
+                            }
+                            if hasChanges {
+                                Text("Changes").font(textSize.label)
+                                if !result.changeDirect.isEmpty {
+                                    Text("Edited by a tool")
+                                    records(result.changeDirect.map { item in
+                                        "\(item.path) · \(item.operation) · \(item.confidence)" +
+                                            (item.complete ? "" : " · incomplete")
+                                    })
+                                }
+                                if !result.changeObserved.isEmpty {
+                                    Text("Observed during commands")
+                                    records(result.changeObserved.map { item in
+                                        "observed · \(item.path) · \(item.operation) · \(item.confidence)" +
+                                            (item.complete ? "" : " · incomplete")
+                                    })
+                                }
+                                if result.changeIncomplete {
+                                    Text("Change record incomplete. Some paths or observations may be missing or uncertain.")
+                                        .foregroundStyle(Reading.attention)
+                                }
                             }
                             if observed {
                                 Text("Observed activity").font(textSize.label)

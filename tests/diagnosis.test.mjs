@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -695,4 +695,111 @@ test("steer and fresh follow-up reset diagnosis state", async (t) => {
   for (const n of notes) {
     assert.doesNotMatch(n, /Diagnosis note:/);
   }
+});
+
+test("change summaries separate direct edits from command observations", async (t) => {
+  let step = 0;
+  const modelBodies = [];
+  const fx = await agent(t, {
+    respond(body) {
+      step += 1;
+      modelBodies.push(body);
+      if (step === 1)
+        return {
+          calls: [
+            { name: "read", args: { path: "README.md" } },
+            {
+              name: "write",
+              args: { path: "notes.md", content: "note body\n" },
+            },
+            {
+              name: "write",
+              args: {
+                path: "src/app.mjs",
+                content: "export const value = 1;\n",
+              },
+            },
+          ],
+        };
+      if (step === 2)
+        return {
+          calls: [
+            {
+              name: "bash",
+              args: { command: "printf 'observed\\n' > README.md" },
+            },
+          ],
+        };
+      return { text: "Done." };
+    },
+  });
+  await writeFile(join(fx.folder, "README.md"), "before\n");
+  await mkdir(join(fx.folder, "src"), { recursive: true });
+  await fx.call("coding", {
+    id: 2,
+    coding: { own: true, read: true, write: true, edit: true, bash: true },
+  });
+  const started = await fx.call("prompt", { id: 2, text: "Change files" });
+  const state = await doneWithApprovals(fx, started.id);
+  const changes = state.events.filter((event) => event.kind === "changes");
+  assert.equal(changes.length, 1);
+  const event = changes[0];
+  const detail = JSON.parse(event.detail);
+  const direct = detail.direct.map((item) => item.path).sort();
+  assert.deepEqual(direct, ["notes.md", "src/app.mjs"]);
+  for (const entry of detail.direct) {
+    assert.equal(entry.operation, "created");
+    assert.equal(entry.origin, "tool");
+    assert.equal(entry.confidence, "high");
+    assert.equal(entry.complete, true);
+    assert.equal(entry.before, "missing");
+    assert.ok(entry.current && entry.revision);
+  }
+  assert.equal(detail.observed.length, 1);
+  const observed = detail.observed[0];
+  assert.equal(observed.path, "README.md");
+  assert.equal(observed.operation, "modified");
+  assert.equal(observed.origin, "observed");
+  assert.equal(observed.confidence, "possible");
+  assert.equal(observed.complete, true);
+  assert.ok(observed.before !== observed.current);
+  assert.match(event.text, /Edited · created · "notes.md"/);
+  assert.match(
+    event.text,
+    /Observed during command · modified · observed · "README.md"/,
+  );
+  assert(
+    !event.text.includes("note body") && !event.detail.includes("note body"),
+  );
+  assert(!event.text.includes("observed\\n"));
+  const saved = await until(async () => {
+    try {
+      const stored = JSON.parse(
+        await readFile(join(fx.dir, "site.json"), "utf8"),
+      );
+      return stored.places
+        .find((place) => place.id === started.id)
+        ?.events.find((item) => item.kind === "changes");
+    } catch {
+      return null;
+    }
+  });
+  assert.equal(saved.detail, event.detail);
+  assert.equal(saved.text, event.text);
+  // A later read-only turn never appends a change summary.
+  let readOnly = 0;
+  const second = await agent(t, {
+    respond() {
+      readOnly += 1;
+      return { text: "Answer only." };
+    },
+  });
+  const readTurn = await second.call("prompt", {
+    id: 2,
+    text: "Explain something",
+  });
+  const secondState = await second.done(readTurn.id);
+  assert(!secondState.events.some((item) => item.kind === "changes"));
+  assert(readOnly >= 1);
+  assert(modelBodies.length >= 2);
 });
