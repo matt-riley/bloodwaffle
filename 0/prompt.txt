@@ -1,0 +1,99 @@
+[214] tool exec call: store("append",`async(path,body)=>{const r=await tools.exec_command({cmd:"cat >> "+path+" <<'__BW141_END__'\\n"+body.trimEnd()+"\\n__BW141_END__\\n",workdir:load('path')});if(r.exit_code||r.output)text(r)}`);await eval(load("append"))("tests/browser/onboarding.test.mjs",String.raw`
+test("invitation landing waits for consent and shows only the directly shared destination", async t=>{
+  const { base,call,api }=await agent(t);
+  const {id}=await call("create",{id:2,kind:"session",name:"Shared decisions"});
+  for(const [role,name] of [[1,"Viewer"],[2,"Participant"]]){
+    const page=await newPage(t,{viewport:{width:320,height:568}});
+    page.setDefaultTimeout(5000);
+    const invite=await call("invite",{id,role});
+    const joins=[];
+    page.on("request",r=>{if(r.url().endsWith("/api")&&r.postDataJSON().op==="join")joins.push("join")});
+    await page.goto(base+"/#invite="+invite.token);
+    const field=page.getByLabel("Your name");
+    await field.waitFor();
+    assert.equal(page.url(),base+"/");
+    assert(await field.evaluate(el=>document.activeElement===el));
+    const gate=await page.locator("#gate").innerText();
+    assert.match(gate,/coding agent/);
+    assert(gate.includes(new URL(base).host));
+    assert(!gate.includes(invite.token));
+    assert.deepEqual(joins,[]);
+    await field.fill("Guest");
+    await click(page,"Accept invitation");
+    await page.locator("#currentPlace").waitFor();
+    assert.deepEqual(joins,["join"]);
+    const transcript=await page.locator("#transcript").innerText();
+    assert.match(transcript,new RegExp("Guest · "+name));
+    assert.match(transcript,/Shared decisions/);
+    assert.doesNotMatch(transcript,/Workspace|Global|model connected|Set up/);
+    assert.equal(await btn(page,"Add provider").count(),0);
+    if(role===1){
+      assert(!transcript.includes("Start the conversation"));
+      assert(await page.locator("#prompt").isHidden());
+      assert.equal(await btn(page,"Request a run").count(),0);
+    }else{
+      await click(page,"Message team");
+      await btn(page,"Request a run").waitFor();
+    }
+  }
+});
+
+test("resuming a session lists only the latest accessible items in this space",async t=>{
+  const {base,call,api}=await agent(t);
+  const invite=await call("invite",{id:2,role:2});
+  const guest=await api("",{op:"join",token:invite.token,name:"Ada"});
+  for(const name of ["Early","Review","Ship","Notify"]){
+    await call("create",{id:2,kind:"session",name});
+  }
+  await call("create",{id:2,kind:"session",name:"Private report",flag:true});
+  const page=await newPage(t);
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(tok=>localStorage.setItem("bloodwaffle.auth",tok),guest.token);
+  await page.goto(base+"/#2");
+  const recent=page.getByRole("navigation",{name:"Recent sessions"});
+  await recent.waitFor();
+  assert.deepEqual(await recent.getByRole('link').allTextContents(),["Notify","Ship","Review"]);
+  await page.locator("#prompt").fill("Team draft");
+  await recent.getByRole("link",{name:"Resume Ship"}).click();
+  await page.locator("#transcript").waitFor();
+  assert.equal(await page.locator("#currentPlace").textContent(),"Ship");
+  assert.equal(await page.getByText("Private report").count(),0);
+  await page.goBack();
+  await recent.waitFor();
+  assert.equal(await page.locator("#prompt").inputValue(),"Team draft");
+});
+`);await eval(load("webTest"))("invite05red","","onboarding".split(' '),['chromium']);await eval(load('sh'))(`tail -8 ../entrymac05pre.log |cut -c1-168;sed -n '5741,5768p' web/app.js;rg -n 'Guest|no new|no access|private|expired|Invalid' src/*blood|rg -i 'sign-in|invite|link|join|used'|head -14`)
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c732-e54e-7422-b2ba-5a56941d9634
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "export PATH=\"$HOME/.local/share/mise/installs/node/24/bin:$HOME/.local/share/mise/installs/github-anomalyco-blood/0.0.28:$PATH\"; cd .; export BW_BINARY=/private/tmp/bw141/base05/bloodwaffle BW_WEB=$PWD/web; node scripts/assets.mjs && for e in chromium;do BW_BROWSER=$e node --test --test-concurrency=2 tests/browser/onboarding.test.mjs > ../invite05red-$e.log 2>&1 || { tail -26 ../invite05red-$e.log|cut -c1-172; exit 1; };tail -9 ../invite05red-$e.log;done"
+  ],
+  "cwd": "/private/tmp/bw141/layers",
+  "environment_id": "local",
+  "justification": "May I use local Blood and Swift caches, disposable loopback test servers and test browsers to validate batch 05?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
