@@ -128,6 +128,8 @@ struct Job {
     drift: str = ""
     planVersion: u64 = 0
     revisePlan: bool = false
+    task: SkillTask = SkillTask {}
+    skills: SkillShortlist = SkillShortlist {}
     gate: Verification = Verification {}
     shellStart: Sample = Sample {}
     shellReady: bool = false
@@ -324,7 +326,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     let input = prepare_attachments(rt, who, a)?
     // Shared requests and plan drafts must match the text reviewed by the approver.
     let expansion = if a.op == "approve-plan" || a.op == "approve" {
-        Expansion { text: prompt.clone() }
+        Expansion { text: prompt.clone(), task: prompt.clone() }
     } else { expand_prompt(opts, rt.cfg.dir, prompt, input.documentTokens) }
     input.message.text = "$planPrefix${expansion.text}${input.message.text}"
     if !expansion.label.is_empty() {
@@ -380,6 +382,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     let jev = JevRun { epoch:rt.scans.epoch, enabled:a.jevClient && a.op == "prompt" && purpose == .Code &&
         jev_access(rt.db, id, rt.cfg).direct }
     rt.jobs.push_linear(Job { id, turn, who, login, purpose, model, decisions:a.decisions, error, jev, recovery, baseline, inspection, planVersion, activeFrom, revisePlan: planning && doc != 0,
+        task: SkillTask { latest: expansion.task, earlier: planPrefix },
         limits: opts.limits, started: rt.uptime, children: Vec.new_linear<std.sys.IoChild>() })
     rt.revision += 1
     row_changed(mut rt, id)
@@ -1003,7 +1006,20 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
         job.offeredClarification = can_clarify(job, opts) && job.round + job.jevAttempts + 1 < job.limits.requests
     }
     opts.clarify = job.offeredClarification && supports_clarification(job, opts)
-    if opts.trusted { add_instructions(mut opts, cfg.dir)? }
+    // Resolve the command once, against current project trust at delivery.
+    // The transcript keeps the user's text. The private history must match
+    // the transmitted bytes even if a template changes while the model runs.
+    let expansions: Vec<Expansion> = []
+    for item in job.sending {
+        let raw = strip_inspect_command(place.events[item.at].text) ?? place.events[item.at].text.clone()
+        expansions.push(expand_prompt(opts, cfg.dir, raw, []))
+    }
+    if !expansions.is_empty() {
+        let texts: Vec<str> = []
+        for item in expansions { texts.push(item.task.clone()) }
+        steer_task(mut job.task, std.text.join(texts, "\n"))
+    }
+    if opts.trusted { add_instructions(mut opts, cfg.dir, job.task, mut job.skills)? } else { job.skills = SkillShortlist {} }
     if !job.recovery.is_empty() { opts.instructions.push("\n${job.recovery}") }
     if !job.drift.is_empty() && opts.coding.read { opts.instructions.push("\n${job.drift}") }
     let history = place.conversation.len()
@@ -1016,14 +1032,9 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
         fail conflict("The model request changed while waiting to retry. Review the current settings and instructions.")
     }
     job.retryInputs = inputs
-    // Resolve the command once, against current project trust at delivery.
-    // The transcript keeps the user's text. The private history must match
-    // the transmitted bytes even if a template changes while the model runs.
-    for item in job.sending {
-        let raw = strip_inspect_command(place.events[item.at].text) ?? place.events[item.at].text.clone()
-        let expansion = expand_prompt(opts, cfg.dir, raw, [])
-        place.events[item.at].detail = expansion.label.clone()
-        job.prepared.push(expansion.text.clone())
+    for n in 0..expansions.len() {
+        place.events[job.sending[n].at].detail = expansions[n].label.clone()
+        job.prepared.push(expansions[n].text.clone())
     }
     append_inputs(mut place, job.prepared)
     if !job.reminder.is_empty() {
@@ -1125,6 +1136,7 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
         job.diagnosis = Diagnosis {}
     } else if job.round > 0 && job.tools.is_empty() && job.reminder.is_empty() && !job.follow.is_empty() {
         job.sending = std.mem.take(mut job.follow)
+        job.task = SkillTask {}
         job.activeFrom = db.places[i].conversation.len()
         job.compact = false
         job.diagnosis = Diagnosis {}
