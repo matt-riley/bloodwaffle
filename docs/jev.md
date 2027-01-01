@@ -43,12 +43,12 @@ Direct questions, reviewed specialist actions and each automatic category have i
 
 The first delivery ships direct questions. The following specialist and automatic consumers stay unavailable until their separate rollout in Agent 04B. Disabled controls show which features the server supports. The deterministic test build simulates these four version 1 contracts.
 
-| Category | Trigger | Only permitted inputs |
-| --- | --- | --- |
-| Skill ranking | Matching candidate skills | Up to 1,024 bytes from the initiating person's own task and 2–30 skill IDs and descriptions |
-| Failure triage | Failed local check | Check family, exit category, revision status and up to 2,000 bytes of diagnostic text |
-| Completion claims | Checking a proposed conclusion | Up to 2,048 bytes of the passage and its evidence status |
-| Context ranking | Choosing optional context | Up to 1,024 bytes from the initiating person's task and 2–8 observation IDs and descriptions |
+| Category | Disclosure shown by the server |
+| --- | --- |
+| Skill ranking | When matching skills, send up to 1024 bytes of your task and 2–30 skill names and descriptions. Ask which fits best. |
+| Failure triage | After a failed local check, send its family, exit category, revision status and up to 2000 bytes of diagnostic text. Ask for the likely cause. |
+| Completion claims | When checking a completion claim, send up to 2048 bytes of the passage and its evidence status. Ask about a pass, a verification gap and remote success. |
+| Context ranking | When selecting context, send up to 1024 bytes of your task and 2–8 observation IDs and descriptions. Ask which observations are relevant. |
 
 Candidate descriptions are limited to 256 bytes each. The server supplies fixed questions. Attachments, shared requests, plans, slash commands, legacy clients and stale policies cannot start automation. Later steering and follow-ups revoke the turn's automatic access. A model cannot override a purpose or construct an automatic payload. A specialist action requires an explicit scope and a separate **Send once** review. An isolated snapshot has its own admission and no coding-model continuation.
 

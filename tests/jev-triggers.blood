@@ -2,7 +2,14 @@ namespace bloodwaffle
 
 // Linked only into the isolated loopback fixture. No HTTP operation can
 // choose a category, supply fragments of its state or mark an action reviewed.
-fn simulated_jev(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u64) -> bool needs { Native } {
+fn jev_consumers() -> Vec<str> { ["skills", "failure", "claims", "context", "specialist"] }
+
+fn jev_snapshot(request: Action) -> Option<JevSelection> {
+    if request.name == "fixture-snapshot" { return .Some(JevSelection { action:"snapshot", scope:"plan" }) }
+    .None
+}
+
+fn run_jev_consumers(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, now: u64) -> bool needs { Native } {
     if job.round != 0 || !jev_idle(job) { return false }
     let task = jev_task(db.places[i], job)
     if task.is_empty() { return false }
@@ -15,8 +22,8 @@ fn simulated_jev(mut db: Site, i: u64, mut job: Job, cfg: Config, epoch: u64, no
     if offer_jev(mut db, i, mut job, cfg, epoch, now, .Failure("test", "nonzero", "same", "fixture-only failure excerpt")) { return true }
     if offer_jev(mut db, i, mut job, cfg, epoch, now, .Claims("fixture-only conclusion", "unchecked")) { return true }
     if offer_jev(mut db, i, mut job, cfg, epoch, now, .Context(items)) { return true }
-    if !task.starts_with("Specialist") || job.jev.fixtureReview { return false }
-    job.jev.fixtureReview = true
+    if !task.starts_with("Specialist") || job.jev.offered.contains("specialist") { return false }
+    job.jev.offered.push("specialist")
     let action = JevSelection { action:"selected", scope:"review" }
     let request = r#"{"state":"fixture-only reviewed selection","questions":{"appears":{"type":"noul","instructions":"Is it clear?"}}}"#
     offer_specialist(db, mut job, cfg, epoch, now, action, request)

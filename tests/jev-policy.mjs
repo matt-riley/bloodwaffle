@@ -62,6 +62,15 @@ test("Jev binds automatic, specialist and direct requests to one turn and one si
     (await call("create", { id, kind: "session", name: "Jev policy" })).id;
   const id = await session();
   const state = (idToRead = id) => call("state", { id: idToRead });
+  const { catalog } = (await state()).jev;
+  assert.deepEqual(
+    catalog.map((entry) => entry.key),
+    categories,
+  );
+  const guide = await readFile("docs/jev.md", "utf8");
+  for (const { title, disclosure } of catalog) {
+    assert.ok(guide.includes(`| ${title} | ${disclosure} |`), title);
+  }
   const setting = async (jev) => {
     const s = await state(2);
     return {
