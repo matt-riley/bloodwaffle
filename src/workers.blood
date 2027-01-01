@@ -85,6 +85,9 @@ struct Job {
     retryInputs: str = ""
     refitUsed: bool = false
     compact: bool = false
+    ceiling: u64 = 0
+    // The project of the request that carries a queued change of task.
+    taskFolder: str = ""
     activeFrom: u64 = 0
     flow: Flow = Flow {}
     uptime: u64 = 0
@@ -360,17 +363,19 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
         i = db.places.len()
         id = insert_place(mut db, who, move new)
     }
+    let was_planning = db.places[i].plan.active
     if planning && !db.places[i].plan.active { db.places[i].plan = Plan { active: true, folder: opts.folder.clone() } }
     if a.op == "approve" {
         settle_request(mut db.places[i], request, "approved")
+        input.message.origin = db.places[i].events[request].id
         let _ = append_event(mut db, i, "notice", who, name, "Approved the request to run the agent.", now)
     } else if a.op == "approve-plan" {
         db.places[i].plan = Plan {}
-        let _ = append_event(mut db, i, "notice", who, name, "Approved plan version ${a.version} for implementation.", now)
+        input.message.origin = append_event(mut db, i, "notice", who, name, "Approved plan version ${a.version} for implementation.", now)
     } else {
         if a.model is .Some(selected) { db.places[i].model = selected.clone() }
         if a.thinking is .Some(level) { db.places[i].thinking = level.clone() }
-        let _ = append_event(mut db, i, "prompt", who, name, a.text, now, input.label, if purpose == .Inspect { "inspect" } else { "" })
+        input.message.origin = append_event(mut db, i, "prompt", who, name, a.text, now, input.label, if purpose == .Inspect { "inspect" } else { "" })
     }
     let recovery = db.places[i].recovery.clone()
     let baseline = db.places[i].baseline.clone()
@@ -381,6 +386,14 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     db.places[i].journal = TurnJournal { active: true }
     db.places[i].usage = Usage { session: db.places[i].usage.session.clone(), run: .Some(RunStatus { limits: opts.limits }) }
     db.places[i].lastRun = RunFiles { folder: opts.folder.clone() }
+    if a.op == "approve-plan" {
+        approve_task(mut db.places[i], input.message.origin, opts.folder, a.subject, a.version, now)
+    } else {
+        // Revising an open plan or discussing it stays within its task.
+        let origin = input.message.origin
+        let raw = if a.op == "approve" { rt.db.places[i].events[request].text.clone() } else { a.text.clone() }
+        continue_task(mut db.places[i], origin, db.next, raw, opts.folder, planning && !was_planning, now)
+    }
     let activeFrom = db.places[i].conversation.len()
     db.places[i].conversation.push(input.message)
     db.places[i].running = true
@@ -826,8 +839,11 @@ fn set_delivery(mut p: Place, at: u64, status: str) {
     p.eventVersion += 1
 }
 
-fn append_inputs(mut p: Place, prepared: Vec<str>) {
-    for text in prepared { p.conversation.push(Message { role: "user", text: text.clone() }) }
+// Each prepared text belongs to the queued event in the same position.
+fn append_inputs(mut p: Place, prepared: Vec<str>, sending: Vec<QueuedInput>) {
+    for n in 0..prepared.len() {
+        p.conversation.push(Message { role: "user", text: prepared[n].clone(), origin: p.events[sending[n].at].id })
+    }
 }
 
 // A collaborator can lose access while their instructions are queued.
@@ -925,10 +941,12 @@ fn receive_model(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64) -> b
 fn complete_response(mut db: Site, i: u64, mut job: Job, cfg: Config, now: u64, verdict: Verdict) -> bool needs { std.sys.Fs } {
     // A complete provider reply confirms the queued inputs made it into
     // this request. Earlier failures leave them out of future model history.
-    append_inputs(mut db.places[i], job.prepared)
+    confirm_task(mut db.places[i], job.sending, job.taskFolder, now)
+    append_inputs(mut db.places[i], job.prepared, job.sending)
     job.prepared.clear()
     for item in job.sending { set_delivery(mut db.places[i], item.at, "sent") }
     job.sending.clear()
+    confirm_sources(mut db.places[i], job.flow.origins, job.who, now)
     // Messages must replay exactly the input that preceded signed blocks.
     // Keep verification context private and append-only for that adapter.
     let preserve = job.model.api == "anthropic-messages"
@@ -1016,7 +1034,7 @@ fn mark_unsent(mut place: Place, sending: Vec<QueuedInput>) {
 
 // A handle is the boundary between local failure and uncertain delivery.
 // Always remove the temporary request inputs from the saved conversation.
-fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Config, role: u64, retrying: bool) -> i32
+fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Config, role: u64, retrying: bool, recall: Continuity) -> i32
     needs { Native, HostControl, std.sys.Fs } fails { Problem } {
     // Retries compare the original payload. Messages signatures also bind the
     // tool list through a tool continuation. Still enforce live authority and
@@ -1056,7 +1074,7 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
         place.events[job.sending[n].at].detail = expansions[n].label.clone()
         job.prepared.push(expansions[n].text.clone())
     }
-    append_inputs(mut place, job.prepared)
+    append_inputs(mut place, job.prepared, job.sending)
     if !job.reminder.is_empty() {
         place.conversation.push(Message { role: "user", text: job.reminder.clone() })
     }
@@ -1065,7 +1083,7 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     }
     for input in job.decisionInputs { place.conversation[input.result].text = input.text.clone() }
     if !job.jev.answer.is_empty() { place.conversation[job.jev.resultIndex].text = job.jev.answer.clone() }
-    let result = try request_model(mut job, mut place.usage, opts, place.conversation)
+    let result = try request_model(mut job, mut place.usage, opts, place.conversation, recall)
     place.conversation.truncate(history)
     match result {
         .Ok(handle) => handle
@@ -1184,7 +1202,10 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     }
     opts.askJev = !job.jev.sent && jev_available(db, job, cfg, scans.epoch, now)
     let role = access(db, job.who, job.id)
-    match try dispatch_model(mut db.places[i], mut job, move opts, cfg, role, retrying) {
+    // Select from current access and project settings for every request.
+    let recall = continuity(db, i, job, opts.folder)
+    job.taskFolder = opts.folder.clone()
+    match try dispatch_model(mut db.places[i], mut job, move opts, cfg, role, retrying, recall) {
         .Ok(handle) => {
             job.decisionInputs.clear()
             job.humanInput = ""

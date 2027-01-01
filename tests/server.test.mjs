@@ -5786,7 +5786,31 @@ test("context budgeting preserves recent prompts and complete tool pairs without
     assert.deepEqual(results, calls);
   }
   const last = seen.at(-1).messages;
+  // The first turn leaves ordinary history. While there is room, its prompt
+  // appears once, inside the attributed quote.
+  assert(seen[0].messages.some((m) => m.content === "First prompt"));
+  assert(JSON.stringify(seen[1]).includes('"read_1"'));
+  const quoting = seen.at(-2).messages;
+  assert(!JSON.stringify(quoting).includes('"read_1"'));
+  const first = state.events.find((e) => e.text === "First prompt").id;
+  const mentions = quoting.filter((m) =>
+    JSON.stringify(m).includes("First prompt"),
+  );
+  assert.equal(mentions.length, 1);
+  assert(mentions[0].content.startsWith("[Earlier messages from people"));
+  assert.equal(mentions[0].content.split("First prompt").length, 2);
+  assert(
+    mentions[0].content.includes(
+      `Task as first requested, event ${first}, person 1:\n> First prompt`,
+    ),
+  );
+  // The large result then takes all the room, so the quote gives way to it.
   assert(!JSON.stringify(last).includes("First prompt"));
+  assert(!JSON.stringify(last).includes('"read_1"'));
+  assert.equal(
+    state.usage.recall.sources.find((s) => s.event === first).state,
+    "omitted",
+  );
   assert.match(last[0].content, /omitted/i);
   assert.match(last.find((m) => m.role === "tool").content, /shortened/i);
   assert.equal(last.filter((m) => m.role === "tool").length, 2);

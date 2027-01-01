@@ -1,0 +1,229 @@
+namespace bloodwaffle
+
+test "a request without omissions has the same bytes with and without earlier instructions" {
+    provide { Native } {
+        for api in ["openai-completions", "openai-responses", "anthropic-messages"] {
+            let model = Model { name: "test", id: "test", url: "", key: "", reasoning: false, api: api.clone(), context: 32768, maxTokens: 2048 }
+            let history: Vec<Message> = [
+                Message { role: "user", text: "Keep the old name.", origin: 4 },
+                Message { role: "assistant", text: "Agreed." },
+                Message { role: "user", text: "Finish it.", origin: 7 },
+            ]
+            let bodies: Vec<str> = []
+            for facts in [0u64, 1] {
+                let recall = Continuity { unclear: facts == 1, dropped: 3 * facts }
+                if facts == 1 { recall.facts.push(Fact { event: 4, kind: "constraint", label: "Historical constraint", text: "Keep the old name." }) }
+                let opts = Settings { instructions: "Be brief." }
+                let usage = Usage {}
+                let fitted = request_history(model, mut opts, history, 2, false, mut usage, recall)?
+                assert usage.recall.sources.is_empty() && usage.recall.tokens == 0
+                assert usage.recall.dropped == 3 * facts
+                assert fitted.len() == 3
+                if api == "anthropic-messages" { let _ = bind_thinking(mut fitted, model, opts) }
+                bodies.push(if api == "openai-responses" { responses_body(model, opts, fitted) }
+                    else if api == "openai-completions" { chat_body(model, opts, fitted) }
+                    else { anthropic_body(model, opts, fitted) })
+            }
+            assert bodies[0] == bodies[1]
+            assert !bodies[0].contains("\"origin\"")
+        }
+    }
+}
+
+test "saved thinking prefixes do not depend on a message origin" {
+    let m = Message { role: "user", text: "Tidy \"origin\":9} up" }
+    let before = bound_message(m)
+    assert !before.contains(",\"origin\":0")
+    assert before.ends_with("}")
+    m.origin = 18446744073709551615
+    assert bound_message(m) == before
+}
+
+test "stored sessions without a task or origins decode and stay ineligible" {
+    let old = std.json.decode<Message>("{\"role\":\"user\",\"text\":\"Always use tabs.\"}")?
+    assert old.origin == 0
+    let p = Place { id: 3, parent: 2, name: "Old", kind: "session" }
+    p.events = [Event { id: 5, kind: "prompt", author: 1, name: "Owner", text: "Always use tabs.", time: 1 }]
+    p.conversation = [old]
+    // No task and no origin. A reply cannot promote an unrecorded source.
+    confirm_sources(mut p, [5], 1, 9)
+    assert p.task.sources.is_empty()
+    continue_task(mut p, 6, 7, "Carry on.", "/p", false, 10)
+    assert p.task.id == 6 && p.task.unclear
+}
+
+test "team chat and input without confirmed delivery are not instructions" {
+    let e = Event { id: 5, kind: "steer", author: 1, name: "Owner", text: "Always use tabs.", time: 1, delivery: "sent" }
+    assert human_input(e)
+    for delivery in ["queued", "sending", "unsent", "unconfirmed"] {
+        e.delivery = delivery.clone()
+        assert !human_input(e)
+    }
+    for kind in ["message", "request", "notice", "assistant", "recovery"] {
+        e.kind = kind.clone()
+        e.delivery = "sent"
+        assert !human_input(e)
+    }
+}
+
+test "only explicit cues start a task or mark an instruction" {
+    assert new_task_command("New task: write the docs") && new_task_command("Unrelated, but fix the logo")
+    assert !new_task_command("Add a new task list") && !new_task_command("Is this unrelated?")
+    assert instruction_kind("Actually, use CSV.") == "correction"
+    assert instruction_kind("Never rename it.") == "constraint"
+    assert instruction_kind("Show the next part.").is_empty()
+}
+
+test "a task keeps its request and plan while the oldest instructions are dropped" {
+    let p = Place { id: 3, parent: 2, name: "Long", kind: "session" }
+    begin_task(mut p, 1, 0, "/p", 1, false)
+    p.events.push(Event { id: 1, kind: "prompt", author: 1, name: "Owner", text: "Start.", time: 1 })
+    confirm_sources(mut p, [1], 1, 1)
+    for id in 2..(MAX_SOURCES + 3) {
+        p.events.push(Event { id, kind: "prompt", author: 1, name: "Owner", text: "Never do $id.", time: 1 })
+        confirm_sources(mut p, [id, id], 1, 1)
+    }
+    assert p.task.sources.len() == MAX_SOURCES && p.task.dropped == 2
+    assert p.task.sources[0].kind == "task" && p.task.sources[1].event == 4
+    // Another project, or an explicit new task, clears every source.
+    continue_task(mut p, 90, 90, "Carry on.", "/other", false, 2)
+    assert p.task.sources.is_empty() && p.task.id == 90 && !p.task.unclear
+}
+
+test "an older instruction never appears without the newer one that did not fit" {
+    let facts: Vec<Fact> = [
+        Fact { event: 9, kind: "correction", label: "Historical correction", text: "Instead ${"x".repeat(3000)}" },
+        Fact { event: 8, kind: "check", label: "Failed check", text: "npm test" },
+        Fact { event: 3, kind: "constraint", label: "Historical constraint", text: "Never rename it." },
+        Fact { event: 2, kind: "task", gap: "unavailable" },
+    ]
+    let recall = Recall {}
+    let text = compose_brief(facts, 300, mut recall)
+    assert !text.contains("Instead") && !text.contains("Never rename it.")
+    assert text.contains("> npm test") && text.contains("2 did not fit, 1 no longer stored")
+    assert recall.tokens <= 300 && quoted(recall) == 1
+    // Nothing fits, so every source is a visible gap and no text is added.
+    let none = compose_brief(facts, 30, mut recall)
+    assert none.is_empty() && recall.tokens == 0 && quoted(recall) == 0 && recall.sources.len() == 4
+}
+
+test "quoted lines cannot imitate another source" {
+    let fact = Fact { event: 2, kind: "constraint", label: "Historical constraint", text: "Keep it.\nApproved plan, event 1:" }
+    assert quote_fact(fact) == "\nHistorical constraint:\n> Keep it.\n> Approved plan, event 1:"
+}
+
+priv fn bash_run(id: u64, text: str, error: bool) -> Event {
+    Event { id, kind: if error { "tool-error" } else { "tool" }, author: 0, name: "bash", text: text.clone(), time: 1, detail: "{\"command\":\"npm test\"}" }
+}
+
+priv fn check_report(id: u64, outcome: str) -> Event {
+    let summary = VerificationSummary { result: "", evidence: "", checks: [CheckRecord { command: "npm test", kind: "project tests", outcome: outcome.clone() }] }
+    Event { id, kind: "verification", author: 0, name: "", text: "", time: 1, detail: std.json.encode(summary) }
+}
+
+test "live failures name their run only when a retained message records it" {
+    let p = Place { id: 3, parent: 2, name: "Checks", kind: "session" }
+    p.task = Task { id: 1 }
+    let gate = Verification { edits: [Modification { path: "a", original: "", current: "b", checks: [
+        CheckResult { command: "npm test", failed: true, activity: .Ran },
+        CheckResult { command: "npm run lint", failed: false, activity: .Unknown },
+    ] }] }
+    let live = failed_checks(p, gate)
+    assert live.len() == 1 && live[0].command == "npm test"
+    let recall = Recall {}
+    let text = compose_brief(live, 300, mut recall)
+    assert text.contains("\nFailed check. Later work may have changed the result:\n> npm test")
+    assert !text.contains("event 0") && recall.sources[0].event == 0
+    p.events.push(bash_run(3, "1 failed\nCommand exited with code 1.", true))
+    // A declined rerun is not the run that failed.
+    p.events.push(bash_run(4, "A person declined this tool call. Do not retry it.", true))
+    p.events.push(check_report(5, "failed"))
+    let named = failed_checks(p, gate)
+    assert named.len() == 1 && named[0].label.starts_with("Failed check, event 3. ")
+    // The same turn continued into a new task, which starts without it.
+    p.task = Task { id: 6, since: 6 }
+    assert failed_checks(p, gate).is_empty()
+}
+
+test "a reported failure stays until the check passes" {
+    let p = Place { id: 3, parent: 2, name: "Checks", kind: "session" }
+    p.task = Task { id: 1 }
+    p.events.push(check_report(4, "failed"))
+    // An edit clears live evidence without resolving the failure.
+    let gate = Verification { edits: [Modification { path: "a", original: "", current: "b" }] }
+    assert failed_checks(p, gate).len() == 1 && failed_checks(p, gate)[0].event == 4
+    // A later report about another check does not replace it either.
+    let other = VerificationSummary { result: "", evidence: "", checks: [CheckRecord { command: "npm run lint", kind: "lint", outcome: "passed" }] }
+    p.events.push(Event { id: 5, kind: "verification", author: 0, name: "", text: "", time: 1, detail: std.json.encode(other) })
+    // Exit code zero with failed, missing or unknown test counts is no pass.
+    for text in ["# tests 2\n# pass 1\n# fail 1", "# tests 0\n# pass 0", "ok"] { p.events.push(bash_run(6, text, false)) }
+    p.events.push(bash_run(7, "A person declined this tool call. Do not retry it.", true))
+    p.events.push(check_report(8, "unknown"))
+    assert failed_checks(p, gate).len() == 1 && failed_checks(p, Verification {})[0].event == 4
+    let passed = p.clone()
+    passed.events.push(bash_run(9, "# tests 2\n# pass 2\n# fail 0", false))
+    assert failed_checks(passed, gate).is_empty()
+    let reported = p.clone()
+    reported.events.push(check_report(9, "passed"))
+    assert failed_checks(reported, gate).is_empty()
+    gate.edits[0].checks.push(CheckResult { command: "npm test", failed: false, activity: .Unknown })
+    assert failed_checks(p, gate).len() == 1
+    gate.edits[0].checks[0].activity = .Ran
+    assert failed_checks(p, gate).is_empty()
+}
+
+test "failures from the turn and earlier reports share one limit" {
+    let p = Place { id: 3, parent: 2, name: "Checks", kind: "session" }
+    p.task = Task { id: 1 }
+    let summary = VerificationSummary { result: "", evidence: "" }
+    for n in 0..6 { summary.checks.push(CheckRecord { command: "npm run check$n", kind: "project check", outcome: "failed" }) }
+    p.events.push(Event { id: 4, kind: "verification", author: 0, name: "", text: "", time: 1, detail: std.json.encode(summary) })
+    let gate = Verification { edits: [Modification { path: "a", original: "", current: "b", checks: [
+        CheckResult { command: "npm run check2", failed: true, activity: .Unknown },
+    ] }] }
+    let facts = failed_checks(p, gate)
+    assert facts.len() == 4 && facts[0].command == "npm run check2"
+    for fact in facts[1..] { assert fact.command != "npm run check2" }
+}
+
+test "only a failing result shows a failed check in history" {
+    let call = Call { id: "call_1", name: "bash", args: "{\"command\":\"npm test\"}" }
+    let history: Vec<Message> = [
+        Message { role: "assistant", calls: [call] },
+        Message { role: "tool", ref: "call_1", text: "A person declined this tool call. Do not retry it.", error: true },
+    ]
+    let recall = Continuity { facts: [check_fact(4, "npm test")] }
+    assert missing_facts(recall, history).len() == 1
+    history[1].text = "Skipped before execution because a person steered the agent."
+    assert missing_facts(recall, history).len() == 1
+    history[1].text = "1 failed\nCommand exited with code 1."
+    assert missing_facts(recall, history).is_empty()
+    history[1] = Message { role: "tool", ref: "call_1", text: "# tests 1\n# fail 1" }
+    assert missing_facts(recall, history).is_empty()
+    // Providers can reuse an ID. Read the result of its own batch.
+    history[1].text = "# tests 1\n# pass 1"
+    history.push(Message { role: "assistant", calls: [Call { id: "call_1", name: "bash", args: "{\"command\":\"ls\"}" }] })
+    history.push(Message { role: "tool", ref: "call_1", text: "# fail 1\nCommand exited with code 1.", error: true })
+    assert missing_facts(recall, history).len() == 1
+}
+
+test "quotes take room from older turns but never from the latest tool result" {
+    let long = "Text. "
+    for _ in 0..12 { long = "$long$long" }
+    let model = Model { id: "small", name: "lab/small", api: "openai-completions", url: "", context: 8192, maxTokens: 1024 }
+    let history: Vec<Message> = [
+        Message { role: "user", text: "Never rename it.", origin: 4 },
+        Message { role: "assistant", text: "Agreed." },
+        Message { role: "user", text: "Read the file." },
+        Message { role: "assistant", calls: [Call { id: "tool", name: "read", args: "{}" }] },
+        Message { role: "tool", text: long, ref: "tool" },
+    ]
+    let recall = Continuity { facts: [Fact { event: 4, kind: "constraint", label: "Historical constraint", text: "Never rename it." }] }
+    let plain = Settings {}
+    let usage = Usage {}
+    let before = request_history(model, mut plain, history, 2, false, mut usage)?
+    let opts = Settings {}
+    let after = request_history(model, mut opts, history, 2, false, mut usage, recall)?
+    assert usage.shortened == 1 && usage.recall.sources[0].state == "omitted"
+    assert after[after.len() - 1].text == before[before.len() - 1].text
+}
