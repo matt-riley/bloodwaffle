@@ -1,0 +1,436 @@
+[12] assistant: I’m checking how many times shutdown rewrites the workspace with zero, one and several active turns. I’ll compare restart history and shutdown time on the same fixtures before and after the change.
+
+[17] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[18] tool exec call: await eval(load('bash'))("git status --short; sed -n '109,126p' src/main.blood; sed -n '750,801p' src/workers.blood; sed -n '45,104p' src/retention.blood; head -89 src/publication_tests.blood; tail -90 src/publication_tests.blood; git show -s --oneline a8df074")
+
+[22] tool exec call: await eval(load("bash"))("sed -n '1,120p' src/recovery.blood; sed -n '115,214p' tests/storage-bench.mjs; rg 'fn (write|flush|close_runtime)' src/*.blood | head -15"); await eval(load("poll"))(37677,{max_output_tokens:500})
+
+[24] tool exec call: await eval(load('patch'))(`*** Update File: src/publication_tests.blood
+@@
+-        std.sys.Fs.write_text(record, "$prior+")?
++        std.sys.write_text(record, "$prior+")?
+`);await eval(load("check"))('blood test -k "shutdown saves dirty"',{yield_time_ms:500});await eval(load('bash'))("sed -n '119,171p' src/recovery.blood; sed -n '797,820p' src/workers.blood; sed -n '113,198p' src/main.blood")
+
+[26] tool exec call: await eval(load("poll"))(11395,{max_output_tokens:500});await eval(load("bash"))("rg 'save_history\\(' src; rg 'fn (old_editions|old_messages)' -A14 src/retention.blood; rg -n 'fn (load_site|save\\()' -A30 src/storage.blood; sed -n '215,246p' tests/storage-bench.mjs")
+
+[27] tool exec result: Script completed
+Wall time 3.9 seconds
+Output:
+
+[1,"query-v2 test scope=workspace\nbloodwaffle.shutdown saves dirty work and publishes all interrupted turns once (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in bloodwaffle:bloodwaffle.shutdown saves dirty work and publishes all interrupted turns once#fb54fa401dfa (src/publication_tests.blood:453)\n\n  rerun: blood test 'bloodwaffle.shutdown saves dirty work and publishes all interrupted turns once' --engine native\nlisted=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0\n"]
+src/server.blood:        save_history(mut db, rt.cfg.dir, i)?
+src/workers.blood:        let saved = match try save_history(mut rt.db, rt.cfg.dir, i) {
+src/retention.blood:fn save_history(mut db: Site, dir: str, i: u64) -> Publication needs { std.sys.Fs } fails { Problem } {
+src/retention.blood:        assert save_history(mut db, "/data", 3)? == .Durable
+src/retention.blood:        assert (try save_history(mut db, "/data", 3)).is_err()
+src/content_save.blood:        return save_history(mut rt.db, rt.cfg.dir, i)?
+fn old_editions(p: Place) -> u64 {
+    let bytes: u64 = 0
+    for edition in p.editions { bytes += edition.text.len() }
+    if p.editions.len() <= 50 && bytes <= 8 * MIB { return 0 }
+    let n: u64 = 0
+    while p.editions.len() - n > 40 || bytes > 6 * MIB {
+        bytes -= p.editions[n].text.len()
+        n += 1
+    }
+    n
+}
+
+fn message_bytes(m: Message) -> u64 {
+    let size = m.text.len() + m.ref.len() + m.provider.len() + m.chatField.len() + m.prefix.len()
+    for image in m.images { size += image.data.len() + image.mime.len() }
+--
+fn old_messages(p: Place) -> u64 {
+    let bytes: u64 = 0
+    for m in p.conversation { bytes += message_bytes(m) }
+    let total = p.conversation.len()
+    if total <= 512 && bytes <= 16 * MIB { return 0 }
+    // Only resume <truncated omitted_approx_tokens="195" />ite needs { std.sys.Fs } fails { Problem } {
+64-    let path = "$dir/site.json"
+65-    let exists = std.sys.Fs.exists(path) ?? fail unavailable("Cannot access site.json.")
+66-    if !exists {
+67-        let db = fresh(name, folder, now)
+68-        save(db, dir)?
+69-        return db
+70-    }
+71-    let db = read_snapshot(path)?
+72-    for i in 0..db.places.len() {
+73-        if db.places[i].running {
+74-            db.places[i].running = false
+75-            repair_history(mut db.places[i])
+76-            let _ = append_event(mut db, i, "error", 0, "Server", "The server stopped during this turn. Check the project before continuing.", now)
+77-            recovery_note(mut db, i, now)
+78-        }
+79-    }
+80-    prune(mut db, now)
+81-    for i in 0..db.logins.len() {
+82-        if db.logins[i].id == 0 {
+83-            let id = mint(mut db)
+84-            db.logins[i].id = id
+85-        }
+86-    }
+87-    save(db, dir)?
+88-    db
+89-}
+90-
+91-// The decoder accepts missing defaults and ignores extra keys. Allow
+92-// additive migrations, but never let an older writer erase newer fields,
+93-// even if they are nested inside a conversation or a receipt.
+  }
+  assert.equal(requests.length, 1 + turns);
+  return {
+    version,
+    size: size.size,
+    ...workload,
+    repeat,
+    siteBytes,
+    edit,
+    read,
+    terminal,
+    message,
+    bytes,
+    peakMiB,
+    shutdown,
+    costs,
+  };
+}
+
+async function run() {
+  const runs = [];
+  const versions = ["baseline", "candidate"];
+  for (let repeat = 1; repeat <= 3; repeat++) {
+    for (const size of sizes)
+      for (const workload of workloads) {
+        for (const version of versions) {
+          const root = join(process.env.BW_STAGE, version);
+          const cleanup = [];
+          try {
+            const result = await trial(
+              { after: (fn) => cleanup.push(fn) },
+              version,
+
+[28] tool exec call: await eval(load('bash'))("nl -ba src/publication_tests.blood | tail -17; sed -n '245,270p' tests/storage-bench.mjs; rg -n 'fn (row_changed|close_job)' -A14 src/*.blood"); await eval(load('patch'))(`*** Update File: src/publication_tests.blood
+@@
+-        assert counts == [0u64, 1u64, 1u64]
++        assert counts == [1u64, 2u64, 4u64]
+`);await eval(load("check"))('blood test -k "shutdown saves dirty"',{yield_time_ms:500})
+
+[29] tool exec result: Script completed
+Wall time 1.0 seconds
+Output:
+
+   439	                shutdown_fixture(mut rt, count, false)?
+   440	                provide { ShutdownWrites } { flush(mut rt)? }
+   441	                counts.push((std.sys.Fs.read_text("/commits") ?? "").len())
+   442	                let restored = load_site("/site", "Owner", "/work", 5)?
+   443	                for i in 3..restored.places.len() {
+   444	                    let p = restored.places[i]
+   445	                    assert !p.running && !p.journal.active
+   446	                    assert p.events.len() == 2 && p.events[1].text == "Stopped."
+   447	                    assert p.conversation.len() == 2 && p.conversation[1].error
+   448	                    assert p.conversation[1].text.contains("Outcome uncertain")
+   449	                }
+   450	                assert !std.sys.Fs.exists("/work/never.txt")?
+   451	            }
+   452	        }
+   453	        assert counts == [0u64, 1u64, 1u64]
+   454	    }
+   455	}
+              { after: (fn) => cleanup.push(fn) },
+              version,
+              { cli: join(root, "bloodwaffle"), probe: join(root, "probe") },
+              size,
+              workload,
+              repeat,
+            );
+            runs.push(result);
+            console.log(
+              version,
+              size.size,
+              workload.turns,
+              "turns, run",
+              repeat,
+              "verified",
+            );
+          } finally {
+            for (const fn of cleanup.reverse()) await fn();
+          }
+        }
+        versions.reverse();
+      }
+  }
+  const env = {
+    os: platform(),
+    kernel: release(),
+src/rows.blood:22:fn row_changed(mut rt: Runtime, id: u64) {
+src/rows.blood-23-    if rt.rowChanges.len() >= 64 {
+src/rows.blood-24-        rt.rowsSince = rt.rowChanges[0].revision
+src/rows.blood-2<truncated omitted_approx_tokens="85" />c/rows.blood-33-        if mark.revision <= after || seen.contains(mark.id) { continue }
+src/rows.blood-34-        seen.push(mark.id)
+src/rows.blood-35-        let role = access(rt.db, who, mark.id)
+src/rows.blood-36-        if role == 0 { continue }
+--
+src/workers.blood:727:fn close_job(move job: Job) needs { HostControl, std.sys.Process } {
+src/workers.blood-728-    let Job { connection, children, .. } = move job
+src/workers.blood-729-    close_job_io(connection, move children)
+src/workers.blood-730-}
+src/workers.blood-731-
+src/workers.blood:732:fn close_job_io(connection: i32, move children: Vec<std.sys.IoChild>) needs { HostControl, std.sys.Process } {
+src/workers.blood-733-    if connection != 0 { HostControl.disconnect(connection) }
+src/workers.blood-734-    for child in move children { std.sys.IoChild.abort(move child) }
+src/workers.blood-735-}
+src/workers.blood-736-
+src/workers.blood-737-// Keep the published Site frozen until reconciliation. Cancellation and
+src/workers.blood-738-// command timeouts still need to reach real processes in the meantime.
+src/workers.blood-739-fn stop_pending_work(mut rt: Runtime) needs { HostControl, std.sys.Process } {
+src/workers.blood-740-    for job in mut rt.jobs {
+src/workers.blood-741-        if !can_run(rt.db, job.who, job.id) { job.stopping = true }
+src/workers.blood-742-        if !job.children.is_empty() && rt.uptime >= job.deadline && job.error.is_empty() {
+src/workers.blood-743-            job.error = "Command timed out while waiting for disk sync."
+src/workers.blood-744-        }
+src/workers.blood-745-        if !job.stopping && job.error.is_empty() { continue }
+src/workers.blood-746-        let children = std.mem.replace(mut job.children, Vec.new_linear<std.sys.IoChild>())
+
+{}
+{"chunk_id":"792ef3","wall_time_seconds":0.500821542,"session_id":14933,"original_token_count":0,"output":""}
+
+[30] tool exec call: await eval(load("poll"))(14933,{max_output_tokens:300}); text(load("append"));await eval(load('bash'))("head -25 src/retention.blood; rg -n 'struct .*\\{' src/retention.blood; rg -n 'fn (read_snapshot|load_site)|fn trim_history' src/*.blood")
+
+[31] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+[0,"ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0\n"]
+async(body)=>eval(load("bash"))("cat >> src/publication_tests.blood <<'BLOOD'\n"+body+"\nBLOOD")
+namespace bloodwaffle
+
+// Hysteresis leaves room for more edits before taking another full backup.
+// Count the actual content, including private model fields, without encoding
+// and copying potentially large histories just to measure them.
+const MIB: u64 = 1024 * 1024
+
+fn old_editions(p: Place) -> u64 {
+    let bytes: u64 = 0
+    for edition in p.editions { bytes += edition.text.len() }
+    if p.editions.len() <= 50 && bytes <= 8 * MIB { return 0 }
+    let n: u64 = 0
+    while p.editions.len() - n > 40 || bytes > 6 * MIB {
+        bytes -= p.editions[n].text.len()
+        n += 1
+    }
+    n
+}
+
+fn message_bytes(m: Message) -> u64 {
+    let size = m.text.len() + m.ref.len() + m.provider.len() + m.chatField.len() + m.prefix.len()
+    for image in m.images { size += image.data.len() + image.mime.len() }
+    for call in m.calls { size += call.name.len() + call.id.len() + call.args.len() }
+    for r in m.reasoning { size += r.len() }
+    for t in m.thinking { size += t.thinking.len() + t.data.len() + t.signature.len() }
+src/storage.blood:63:fn load_site(dir: str, name: str, folder: str, now: u64) -> Site needs { std.sys.Fs } fails { Problem } {
+src/storage.blood:124:fn read_snapshot(path: str) -> Site needs { std.sys.Fs } fails { Problem } {
+
+[32] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[33] assistant: The baseline published the entire site once on a clean idle shutdown, twice with one active turn and four times with three. I’m adding tests that require one shared backup before any trimming and verify recovery if that backup or the final sync fails.
+
+[34] tool exec call: await eval(load('patch'))(`*** Update File: src/publication_tests.blood
+@@
+-        assert counts == [1u64, 2u64, 4u64]
++        assert counts == [0u64, 1u64, 1u64]
++        provide { std.sys.MemFs } {
++            std.sys.Fs.make_dir_all("/site")?
++            let rt = Runtime { db: fresh("Owner", "/work", 1), jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
++            defer close_runtime(move rt)
++            shutdown_fixture(mut rt, 0, false)?
++            rt.db.places[2].text = "Unsaved"
++            rt.dirty = true
++            provide { ShutdownWrites } { flush(mut rt)? }
++            assert std.sys.Fs.read_text("/commits")? == "+"
++            assert load_site("/site", "Owner", "/work", 5)?.places[2].text == "Unsaved"
++        }
+     }
+ }
+`);await eval(load("append"))(`
+test "shutdown shares one durable backup and retains every turn on a sync failure" {
+    provide { Native, HostControl, std.sys.Host } {
+        for stage in ["none", "first-directory", "second-directory"] {
+            provide { std.sys.MemFs } {
+                std.sys.Fs.make_dir_all("/site")?
+                let rt = Runtime { db: fresh("Owner", "/work", 1), jobs: Vec.new_linear<Job>(), cfg: Config { dir: "/site", folder: "/work" } }
+                defer close_runtime(move rt)
+                shutdown_fixture(mut rt, 2, true)?
+                provide { ShutdownWrites } {
+                    provide { SnapshotFault(stage) } {
+                        assert (try flush(mut rt)).is_err() == (stage == "second-directory")
+                    }
+                }
+                assert std.sys.Fs.read_text("/commits")? == "+"
+                assert std.sys.Fs.read_text("/backups")? == "+"
+                assert rt.jobs.is_empty() && rt.syncPending == (stage == "second-directory")
+                assert std.sys.Fs.read_text("/site/site.json")? == std.json.encode(rt.db)
+                let full = read_snapshot("/site/history-0.json")?
+                let restored = load_site("/site", "Owner", "/work", 5)?
+                let trimmed = stage != "first-directory"
+                assert restored.historySlot == (if trimmed { 1 } else { 0 })
+                for i in 3..restored.places.len() {
+                    assert !full.places[i].running && full.places[i].events.len() == 1003
+                    assert full.places[i].events[1002].text == "Stopped."
+                    let p = restored.places[i]
+                    assert !p.running && !p.journal.active && p.conversation.len() == 2
+                    assert p.conversation[1].error && p.conversation[1].text.contains("Outcome uncertain")
+                    if trimmed {
+                        assert p.events.len() == 800 && p.events[799].text == "Stopped."
+                    } else {
+                        assert p.events.len() == 1004 && p.events[1002].text == "Stopped."
+                        assert p.events[1003].kind == "error" && p.events[1003].text.contains("not trimmed")
+                    }
+                }
+            }
+        }
+    }
+}`)
+await eval(load("check"))('blood test -k "shutdown"',{yield_time_ms:500});await eval(load("bash"))("rg 'priv struct |\\bis \\.Some\\(mut' src | head -15")
+
+[35] tool exec result: Script completed
+Wall time 0.8 seconds
+Output:
+
+{}
+{"chunk_id":"8ac30d","wall_time_seconds":0.501310542,"session_id":54514,"original_token_count":0,"output":""}
+
+[36] tool exec call: await eval(load("bash"))(`python3 - <<'PY'
+from pathlib import Path
+src=Path('tests/storage-bench.mjs').read_text().replace('from "./fixture.mjs"','from "../tests/fixture.mjs"').replace("  const peakMiB = await peak(\\n    JSON.parse(await readFile(join(dir, \\"server.json\\"))).pid,\\n  );","  const peakMiB = 0;")
+src=src[:src.index("  const scratch =")]+"  const costs = [], siteBytes = (await stat(site)).size;\\n"+src[src.index("  await start();"):]
+src=src[:src.index("async function run()")] + """
+import test from 'node:test';
+test('paired shutdown trials', async () => {
+  const versions=['before','after'];
+  for(const workload of workloads) {
+    const times={before:[],after:[]};
+    for(let repeat=1;repeat<=5;repeat++) {
+      for(const version of versions) {
+        const cleanup=[];
+        try {
+          const result=await trial({after:fn=>cleanup.push(fn)},version,{cli:join(process.cwd(),version==='before'?'build/before':'bloodwaffle')},sizes[1],workload,repeat);
+          times[version].push(result.shutdown);
+        } finally {for(const fn of cleanup.reverse()) await fn();}
+      }
+      versions.reverse();
+    }
+    console.log(JSON.stringify({workload,times,before:distribution(times.before),after:distribution(times.after)}));
+  }
+});
+"""
+Path("build/shutdown-compare.mjs").write_text(src)
+PY
+rg 'const peakMiB|const costs|function run|trial\\(' build/shutdown-compare.mjs`); await eval(load("poll"))(54514,{max_output_tokens:500})
+
+[37] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/shutdown/mise.toml /Users/mattriley/.local/state/mise/tracked-configs/cddaecfbd9326fed: Operation not permitted (os error 1)
+mise WARN  tracking config: failed to ln -sf /private/tmp/bw66.PVOkSk/shutdown/package.json /Users/mattriley/.local/state/mise/tracked-configs/e31da8c42502bdf: Operation not permitted (os error 1)
+async function trial(t, version, bin, size, workload, repeat) {
+  const peakMiB = 0;
+  const costs = [], siteBytes = (await stat(site)).size;
+          const result=await trial({after:fn=>cleanup.push(fn)},version,{cli:join(process.cwd(),version==='before'?'build/before':'bloodwaffle')},sizes[1],workload,repeat);
+
+[1,"query-v2 test scope=workspace\nbloodwaffle.shutdown saves dirty work and publishes all interrupted turns once (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in bloodwaffle:bloodwaffle.shutdown saves dirty work and publishes all interrupted turns once#fb54fa401dfa (src/publication_tests.blood:453)\n\n  rerun: blood test 'bloodwaffle.shutdown saves dirty work and publishes all interrupted turns once' --engine native\nbloodwaffle.shutdown shares one durable backup and retains every turn on a sync failure (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in bloodwaffle:bloodwaffle.shutdown shares one durable backup and retains every turn on a sync failure#6a58b844dd3a (src/publication_tests.blood:481)\n\"+++\" != \"+\"\n\n  rerun: blood test 'bloodwaffle.shutdown shares one durable backup and retains every turn on a sync failure' --engine native\nlisted=0 picked=2 executed=2 passed=0 failed=2 skipped=0 refused=0\n"]
+
+[38] tool exec call: await eval(load('patch'))(`*** Update File: src/retention.blood
+@@
+ fn save_history(mut db: Site, dir: str, i: u64) -> Publication needs { std.sys.Fs } fails { Problem } {
+-    if db.places[i].running || db.places[i].journal.active { return published(checkpoint(db, dir))? }
+-    let doc = db.places[i].plan.document
+-    let j = if doc == 0 { i } else { locate(db, doc) ?? i }
+-    let editions = old_editions(db.places[j])
+-    let messages = old_messages(db.places[i])
+-    let through = old_events(db.places[i])
+-    if editions == 0 && messages == 0 && through == 0 { return published(checkpoint(db, dir))? }
++    published(history_checkpoint(mut db, dir, [i])?)?
++}
++
++struct HistoryTrim { i: u64, j: u64, editions: u64, messages: u64, through: u64 }
++
++// Several turns may stop together at shutdown. Preserve their complete
++// histories in one backup before trimming anything. Only a backup failure
++// throws here, so the caller can still checkpoint the untrimmed site.
++fn history_checkpoint(mut db: Site, dir: str, indices: Vec<u64>) -> Publication needs { std.sys.Fs } fails { Problem } {
++    let trims: Vec<HistoryTrim> = []
++    let documents: Vec<u64> = []
++    for i in indices {
++        if db.places[i].running || db.places[i].journal.active { continue }
++        let doc = db.places[i].plan.document
++        let j = if doc == 0 { i } else { locate(db, doc) ?? i }
++        let editions = if documents.contains(j) { 0 } else { old_editions(db.places[j]) }
++        let messages = old_messages(db.places[i])
++        let through = old_events(db.places[i])
++        if editions == 0 && messages == 0 && through == 0 { continue }
++        if editions > 0 { documents.push(j) }
++        trims.push(HistoryTrim { i, j, editions, messages, through })
++    }
++    if trims.is_empty() { return checkpoint(db, dir) }
+@@
+-    if editions > 0 { staged.place<truncated omitted_approx_tokens="385" />n finish_in_memory(mut rt: Runtime, move job: Job, now: u64) -> Option<u64> needs { Native, HostControl, std.sys.Process } {
++    let changed: Option<u64> = .None
+     if (try locate(rt.db, job.id)) is .Ok(i) {
++        changed = .Some(i)
+@@
+-        // A completed turn cannot be rolled back. On a backup failure
+-        // preserve the complete untrimmed history and alert the operator.
+-        let saved = match try save_history(mut rt.db, rt.cfg.dir, i) {
+-            .Ok(result) => result
+-            .Err(e) => {
+-                let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now)
+-                checkpoint(rt.db, rt.cfg.dir)
+-            }
+-        }
+-        saved_site(mut rt, saved)
+     }
+     rt.revision += 1
+     row_changed(mut rt, job.id)
+     close_job(move job)
++    changed
+ }
+*** Update File: src/main.blood
+@@
+     if !confirm_site(mut rt) { fail sync_warning() }
++    if rt.jobs.is_empty() && !rt.dirty { return }
++    let stopped: Vec<u64> = []
++    let now = timestamp()
+     for _ in 0..rt.jobs.len() {
+         let .Ok(job) = try rt.jobs.pop_linear() else { break }
+         job.stopping = true
+-        finish(mut rt, move job, timestamp())
+-        if !confirm_site(mut rt) { fail sync_warning() }
++        if finish_in_memory(mut rt, move job, now) is .Some(i) { stopped.push(i) }
++    }
++    let saved = match try history_checkpoint(mut rt.db, rt.cfg.dir, stopped) {
++        .Ok(result) => result
++        .Err(e) => {
++            for i in stopped { let _ = append_event(mut rt.db, i, "error", 0, "Server", e.error, now) }
++            checkpoint(rt.db, rt.cfg.dir)
++        }
+     }
+-    save(rt.db, rt.cfg.dir)?
++    saved_site(mut rt, saved)
++    if published(saved)? == .Pending { fail sync_warning() }
+ }
+`)
+await eval(load("check"))('blood test -k "shutdown"',{yield_time_ms:500});await eval(load("bash"))("git diff --stat")
+
+[39] tool exec result: Script completed
+Wall time 1.0 seconds
+Output:
+
+{}
+{"chunk_id":"f24e61","wall_time_seconds":0.501326209,"session_id":33946,"original_token_count":0,"output":""}
+ src/main.blood              |  16 +++++--
+ src/publication_tests.blood | 105 ++++++++++++++++++++++++++++++++++++++++++++
+ src/retention.blood         |  47 ++++++++++++++------
+ src/workers.blood           |  28 +++++++-----
+ 4 files changed, 169 insertions(+), 27 deletions(-)
