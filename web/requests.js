@@ -32,6 +32,17 @@ function optionalPurpose(purpose, allowed) {
   return { purpose };
 }
 
+// The identity the server listed for the command that opens this text.
+// Typed commands carry none and keep their meaning at delivery.
+function chosenCommand(command, text) {
+  if (command === undefined) return {};
+  required(
+    command && bytes(command) <= 300 && text.trimStart().startsWith("/"),
+    "Choose the command again.",
+  );
+  return { command };
+}
+
 export function promptRequest(
   op,
   {
@@ -45,6 +56,7 @@ export function promptRequest(
     files,
     purpose,
     review,
+    command,
   },
 ) {
   required(op === "prompt" || op === "plan");
@@ -63,6 +75,8 @@ export function promptRequest(
     );
     body.review = review;
   }
+  required(command === undefined || op === "prompt");
+  Object.assign(body, chosenCommand(command, text));
   if (revision) {
     required(revision.subject && revision.version);
     body.subject = revision.subject;
@@ -90,7 +104,7 @@ export function approvalRequest(target, event, purpose) {
 
 export function turnRequest(
   op,
-  { id, turn, name, flag, text, requestId, purpose, kind },
+  { id, turn, name, flag, text, requestId, purpose, kind, command },
 ) {
   required(turn, "Review the current turn.");
   const body = { op, id, token: turn };
@@ -101,6 +115,7 @@ export function turnRequest(
         ...body,
         ...sendFields(id, text, requestId),
         ...optionalPurpose(purpose, ["code", "inspect"]),
+        ...chosenCommand(command, text),
       };
     case "abort":
       return body;

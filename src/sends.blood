@@ -53,6 +53,11 @@ struct SendPayloadV3<F> {
 @derive(std.Json)
 struct ReviewSend { request: str, review: str }
 
+// The chosen command is evidence, like the reviewed model. Prompts without one
+// keep every earlier digest.
+@derive(std.Json)
+struct CommandSend { request: str, command: str }
+
 fn send_payload<F>(a: Action, move files: Vec<F>) -> SendPayload<F> {
     SendPayload<F> {
         op: a.op.clone(), coding: a.coding, id: a.id, subject: a.subject, role: a.role, version: a.version,
@@ -78,6 +83,12 @@ fn send_digest_v3<F: std.Json>(a: Action, move files: Vec<F>) -> str needs { Nat
 }
 
 fn receipt_hash(a: Action) -> str needs { Native } {
+    if !a.command.is_empty() {
+        let plain = a.clone()
+        plain.command = ""
+        let digest = fingerprint(std.json.encode(CommandSend { request: receipt_hash(plain), command: a.command.clone() }))
+        return "v6:$digest"
+    }
     // Keep the existing v4 receipts for review or decisions alone.
     // A request with both fields must replay with both fields.
     if !a.review.is_empty() || a.jevClient {
@@ -101,6 +112,7 @@ fn preview_digest(a: Action) -> str needs { Native } {
 }
 
 fn matches_receipt(hash: str, a: Action) -> bool needs { Native } {
+    if !a.command.is_empty() || hash.starts_with("v6:") { return hash == receipt_hash(a) }
     if a.jevClient || a.decisions || !a.review.is_empty() ||
         hash.starts_with("jev1:") || hash.starts_with("v4:") || hash.starts_with("v5:") {
         return hash == receipt_hash(a)
@@ -203,6 +215,16 @@ test "receipts bind purpose and remain compatible with legacy v2 receipts" {
         assert matches_receipt(typed_hash, typed) && !matches_receipt(typed_hash, combined)
         assert !matches_receipt(both, typed) && !matches_receipt(typed_hash, review)
         assert !matches_receipt(v4, typed) && !matches_receipt(h_inspect, typed)
+        // A choice wraps every earlier shape, and never matches one.
+        for request in [plain.clone(), inspect.clone(), typed.clone(), review.clone(), combined.clone()] {
+            let chosen = request.clone()
+            chosen.command = "builtin:review:1"
+            let v6 = receipt_hash(chosen)
+            assert v6.starts_with("v6:") && matches_receipt(v6, chosen)
+            assert !matches_receipt(v6, request) && !matches_receipt(receipt_hash(request), chosen)
+            chosen.command = "project:review:1"
+            assert !matches_receipt(v6, chosen)
+        }
         review.purpose = ""
         assert !matches_receipt(v4, review)
     }

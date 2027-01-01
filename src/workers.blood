@@ -104,6 +104,7 @@ struct Job {
     steer: Vec<QueuedInput> = []
     follow: Vec<QueuedInput> = []
     sending: Vec<QueuedInput> = []
+    pins: Vec<CommandPin> = []
     prepared: Vec<str> = []
     stopping: bool = false
     ended: bool = false
@@ -234,6 +235,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     let previous = replay_send(rt.db, who, a, now)?
     if previous is .Some(result) { return result }
     let review = parse_review(a.review)?
+    if !a.command.is_empty() && a.op != "prompt" { fail invalid("Choose a command in an agent prompt.") }
     let i = locate(rt.db, a.id)?
     let draft: Option<NewPlace> = .None
     if rt.db.places[i].kind != "session" {
@@ -294,6 +296,11 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
             purpose = .Inspect
         }
     }
+    // Resolve the leading command once. The name alone never selects a mode,
+    // so a project file called review.md keeps the one the person chose.
+    let command = if a.op == "prompt" || a.op == "plan" { resolve_command(opts, rt.cfg.dir, prompt) } else { Command {} }
+    check_command(a.command, command)?
+    if command.inspect && !planning { purpose = .Inspect }
     if review {
         admit_review(a, purpose, opts)?
         purpose = .Inspect
@@ -339,7 +346,7 @@ fn start_turn(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64) -> Ans
     // Shared requests and plan drafts must match the text reviewed by the approver.
     let expansion = if a.op == "approve-plan" || a.op == "approve" {
         Expansion { text: prompt.clone(), task: prompt.clone() }
-    } else { expand_prompt(opts, rt.cfg.dir, prompt, input.documentTokens) }
+    } else { expand_prompt(opts, rt.cfg.dir, prompt, input.documentTokens, command) }
     input.message.text = "$planPrefix${expansion.text}${input.message.text}"
     if !expansion.label.is_empty() {
         if !input.label.is_empty() { input.label.push(" · ") }
@@ -529,6 +536,8 @@ fn question_answer(dialog: Dialog, a: Action, author: str) -> str fails { Proble
 fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs { Native, std.sys.Fs } fails { Problem } {
     if a.op != "abort" { require_storage(rt)? }
     if !a.review.is_empty() { fail invalid("Start a current changes review as a new prompt in an idle session.") }
+    let queueing = a.op == "steer" || a.op == "follow_up"
+    if !a.command.is_empty() && !queueing { fail invalid("Choose a command in an agent prompt.") }
     if !can_run(rt.db, who, a.id) { fail denied() }
     if (a.op == "steer" || a.op == "follow_up") && replay_send(rt.db, who, a, now)?.is_some() { return }
     let i = locate(rt.db, a.id)?
@@ -608,7 +617,9 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                     fail conflict("This turn is read-only. Start a new coding turn to allow edits or commands.")
                 }
                 if j.steer.len() + j.follow.len() >= 16 { fail conflict("The message queue is full.") }
-                let narrow = req_purpose == .Inspect || raw_requests_inspect(a.text)
+                let command = resolve_command(settings(rt.db, a.id, rt.cfg.folder), rt.cfg.dir, queued_text(a.text))
+                check_command(a.command, command)?
+                let narrow = req_purpose == .Inspect || raw_requests_inspect(a.text) || command.inspect
                 let effective_inspect = j.purpose == .Inspect || narrow
                 let db = rt.db.clone()
                 // A new task ends the replacement window. Publish the last
@@ -622,6 +633,9 @@ fn control(mut rt: Runtime, who: u64, a: Action, now: u64, login: u64 = 0) needs
                 let name = db.people[u].name.clone()
                 let _ = append_event(mut db, i, a.op, who, name, a.text, now, "", if effective_inspect { "inspect" } else { "" })
                 db.places[i].events[at].delivery = "queued"
+                if !command.identity.is_empty() {
+                    j.pins.push(CommandPin { at, identity: command.identity.clone(), exact: !a.command.is_empty() })
+                }
                 remember_send(mut db, who, a, Answer {}, now)
                 let result = checked_save(rt.cfg, now, who, db)?
                 rt.db = move db
@@ -1049,8 +1063,10 @@ fn dispatch_model(mut place: Place, mut job: Job, move opts: Settings, cfg: Conf
     // the transmitted bytes even if a template changes while the model runs.
     let expansions: Vec<Expansion> = []
     for item in job.sending {
-        let raw = strip_inspect_command(place.events[item.at].text) ?? place.events[item.at].text.clone()
-        expansions.push(expand_prompt(opts, cfg.dir, raw, []))
+        let raw = queued_text(place.events[item.at].text)
+        let command = resolve_command(opts, cfg.dir, raw)
+        if !pins_hold(job.pins, item.at, command) { fail stale_command() }
+        expansions.push(expand_prompt(opts, cfg.dir, raw, [], command))
     }
     if !expansions.is_empty() {
         let texts: Vec<str> = []
@@ -1148,6 +1164,19 @@ fn pump(mut db: Site, mut job: Job, mut scans: Scans, cfg: Config, now: u64) -> 
     }
     if job.connection != 0 { return receive_model(mut db, i, mut job, cfg, now) }
     let opts = effective_settings(db, job.id, cfg.folder, job.purpose, job.review)
+    // Withhold before anything treats the input as delivered. A stale command
+    // must not drop a pending answer, skip a tool, change the task or spend a
+    // request. While a command runs, check only if an answer depends on it.
+    let following = job.inspection == .Idle && job.round > 0 && job.tools.is_empty() && job.reminder.is_empty()
+    let stale = if !job.steer.is_empty() {
+        (!job.decisionInputs.is_empty() || (job.children.is_empty() && job.scan == 0)) &&
+            withhold_stale(mut db, i, job.pins, mut job.steer, opts, cfg.dir, now)
+    } else { following && withhold_stale(mut db, i, job.pins, mut job.follow, opts, cfg.dir, now) }
+    if stale {
+        job.unsaved = true
+        if following && job.steer.is_empty() && job.follow.is_empty() { job.ended = true }
+        return true
+    }
     if !job.steer.is_empty() {
         // A validated steer supersedes the pending decision and may narrow its settings.
         job.decisionInputs.clear()

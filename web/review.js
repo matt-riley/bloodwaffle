@@ -79,6 +79,7 @@ export function fileTree(
   controls.innerHTML = upload;
   const entries = new Map();
   let selected,
+    shown,
     currentFolder = "",
     request = 0;
   browser.append(filter, location, controls, listing);
@@ -209,11 +210,36 @@ export function fileTree(
     }
   }
 
-  async function openFile(item, entry) {
+  // Reveal the whole line in place. It is a position in the current file,
+  // which can have moved on since somebody referred to it.
+  function revealLine(pre, text, line) {
+    const note = element("p", "dim", "Line " + line.toLocaleString());
+    note.setAttribute("role", "status");
+    pre.closest(".fence").before(note);
+    const lines = text.split("\n");
+    if (line > lines.length - Number(text.endsWith("\n"))) {
+      note.textContent += " is past the end of this file. It may have changed.";
+      return;
+    }
+    const start = lines
+      .slice(0, line - 1)
+      .reduce((n, value) => n + value.length + 1, 0);
+    const mark = element("mark", "evidenceLine", lines[line - 1] || " ");
+    const code = pre.querySelector("code");
+    code.replaceChildren(
+      text.slice(0, start),
+      mark,
+      text.slice(start + lines[line - 1].length),
+    );
+    mark.scrollIntoView({ block: "center" });
+  }
+
+  async function openFile(item, entry, line) {
     const serial = ++request;
     selected?.removeAttribute("aria-current");
     selected = item;
-    item.setAttribute("aria-current", "true");
+    shown = { entry, line };
+    item?.setAttribute("aria-current", "true");
     const heading = element(
       "h3",
       "fileLocation",
@@ -238,6 +264,7 @@ export function fileTree(
         const pre = element("pre", "fileSource", result.text);
         preview.append(pre);
         sourceBlock(pre, entry.name);
+        if (line) revealLine(pre, result.text, line);
       }
     } catch (error) {
       if (serial !== request || !heading.isConnected) return;
@@ -275,6 +302,8 @@ export function fileTree(
   load(tree, "");
   return {
     activate,
+    show: (path, line) =>
+      openFile(null, { path, name: path.split("/").at(-1) }, line),
     folder: () => currentFolder,
     back() {
       request++;
@@ -285,7 +314,7 @@ export function fileTree(
       else filter.focus();
     },
     refresh() {
-      if (!preview.hidden) return openFile(selected, entries.get(selected));
+      if (!preview.hidden) return openFile(selected, shown.entry, shown.line);
       const item = [...entries.keys()].find(
         (item) => entries.get(item).path === currentFolder,
       );

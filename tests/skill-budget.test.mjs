@@ -60,6 +60,10 @@ const section = (text) => {
 const names = (text) =>
   [...text.matchAll(/\nAvailable skill (\S+) /g)].map((match) => match[1]);
 
+// Built-in workflows sit outside the project list and its limit.
+const entries = async (call) =>
+  (await call("suggestions", { id: 2 })).filter((c) => c.source !== "builtin");
+
 function reply(res, api, call) {
   const args = call && JSON.stringify(call.args);
   let events;
@@ -361,7 +365,7 @@ test("a large library ranks exact names first and never offers or leaks a manual
   assert.equal(await shown("Hmm… zzz?"), unsure);
 
   // Every entry stays listed and the explicit choice expands exactly once.
-  const offered = await call("suggestions", { id: 2 });
+  const offered = await entries(call);
   assert.equal(offered.length, 100);
   for (const name of ["secret-step", "routine-096"]) {
     const { last, state } = await ask(`@${name} go`);
@@ -384,9 +388,9 @@ test("duplicate roots resolve before ranking and overflow is reported only past 
   await skill(folder, "orders", "Second source orders table orders", {
     body: "Second body.",
   });
-  assert.deepEqual(await call("suggestions", { id: 2 }), []);
+  assert.deepEqual(await entries(call), []);
   await trust(true);
-  const full = await call("suggestions", { id: 2 });
+  const full = await entries(call);
   assert.equal(full.length, 100);
   assert.ok(full.every((entry) => !entry.capped && entry.source === "project"));
   // Fields that released clients require stay present with the same types.
@@ -402,7 +406,7 @@ test("duplicate roots resolve before ranking and overflow is reported only past 
   assert.doesNotMatch(JSON.stringify(last.body), /Second body/);
 
   await skill(folder, "zzz-late", "Beyond the ceiling");
-  const capped = await call("suggestions", { id: 2 });
+  const capped = await entries(call);
   assert.equal(capped.length, 100);
   assert.deepEqual(
     capped.filter((entry) => entry.capped).map((entry) => entry.name),
@@ -465,16 +469,16 @@ test("a missing file or an unknown command sends the original text without expan
   const { folder, trust, ask, call } = await project(t);
   await skill(folder, "check", "Inspect changes");
   await mkdir(join(folder, ".bloodwaffle/prompts"), { recursive: true });
-  const template = join(folder, ".bloodwaffle/prompts/review.md");
+  const template = join(folder, ".bloodwaffle/prompts/survey.md");
   await writeFile(template, "Review $1.");
   await trust(true);
-  assert.equal((await call("suggestions", { id: 2 })).length, 2);
+  assert.equal((await entries(call)).length, 2);
   await rm(template);
   await rm(join(folder, ".agents"), { recursive: true });
   for (const text of [
-    "/review plan",
+    "/survey plan",
     "@check plan",
-    "/reveiw plan",
+    "/survye plan",
     "/usr/bin/env",
   ]) {
     const { last, state } = await ask(text);
