@@ -207,6 +207,7 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
     let remaining: u64 = 0
     let staticGap: u64 = 0
     let failed = false
+    let hasUncertainCheck = false
     let hasTested = false
     let hasStaticSufficient = false
     let anyTestPassed = false
@@ -233,9 +234,11 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
                 add_summary(mut reports, "Failed · $label")
                 add_check_record(mut records, CheckRecord { command: clip(check.command, 256), kind, outcome: "failed", scope })
             } else if kind == "project tests" && check.activity is .Empty {
+                hasUncertainCheck = true
                 add_summary(mut reports, "No tests ran · ${check.command}")
                 add_check_record(mut records, CheckRecord { command: clip(check.command, 256), kind, outcome: "empty", scope })
             } else if kind == "project tests" && check.activity is .Unknown {
+                hasUncertainCheck = true
                 add_summary(mut reports, "Exited successfully, test count unknown · ${check.command}")
                 add_check_record(mut records, CheckRecord { command: clip(check.command, 256), kind, outcome: "unknown", scope })
             } else if kind == "project tests" {
@@ -323,7 +326,7 @@ fn conclude(mut gate: Verification, opts: Settings, dir: str, cancelled: std.syn
         else if hasTested { "tested" }
         else if hasStaticSufficient { "static" }
         else { "unverified" }
-    let incomplete = failed || remaining > 0 || staticGap > 0 || !unsupported.is_empty() || !debug.is_empty() || isPartial
+    let incomplete = failed || remaining > 0 || staticGap > 0 || hasUncertainCheck || !unsupported.is_empty() || !debug.is_empty() || isPartial
     let detail = std.json.encode(VerificationSummary {
         result,
         evidence,

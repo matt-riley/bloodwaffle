@@ -18,7 +18,11 @@ struct TurnReviewView: View {
             labels.append("Check failed")
         } else if result.staticOnly {
             labels.append("Static check passed")
-            labels.append("No behavioural tests")
+            labels.append(
+                result.evidence == "tests"
+                    ? "No behavioural tests for some changes"
+                    : "No behavioural tests"
+            )
         } else if result.result == "static" {
             labels.append("Static check passed")
         }

@@ -144,44 +144,22 @@ function verificationSummary(event) {
         };
       }
     } catch {
-      // Fall back to text parsing for older or non-JSON verification events.
+      // Fall back to legacy warning prefixes for older verification events without JSON detail.
     }
   }
   const text = event.text ?? "";
-  const lines = text.split("\n");
-  const failed = lines.some((l) => l.startsWith("Failed · "));
-  const staticOnly = lines.some((l) =>
-    l.startsWith("Static checks only, no tests ran · "),
-  );
-  const unverified = lines.some((l) => l.startsWith("Unverified · "));
-  const unsupported = lines.some((l) => l.startsWith("No recognised check · "));
-  const partial = lines.some((l) => l.startsWith("Partial scan."));
-  const gap = lines.some((l) =>
-    /^(Unverified · |Static checks only, no tests ran · |No tests ran · |Exited successfully, test count unknown · |No recognised check · |Review debug markers · |Partial scan\.)/.test(
-      l,
-    ),
-  );
-  const hasTests = lines.some((l) => l.startsWith("Passed · project tests · "));
-  const hasStatic = lines.some((l) =>
-    /^Passed · (syntax|static|lint|project check) · /.test(l),
-  );
-  const evidence = hasTests ? "tests" : hasStatic ? "static" : "none";
-  const result = failed
-    ? "failed"
-    : unverified
-      ? "unverified"
-      : staticOnly
-        ? "static_only"
-        : unsupported
-          ? "unsupported"
-          : partial
-            ? "partial"
-            : hasTests
-              ? "tested"
-              : hasStatic
-                ? "static"
-                : "unverified";
-  return { result, evidence, failed, staticOnly, incomplete: failed || gap };
+  const failed = /^Failed · /m.test(text);
+  const gap =
+    /^(Unverified · |No tests ran · |Exited successfully, test count unknown · |No recognised check · |Review debug markers · |Partial scan\.)/m.test(
+      text,
+    );
+  return {
+    result: "none",
+    evidence: "none",
+    failed,
+    staticOnly: false,
+    incomplete: failed || gap,
+  };
 }
 
 // The server records checks as text and structured detail. Keep the report
@@ -239,7 +217,7 @@ export function turnReview(snapshot, row) {
                   ? "tested"
                   : summaries.some((s) => s.result === "static")
                     ? "static"
-                    : "unverified";
+                    : "none";
   const lastReport = machine.findLastIndex((e) => e.kind === "verification");
   const laterActivity =
     lastReport >= 0 &&

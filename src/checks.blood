@@ -77,6 +77,31 @@ fn check_language(path: str) -> str {
     }
 }
 
+fn is_named_tsconfig(path: str) -> bool {
+    let lower = std.text.lower(command_name(path))
+    lower != "tsconfig.json" && lower.starts_with("tsconfig.") && lower.ends_with(".json")
+}
+
+fn tsc_selects_config(words: Vec<str>, rel: str) -> bool {
+    let n = words.len()
+    let start: u64 = if n >= 3 && words[0] == "pnpm" && words[1] == "exec" { 2 }
+        else if n >= 2 && words[0] == "npx" { 1 }
+        else { 0 }
+    if n != start + 4 || words[start] != "tsc" { return false }
+    let a = words[start + 1]
+    let b = words[start + 2]
+    let c = words[start + 3]
+    if a == "--noEmit" && (b == "-p" || b == "--project") {
+        let target = std.text.strip_prefix(c, "./") ?? c.clone()
+        return target == rel && simple_path(target)
+    }
+    if (a == "-p" || a == "--project") && c == "--noEmit" {
+        let target = std.text.strip_prefix(b, "./") ?? b.clone()
+        return target == rel && simple_path(target)
+    }
+    false
+}
+
 fn check_hint(path: str, files: Vec<str>) -> str {
     if !simple_path(path) { return "" }
     if path.ends_with(".sh") || path.ends_with(".bash") { return "bash -n $path" }
@@ -94,21 +119,34 @@ fn check_hint(path: str, files: Vec<str>) -> str {
         }
         "Lua" => command = "luac -p $path"
         "TypeScript" => {
-            let pkgScope = scope_for(files, path, "package.json")
-            if !staticOnly && (!pkgScope.is_empty() || files.contains("package.json")) {
-                scope = pkgScope
-                command = "npm test"
+            if is_named_tsconfig(path) {
+                scope = directory(path)
+                command = "tsc --noEmit -p ${command_name(path)}"
+            } else if std.text.lower(command_name(path)) == "tsconfig.json" {
+                scope = directory(path)
+                command = "tsc --noEmit -p tsconfig.json"
             } else {
-                scope = scope_for(files, path, "tsconfig.json")
-                if !scope.is_empty() || files.contains("tsconfig.json") { command = "tsc --noEmit -p tsconfig.json" }
+                let pkgScope = scope_for(files, path, "package.json")
+                if !staticOnly && (!pkgScope.is_empty() || files.contains("package.json")) {
+                    scope = pkgScope
+                    command = "npm test"
+                } else {
+                    scope = scope_for(files, path, "tsconfig.json")
+                    if !scope.is_empty() || files.contains("tsconfig.json") { command = "tsc --noEmit -p tsconfig.json" }
+                }
             }
         }
         "JavaScript" => {
             let pkgScope = scope_for(files, path, "package.json")
-            if !staticOnly && (dependency_file(path) || !pkgScope.is_empty() || files.contains("package.json")) {
+            if staticOnly {
+                if !pkgScope.is_empty() || files.contains("package.json") {
+                    scope = pkgScope
+                    command = "npm run lint"
+                }
+            } else if dependency_file(path) || !pkgScope.is_empty() || files.contains("package.json") {
                 scope = pkgScope
                 command = "npm test"
-            } else if !staticOnly && !path.ends_with(".jsx") { command = "node --check $path" }
+            } else if !path.ends_with(".jsx") { command = "node --check $path" }
         }
         "Python" => {
             let pyScope = scope_for(files, path, "pyproject.toml")
@@ -125,18 +163,25 @@ fn check_hint(path: str, files: Vec<str>) -> str {
 
 fn strip_root_dir(path: str, is_test: bool) -> str {
     let dir = directory(path)
-    if is_test {
-        for root in ["tests", "test", "__tests__", "spec", "specs", "src", "lib", "app", "pkg"] {
+    if dir.is_empty() { return "" }
+    if !is_test {
+        for root in ["src", "lib", "app", "pkg"] {
             if dir == root { return "" }
             if (try std.text.strip_prefix(dir, "$root/")) is .Ok(rest) { return rest.clone() }
         }
         return dir
     }
-    for root in ["src", "lib", "app", "pkg"] {
-        if dir == root { return "" }
-        if (try std.text.strip_prefix(dir, "$root/")) is .Ok(rest) { return rest.clone() }
+    let kept: Vec<str> = []
+    let skippedRoot = false
+    for part in dir.split("/") {
+        if part == "tests" || part == "test" || part == "__tests__" || part == "spec" || part == "specs" { continue }
+        if kept.is_empty() && !skippedRoot && (part == "src" || part == "lib" || part == "app" || part == "pkg") {
+            skippedRoot = true
+            continue
+        }
+        kept.push(part.clone())
     }
-    dir
+    std.text.join(kept, "/")
 }
 
 fn is_test_filename(file: str, python: bool) -> bool {
@@ -360,10 +405,14 @@ fn checks_file(words: Vec<str>, path: str, scope: str, files: Vec<str>) -> bool 
             covered || (!named && directory(rel).is_empty())
         }
         "JavaScript" | "TypeScript" => {
+            if is_named_tsconfig(path) {
+                return tsc_selects_config(words, rel)
+            }
             if lang == "TypeScript" && scope == scope_for(files, path, "tsconfig.json") &&
                 (!scope.is_empty() || files.contains("tsconfig.json")) &&
                 (cmd == "tsc --noEmit" || cmd == "tsc --noEmit -p tsconfig.json" ||
-                 cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit") { return true }
+                 cmd == "npx tsc --noEmit" || cmd == "pnpm exec tsc --noEmit" ||
+                 tsc_selects_config(words, rel)) { return true }
             if scope != scope_for(files, path, "package.json") { return false }
             if words[0] == "mocha" || (n >= 2 && words[0] == "npx" && words[1] == "mocha") {
                 let runner = if words[0] == "mocha" { 1u64 } else { 2u64 }
@@ -498,13 +547,43 @@ test "static-only exception covers declarations and lint/compiler configs only" 
     assert !static_only_file("eslint.config.js")
     assert !static_only_file(".eslintrc.js")
     assert !static_only_file("package.json")
-    let files: Vec<str> = ["tsconfig.json", "package.json", "pyproject.toml"]
+    let files: Vec<str> = ["tsconfig.json", "package.json", "web/package.json", "pyproject.toml"]
     assert check_hint("src/types.d.ts", files) == "tsc --noEmit -p tsconfig.json"
+    assert check_hint("tsconfig.build.json", files) == "tsc --noEmit -p tsconfig.build.json"
+    assert check_hint("web/tsconfig.build.json", files) == "cd web && tsc --noEmit -p tsconfig.build.json"
+    assert check_hint(".eslintrc.json", files) == "npm run lint"
+    assert check_hint("web/.eslintrc.json", files) == "cd web && npm run lint"
+    assert check_hint(".eslintrc.json", []).is_empty()
+    assert check_covers("npm run lint", ".eslintrc.json", files)
+    assert check_covers("cd web && npm run lint", "web/.eslintrc.json", files)
+    assert !check_covers("tsc --noEmit", "tsconfig.build.json", files)
+    assert !check_covers("tsc --noEmit -p tsconfig.json", "tsconfig.build.json", files)
+    assert !check_covers("npm test", "tsconfig.build.json", files)
+    assert check_covers("tsc --noEmit -p tsconfig.build.json", "tsconfig.build.json", files)
+    assert check_covers("tsc --project tsconfig.build.json --noEmit", "tsconfig.build.json", files)
+    assert check_covers("npx tsc --noEmit -p tsconfig.build.json", "tsconfig.build.json", files)
+    assert check_covers("cd web && tsc --noEmit -p tsconfig.build.json", "web/tsconfig.build.json", files)
+    assert check_covers("tsc --noEmit -p web/tsconfig.build.json", "web/tsconfig.build.json", files)
     assert check_hint("src/app.ts", files) == "npm test"
     assert check_hint("src/app.mjs", files) == "npm test"
     assert check_hint("src/app.py", files) == "python -m pytest"
     assert check_hint("src/app.mjs", []) == "node --check src/app.mjs"
     assert check_hint("src/app.py", []) == "python -m py_compile src/app.py"
+}
+
+test "colocated nested test directories match their sibling source module" {
+    let files: Vec<str> = [
+        "package.json",
+        "src/components/app.mjs",
+        "src/other/app.mjs",
+        "src/components/__tests__/app.test.mjs",
+        "src/components/tests/app.test.mjs",
+        "tests/src/components/app.test.mjs",
+    ]
+    assert check_covers("node --test src/components/__tests__/app.test.mjs", "src/components/app.mjs", files)
+    assert !check_covers("node --test src/components/__tests__/app.test.mjs", "src/other/app.mjs", files)
+    assert check_covers("node --test src/components/tests/app.test.mjs", "src/components/app.mjs", files)
+    assert check_covers("node --test tests/src/components/app.test.mjs", "src/components/app.mjs", files)
 }
 
 test "duplicate basenames do not infer cross-directory named test coverage" {

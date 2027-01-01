@@ -2991,6 +2991,7 @@ function reviewHTML(p) {
   const {
     outcome,
     result,
+    evidence,
     staticOnly,
     failed,
     incomplete,
@@ -3035,7 +3036,11 @@ function reviewHTML(p) {
     (failed
       ? '<span class="failure">Check failed</span> · '
       : staticOnly
-        ? '<span>Static check passed</span> · <span class="attention">No behavioural tests</span> · '
+        ? '<span>Static check passed</span> · <span class="attention">' +
+          (evidence === "tests"
+            ? "No behavioural tests for some changes"
+            : "No behavioural tests") +
+          "</span> · "
         : result === "static"
           ? "<span>Static check passed</span> · "
           : "") +
