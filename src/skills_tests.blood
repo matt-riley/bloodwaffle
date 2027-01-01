@@ -1,0 +1,99 @@
+namespace bloodwaffle
+
+fn fake_skill(name: str, description: str) -> Suggestion {
+    Suggestion { name: name.clone(), description: description.clone(), kind: "skill", path: ".agents/skills/$name/SKILL.md", version: "1" }
+}
+
+fn fake_library(count: u64) -> Vec<Suggestion> {
+    let out: Vec<Suggestion> = []
+    for i in 0..count { out.push(fake_skill("routine-$i", "Generic checklist number $i for everyday chores")) }
+    out
+}
+
+test "skill lists inside the budget keep the original bytes" {
+    provide { Native } {
+        let list: Vec<Suggestion> = [fake_skill("check", "Inspect \"changes\""), fake_skill("naïve", "Café")]
+        list[1].manual = true
+        let cache = SkillShortlist {}
+        assert skill_section(mut cache, list, SkillTask {}, "") ==
+            "\nAvailable skill check (description only): \"Inspect \\\"changes\\\"\". Read .agents/skills/check/SKILL.md before using it."
+        // Names, paths and fixed wording count, so the boundary is exact.
+        let edge: Vec<Suggestion> = [fake_skill("check", "")]
+        edge[0].path = ""
+        let free = SKILL_BUDGET - skill_line(edge[0], "").len()
+        for _ in 0..free { edge[0].path.push("p") }
+        assert skill_section(mut cache, edge, SkillTask {}, "").len() == SKILL_BUDGET && cache.text.is_empty()
+        edge[0].path.push("p")
+        let _ = skill_section(mut cache, edge, SkillTask {}, "")
+        assert !cache.text.is_empty()
+    }
+}
+
+test "exact skill names lead and punctuation, paths or longer names do not count" {
+    for text in ["use db-migrate.", "(DB-Migrate)", "@db-migrate now", "“db-migrate”", "run /db-migrate, then stop", "使用db-migrate技能"] {
+        assert names_skill(skill_index(text), "db-migrate")
+    }
+    for text in ["old-db-migrate", "db-migrate-old", "src/db-migrate/file", "/srv/db-migrate", "db-migrate.ts", "db migrate"] {
+        assert !names_skill(skill_index(text), "db-migrate")
+    }
+    assert !names_skill(skill_index("help me use this"), "help") && names_skill(skill_index("@help me"), "help")
+    let list = fake_library(40)
+    list.push(fake_skill("words", "Deploy the staging service and deploy the staging database"))
+    list.push(fake_skill("ship", "Unrelated"))
+    let ranked = rank_skills(list, SkillTask { latest: "ship: deploy the staging service database" })
+    assert ranked[0].item.name == "ship" && ranked[1].item.name == "words" && ranked[2].item.name == "routine-0"
+}
+
+test "local terms handle plurals, case and multibyte text" {
+    assert skill_terms("“Migrate” the café’s DB—数据库。Now") == ["migrate", "café", "db", "数据库", "now"]
+    assert skill_stem("migrations") == skill_stem("migrate") && skill_stem("tests") == skill_stem("test")
+    let index = skill_index("Write two migrations")
+    assert skill_matches(index, "migration", 6, 5) == 5 && skill_matches(index, "unrelated", 6, 5) == 0
+}
+
+test "a large list stays in budget, reports low confidence and keeps source order" {
+    let list = fake_library(100)
+    let wide = ""
+    for _ in 0..75 { wide.push("🧇") }
+    for item in mut list { item.description = wide.clone() }
+    for capped in [false, true] {
+        let none = select_skills(list, SkillTask { latest: "zebra" }, capped)
+        assert none.text.len() <= SKILL_BUDGET && none.chosen.len() > 3 && none.chosen[0].name == "routine-0"
+        assert none.text.contains("None clearly matches") && none.text.contains("stopped at 100") == capped
+        let some = select_skills(list, SkillTask { latest: "routine-93" }, capped)
+        assert some.chosen[0].name == "routine-93" && some.text.contains("closest to the current task")
+        assert some.text.len() <= SKILL_BUDGET
+    }
+}
+
+test "shortened descriptions never claim that a skill was left out" {
+    let list = fake_library(7)
+    let long = ""
+    for _ in 0..30 { long.push("long words ") }
+    for item in mut list { item.description = clip(long, 300) }
+    let result = select_skills(list, SkillTask {}, false)
+    assert result.all && result.chosen.len() == 7
+    assert result.text.contains("descriptions are shortened") && !result.text.contains("partial")
+}
+
+test "a selection survives unlisted changes and ends with intent, permission or a listed skill" {
+    provide { Native } {
+        let list = fake_library(100)
+        let cache = SkillShortlist {}
+        let task = SkillTask { latest: "routine-50" }
+        let first = skill_section(mut cache, list, task, "a")
+        let grown = list.clone()
+        grown.push(fake_skill("routine-50-more", "Also relevant"))
+        assert skill_section(mut cache, grown, task, "a") == first
+        // Permission invalidates the key even though the words still match.
+        assert skill_section(mut cache, grown, task, "b") != first
+        let _ = skill_section(mut cache, list, task, "a")
+        let hidden = list.clone()
+        hidden[50].manual = true
+        assert !skill_section(mut cache, hidden, task, "a").contains("routine-50 ")
+        let _ = skill_section(mut cache, list, task, "a")
+        steer_task(mut task, "Use routine-77 instead")
+        let steered = skill_section(mut cache, list, task, "a")
+        assert cache.chosen[0].name == "routine-77" && cache.chosen[1].name == "routine-50" && steered != first
+    }
+}
