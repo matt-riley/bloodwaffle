@@ -1,0 +1,194 @@
+[213] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[214] tool exec call: await eval(load('patch'))(String.raw`*** Update File: tests/GitChanges.swift
+@@
+-        check(store.fileRevision == revision && !store.busy && !store.gitBusy)
++        check(cancelled == .cancelled && store.fileRevision == revision && !store.busy && !store.gitBusy)
+@@
+-        check(cancelled == .cancelled && store.fileRevision == revision)
++        let priorStage = store.fileRevision
+@@
+-        check(staged == .toggled(expected.id) && store.fileRevision == revision + 1)
++        check(staged == .toggled(expected.id) && store.fileRevision == priorStage + 1)
+@@
+-        check(try read(".git/index") == beforeCancel && !exists(".git/index.lock") && store.fileRevision == revision + 1)
++        check(try read(".git/index") == beforeCancel && !exists(".git/index.lock") && store.fileRevision == priorStage + 1)
+@@
+-        try Data("#!/bin/sh\n/usr/bin/git add -- '-another file'\necho 'project hook rejected commit' >&2\nexit 1\n".utf8).write(to: hook)
++        try Data("""
++        #!/bin/sh
++        /usr/bin/git add -- '-another file'
++        printf '%s|%s|%s' "$GIT_ALLOW_PROTOCOL" "$GIT_NO_LAZY_FETCH" "$GIT_NO_REPLACE_OBJECTS" > hook-policy
++        echo 'private fixture hook output' >&2
++        exit 1
++
++        """.utf8).write(to: hook)
+@@
+-        try await reject("project hook rejected commit") { _ = try await store.applyGit(commit("Failed")) }
++        try await reject("signing settings") { _ = try await store.applyGit(commit("Failed")) }
++        check(try read("hook-policy") == Data("|1|1".utf8))
++        try fs.removeItem(at: url("hook-policy"))
+*** Update File: mac/Swift/Services/GitProcess.swift
+@@
+-// network transports on the sync path.
++// Git transports, including local file transfers.
+ struct GitProcess: Sendable {
++    enum Transport { case local, transfer }
+     let root: String
+     var in<truncated omitted_approx_tokens="478" />o-write-fetch-head", "--refmap=", "--", remote.name, refspec], network: true)
++                     "--atomic", "--no-write-fetch-head", "--refmap=", "--", remote.name, refspec], transport: .transfer)
+@@
+     @concurrent func run(_ request: GitSyncRequest,
+                          authorize: @MainActor @Sendable () throws -> Void) async throws -> GitSyncResult {
++        if let name = request.action.remote?.name ?? request.action.branch?.remote, !GitRemote.validName(name) {
++            throw ClientError.rejected("Unsupported remote name. Use a simple remote name without paths or options.")
++        }
+@@
+-                         "--", remote.name, refspec], network: true)
++                         "--", remote.name, refspec], transport: .transfer)
+*** Update File: mac/Swift/Models/GitSync.swift
+@@
+     struct Endpoint: Sendable, Equatable {
+         let label: String
+         let fingerprint: Data
++        var insecure: Bool { label.hasPrefix("http://") || label.hasPrefix("git://") }
+@@
+     var separatePush: Bool { push != fetch }
++
++    // Keep remote names distinct from paths, URLs, options and refspecs.
++    static func validName(_ name: String) -> Bool {
++        !name.isEmpty && name.utf8.count <= 128 && !name.hasPrefix("-") && !name.hasPrefix(".") &&
++        !name.hasSuffix(".") && !name.hasSuffix(".lock") && !name.contains("..") &&
++        name.allSatisfy { $0.isLetter || $0.isNumber || "._-".contains($0) }
++    }
+@@
+-            guard !name.isEmpty, name.utf8.count <= 128, !name.hasPrefix("-"),
+-                  !name.hasPrefix("."), !name.hasSuffix("."), !name.contains(".."),
+-                  name.allSatisfy({ $0.isLetter || $0.isNumber || "._-".contains($0) }) else {
++            guard GitRemote.validName(name) else {`)
+await eval(load('sh'))(load("gitPolicyHarness"),{yield_time_ms:300,max_output_tokens:300})
+
+[215] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+{}
+{"chunk_id":"51044c","wall_time_seconds":0.303846916,"session_id":99202,"original_token_count":0,"output":""}
+
+[216] tool exec call: await eval(load('poll'))(99202,{max_output_tokens:300});await eval(load('sh'))(`rg -n 'enum GitSyncError|network|transfer|allowAbsent|diagnostic' mac/Swift/Services/GitSyncRepository.swift; rg -n 'git\\(.+ (clone|push|pull|remote)|"push"|"clone"|"pull"' tests/GitSyncIntegration.swift`)
+
+[217] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"7d0ba5","wall_time_seconds":0.000005584,"exit_code":0,"original_token_count":39,"output":"PASS blocked file transport\nDiagnostic: Git could not complete the operation. Refresh and check the repository, branch and worktree.\nPASS safe diagnostic\n"}
+5:// server. Never forward raw transfer diagnostics to the UI or the workspace.
+6:enum GitSyncError {
+7:    static func diagnostic(_ output: String, network: Bool) -> ClientError {
+28:        return .rejected(network
+29:            ? "Git could not complete the transfer. Check your connection, remote, credentials and Git hooks."
+40:    func text(_ arguments: [String], allowAbsent: Bool = false) throws -> String {
+41:        let bytes = try git.run(arguments, allowAbsent: allowAbsent)
+127:        let branch = try text(["symbolic-ref", "-q", "HEAD"], allowAbsent: true)
+128:        let head = try text(["rev-parse", "--verify", "--quiet", "HEAD"], allowAbsent: true)
+30:        try git(root, "init", "-q", "--bare", "--initial-branch=main", remote.path)
+106:        try git(root, "clone", "-q", "--no-local", "--", remote.path, peer.path)
+147:        try git(peer, "push", "-q", "origin", "main", "HEAD:refs/heads/releases/v2")
+197:        try git(peer, "pull", "--ff-only", "-q")
+203:        try git(peer, "push", "-q", "origin", "main")
+234:        try git(repo, "remote", "set-url", "--add", "--push", "origin", remote.path)
+
+[218] assistant: The local Git probe now rejects file transfers by default and hides raw diagnostics. I’m adding partial-clone and remote-name tests, plus a final destination check immediately before a transfer. The Mac panel will ask once before inspecting a repository and warn about unencrypted transfers.
+
+[219] tool exec call: await eval(load('patch'))(String.raw`*** Update File: tests/GitSyncIntegration.swift
+@@
+-        func git(_ at: URL, _ args: String...) throws -> String {
+-            let data = try GitProcess(root: at.path).run(args)
++        func git(_ at: URL, _ args: String..., transport: GitProcess.Transport = .local) throws -> String {
++            let data = try GitProcess(root: at.path).run(args, transport: transport)
+@@
+         let origin = first.defaultRemote!
++        for bad in ["-v", "team/origin", "../other", "host:path", "bad.lock", "name with spaces", "one\ntwo"] {
++            let invalid = GitRemote(name: bad, fetch: origin.fetch, push: origin.push)
++            check(!GitRemote.validName(bad))
++            try await reject("remote name", GitSyncRequest(state: first, action: .fetch(invalid)))
++            try await reject("remote name", GitSyncRequest(state: first, action: .addRemote, name: bad, address: remote.path))
++        }
++        try git(repo, "remote", "add", "team/nested", secondary.path)
++        check(try await load().remotes.map(\.name) == ["origin"])
++        try git(repo, "remote", "remove", "team/nested")
++        do {
++            try git(repo, "ls-remote", "--", remote.path)
++            preconditionFailure("An ordinary local Git call must not connect to a remote.")
++        } catch { check(!error.localizedDescription.contains(remote.path)) }
++        do {
++            try git(repo, "show", "private-fixture-detail")
++            preconditionFailure("Expected unknown revision.")
++        } catch { check(!error.localizedDescription.contains("private-fixture-detail")) }
+         let publish = try await preview(first, .push(origin))
+@@
+         check(try git(remote, "for-each-ref").isEmpty)
++        // Change just the reviewed destination at the last auth<truncated omitted_approx_tokens="220" />(root, "clone", "-q", "--no-local", "--", remote.path, peer.path, transport: .transfer)
++        try git(remote, "config", "uploadpack.allowFilter", "true")
++        let partial = root.appendingPathComponent("Partial clone")
++        try git(root, "clone", "-q", "--no-local", "--no-checkout", "--filter=blob:none", "--", remote.path, partial.path, transport: .transfer)
++        let blob = try git(repo, "rev-parse", "HEAD:price.txt")
++        let missing = "?" + blob
++        check(try git(partial, "rev-list", "--objects", "--all", "--missing=print").contains(missing))
++        do {
++            try git(partial, "cat-file", "-e", blob)
++            preconditionFailure("Reading a missing object must not trigger a transfer.")
++        } catch { check(!error.localizedDescription.contains(remote.path)) }
++        check(try git(partial, "rev-list", "--objects", "--all", "--missing=print").contains(missing))
+@@
+-        try git(peer, "push", "-q", "origin", "main", "HEAD:refs/heads/releases/v2")
++        try git(peer, "push", "-q", "origin", "main", "HEAD:refs/heads/releases/v2", transport: .transfer)
+@@
+-        try git(peer, "pull", "--ff-only", "-q")
++        try git(peer, "pull", "--ff-only", "-q", transport: .transfer)
+@@
+-        try git(peer, "push", "-q", "origin", "main")
++        try git(peer, "push", "-q", "origin", "main", transport: .transfer)
+@@
+         check(GitSyncRepository.endpoint("ext::helper") == nil)
++        check(GitSyncRepository.endpoint("http://host.invalid/repo")?.insecure == true)
++        check(GitSyncRepository.endpoint("git://host.invalid/repo")?.insecure == true)
++        check(GitSyncRepository.endpoint("https://host.invalid/repo")?.insecure == false)
++        check(GitSyncRepository.endpoint("git@host.invalid:repo")?.insecure == false)`)
+await eval(load("native"))()
+
+>>> TRANSCRIPT DELTA END
+
+Reviewed Codex session id: 01a2c3dc-ee1c-7b33-9e26-4f3e861794c3
+
+>>> PARENT TURN PERMISSION CONTEXT START
+
+The active permission profile for environment "local" has no explicit denied-read paths/globs.
+
+>>> PARENT TURN PERMISSION CONTEXT END
+
+The Codex agent has requested the following next action:
+
+>>> APPROVAL REQUEST START
+
+Assess the exact planned action below. Use read-only tool checks when local state matters.
+
+Planned action JSON:
+
+{
+  "command": [
+    "/bin/zsh",
+    "-lc",
+    "node --test tests/native.mjs"
+  ],
+  "cwd": "/private/tmp/bw66.PVOkSk/macgit",
+  "environment_id": "local",
+  "justification": "May I compile and run the native Git consent, staging, hooks and sync integration tests against the isolated local server, model fixture and temporary account?",
+  "sandbox_permissions": "require_escalated",
+  "tool": "exec_command",
+  "tty": false
+}
+
+>>> APPROVAL REQUEST END
+
+<guardian_context_omission>Conversation evidence, tool descriptions, or images were omitted or shortened to fit the review input budget. User instructions and prior approvals may be incomplete where marked. Do not infer authorization from missing evidence or treat a partial grant as overriding an omitted restriction.</guardian_context_omission>
