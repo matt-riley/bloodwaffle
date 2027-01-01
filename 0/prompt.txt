@@ -1,0 +1,522 @@
+[154] tool exec call: text(await tools.write_stdin({session_id:46505,chars:"",max_output_tokens:500}))
+
+[157] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
+
+[158] tool exec call: await eval(load("run"))("cat tests/ActivityMapping.swift","sed -n '2278,2345p' web/app.js","git status --short")
+
+[160] tool exec call: await eval(load("run"))(`python3 - <<'PY'
+from pathlib import Path
+p=Path("tests/ActivityMapping.swift")
+s=p.read_text()
+a=s.index("            if let approvalMs")
+b=s.index("\\n    }",a)
+s=s[:a]+"\\n".join(line[4:] for line in s[a:b].splitlines())+s[b:]
+s=s.replace("let list = fixture[\\"events\\"] as? [[String: Any]] ?? [fixture[\\"event\\"] as? [String: Any]].compactMap { $0 }", """var list = fixture["events"] as? [[String: Any]] ?? []
+        if let event = fixture["event"] as? [String: Any] { list.append(event) }""")
+s=s.replace("        let projected: [String: Any] = [","        var projected: [String: Any] = [")
+s=s.replace("        return try JSONDecoder().decode(Snapshot.self,", """        if let run = fixture["lastRun"] { projected["lastRun"] = run }
+        return try JSONDecoder().decode(Snapshot.self,""")
+p.write_text(s)
+PY`)
+
+[161] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+[163] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+{}
+
+[164] tool exec call: await eval(load("run"))("node_modules/.bin/prettier --write web/{app.js,style.css,transcript.js} tests/{browser.mjs,turn-review.json}")
+
+[165] tool exec result: Script completed
+Wall time 0.4 seconds
+Output:
+
+web/app.js 133ms
+web/style.css 71ms (unchanged)
+web/transcript.js 10ms
+tests/browser.mjs 131ms
+tests/turn-review.json 3ms
+
+[166] tool exec call: store("bundle",`async (...cmds)=>{for(const r of await Promise.allSettled(cmds.map(cmd=>tools.exec_command({cmd,workdir:load('w'),sandbox_permissions:"require_escalated",justification:"Run isolated proof03 client checks and test fixtures with the system compiler and loopback server.",yield_time_ms:1000})))) text(r.value??r.reason)}`); await eval(load("bundle"))(load("swift"),load("focused"))
+
+[167] tool exec result: Script completed
+Wall time 3.0 seconds
+Output:
+
+{"chunk_id":"e532e7","wall_time_seconds":1.0018255,"session_id":42064,"original_token_count":0,"output":""}
+{"chunk_id":"dfd5f5","wall_time_seconds":1.000427833,"session_id":11944,"original_token_count":107,"output":"(node:23863) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw141/proof03/web/activity.js is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /private/tmp/bw141/proof03/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"}
+
+[168] tool exec call: await eval(load("run"))("git diff --stat","git diff --check","git diff -- web/app.js web/transcript.js web/style.css","cat tests/ActivityMapping.swift","git status --short")
+
+[169] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+ mac/Swift/Models/TranscriptRow.swift |   2 +-
+ mac/Swift/Models/Workspace.swift     |  22 ++--
+ mac/Swift/Views/Conversation.swift   |  12 +-
+ tests/ActivityMapping.swift          |  61 ++++++---
+ tests/browser.mjs                    | 243 +++++++++++++++++++++++++++++++++++
+ web/app.js                           |  88 +++++++++++--
+ web/style.css                        |  41 ++++++
+ web/transcript.js                    |  68 ++++++++++
+ 8 files changed, 495 insertions(+), 42 deletions(-)
+
+diff --git i/web/app.js w/web/app.js
+index ce2fead..275a9d3 100644
+--- i/web/app.js
++++ w/web/app.js
+@@ -1,7 +1,7 @@
+ import { activity, activityMarks, replyAnnouncement } from "./activity.js";
+ import { setupPanes } from "./panes.js";
+ import { workspaceSearch } from "./search.js";
+-import { toolRecord, reconcileTranscript } from "./transcript.js";
++import { toolRecord, reconcileTranscript, turnReview } from "./transcript.js";
+ import { markdown } from "./prose.js";
+ import { setupReader, liveClock } from "./reading.js";
+ import {
+@@ -2288,6 +2288,70 @@ function streamText(el, text) {
+     el.firstChild.appendData(text.slice(old.length));
+   else el.textContent = text;
+ }
++function reviewHTML(p) {
++  const review = turnReview(state, p);
++  const changes =
++    worker(p) &&
++    !p.running &&
++    state.lastRun &&
++    state.lastRun.folder === state.folder
++      ? button(
++          "review-project",
++          "Review project changes",
++          "git",
++          p.id,
++          "outline",
++        )
++      : "";
++  if (!review)
++    return changes
++      ? '<div role="group" aria-label="Turn evidence">Turn linkage unknown</div>' +
++          changes
++      : "";
++  const { outcome, failed, incomplete, reports, drift, run } = review;
++  const observed = r<truncated omitted_approx_tokens="2432" />        "models": [], "actions": [], "online": [], "live": live
+        ]
+        if let run = fixture["lastRun"] { projected["lastRun"] = run }
+        return try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: projected))
+    }
+
+    static func verifyTurnReviews() throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: "tests/turn-review.json"))
+        let fixtures = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+        for fixture in fixtures {
+            let row: [String: Any] = [
+                "id": 3, "parent": 2, "role": fixture["role"] ?? 4, "name": "Session", "kind": "session",
+                "active": true, "running": false, "pinned": false, "archived": false,
+                "updated": 0, "pending": 0, "version": 1
+            ]
+            let snapshot = try activityProjection(fixture, row: row)
+            let review = snapshot.turnReview
+            let name = fixture["name"] as! String
+            precondition(review?.outcome.rawValue == fixture["outcome"] as? String, name)
+            precondition((review?.reports ?? []) == (fixture["reports"] as? [String] ?? []), name)
+            precondition((review?.run?.paths ?? []) == (fixture["paths"] as? [String] ?? []), name)
+            precondition((review?.incomplete ?? false) == (fixture["incomplete"] as? Bool ?? false), name)
+            precondition((review?.failed ?? false) == (fixture["failed"] as? Bool ?? false), name)
+        }
+    }
+}
+
+ M mac/Swift/Models/TranscriptRow.swift
+ M mac/Swift/Models/Workspace.swift
+ M mac/Swift/Views/Conversation.swift
+ M tests/ActivityMapping.swift
+ M tests/browser.mjs
+ M web/app.js
+ M web/style.css
+ M web/transcript.js
+?? mac/Swift/Models/TurnReview.swift
+?? mac/Swift/Views/TurnReviewView.swift
+?? scratch.swift
+?? shot/
+?? tests/turn-review.json
+
+[170] tool exec call: text(await tools.write_stdin({session_id:42064,chars:"",max_output_tokens:500}))
+
+[171] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"500719","wall_time_seconds":0.000011334,"exit_code":0,"original_token_count":0,"output":""}
+
+[172] tool exec call: await eval(load("run"))(".cache/activity","sed -n '3847,4092p' tests/browser.mjs")
+
+[173] tool exec result: Script completed
+Wall time 0.2 seconds
+Output:
+
+test("turn review uses only the latest authorised records", async () => {
+  const fixtures = JSON.parse(await readFile("tests/turn-review.json", "utf8"));
+  for (const fixture of fixtures) {
+    const row = {
+      id: 3,
+      role: fixture.role ?? 4,
+      active: true,
+      running: false,
+      kind: "session",
+    };
+    const events = fixture.events.map((event, index) => ({
+      id: index * 2 + 1,
+      author: 0,
+      name: "",
+      text: "",
+      ...event,
+    }));
+    const review = turnReview(
+      {
+        work: fixture.work ?? true,
+        selected: 3,
+        events,
+        folder: fixture.folder,
+        lastRun: fixture.lastRun,
+      },
+      row,
+    );
+    assert.equal(review?.outcome, fixture.outcome, fixture.name);
+    assert.deepEqual(
+      review?.reports ?? [],
+      fixture.reports ?? [],
+      fixture.name,
+    );
+    assert.deepEqual(
+      review?.run?.paths ?? [],
+      fixture.paths ?? [],
+      fixture.name,
+    );
+    assert.equal(
+      review?.incomplete ?? false,
+      fixture.incomplete ?? false,
+      fixture.name,
+    );
+    assert.equal(
+      review?.failed ?? false,
+      fixture.failed ?? false,
+      fixture.name,
+    );
+  }
+});
+
+test("incomplete verification stays visible before selectable records and clears on a new turn", async (t) => {
+  const source =
+    "Passed · syntax · bash -n ok.sh\nFailed · syntax · bash -n bad.sh\nUnverified · <bad.sh>";
+  const events = [
+    { kind: "prompt", author: 1, text: "Check scripts" },
+    { kind: "verification", name: "Verification", text: source },
+    {
+      kind: "assistant",
+      text: "Completed anyway",
+      detail: "<p>Completed anyway</p>",
+    },
+  ].map((event, index) => ({
+    id: index + 1,
+    author: 0,
+    name: "Agent",
+<truncated omitted_approx_tokens="1038" /> evidence.innerText(), /Verification incomplete/);
+  const disclosure = evidence.getByText("Evidence", { exact: true });
+  await disclosure.focus();
+  await page.keyboard.press("Enter");
+  await evidence.getByText("Recorded checks", { exact: true }).waitFor();
+  assert.ok((await evidence.innerText()).includes(source));
+  assert.match(await evidence.innerText(), /Observed activity.*proof\.sh/s);
+  assert.match(await evidence.innerText(), /Some paths may be missing/);
+  assert.ok(await evidence.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.keyboard.press(
+    browserName === "webkit" && process.platform === "darwin"
+      ? "Alt+Tab"
+      : "Tab",
+  );
+  const review = btn(page, "Review project changes");
+  assert.ok(await review.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Enter");
+  await page.getByText("Current project changes", { exact: true }).waitFor();
+  await page.locator('[data-act="patch"][data-id="note.txt"]').waitFor();
+  await page.locator('[data-act="patch"][data-id="proof.sh"]').waitFor();
+  const guest = await api("", {
+    op: "join",
+    name: "Reader",
+    token: (await call("invite", { id, role: 1 })).token,
+  });
+  const viewer = await open(guest.token);
+  await viewer.locator(".entry.assistant").last().waitFor();
+  assert.equal(
+    await viewer.getByRole("group", { name: "Turn evidence" }).count(),
+    0,
+  );
+  assert.equal(await btn(viewer, "Review project changes").count(), 0);
+  assert.doesNotMatch(
+    await viewer.locator("#transcript").innerText(),
+    /proof\.sh|bash -n/,
+  );
+});
+
+test("editor review leaves the draft and Changes panel open and separates recorded writes from the checkout", async (t) => {
+  const { page, folder, api } = await ownerPage(t);
+  const token = await browserToken(page);
+  await repository(folder);
+
+[174] tool exec call: text(await tools.write_stdin({session_id:11944,chars:"",yield_time_ms:1000,max_output_tokens:500}))
+
+[175] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"c79611","wall_time_seconds":5.002612958,"session_id":11944,"original_token_count":164,"output":"✔ a person can plan, review, revise and approve from the workspace (6973.9275ms)\n✔ twenty live updates keep the selected result and reading position until Latest (1599.999667ms)\n✔ a quiet turn explains only the observed delay once and stops timing on completion (686.764ms)\n✔ prompt navigation reaches adjacent questions even when the last ones fit together (664.849083ms)\n✔ turn review uses only the latest authorised records (1.059ms)\n✔ incomplete verification stays visible before selectable records and clears on a new turn (705.525792ms)\n✔ the turn outcome and recorded evidence stay separate from the current checkout (3081.795583ms)\n"}
+
+[176] tool exec call: text(await tools.write_stdin({session_id:11944,chars:"",max_output_tokens:500}))
+
+[177] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{"chunk_id":"3015c7","wall_time_seconds":0.000014125,"exit_code":0,"original_token_count":60,"output":"✔ editor review leaves the draft and Changes panel open and separates recorded writes from the checkout (4472.674833ms)\nℹ tests 8\nℹ suites 0\nℹ pass 8\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 18323.319334\n"}
+
+[178] tool exec call: await eval(load("run"))(`python3 - <<'PY'
+from pathlib import Path
+p=Path("tests/browser.mjs")
+s=p.read_text()
+a=s.index('  const events = [',s.index('test("incomplete verification'))
+b=s.index('  const { page, update',a)
+s=s[:a]+'''  const entry = (id, kind, text, author = 0) => ({
+    id, kind, text, author, name: author ? "Alex" : "Agent", time: 1000,
+    detail: kind === "assistant" ? "<p>" + text + "</p>" : "",
+  });
+  const events = [
+    entry(1, "prompt", "Check scripts", 1),
+    entry(2, "verification", source),
+    entry(3, "assistant", "Completed anyway"),
+  ];
+'''+s[b:]
+a=s.index('  await update({',s.index('test("incomplete verification'))
+b=s.index('  assert.equal(await page.evaluate',a)
+s=s[:a]+'''  await update({ events: [...events, entry(4, "message", "Thanks", 2)] });
+'''+s[b:]
+a=s.index('      {\\n        id: 5,',s.index('test("incomplete verification'))
+b=s.index('    ],\\n  });',a)
+s=s[:a]+'''      entry(5, "prompt", "Retry", 1),
+      entry(6, "assistant", "Last complete answer"),
+      entry(7, "notice", "Verification was interrupted. This is the last complete answer."),
+      entry(8, "notice", "Stopped."),
+'''+s[b:]
+p.write_text(s)
+PY`)
+
+[179] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[180] tool exec call: await eval(load("run"))("node_modules/.bin/prettier --write tests/browser.mjs","git diff --stat")
+
+[181] tool exec result: Script completed
+Wall time 0.3 seconds
+Output:
+
+tests/browser.mjs 174ms
+
+ mac/Swift/Models/TranscriptRow.swift |   2 +-
+ mac/Swift/Models/Workspace.swift     |  22 ++--
+ mac/Swift/Views/Conversation.swift   |  12 ++-
+ tests/ActivityMapping.swift          |  61 ++++++++---
+ tests/browser.mjs                    | 196 +++++++++++++++++++++++++++++++++++
+ web/app.js                           |  88 +++++++++++++---
+ web/style.css                        |  41 ++++++++
+ web/transcript.js                    |  68 ++++++++++++
+ 8 files changed, 448 insertions(+), 42 deletions(-)
+
+[182] tool exec call: store("typecheckFinal",load("typecheck").replace("-typecheck", "-whole-module-optimization -typecheck"));await eval(load("bundle"))(load("typecheckFinal"),load("webkit"),load("single").replace("the turn outcome","turn review uses|incomplete verification|the turn outcome").replace("BW_SHOTS=/private/tmp/bw141/proof03/shot",""))
+
+[183] tool exec result: Script completed
+Wall time 3.3 seconds
+Output:
+
+{"chunk_id":"4196d5","wall_time_seconds":1.002009,"session_id":89529,"original_token_count":0,"output":""}
+{"chunk_id":"86c8ac","wall_time_seconds":1.00255475,"session_id":46704,"original_token_count":107,"output":"(node:25567) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw141/proof03/web/activity.js is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /private/tmp/bw141/proof03/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n"}
+{"chunk_id":"d5e485","wall_time_seconds":1.002416958,"session_id":40944,"original_token_count":152,"output":"(node:25530) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///private/tmp/bw141/proof03/web/activity.js is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to /private/tmp/bw141/proof03/package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n✔ turn review uses only the latest authorised records (2.083417ms)\n✔ incomplete verification stays visible before selectable records and clears on a new turn (678.926833ms)\n"}
+
+[184] tool exec call: await eval(load("run"))("git diff --check","git status --short","git log -2 --oneline","git config --get commit.gpgsign","git rev-parse --git-dir","node_modules/.bin/prettier --check web/{app.js,style.css,transcript.js} tests/{browser.mjs,turn-review.json}")
+
+[185] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+ M mac/Swift/Models/TranscriptRow.swift
+ M mac/Swift/Models/Workspace.swift
+ M mac/Swift/Views/Conversation.swift
+ M tests/ActivityMapping.swift
+ M tests/browser.mjs
+ M web/app.js
+ M web/style.css
+ M web/transcript.js
+?? mac/Swift/Models/TurnReview.swift
+?? mac/Swift/Views/TurnReviewView.swift
+?? scratch.swift
+?? shot/
+?? tests/turn-review.json
+
+0cd46f7 feat(web): keep prompt audiences and attachments explicit in compact layouts
+9bc266d feat(mac): keep reading position through streaming and interruption (#169)
+
+true
+
+/private/tmp/bw141/delivery/.git/worktrees/proof03
+
+Checking formatting...
+All matched files use Prettier code style!
+
+[186] tool exec call: for (const id of [40944,89529]) text(await tools.write_stdin({session_id:id,chars:"",yield_time_ms:1000,max_output_tokens:500}))
+
+[187] tool exec result: Script completed
+Wall time 0.6 seconds
+Output:
+
+{"chunk_id":"671e2a","wall_time_seconds":0.000006334,"exit_code":0,"original_token_count":54,"output":"✔ the turn outcome and recorded evidence stay separate from the current checkout (3143.157416ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 3978.060708\n"}
+{"chunk_id":"5fc58b","wall_time_seconds":0.562790791,"exit_code":0,"original_token_count":0,"output":""}
+
+[188] tool exec call: await eval(load("patch"))(`*** Delete File: scratch.swift`)
+
+[189] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+{}
+
+[190] tool exec call: await eval(load("run"))("mv shot .cache/shot")
+
+[191] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[192] tool exec call: text(await tools.write_stdin({session_id:46704,chars:"",yield_time_ms:1000,max_output_tokens:500}))
+
+[193] tool exec result: Script completed
+Wall time 4.8 seconds
+Output:
+
+{"chunk_id":"652daf","wall_time_seconds":4.7466835,"exit_code":0,"original_token_count":225,"output":"✔ a person can plan, review, revise and approve from the workspace (7306.195667ms)\n✔ twenty live updates keep the selected result and reading position until Latest (1795.70475ms)\n✔ a quiet turn explains only the observed delay once and stops timing on completion (953.927792ms)\n✔ prompt navigation reaches adjacent questions even when the last ones fit together (788.059459ms)\n✔ turn review uses only the latest authorised records (0.896833ms)\n✔ incomplete verification stays visible before selectable records and clears on a new turn (1040.111625ms)\n✔ the turn outcome and recorded evidence stay separate from the current checkout (3399.998667ms)\n✔ editor review leaves the draft and Changes panel open and separates recorded writes from the checkout (4576.347291ms)\nℹ tests 8\nℹ suites 0\nℹ pass 8\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 20108.0035\n"}
+
+[194] tool exec call: await eval(load("exec"))("git add -- mac/Swift/Models/{TurnReview,TranscriptRow,Workspace}.swift mac/Swift/Views/{Conversation,TurnReviewView}.swift tests/{ActivityMapping.swift,browser.mjs,turn-review.json} web/{app.js,style.css,transcript.js}",5000)
+
+[195] tool exec result: Script completed
+Wall time 1.9 seconds
+Output:
+
+{"chunk_id":"ac6ef1","wall_time_seconds":0.000012708,"exit_code":0,"original_token_count":0,"output":""}
+
+[196] tool exec call: await eval(load("run"))("git diff --cached --check","git diff --cached --stat","git status --short")
+
+[197] tool exec result: Script completed
+Wall time 0.1 seconds
+Output:
+
+ mac/Swift/Models/TranscriptRow.swift |   2 +-
+ mac/Swift/Models/TurnReview.swift    |  53 +++++++++
+ mac/Swift/Models/Workspace.swift     |  22 ++--
+ mac/Swift/Views/Conversation.swift   |  12 +-
+ mac/Swift/Views/TurnReviewView.swift |  65 +++++++++++
+ tests/ActivityMapping.swift          |  61 ++++++++---
+ tests/browser.mjs                    | 205 +++++++++++++++++++++++++++++++++++
+ tests/turn-review.json               | 156 ++++++++++++++++++++++++++
+ web/app.js                           |  88 ++++++++++++---
+ web/style.css                        |  41 +++++++
+ web/transcript.js                    |  68 ++++++++++++
+ 11 files changed, 731 insertions(+), 42 deletions(-)
+
+M  mac/Swift/Models/TranscriptRow.swift
+A  mac/Swift/Models/TurnReview.swift
+M  mac/Swift/Models/Workspace.swift
+M  mac/Swift/Views/Conversation.swift
+A  mac/Swift/Views/TurnReviewView.swift
+M  tests/ActivityMapping.swift
+M  tests/browser.mjs
+A  tests/turn-review.json
+M  web/app.js
+M  web/style.css
+M  web/transcript.js
+?? shot/
+
+[198] tool exec call: await eval(load("run"))("mv shot .cache/shot-webkit")
+
+[199] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+[200] tool exec call: await eval(load("exec"))(`git commit -m 'feat: separate turn outcomes from recorded checks and project changes' -m 'Keep reports selectable and distinguish incomplete verification from partial path attribution. Show the latest authorised evidence without claiming current checkout coverage.' -m 'Refs #141, #171'`,5000)
+
+[201] tool exec result: Script completed
+Wall time 5.2 seconds
+Output:
+
+{"chunk_id":"48e123","wall_time_seconds":5.003055833,"session_id":55979,"original_token_count":0,"output":""}
+
+[202] tool exec call: text(await tools.write_stdin({session_id:55979,chars:"",yield_time_ms:1000,max_output_tokens:500}))
+
+[203] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"d7ae25","wall_time_seconds":5.002150166,"session_id":55979,"original_token_count":0,"output":""}
+
+[204] tool exec call: text(await tools.write_stdin({session_id:55979,chars:"",yield_time_ms:1000,max_output_tokens:500}))
+
+[205] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"2492c6","wall_time_seconds":5.003353709,"session_id":55979,"original_token_count":0,"output":""}
+
+[206] tool exec call: await eval(load("run"))("git config --get gpg.format","git status --short","git log -1 --oneline","git config --get core.hooksPath")
+
+[207] tool exec result: Script completed
+Wall time 0.0 seconds
+Output:
+
+ssh
+
+M  mac/Swift/Models/TranscriptRow.swift
+A  mac/Swift/Models/TurnReview.swift
+M  mac/Swift/Models/Workspace.swift
+M  mac/Swift/Views/Conversation.swift
+A  mac/Swift/Views/TurnReviewView.swift
+M  tests/ActivityMapping.swift
+M  tests/browser.mjs
+A  tests/turn-review.json
+M  web/app.js
+M  web/style.css
+M  web/transcript.js
+
+0cd46f7 feat(web): keep prompt audiences and attachments explicit in compact layouts
+
+[208] tool exec call: text(await tools.write_stdin({session_id:55979,chars:"",yield_time_ms:1000,max_output_tokens:500}))
+
+[209] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"32a635","wall_time_seconds":5.002090709,"session_id":55979,"original_token_count":0,"output":""}
+
+[210] tool send_message call: {"target":"/root","message":"REDACTED"}
+
+[211] tool exec call: text(await tools.write_stdin({session_id:55979,chars:"",yield_time_ms:1000,max_output_tokens:500}))
+
+[212] tool exec result: Script completed
+Wall time 5.0 seconds
+Output:
+
+{"chunk_id":"0921be","wall_time_seconds":5.000902584,"session_id":55979,"original_token_count":0,"output":""}
